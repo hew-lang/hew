@@ -22,7 +22,7 @@ use tower_lsp_server::LspService;
 
 use super::handlers::navigation::Uses;
 use super::uri::FileUriExt as _;
-use super::{analysis, handlers, position_to_offset, workspace, HewLanguageServer};
+use super::{analysis, handlers, position_to_offset, workspace, DocumentState, HewLanguageServer};
 
 /// A range of source text.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -94,7 +94,7 @@ pub struct Cursor {
 /// changes nothing.
 pub struct Session {
     service: LspService<HewLanguageServer>,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     pkg_paths: Vec<PathBuf>,
 }
 
@@ -102,7 +102,7 @@ impl std::fmt::Debug for Session {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Session")
-            .field("root", &self.root)
+            .field("roots", &self.roots)
             .finish_non_exhaustive()
     }
 }
@@ -117,9 +117,30 @@ impl Session {
         });
         Self {
             service,
-            root,
+            roots: vec![root],
             pkg_paths,
         }
+    }
+
+    /// Answer questions about the files under `roots`, where an open document
+    /// says what the editor holds instead of the file on disk.
+    pub(super) fn of_editor(
+        roots: Vec<PathBuf>,
+        pkg_paths: Vec<PathBuf>,
+        documents: Vec<(Uri, DocumentState)>,
+    ) -> Self {
+        let mut session = Self::new(PathBuf::new(), pkg_paths);
+        session.roots = roots;
+        for (uri, document) in documents {
+            session.server().documents.insert(uri, document);
+        }
+        session
+    }
+
+    /// Every use that an editor lists for a position.
+    pub(super) fn editor_references(&self, params: &ReferenceParams) -> Option<Vec<Location>> {
+        self.load_mentions(&params.text_document_position);
+        handlers::navigation::references(self.server(), params)
     }
 
     /// The type, signature and documentation of what the cursor is on, as
@@ -257,14 +278,13 @@ impl Session {
     }
 
     fn files(&self) -> Vec<PathBuf> {
-        let mut files = workspace::workspace_symbol_paths(
-            &dashmap::DashMap::new(),
-            std::slice::from_ref(&self.root),
-        );
+        let mut files = workspace::workspace_symbol_paths(&dashmap::DashMap::new(), &self.roots);
         // Installed packages are copies that the next install replaces.
         files.retain(|file| {
-            !file
-                .strip_prefix(&self.root)
+            !self
+                .roots
+                .iter()
+                .find_map(|root| file.strip_prefix(root).ok())
                 .unwrap_or(file)
                 .components()
                 .any(|component| component.as_os_str() == ".hew")
@@ -308,6 +328,7 @@ impl Session {
             .filter(|uri| !documents.contains_key(uri))
             .collect();
         let next = AtomicUsize::new(0);
+        let loaded = std::sync::Mutex::new(Vec::with_capacity(missing.len()));
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
             .min(missing.len());
@@ -321,21 +342,27 @@ impl Session {
                                 .to_checked_file_path()
                                 .and_then(|path| std::fs::read_to_string(path).ok());
                             if let Some(source) = source {
-                                // The files on disk are the whole truth here:
-                                // no other open buffer changes the analysis.
                                 let document = analysis::analyze_document(
                                     uri,
                                     &source,
-                                    &dashmap::DashMap::new(),
+                                    documents,
                                     &self.pkg_paths,
                                 );
-                                documents.insert((*uri).clone(), document);
+                                loaded
+                                    .lock()
+                                    .expect("no analysis panics while storing its result")
+                                    .push(((*uri).clone(), document));
                             }
                         }
                     })
                     .expect("start analysis thread");
             }
         });
+        // Kept back until now, so each file is checked against what was loaded
+        // before and not against copies of its peers.
+        for (uri, document) in loaded.into_inner().unwrap_or_default() {
+            documents.insert(uri, document);
+        }
     }
 
     /// Analyze every file of the tree that mentions the word at `target`: no

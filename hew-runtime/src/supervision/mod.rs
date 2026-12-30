@@ -1021,6 +1021,8 @@ impl Forest {
             .collect();
         // Each supervisor is made after the one above it.
         for at in ending.into_iter().rev() {
+            // A stop that a supervisor holds is addressed to its role too.
+            self.pass_on_stop(at);
             let Some(state) = self.nodes.get_mut(&at) else {
                 continue;
             };
@@ -1054,8 +1056,7 @@ impl Forest {
                 self.request_role(parent, role, Held::new(request), now);
                 return;
             }
-        }
-        if state.end.is_none() && request == Request::Stop && self.waits_for_crash(node) {
+        } else if state.end.is_none() && request == Request::Stop && self.waits_for_crash(node) {
             if let Some(state) = self.nodes.get_mut(&node) {
                 state.held = true;
             }

@@ -81,7 +81,7 @@ impl fmt::Display for ModulePath {
 pub struct Module {
     pub id: ModulePath,
     /// Items defined directly in this module.
-    pub items: Vec<Spanned<Item>>,
+    pub items: std::sync::Arc<Vec<Spanned<Item>>>,
     /// Imports declared in this module.
     pub imports: Vec<ModuleImport>,
     /// Source file paths (one for single-file modules, multiple for directory modules).
@@ -571,7 +571,7 @@ mod tests {
     fn module(id: &str, deps: &[&str]) -> Module {
         Module {
             id: ModulePath::new([id.to_string()]),
-            items: Vec::new(),
+            items: Vec::new().into(),
             imports: deps
                 .iter()
                 .map(|d| ModuleImport {
@@ -685,7 +685,7 @@ mod tests {
 
         let module_a = Module {
             id: ModulePath::new(["a"]),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![ModuleImport {
                 target: ModulePath::new(["b"]),
                 spec: None,
@@ -696,7 +696,7 @@ mod tests {
         };
         let module_b = Module {
             id: ModulePath::new(["b"]),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![ModuleImport {
                 target: ModulePath::new(["a"]),
                 spec: None,
@@ -758,7 +758,7 @@ mod tests {
             ("peer", "shared.hew"),
         ] {
             let mut source = module(name, &[]);
-            source.items = items.clone();
+            source.items = items.clone().into();
             source.source_paths.push(PathBuf::from(path));
             graph.add_module(source).unwrap();
         }

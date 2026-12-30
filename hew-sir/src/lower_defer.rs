@@ -377,21 +377,18 @@ impl Builder<'_, '_> {
         self.drain_exit_at(0, &preserved, return_site)?;
         // A seat the body owes back cannot be returned unsettled; a local's
         // storage has ended.
-        if let Some(&seat) = self
-            .seats
-            .unsettled
-            .keys()
-            .find(|&&place| self.is_seat(place))
-        {
+        if let Some(&seat) = self.seats.unsettled.keys().find(|&&place| {
+            self.is_seat(place)
+                && !self
+                    .state_field(place)
+                    .is_some_and(|field| self.crashed_without(field))
+        }) {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
-        if let Some(seat) = self
-            .seats
-            .maybe_empty
-            .iter()
-            .copied()
-            .find(|&place| self.state_field(place).is_some())
-        {
+        if let Some(seat) = self.seats.maybe_empty.iter().copied().find(|&place| {
+            self.state_field(place)
+                .is_some_and(|field| !self.crashed_without(field))
+        }) {
             return Err(self.state_hole_error(seat));
         }
         let returned = self.returned_receiver.take();
@@ -411,8 +408,8 @@ impl Builder<'_, '_> {
             self.owned_live.remove(&result.operand.value);
         }
         let provenance = return_site
-            .or(self.current_site)
             .or_else(|| self.scope_exit_sites.first().copied().flatten())
+            .or(self.current_site)
             .map_or(Provenance::Synthesized, Provenance::Site);
         self.set_terminator_with_provenance(SemTerminator::Return { value }, provenance)?;
         let terminal = self.current;
@@ -559,6 +556,18 @@ impl Builder<'_, '_> {
                     refill_hint(name.as_deref())
                 ),
                 self.failing_step.clone(),
+            )
+        } else if self
+            .state_field(place)
+            .is_some_and(|field| self.crashed_without(field))
+        {
+            (
+                format!(
+                    "{spelled} may be empty in this `#[on(crash)]` hook: a turn can fail after it \
+                     moves {spelled} out. Assign it first, or hold it as an `Option` and move it \
+                     out with `take()`"
+                ),
+                None,
             )
         } else if let Some(shared) = ty.shared_object_alternative() {
             (
@@ -850,6 +859,37 @@ impl Builder<'_, '_> {
             return Err(self.moved_use_error(seat));
         }
         Ok(())
+    }
+
+    /// Whether this is a crash hook that may have started with `field` empty.
+    /// No message follows the hook, so it need not refill the field.
+    fn crashed_without(&self, field: u32) -> bool {
+        let crate::SemCallableKind::HewActor(actor) = self.callable.kind else {
+            return false;
+        };
+        let actor = &self.service.actors[actor.0 as usize];
+        actor.crash == Some(self.callable.id) && actor.emptied_before_crash.contains(&field)
+    }
+
+    /// Follow the failure of a call to `callee`, a body of this actor: each
+    /// state field it may have left empty may be empty on this path.
+    pub(super) fn note_state_emptied_by(&mut self, callee: crate::CallableId) {
+        let crate::SemCallableKind::HewActor(actor) = self.callable.kind else {
+            return;
+        };
+        let Some(fields) = self.service.actors[actor.0 as usize]
+            .emptied_on_failure
+            .get(&callee)
+        else {
+            return;
+        };
+        for place in &self.places {
+            if matches!(place.origin, PlaceOrigin::ActorState { field, .. }
+                if fields.binary_search(&field).is_ok())
+            {
+                self.seats.maybe_empty.insert(place.id);
+            }
+        }
     }
 
     /// The actor state field `place` is, or lies beneath.

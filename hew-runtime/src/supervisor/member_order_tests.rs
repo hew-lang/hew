@@ -8,6 +8,7 @@
 //! the gate; a quick member's returns at once.
 
 use super::order_hooks::{self as order, Point};
+use super::test_tree::build_native;
 use super::*;
 use crate::coro_state::{self, HewCoroState};
 use crate::fault::HewFault;
@@ -76,10 +77,6 @@ unsafe extern "C" fn release_state(_state: *mut c_void) {
     RELEASED.fetch_add(1, Ordering::AcqRel);
 }
 
-unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-    crate::mem::buf_alloc(1)
-}
-
 /// Build one published native counter, as a compiled constructor does,
 /// within the construction `state` that runs it. `None` when that was
 /// cancelled before the publication, which rolls the actor back.
@@ -87,51 +84,20 @@ unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
 /// # Safety
 /// `state` is the invocation's live state.
 unsafe fn build_counter(state: *mut HewCoroState) -> Option<HewLocalPidId> {
-    let mut fault = ptr::null_mut();
     // SAFETY: the callbacks and the fresh one-byte state obey the native
     // construction ABI, and the invocation keeps `state` live.
     unsafe {
         let mut construction = std::mem::MaybeUninit::uninit();
         coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
         let construction = construction.as_mut_ptr();
-        let token = crate::actor::hew_actor_construct_native(
-            crate::mem::buf_alloc(1),
-            1,
-            counter_dispatch,
-            release_state,
-            clone_state,
-            None,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            &raw mut fault,
-            None,
-            0,
-            None,
-            ptr::null_mut(),
-            construction,
-            0,
-            ptr::null(),
-        );
-        CONSTRUCTED.fetch_add(1, Ordering::AcqRel);
-        let refused = crate::actor::hew_actor_publish_native(
-            token,
-            ptr::null(),
-            0,
-            construction,
-            &raw mut fault,
-        ) != 0;
-        if refused {
+        let token = build_native(construction, counter_dispatch, release_state, |_| {
+            CONSTRUCTED.fetch_add(1, Ordering::AcqRel);
+        });
+        if token.is_none() {
             assert_ne!(coro_state::hew_coro_state_is_cancelled(state), 0);
-            crate::fault::hew_fault_drop(fault);
-            crate::actor::hew_actor_abort_construction(token, construction);
-            local_handles::hew_actor_handle_release(token);
         }
         coro_state::hew_coro_state_free(construction);
-        (!refused).then_some(token)
+        token
     }
 }
 

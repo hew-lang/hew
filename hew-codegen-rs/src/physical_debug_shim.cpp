@@ -4,17 +4,23 @@
 
 #include <cassert>
 #include <cstdint>
+#include <set>
+#include <tuple>
+#include <utility>
 
 #include "llvm-c/DebugInfo.h"
 #include "llvm-c/TargetMachine.h"
 #include "llvm-c/Types.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/BinaryFormat/Dwarf.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DIBuilder.h"
 #include "llvm/IR/DataLayout.h"
@@ -129,6 +135,100 @@ extern "C" void hewLLVMStabilizeDebugFrameLocations(LLVMModuleRef module) {
       instruction->getParent()
           ->createMarker(instruction)
           ->absorbDebugValues(suffix, false);
+    }
+  }
+}
+
+// A local whose slot holds its address needs two loads, which LLVM 23 writes
+// to CodeView as S_DEFRANGE_REGISTER_REL_INDIR. Windows debuggers up to at
+// least 10.0.26100 don't know that record and call the value unavailable.
+// Describe the local as a C++ reference in the slot instead, which every
+// version reads.
+extern "C" void hewLLVMReferToHomedLocals(LLVMModuleRef module) {
+  auto *ir = reinterpret_cast<Module *>(module);
+  if (!ir->getModuleFlag("CodeView"))
+    return;
+  const uint64_t homed[] = {dwarf::DW_OP_deref, dwarf::DW_OP_deref};
+  MapVector<DILocalVariable *, SmallVector<DbgVariableRecord *, 4>> records;
+  SmallPtrSet<DILocalVariable *, 8> direct;
+  for (auto &function : *ir)
+    for (auto &block : function)
+      for (auto &instruction : block)
+        for (auto &record : instruction.getDbgRecordRange())
+          if (auto *variable = dyn_cast<DbgVariableRecord>(&record)) {
+            if (variable->isKillLocation())
+              continue;
+            if (variable->getExpression()->getElements() == ArrayRef(homed))
+              records[variable->getVariable()].push_back(variable);
+            else
+              direct.insert(variable->getVariable());
+          }
+  for (auto &[variable, uses] : records) {
+    // Its one type can't describe a value and an address.
+    if (direct.contains(variable) || !variable->getType())
+      continue;
+    auto *reference = DIDerivedType::get(
+        ir->getContext(), dwarf::DW_TAG_reference_type, "", nullptr, 0, nullptr,
+        variable->getType(), ir->getDataLayout().getPointerSizeInBits(), 0, 0,
+        std::nullopt, std::nullopt, DINode::FlagZero);
+    variable->replaceOperandWith(3, reference);
+    for (auto *use : uses)
+      use->setExpression(
+          DIExpression::get(ir->getContext(), {dwarf::DW_OP_deref}));
+  }
+}
+
+// Emission appends the helper blocks of an operation after every block the body
+// already has, so one statement's code lies in several places. Each place opens
+// the line again for a debugger, which then stops on it once per place while
+// stepping. Lay an unoptimized body out in execution order instead, taking the
+// block with the smallest source line among those whose predecessors are laid
+// out: a loop's body before its exit, and all of a statement before the next.
+// Of two that start on one line, the block that also ends there goes first.
+extern "C" void hewLLVMOrderDebugBlocks(LLVMModuleRef module) {
+  auto *ir = reinterpret_cast<Module *>(module);
+  if (!ir->getNamedMetadata("llvm.dbg.cu"))
+    return;
+  for (auto &function : *ir) {
+    if (function.isDeclaration() || !function.getSubprogram())
+      continue;
+    DenseMap<BasicBlock *, unsigned> index;
+    SmallVector<BasicBlock *, 32> blocks;
+    for (BasicBlock *block : ReversePostOrderTraversal<Function *>(&function)) {
+      index[block] = blocks.size();
+      blocks.push_back(block);
+    }
+    // Edges that go back to a loop's head do not hold it up.
+    SmallVector<unsigned, 32> waiting(blocks.size(), 0);
+    for (unsigned from = 0; from < blocks.size(); ++from)
+      for (BasicBlock *next : successors(blocks[from]))
+        waiting[index[next]] += index[next] > from;
+    // A block without a line continues the line that reaches it.
+    auto span = [](BasicBlock *block, unsigned reached) {
+      unsigned first = 0, last = 0;
+      for (auto &instruction : *block)
+        if (const DebugLoc &location = instruction.getDebugLoc())
+          if (unsigned line = location.getLine()) {
+            first = first ? first : line;
+            last = line;
+          }
+      return first ? std::pair(first, last) : std::pair(reached, reached);
+    };
+    std::set<std::tuple<std::pair<unsigned, unsigned>, unsigned>> ready;
+    ready.insert({span(blocks[0], 0), 0});
+    BasicBlock *previous = nullptr;
+    while (!ready.empty()) {
+      auto [lines, at] = *ready.begin();
+      ready.erase(ready.begin());
+      BasicBlock *block = blocks[at];
+      if (previous)
+        block->moveAfter(previous);
+      previous = block;
+      for (BasicBlock *next : successors(block)) {
+        unsigned to = index[next];
+        if (to > at && --waiting[to] == 0)
+          ready.insert({span(next, lines.second), to});
+      }
     }
   }
 }
@@ -324,11 +424,15 @@ extern "C" void hewLLVMMarkCoroutineDestroyParts(LLVMModuleRef module) {
                   cloned->getRawFile() == ramp->getRawFile() &&
                   cloned->getLine() == ramp->getLine() &&
                   cloned->getRawType() == ramp->getRawType() &&
-                  !cloned->getName().ends_with(".resume")) {
+                  cloned->getName() != (ramp->getName() + ".resume").str()) {
+                // CoroSplit renames the clone after its symbol.
                 assert(cloned->getOperand(2) == cloned->getRawName());
                 cloned->replaceOperandWith(
                     2, MDString::get(resume->getContext(),
-                                     (cloned->getName() + ".resume").str()));
+                                     (ramp->getName() + ".resume").str()));
+                // A debugger prefers a linkage name over the source name.
+                assert(cloned->getOperand(3) == cloned->getRawLinkageName());
+                cloned->replaceOperandWith(3, nullptr);
               }
           continue;
         }

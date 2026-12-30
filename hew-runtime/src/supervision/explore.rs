@@ -371,10 +371,8 @@ impl World {
             let mut down = false;
             for hop in above.iter().chain([role]) {
                 let Some(node) = at else { break };
-                down |= matches!(
-                    self.forest.ruling(node, *hop),
-                    Ruling::Gone | Ruling::Returning { delayed: true }
-                );
+                down |= self.forest.ruling(node, *hop) == Ruling::Gone
+                    || self.forest.own_ruling(node, *hop) == Ruling::Returning { delayed: true };
                 at = self.child_of(node, *hop);
             }
             assert!(down, "a request waits, but does not show: {path:?}");
@@ -474,8 +472,11 @@ impl World {
         let mut path = self.sups[&node].path.clone();
         path.push(role_index(role));
         let roles: Vec<_> = path.iter().copied().map(ix).collect();
-        // One that ends for another reason leaves the request waiting.
-        let owed = !self.forest.holds_request_for(ROOT, &roles) && self.owed.remove(&path);
+        // One that ends for another reason, as with the supervisor above it,
+        // leaves the request waiting.
+        let owed = self.forest.outermost_ending(node).is_none()
+            && !self.forest.holds_request_for(ROOT, &roles)
+            && self.owed.remove(&path);
         if owed {
             self.asked_roles.insert((node, role, request));
             self.failing.insert((node, role));
@@ -562,6 +563,12 @@ impl World {
         }
         match outcome {
             Outcome::Recovered => {
+                assert!(
+                    raised.answer != Some(Answer::Escalate)
+                        || self.forest.outermost_ending(node).is_some()
+                        || !self.forest.nodes.contains_key(&node),
+                    "an escalated crash was restarted by its own supervisor"
+                );
                 // A crash below a `temporary` supervisor that a group restart
                 // stops settles with that restart (spec 5.5).
                 assert!(
@@ -664,6 +671,30 @@ impl World {
         }
     }
 
+    /// A role of a supervisor that lives on is gone only for a reason: its
+    /// kind, a request, its crash hook, or the end of the program.
+    fn check_gone(&self, case: &Case, node: NodeId, role: RoleIx) {
+        let asked = || {
+            let mut asked = self.asked_roles.iter();
+            asked.any(|(at, of, _)| (*at, *of) == (node, role))
+        };
+        let gave_up = self
+            .raised
+            .values()
+            .any(|raised| raised.path[0] == (node, role) && raised.answer == Some(Answer::GiveUp));
+        let ended =
+            self.left.program_end != case.budget.program_end || self.left.cut != case.budget.cut;
+        let declined = match case.child(self, node, role).kind {
+            Permanent => false,
+            Transient => asked(),
+            Temporary => true,
+        };
+        assert!(
+            declined || gave_up || ended,
+            "{node:?} {role:?} is gone for no reason"
+        );
+    }
+
     /// What must hold when nothing inside the program is left to happen.
     fn check_rest(&self, case: &Case) {
         let forest = &self.forest;
@@ -697,6 +728,7 @@ impl World {
                             !self.occupied(*node, *role),
                             "a role that is gone still runs"
                         );
+                        self.check_gone(case, *node, *role);
                     }
                 }
             }
@@ -1342,18 +1374,16 @@ impl World {
                 step(false, format!("{request:?} {node:?}"), &|w| {
                     w.left.node_requests.remove(at);
                     w.disturbed |= request == Request::Terminate;
+                    let path = w.sups[&node].path.clone();
+                    if !path.is_empty() {
+                        // A nested supervisor is asked through its role.
+                        w.request_role(case, ROOT, &path, request);
+                        return;
+                    }
                     w.asked_nodes.insert((node, request));
                     w.asked_sups.insert(node);
-                    w.failing.extend(w.sups[&node].parent);
-                    w.ended_nested.extend(w.sups[&node].parent);
-                    // One a restart is about to replace passes the request on.
-                    let cut = request == Request::Terminate
-                        && (w.is_ending(node)
-                            || w.sups[&node].parent.is_none_or(|(at, role)| {
-                                w.forest.ruling(at, role) == Ruling::Live
-                            }));
                     w.event(case, Event::RequestNode { node, request });
-                    if cut {
+                    if request == Request::Terminate {
                         assert_eq!(
                             w.sups.get(&node).map(|sup| sup.asked),
                             Some(Some(Request::Terminate)),
@@ -1662,20 +1692,26 @@ fn every_ordering_of_one_supervisor() {
 /// (spec 5.4).
 #[test]
 fn a_restart_counts_until_its_window_has_passed() {
-    for (second_crash, gives_up) in [(60, true), (61, false)] {
+    let counts: [(u64, &[u64], bool); 4] = [
+        (1, &[0, 60], true),
+        (1, &[0, 61], false),
+        (2, &[0, 60, 60], true),
+        (2, &[0, 60, 61], false),
+    ];
+    for (intensity, crashes, gives_up) in counts {
         let case = Case {
-            name: format!("a second crash at {second_crash}"),
-            shape: tree(Strategy::OneForOne, 1, vec![actor(Permanent)]),
+            name: format!("{intensity} restarts, crashes at {crashes:?}"),
+            shape: tree(Strategy::OneForOne, intensity, vec![actor(Permanent)]),
             budget: Budget {
-                crashes: 2,
+                crashes: u32::try_from(crashes.len()).expect("a few crashes"),
                 ..Budget::default()
             },
             answers: vec![Answer::Restart],
         };
         let mut world = World::new(&case);
-        for at in [0, second_crash] {
+        for at in crashes {
             world = settled(&case, world);
-            world.now = at;
+            world.now = *at;
             world = world
                 .steps(&case)
                 .into_iter()

@@ -16,8 +16,7 @@ use super::{
     PhysicalTypeInventory, PhysicalVariantCase, PhysicalVariantDescriptor, PhysicalVariantGlue,
     PhysicalVariantId, PhysicalVectorDescriptor, PhysicalVectorGlue, PhysicalVectorId,
     PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot, ReleaseEffects, ResolvedTy, SemFunction,
-    SemModule, SemTerminator, StorageId, StorageOrigin, TypeInstanceKey, ValueId,
-    VerifiedPhysicalModule,
+    SemModule, SemTerminator, StorageId, StorageOrigin, ValueId, VerifiedPhysicalModule,
 };
 
 /// An immutable semantic input and its exact demanded physical types.
@@ -292,7 +291,12 @@ fn lower_physical_with_inventory(
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
     // The file table holds exactly the files attributed bodies index; the
-    // site table, each attributed body's terminator sites in that file.
+    // site table, each attributed body's terminator sites and each handler's reply.
+    let handlers: BTreeSet<_> = module
+        .actors
+        .iter()
+        .flat_map(|actor| actor.handlers.iter().map(|handler| handler.callable))
+        .collect();
     let mut fault_sites = BTreeSet::new();
     for function in &functions {
         let Some(attribution) = debug.functions.get(&function.callable) else {
@@ -308,6 +312,15 @@ fn lower_physical_with_inventory(
                     offset: site.offset,
                 });
             }
+        }
+        if let Some(offset) = attribution
+            .returned
+            .filter(|_| handlers.contains(&function.callable))
+        {
+            fault_sites.insert(hew_sir::SemSourceSite {
+                file: attribution.file,
+                offset,
+            });
         }
     }
     debug.fault_sites = fault_sites.into_iter().collect();
@@ -774,12 +787,9 @@ pub(crate) fn build_glue(
                 _ => return None,
             };
             Some((|| {
-                let facts = module
-                    .type_facts
-                    .get(&TypeInstanceKey(ty.clone()))
-                    .ok_or_else(|| {
-                        PhysicalError::new("callable environment lacks concrete type facts")
-                    })?;
+                let facts = module.type_facts.get(ty).ok_or_else(|| {
+                    PhysicalError::new("callable environment lacks concrete type facts")
+                })?;
                 if !matches!(
                     facts.clone,
                     CloneKind::None | CloneKind::DeepCopy | CloneKind::FieldWise
@@ -960,47 +970,46 @@ pub fn encoding_format(ty: &ResolvedTy) -> Option<EncodingFormat> {
 /// the verified concrete SIR module.
 #[must_use]
 pub fn physical_type_inventory(module: &SemModule) -> PhysicalTypeInventory {
-    let mut types = BTreeSet::new();
+    let mut inventory = PhysicalTypeInventory::default();
+    let mut collect = |ty: &ResolvedTy| collect_inventory_type(module, &mut inventory, ty);
     for actor in &module.actors {
-        types.insert(actor.handle_ty.clone());
-        types.insert(actor.state_ty.clone());
+        collect(&actor.handle_ty);
+        collect(&actor.state_ty);
     }
     for callable in &module.callables {
-        types.extend(
-            callable
-                .signature
-                .params
-                .iter()
-                .map(|parameter| parameter.ty.clone()),
-        );
-        types.insert(callable.signature.return_ty.clone());
+        for param in &callable.signature.params {
+            collect(&param.ty);
+        }
+        collect(&callable.signature.return_ty);
     }
     for function in &module.functions {
-        types.insert(function.return_ty.clone());
-        types.extend(function.params.iter().map(|parameter| parameter.ty.clone()));
-        types.extend(function.places.iter().map(|place| place.ty.clone()));
+        collect(&function.return_ty);
+        for param in &function.params {
+            collect(&param.ty);
+        }
+        for place in &function.places {
+            collect(&place.ty);
+        }
         for block in &function.blocks {
-            types.extend(block.args.iter().map(|argument| argument.ty.clone()));
+            for arg in &block.args {
+                collect(&arg.ty);
+            }
             for operation in block.operations() {
-                types.extend(operation.results.iter().map(|result| result.ty.clone()));
+                for result in &operation.results {
+                    collect(&result.ty);
+                }
             }
             if let Some(result) = terminator_result(&block.terminator) {
-                types.insert(result.ty.clone());
+                collect(&result.ty);
             }
             if let SemTerminator::WireCodec { plan, .. } = &block.terminator {
-                plan.visit_types(&mut |ty| {
-                    types.insert(ty.clone());
-                });
+                plan.visit_types(&mut collect);
             }
         }
     }
     for vtable in &module.vtables {
-        types.insert(vtable.dyn_ty.clone());
-        types.insert(vtable.concrete_ty.clone());
-    }
-    let mut inventory = PhysicalTypeInventory::default();
-    for ty in types {
-        collect_inventory_type(module, &mut inventory, &ty);
+        collect(&vtable.dyn_ty);
+        collect(&vtable.concrete_ty);
     }
     inventory
 }
@@ -1034,9 +1043,10 @@ fn collect_inventory_type(
 ) {
     use hew_sir::ManagedStorageShape as Shape;
 
-    if !inventory.types.insert(ty.clone()) {
+    if inventory.types.contains(ty) {
         return;
     }
+    inventory.types.insert(ty.clone());
     if collect_resource_type(module, inventory, ty)
         && !matches!(
             module.resources.get(ty),
@@ -1699,6 +1709,15 @@ fn function_attribution(
                 .push(binding);
         }
     }
+    // A handler has one state receiver and a closure one environment, so the
+    // field number alone names the place.
+    let field_place = |is_field: &dyn Fn(&hew_sir::PlaceOrigin) -> bool| {
+        function
+            .places
+            .iter()
+            .find(|place| is_field(&place.origin))
+            .map(|place| BindingTarget::Place(place.id))
+    };
     let mut locals = BTreeMap::new();
     for entry in storage {
         let target = match entry.origin {
@@ -1709,7 +1728,12 @@ fn function_attribution(
             StorageOrigin::Parameter(value)
             | StorageOrigin::Value(value)
             | StorageOrigin::BlockArgument(value) => Some(BindingTarget::Value(value)),
-            StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. } => None,
+            StorageOrigin::ActorState { field, .. } => {
+                field_place(&|origin| matches!(origin, hew_sir::PlaceOrigin::ActorState { field: candidate, .. } if *candidate == field))
+            }
+            StorageOrigin::Capture { field, .. } => {
+                field_place(&|origin| matches!(origin, hew_sir::PlaceOrigin::Capture { field: candidate, .. } if *candidate == field))
+            }
         };
         let Some(bindings) = target.and_then(|target| names.get(&target)) else {
             continue;
@@ -1750,6 +1774,14 @@ fn function_attribution(
         available: BTreeMap::new(),
         changes: BTreeMap::new(),
         sites,
+        returned: function
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator, SemTerminator::Return { .. }))
+            .filter_map(|block| debug.returned_site(&block.terminator_provenance))
+            .filter(|site| site.file == file)
+            .map(|site| site.offset)
+            .max(),
     }
 }
 

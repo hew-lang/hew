@@ -138,15 +138,6 @@ pub(crate) fn initialize(
             .and_then(|edit| edit.document_changes)
             .unwrap_or(false);
     }
-    if let Ok(mut supported) = server.diagnostic_refresh_supported.write() {
-        *supported = params
-            .capabilities
-            .workspace
-            .as_ref()
-            .and_then(|workspace| workspace.diagnostics.as_ref())
-            .and_then(|diagnostics| diagnostics.refresh_support)
-            .unwrap_or(false);
-    }
     if let Ok(mut supported) = server.inlay_hint_refresh_supported.write() {
         *supported = params
             .capabilities
@@ -321,7 +312,6 @@ pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDo
             .await;
     }
     drop(analysis);
-    server.refresh_pull_diagnostics().await;
 }
 
 #[cfg(test)]

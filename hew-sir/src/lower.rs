@@ -346,6 +346,18 @@ pub fn lower_analyzed_module_with_roots(
     facts: &TypeCheckOutput,
     roots: &[DefId],
 ) -> Result<LoweredModule, Vec<SirRootSelectionError>> {
+    Ok(lower_for_verification(analysis, facts, roots)?.into_lowered())
+}
+
+/// Lower resolved roots and retain the analysis behind lifetime refusals.
+///
+/// # Errors
+/// Returns declarations that cannot select a concrete body.
+pub fn lower_for_verification(
+    analysis: hew_hir::HirAnalysis<'_>,
+    facts: &TypeCheckOutput,
+    roots: &[DefId],
+) -> Result<crate::PendingModule, Vec<SirRootSelectionError>> {
     let module = analysis.module();
     let service = InstanceService::infer(module, facts, |service| {
         service.request_roots(roots)?;
@@ -370,18 +382,11 @@ pub fn lower_analyzed_module_with_roots(
         sweep_unreached_bodies(module, facts, &service, &debug)
     };
     let mut lowered = service.finish(debug);
-    if has_lifetime_refusal_candidates(&lowered.module) {
-        let checked = crate::verify::analyze_module_lifetimes(&lowered.module);
-        lowered.lifetime_refusals =
-            lifetime_refusals(&lowered.module, &lowered.module.debug, &checked)
-                .map(|(_, refusal)| refusal)
-                .collect();
-    }
     lowered.unreached_refusals = unreached_refusals;
-    Ok(lowered)
+    Ok(crate::PendingModule::new(lowered))
 }
 
-fn has_lifetime_refusal_candidates(module: &SemModule) -> bool {
+pub(crate) fn has_lifetime_refusal_candidates(module: &SemModule) -> bool {
     module
         .resources
         .values()
@@ -404,7 +409,7 @@ fn has_lifetime_refusal_candidates(module: &SemModule) -> bool {
         })
 }
 
-fn lifetime_refusals(
+pub(crate) fn lifetime_refusals(
     module: &SemModule,
     debug: &crate::SemDebugFacts,
     checked: &BTreeMap<CallableId, crate::CheckedFunction>,
@@ -434,7 +439,7 @@ fn sweep_unreached_bodies(
         defs.module(declaration)
             .is_some_and(|module| !defs.is_standard_library(module))
     };
-    let mut sweep = InstanceService::new(module, facts);
+    let mut sweep = None;
     let mut seeded = false;
     for declaration in ordinary.table.admissible_order.iter().copied() {
         if own(declaration)
@@ -443,6 +448,7 @@ fn sweep_unreached_bodies(
                 .monomorphic_by_declaration
                 .contains_key(&declaration)
         {
+            let sweep = sweep.get_or_insert_with(|| InstanceService::new(module, facts));
             if let Ok(id) = sweep.admit_monomorphic(declaration) {
                 sweep.callable_facts.opaque_entries.insert(id);
                 sweep.request_body(id);
@@ -472,11 +478,14 @@ fn sweep_unreached_bodies(
             args: Vec::new(),
             is_opaque: false,
         };
-        seeded |= sweep.require_actor(&handle).is_ok();
+        seeded |= sweep
+            .get_or_insert_with(|| InstanceService::new(module, facts))
+            .require_actor(&handle)
+            .is_ok();
     }
-    if !seeded {
+    let Some(mut sweep) = sweep.filter(|_| seeded) else {
         return Vec::new();
-    }
+    };
     sweep.lower_pending();
     let lowered: std::collections::HashSet<_> = ordinary
         .table
@@ -516,6 +525,12 @@ fn sweep_unreached_bodies(
 
 impl InstanceService<'_> {
     fn finish(self, debug: crate::SemDebugFacts) -> LoweredModule {
+        let mut counts = HashMap::new();
+        for (key, &callable) in &self.by_instance {
+            let (instances, failed) = counts.entry(key.template.declaration).or_insert((0, 0));
+            *instances += 1;
+            *failed += usize::from(self.state(callable) == Some(CallableState::Failed));
+        }
         let statuses = self
             .module
             .items
@@ -524,7 +539,7 @@ impl InstanceService<'_> {
                 HirItem::Function(function) => Some(SirSourceStatus {
                     declaration: function.declaration,
                     name: function.name.clone(),
-                    status: self.source_status(function),
+                    status: self.source_status(function, &counts),
                 }),
                 _ => None,
             })
@@ -538,18 +553,6 @@ impl InstanceService<'_> {
             lifetime_refusals: Vec::new(),
         }
     }
-}
-
-/// Deterministic SIR view of the HIR direct-call projection.
-///
-/// HIR owns the resolved direct-call projection. SIR assigns its private
-/// emitted namespace once from that projection; it never reconstructs a
-/// symbol from a declaration's presentation spelling.
-#[derive(Debug, Clone)]
-struct GenericTemplate<'a> {
-    function: &'a HirFn,
-    source_origin: FunctionSourceOrigin,
-    id: GenericTemplateId,
 }
 
 /// A canonical type substitution applied while lowering one concrete SIR
@@ -605,7 +608,9 @@ impl TypeSubstitution {
 #[derive(Debug, Clone)]
 struct CallableTable<'a> {
     callables: Vec<SemCallable>,
-    generic_templates: Vec<SemGenericTemplate>,
+    /// Headers exist only for templates with a requested specialization.
+    generic_templates: BTreeMap<GenericTemplateId, SemGenericTemplate>,
+    direct_symbols: HashMap<DefId, String>,
     root_unit_callables: Vec<CallableId>,
     entry_callable: Option<CallableId>,
     entry_exit_plan: Option<hew_types::EntryExitPlan>,
@@ -614,10 +619,10 @@ struct CallableTable<'a> {
     /// symbol reserved for it. A header is minted from this only when demand
     /// reaches the declaration; until then the declaration costs the module
     /// nothing — no signature, no shapes, no type-fact rows.
-    admissible: HashMap<DefId, AdmissibleFn<'a>>,
+    admissible: HashMap<DefId, &'a HirFn>,
     /// `admissible` in the deterministic order the coverage inventory walks.
     admissible_order: Vec<DefId>,
-    templates: HashMap<DefId, GenericTemplate<'a>>,
+    templates: HashMap<DefId, &'a HirFn>,
     functions_by_item: HashMap<hew_hir::ItemId, &'a HirFn>,
     /// Why a declaration was refused a SIR callable header, keyed by the
     /// declaration a call would name.
@@ -629,118 +634,45 @@ struct CallableTable<'a> {
     ineligible: HashMap<DefId, SirLoweringError>,
 }
 
-/// One monomorphic HIR function a resolved call may name, before SIR mints a
-/// header for it.
-#[derive(Debug, Clone)]
-struct AdmissibleFn<'a> {
-    function: &'a HirFn,
-    /// The emitted symbol reserved for this declaration by
-    /// [`CallableTable::from_hir`].
-    symbol: String,
-}
-
 impl<'a> CallableTable<'a> {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one deterministic HIR collection pass keeps monomorphic and generic callable admission auditable together"
-    )]
     fn from_hir(module: &'a HirModule) -> Self {
         let direct_symbols = hew_hir::dispatch::build_direct_call_symbol_index(&module.items);
         let mut pending = Vec::new();
         let mut ineligible = HashMap::new();
         let mut templates = HashMap::new();
-        let mut generic_templates = Vec::new();
+        let mut admissible = HashMap::new();
         let mut functions_by_item = HashMap::new();
         for item in &module.items {
             let HirItem::Function(function) = item else {
                 continue;
             };
             functions_by_item.insert(function.id, function);
-            let Some(symbol) = direct_symbols.get(&function.declaration) else {
-                ineligible.insert(
-                    function.declaration,
-                    format!(
-                        "HIR direct-call symbol index has no exact symbol for declaration `{}`",
-                        module.defs.path(function.declaration)
-                    )
-                    .into(),
-                );
-                continue;
-            };
-            // Every Hew body uses the private status ABI, including root `pub`
-            // functions. Reserve its exact emitted name here so a source name
-            // such as `open` cannot interpose a native C function. Instances
-            // and closures derive their symbols from this same authority.
-            let symbol = format!("__hew_fn_{symbol}");
-            if !function.type_params.is_empty() {
-                let signature = match generic_template_signature(function) {
-                    Ok(signature) => signature,
-                    Err(reason) => {
-                        ineligible.insert(function.declaration, reason);
-                        continue;
-                    }
-                };
-                let id = GenericTemplateId {
-                    declaration: function.declaration,
-                };
-                let source_origin = function_source_origin(module, function);
-                if templates.contains_key(&function.declaration) {
-                    ineligible.insert(
-                        function.declaration,
-                        format!(
-                            "duplicate generic HIR template declaration `{}` has no unambiguous SIR template authority",
-                            module.defs.path(function.declaration)
-                        ).into(),
-                    );
-                    continue;
-                }
-                templates.insert(
-                    function.declaration,
-                    GenericTemplate {
-                        function,
-                        source_origin: source_origin.clone(),
-                        id: id.clone(),
-                    },
-                );
-                generic_templates.push(SemGenericTemplate {
-                    id,
-                    function: function.id,
-                    symbol: symbol.clone(),
-                    source_origin,
-                    type_params: function.type_params.clone(),
-                    unconstrained_parameters: false,
-                    signature,
-                });
-                continue;
-            }
-            pending.push((function, symbol.clone()));
-        }
-        pending.sort_unstable_by(|(left, left_symbol), (right, right_symbol)| {
-            left.declaration
-                .cmp(&right.declaration)
-                .then_with(|| left_symbol.cmp(right_symbol))
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        // A signature — and the aggregate, variant and type-fact rows it drags
-        // in — is computed only when demand reaches the declaration. The
-        // prelude declares far more than any one program calls, and an
-        // uncalled declaration must not put its record shapes and collection
-        // glue into every module's inventory.
-        let mut admissible = HashMap::with_capacity(pending.len());
-        let mut admissible_order = Vec::with_capacity(pending.len());
-        for (function, symbol) in pending {
-            if admissible
-                .insert(function.declaration, AdmissibleFn { function, symbol })
-                .is_none()
+            if function.type_params.is_empty() {
+                pending.push(function);
+            } else if let Err(reason) = generic_template_admission(function) {
+                ineligible.insert(function.declaration, reason);
+            } else if let std::collections::hash_map::Entry::Vacant(slot) =
+                templates.entry(function.declaration)
             {
+                slot.insert(function);
+            } else {
+                ineligible.insert(function.declaration,format!(
+                    "duplicate generic HIR template declaration `{}` has no unambiguous SIR template authority",
+                    module.defs.path(function.declaration)
+                ).into());
+            }
+        }
+        pending.sort_unstable_by_key(|function| (function.declaration, function.id));
+        let mut admissible_order = Vec::with_capacity(pending.len());
+        for function in pending {
+            if admissible.insert(function.declaration, function).is_none() {
                 admissible_order.push(function.declaration);
             }
         }
-
-        generic_templates.sort_by(|left, right| left.id.cmp(&right.id));
         Self {
             callables: Vec::new(),
-            generic_templates,
+            direct_symbols,
+            generic_templates: BTreeMap::new(),
             root_unit_callables: Vec::new(),
             entry_callable: None,
             entry_exit_plan: module.entry_exit_plan.clone(),
@@ -851,11 +783,6 @@ struct InstanceService<'a> {
     offloads_by_declaration: HashMap<hew_types::DefId, crate::OffloadId>,
     entry_adapters: HashMap<CallableId, EntryAdapter>,
     test_entries: Vec<crate::SemTestEntry>,
-    /// Only template headers that back a requested concrete SIR instance are
-    /// emitted into the SIR module. HIR remains the authority for unselected
-    /// generic definitions, so SIR does not accumulate an unrelated second
-    /// template inventory.
-    used_templates: std::collections::HashSet<GenericTemplateId>,
     /// How many published aggregate shapes have already been scanned for a
     /// `#[resource]` record whose `close` body drop glue will call.
     scanned_record_closes: usize,
@@ -1403,24 +1330,24 @@ pub(crate) fn runtime_variant_tags(
     clippy::too_many_arguments,
     reason = "the projection reads every part of the module that names a type; grouping them would only rename the same list"
 )]
-fn project_type_facts(
+fn project_type_facts<'a>(
     checked: &TypeFactTable,
-    callables: &[SemCallable],
-    templates: &[SemGenericTemplate],
-    functions: &[SemFunction],
-    actors: &[crate::SemActor],
-    aggregate_shapes: &[SemAggregateShape],
-    variant_shapes: &[SemVariantShape],
-    vtables: &[crate::SemVtable],
-    value_capabilities: &BTreeMap<
+    callables: &'a [SemCallable],
+    templates: impl IntoIterator<Item = &'a SemGenericTemplate>,
+    functions: &'a [SemFunction],
+    actors: &'a [crate::SemActor],
+    aggregate_shapes: &'a [SemAggregateShape],
+    variant_shapes: &'a [SemVariantShape],
+    vtables: &'a [crate::SemVtable],
+    value_capabilities: &'a BTreeMap<
         (ResolvedTy, hew_types::ValueCapability),
         crate::SemValueMethodPlan,
     >,
 ) -> TypeFactTable {
-    let mut mentioned: Vec<ResolvedTy> = Vec::new();
+    let mut roots = BTreeSet::new();
     for actor in actors {
-        mentioned.push(actor.handle_ty.clone());
-        mentioned.push(actor.state_ty.clone());
+        roots.insert(&actor.handle_ty);
+        roots.insert(&actor.state_ty);
     }
     // A selected value capability is a module fact the verifier keys on, so the
     // projection is closed over it like every other. A body that registers a
@@ -1428,72 +1355,72 @@ fn project_type_facts(
     // without this the module fails verification for a missing row and the
     // internal diagnostic hides the body's real limitation.
     for (ty, _) in value_capabilities.keys() {
-        mentioned.push(ty.clone());
+        roots.insert(ty);
     }
-    let push_signature = |signature: &SemSignature, out: &mut Vec<ResolvedTy>| {
+    let push_signature = |signature: &'a SemSignature, out: &mut BTreeSet<&'a ResolvedTy>| {
         for param in &signature.params {
-            out.push(param.ty.clone());
+            out.insert(&param.ty);
         }
-        out.push(signature.return_ty.clone());
+        out.insert(&signature.return_ty);
     };
     for callable in callables {
-        push_signature(&callable.signature, &mut mentioned);
+        push_signature(&callable.signature, &mut roots);
     }
     for template in templates {
-        push_signature(&template.signature, &mut mentioned);
+        push_signature(&template.signature, &mut roots);
     }
     for function in functions {
-        mentioned.push(function.return_ty.clone());
+        roots.insert(&function.return_ty);
         for param in &function.params {
-            mentioned.push(param.ty.clone());
+            roots.insert(&param.ty);
         }
         for place in &function.places {
-            mentioned.push(place.ty.clone());
+            roots.insert(&place.ty);
         }
         for block in &function.blocks {
             for arg in &block.args {
-                mentioned.push(arg.ty.clone());
+                roots.insert(&arg.ty);
             }
             for op in &block.ops {
                 for result in &op.results {
-                    mentioned.push(result.ty.clone());
+                    roots.insert(&result.ty);
                 }
             }
         }
     }
     for vtable in vtables {
-        mentioned.push(vtable.dyn_ty.clone());
-        mentioned.push(vtable.concrete_ty.clone());
+        roots.insert(&vtable.dyn_ty);
+        roots.insert(&vtable.concrete_ty);
         for slot in &vtable.slots {
-            push_signature(&slot.signature, &mut mentioned);
+            push_signature(&slot.signature, &mut roots);
         }
     }
     for shape in aggregate_shapes {
-        mentioned.push(shape.aggregate_ty.clone());
-        mentioned.extend(shape.fields.iter().map(|field| field.ty.clone()));
+        roots.insert(&shape.aggregate_ty);
+        roots.extend(shape.fields.iter().map(|field| &field.ty));
     }
     for shape in variant_shapes {
-        mentioned.push(shape.enum_ty.clone());
-        mentioned.extend(
+        roots.insert(&shape.enum_ty);
+        roots.extend(
             shape
                 .variants
                 .iter()
                 .flat_map(|variant| variant.fields.iter())
-                .map(|field| field.ty.clone()),
+                .map(|field| &field.ty),
         );
     }
 
+    let mut mentioned: Vec<_> = roots.into_iter().cloned().collect();
     let mut projected = TypeFactTable::new();
     let mut seen: std::collections::BTreeSet<TypeInstanceKey> = std::collections::BTreeSet::new();
     while let Some(ty) = mentioned.pop() {
-        let key = TypeInstanceKey(ty.clone());
-        if !seen.insert(key.clone()) {
+        if !seen.insert(TypeInstanceKey(ty.clone())) {
             continue;
         }
-        if let Some(row) = checked.get(&key) {
-            projected.insert(key, *row);
-        }
         hew_types::push_type_components(&ty, &mut mentioned);
+        if let Some(row) = checked.get(&ty) {
+            projected.insert(TypeInstanceKey(ty), *row);
+        }
     }
     projected
 }
@@ -1593,9 +1520,8 @@ fn generic_template_admission(function: &HirFn) -> Result<(), SirLoweringError> 
     Ok(())
 }
 
-fn generic_template_signature(function: &HirFn) -> Result<SemSignature, SirLoweringError> {
-    generic_template_admission(function)?;
-    Ok(SemSignature {
+fn generic_template_signature(function: &HirFn) -> SemSignature {
+    SemSignature {
         failure_domain: function.failure_domain,
         params: function
             .params
@@ -1612,7 +1538,7 @@ fn generic_template_signature(function: &HirFn) -> Result<SemSignature, SirLower
             })
             .collect(),
         return_ty: function.return_ty.clone(),
-    })
+    }
 }
 
 fn callable_signature(
@@ -2182,41 +2108,6 @@ struct VariantBranch {
     block: BlockId,
     fields: Vec<BlockArg>,
     owned_live: BTreeMap<ValueId, ResolvedTy>,
-}
-
-/// Lower a unit expression transferred by an explicit `return`.
-///
-/// This is intentionally narrower than [`Builder::lower_discarded_expr`]. A
-/// standalone discarded expression is an ordinary effect position and stays
-/// read-only in the initial slice. A unit expression in `return` instead
-/// transfers control to the caller; HIR marks that transfer `Consume`, which
-/// is harmless for `Unit` but must not be rechecked as an ordinary operand use.
-fn lower_initial_unit_return(
-    builder: &mut Builder<'_, '_>,
-    expr: &HirExpr,
-) -> Result<(), SirLoweringError> {
-    let ty = builder.ty(&expr.ty);
-    if !matches!(expr.intent, IntentKind::Read | IntentKind::Consume) || ty != ResolvedTy::Unit {
-        return Err(format!(
-            "unit return value: HIR {:?} intent for `{}`; initial SIR admits only a read or a Unit transfer return",
-            expr.intent,
-            ty.user_facing()
-        ).into());
-    }
-    if matches!(expr.kind, HirExprKind::VarSelfMethodCall { .. }) {
-        return builder.lower_var_self_call(expr).map(|_| ());
-    }
-    if !matches!(
-        expr.kind,
-        HirExprKind::Call { .. } | HirExprKind::CallTraitMethodStatic { .. }
-    ) {
-        return Err(
-            "unit return values are initially supported only for a resolved direct call"
-                .to_string()
-                .into(),
-        );
-    }
-    builder.lower_call(expr, false).map(|_| ())
 }
 
 /// Builder-only block state.

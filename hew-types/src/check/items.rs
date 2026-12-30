@@ -1420,7 +1420,8 @@ impl Checker {
     /// Impl methods are registered under qualified names (e.g. `Connection::close`)
     /// but `FnDecl::name` is bare (e.g. `close`). Using the qualified name prevents
     /// collisions with builtins or inlined functions from other modules.
-    pub(super) fn check_function_as(&mut self, fd: &FnDecl, fn_name: &str) {
+    /// Check a function and return the type its body was given.
+    pub(super) fn check_function_as(&mut self, fd: &FnDecl, fn_name: &str) -> Ty {
         let declaration = self
             .checking_declaration
             .or_else(|| self.lookup_declaration(fn_name))
@@ -1449,7 +1450,7 @@ impl Checker {
             self.effect_graph.bodies.entry(body).or_default();
         }
         let previous_declaration = std::mem::replace(&mut self.checking_declaration, declaration);
-        self.check_function_body_as(fd, fn_name);
+        let body_ty = self.check_function_body_as(fd, fn_name);
         if matches!(fd.return_type, Some((TypeExpr::Infer, _))) {
             self.resolve_inferred_call_returns();
         }
@@ -1473,13 +1474,14 @@ impl Checker {
         }
         self.effect_graph.current_body = previous;
         self.effect_graph.enclosing_interceptor = previous_interceptor;
+        body_ty
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "keeps function environment setup, body checking and restoration together"
     )]
-    fn check_function_body_as(&mut self, fd: &FnDecl, fn_name: &str) {
+    fn check_function_body_as(&mut self, fd: &FnDecl, fn_name: &str) -> Ty {
         if !fd
             .attributes
             .iter()
@@ -1503,7 +1505,7 @@ impl Checker {
         // catalog. Skip body type-checking entirely — the signature was already
         // registered by `register_fn_sig_with_name`.
         if fd.intrinsic.is_some() {
-            return;
+            return Ty::Never;
         }
         let prev_function = self.current_function.take();
         self.current_function = Some(fn_name.to_string());
@@ -1647,6 +1649,7 @@ impl Checker {
         self.emit_scope_warnings();
         self.var_self_receiver = prev_var_self_receiver;
         self.machine_body_owner = prev_machine_body_owner;
+        actual
     }
 
     /// The failure edge `fd` declares. A failing generator's edge is its
@@ -2096,6 +2099,9 @@ impl Checker {
     /// (`state-drop-unconditional-projected-leaf-is-borrow`). The escape hatch
     /// is re-initialization, which the assignment path already discharges.
     ///
+    /// `body_ty` is the body's type. When it says nothing reaches the end, only
+    /// the body's `return`s and `?`s leave it, and each was checked in place.
+    ///
     /// Call sites run this AFTER popping any parameter scope, so a parameter
     /// that shadows a field name cannot be mistaken for the field.
     ///
@@ -2107,11 +2113,14 @@ impl Checker {
         &mut self,
         fields: &[FieldDecl],
         consumer: Option<&str>,
+        body_ty: &Ty,
     ) {
         if let Some(consumer) = consumer {
             self.record_consumed_actor_state(fields, consumer);
         }
-        self.report_actor_state_holes(None);
+        if !Self::arm_skips_join(body_ty) {
+            self.report_actor_state_holes(None);
+        }
     }
 
     /// The state this body keeps for the actor's next message: the actor's
@@ -2621,7 +2630,7 @@ impl Checker {
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = prev_function;
         self.env.pop_scope(); // params scope
-        self.reject_unplugged_actor_state_fields(fields, Some("init"));
+        self.reject_unplugged_actor_state_fields(fields, Some("init"), &body_ty);
         self.env.pop_scope(); // fields scope
     }
 
@@ -2698,13 +2707,13 @@ impl Checker {
         self.bind_actor_fields(fields);
 
         self.current_return_type = Some(Ty::Unit);
-        self.check_block(&hook.body, None);
+        let body_ty = self.check_block(&hook.body, None);
         self.current_return_type = None;
         self.in_actor_handler_context = prev_actor_handler_context;
 
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = prev_function;
-        self.reject_unplugged_actor_state_fields(fields, Some(hook.name.name.as_str()));
+        self.reject_unplugged_actor_state_fields(fields, Some(hook.name.name.as_str()), &body_ty);
         self.env.pop_scope();
     }
 
@@ -2864,7 +2873,7 @@ impl Checker {
         self.current_return_type = Some(return_ty.clone());
         let block_expected =
             (!matches!(self.subst.resolve(&return_ty), Ty::Error)).then_some(&return_ty);
-        let _body_ty = self.check_block(&hook.body, block_expected);
+        let body_ty = self.check_block(&hook.body, block_expected);
         self.record_scope_cleanup_effects();
         self.effect_graph.current_body = previous_effect_body;
         self.crash_hook_consumed_fields.clear();
@@ -2872,7 +2881,7 @@ impl Checker {
         self.in_actor_handler_context = prev_actor_handler_context;
 
         self.current_function = prev_function;
-        self.reject_unplugged_actor_state_fields(fields, None);
+        self.reject_unplugged_actor_state_fields(fields, None, &body_ty);
         self.env.pop_scope();
     }
 
@@ -2965,13 +2974,13 @@ impl Checker {
         }
 
         self.current_return_type = Some(Ty::Unit);
-        let _body_ty = self.check_block(&hook.body, None);
+        let body_ty = self.check_block(&hook.body, None);
         self.current_return_type = None;
         self.in_actor_handler_context = prev_actor_handler_context;
 
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = prev_function;
-        self.reject_unplugged_actor_state_fields(fields, Some(hook.name.name.as_str()));
+        self.reject_unplugged_actor_state_fields(fields, Some(hook.name.name.as_str()), &body_ty);
         self.env.pop_scope();
     }
 
@@ -3045,12 +3054,12 @@ impl Checker {
             self.record_local_resolution(p.name, &p.name_span);
         }
         self.current_return_type = Some(Ty::Unit);
-        let _body_ty = self.check_block(&hook.body, None);
+        let body_ty = self.check_block(&hook.body, None);
         self.current_return_type = None;
         self.in_actor_handler_context = prev_actor_handler_context;
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = prev_function;
-        self.reject_unplugged_actor_state_fields(fields, Some(hook.name.name.as_str()));
+        self.reject_unplugged_actor_state_fields(fields, Some(hook.name.name.as_str()), &body_ty);
         self.env.pop_scope();
     }
 
@@ -3434,7 +3443,7 @@ impl Checker {
             self.generic_ctx.pop();
         }
         self.env.pop_scope(); // params scope
-        self.reject_unplugged_actor_state_fields(fields, Some(rf.name.name.as_str()));
+        self.reject_unplugged_actor_state_fields(fields, Some(rf.name.name.as_str()), &actual);
         self.env.pop_scope(); // fields scope
     }
 

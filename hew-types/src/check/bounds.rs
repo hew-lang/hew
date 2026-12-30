@@ -108,6 +108,10 @@ impl Checker {
             if let Some(trait_ref) = self.resolve_written_bound(subject.spelling, bound) {
                 bounds.push(subject.id, trait_ref.clone());
                 resolved.push((subject.id, trait_ref, bound));
+            } else if let Some((_, span)) = bound.path.segments.last() {
+                self.diagnostic_sites
+                    .unknown_bounds
+                    .insert(subject.id, (self.current_module.clone(), span.clone()));
             }
         }
         self.current_type_param_bounds.push(bounds);
@@ -1938,13 +1942,8 @@ impl Checker {
             Some(MarkerTrait::Send) => return self.type_is_send(ty),
             Some(MarkerTrait::Eq) if !ty.has_type_parameters() => {
                 let ty = self.normalize_for_use(ty).materialize_literal_defaults();
-                return Self::selected_eq_available(
-                    &mut TypeFactService::new(
-                        self.type_fact_context_with_selection(),
-                        BTreeMap::new(),
-                    ),
-                    &ty,
-                );
+                return ResolvedTy::from_ty(&ty)
+                    .is_ok_and(|ty| self.has_value_capability(&ty, crate::ValueCapability::Eq));
             }
             _ => {}
         }

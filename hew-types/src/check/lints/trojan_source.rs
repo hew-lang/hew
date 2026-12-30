@@ -23,6 +23,25 @@ use super::{LintCtx, LintId, LintLevels};
 
 /// Entry point: scan all comments in `source` and flag invisible codepoints.
 pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, source: &str, out: &mut Vec<TypeError>) {
+    let local;
+    let findings = if let Some(scans) = ctx.checker.lint_sources.scans(ctx.source_module) {
+        scans.comments.get_or_init(|| scan(source))
+    } else {
+        local = scan(source);
+        &local
+    };
+    for (span, c) in findings {
+        let kind = if is_bidi_reorder_control(*c) {
+            Kind::TEXT_DIRECTION
+        } else {
+            Kind::INVISIBLE
+        };
+        emit(ctx, levels, &kind, span, *c, out);
+    }
+}
+
+fn scan(source: &str) -> Vec<(Span, char)> {
+    let mut findings = Vec::new();
     for comment in hew_parser::fmt::extract_comments(source, true) {
         for (offset, c) in comment.text.char_indices() {
             if c.is_ascii() {
@@ -30,13 +49,12 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, source: &str, out: &mut 
             }
 
             let span = comment.span.start + offset..comment.span.start + offset + c.len_utf8();
-            if is_bidi_reorder_control(c) {
-                emit(ctx, levels, &Kind::TEXT_DIRECTION, &span, c, out);
-            } else if !hew_parser::fmt::is_printable_non_ascii(c) {
-                emit(ctx, levels, &Kind::INVISIBLE, &span, c, out);
+            if is_bidi_reorder_control(c) || !hew_parser::fmt::is_printable_non_ascii(c) {
+                findings.push((span, c));
             }
         }
     }
+    findings
 }
 
 /// The two comment lint tiers this pass emits, bundled because `id`,

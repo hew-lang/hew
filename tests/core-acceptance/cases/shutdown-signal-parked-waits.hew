@@ -1,5 +1,6 @@
 // A termination request that arrives while main is parked on a child's exit
-// leaves that wait running.
+// leaves that wait running when main takes part in the stop, as one that has
+// opened a signal stream does.
 import std.os;
 import std.process;
 
@@ -10,6 +11,8 @@ actor Counter {
 }
 
 fn main() {
+    let stop = os.shutdown_signal();
+    stop.close();
     let counter = spawn Counter;
     let _ = counter.bump();
     let signaller = process.start(process.command("sh", ["-c", f"kill -TERM {os.pid()}; exit 4"])).expect("start");

@@ -15,7 +15,12 @@ use crate::compile_time;
 /// the driver this set instead of running a frontend of their own.
 #[derive(Debug, Clone)]
 pub struct SourceSet {
-    sources: BTreeMap<PathBuf, SourceContent>,
+    pub(crate) sources: BTreeMap<PathBuf, SourceContent>,
+    // A caller's candidate is never consulted by a read. Admission selects
+    // the matching library after applying the root document override.
+    pub(crate) embedded: Option<Arc<crate::checked_std::Embedded>>,
+    pub(crate) retained_std: Option<Arc<crate::CheckedStd>>,
+    pub(crate) standard: Option<Arc<crate::CheckedStd>>,
     /// One context world for compiler-prepared syntax retained across live inputs.
     pub(crate) prepared_expansions: Arc<hew_parser::macro_syntax::ExpansionMap>,
     pub(crate) filesystem: bool,
@@ -29,6 +34,9 @@ impl Default for SourceSet {
     fn default() -> Self {
         Self {
             sources: BTreeMap::new(),
+            embedded: None,
+            retained_std: None,
+            standard: None,
             prepared_expansions: Arc::default(),
             filesystem: true,
             reads: Arc::default(),
@@ -39,7 +47,7 @@ impl Default for SourceSet {
 }
 
 #[derive(Debug, Clone)]
-enum SourceContent {
+pub(crate) enum SourceContent {
     Text(Arc<str>),
     Bytes(Arc<[u8]>),
     Prepared {
@@ -81,6 +89,9 @@ impl SourceSet {
     pub(crate) fn for_frontend(&self) -> Self {
         Self {
             sources: self.sources.clone(),
+            embedded: self.embedded.clone(),
+            retained_std: None,
+            standard: None,
             prepared_expansions: Arc::clone(&self.prepared_expansions),
             filesystem: self.filesystem,
             reads: Arc::default(),
@@ -89,7 +100,7 @@ impl SourceSet {
         }
     }
 
-    fn input_identity(&self, path: &Path) -> PathBuf {
+    pub(crate) fn input_identity(&self, path: &Path) -> PathBuf {
         if self.filesystem {
             buffer_identity(path).unwrap_or_else(|| path.to_path_buf())
         } else {
@@ -113,7 +124,10 @@ impl SourceSet {
             .lock()
             .expect("source input table poisoned")
             .insert(identity.clone(), None);
-        let content = if let Some(content) = self.content(path) {
+        let standard = self.std_file(&identity);
+        let content = if let Some(file) = standard {
+            SourceContent::Text(Arc::clone(&file.source))
+        } else if let Some(content) = self.content(path) {
             content.clone()
         } else if self.filesystem {
             let bytes = std::fs::read(path)?;
@@ -131,7 +145,9 @@ impl SourceSet {
                 "compilation input was not supplied",
             ));
         };
-        let fingerprint = source_fingerprint(content.bytes());
+        let digest = || source_fingerprint(content.bytes());
+        let fingerprint =
+            standard.map_or_else(digest, |file| file.fingerprint.get_or_init(digest).clone());
         self.reads
             .lock()
             .expect("source input table poisoned")
@@ -214,6 +230,7 @@ impl SourceSet {
 
     /// Mutating an admitted clone begins a new provider, preserving the old run.
     fn leave_admission(&mut self) {
+        self.standard = None;
         if self.admitted.take().is_some() {
             self.reads = Arc::default();
             self.dependency_roots = Arc::default();
@@ -294,7 +311,7 @@ impl SourceSet {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.sources.is_empty()
+        self.sources.is_empty() && self.embedded.is_none()
     }
 
     fn contains(&self, path: &Path) -> bool {
@@ -312,10 +329,13 @@ impl SourceSet {
             // Document keys are normalized on insertion. All descendants of
             // a directory are adjacent, so a peer lookup stays local.
             let dir = compile_time::normalize(dir);
-            return self
-                .sources
-                .range(dir.clone()..)
-                .take_while(|(path, _)| path.starts_with(&dir))
+            return std::iter::once(&self.sources)
+                .chain(self.embedded.iter().map(|embedded| &embedded.files))
+                .flat_map(|files| {
+                    files
+                        .range(dir.clone()..)
+                        .take_while(|(path, _)| path.starts_with(&dir))
+                })
                 .filter(|(path, _)| path.parent() == Some(&dir))
                 .map(|(path, _)| path.clone())
                 .collect();
@@ -388,11 +408,14 @@ impl SourceSet {
                 };
             }
         }
+        if let Some(file) = self.std_file(&self.input_identity(path)) {
+            return file.parse().root_parse();
+        }
         hew_parser::parse(source)
     }
 
     fn content(&self, path: &Path) -> Option<&SourceContent> {
-        if self.sources.is_empty() {
+        if self.is_empty() {
             return None;
         }
         if let Some(source) = self.sources.get(path) {
@@ -402,11 +425,12 @@ impl SourceSet {
             let path = compile_time::normalize(path);
             // Includes are rooted at the virtual workspace. The directory
             // where the host process happens to run has no such meaning.
-            return self.sources.get(&path).or_else(|| {
-                path.strip_prefix("/")
-                    .ok()
-                    .and_then(|relative| self.sources.get(relative))
-            });
+            let lookup = |path: &Path| {
+                self.sources
+                    .get(path)
+                    .or_else(|| self.embedded.as_ref()?.files.get(path))
+            };
+            return lookup(&path).or_else(|| lookup(path.strip_prefix("/").ok()?));
         }
         if let Some(source) = buffer_identity(path).and_then(|path| self.sources.get(&path)) {
             return Some(source);

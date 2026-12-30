@@ -320,6 +320,8 @@ impl InstanceService<'_> {
             down: None,
             methods: Vec::new(),
             method_fields: std::collections::BTreeMap::new(),
+            emptied_on_failure: std::collections::BTreeMap::new(),
+            emptied_before_crash: Vec::new(),
             handlers: Vec::new(),
             service_contract: None,
             mailbox_dynamic: source.mailbox_bounds.is_some(),
@@ -408,6 +410,7 @@ impl InstanceService<'_> {
                 &hook.params,
                 return_ty,
                 &hook.body,
+                &hook.span,
                 &format!("hook_{}", hook.name),
                 matches!(hook.kind, hew_hir::HirLifecycleHookKind::Crash),
                 None,
@@ -418,7 +421,12 @@ impl InstanceService<'_> {
                 }
                 hew_hir::HirLifecycleHookKind::Stop => self.actors[id.0 as usize].stop.push(body),
                 hew_hir::HirLifecycleHookKind::Crash => {
-                    self.actors[id.0 as usize].crash = Some(body);
+                    let emptied = self
+                        .passing
+                        .emptied_before_crash(hook.declaration, &substitution.args);
+                    let actor = &mut self.actors[id.0 as usize];
+                    actor.crash = Some(body);
+                    actor.emptied_before_crash = emptied;
                 }
                 hew_hir::HirLifecycleHookKind::Link => self.actors[id.0 as usize].exit = Some(body),
                 hew_hir::HirLifecycleHookKind::Down => self.actors[id.0 as usize].down = Some(body),
@@ -443,6 +451,7 @@ impl InstanceService<'_> {
                 &init.params,
                 ResolvedTy::Unit,
                 &init.body,
+                &init.span,
                 "init",
                 true,
                 None,
@@ -464,20 +473,19 @@ impl InstanceService<'_> {
                 &method.params,
                 substitution.apply(&method.return_ty),
                 &method.body,
+                &method.span,
                 &format!("method_{}", method.name),
                 source.protocol_descriptor.interceptor == Some(method.declaration),
                 None,
             )?;
             // Internal calls select a method from this actor's descriptor;
             // generic actor instances never overwrite a declaration-wide row.
-            let actor = &mut self.actors[id.0 as usize];
-            actor.methods.push(body);
             // An interceptor may forward the whole state to the next handler.
-            if source.protocol_descriptor.interceptor != Some(method.declaration) {
-                if let Some(fields) = &method.state_inputs {
-                    actor.method_fields.insert(body, fields.clone());
-                }
-            }
+            let fields = method
+                .state_inputs
+                .as_ref()
+                .filter(|_| source.protocol_descriptor.interceptor != Some(method.declaration));
+            self.actors[id.0 as usize].add_method(body, fields);
         }
         self.register_actor_handlers(id, source, substitution)?;
         self.weave_actor_interceptor(id, source, substitution)
@@ -562,6 +570,7 @@ impl InstanceService<'_> {
                 &handler.params,
                 return_ty.clone(),
                 &handler.body,
+                &handler.span,
                 &row.symbol,
                 true,
                 sink.as_ref(),
@@ -725,13 +734,14 @@ impl InstanceService<'_> {
             &method.params,
             substitution.apply(&method.return_ty),
             &method.body,
+            &method.span,
             &symbol,
             false,
             None,
         )?;
         self.table.callables[body.0 as usize].instance =
             CallableInstance::ActorMember { type_args };
-        self.actors[actor.0 as usize].methods.push(body);
+        self.actors[actor.0 as usize].add_method(body, method.state_inputs.as_ref());
         Ok(self.callable(body).cloned())
     }
 
@@ -749,6 +759,7 @@ impl InstanceService<'_> {
         params: &[HirBinding],
         return_ty: ResolvedTy,
         body: &HirBlock,
+        declared: &hew_parser::ast::Span,
         symbol: &str,
         transfers_arguments: bool,
         implicit_owned: Option<&ResolvedTy>,
@@ -765,7 +776,7 @@ impl InstanceService<'_> {
             terminal_receiver: None,
             return_ty: return_ty.clone(),
             body: body.clone(),
-            span: body.span.clone(),
+            span: declared.clone(),
             is_generator: false,
             intrinsic_id: None,
         };
@@ -843,6 +854,12 @@ impl InstanceService<'_> {
         self.states.push(CallableState::Unreached);
         self.statuses.push(None);
         self.apply_passing(id, &substitution.args);
+        if let Some(fields) = self.passing.emptied_state(declaration, &substitution.args) {
+            let fields = fields.to_vec();
+            self.actors[actor.0 as usize]
+                .emptied_on_failure
+                .insert(id, fields);
+        }
         self.request_body(id);
         Ok(id)
     }
@@ -2207,6 +2224,14 @@ impl Builder<'_, '_> {
                 origin: binding.origin,
             });
             self.binding_declarations.insert(binding.id, declaration);
+            if descriptor.crash == Some(self.callable.id)
+                && descriptor
+                    .emptied_before_crash
+                    .iter()
+                    .any(|&emptied| emptied as usize == index)
+            {
+                self.seats.maybe_empty.insert(place);
+            }
             // The actor owns these seats beyond this body's lexical scope.
             // No EndLifetime or implicit extraction belongs to the handler.
         }

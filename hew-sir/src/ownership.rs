@@ -89,7 +89,7 @@ pub fn aggregate_field_recipes(
     aggregate_field_types(shape, aggregate_ty, shapes)?
         .into_iter()
         .map(|ty| {
-            let row = facts.get(&TypeInstanceKey(ty.clone())).ok_or_else(|| {
+            let row = facts.get(&ty).ok_or_else(|| {
                 format!(
                     "aggregate field `{}` has no concrete type-fact row",
                     ty.user_facing()
@@ -168,7 +168,7 @@ pub fn variant_field_recipes(
     variant_field_types(shape, variant, enum_ty, shapes)?
         .into_iter()
         .map(|ty| {
-            let row = facts.get(&TypeInstanceKey(ty.clone())).ok_or_else(|| {
+            let row = facts.get(&ty).ok_or_else(|| {
                 format!(
                     "variant field `{}` has no concrete type-fact row",
                     ty.user_facing()
@@ -244,7 +244,7 @@ impl OwnKind {
     /// happen through `hew_types::TypeFactService` before a value is built.
     pub fn of_ty(ty: &ResolvedTy, facts: &TypeFactTable) -> Result<Self, String> {
         facts
-            .get(&TypeInstanceKey(ty.clone()))
+            .get(ty)
             .map(|row| Self::of_class(row.class))
             .ok_or_else(|| {
                 format!(

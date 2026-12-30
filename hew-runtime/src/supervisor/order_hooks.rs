@@ -24,6 +24,8 @@ pub(crate) enum Point {
     /// This supervisor's tree admitted a set member that has yet to be told its
     /// place.
     MemberAdmitted,
+    /// A set member may run, and what its joining left to do is not yet done.
+    MemberReleased,
     /// The last pin of this closing supervisor was released; the edge that
     /// says so is not yet raised.
     PinsDrained,

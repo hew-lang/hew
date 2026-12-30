@@ -195,10 +195,12 @@ pub(crate) fn run_pipeline(
         )
         .map_err(|error| CodegenError::Llvm(format!("{pipeline} pass pipeline failed: {error}")))?;
     unsafe extern "C" {
+        fn hewLLVMOrderDebugBlocks(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMStabilizeDebugFrameLocations(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMHomeRampFrameAddresses(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMDescribeRampArguments(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
         fn hewLLVMMarkCoroutineDestroyParts(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
+        fn hewLLVMReferToHomedLocals(module: inkwell::llvm_sys::prelude::LLVMModuleRef);
     }
     // SAFETY: the shim replaces only the subprograms and debug locations of
     // coroutine destroy parts in this live module.
@@ -208,6 +210,8 @@ pub(crate) fn run_pipeline(
     // Optimized code is never changed by debug information (D2), so it keeps
     // LLVM's own value locations.
     if level == OptLevel::O0 {
+        // SAFETY: the shim only changes the order of blocks within each body.
+        unsafe { hewLLVMOrderDebugBlocks(module.as_mut_ptr()) };
         // SAFETY: the shim only updates debug records and their pointer
         // storage in this live module, after coroutine splitting has selected
         // frame addresses.
@@ -217,6 +221,8 @@ pub(crate) fn run_pipeline(
         unsafe { hewLLVMHomeRampFrameAddresses(module.as_mut_ptr()) };
         // SAFETY: as above; the shim adds one record per ramp parameter home.
         unsafe { hewLLVMDescribeRampArguments(module.as_mut_ptr()) };
+        // SAFETY: the shim only changes how CodeView describes a local.
+        unsafe { hewLLVMReferToHomedLocals(module.as_mut_ptr()) };
     }
     crate::physical::verify_bounded(module).map_err(|error| match error {
         CodegenError::LlvmVerify(message) => {

@@ -247,7 +247,7 @@ impl DependencyAnalysisCache {
                 self.seeds.remove(0);
             }
             self.seeds.push(std::sync::Arc::new(DependencySeed {
-                lookup_footprint: dependency_lookup_footprint(&key),
+                lookup_footprint: dependency_lookup_footprint(&key, &checker.lint_sources),
                 normalized_program,
                 key,
                 // An invalid dependency cannot seed a checker. Remember that
@@ -453,7 +453,7 @@ fn dependency_program(
     let graph = dependencies.module_graph.as_mut()?;
     let original_root = graph.root.clone();
     let mut root = graph.modules.remove(&original_root)?;
-    root.items.clear();
+    root.items = std::sync::Arc::default();
     root.imports.clear();
     root.source_paths.clear();
     root.doc = None;
@@ -569,7 +569,10 @@ fn root_registration_is_independent(
     })
 }
 
-fn dependency_lookup_footprint(key: &DependencyKey) -> std::collections::HashSet<String> {
+fn dependency_lookup_footprint(
+    key: &DependencyKey,
+    sources: &super::LintSources,
+) -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
     for (routing, source, _filename) in &key.sources {
         let mut declaration_names = Vec::new();
@@ -603,19 +606,36 @@ fn dependency_lookup_footprint(key: &DependencyKey) -> std::collections::HashSet
         // Identifiers outside declaration-name tokens conservatively include
         // dependency lookups. The compiler lexer preserves Unicode identity
         // and skips comment/literal contents, which cannot bind a root name.
-        for (token, span) in hew_lexer::lex(source) {
-            if let hew_lexer::Token::Identifier(name) = token {
-                if !declaration_names
-                    .iter()
-                    .any(|decl| decl.start == span.start && decl.end == span.end)
-                {
-                    names.insert(name.to_string());
-                }
-            } else if let hew_lexer::Token::InterpolatedString(text) = token {
-                collect_interpolated_identifiers(text, &mut names);
+        let local;
+        let tokens = if let Some(scans) = sources.scans(Some(routing)) {
+            scans.identifiers.get_or_init(|| identifiers(source))
+        } else {
+            local = identifiers(source);
+            &local
+        };
+        for (name, span) in tokens {
+            if span
+                .as_ref()
+                .is_none_or(|span| !declaration_names.contains(span))
+            {
+                names.insert(name.clone());
             }
         }
     }
+    names
+}
+
+fn identifiers(source: &str) -> Vec<(String, Option<hew_parser::ast::Span>)> {
+    let mut names = Vec::new();
+    let mut interpolated = std::collections::HashSet::new();
+    for (token, span) in hew_lexer::lex(source) {
+        if let hew_lexer::Token::Identifier(name) = token {
+            names.push((name.to_string(), Some(span.start..span.end)));
+        } else if let hew_lexer::Token::InterpolatedString(text) = token {
+            collect_interpolated_identifiers(text, &mut interpolated);
+        }
+    }
+    names.extend(interpolated.into_iter().map(|name| (name, None)));
     names
 }
 

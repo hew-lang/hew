@@ -19,13 +19,21 @@ use hew_parser::ast::WireMetadata;
 
 #[derive(Debug)]
 pub(in crate::check) struct CachedStdlibReceiverModule {
-    extra_types: Vec<(usize, Spanned<Item>)>,
-    impl_items: Vec<(usize, Spanned<Item>)>,
+    items: std::sync::Arc<Vec<Spanned<Item>>>,
+    extra_types: Vec<usize>,
+    impl_items: Vec<usize>,
 }
 
 impl CachedStdlibReceiverModule {
+    fn selected<'a>(
+        &'a self,
+        ordinals: &'a [usize],
+    ) -> impl Iterator<Item = (usize, &'a Spanned<Item>)> {
+        ordinals.iter().map(|&index| (index, &self.items[index]))
+    }
+
     pub(super) fn from_items(
-        items: &[Spanned<Item>],
+        items: std::sync::Arc<Vec<Spanned<Item>>>,
         receiver_names: &[&str],
         extra_type_names: &[&str],
     ) -> Self {
@@ -41,7 +49,7 @@ impl CachedStdlibReceiverModule {
                         Item::TypeDecl(td) if extra_type_names.contains(&td.name.name.as_str())
                     )
                 })
-                .map(|(ordinal, spanned)| (ordinal, spanned.clone()))
+                .map(|(ordinal, _)| ordinal)
                 .collect()
         };
         let impl_items = items
@@ -61,9 +69,10 @@ impl CachedStdlibReceiverModule {
                         .any(|receiver| ident.name.as_str() == *receiver)
                 })
             })
-            .map(|(ordinal, spanned)| (ordinal, spanned.clone()))
+            .map(|(ordinal, _)| ordinal)
             .collect();
         Self {
+            items,
             extra_types,
             impl_items,
         }
@@ -85,7 +94,7 @@ impl CachedStdlibReceiverModule {
             return None;
         }
         Some(Self::from_items(
-            &parsed.program.items,
+            parsed.program.items.into(),
             receiver_names,
             extra_type_names,
         ))
@@ -240,9 +249,9 @@ impl Checker {
             if has_source_declarations {
                 self.declare_minted_items_in_scope(&files, identity_module);
             }
-            for (item_ordinal, (item, span)) in &cached.extra_types {
+            for (item_ordinal, (item, span)) in cached.selected(&cached.extra_types) {
                 let file = item_sources
-                    .get(*item_ordinal)
+                    .get(item_ordinal)
                     .and_then(|source| self.defs.module_for_source(source))
                     .unwrap_or(identity_module);
                 if self.item_needs_mint_in_scope(identity_module, item) {
@@ -250,7 +259,7 @@ impl Checker {
                         Some(file),
                         Some(identity_module),
                         crate::check::NominalNamespace::Owned,
-                        *item_ordinal,
+                        item_ordinal,
                         item,
                         span,
                     );
@@ -267,9 +276,9 @@ impl Checker {
                 self.local_type_defs.insert((*name).to_string());
                 self.source_type_defs.insert((*name).to_string());
             }
-            for (item_ordinal, (item, _)) in &cached.extra_types {
-                self.current_item_ordinal = *item_ordinal;
-                self.current_item_source = item_sources.get(*item_ordinal).cloned();
+            for (item_ordinal, (item, _)) in cached.selected(&cached.extra_types) {
+                self.current_item_ordinal = item_ordinal;
+                self.current_item_source = item_sources.get(item_ordinal).cloned();
                 self.current_module_idx = self
                     .current_item_source
                     .as_ref()
@@ -302,16 +311,16 @@ impl Checker {
             self.register_stdlib_hew_item_bodies_with_ordinals(
                 module_short,
                 &module_full_path,
-                &cached.impl_items,
+                &cached.selected(&cached.impl_items).collect::<Vec<_>>(),
                 StdlibBarePublication::Prelude,
             );
         }
     }
 
     pub(super) fn register_embedded_regex_module(&mut self) {
-        static EMBEDDED_REGEX_ITEMS: std::sync::OnceLock<Option<Vec<Spanned<Item>>>> =
-            std::sync::OnceLock::new();
-        let Some(items) = EMBEDDED_REGEX_ITEMS
+        let embedded = std::sync::Arc::clone(&self.embedded_prelude);
+        let Some(items) = embedded
+            .regex
             .get_or_init(|| {
                 let parsed =
                     hew_parser::parse(include_str!("../../../../std/text/regex/regex.hew"));
@@ -707,8 +716,7 @@ impl Checker {
         items: &[Spanned<Item>],
         import_spec: StdlibBarePublication<'_>,
     ) {
-        let ordinal_items: Vec<(usize, Spanned<Item>)> =
-            items.iter().cloned().enumerate().collect();
+        let ordinal_items: Vec<_> = items.iter().enumerate().collect();
         self.register_stdlib_hew_item_bodies_with_ordinals(
             module_short,
             module_full_path,
@@ -721,11 +729,11 @@ impl Checker {
         clippy::too_many_lines,
         reason = "multi-pass registration loop with local_type_defs scoping"
     )]
-    fn register_stdlib_hew_item_bodies_with_ordinals(
+    pub(super) fn register_stdlib_hew_item_bodies_with_ordinals(
         &mut self,
         module_short: &str,
         module_full_path: &str,
-        items: &[(usize, Spanned<Item>)],
+        items: &[(usize, &Spanned<Item>)],
         import_spec: StdlibBarePublication<'_>,
     ) {
         // Compiler-embedded and registry-loaded Hew source enters outside the
@@ -1410,11 +1418,10 @@ impl Checker {
         // Declaration annotations belong to their source file. Bare bindings
         // belong to the importing file and are published after its frame is
         // restored, including when this visit first registered the source.
-        let flat_items: Vec<Spanned<Item>> = items.iter().map(|(_, item)| item.clone()).collect();
         self.publish_imported_hew_bindings(
             module_short,
             module_full_path,
-            &flat_items,
+            items.iter().map(|(_, item)| *item),
             import_spec,
         );
     }

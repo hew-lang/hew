@@ -69,7 +69,7 @@ fn multi_module_program(root_src: &str, modules: &[(&str, &str)]) -> Program {
         graph
             .add_module(Module {
                 id: id.clone(),
-                items: items.clone(),
+                items: items.clone().into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -97,7 +97,7 @@ fn multi_module_program(root_src: &str, modules: &[(&str, &str)]) -> Program {
     graph
         .add_module(Module {
             id: root_id,
-            items: root_items.clone(),
+            items: root_items.clone().into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,

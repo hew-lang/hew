@@ -50,7 +50,7 @@ fn build_program(root_src: &str) -> Program {
     let root_id = ModulePath::root();
     let bank_module = Module {
         id: bank_id.clone(),
-        items: imported.program.items,
+        items: imported.program.items.into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,
@@ -59,7 +59,7 @@ fn build_program(root_src: &str) -> Program {
     root_items.extend(root.program.items.clone());
     let root_module = Module {
         id: root_id.clone(),
-        items: root_items.clone(),
+        items: root_items.clone().into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,

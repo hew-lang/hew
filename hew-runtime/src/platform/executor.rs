@@ -248,6 +248,11 @@ pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
     imp::executor::running_turns()
 }
 
+/// The actors whose turns run a deferred action now, for a cut under way.
+pub(crate) fn turns_in_deferred_actions() -> Vec<u64> {
+    imp::executor::turns_in_deferred_actions()
+}
+
 /// Cut the program's remaining work at its deadline while `main` still runs.
 /// The driver runs its cut itself.
 #[cfg(not(target_arch = "wasm32"))]

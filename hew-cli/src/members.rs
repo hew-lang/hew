@@ -1,10 +1,14 @@
 //! `-p/--package` and `--workspace`: which workspace members a command works on.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 
+use hew_compile::command::{self, Console, Invocation};
 use hew_pkg::workspace::{self, Workspace, WorkspaceError};
 
-use crate::failure::{Failure, Kind};
+use crate::failure::{self, Failure, Kind};
+use crate::{diagnostic, diagnostic_json};
 
 /// The members a command works on when it names none itself.
 #[derive(Debug, Clone, Default, clap::Args)]
@@ -206,12 +210,71 @@ fn broken(error: &WorkspaceError) -> Failure {
     Failure::new(Kind::Manifest, error)
 }
 
-/// Run `command` for each directory and return the most severe exit status,
-/// so one failing member does not hide the others.
-pub(crate) fn each(directories: &[PathBuf], mut command: impl FnMut(&Path) -> i32) -> i32 {
-    directories
+/// Run `command` for each directory, several at once, and return the most
+/// severe exit status, so one failing member does not hide the others. What
+/// the members print appears in the order of `directories`.
+pub(crate) fn each(directories: &[PathBuf], command: impl Fn(&Path) -> i32 + Sync) -> i32 {
+    if let [directory] = directories {
+        return command(directory);
+    }
+    // A command in a batch shares its cores with others and may not print yet.
+    let contained = command::contained();
+    let jobs = if contained {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, usize::from)
+    };
+    let format = diagnostic_json::output_format();
+    let invocation = Invocation {
+        args: command::args(),
+        json: hew_pkg::failure::json(),
+        colour: diagnostic::use_ansi_diagnostics(),
+    };
+    let run = |directory: &Path, console: &Console| {
+        diagnostic_json::set_output_format(format);
+        let ended = command::run_on(console, invocation.clone(), || command(directory));
+        (ended, diagnostic_json::take_json_diagnostics_vec())
+    };
+    let next = AtomicUsize::new(0);
+    let (members, results): (Vec<_>, Vec<_>) = directories
         .iter()
-        .map(|dir| command(dir))
-        .max()
-        .unwrap_or(0)
+        .map(|directory| {
+            let (ended, result) = mpsc::sync_channel(1);
+            ((directory, Console::default(), ended), result)
+        })
+        .unzip();
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.min(members.len()) {
+            std::thread::Builder::new()
+                .name("hew-member".into())
+                .stack_size(crate::COMPILER_STACK_SIZE)
+                .spawn_scoped(scope, || {
+                    while let Some((directory, console, ended)) =
+                        members.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        // The receivers outlive the threads.
+                        let _ = ended.send(run(directory, console));
+                    }
+                })
+                .unwrap_or_else(|error| {
+                    failure::exit(
+                        Kind::Command,
+                        format!("cannot start a compiler thread: {error}"),
+                    )
+                });
+        }
+        let mut worst = 0;
+        for ((_, console, _), result) in members.iter().zip(&results) {
+            if !contained {
+                console.go_live();
+            }
+            let (ended, diagnostics) = result.recv().expect("every member sends its result");
+            let (stdout, stderr) = console.take();
+            hew_compile::out!("{stdout}");
+            hew_compile::err!("{stderr}");
+            diagnostic_json::extend_json_diagnostics(diagnostics);
+            worst = worst.max(ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        worst
+    })
 }

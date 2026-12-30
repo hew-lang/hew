@@ -24,7 +24,7 @@ mod control;
 mod registry;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -66,6 +66,44 @@ pub fn expand_program(
     {
         return Ok(());
     }
+    expand_program_with_shared_modules(program, sources, |_| false)
+}
+
+/// Expand a graph already known to need expansion. A host may retain sources
+/// whose parsed items and attributes are known to contain no macro syntax.
+/// Their imports must also be unchanged before the graph can reuse the items.
+///
+/// # Errors
+/// Returns the source and diagnostic for invalid macro definitions or expansions.
+///
+/// # Panics
+/// Panics if the module graph does not contain its root module.
+#[allow(clippy::result_large_err, reason = "matches expand_program")]
+pub fn expand_program_with_shared_modules(
+    program: &mut Program,
+    sources: BTreeMap<PathBuf, String>,
+    shared_source: impl Fn(&Path) -> bool,
+) -> Result<(), (PathBuf, ParseError)> {
+    let Some(graph) = program.module_graph.as_mut() else {
+        return Ok(());
+    };
+    let mut shared = HashSet::new();
+    for id in &graph.topo_order {
+        let Some(module) = graph.modules.get(id) else {
+            continue;
+        };
+        if !module.source_paths.is_empty()
+            && module.source_paths.iter().all(|path| shared_source(path))
+            && module.imports.iter().all(|import| {
+                graph
+                    .modules
+                    .get(&import.target)
+                    .is_some_and(|target| shared.contains(&Arc::as_ptr(&target.items)))
+            })
+        {
+            shared.insert(Arc::as_ptr(&module.items));
+        }
+    }
     let registry = Rc::new(RefCell::new(registry::Registry::new(
         graph,
         sources,
@@ -90,6 +128,9 @@ pub fn expand_program(
     let mut cache = BTreeMap::new();
     let mut replacements = BTreeMap::new();
     for module in graph.modules.values() {
+        if shared.contains(&Arc::as_ptr(&module.items)) {
+            continue;
+        }
         let mut items = Vec::new();
         let mut item_sources = Vec::new();
         for (index, item) in module.items.iter().enumerate() {
@@ -100,14 +141,14 @@ pub fn expand_program(
                 items.push(item.clone());
                 continue;
             };
-            let expanded = expand_item(item, source, &registry, &mut cache)?;
+            let expanded = expand_item(item, source, &registry, &mut cache, &shared)?;
             item_sources.extend(std::iter::repeat_n(source.clone(), expanded.len()));
             items.extend(expanded);
         }
         replacements.insert(module.id.clone(), (items, item_sources));
     }
     for (id, (items, item_sources)) in replacements {
-        graph.modules.get_mut(&id).expect("known module").items = items;
+        graph.modules.get_mut(&id).expect("known module").items = items.into();
         graph.item_sources.insert(id.dotted(), item_sources);
         for import in &mut graph.modules.get_mut(&id).expect("known module").imports {
             registry
@@ -134,6 +175,7 @@ fn expand_item(
     source: &Path,
     registry: &Rc<RefCell<registry::Registry>>,
     cache: &mut ExpandedItems,
+    shared: &HashSet<*const Vec<Spanned<Item>>>,
 ) -> Result<Vec<Spanned<Item>>, (PathBuf, ParseError)> {
     // Synthetic items share `0..0` spans and must not alias in the expansion cache.
     let cache_key =
@@ -146,7 +188,11 @@ fn expand_item(
         Item::Import(import) => {
             let mut import = import.clone();
             registry.borrow().strip_import(&mut import, source, &item.1);
-            if let Some(resolved) = &import.resolved_items {
+            if let Some(resolved) = import
+                .resolved_items
+                .as_ref()
+                .filter(|items| !shared.contains(&Arc::as_ptr(items)))
+            {
                 let mut items = Vec::new();
                 let mut sources = Vec::new();
                 for (index, imported) in resolved.iter().enumerate() {
@@ -155,7 +201,7 @@ fn expand_item(
                         .get(index)
                         .or_else(|| import.resolved_source_paths.first())
                         .map_or(source, PathBuf::as_path);
-                    let expanded = expand_item(imported, path, registry, cache)?;
+                    let expanded = expand_item(imported, path, registry, cache, shared)?;
                     sources.extend(std::iter::repeat_n(path.to_path_buf(), expanded.len()));
                     items.extend(expanded);
                 }

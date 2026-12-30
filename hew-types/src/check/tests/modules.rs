@@ -465,7 +465,7 @@ pub fn value() -> string {
     graph
         .add_module(Module {
             id: module_id.clone(),
-            items: module.program.items,
+            items: module.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -474,7 +474,7 @@ pub fn value() -> string {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -757,7 +757,7 @@ fn module_graph_body_prefers_same_module_private_helper_over_global_bare_name() 
     let beta_id = ModulePath::new(["beta"]);
     let root_module = Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -767,14 +767,15 @@ fn module_graph_body_prefers_same_module_private_helper_over_global_bare_name() 
         items: vec![
             (Item::Function(helper_i64), 0..20),
             (Item::Function(ok_fn), 20..40),
-        ],
+        ]
+        .into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
     };
     let beta_module = Module {
         id: beta_id.clone(),
-        items: vec![(Item::Function(helper_string), 40..60)],
+        items: vec![(Item::Function(helper_string), 40..60)].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -842,7 +843,7 @@ fn adopting_declaration_keeps_its_own_provenance() {
     let mut mg = ModuleGraph::new(root_id.clone());
     mg.add_module(Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -850,7 +851,7 @@ fn adopting_declaration_keeps_its_own_provenance() {
     .unwrap();
     mg.add_module(Module {
         id: alpha_id.clone(),
-        items: vec![(Item::ExternBlock(declaration("shared_raw", 0..30)), 0..30)],
+        items: vec![(Item::ExternBlock(declaration("shared_raw", 0..30)), 0..30)].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -858,7 +859,7 @@ fn adopting_declaration_keeps_its_own_provenance() {
     .unwrap();
     mg.add_module(Module {
         id: beta_id.clone(),
-        items: vec![(Item::ExternBlock(declaration("shared_raw", 40..70)), 40..70)],
+        items: vec![(Item::ExternBlock(declaration("shared_raw", 40..70)), 40..70)].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -954,7 +955,7 @@ fn same_module_span_colliding_drifting_declarations_conflict() {
     let mut mg = ModuleGraph::new(root_id.clone());
     mg.add_module(Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -965,7 +966,8 @@ fn same_module_span_colliding_drifting_declarations_conflict() {
         items: vec![
             (Item::ExternBlock(declaration(string_ty)), 0..40),
             (Item::ExternBlock(declaration(i64_ty)), 0..40),
-        ],
+        ]
+        .into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -1070,7 +1072,7 @@ fn module_graph_body_prefers_same_module_private_extern_over_global_bare_name() 
     let beta_id = ModulePath::new(["beta"]);
     let root_module = Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -1080,14 +1082,15 @@ fn module_graph_body_prefers_same_module_private_extern_over_global_bare_name() 
         items: vec![
             (Item::ExternBlock(extern_i64), 0..20),
             (Item::Function(ok_fn), 20..40),
-        ],
+        ]
+        .into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
     };
     let beta_module = Module {
         id: beta_id.clone(),
-        items: vec![(Item::ExternBlock(extern_string), 40..60)],
+        items: vec![(Item::ExternBlock(extern_string), 40..60)].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -1205,7 +1208,7 @@ mod module_body_diagnostic_envelope {
 
         let non_root = Module {
             id: mod_id.clone(),
-            items,
+            items: items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -1377,14 +1380,14 @@ mod module_body_diagnostic_envelope {
 
         let alpha = Module {
             id: alpha_id.clone(),
-            items: vec![make_bad_fn("alpha_bad")],
+            items: vec![make_bad_fn("alpha_bad")].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let beta = Module {
             id: beta_id.clone(),
-            items: vec![make_bad_fn("beta_bad")],
+            items: vec![make_bad_fn("beta_bad")].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -1785,14 +1788,14 @@ mod warning_source_attribution {
         let module_id = ModulePath::new([module_name.to_string()]);
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let sub_module = Module {
             id: module_id.clone(),
-            items: vec![(Item::Function(fn_decl), 0..40)],
+            items: vec![(Item::Function(fn_decl), 0..40)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -1824,7 +1827,7 @@ mod warning_source_attribution {
 
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -1834,7 +1837,8 @@ mod warning_source_attribution {
             items: vec![
                 (Item::Import(import_decl), 0..20),
                 (Item::Function(helper_fn), 25..50),
-            ],
+            ]
+            .into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -2038,21 +2042,21 @@ mod warning_source_attribution {
 
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let module_a = Module {
             id: mod_a_id.clone(),
-            items: vec![(Item::Import(import_a), 0..20)],
+            items: vec![(Item::Import(import_a), 0..20)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let module_b = Module {
             id: mod_b_id.clone(),
-            items: vec![(Item::Import(import_b), 100..120)],
+            items: vec![(Item::Import(import_b), 100..120)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -2196,7 +2200,7 @@ mod warning_source_attribution {
 
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -2206,14 +2210,15 @@ mod warning_source_attribution {
             items: vec![
                 (Item::Import(import_a_with_items), 0..30),
                 (Item::Function(caller_fn), 150..220),
-            ],
+            ]
+            .into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let module_b = Module {
             id: mod_b_id.clone(),
-            items: vec![(Item::Import(import_b), 300..320)],
+            items: vec![(Item::Import(import_b), 300..320)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -2316,14 +2321,14 @@ mod warning_source_attribution {
 
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let module_b = Module {
             id: owner_module_b_id.clone(),
-            items: vec![(Item::Import(import_b), 100..130)],
+            items: vec![(Item::Import(import_b), 100..130)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -2758,14 +2763,14 @@ fn bad(r: Result<i64, string>) -> i64 fails i64 {
 
         let mymod = Module {
             id: mymod_id.clone(),
-            items: vec![(extern_item, 0..30)],
+            items: vec![(extern_item, 0..30)].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
         };
         let root_module = Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -2933,7 +2938,7 @@ fn root_and_imported_compiles_mint_one_fn_sig_identity() {
     let mut mg = ModuleGraph::new(root_id.clone());
     mg.add_module(Module {
         id: root_id.clone(),
-        items: vec![],
+        items: vec![].into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -2941,7 +2946,7 @@ fn root_and_imported_compiles_mint_one_fn_sig_identity() {
     .unwrap();
     mg.add_module(Module {
         id: oracle_id.clone(),
-        items: vec![(Item::Function(shared_helper.clone()), 0..10)],
+        items: vec![(Item::Function(shared_helper.clone()), 0..10)].into(),
         imports: vec![],
         source_paths: vec![source.clone()],
         doc: None,
@@ -2966,7 +2971,7 @@ fn root_and_imported_compiles_mint_one_fn_sig_identity() {
     root_mg
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![source],
             doc: None,
@@ -3030,7 +3035,7 @@ fn registry_imported_extern_call_requires_unsafe() {
             "ext.pkg",
             crate::stdlib_loader::ModuleInfo {
                 source_path: None,
-                source_items: Vec::new(),
+                source_items: std::sync::Arc::default(),
                 functions: vec![crate::stdlib_loader::CFunction {
                     name: "pkg_raw".to_string(),
                     params: vec![crate::CallableParameter::borrowed(
@@ -3102,7 +3107,7 @@ fn repeated_sort_import_program(second_body: &str) -> Program {
         graph
             .add_module(Module {
                 id: id.clone(),
-                items: parsed.program.items,
+                items: parsed.program.items.into(),
                 imports: vec![],
                 source_paths: vec![],
                 doc: None,
@@ -3113,7 +3118,7 @@ fn repeated_sort_import_program(second_body: &str) -> Program {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -3178,7 +3183,7 @@ fn imported_impl_hole_program(holders_source: &str, root_source: &str) -> TypeCh
     graph
         .add_module(Module {
             id: holders_id.clone(),
-            items: holders_parsed.program.items,
+            items: holders_parsed.program.items.into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -3187,7 +3192,7 @@ fn imported_impl_hole_program(holders_source: &str, root_source: &str) -> TypeCh
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root_parsed.program.items,
+            items: root_parsed.program.items.into(),
             imports: vec![hew_parser::module::ModuleImport {
                 target: holders_id.clone(),
                 spec: None,

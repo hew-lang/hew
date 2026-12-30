@@ -546,10 +546,11 @@ impl Forest {
 
     /// A stop `child` holds is addressed to its role, so the replacement
     /// takes it (spec 5.10.3 rule 5).
-    fn pass_on_stop(&mut self, child: NodeId) {
-        let Some(node) = self.nodes.get(&child).filter(|node| node.held) else {
+    pub(super) fn pass_on_stop(&mut self, child: NodeId) {
+        let Some(node) = self.nodes.get_mut(&child).filter(|node| node.held) else {
             return;
         };
+        node.held = false;
         if let Some((parent, role)) = node.parent {
             if let Some(slot) = self.role_mut(parent, role) {
                 slot.held = Some(Held::new(Request::Stop).with(slot.held));

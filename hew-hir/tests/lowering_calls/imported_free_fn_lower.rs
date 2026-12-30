@@ -53,14 +53,14 @@ fn build_program_with_imported_module(imported_src: &str, root_src: &str) -> Pro
 
     let imported_module = Module {
         id: imported_id.clone(),
-        items: imported_items,
+        items: imported_items.into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,
     };
     let root_module = Module {
         id: root_id.clone(),
-        items: root.program.items.clone(),
+        items: root.program.items.clone().into(),
         imports: Vec::new(),
         source_paths: Vec::new(),
         doc: None,

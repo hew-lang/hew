@@ -439,7 +439,7 @@ mod tests {
         graph
             .add_module(Module {
                 id: api.clone(),
-                items: dependency.items,
+                items: dependency.items.into(),
                 imports: vec![],
                 source_paths: vec![],
                 doc: None,
@@ -448,7 +448,7 @@ mod tests {
         graph
             .add_module(Module {
                 id: ModulePath::root(),
-                items: program.items.clone(),
+                items: program.items.clone().into(),
                 imports: vec![ModuleImport {
                     target: api.clone(),
                     spec: None,
@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(both.receive_fns[0].name.to_string(), "read");
         let graph = program.module_graph.as_mut().unwrap();
         graph.modules.get_mut(&api).unwrap().items =
-            parse("pub interface Reader: Missing {}").items;
+            parse("pub interface Reader: Missing {}").items.into();
         let errors = normalize(&program).unwrap_err();
         assert_eq!(errors[0].source_module.as_deref(), Some("api"));
     }

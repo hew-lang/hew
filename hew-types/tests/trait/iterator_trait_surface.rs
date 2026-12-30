@@ -312,7 +312,7 @@ fn stdlib_builtins_carries_iterator_and_intoiterator_decls() {
     graph
         .add_module(hew_parser::module::Module {
             id: builtins.clone(),
-            items: parsed.program.items,
+            items: parsed.program.items.into(),
             imports: Vec::new(),
             source_paths: vec![path],
             doc: None,

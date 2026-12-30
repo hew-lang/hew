@@ -751,14 +751,7 @@ impl Checker {
                                 Self::variant_is_source_unit(td, context.name.name.as_str())
                             }));
                 if !shape_matches {
-                    self.report_error(
-                        TypeErrorKind::PathKindMismatch,
-                        span,
-                        format!(
-                            "E_PATH_KIND_MISMATCH: variant `{owner}.{}` does not use this constructor form",
-                            context.name
-                        ),
-                    );
+                    self.report_variant_form(&owner, context.name.name.as_str(), &variant, span);
                     return Ty::Error;
                 }
                 let actual = if let Some(record) = &context.record {

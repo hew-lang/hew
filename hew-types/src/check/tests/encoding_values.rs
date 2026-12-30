@@ -390,7 +390,7 @@ fn encoding_value_reexported_signature_preserves_original_owner() {
     graph
         .add_module(Module {
             id: json.clone(),
-            items: parsed_items(VALUE_SOURCE),
+            items: parsed_items(VALUE_SOURCE).into(),
             imports: vec![],
             source_paths: vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
@@ -402,7 +402,7 @@ fn encoding_value_reexported_signature_preserves_original_owner() {
     graph
         .add_module(Module {
             id: relay_id.clone(),
-            items: relay,
+            items: relay.into(),
             imports: vec![],
             source_paths: vec![relay_path],
             doc: None,
@@ -411,7 +411,7 @@ fn encoding_value_reexported_signature_preserves_original_owner() {
     graph
         .add_module(Module {
             id: root.clone(),
-            items: items.clone(),
+            items: items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -640,14 +640,14 @@ fn selected_encoding_import_preserves_result_and_option_try_payload_identity() {
         for node in [
             Module {
                 id: module.clone(),
-                items: imported,
+                items: imported.into(),
                 imports: vec![],
                 source_paths,
                 doc: None,
             },
             Module {
                 id: root.clone(),
-                items: items.clone(),
+                items: items.clone().into(),
                 imports: vec![],
                 source_paths: vec![],
                 doc: None,

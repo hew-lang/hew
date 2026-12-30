@@ -13,13 +13,15 @@ use hew_types::check::scope::Resolution;
 use hew_types::check::SpanKey;
 use hew_types::{DeclarationKind, TypeCheckOutput};
 
+use super::super::query::Session;
+use super::super::schedule::Need;
 use super::super::unexplained::{
     identifiers, reference_leaf, runtime_callees, tokens, Parameter, Place, TokenRole,
 };
 use super::super::{
     collect_import_items, find_cross_file_definition, find_definition_in_ast,
-    find_stdlib_definition, non_empty, offset_range_to_lsp, position_to_offset, word_at_offset,
-    DocumentState, HewLanguageServer,
+    find_stdlib_definition, non_empty, offset_range_to_lsp, position_to_offset, span_to_range,
+    word_at_offset, DocumentState, HewLanguageServer,
 };
 
 fn source_definition_location(
@@ -115,10 +117,7 @@ pub(crate) fn goto_definition(
             let authored_declaration = match resolution {
                 Resolution::Def(id) | Resolution::Member(id) => output.defs.site(id).is_some(),
                 Resolution::Nominal(id) => output.defs.site(id.declaration()).is_some(),
-                Resolution::Variant(head, _) => head
-                    .declaration(&output.defs)
-                    .is_some_and(|id| output.defs.site(id.declaration()).is_some()),
-                Resolution::Local(_) | Resolution::Field(_, _) => true,
+                Resolution::Variant(..) | Resolution::Local(_) | Resolution::Field(_, _) => true,
                 Resolution::Param(_) | Resolution::Module(_) | Resolution::Builtin(_) => false,
             };
             if authored_declaration {
@@ -291,6 +290,45 @@ pub(crate) fn references(
     non_empty(references)
 }
 
+/// Find the uses in every file of the workspace, open or not.
+pub(crate) async fn project_references(
+    server: &HewLanguageServer,
+    params: ReferenceParams,
+) -> Option<Vec<Location>> {
+    let analysis = server.all_checked(Need::Now).await;
+    let TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri },
+        position,
+    } = &params.text_document_position;
+    let stays_in_file = sole_definition(server, uri, *position)
+        .and_then(|declaration| local_scope(server, uri, *position, &declaration))
+        .is_some_and(|scope| scope.parameter.is_none());
+    let mut roots = server.workspace_roots.read().ok()?.clone();
+    if roots.is_empty() {
+        roots.extend(super::super::workspace::find_workspace_root_for_uri(uri));
+    }
+    if stays_in_file || roots.is_empty() {
+        return references(server, &params);
+    }
+    let documents = server
+        .documents
+        .iter()
+        .map(|document| (document.key().clone(), document.clone()))
+        .collect();
+    drop(analysis);
+    let permit = std::sync::Arc::clone(&server.rename_jobs)
+        .acquire_owned()
+        .await
+        .ok()?;
+    let pkg_paths = server.extra_pkg_paths.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Session::of_editor(roots, pkg_paths, documents).editor_references(&params)
+    })
+    .await
+    .ok()?
+}
+
 /// What a search for the uses of a name found.
 #[derive(Default)]
 pub(crate) struct Uses {
@@ -325,13 +363,24 @@ pub(crate) fn uses(server: &HewLanguageServer, params: &ReferenceParams) -> Opti
         references,
         ..Uses::default()
     };
-    find_by_name(server, uri, position, declaration.as_ref(), &mut found);
-    if let Some(declaration) = declaration {
-        if include_declaration {
-            found.references.push(declaration);
-        } else {
-            found.references.retain(|location| *location != declaration);
-        }
+    let implementations = declaration
+        .as_ref()
+        .map_or_else(Vec::new, |declaration| implementations(server, declaration));
+    find_by_name(
+        server,
+        uri,
+        position,
+        declaration.as_ref(),
+        &implementations,
+        &mut found,
+    );
+    let declarations: Vec<_> = declaration.into_iter().chain(implementations).collect();
+    if include_declaration {
+        found.references.extend(declarations);
+    } else {
+        found
+            .references
+            .retain(|location| !declarations.contains(location));
     }
     super::super::navigation::sort_and_dedup_locations(&mut found.references);
     Some(found)
@@ -498,6 +547,7 @@ fn find_by_name(
     uri: &Uri,
     position: Position,
     declaration: Option<&Location>,
+    implementations: &[Location],
     found: &mut Uses,
 ) {
     let names = spellings(server, uri, position, declaration);
@@ -561,7 +611,11 @@ fn find_by_name(
             through_trait,
             unexplained,
         } = candidate;
-        if declaration.is_some_and(|it| *it == location || declarations.contains(it)) {
+        if declaration
+            .into_iter()
+            .chain(implementations)
+            .any(|it| *it == location || declarations.contains(it))
+        {
             found.references.push(location);
         } else if unexplained {
             let guess = declaration.is_some()
@@ -777,6 +831,55 @@ fn shorthand_field(server: &HewLanguageServer, label: &Location) -> Option<Locat
 
 fn holds(outer: &Range, inner: &Range) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
+}
+
+/// The methods in the analyzed documents that implement the trait method that
+/// `declaration` names.
+fn implementations(server: &HewLanguageServer, declaration: &Location) -> Vec<Location> {
+    let name = {
+        let Some(doc) = server.documents.get(&declaration.uri) else {
+            return Vec::new();
+        };
+        let at = position_to_offset(&doc.source, &doc.line_offsets, declaration.range.start);
+        let declares_slot = doc.type_output.as_ref().is_some_and(|output| {
+            matches!(
+                hew_analysis::identity::declaration_at(output, &doc.source, &doc.parse_result, at),
+                Some((_, Resolution::Member(id)))
+                    if output.defs.kind(id) == DeclarationKind::TraitMethod
+            )
+        });
+        if !declares_slot {
+            return Vec::new();
+        }
+        let Some((name, _)) = hew_analysis::util::simple_word_at_offset(&doc.source, at) else {
+            return Vec::new();
+        };
+        name
+    };
+    let mut methods = Vec::new();
+    for doc in server.documents.iter() {
+        for (item, _) in &doc.parse_result.program.items {
+            let Item::Impl(block) = item else { continue };
+            if block.trait_bound.is_none() {
+                continue;
+            }
+            methods.extend(
+                block
+                    .methods
+                    .iter()
+                    .filter(|method| method.name.name.as_str() == name)
+                    .map(|method| Location {
+                        uri: doc.key().clone(),
+                        range: span_to_range(&doc.source, &doc.line_offsets, &method.decl_span),
+                    }),
+            );
+        }
+    }
+    methods.retain(|method| {
+        implemented_trait(server, method)
+            .is_some_and(|(uri, body)| uri == declaration.uri && holds(&body, &declaration.range))
+    });
+    methods
 }
 
 /// The trait whose method `declaration` implements.

@@ -7,8 +7,8 @@ use std::sync::Barrier;
 
 use super::order_hooks::{self as order, Point};
 use super::test_tree::{
-    child_constructor, finish_construction, make_native, noop_child_dispatch, role, spawn_plain,
-    spawn_tree, spawn_under,
+    build_native, child_constructor, finish_construction, make_native, noop_child_dispatch, role,
+    spawn_plain, spawn_tree, spawn_under,
 };
 use super::*;
 use crate::actor_native::EndCause;
@@ -64,6 +64,31 @@ unsafe fn hooked(hook: unsafe extern "C-unwind" fn(*mut c_void)) -> *mut HewActo
         );
         actor::hew_actor_set_terminate(actor, hook);
         actor
+    }
+}
+
+unsafe extern "C" fn keep_nothing(_state: *mut c_void) {}
+
+/// Builds a member with a stop hook the way compiled code does, so its first
+/// turn waits for its supervisor.
+unsafe extern "C-unwind" fn spawn_held(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    // SAFETY: these are the constructor's own live arguments.
+    unsafe {
+        let mut construction = std::mem::MaybeUninit::uninit();
+        coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
+        let construction = construction.as_mut_ptr();
+        let token = build_native(construction, noop_child_dispatch, keep_nothing, |actor| {
+            actor::hew_actor_set_terminate(actor, count_stop_hook);
+        });
+        coro_state::hew_coro_state_free(construction);
+        let token = token.expect("nothing cancels this build");
+        finish_construction(owner, token, result, state)
     }
 }
 
@@ -492,7 +517,6 @@ fn a_stop_of_a_joining_member_heeds_its_zero_bound() {
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(1);
     let _hooks = order::Reset::install();
     reset();
-    child_constructor!(spawn_hooked, hooked(count_stop_hook));
     let (_ready, waker) = crate::wake::blocking::Readiness::new();
     // SAFETY: the test owns the tree and the start.
     unsafe {
@@ -501,7 +525,7 @@ fn a_stop_of_a_joining_member_heeds_its_zero_bound() {
             initial_count: -1,
             member_max: 4,
             spawn: None,
-            ..role(ROLE_KIND_SET, RESTART_TEMPORARY, 0, spawn_hooked)
+            ..role(ROLE_KIND_SET, RESTART_TEMPORARY, 0, spawn_held)
         };
         let sup = spawn_tree(STRATEGY_ONE_FOR_ONE, 1, &[set]);
         let end = Arc::clone(&(*sup).completion);
@@ -512,7 +536,7 @@ fn a_stop_of_a_joining_member_heeds_its_zero_bound() {
         let start = crate::send_ptr::SendPtr::new(member::hew_supervisor_member_new(
             owner,
             0,
-            spawn_hooked,
+            spawn_held,
             ptr::null_mut(),
             None,
             waker.descriptor(),
@@ -533,14 +557,22 @@ fn a_stop_of_a_joining_member_heeds_its_zero_bound() {
             path: vec![RoleIx(1)],
             request: Request::Stop,
         });
-        // The one worker has run whatever the request scheduled before this.
-        let after = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch));
-        actor::hew_actor_stop(after);
-        wait_until(|| {
-            (*after).actor_state.load(Ordering::Acquire) == HewActorState::Stopped as i32
-        });
-        assert_eq!(actor::hew_actor_free(after), 0);
+        // The one worker has run whatever was scheduled before this.
+        let settle = || {
+            let after = actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch));
+            actor::hew_actor_stop(after);
+            wait_until(|| {
+                (*after).actor_state.load(Ordering::Acquire) == HewActorState::Stopped as i32
+            });
+            assert_eq!(actor::hew_actor_free(after), 0);
+        };
+        settle();
+        // The member can run before its start carries out the stop.
+        order::hold(Point::MemberReleased, sup as usize);
         order::release(Point::MemberAdmitted);
+        order::wait_held(Point::MemberReleased);
+        settle();
+        order::release(Point::MemberReleased);
         let (outcome, token) = joining.join().expect("the start");
         assert_eq!(outcome, 0, "it joined before it was stopped");
         let (member, _) = crate::lifetime::live_actors::token_completion(token)

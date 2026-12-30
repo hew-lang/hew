@@ -175,7 +175,7 @@ fn declaration_for_hierarchy_item(
     output.fn_sigs.keys().copied().find(|id| {
         output.defs.name(*id).as_str() == item.name
             && output.defs.site(*id).is_some_and(|site| {
-                site.module() == output.defs.root_module()
+                site.module() == output.viewed_source()
                     && span_to_range(source, lo, &site.span()) == item.range
             })
     })
@@ -206,7 +206,7 @@ fn callable_for_declaration(
     declaration: DefId,
 ) -> Option<CallHierarchyItem> {
     let target = hew_analysis::identity::declaration_target(output, Resolution::Def(declaration))?;
-    if target.occurrence.module() != output.defs.root_module() {
+    if target.occurrence.module() != output.viewed_source() {
         return None;
     }
     let site = target.occurrence.span();

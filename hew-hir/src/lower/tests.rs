@@ -1489,7 +1489,7 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
     renamed_vec_facts.insert(
         SpanKey::in_module(&object.1, 0),
         Ty::Named {
-            args: vec![Ty::Unit],
+            args: vec![Ty::Never],
             head: hew_types::TypeHead::Builtin(BuiltinType::Vec),
         },
     );
@@ -1509,13 +1509,13 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
                 ..
             }]
         ),
-        "a renamed builtin Vec<Unit> must retain the Vec runtime ABI gate"
+        "a renamed builtin Vec<Never> must retain the Vec runtime ABI gate"
     );
 
     let mut user_vec_facts = HashMap::new();
     user_vec_facts.insert(
         SpanKey::in_module(&object.1, 0),
-        Ty::user_for_test("Vec", vec![Ty::Unit]),
+        Ty::user_for_test("Vec", vec![Ty::Never]),
     );
     let mut user_vec_diagnostics = Vec::new();
     check_vec_index_element_type(
@@ -1527,7 +1527,7 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
     );
     assert!(
         user_vec_diagnostics.is_empty(),
-        "a user Vec<Unit> must not enter the builtin Vec ABI gate"
+        "a user Vec<Never> must not enter the builtin Vec ABI gate"
     );
 }
 
@@ -2202,7 +2202,7 @@ fn lower_canonical_encoding_fixture(
     graph
         .add_module(Module {
             id: module.clone(),
-            items: imported.program.items,
+            items: imported.program.items.into(),
             imports: Vec::new(),
             source_paths: import.resolved_source_paths.clone(),
             doc: None,
@@ -2218,7 +2218,7 @@ fn lower_canonical_encoding_fixture(
         graph
             .add_module(Module {
                 id: id.clone(),
-                items: hew_parser::parse(prelude_source).program.items,
+                items: hew_parser::parse(prelude_source).program.items.into(),
                 imports: Vec::new(),
                 source_paths: Vec::new(),
                 doc: None,
@@ -2230,7 +2230,7 @@ fn lower_canonical_encoding_fixture(
     graph
         .add_module(Module {
             id: ModulePath::root(),
-            items: program.items.clone(),
+            items: program.items.clone().into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,
@@ -2541,7 +2541,7 @@ fn program_with_modules(
         graph
             .add_module(Module {
                 id,
-                items,
+                items: items.into(),
                 imports: vec![],
                 source_paths,
                 doc: None,
@@ -2551,7 +2551,7 @@ fn program_with_modules(
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root_items.clone(),
+            items: root_items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -3062,7 +3062,7 @@ fn conn_holder_module(
     );
     hew_parser::module::Module {
         id: hew_parser::module::ModulePath::new([mod_name.to_string()]),
-        items: parsed.program.items,
+        items: parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,

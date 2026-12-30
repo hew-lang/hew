@@ -2655,7 +2655,8 @@ impl Checker {
                     TypeErrorKind::PathKindMismatch,
                     span,
                     format!(
-                        "unit variant `{constructor_name}` is a value; remove the call parentheses"
+                        "unit variant `{}` is a value; remove the call parentheses",
+                        crate::error::source_path(constructor_name)
                     ),
                 );
                 return Ty::Error;

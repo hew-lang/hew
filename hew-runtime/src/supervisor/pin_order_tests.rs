@@ -7,6 +7,7 @@
 //! `last`, with `Branch` over `leaf`. `leaf` crashes until `Branch` gives up.
 
 use super::order_hooks::{self as order, Point};
+use super::test_tree::build_native;
 use super::*;
 use crate::coro_state::{self, HewCoroState};
 use crate::fault::HewFault;
@@ -55,53 +56,16 @@ unsafe extern "C" fn release_state(_state: *mut c_void) {
     RELEASED.fetch_add(1, Ordering::AcqRel);
 }
 
-unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-    crate::mem::buf_alloc(1)
-}
-
 /// Build one published native counter, as a compiled constructor does.
 fn build_counter() -> HewLocalPidId {
-    let mut fault = ptr::null_mut();
     let (_ready, waker) = crate::wake::blocking::Readiness::new();
-    // SAFETY: the callbacks and the fresh one-byte state obey the native
-    // construction ABI, and the descriptor outlives this synchronous build.
+    // SAFETY: the callbacks obey the native construction ABI, and the
+    // descriptor outlives this synchronous build.
     unsafe {
         let construction = coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
-        let token = crate::actor::hew_actor_construct_native(
-            crate::mem::buf_alloc(1),
-            1,
-            counter_dispatch,
-            release_state,
-            clone_state,
-            None,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            &raw mut fault,
-            None,
-            0,
-            None,
-            ptr::null_mut(),
-            construction,
-            0,
-            ptr::null(),
-        );
-        assert_eq!(
-            crate::actor::hew_actor_publish_native(
-                token,
-                ptr::null(),
-                0,
-                construction,
-                &raw mut fault
-            ),
-            0
-        );
+        let token = build_native(construction, counter_dispatch, release_state, |_| ());
         coro_state::hew_coro_state_free(construction);
-        assert!(fault.is_null());
-        token
+        token.expect("nothing cancels this build")
     }
 }
 

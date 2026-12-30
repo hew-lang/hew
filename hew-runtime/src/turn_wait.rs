@@ -1,7 +1,7 @@
 //! What a parked actor turn waits on. Generated code names the wait of each
 //! suspension as the turn parks on it; the program-end reports read it back.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::coro_sleep::HewCoroSleep;
@@ -82,6 +82,8 @@ pub(crate) struct TurnRecord {
     /// this signal resumes it. An end of the actor wakes it to observe its
     /// cancellation.
     waiting: std::sync::Mutex<Option<std::sync::Arc<crate::turn_poll::WaitSignal>>>,
+    /// The run whose stack holds the waiting turn, for a debugger.
+    run: AtomicPtr<()>,
 }
 
 impl TurnRecord {
@@ -100,6 +102,19 @@ impl TurnRecord {
     /// it, as a suspended turn does.
     pub(crate) fn waiting(&self) -> bool {
         self.waiting.lock_or_recover().is_some()
+    }
+
+    /// Where the registers of the waiting turn are saved, or null when it
+    /// does not wait or waits on its thread's own stack.
+    pub(crate) fn parked_stack(&self) -> *const u8 {
+        let waiting = self.waiting.lock_or_recover();
+        let run = self.run.load(Ordering::Relaxed);
+        if waiting.is_none() || run.is_null() {
+            return std::ptr::null();
+        }
+        // SAFETY: a turn clears `waiting` before it goes on, which the lock
+        // holds up, so the run it waits in has not finished.
+        unsafe { crate::fiber::parked_stack(run) }
     }
 
     /// Wake the turn if it waits, so that it observes an end of its actor.
@@ -158,7 +173,12 @@ pub(crate) fn mark_waiting(signal: Option<std::sync::Arc<crate::turn_poll::WaitS
         return;
     };
     if let Some(native) = actor.native.as_ref() {
-        *native.turn.waiting.lock_or_recover() = signal;
+        let mut waiting = native.turn.waiting.lock_or_recover();
+        native
+            .turn
+            .run
+            .store(crate::fiber::current_run(), Ordering::Relaxed);
+        *waiting = signal;
         return;
     }
     // A runtime-driven turn, such as a supervisor's restart running a

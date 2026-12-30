@@ -1150,7 +1150,7 @@ impl Checker {
                     self.publish_imported_hew_bindings(
                         short.as_str(),
                         &full_dot_path,
-                        resolved_items,
+                        resolved_items.iter(),
                         StdlibBarePublication::Import(&decl.spec),
                     );
                 } else {
@@ -1233,11 +1233,11 @@ impl Checker {
     /// Republish selected public names from an already-registered Hew source
     /// into one importing scope. This deliberately performs no declaration
     /// registration and therefore cannot create duplicate defs.
-    pub(super) fn publish_imported_hew_bindings(
+    pub(super) fn publish_imported_hew_bindings<'a>(
         &mut self,
         module_short: &str,
         module_full_path: &str,
-        items: &[Spanned<Item>],
+        items: impl IntoIterator<Item = &'a Spanned<Item>>,
         publication: StdlibBarePublication<'_>,
     ) {
         for (item, _) in items {
@@ -1758,7 +1758,7 @@ impl Checker {
         let preferred = collision_preferred_package_module_ids(program);
         let mut colliding: HashSet<String> = HashSet::new();
         for module in mg.modules.values() {
-            for (item, _) in &module.items {
+            for (item, _) in module.items.iter() {
                 let name = match item {
                     Item::TypeDecl(decl) => &decl.name,
                     Item::Record(decl) => &decl.name,

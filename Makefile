@@ -1450,16 +1450,9 @@ nextest-archive:
 # The tests a change needs, as a nextest filterset. The test-plan program in
 # hew-testutil chooses it; the default is every test.
 NEXTEST_PLAN ?= all()
-# A shard normally runs the shared archive's tests over installed test
-# artefacts. NEXTEST_SHARD_BUILD=1 makes the shard build both itself, for
-# hosts whose test run outweighs their build (the macOS and Windows nightly).
-ifdef NEXTEST_SHARD_BUILD
-NEXTEST_PLAN_SELECTION = $(NEXTEST_WORKSPACE_SELECTION_ARGS)
-NEXTEST_SHARD_TEST_ARGS =
-else
+# A shard runs the shared archive's tests over installed test artefacts.
 NEXTEST_PLAN_SELECTION = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
 NEXTEST_SHARD_TEST_ARGS = -o test-artifacts NEXTEST_USE_BINARIES=1
-endif
 # CI sets NEXTEST_LIST_RUNNER to a command that explains a listing that hangs.
 NEXTEST_LIST_RUNNER ?=
 nextest-plan-inventory:
@@ -1942,6 +1935,12 @@ lint-rust: ## Check: check Rust formatting, run Clippy and compile the proof hos
 	cargo fmt --all -- --check
 	cargo clippy $(CLIPPY_ARGS) --tests --message-format=json -- -D warnings
 	python3 proofs/check_hosts.py
+
+# The runtime's Windows code is compiled nowhere else before the nightly. The
+# GNU target needs only a MinGW compiler, so any Linux host can check it.
+.PHONY: lint-runtime-windows
+lint-runtime-windows: ## Check: run Clippy on the runtime's Windows code (needs gcc-mingw-w64-x86-64)
+	cargo clippy -p hew-runtime --target x86_64-pc-windows-gnu --tests -- -D warnings
 
 # Self-provisioning: the pinned toolchain install is a prerequisite of every
 # structural-lint entry point, not a separate manual step. The install path

@@ -1,4 +1,5 @@
-# Build and test Hew natively on one platform, for release-gate.yml.
+# Build and test Hew natively on one platform, for release-gate.yml and the
+# nightlies.
 #
 # As on Linux x86-64 (ci.yml), one job builds the compiler and another the test
 # programs, and every partition runs those same files. The compiler is
@@ -20,17 +21,25 @@ on:
         type: string
         required: true
       nextest_shards:
-        description: "Partitions of the workspace tests, as a JSON array from 1."
+        description: "Partitions of the workspace tests, as a JSON array from 1; [] skips them."
         type: string
         required: true
       acceptance_shards:
-        description: "Partitions of native acceptance, as a JSON array from 0."
+        description: "Partitions of native acceptance, as a JSON array from 0; [] skips it."
         type: string
         required: true
+      acceptance_case:
+        description: "Run only this acceptance case (its ID)."
+        type: string
+        default: ""
       nextest_plan:
         description: "Nextest filterset of the workspace tests to run."
         type: string
         default: "all()"
+      report_name:
+        description: "Prefix of the test report names."
+        type: string
+        default: "Release Gate Test Results"
 
 permissions:
   contents: read
@@ -77,6 +86,7 @@ jobs:
 
   tests:
     name: build tests
+    if: inputs.nextest_shards != '[]'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     env:
@@ -115,7 +125,7 @@ jobs:
         with:
           commit: ${{ inputs.source_sha }}
           report_paths: target/nextest/ci-cabi/junit.xml
-          check_name: Release Gate Test Results (${{ inputs.runner }} C ABI)
+          check_name: ${{ inputs.report_name }} (${{ inputs.runner }} C ABI)
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
@@ -123,6 +133,7 @@ jobs:
   nextest:
     name: nextest ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: [compiler, tests]
+    if: inputs.nextest_shards != '[]'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     strategy:
@@ -172,7 +183,7 @@ jobs:
         with:
           commit: ${{ inputs.source_sha }}
           report_paths: target/nextest/ci/junit.xml
-          check_name: Release Gate Test Results (${{ inputs.runner }} nextest ${{ matrix.shard }}/${{ strategy.job-total }})
+          check_name: ${{ inputs.report_name }} (${{ inputs.runner }} nextest ${{ matrix.shard }}/${{ strategy.job-total }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
@@ -187,10 +198,24 @@ jobs:
             ~/AppData/Local/Temp/**/dist_node.exe
             ${{ runner.temp }}/**/dist_node.exe
           if-no-files-found: ignore
+      # A test that reports a child killed by a fault names the crash report
+      # macOS writes for it, usually a moment after the test has failed. A
+      # kill for memory leaves a system jetsam report instead.
+      - name: Upload crash reports
+        if: failure() && runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-crash-reports-${{ matrix.shard }}
+          path: |
+            ~/Library/Logs/DiagnosticReports/*.ips
+            /Library/Logs/DiagnosticReports/JetsamEvent-*.ips
+          if-no-files-found: ignore
+          retention-days: 14
 
   acceptance:
     name: acceptance ${{ strategy.job-index }}/${{ strategy.job-total }}
     needs: compiler
+    if: inputs.acceptance_shards != '[]'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     strategy:
@@ -214,7 +239,9 @@ jobs:
           zstd -dc compiler.tar.zst | tar -xf -
           rm compiler.tar.zst
       - name: Run native acceptance partition
+        env:
+          ACCEPTANCE_CASE: ${{ inputs.acceptance_case }}
         run: >-
           make SHELL=bash -o hew-native core-acceptance
           XTASK_BIN=target/debug/xtask
-          CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/${{ strategy.job-total }}"
+          CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/${{ strategy.job-total }}${ACCEPTANCE_CASE:+ --case $ACCEPTANCE_CASE}"

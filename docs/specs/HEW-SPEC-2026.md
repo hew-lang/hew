@@ -7787,10 +7787,9 @@ the held stop (§5.3) then applies. A `stop(sup)` requested once the start
 waits is held behind the restart and waits with it. So does a stop of a
 nested supervisor, by `stop(parent.role)` or by a stop of an ancestor,
 whenever it arrives. A `terminate` of the supervisor or of an ancestor, or
-a shutdown request, cuts the construction and cancels that `init`. The program's end reports a start that the `init`
-awaits directly or through another actor as a stall (§5.9.5); one awaited
-through a task the `init` forked waits the same way, but may not be
-reported.
+a shutdown request, cuts the construction and cancels that `init`. The
+program's end reports a start that the `init` awaits, directly, through a task
+it forked or through another actor, as a stall (§5.9.5).
 
 ```hew,ignore
 actor Job {

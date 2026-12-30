@@ -482,8 +482,16 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 Ok(None)
             }
             BodySource::Function | BodySource::Actor { .. } | BodySource::Session(_) => {
-                let body = self.function.body.clone();
-                self.lower_block(&body, OwnedBindingUse::Return)
+                match &self.function {
+                    Cow::Borrowed(function) => {
+                        let body = &function.body;
+                        self.lower_block(body, OwnedBindingUse::Return)
+                    }
+                    Cow::Owned(function) => {
+                        let body = function.body.clone();
+                        self.lower_block(&body, OwnedBindingUse::Return)
+                    }
+                }
             }
             BodySource::EntryAdapter(adapter) => {
                 self.lower_entry_adapter(&adapter)?;

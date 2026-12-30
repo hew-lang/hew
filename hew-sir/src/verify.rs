@@ -572,6 +572,63 @@ pub struct CheckedModule<'a> {
     functions: Cow<'a, BTreeMap<CallableId, CheckedFunction>>,
 }
 
+/// A lowering with any verification already needed for source diagnostics.
+/// Only immutable access is available until the driver accepts or discards
+/// the checks, so they cannot outlive the bodies that produced them.
+#[derive(Debug)]
+pub struct PendingModule {
+    lowered: crate::LoweredModule,
+    checks: Option<BodyCertificates>,
+}
+
+#[derive(Debug, Default)]
+struct BodyCertificates {
+    functions: BTreeMap<CallableId, CheckedFunction>,
+    diagnostics: Vec<SirDiagnostic>,
+}
+
+impl PendingModule {
+    pub(crate) fn new(mut lowered: crate::LoweredModule) -> Self {
+        let module = &lowered.module;
+        let checks = crate::lower::has_lifetime_refusal_candidates(module).then(|| {
+            let checks = check_lowering(module);
+            lowered.lifetime_refusals =
+                crate::lower::lifetime_refusals(module, &module.debug, &checks.functions)
+                    .map(|(_, refusal)| refusal)
+                    .collect();
+            checks
+        });
+        Self { lowered, checks }
+    }
+
+    #[must_use]
+    pub fn lowered(&self) -> &crate::LoweredModule {
+        &self.lowered
+    }
+
+    pub(crate) fn into_lowered(self) -> crate::LoweredModule {
+        self.lowered
+    }
+
+    /// Complete verification, reusing checks made for source diagnostics.
+    ///
+    /// # Errors
+    /// Returns all semantic diagnostics for the lowered module.
+    pub fn verify(self) -> Result<VerifiedModule, Vec<SirDiagnostic>> {
+        let Some(checks) = self.checks else {
+            return VerifiedModule::new(self.lowered);
+        };
+        if checks.diagnostics.is_empty() {
+            Ok(VerifiedModule {
+                lowered: self.lowered,
+                functions: checks.functions,
+            })
+        } else {
+            Err(checks.diagnostics)
+        }
+    }
+}
+
 /// Immutable semantic output retaining the control-flow and ownership certificates
 /// produced by its final verification.
 #[derive(Debug)]
@@ -596,14 +653,20 @@ impl VerifiedModule {
     /// # Errors
     /// Returns semantic diagnostics if a rewritten body fails verification.
     pub fn optimize(mut self) -> Result<Self, Vec<SirDiagnostic>> {
-        crate::optimize::optimize_functions(&mut self.lowered.module)?;
-        self.functions = check_module_impl(
-            &self.lowered.module,
-            &self.lowered.module.release_effects,
-            Vec::new(),
-        )?
-        .functions
-        .into_owned();
+        let module = &mut self.lowered.module;
+        crate::optimize::optimize_functions(module, &mut self.functions)?;
+        // The module tables are immutable throughout optimization. Recheck
+        // references in the final bodies, and deferred calls even in callers
+        // left untouched, since an action can call a rewritten body.
+        let mut diagnostics = Vec::new();
+        for function in &module.functions {
+            verify_required_value_capabilities(module, function, &mut diagnostics);
+            verify_constant_references(module, function, &mut diagnostics);
+            check_deferred_calls(module, function, &self.functions, &mut diagnostics);
+        }
+        if !diagnostics.is_empty() {
+            return Err(diagnostics);
+        }
         Ok(self)
     }
 
@@ -756,7 +819,7 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
         if vtable.shared
             && module
                 .type_facts
-                .get(&hew_types::TypeInstanceKey(vtable.concrete_ty.clone()))
+                .get(&vtable.concrete_ty)
                 .is_none_or(|facts| facts.clone == hew_types::CloneKind::None)
         {
             refuse("a shared table requires a concrete clone recipe".into());
@@ -852,7 +915,7 @@ fn verify_resources(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
     for (ty, release) in &module.resources {
         let result = module
             .type_facts
-            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .get(ty)
             .ok_or_else(|| "resource release has no exact type facts".to_string())
             .and_then(|facts| {
                 crate::resource::verify_resource_release(&module.defs, ty, release, *facts)
@@ -943,9 +1006,34 @@ fn verify_release_contracts(
 /// # Errors
 /// Returns all diagnostics from the same checks used by [`verify_module`].
 pub fn check_module(module: &SemModule) -> Result<CheckedModule<'_>, Vec<SirDiagnostic>> {
-    let mut diagnostics = Vec::new();
-    let release_effects = verify_release_contracts(module, &mut diagnostics);
-    check_module_impl(module, &release_effects, diagnostics)
+    let BodyCertificates {
+        functions,
+        diagnostics,
+    } = check_lowering(module);
+    if diagnostics.is_empty() {
+        Ok(CheckedModule {
+            module,
+            functions: Cow::Owned(functions),
+        })
+    } else {
+        Err(diagnostics)
+    }
+}
+
+/// Keep partial lifetime results even on failure so source refusals take
+/// precedence over diagnostics about incomplete lowering.
+fn check_lowering(module: &SemModule) -> BodyCertificates {
+    let mut checks = BodyCertificates::default();
+    let release_effects = verify_release_contracts(module, &mut checks.diagnostics);
+    let callables = verify_callable_table(module, &release_effects, &mut checks.diagnostics);
+    check_tables(module, &callables, &mut checks.diagnostics);
+    check_bodies(
+        module,
+        &callables,
+        &mut checks.diagnostics,
+        &mut checks.functions,
+    );
+    checks
 }
 
 fn verify_clone_impls(
@@ -962,7 +1050,7 @@ fn verify_clone_impls(
                     if receiver.ty == *ty && receiver.passing == SemParamPassing::Borrow)
         }) && module
             .type_facts
-            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .get(ty)
             .is_some_and(|row| row.clone == hew_types::CloneKind::DeepCopy);
         if !valid {
             diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
@@ -973,16 +1061,14 @@ fn verify_clone_impls(
     }
 }
 
-fn check_module_impl<'a>(
-    module: &'a SemModule,
-    release_effects: &BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
-    mut diagnostics: Vec<SirDiagnostic>,
-) -> Result<CheckedModule<'a>, Vec<SirDiagnostic>> {
-    let mut functions = BTreeMap::new();
-    let callables = verify_callable_table(module, release_effects, &mut diagnostics);
-    verify_aggregate_shapes(module, &mut diagnostics);
-    verify_variant_shapes(module, &mut diagnostics);
-    verify_vtables(module, &mut diagnostics);
+fn check_tables(
+    module: &SemModule,
+    callables: &CallableContext<'_>,
+    diagnostics: &mut Vec<SirDiagnostic>,
+) {
+    verify_aggregate_shapes(module, diagnostics);
+    verify_variant_shapes(module, diagnostics);
+    verify_vtables(module, diagnostics);
 
     for (key, render) in &module.structural_display {
         let result = verify_structural_rendering(module, key, render);
@@ -994,7 +1080,7 @@ fn check_module_impl<'a>(
         }
     }
 
-    verify_clone_impls(module, &callables, &mut diagnostics);
+    verify_clone_impls(module, callables, diagnostics);
     for ((ty, capability), plan) in &module.value_capabilities {
         if let Err(reason) =
             crate::capability::verify_value_capability(module, ty, *capability, plan)
@@ -1022,6 +1108,14 @@ fn check_module_impl<'a>(
             }
         }
     }
+}
+
+fn check_bodies(
+    module: &SemModule,
+    callables: &CallableContext<'_>,
+    diagnostics: &mut Vec<SirDiagnostic>,
+    functions: &mut BTreeMap<CallableId, CheckedFunction>,
+) {
     let checks = crate::map_functions(module.functions.iter(), |function| {
         let mut required = Vec::new();
         verify_required_value_capabilities(module, function, &mut required);
@@ -1030,7 +1124,7 @@ fn check_module_impl<'a>(
         let (function_diagnostics, analysis) = check_function_with_context(
             &module.defs,
             function,
-            Some(&callables),
+            Some(callables),
             &module.type_facts,
             &module.aggregate_shapes,
             &module.variant_shapes,
@@ -1045,7 +1139,7 @@ fn check_module_impl<'a>(
     let mut declarations = HashSet::new();
     for (function, (required, body, analysis)) in module.functions.iter().zip(checks) {
         diagnostics.extend(required);
-        if !names.insert(function.name.clone()) {
+        if !names.insert(&function.name) {
             diagnostics.push(diag(
                 function,
                 SirDiagnosticKind::DuplicateFunctionName(function.name.clone()),
@@ -1069,15 +1163,7 @@ fn check_module_impl<'a>(
         }
     }
     for function in &module.functions {
-        check_deferred_calls(module, function, &functions, &mut diagnostics);
-    }
-    if diagnostics.is_empty() {
-        Ok(CheckedModule {
-            module,
-            functions: Cow::Owned(functions),
-        })
-    } else {
-        Err(diagnostics)
+        check_deferred_calls(module, function, functions, diagnostics);
     }
 }
 
@@ -1199,13 +1285,19 @@ fn verify_required_value_capabilities(
     use hew_types::runtime_call::{MapValueOp, SetValueOp};
     use hew_types::{RuntimeCallFamily, ValueCapability};
 
-    let types = function.value_types();
+    let types = std::cell::OnceCell::new();
     for block in &function.blocks {
         let mut required = Vec::new();
         if let SemTerminator::RtCall { family, args, .. } = &block.terminator {
             if let Some((_, [element, ..])) = args
                 .first()
-                .and_then(|argument| types.get(&argument.operand.value).copied())
+                .filter(|_| !family.value_callback_capabilities().is_empty())
+                .and_then(|argument| {
+                    types
+                        .get_or_init(|| function.value_types())
+                        .get(&argument.operand.value)
+                        .copied()
+                })
                 .and_then(hew_types::runtime_call::collection_type_arguments)
             {
                 required.extend(
@@ -1407,10 +1499,9 @@ pub(crate) fn verify_function_with_facts(
 #[must_use]
 pub(crate) fn verify_cfg_discard_safety(
     original: &SemFunction,
-    rewritten: &SemFunction,
+    original_cfg: &crate::CfgIndex,
+    rewritten_cfg: &crate::CfgIndex,
 ) -> Vec<SirDiagnostic> {
-    let original_cfg = crate::build_cfg_index(original);
-    let rewritten_cfg = crate::build_cfg_index(rewritten);
     let discarded = original_cfg
         .reachable()
         .difference(rewritten_cfg.reachable())
@@ -1576,14 +1667,13 @@ impl<'a> BodyChecks<'a> {
         )
     }
 
-    /// Whether a rewritten body still passes every check of its module.
-    pub(crate) fn accept(&self, function: &SemFunction) -> bool {
-        self.refusals(function).is_empty()
-    }
-
-    /// Every check of its module that a rewritten body fails.
-    pub(crate) fn refusals(&self, function: &SemFunction) -> Vec<SirDiagnostic> {
-        check_function_with_context(
+    /// Retain the certificate that admitted a proposal. A later rewrite
+    /// must replace it or leave the body for final verification.
+    pub(crate) fn check(
+        &self,
+        function: &SemFunction,
+    ) -> Result<CheckedFunction, Vec<SirDiagnostic>> {
+        let (diagnostics, checked) = check_function_with_context(
             self.defs,
             function,
             Some(&self.context),
@@ -1591,8 +1681,12 @@ impl<'a> BodyChecks<'a> {
             self.aggregates,
             self.variants,
             self.resources,
-        )
-        .0
+        );
+        if diagnostics.is_empty() {
+            Ok(checked.expect("valid body has a lifetime analysis"))
+        } else {
+            Err(diagnostics)
+        }
     }
 }
 
@@ -1610,8 +1704,10 @@ fn check_function_with_context(
     resources: &BTreeMap<ResolvedTy, crate::ResourceRelease>,
 ) -> (Vec<SirDiagnostic>, Option<CheckedFunction>) {
     let mut diagnostics = Vec::new();
-    if let Err(reason) = crate::defer::plan(function)
-        .map_err(str::to_string)
+    let defers = crate::defer::plan(function);
+    if let Err(reason) = defers
+        .as_ref()
+        .map_err(ToString::to_string)
         .and_then(|_| crate::task_scope::verify(function))
     {
         diagnostics.push(diag(
@@ -1886,7 +1982,7 @@ fn check_function_with_context(
     // is a whole-function fact, so recomputing it per terminator costs the
     // square of the block count on a body with many fallible calls.
     let cfg = crate::build_cfg_index(function);
-    let cleanup_suffixes = crate::lifetime::cleanup_suffixes(function);
+    let cleanup = crate::lifetime::Cleanup::new(function, defers);
     let mut failure_paths = FailurePaths::new(&blocks);
     for block in &function.blocks {
         for op in block.ops.iter().chain(block.terminator.materialization()) {
@@ -1971,7 +2067,7 @@ fn check_function_with_context(
             &cfg,
             callable_context,
             &variants,
-            &cleanup_suffixes,
+            &cleanup.suffixes,
             &mut diagnostics,
         );
     }
@@ -2016,7 +2112,7 @@ fn check_function_with_context(
             &projections,
             facts,
             aggregate_shapes,
-            cleanup_suffixes,
+            cleanup,
             resources,
             &|ty, disposition| {
                 callable_context
@@ -2806,13 +2902,10 @@ fn admits_direct_signature(
                     && b.passing == SemParamPassing::Consume
                     && !a.caller_visible_projection
                     && !b.caller_visible_projection
-                    && module
-                        .type_facts
-                        .get(&hew_types::TypeInstanceKey(a.ty.clone()))
-                        .is_some_and(|row| {
-                            row.class == hew_types::ValueClass::CowValue
-                                && row.clone != hew_types::CloneKind::None
-                        }))
+                    && module.type_facts.get(&a.ty).is_some_and(|row| {
+                        row.class == hew_types::ValueClass::CowValue
+                            && row.clone != hew_types::CloneKind::None
+                    }))
         })
 }
 
@@ -2945,22 +3038,17 @@ fn verify_function_callable_identity(
         ));
         return;
     };
-    let function_params = function
-        .params
-        .iter()
-        .map(|parameter| parameter.ty.clone())
-        .collect::<Vec<_>>();
+    let function_params = function.params.iter().map(|parameter| &parameter.ty);
     let callable_params = callable
         .signature
         .params
         .iter()
-        .map(|parameter| parameter.ty.clone())
-        .collect::<Vec<_>>();
+        .map(|parameter| &parameter.ty);
     let identity_matches = callable.function == function.id
         && callable.declaration == function.declaration
         && callable.symbol == function.name
         && callable.source_origin == function.source_origin
-        && callable_params == function_params
+        && callable_params.eq(function_params)
         && callable.signature.return_ty == function.return_ty;
     if !identity_matches {
         diagnostics.push(diag(
@@ -3106,7 +3194,7 @@ fn verify_capture_operation(
                 );
             }
         } else if facts
-            .get(&hew_types::TypeInstanceKey(decl.ty.clone()))
+            .get(&decl.ty)
             .is_none_or(|row| row.clone == hew_types::CloneKind::None)
         {
             return Err("capture field has no copy operation".to_string());
@@ -3882,15 +3970,12 @@ fn is_supported_call_value(module: &SemModule, ty: &ResolvedTy) -> bool {
                 is_opaque: true,
                 ..
             }
-        ) && module
-            .type_facts
-            .get(&hew_types::TypeInstanceKey(ty.clone()))
-            .is_some_and(|row| {
-                matches!(
-                    row.class,
-                    hew_types::ValueClass::BitCopy | hew_types::ValueClass::AffineHandle
-                )
-            }))
+        ) && module.type_facts.get(ty).is_some_and(|row| {
+            matches!(
+                row.class,
+                hew_types::ValueClass::BitCopy | hew_types::ValueClass::AffineHandle
+            )
+        }))
         || crate::stream_element(ty).is_some()
         || crate::sink_element(ty).is_some()
         || ty.is_builtin(hew_types::BuiltinType::ActorCall)
@@ -4922,7 +5007,7 @@ fn verify_operation_shape(
             }
             if matches!(operation.kind, SemOpKind::CopyValue { .. })
                 && facts
-                    .get(&hew_types::TypeInstanceKey(result.ty.clone()))
+                    .get(&result.ty)
                     .is_none_or(|row| row.clone == hew_types::CloneKind::None)
             {
                 invalid_operation(
@@ -5383,10 +5468,7 @@ fn verify_runtime_call_terminator(
         }
     };
     for (index, (argument, expected)) in args.iter().zip(contract.arguments).enumerate() {
-        let Some(facts) = shapes
-            .facts
-            .get(&hew_types::TypeInstanceKey(parameter_types[index].clone()))
-        else {
+        let Some(facts) = shapes.facts.get(&parameter_types[index]) else {
             continue;
         };
         let expected_decision = match expected.effect.resolve_operand(facts.class) {
@@ -5429,7 +5511,7 @@ fn verify_runtime_call_terminator(
         RuntimeResultEffect::IndependentValue(_) => {
             if shapes
                 .facts
-                .get(&hew_types::TypeInstanceKey(instantiated.result_ty.clone()))
+                .get(&instantiated.result_ty)
                 .is_some_and(|facts| facts.clone == hew_types::CloneKind::None)
             {
                 invalid_operation(
@@ -7125,7 +7207,7 @@ fn verify_own_kind(
 /// Where the program can meet an unmet linear obligation. A temporary's is
 /// the expression that produced it. A library body's belongs to the program's
 /// call that instantiated it, where the argument can change.
-fn at_user_source(
+pub(crate) fn at_user_source(
     module: &SemModule,
     function: &SemFunction,
     mut diagnostics: Vec<SirDiagnostic>,
@@ -7456,7 +7538,11 @@ mod operation_tests {
             args: Vec::new(),
         });
 
-        let diagnostics = verify_cfg_discard_safety(&original, &rewritten);
+        let diagnostics = verify_cfg_discard_safety(
+            &original,
+            &crate::build_cfg_index(&original),
+            &crate::build_cfg_index(&rewritten),
+        );
         assert!(diagnostics.iter().any(|diagnostic| matches!(
             &diagnostic.kind,
             SirDiagnosticKind::UnsafeCfgDiscard {
@@ -7538,7 +7624,11 @@ mod operation_tests {
             args: Vec::new(),
         });
 
-        let diagnostics = verify_cfg_discard_safety(&original, &rewritten);
+        let diagnostics = verify_cfg_discard_safety(
+            &original,
+            &crate::build_cfg_index(&original),
+            &crate::build_cfg_index(&rewritten),
+        );
         assert!(!diagnostics.iter().any(|diagnostic| matches!(
             &diagnostic.kind,
             SirDiagnosticKind::UnsafeCfgDiscard {

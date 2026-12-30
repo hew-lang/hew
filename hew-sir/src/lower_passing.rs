@@ -6,7 +6,7 @@ use super::{
     var_self::ReceiverSeat, BindingTarget, Builder, CallableId, CallableInstance, CallableState,
     DefId, FaultHandback, HirModule, InstanceService, Operand, OwnKind, PreparedCallee, Provenance,
     ResolvedTy, SemCallable, SemOpKind, SemParamPassing, SemTerminator, SirLoweringError,
-    TypeCheckOutput, TypeInstanceKey,
+    TypeCheckOutput,
 };
 use crate::last_uses::{LastUses, Owner};
 use crate::{BoundaryDecision, BoundaryOperand, InvocationCallee, SemFunction, ValueId};
@@ -615,13 +615,9 @@ impl<'a> InstanceService<'a> {
     }
 
     fn copyable_value(&self, ty: &ResolvedTy) -> bool {
-        self.checked_facts
-            .rows()
-            .get(&TypeInstanceKey(ty.clone()))
-            .is_some_and(|row| {
-                row.class == hew_types::ValueClass::CowValue
-                    && row.clone != hew_types::CloneKind::None
-            })
+        self.checked_facts.rows().get(ty).is_some_and(|row| {
+            row.class == hew_types::ValueClass::CowValue && row.clone != hew_types::CloneKind::None
+        })
     }
 
     /// Whether copying `ty` runs an authored `Clone`, directly or through a
@@ -658,7 +654,7 @@ impl<'a> InstanceService<'a> {
             if self.clone_impls.contains_key(&ty) {
                 return true;
             }
-            let Some(row) = self.checked_facts.rows().get(&TypeInstanceKey(ty.clone())) else {
+            let Some(row) = self.checked_facts.rows().get(&ty) else {
                 continue;
             };
             if row.clone != CloneKind::FieldWise {

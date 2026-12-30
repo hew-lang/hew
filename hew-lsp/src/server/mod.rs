@@ -194,7 +194,6 @@ pub struct HewLanguageServer {
     analysis_contexts: RwLock<context::AnalysisContexts>,
     rename_document_changes: RwLock<bool>,
     watched_files_supported: RwLock<bool>,
-    diagnostic_refresh_supported: RwLock<bool>,
     inlay_hint_refresh_supported: RwLock<bool>,
     cost_inlay_hints: std::sync::atomic::AtomicBool,
     workspace_roots: RwLock<Vec<PathBuf>>,
@@ -241,7 +240,6 @@ impl HewLanguageServer {
             analysis_contexts: RwLock::new(HashMap::new()),
             rename_document_changes: RwLock::new(false),
             watched_files_supported: RwLock::new(false),
-            diagnostic_refresh_supported: RwLock::new(false),
             inlay_hint_refresh_supported: RwLock::new(false),
             cost_inlay_hints: std::sync::atomic::AtomicBool::new(false),
             workspace_roots: RwLock::new(Vec::new()),
@@ -356,16 +354,6 @@ impl HewLanguageServer {
         self.inlay_hint_refresh_supported
             .read()
             .is_ok_and(|supported| *supported)
-    }
-
-    async fn refresh_pull_diagnostics(&self) {
-        let supported = self
-            .diagnostic_refresh_supported
-            .read()
-            .is_ok_and(|supported| *supported);
-        if supported {
-            let _ = self.client.workspace_diagnostic_refresh().await;
-        }
     }
 }
 

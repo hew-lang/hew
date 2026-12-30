@@ -622,7 +622,8 @@ fn checked_imported_record_completion_uses_the_selected_module() {
         errors.is_empty(),
         "qualified record should check: {errors:?}"
     );
-    let offset = main_source.find("ma.Shape {").unwrap() + "ma.Shape {".len();
+    // Complete at the label being edited, where it can be replaced.
+    let offset = main_source.find("width:").unwrap();
     let items = hew_analysis::completions::complete(
         main_source,
         &doc.parse_result,

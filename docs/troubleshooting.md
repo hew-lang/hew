@@ -131,11 +131,17 @@ For an editor using a GDB, LLDB or Windows debugger adapter, run
 configuration. The command builds an executable under `target/hew-debug` in
 the current directory; rerun it after changing the program.
 
-A native `hew run` shows Hew stack frames for a failure. Set `HEW_BACKTRACE=0` to
-suppress them, or `HEW_BACKTRACE=full` to include runtime frames. For a
-recorded address, `hew debug symbolize ./app 0xADDRESS` resolves the function and
-source position from the executable's symbols. Use `--base` with a runtime
-image base and `--return-addresses` for addresses from a backtrace.
+A native debug build shows Hew stack frames on failure. The first line
+points to the failure site. The other lines name the functions on the stack
+and show where they were declared. Optimization can inline a call, and a
+suspended function can have several native frames with the same Hew name.
+
+Set `HEW_BACKTRACE=0` to suppress frames, `1` to request Hew frames even
+without `-g`, or `full` to include runtime frames and addresses. To find
+the call site, use the debug build that failed, the base from the build
+line and the return address from the frame. For example, run
+`hew debug symbolize ./app --base 0x100000000 --return-addresses 0x100002144`.
+For the faulting instruction of a signal, omit `--return-addresses`.
 
 A failed actor call returns `ActorError.Trapped(info)`; a crash hook receives
 the same failure facts. Inspect `info.message`, `info.trap` and `info.site`,

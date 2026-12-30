@@ -95,10 +95,12 @@ pub(crate) fn debugger_source_map() -> Vec<(PathBuf, PathBuf)> {
 /// whose paths the build rewrote.
 pub(crate) fn print_debugger_source_map() {
     for (display, real) in debugger_source_map() {
+        let from = crate::debugger::quoted_argument(&display.to_string_lossy());
+        let to = crate::debugger::quoted_argument(&real.to_string_lossy());
         let (display, real) = (display.display(), real.display());
         eprintln!(
-            "   Sources {display} -> {real} (gdb: set substitute-path {display} {real}; \
-             lldb: settings set target.source-map {display} {real})"
+            "   Sources {display} -> {real} (gdb: set substitute-path {from} {to}; \
+             lldb: settings set target.source-map {from} {to})"
         );
     }
 }

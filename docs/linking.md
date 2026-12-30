@@ -175,12 +175,18 @@ Objects built with `--emit-obj --export-c` are linked by you, so you choose
 the runtime. Link with `libhew.a` for a self-contained library, or with
 `libhew.so.<version>` to share one runtime among several Hew-built
 libraries in a process. `hew env --link-args` prints the path of the static
-runtime and the system libraries it uses:
+runtime and the system libraries it uses. Paste the output after the objects
+or let a POSIX shell parse the quoted arguments from your Hew installation.
 
 ```sh
 hew build shipping.hew --emit-obj -o shipping.o
-cc checkout.c shipping.o $(hew env --link-args) -o checkout
+libs=$(hew env --link-args) && eval "cc checkout.c shipping.o $libs -o checkout"
 ```
+
+Plain command substitution splits paths at spaces because the shell treats
+quotes in the output as data. In a GNU Make recipe the expansion happens
+before the shell parses the recipe, so use
+`cc checkout.c shipping.o $(shell hew env --link-args) -o checkout`.
 
 ## Design notes
 

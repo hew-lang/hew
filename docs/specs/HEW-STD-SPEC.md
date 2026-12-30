@@ -198,6 +198,21 @@ ownership rather than creating another closer. `is` compares handle identity,
 and each method's declared receiver controls borrowing, mutation or
 consumption. The actor ownership rules of language spec §3.9.6 still apply.
 
+Two handles grow with what Hew code puts in them, and an actor with
+`#[max_heap]` (language spec §2.2) is charged for that growth. A
+`std.deque.Deque` is charged 8 bytes per slot of its ring, which starts at 4
+slots and doubles when full; a `std.encoding.protobuf.Message` is charged 32
+bytes per field plus the length of each string or bytes field. The actor whose
+code grows the handle pays for its whole size, in state or in a local, until
+the handle is freed, and a push or set it cannot hold faults it with
+`HeapExceeded` and leaves the handle unchanged. The other foreign state such
+an actor can reach is capped or fixed. A stream pair's queue is capped by its
+item count, not by bytes, and a queued item is charged when the actor receives
+it. A compiled `regex.Pattern` is fixed once compiled, though a short source
+can compile to about 20 KB. An HTTP client `Response` body is held up to the
+client's body limit. A `GlobResult`, an `xml` `Node` and the cluster
+membership view are fixed when they are created.
+
 `net.Listener.accept()` and `net.Connection.recv()` are plain suspending calls
 (language spec §4.0): they park the calling execution context rather than
 blocking its thread, and they carry no `await`. Each ends at the earlier of

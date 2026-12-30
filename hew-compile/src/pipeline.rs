@@ -717,7 +717,10 @@ fn run_admitted_document_frontend(
     roots: RootSelection,
     cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
 ) -> DocumentFrontendState {
-    if roots == RootSelection::Module {
+    // Discovery selects tests by span and ordinal in the expanded source
+    // file. A synthetic importing root would move those declarations out
+    // of the root for VM tests of a package's own library.
+    if roots == RootSelection::Module && options.test_entry_selections.is_empty() {
         if let Some(membership) = module_membership(Path::new(input), options)
             .filter(|m| m.checks_as_directory_module() || m.is_package_root_module())
         {

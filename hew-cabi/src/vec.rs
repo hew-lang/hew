@@ -141,6 +141,8 @@ extern "C" {
     pub fn hew_vec_new_i64() -> *mut HewVec;
     pub fn hew_vec_new_f64() -> *mut HewVec;
     pub fn hew_vec_new_str() -> *mut HewVec;
+    /// Has no element descriptor: a `#[max_heap]` actor that receives the
+    /// vector traps with `HeapExceeded`. Use `hew_vec_new_with_elem_layout`.
     pub fn hew_vec_new_with_elem_size(elem_size: i64) -> *mut HewVec;
     pub fn hew_vec_new_with_layout(layout: *const HewTypeLayout) -> *mut HewVec;
     // Owned-element constructor. Stamps `elem_layout` from the

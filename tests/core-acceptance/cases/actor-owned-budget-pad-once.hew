@@ -1,0 +1,35 @@
+// A fresh 64 KiB actor pads a one-character string with one write, so it
+// needs room only for the padded result, as `repeat` does. A result larger
+// than the budget still traps that actor alone.
+#[max_heap(65536)]
+actor Padder {
+    receive fn left(n: i64) -> i64 {
+        "x".pad_left(n, ' ').len()
+    }
+
+    receive fn right(n: i64) -> i64 {
+        "é".pad_right(n, '-').len()
+    }
+}
+
+fn main() {
+    for n in [40000, 60000, 70000] {
+        let p = spawn Padder;
+        match p.left(n) {
+            .Ok(len) => println(f"left {n}: {len}"),
+            .Err(.Trapped(info)) => println(f"left {n}: trapped {info.kind:?}"),
+            .Err(e) => println(f"left {n}: {e:?}"),
+        }
+        stop(p);
+        stopped(p);
+        let q = spawn Padder;
+        match q.right(n) {
+            .Ok(len) => println(f"right {n}: {len}"),
+            .Err(.Trapped(info)) => println(f"right {n}: trapped {info.kind:?}"),
+            .Err(e) => println(f"right {n}: {e:?}"),
+        }
+        stop(q);
+        stopped(q);
+    }
+    println("x".pad_left(3, '0') + "|" + "abcd".pad_right(2, '.'));
+}

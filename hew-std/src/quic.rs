@@ -29,7 +29,7 @@ mod native_io;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
-/// Maximum bytes read in a single [`hew_quic_stream_recv_timeout`] call.
+/// The most a single receive reads.
 const RECV_BUFFER_SIZE: usize = 65_536;
 
 const EVENT_CONNECTED: i32 = 0;
@@ -1551,6 +1551,29 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
     deadline_ms: i32,
     out: *mut BytesTriple,
 ) -> c_int {
+    // SAFETY: forwarded contract.
+    unsafe { recv_up_to(stream, deadline_ms, caller_read_limit(), out) }
+}
+
+/// The most one receive takes for the calling reader, whose account is
+/// charged for the bytes it receives.
+fn caller_read_limit() -> usize {
+    hew_runtime::owned_value_budget::read_limit(
+        hew_runtime::owned_value_budget::current_owner().as_ref(),
+        RECV_BUFFER_SIZE,
+    )
+}
+
+/// Receive at most `limit` bytes; see [`hew_quic_stream_recv_timeout`].
+///
+/// # Safety
+/// As for [`hew_quic_stream_recv_timeout`].
+unsafe fn recv_up_to(
+    stream: *mut HewQuicStream,
+    deadline_ms: i32,
+    limit: usize,
+    out: *mut BytesTriple,
+) -> c_int {
     if stream.is_null() {
         set_last_error_meta(QUIC_ERR_KIND_INVALID_ARGUMENT, 0);
         return HEW_QUIC_ERR_ABSENT_HANDLE;
@@ -1563,7 +1586,7 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
     // contract.
     let stream = unsafe { &*stream };
 
-    let mut buf = vec![0u8; RECV_BUFFER_SIZE];
+    let mut buf = vec![0u8; limit];
 
     let recv_outcome = if deadline_ms <= 0 {
         wait_for(&stream.rt, async {
@@ -1675,10 +1698,24 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout_hew(
     stream: *mut HewQuicStream,
     deadline_ms: i32,
 ) -> BytesTriple {
+    // SAFETY: forwarded contract.
+    unsafe { recv_hew_up_to(stream, deadline_ms, caller_read_limit()) }
+}
+
+/// [`hew_quic_stream_recv_timeout_hew`] taking at most `limit` bytes, for a
+/// receive that runs on another thread than its reader.
+///
+/// # Safety
+/// As for [`hew_quic_stream_recv_timeout_hew`].
+unsafe fn recv_hew_up_to(
+    stream: *mut HewQuicStream,
+    deadline_ms: i32,
+    limit: usize,
+) -> BytesTriple {
     set_last_wait_status(0);
     let mut out = empty_bytes_triple();
     // SAFETY: forwarded contract. `&raw mut out` is a valid writable slot.
-    let status = unsafe { hew_quic_stream_recv_timeout(stream, deadline_ms, &raw mut out) };
+    let status = unsafe { recv_up_to(stream, deadline_ms, limit, &raw mut out) };
     set_last_wait_status(status);
     out
 }

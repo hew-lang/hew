@@ -257,6 +257,10 @@ fn a_temporary_role_that_gives_up_while_root_stops(held: Held) {
     order::release(point);
     stop.join().expect("the stop thread");
     crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    // `Root` can end while its last activation still holds `Inner`'s
+    // escalation, whose crash counts against the run until it is settled. A
+    // program's end waits for that.
+    crate::scheduler::quiesce_before_exit_status_read();
     let code = crate::exit_status::final_exit_code(0);
     crate::exit_status::reset_process_exit_status();
     assert_eq!(

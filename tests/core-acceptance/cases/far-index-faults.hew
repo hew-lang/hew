@@ -1,0 +1,35 @@
+// A fault names the index that was used, however large it is.
+actor Reader {
+    receive fn vector(at: i64) -> i64 {
+        let items = [1, 2];
+        items[at]
+    }
+    receive fn replace(at: i64) {
+        var items = [1, 2];
+        items[at] = 3;
+        println(items.len());
+    }
+    receive fn text(at: i64) -> char {
+        let text = "ab";
+        text[at]
+    }
+    receive fn slice(at: i64) -> i64 {
+        let items = [1, 2];
+        items[0..at].len()
+    }
+}
+
+fn report<T>(answer: Result<T, ActorError>) {
+    match answer {
+        .Err(.Trapped(info)) => println(info.message),
+        _ => println("no fault"),
+    }
+}
+
+fn main() {
+    let far = 9223372036854775807;
+    report((spawn Reader).vector(far));
+    report((spawn Reader).replace(far));
+    report((spawn Reader).text(far));
+    report((spawn Reader).slice(far));
+}

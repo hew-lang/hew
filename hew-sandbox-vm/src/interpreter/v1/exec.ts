@@ -47,6 +47,7 @@ import type {
   TrapKind,
 } from "../types.js";
 import {
+  charValue,
   UNIT,
   cloneValue,
   cloneItems,
@@ -2270,7 +2271,7 @@ class ExecutorV1 {
         this.define(act, op.dst, { kind: "f64", value: floatConst(op) });
         return;
       case "const.char":
-        this.define(act, op.dst, stringValue(op.value));
+        this.define(act, op.dst, charValue(op.value));
         return;
       case "const.unit":
         this.define(act, op.dst, UNIT);
@@ -7199,8 +7200,7 @@ class ExecutorV1 {
       activeTrace: invoker?.context.activeTrace,
       stage: invoker?.context.stage,
       closing: invoker?.context.closing,
-      pollSuppression:
-        invoker && this.pollsSuppressed(invoker.context) ? 1 : 0,
+      pollSuppression: invoker && this.pollsSuppressed(invoker.context) ? 1 : 0,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
         retainedBy?.context.retainsTransferableFrame,

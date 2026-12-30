@@ -518,22 +518,57 @@ fn subprograms_carry_display_names_and_prototyped_parameters() {
         assert!(part.prototyped, "`{}` is prototyped", part.name);
     }
     for subprogram in &unit.subprograms {
-        // LLVM's coroutine split names the clone it makes of a body after the
-        // clone's symbol; we write no linkage name ourselves.
-        assert!(
-            subprogram
-                .linkage_name
-                .as_deref()
-                .is_none_or(|linkage| linkage.ends_with(".resume")),
-            "{} carries linkage name {:?}",
-            subprogram.name,
-            subprogram.linkage_name
+        // A linkage name would hide the function from a debugger that indexes
+        // by it, the resume part of a split body included.
+        assert_eq!(
+            subprogram.linkage_name, None,
+            "{} carries a linkage name",
+            subprogram.name
         );
         assert!(
             subprogram.artificial || !subprogram.name.starts_with("__hew_fn_"),
             "{} is not named by its symbol",
             subprogram.name
         );
+    }
+}
+
+/// A handler and a closure are declared where they are written, not at their
+/// first statement or at the function around them.
+#[test]
+fn handlers_and_closures_carry_their_own_declaration_line() {
+    let program = "\
+actor Counter {
+    var count: i64 = 0;
+
+    init(start: i64) {
+        count = start;
+    }
+
+    receive fn add(by: i64) -> i64 {
+        count += by;
+        count
+    }
+}
+
+fn main() {
+    let counter = spawn Counter { start: 1 };
+    let _ = counter.add(2);
+    let twice = |n: i64| -> i64 {
+        n * 2
+    };
+    println(twice(4));
+}
+";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let unit = read_unit(&emit_source(dir.path(), program, OptLevel::O0, true));
+    for (name, line) in [
+        ("Counter.init", 4),
+        ("Counter.add", 8),
+        ("main.closure#1", 17),
+    ] {
+        let lines: Vec<u64> = unit.named(name).iter().map(|part| part.decl_line).collect();
+        assert_eq!(lines, [line], "`{name}` declaration line");
     }
 }
 
@@ -597,7 +632,7 @@ fn each_line_starts_one_statement_and_prologue_ends_on_the_body() {
         // homes, reloads) with the first statement and so restarts that line
         // too. Both halves of a split body are exempt; every body that is not
         // split must start each line once.
-        let split = subprogram.linkage_name.is_some()
+        let split = subprogram.name.ends_with(".resume")
             || unit
                 .subprograms
                 .iter()
@@ -643,7 +678,7 @@ fn each_line_starts_one_statement_and_prologue_ends_on_the_body() {
     let ramp = unit
         .named("fact")
         .into_iter()
-        .find(|part| part.linkage_name.is_none())
+        .find(|part| !part.name.ends_with(".resume"))
         .expect("`fact` has a ramp");
     assert!(
         unit.rows_in(ramp)

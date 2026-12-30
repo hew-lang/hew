@@ -586,7 +586,7 @@ test-lsp-protocol: ## Test: drive the language server over its stdio protocol
 DEBUGGER_TEST_ARGS ?=
 test-debugger: require-host-cargo-target ## Test: run live debugger fixtures with full runtime symbols
 	cargo build -p hew-runtime -p hew-lib -p hew-cli --profile debugger $(CARGO_TARGET_FLAG)
-	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e $(DEBUGGER_TEST_ARGS)
+	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e --test debugger_stepping_e2e --test debugger_helper_e2e $(DEBUGGER_TEST_ARGS)
 
 
 .PHONY: xtask-tool

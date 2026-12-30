@@ -33,6 +33,7 @@ import type { CompiledRegex, WasmBridgeOptions } from "../types.js";
 /// execution consume the same ordinary, resumable or refused disposition.
 
 import {
+  charValue,
   UNIT,
   byteVectorValue,
   bytesValue,
@@ -890,7 +891,7 @@ const UNIT_FAMILIES = {
     return {
       kind: "record",
       typeId: "",
-      fields: [str(scalar), int(BigInt(next))],
+      fields: [charValue(scalar), int(BigInt(next))],
     };
   },
   StringIndex: (_host, args) => {
@@ -900,16 +901,16 @@ const UNIT_FAMILIES = {
     if (scalar === undefined)
       throw new ShimFault(
         "vector_bounds",
-        `string index ${at} out of bounds for length ${value.scalarLength}`,
+        `string index ${integer(args, 1)} out of bounds for length ${value.scalarLength}`,
       );
-    return str(scalar);
+    return charValue(scalar);
   },
   StringGet: (host, args, shape) => {
     if (!shape) throw new TypeError("string get requires its Option shape");
     const scalar = indexed(args, 0).at(index(args, 1));
     return scalar === undefined
       ? host.enumValue(shape, "OptionNone", [])
-      : host.enumValue(shape, "OptionSome", [str(scalar)]);
+      : host.enumValue(shape, "OptionSome", [charValue(scalar)]);
   },
   StringFind: (host, args, shape) => {
     if (!shape) throw new TypeError("string find requires its Option shape");
@@ -1007,7 +1008,7 @@ const UNIT_FAMILIES = {
     if (!sliced)
       throw new ShimFault(
         "vector_bounds",
-        `string slice ${start}..${end} out of bounds for length ${value.scalarLength}`,
+        `string slice ${integer(args, 1)}..${integer(args, 2)} out of bounds for length ${value.scalarLength}`,
       );
     return sliced;
   },
@@ -1018,7 +1019,7 @@ const UNIT_FAMILIES = {
     if (!sliced)
       throw new ShimFault(
         "vector_bounds",
-        `string slice ${start}.. out of bounds for length ${value.scalarLength}`,
+        `string slice ${integer(args, 1)}.. out of bounds for length ${value.scalarLength}`,
       );
     return sliced;
   },
@@ -1063,13 +1064,13 @@ const UNIT_FAMILIES = {
   ),
   CharLenUtf8: (_host, args) => int(BigInt(indexed(args, 0).byteLength)),
   CharToUpper: bridged("unicodeBridge", (host, args) =>
-    str(charCase(host.unicodeBridge, text(args, 0), "upper")),
+    charValue(charCase(host.unicodeBridge, text(args, 0), "upper")),
   ),
   CharToLower: bridged("unicodeBridge", (host, args) =>
-    str(charCase(host.unicodeBridge, text(args, 0), "lower")),
+    charValue(charCase(host.unicodeBridge, text(args, 0), "lower")),
   ),
   CharToTitle: bridged("unicodeBridge", (host, args) =>
-    str(charCase(host.unicodeBridge, text(args, 0), "title")),
+    charValue(charCase(host.unicodeBridge, text(args, 0), "title")),
   ),
   CharToDigit: (host, args, shape) => {
     if (!shape) throw new TypeError("char to_digit requires its Option shape");
@@ -1109,7 +1110,7 @@ const UNIT_FAMILIES = {
     if (at < 0 || at >= items.length) {
       throw new ShimFault(
         "vector_bounds",
-        `bytes index ${at} out of bounds for length ${items.length}`,
+        `bytes index ${integer(args, 1)} out of bounds for length ${items.length}`,
       );
     }
     return cloneValue(items[at]!);
@@ -1119,13 +1120,13 @@ const UNIT_FAMILIES = {
     const items = vectorItems(vec(args, 0));
     const start = index(args, 1);
     const end = index(args, 2);
-    checkSliceBounds(start, end, items.length);
+    checkSliceBounds(args, items.length);
     return sliceByteVector(vec(args, 0), start, end);
   },
   BytesSliceFrom: (_host, args) => {
     const items = vectorItems(vec(args, 0));
     const start = index(args, 1);
-    checkSliceBounds(start, items.length, items.length);
+    checkSliceBounds(args, items.length);
     return sliceByteVector(vec(args, 0), start, items.length);
   },
   BytesConcat: (_host, args) =>
@@ -1150,7 +1151,7 @@ const UNIT_FAMILIES = {
     if (at < 0 || at >= vectorLength(target)) {
       throw new ShimFault(
         "vector_bounds",
-        `bytes index ${at} out of bounds for length ${vectorLength(target)}`,
+        `bytes index ${integer(args, 1)} out of bounds for length ${vectorLength(target)}`,
       );
     }
     mutableVector(target);
@@ -1455,7 +1456,7 @@ const VECTOR_SHIMS = {
     if (at < 0 || at >= vectorLength(target)) {
       throw new ShimFault(
         "vector_bounds",
-        `vector index ${at} out of bounds for length ${vectorLength(target)}`,
+        `vector index ${integer(args, 1)} out of bounds for length ${vectorLength(target)}`,
       );
     }
     const item =
@@ -1484,14 +1485,14 @@ const VECTOR_SHIMS = {
     const source = vec(args, 0);
     const start = index(args, 1);
     const end = index(args, 2);
-    checkSliceBounds(start, end, vectorLength(source));
+    checkSliceBounds(args, vectorLength(source));
     return vectorSlice(source, start, end);
   },
   SliceFrom: (_host, args) => {
     const source = vec(args, 0);
     const start = index(args, 1);
     const end = vectorLength(source);
-    checkSliceBounds(start, end, end);
+    checkSliceBounds(args, end);
     return vectorSlice(source, start, end);
   },
 } satisfies Record<string, RuntimeShim>;
@@ -1527,7 +1528,7 @@ function sequenceElement(args: VmValue[]): VmValue {
   if (!item) {
     throw new ShimFault(
       "vector_bounds",
-      `vector index ${at} out of bounds for length ${vectorLength(target)}`,
+      `vector index ${integer(args, 1)} out of bounds for length ${vectorLength(target)}`,
     );
   }
   return item;
@@ -1555,7 +1556,9 @@ function runAt(
 
 /// A slice outside `0 <= start <= end <= length` faults like native's
 /// `IndexOutOfBounds` rather than clamping to the valid range.
-function checkSliceBounds(start: number, end: number, length: number): void {
+function checkSliceBounds(args: VmValue[], length: number): void {
+  const start = integer(args, 1);
+  const end = args.length > 2 ? integer(args, 2) : BigInt(length);
   if (start < 0 || end < start || end > length) {
     throw new ShimFault(
       "vector_bounds",
@@ -2715,7 +2718,7 @@ function checkedChar(
     (value >= 0xd800n && value <= 0xdfffn)
     ? host.enumValue(shape, "OptionNone", [])
     : host.enumValue(shape, "OptionSome", [
-        str(String.fromCodePoint(Number(value))),
+        charValue(String.fromCodePoint(Number(value))),
       ]);
 }
 

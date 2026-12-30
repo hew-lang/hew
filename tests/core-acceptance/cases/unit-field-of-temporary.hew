@@ -1,0 +1,73 @@
+#[resource]
+type Res {
+    n: i64;
+}
+
+impl Res {
+    fn close(consume self) {
+        println(f"closed {self.n}");
+    }
+}
+
+type Holder {
+    done: ();
+    r: Res;
+}
+
+type Pair<T> {
+    a: T;
+    b: string;
+}
+
+fn se() {
+    println("se");
+}
+
+fn make() -> Holder {
+    println("make");
+    Holder { done: se(), r: Res { n: 2 } }
+}
+
+fn first<T>(consume p: Pair<T>) -> T {
+    p.a
+}
+
+fn unit_field() {
+    make().done
+}
+
+fn returned() {
+    return make().done;
+}
+
+fn pick(b: bool) {
+    let x = if b { (se(), "left").0 } else { make().done };
+    println(f"{x == ()}");
+}
+
+fn main() {
+    let _q = ({
+        se()
+    }, 2).0;
+    println("q");
+    let _s = (se(), f"text {1 + 1}").0;
+    println("s");
+    make().done;
+    println("statement");
+    let _h = make().done;
+    println("bound");
+    unit_field();
+    println("tail");
+    returned();
+    println("return");
+    ((se(), 1), 2).0.0;
+    let _n = ((se(), "x"), Res { n: 3 }).0.0;
+    println("nested");
+    let _g = first(Pair { a: (), b: "x" });
+    println("generic");
+    pick(true);
+    pick(false);
+    let v = [(se(), 1)];
+    let _e = v[0].0;
+    println("end");
+}

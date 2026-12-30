@@ -119,6 +119,117 @@ fn macro_inspection_reports_imported_rule_and_expanded_syntax() {
     assert!(String::from_utf8_lossy(&absent.stderr).contains("no macro expansion"));
 }
 
+const TWICE: &str = "macro twice { ($x:expr) => expr { $x + $x } }";
+const LOGGED: &str = "macro logged {
+    #[($label:literal)] $f:fn => items {
+        $f.vis fn $f.name $f.generics ($f.params) $f.ret $f.where {
+            println($label);
+            $f.body
+        }
+    }
+}";
+
+fn macro_examples(file: &str, examples: &[String]) -> String {
+    let mut fences = String::new();
+    for code in examples {
+        writeln!(fences, "```hew\n{code}\n```").unwrap();
+    }
+    if Path::new(file).extension().is_some_and(|ext| ext == "hew") {
+        let mut doc = String::new();
+        for line in fences.lines() {
+            writeln!(doc, "/// {line}").unwrap();
+        }
+        doc.push_str("pub fn example() {}\n");
+        doc
+    } else {
+        fences
+    }
+}
+
+#[test]
+fn doc_macros_expand_in_the_selected_entry_and_its_declarations() {
+    require_codegen();
+    let examples = [
+        format!("{TWICE}\nprintln(twice!(4));\n// Output:\n// 8"),
+        format!("{TWICE}\nfn answer() -> i64 {{\n    twice!(21)\n}}\nassert(answer() == 42);"),
+        format!("{TWICE}\n#[test] fn other() {{ assert(false); }}\nfn main() {{ println(twice!(3)); }}\n// Output:\n// 6"),
+        format!("{LOGGED}\n#[logged(\"answer\")]\nfn answer() -> i64 {{ return 42; }}"),
+        format!("{LOGGED}\n#[logged(\"entered\")]\nfn main() {{\n    println(42);\n}}\n// Output:\n// entered\n// 42"),
+    ];
+    let dir = support::tempdir();
+    for file in ["guide.md", "sample.hew"] {
+        write_file(dir.path(), file, &macro_examples(file, &examples));
+    }
+    let output = run_hew_in(
+        dir.path(),
+        &["test", "--doc", ".", "--format", "json", "-j", "2"],
+    );
+    let report = support::describe_output(&output);
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("\"passed\":10"), "{report}");
+}
+
+#[test]
+fn doc_macro_errors_name_the_authored_line() {
+    require_codegen();
+    let examples = [
+        format!("{TWICE}\nprintln(twice!());"),
+        format!("{TWICE}\nfn answer() -> i64 {{\n    twice!()\n}}"),
+        format!("{TWICE}\nfn main() {{\n    println(twice!());\n}}"),
+        format!("{LOGGED}\n#[logged()]\nfn answer() {{}}"),
+        format!("{LOGGED}\n#[logged()]\nfn main() {{}}"),
+    ];
+    let dir = support::tempdir();
+    for file in ["guide.md", "sample.hew"] {
+        let source = macro_examples(file, &examples);
+        write_file(dir.path(), file, &source);
+        let output = run_hew_in(
+            dir.path(),
+            &["test", "--doc", file, "--format", "json", "-j", "2"],
+        );
+        let report = support::describe_output(&output);
+        assert!(!output.status.success(), "{report}");
+        assert!(report.contains("\"failed\":5"), "{report}");
+        for (index, line) in source.lines().enumerate() {
+            if line.contains("twice!()") || line.contains("#[logged()]") {
+                assert!(
+                    report.contains(&format!("{file}:{}:", index + 1)),
+                    "{report}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn doc_macro_compile_fail_keeps_its_entry_until_expansion_reports_the_error() {
+    require_codegen();
+    // Exercise the diagnostic page's compile_fail program as a runnable
+    // example so the runner has to discover it and report its failure.
+    let page = include_str!("../../docs/diagnostics/E_MACRO_BAD_PROJECTION.md");
+    let (_, example) = page.split_once("```hew,compile_fail\n").unwrap();
+    let (code, _) = example.split_once("```").unwrap();
+    let dir = support::tempdir();
+    write_file(
+        dir.path(),
+        "guide.md",
+        &format!("More text\n\n```hew\n{code}```\n"),
+    );
+    let output = run_hew_in(
+        dir.path(),
+        &["test", "--doc", "guide.md", "--format", "json"],
+    );
+    let report = support::describe_output(&output);
+    assert!(!output.status.success(), "{report}");
+    for detail in [
+        "guide.md::doc(module)#1",
+        "E_MACRO_BAD_PROJECTION",
+        "guide.md:7:",
+    ] {
+        assert!(report.contains(detail), "{report}");
+    }
+}
+
 #[test]
 fn doc_output_mismatch_names_the_fence() {
     require_codegen();

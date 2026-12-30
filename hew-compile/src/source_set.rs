@@ -60,8 +60,10 @@ pub(crate) enum SourceContent {
 #[derive(Debug, Clone)]
 pub(crate) enum PreparedKind {
     Session,
-    InlineExample,
-    StandaloneExample(PathBuf),
+    Example {
+        syntax: Arc<hew_parser::Example>,
+        standalone: Option<PathBuf>,
+    },
 }
 
 impl SourceContent {
@@ -376,20 +378,39 @@ impl SourceSet {
         path: &Path,
         origin: &Path,
         source: Arc<str>,
-        example: Program,
+        program: Program,
+        example: hew_parser::Example,
     ) {
-        let kind = if path == origin {
-            PreparedKind::InlineExample
-        } else {
-            PreparedKind::StandaloneExample(origin.to_path_buf())
+        let kind = PreparedKind::Example {
+            syntax: Arc::new(example),
+            standalone: (path != origin).then(|| origin.to_path_buf()),
         };
-        self.insert_syntax(path.to_path_buf(), source, example, kind);
+        self.insert_syntax(path.to_path_buf(), source, program, kind);
+    }
+
+    pub(crate) fn example(&self, path: &Path) -> Option<&hew_parser::Example> {
+        // Graph paths are already resolved. Avoid probing disk for each item.
+        match self.sources.get(path)? {
+            SourceContent::Prepared {
+                kind: PreparedKind::Example { syntax, .. },
+                ..
+            } => Some(syntax),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn diagnostic_path<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.standalone_origin(path).unwrap_or(path)
     }
 
     pub(crate) fn standalone_origin(&self, path: &Path) -> Option<&Path> {
         match self.content(path)? {
             SourceContent::Prepared {
-                kind: PreparedKind::StandaloneExample(origin),
+                kind:
+                    PreparedKind::Example {
+                        standalone: Some(origin),
+                        ..
+                    },
                 ..
             } => Some(origin),
             _ => None,
@@ -447,7 +468,13 @@ impl SourceSet {
         }) = self.content(path)
         {
             if retained.as_ref() == source {
-                if matches!(kind, PreparedKind::InlineExample) {
+                if matches!(
+                    kind,
+                    PreparedKind::Example {
+                        standalone: None,
+                        ..
+                    }
+                ) {
                     let mut parsed = hew_parser::parse(source);
                     parsed.program.items.extend(program.items.iter().cloned());
                     return parsed;

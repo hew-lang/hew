@@ -223,9 +223,44 @@ impl Discovery {
                 (parsed.program, parsed.errors)
             }
         };
+        let tests = self.entries(&mut program, path, &file, benchmark, &options);
+        Ok(DiscoveredTestFile {
+            path: path.to_string(),
+            tests,
+            source,
+            parse_errors,
+        })
+    }
+
+    /// The entry of a documentation example. An example that stops before
+    /// its declarations are known has none. Running it reports the error.
+    pub(super) fn example(
+        &mut self,
+        path: &str,
+        mut options: hew_compile::FrontendOptions,
+    ) -> Vec<TestCase> {
+        let Ok(file) = Path::new(path).canonicalize() else {
+            return Vec::new();
+        };
+        options.no_typecheck = true;
+        let mut state = hew_compile::run_document_frontend(path, &options);
+        if state.stopped.is_some() {
+            return Vec::new();
+        }
+        self.entries(&mut state.program, path, &file, false, &options)
+    }
+
+    fn entries(
+        &mut self,
+        program: &mut Program,
+        path: &str,
+        file: &Path,
+        benchmark: bool,
+        options: &hew_compile::FrontendOptions,
+    ) -> Vec<TestCase> {
         let owner =
-            hew_compile::test_module(&program, &file, &options).map(|module| module.id.clone());
-        let tests = if let Some(owner) = owner {
+            hew_compile::test_module(program, file, options).map(|module| module.id.clone());
+        if let Some(owner) = owner {
             let mut module = program
                 .module_graph
                 .as_mut()
@@ -237,22 +272,16 @@ impl Discovery {
             for path in &module.source_paths {
                 self.peers.entry(path.clone()).or_default();
             }
-            for test in discover_module_entries(&program, path, benchmark, Some(&module)) {
+            for test in discover_module_entries(program, path, benchmark, Some(&module)) {
                 self.peers
                     .entry(PathBuf::from(&test.file))
                     .or_default()
                     .push(test);
             }
-            self.peers.remove(&file).unwrap_or_default()
+            self.peers.remove(file).unwrap_or_default()
         } else {
-            discover_entries(&program, path, benchmark)
-        };
-        Ok(DiscoveredTestFile {
-            path: path.to_string(),
-            tests,
-            source,
-            parse_errors,
-        })
+            discover_entries(program, path, benchmark)
+        }
     }
 }
 

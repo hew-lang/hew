@@ -12,7 +12,7 @@ pub struct PreparedDocTests {
 }
 
 struct Fence {
-    body: std::ops::Range<usize>,
+    start: usize,
     code: String,
     item: String,
     ignored: bool,
@@ -32,90 +32,111 @@ pub fn prepare(paths: &[String]) -> Result<PreparedDocTests, String> {
     }
     files.sort();
     files.dedup();
-    // Doc tests compile against the default std roots, as `hew test` does.
-    let options = hew_compile::FrontendOptions::default();
-
     let mut tests = Vec::new();
     for file in files {
-        let origin = file
-            .canonicalize()
-            .map_err(|error| format!("resolve {}: {error}", file.display()))?;
-        let source_dir = origin.parent().unwrap_or(&root);
-        let project_dir = source_dir
-            .ancestors()
-            .find(|dir| dir.join("hew.toml").is_file())
-            .unwrap_or(source_dir);
-        let source: Arc<str> = std::fs::read_to_string(&file)
-            .map_err(|error| format!("read {}: {error}", file.display()))?
-            .into();
-        let fences = extract_fences(&source, file.extension().is_some_and(|ext| ext == "hew"));
-        let relative = file
-            .strip_prefix(&root)
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let mut by_item = HashMap::<String, usize>::new();
-        for fence in fences {
-            let number = by_item.entry(fence.item.clone()).or_default();
-            *number += 1;
-            let identity = format!("{relative}::doc({})#{}", fence.item, number);
-            let selector = format!("{}::doc({})#{}", file.display(), fence.item, number);
-            let generated_path = generated.path().join(format!("doc_{}.hew", tests.len()));
-            let entry_name = format!("__hew_doc_example_{}", tests.len());
-            let mut documents = hew_compile::SourceSet::default();
-            let (parsed, standalone) =
-                prepare_example(&source, &fence, &file, &entry_name, &options);
-            let path = if standalone {
-                std::fs::write(&generated_path, source.as_bytes())
-                    .map_err(|error| format!("write {}: {error}", generated_path.display()))?;
-                generated_path
-            } else {
-                origin.clone()
-            };
-            let label = path.display().to_string();
-            let parse_error = example_error(&parsed.errors, &source, &file, &identity);
-            let entries = if parse_error.is_some() {
-                // Keep a malformed example selectable so its own failure is reported.
-                let stub = hew_parser::parse(&format!("#[test] fn {entry_name}() {{}}"));
-                discovery::discover_entries(&stub.program, &label, false)
-            } else {
-                documents.insert_example(&path, &origin, Arc::clone(&source), parsed.program);
-                discovery::Discovery::default()
-                    .source(
-                        &label,
-                        source.to_string(),
-                        false,
-                        hew_compile::FrontendOptions {
-                            project_dir: Some(project_dir.to_path_buf()),
-                            documents: documents.clone(),
-                            ..Default::default()
-                        },
-                    )
-                    .map_err(|error| error.message)?
-                    .tests
-            };
-            let mut test = entries
-                .into_iter()
-                .rfind(|test| test.name == entry_name)
-                .ok_or_else(|| format!("{identity}: generated doc test has no entry"))?;
-            test.ignored = fence.ignored;
-            test.doc = Some(DocTest {
-                identity,
-                documents,
-                selector,
-                origin: file.display().to_string(),
-                project_dir: project_dir.to_path_buf(),
-                expected_stdout: fence.expected_stdout,
-                no_run: fence.no_run,
-                parse_error,
-            });
-            tests.push(test);
-        }
+        prepare_file(&file, &root, generated.path(), &mut tests)?;
     }
     Ok(PreparedDocTests {
         tests,
         _generated: generated,
     })
+}
+
+fn prepare_file(
+    file: &Path,
+    root: &Path,
+    generated: &Path,
+    tests: &mut Vec<TestCase>,
+) -> Result<(), String> {
+    let options = hew_compile::FrontendOptions::default();
+    let origin = file
+        .canonicalize()
+        .map_err(|error| format!("resolve {}: {error}", file.display()))?;
+    let source_dir = origin.parent().unwrap_or(root);
+    let project_dir = source_dir
+        .ancestors()
+        .find(|dir| dir.join("hew.toml").is_file())
+        .unwrap_or(source_dir);
+    let source: Arc<str> = std::fs::read_to_string(file)
+        .map_err(|error| format!("read {}: {error}", file.display()))?
+        .into();
+    let fences = extract_fences(&source, file.extension().is_some_and(|ext| ext == "hew"));
+    let relative = file
+        .strip_prefix(root)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut by_item = HashMap::<String, usize>::new();
+    for fence in fences {
+        let number = by_item.entry(fence.item.clone()).or_default();
+        *number += 1;
+        let identity = format!("{relative}::doc({})#{}", fence.item, number);
+        let selector = format!("{}::doc({})#{}", file.display(), fence.item, number);
+        let generated_path = generated.join(format!("doc_{}.hew", tests.len()));
+        let wrapper = format!("__hew_doc_example_{}", tests.len());
+        let code = if fence.ignored {
+            String::new()
+        } else {
+            fence.code
+        };
+        let example = hew_parser::Example::new(code, fence.start, &wrapper, fence.no_run);
+        let entry_name = if example.has_main() { "main" } else { &wrapper };
+        let parsed = example.parse();
+        let mut documents = hew_compile::SourceSet::default();
+        let standalone = fence.ignored
+            || example.has_main()
+            || file.extension().is_some_and(|ext| ext == "md")
+            || imports_own_module(&parsed.program, file, &options);
+        let path = if standalone {
+            std::fs::write(&generated_path, source.as_bytes())
+                .map_err(|error| format!("write {}: {error}", generated_path.display()))?;
+            generated_path
+        } else {
+            origin.clone()
+        };
+        let label = path.display().to_string();
+        let parse_error = example_error(&parsed.errors, &source, file, &identity);
+        let mut entries = if parse_error.is_some() {
+            // Keep a malformed example selectable so its own failure is reported.
+            let stub = hew_parser::parse(&format!("#[test] fn {entry_name}() {{}}"));
+            discovery::discover_entries(&stub.program, &label, false)
+        } else {
+            discovery::discover_entries(&parsed.program, &label, false)
+        };
+        if parse_error.is_none() {
+            documents.insert_example(&path, &origin, Arc::clone(&source), parsed.program, example);
+            let resolved = discovery::Discovery::default().example(
+                &label,
+                hew_compile::FrontendOptions {
+                    project_dir: Some(project_dir.to_path_buf()),
+                    documents: documents.clone(),
+                    ..Default::default()
+                },
+            );
+            // An example that stops at an import or a macro keeps the
+            // entry it was written with, and running it reports the error.
+            if !resolved.is_empty() {
+                entries = resolved;
+            }
+        }
+        let mut test = entries
+            .into_iter()
+            .rfind(|test| test.name == entry_name)
+            .ok_or_else(|| format!("{identity}: generated doc test has no entry"))?;
+        test.ignored = fence.ignored;
+        test.doc = Some(DocTest {
+            identity,
+            documents,
+            selector,
+            origin: file.display().to_string(),
+            project_dir: project_dir.to_path_buf(),
+            expected_stdout: fence.expected_stdout,
+            no_run: fence.no_run,
+            parse_error,
+        });
+        tests.push(test);
+    }
+    Ok(())
 }
 
 fn example_error(
@@ -232,7 +253,7 @@ fn extract_fences(source: &str, hew_source: bool) -> Vec<Fence> {
         }
         let expected_stdout = expected_output(&code);
         fences.push(Fence {
-            body: start..start + code.len(),
+            start,
             code,
             item,
             ignored,
@@ -301,81 +322,6 @@ fn expected_output(code: &str) -> Option<String> {
     } else {
         format!("{output}\n")
     })
-}
-
-/// Parse a fence at module scope. Give every authored token its original
-/// byte range before parsing so all consumers use the same source locations.
-fn prepare_example(
-    source: &str,
-    fence: &Fence,
-    path: &Path,
-    entry_name: &str,
-    options: &hew_compile::FrontendOptions,
-) -> (hew_parser::ParseResult, bool) {
-    use hew_lexer::{Span, Token};
-    use hew_parser::ast::{Attribute, Ident, Item};
-
-    let start = fence.body.start;
-    let end = fence.body.end;
-    let code = if fence.ignored { "" } else { &fence.code };
-    let mut tokens = hew_lexer::lex(code);
-    for (_, span) in &mut tokens {
-        span.start += start;
-        span.end += start;
-    }
-    let mut parsed = hew_parser::parse_tokens(source, &tokens);
-    // A complete program already has a body with the right return contract.
-    // Use it directly, preserving its statements and any fallible exit.
-    for (item, _) in &mut parsed.program.items {
-        if let Item::Function(function) = item {
-            if function.name == Ident::new("main") {
-                function.name = Ident::new(entry_name);
-                let attribute = |name: &str| Attribute {
-                    name: name.to_owned(),
-                    args: Vec::new(),
-                    span: start..start,
-                };
-                function.attributes.push(attribute("test"));
-                if fence.no_run {
-                    function.attributes.push(attribute("real_time"));
-                }
-                return (parsed, true);
-            }
-        }
-    }
-
-    let standalone = fence.ignored
-        || path.extension().is_some_and(|ext| ext == "md")
-        || imports_own_module(&parsed.program, path, options);
-
-    let attributes = if fence.no_run {
-        "#[test] #[real_time]"
-    } else {
-        "#[test]"
-    };
-    let wrapper = format!("{attributes} fn {entry_name}() {{");
-    let mut statements: Vec<_> = hew_lexer::lex(&wrapper)
-        .into_iter()
-        .map(|(token, _)| (token, Span { start, end: start }))
-        .collect();
-    let mut declarations = Vec::new();
-    let mut items = parsed.program.items.iter().map(|(_, span)| span).peekable();
-    for (token, span) in tokens {
-        while items.next_if(|item| item.end <= span.start).is_some() {}
-        if items.peek().is_some_and(|item| item.contains(&span.start)) {
-            declarations.push((token, span));
-        } else {
-            statements.push((token, span));
-        }
-    }
-    statements.push((Token::RightBrace, Span { start: end, end }));
-    // An item can end at the following token. Parse the wrapper apart
-    // from declarations because its first token precedes them in the file.
-    let mut parsed = hew_parser::parse_tokens(source, &declarations);
-    let entry = hew_parser::parse_tokens(source, &statements);
-    parsed.program.items.extend(entry.program.items);
-    parsed.errors.extend(entry.errors);
-    (parsed, standalone)
 }
 
 fn imports_own_module(

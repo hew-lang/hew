@@ -546,9 +546,10 @@ impl SourceSnapshot {
 
     pub(crate) fn source(&self, origin: &str) -> Option<(Arc<str>, String)> {
         self.modules.get(origin).cloned().or_else(|| {
+            let path = Path::new(origin);
             self.documents
-                .admitted_diagnostic_text(Path::new(origin))
-                .map(|source| (source, display_path(Path::new(origin))))
+                .admitted_diagnostic_text(path)
+                .map(|source| (source, display_path(self.documents.diagnostic_path(path))))
         })
     }
 }

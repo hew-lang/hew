@@ -64,7 +64,7 @@ test(
     );
     fs.writeFileSync(
       path.join(cwd, "demo/peer.hew"),
-      "fn twice(n: i64) -> i64 { n * 2 }\n",
+      "fn twice(n: i64) -> i64 { n * 2 }\nmacro keep { ($x:expr) => expr { $x } }\n",
     );
     const source = [
       "//! ```hew",
@@ -80,14 +80,14 @@ test(
       "impl Counter {",
       "    /// ```hew",
       "    /// fn scale(n: i64) -> i64 {",
-      "    ///     helper(n) + 1",
+      "    ///     helper(n) + keep!(1)",
       "    /// }",
       "    /// let num = scale(3); // trailing",
       "    /// // between statements",
       "    /// assert(num == 8);",
       "    /// ```",
       "    /// ```hew",
-      "    /// assert(helper(3) == 6);",
+      "    /// assert(keep!(helper(3)) == 6);",
       "    /// ```",
       "    fn read(self) -> i64 { self.n }",
       "}",
@@ -112,6 +112,15 @@ test(
       "fn helper(n: i64) -> i64 { twice(n) }",
     ];
     fs.writeFileSync(path.join(cwd, "demo/demo.hew"), source.join("\r\n"));
+    fs.writeFileSync(
+      path.join(cwd, "guide.md"),
+      [
+        "```hew",
+        "macro twice { ($x:expr) => expr { $x + $x } }",
+        "fn main() { println(twice!(true)); }",
+        "```",
+      ].join("\n"),
+    );
     for (const engine of ["native", "vm"]) {
       const run = spawnSync(
         compiler,
@@ -139,10 +148,15 @@ test(
       assert.equal(failed.identity, "demo/demo.hew::doc(read)#1");
       assert.match(failed.report.site.file, /demo\.hew$/);
       assert.equal(failed.report.site.line, 18);
-      const error = events.find(
+      const errors = events.filter(
         (event) => event.event === "file_compiled" && !event.ok,
       );
-      assert.match(error.diagnostics, /demo\.hew:39:/);
+      const diagnostic = (file) =>
+        errors.find((event) => event.file.endsWith(file))?.diagnostics;
+      assert.match(diagnostic("demo.hew"), /demo\.hew:39:/);
+      const guide = diagnostic("guide.md");
+      // Both the bad operands and the invocation note belong to the fence.
+      assert.equal(guide.match(/guide\.md:3:/g)?.length, 2, guide);
       const coverage = fs
         .readFileSync(path.join(cwd, ".hew/coverage/lcov.info"), "utf8")
         .replaceAll("\\", "/")

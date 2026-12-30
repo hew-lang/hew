@@ -737,6 +737,11 @@ pub(crate) fn frontend_diagnostic(diagnostic: &hew_compile::FrontendDiagnostic) 
     if diagnostic.filename.is_some() {
         converted.source_module.clone_from(&diagnostic.filename);
     }
+    for (note, source) in converted.notes.iter_mut().zip(&diagnostic.note_sources) {
+        if let Some((_, filename)) = source {
+            note.source_module = Some(filename.clone());
+        }
+    }
     converted
 }
 

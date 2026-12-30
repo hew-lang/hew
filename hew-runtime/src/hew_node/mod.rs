@@ -26,7 +26,7 @@ mod api;
 mod dist_probes;
 mod inbound;
 #[cfg(test)]
-pub(crate) use inbound::CONNMGR_FREE_JOIN_HOOK;
+pub(crate) use inbound::{CONNMGR_FREE_JOIN_HOOK, REPLY_RECEIVED_HOOK};
 mod inbound_call;
 pub(crate) mod listeners;
 pub(crate) mod lookup;
@@ -809,13 +809,17 @@ impl ReplyRoutingTable {
         self.fail_connection_with_reason(connection, AskError::ConnectionDropped);
     }
 
-    /// Remove every pending reply, so no later answer can complete one.
-    fn take_all(&self) -> Vec<Arc<PendingReply>> {
+    /// Remove every pending reply of one connection manager, so no later
+    /// answer can complete one.
+    fn take_for_manager(&self, conn_mgr: *const HewConnMgr) -> Vec<Arc<PendingReply>> {
+        let conn_mgr = conn_mgr.cast::<()>() as usize;
         let mut map = self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.drain().map(|(_, pending)| pending).collect()
+        map.extract_if(|_, pending| pending.connection.conn_mgr == conn_mgr)
+            .map(|(_, pending)| pending)
+            .collect()
     }
 
     /// Fail replies already taken from the table with `ConnectionDropped`.
@@ -2289,7 +2293,8 @@ fn sweep_pending_calls(node: *mut HewNode, retire: impl FnOnce(&mut usize)) {
         let taken = (*guard == node as usize)
             .then(reply_table_opt)
             .flatten()
-            .map(|table| table.take_all());
+            // SAFETY: the caller owns the node until its stop returns.
+            .map(|table| table.take_for_manager(unsafe { (*node).conn_mgr }));
         retire(guard);
         taken
     });

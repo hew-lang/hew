@@ -156,6 +156,11 @@ pub(super) static NODE_CONNECT_AFTER_DIAL_HOOK: std::sync::LazyLock<TestGate> =
 #[cfg(test)]
 pub(super) static NODE_STOP_INBOUND_DRAIN_HOOK: std::sync::LazyLock<TestGate> =
     std::sync::LazyLock::new(TestGate::default);
+/// Parks a connection reader that took a reply off the wire, before it hands
+/// the reply to its caller.
+#[cfg(test)]
+pub(crate) static REPLY_RECEIVED_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
 /// Parks node stop once it has announced its leave, while its connections
 /// still carry peer replies.
 #[cfg(test)]

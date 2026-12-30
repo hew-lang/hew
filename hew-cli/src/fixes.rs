@@ -181,7 +181,7 @@ pub(crate) fn apply(
     }
     if dry_run {
         for file in &planned {
-            eprintln!("Would fix {}", file.path.display());
+            hew_compile::errln!("Would fix {}", file.path.display());
         }
     } else {
         crate::write_source_changes(&changes, "Fixed")

@@ -2,7 +2,9 @@
 //! the final binary from the object file emitted by Hew's Rust codegen-rs
 //! backend and the combined Hew library (`libhew.a`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::diagnostic::emit_plain_diagnostic_line;
 use crate::failure::{Failure, Kind};
@@ -501,7 +503,7 @@ fn strip_main_alias(binary: &str) {
         .into_iter()
         .find(|tool| has_tool(tool))
     else {
-        eprintln!("warning: no objcopy on PATH; `break main` also stops in the C entry");
+        hew_compile::errln!("warning: no objcopy on PATH; `break main` also stops in the C entry");
         return;
     };
     match std::process::Command::new(objcopy)
@@ -510,11 +512,11 @@ fn strip_main_alias(binary: &str) {
         .output()
     {
         Ok(output) if output.status.success() => {}
-        Ok(output) => eprintln!(
+        Ok(output) => hew_compile::errln!(
             "warning: {objcopy} could not remove the main alias: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ),
-        Err(error) => eprintln!("warning: cannot run {objcopy}: {error}"),
+        Err(error) => hew_compile::errln!("warning: cannot run {objcopy}: {error}"),
     }
 }
 
@@ -523,7 +525,7 @@ fn finish_linked_debug_info(layout: DebugInfoLayout, compiler: &NativeCompiler, 
     match layout {
         DebugInfoLayout::ElfDwarf => {
             if let DwarfShrink::Refused(reason) = shrink_elf_dwarf(compiler, binary) {
-                eprintln!("warning: {reason}; debug info left as linked");
+                hew_compile::errln!("warning: {reason}; debug info left as linked");
             }
         }
         // ── dSYM for Darwin debug builds ──────────────────────────────
@@ -747,7 +749,7 @@ fn build_darwin_dsym(binary_path: &str) {
         .into_iter()
         .find(|tool| has_tool(tool))
     else {
-        eprintln!(
+        hew_compile::errln!(
             "warning: dsymutil not found; no .dSYM was written and lldb will show no Hew source"
         );
         return;
@@ -758,11 +760,13 @@ fn build_darwin_dsym(binary_path: &str) {
     {
         Ok(status) if status.success() => {}
         Ok(status) => {
-            eprintln!("warning: dsymutil exited with {status}; the .dSYM may be incomplete");
+            hew_compile::errln!(
+                "warning: dsymutil exited with {status}; the .dSYM may be incomplete"
+            );
             return;
         }
         Err(error) => {
-            eprintln!("warning: cannot run dsymutil: {error}");
+            hew_compile::errln!("warning: cannot run dsymutil: {error}");
             return;
         }
     }
@@ -774,8 +778,12 @@ fn build_darwin_dsym(binary_path: &str) {
         .status()
     {
         Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("warning: strip -S exited with {status}; object paths remain"),
-        Err(error) => eprintln!("warning: cannot run strip -S: {error}; object paths remain"),
+        Ok(status) => {
+            hew_compile::errln!("warning: strip -S exited with {status}; object paths remain");
+        }
+        Err(error) => {
+            hew_compile::errln!("warning: cannot run strip -S: {error}; object paths remain");
+        }
     }
 }
 
@@ -1027,7 +1035,7 @@ fn find_darwin_sdk() -> Option<String> {
         match find_macos_sdk() {
             Ok(sdk) => sdk,
             Err(error) => {
-                eprintln!("warning: {error}");
+                hew_compile::errln!("warning: {error}");
                 None
             }
         }
@@ -1583,7 +1591,7 @@ pub(crate) fn link_wasm_side_module(
         .map_err(|e| missing_tool(format!("cannot invoke wasm-ld: {e}")))?;
     let stderr_text = String::from_utf8_lossy(&output.stderr);
     if !stderr_text.is_empty() {
-        eprint!("{stderr_text}");
+        hew_compile::err!("{stderr_text}");
     }
     if !output.status.success() {
         return Err(Failure::new(Kind::Link, "WASM side-module linking failed"));
@@ -1651,12 +1659,12 @@ fn link_wasm(
 
     let stderr_text = String::from_utf8_lossy(&output.stderr);
     if !stderr_text.is_empty() {
-        eprint!("{stderr_text}");
+        hew_compile::err!("{stderr_text}");
     }
 
     if !output.status.success() {
         for hint in diagnose_linker_errors(&stderr_text) {
-            eprintln!("{hint}");
+            hew_compile::errln!("{hint}");
         }
         return Err(Failure::new(Kind::Link, "WASM linking failed"));
     }
@@ -2420,25 +2428,29 @@ fn format_probe_command(program: &str, args: &[&str]) -> String {
 }
 
 fn has_tool(name: &str) -> bool {
-    std::process::Command::new(name)
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    driver_version(name).is_some()
 }
 
-/// Probe a C driver and return its version banner.
+/// Probe a tool and return its version banner. A tool that answered is not
+/// asked again, while one that is missing may be installed before the next
+/// build of this process.
 fn driver_version(name: &str) -> Option<String> {
+    static ANSWERED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let answered = || ANSWERED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(version) = answered().get(name) {
+        return Some(version.clone());
+    }
     let output = std::process::Command::new(name)
         .arg("--version")
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout).into_owned();
+    answered().insert(name.to_owned(), version.clone());
+    Some(version)
 }
 
 #[cfg(test)]
@@ -3221,7 +3233,6 @@ mod tests {
 
     // ── HEW_COVERAGE env-var contract (value must be exactly "1") ────
     // These tests mutate the process environment; serialize them with ENV_LOCK.
-    use std::sync::Mutex;
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]

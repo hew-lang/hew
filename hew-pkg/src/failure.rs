@@ -98,10 +98,10 @@ pub fn use_json(json: bool) {
     JSON.store(json, Ordering::Relaxed);
 }
 
-/// Whether failures are reported as JSON.
+/// Whether the command on this thread reports failures as JSON.
 #[must_use]
 pub fn json() -> bool {
-    JSON.load(Ordering::Relaxed)
+    hew_compile::command::json().unwrap_or_else(|| JSON.load(Ordering::Relaxed))
 }
 
 impl Failure {
@@ -142,16 +142,16 @@ impl Failure {
     /// Print the failure in the format this process reports in.
     pub fn report(&self) {
         if json() {
-            println!("{}", self.to_json());
+            hew_compile::outln!("{}", self.to_json());
         } else {
-            eprintln!("{self}");
+            hew_compile::errln!("{self}");
         }
     }
 
     /// Print the failure and end the process with its exit status.
     pub fn exit(&self) -> ! {
         self.report();
-        std::process::exit(self.kind.exit_code())
+        hew_compile::command::exit(self.kind.exit_code())
     }
 }
 

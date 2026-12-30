@@ -458,6 +458,21 @@ unsafe fn request_stop(actor: *mut HewActor) {
     }
 }
 
+/// Whether a handler turn waits on `a`.
+pub(crate) fn handler_turn_is_parked(a: &HewActor) -> bool {
+    let state = a.actor_state.load(Ordering::Acquire);
+    // A turn that waits in an ordinary function is parked as a suspended
+    // coroutine is, though its actor still runs it.
+    let waiting = state == HewActorState::Running as i32
+        && a.native
+            .as_ref()
+            .is_some_and(|native| native.turn.waiting());
+    let parked = state == HewActorState::Suspended as i32
+        || waiting
+        || (state == HewActorState::Runnable as i32 && crate::coro_exec::has_live_parked_cont(a));
+    parked && crate::actor_native::cleanup::handler_owns_turn(a)
+}
+
 /// Cancel the handler turn parked on `actor` and keep the actor: a stall asks
 /// this of every turn nothing can wake (HEW-SPEC-2026 §5.9.5). The turn unwinds
 /// as at any suspension and its caller is answered as by a stopped actor; the
@@ -470,17 +485,7 @@ unsafe fn request_stop(actor: *mut HewActor) {
 pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees the actor is live for this request.
     let a = unsafe { &*actor };
-    let state = a.actor_state.load(Ordering::Acquire);
-    // A turn that waits in an ordinary function is parked as a suspended
-    // coroutine is, though its actor still runs it.
-    let waiting = state == HewActorState::Running as i32
-        && a.native
-            .as_ref()
-            .is_some_and(|native| native.turn.waiting());
-    let parked = state == HewActorState::Suspended as i32
-        || waiting
-        || (state == HewActorState::Runnable as i32 && crate::coro_exec::has_live_parked_cont(a));
-    if !parked || !crate::actor_native::cleanup::handler_owns_turn(a) {
+    if !handler_turn_is_parked(a) {
         return false;
     }
     let mb = a.mailbox.cast::<HewMailbox>();

@@ -1575,10 +1575,12 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
     if !stdin_released() {
         write_stall_report();
     }
+    // Taken before `main` runs its cleanup: what that starts has not stalled.
+    let stalled = stalled_turns();
     if main {
         cancel_main();
     }
-    if cancel_stalled_turns() | main || cut_waiting_hooks() || leave_waiting_cleanups() {
+    if cancel_turns(stalled) | main || cut_waiting_hooks() || leave_waiting_cleanups() {
         return Recovery::Changed;
     }
     Recovery::Stuck
@@ -1637,20 +1639,31 @@ fn write_stall_report() {
 /// keeping its actor: the turn unwinds, the messages queued behind it are
 /// discarded and the actor serves later ones and stops in order with its
 /// hooks. Returns whether one was newly cancelled. The caller holds [`STALL`].
-fn cancel_stalled_turns() -> bool {
+fn cancel_turns(turns: Vec<crate::lifetime::live_actors::ActorIncarnation>) -> bool {
     let mut cancelled = false;
-    for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
+    for live in turns {
         let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
             continue;
         };
-        if pin.actor().is_background() || !suspended_turn_holds_work(pin.actor()) {
-            continue;
-        }
         // SAFETY: the identity pin retains this exact allocation for the
         // request.
         cancelled |= unsafe { crate::actor::request_turn_cancel(pin.as_ptr()) };
     }
     cancelled
+}
+
+/// The actors whose turn waits on what cannot arrive.
+fn stalled_turns() -> Vec<crate::lifetime::live_actors::ActorIncarnation> {
+    let mut stalled = crate::lifetime::live_actors::snapshot_live_incarnations();
+    stalled.retain(|live| {
+        crate::lifetime::live_actors::pin_incarnation(*live).is_some_and(|pin| {
+            let actor = pin.actor();
+            !actor.is_background()
+                && crate::actor::handler_turn_is_parked(actor)
+                && suspended_turn_holds_work(actor)
+        })
+    });
+    stalled
 }
 
 /// Rung 2: every graceful end still under way waits on what cannot arrive, a

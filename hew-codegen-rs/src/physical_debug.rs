@@ -18,8 +18,8 @@ use hew_mir::physical::CallableId;
 use hew_mir::physical::SemDebugScope;
 use hew_mir::physical::{
     PhysicalCallable, PhysicalDebug, PhysicalDebugChange, PhysicalDebugField,
-    PhysicalDebugFunction, PhysicalDebugLocal, PhysicalDebugVariant, PhysicalTarget, StorageOrigin,
-    TargetScalars,
+    PhysicalDebugFunction, PhysicalDebugLocal, PhysicalDebugSite, PhysicalDebugVariant,
+    PhysicalTarget, StorageOrigin, TargetScalars,
 };
 use hew_mir::{PhysicalFunction, PhysicalLayout};
 use hew_types::ResolvedTy;
@@ -91,8 +91,7 @@ pub(super) struct DebugEmitter<'ctx> {
     builder: DebugInfoBuilder<'ctx>,
     file: DIFile<'ctx>,
     files: BTreeMap<u32, (DIFile<'ctx>, Rc<LineIndex>)>,
-    /// Lexical blocks, in HIR scope order.
-    scopes: Vec<SemDebugScope>,
+    scopes: HashMap<u32, SemDebugScope>,
     /// Source field names of each concrete record, in declaration order.
     records: HashMap<ResolvedTy, Vec<PhysicalDebugField>>,
     /// Source variant names of each concrete enum, in tag order.
@@ -115,12 +114,9 @@ pub(super) struct FunctionDebug<'ctx> {
     file: DIFile<'ctx>,
     lines: Option<Rc<LineIndex>>,
     blocks: HashMap<u32, DILexicalBlock<'ctx>>,
-    /// `(start, end, scope)` sorted innermost-first, so the first containing
-    /// entry is the tightest scope around a byte.
-    ranges: Vec<(u32, u32, u32)>,
     /// Locals of the body, which a debugger sees only while their slot
     /// holds a value; see [`DebugEmitter::locate_locals`].
-    locals: RefCell<BTreeMap<StorageId, LocalSlot<'ctx>>>,
+    locals: RefCell<BTreeMap<StorageId, Vec<LocalSlot<'ctx>>>>,
     /// The storage that holds a value at the point being emitted.
     held: RefCell<BTreeSet<StorageId>>,
 }
@@ -240,7 +236,11 @@ impl<'ctx> DebugEmitter<'ctx> {
             builder,
             file,
             files,
-            scopes: debug.scopes.clone(),
+            scopes: debug
+                .scopes
+                .iter()
+                .map(|scope| (scope.id, *scope))
+                .collect(),
             records: debug.records.clone().into_iter().collect(),
             enums: debug.enums.clone().into_iter().collect(),
             types: RefCell::new(BTreeMap::new()),
@@ -329,7 +329,6 @@ impl<'ctx> DebugEmitter<'ctx> {
             file,
             lines: source.map(|(_, lines)| lines.clone()),
             blocks: HashMap::new(),
-            ranges: Vec::new(),
             locals: RefCell::new(BTreeMap::new()),
             held: RefCell::new(BTreeSet::new()),
         };
@@ -377,76 +376,53 @@ impl<'ctx> DebugEmitter<'ctx> {
         }
     }
 
-    /// Build the `DILexicalBlock` tree for the scopes inside this body.
-    ///
-    /// The body's own block is the outermost scope inside the declaration, so a
-    /// scope whose parent lies outside the body roots at the subprogram.
+    /// Materialize the ancestry of each referenced scope under this subprogram.
+    /// A pattern and its body can have disjoint spans, and desugared arms
+    /// can share a span even though they run on different paths.
     fn build_lexical_blocks(
         &self,
         function: &mut FunctionDebug<'ctx>,
         attribution: &PhysicalDebugFunction,
     ) {
-        let owned: Vec<&SemDebugScope> = self
-            .scopes
-            .iter()
-            .filter(|scope| {
-                scope.file == attribution.file
-                    && scope.start >= attribution.decl
-                    && scope.start < attribution.end
-            })
-            .collect();
-        let mut remaining = owned;
-        loop {
-            let mut pending = Vec::new();
-            let mut progressed = false;
-            for scope in remaining {
-                let parent = match scope
-                    .parent
-                    .filter(|parent| self.owns(attribution, *parent))
-                {
-                    None => Some(function.subprogram.as_debug_info_scope()),
-                    Some(parent) => function
-                        .blocks
-                        .get(&parent)
-                        .map(|block| block.as_debug_info_scope()),
-                };
-                let Some(parent) = parent else {
-                    pending.push(scope);
-                    continue;
-                };
+        let sites = attribution.sites.values().filter_map(|site| site.scope);
+        let locals = attribution
+            .locals
+            .values()
+            .flatten()
+            .filter_map(|local| local.scope);
+        let mut path = Vec::new();
+        for id in sites.chain(locals) {
+            let mut next = Some(id);
+            while let Some(scope) = next.and_then(|id| self.scopes.get(&id)) {
+                if scope.file != attribution.file || function.blocks.contains_key(&scope.id) {
+                    break;
+                }
+                path.push(scope);
+                next = scope.parent;
+            }
+            while let Some(scope) = path.pop() {
                 let block = self.builder.create_lexical_block(
-                    parent,
+                    function.scope_for(scope.parent),
                     function.file,
                     function.line(scope.start),
                     function.column(scope.start),
                 );
                 function.blocks.insert(scope.id, block);
-                function.ranges.push((scope.start, scope.end, scope.id));
-                progressed = true;
             }
-            if pending.is_empty() || !progressed {
-                break;
-            }
-            remaining = pending;
         }
-        function
-            .ranges
-            .sort_by_key(|(start, end, _)| end.saturating_sub(*start));
     }
 
-    /// A debug location in the innermost scope containing `offset`.
     pub(super) fn location(
         &self,
         ctx: &'ctx Context,
         function: &FunctionDebug<'ctx>,
-        offset: u32,
+        site: PhysicalDebugSite,
     ) -> DILocation<'ctx> {
-        let scope = function.scope_for(offset);
         self.builder.create_debug_location(
             ctx,
-            function.line(offset),
-            function.column(offset),
-            scope,
+            function.line(site.offset),
+            function.column(site.offset),
+            function.scope_for(site.scope),
             None,
         )
     }
@@ -498,6 +474,7 @@ impl<'ctx> DebugEmitter<'ctx> {
         let PhysicalDebugLocal {
             name,
             decl,
+            scope,
             parameter,
         } = local;
         let (decl, parameter) = (*decl, *parameter);
@@ -517,7 +494,7 @@ impl<'ctx> DebugEmitter<'ctx> {
             );
             return Some((variable, scope, line));
         }
-        let scope = function.scope_for(decl);
+        let scope = function.scope_for(*scope);
         let line = function.line(decl);
         let variable = self.builder.create_auto_variable(
             scope,
@@ -585,7 +562,7 @@ impl<'ctx> DebugEmitter<'ctx> {
         let locals = function.locals.borrow();
         let held = function.held.borrow();
         let mut located = Vec::new();
-        for local in storage.filter_map(|id| locals.get(id)) {
+        for local in storage.filter_map(|id| locals.get(id)).flatten() {
             let variable = local.variable.as_mut_ptr();
             if located.contains(&variable) {
                 continue;
@@ -593,7 +570,9 @@ impl<'ctx> DebugEmitter<'ctx> {
             located.push(variable);
             let holder = locals
                 .iter()
-                .filter(|(id, other)| other.variable.as_mut_ptr() == variable && held.contains(id))
+                .filter(|(id, _)| held.contains(id))
+                .flat_map(|(id, slots)| slots.iter().map(move |slot| (id, slot)))
+                .filter(|(_, other)| other.variable.as_mut_ptr() == variable)
                 .max_by_key(|(id, other)| (other.place, **id));
             if let Some((_, holder)) = holder {
                 self.value_record(holder.slot.into(), holder, block, true);
@@ -619,7 +598,11 @@ impl<'ctx> DebugEmitter<'ctx> {
             LLVMDIBuilderInsertDbgValueRecordAtEnd, LLVMDIBuilderInsertDbgValueRecordBefore,
         };
         let locals = function.locals.borrow();
-        let Some(local) = locals.values().find(|local| local.parameter == Some(index)) else {
+        let Some(local) = locals
+            .values()
+            .flatten()
+            .find(|local| local.parameter == Some(index))
+        else {
             return;
         };
         let expression =
@@ -685,18 +668,6 @@ impl<'ctx> DebugEmitter<'ctx> {
             }
         }
     }
-
-    /// Whether `scope` is one of the lexical blocks inside this body.
-    fn owns(&self, attribution: &PhysicalDebugFunction, scope: u32) -> bool {
-        self.scopes
-            .iter()
-            .find(|candidate| candidate.id == scope)
-            .is_some_and(|candidate| {
-                candidate.file == attribution.file
-                    && candidate.start >= attribution.decl
-                    && candidate.start < attribution.end
-            })
-    }
 }
 
 /// The first source point execution reaches from `block`, following
@@ -705,17 +676,17 @@ pub(super) fn first_site_from(
     function: &PhysicalFunction,
     attribution: &PhysicalDebugFunction,
     block: hew_mir::physical::BlockId,
-) -> Option<u32> {
+) -> Option<PhysicalDebugSite> {
     use hew_mir::physical::PhysicalTerminator;
     let mut target = block;
     let mut seen = std::collections::BTreeSet::new();
     while seen.insert(target) {
-        if let Some((_, offset)) = attribution
+        if let Some((_, site)) = attribution
             .sites
             .range((target, 0)..=(target, u32::MAX))
             .next()
         {
-            return Some(*offset);
+            return Some(*site);
         }
         target = match &function
             .blocks
@@ -898,16 +869,11 @@ impl<'ctx> FunctionDebug<'ctx> {
         self.lines.as_ref().map_or(0, |lines| lines.column(offset))
     }
 
-    /// The innermost lexical block containing `offset`, else the subprogram.
-    fn scope_for(&self, offset: u32) -> DIScope<'ctx> {
-        self.ranges
-            .iter()
-            .find(|(start, end, _)| offset >= *start && offset < *end)
-            .and_then(|(_, _, id)| self.blocks.get(id))
-            .map_or_else(
-                || self.subprogram.as_debug_info_scope(),
-                |block| block.as_debug_info_scope(),
-            )
+    fn scope_for(&self, scope: Option<u32>) -> DIScope<'ctx> {
+        scope.and_then(|id| self.blocks.get(&id)).map_or_else(
+            || self.subprogram.as_debug_info_scope(),
+            |block| block.as_debug_info_scope(),
+        )
     }
 }
 
@@ -944,7 +910,8 @@ pub(super) fn declare_locals<'ctx>(
         target,
         slots,
     } = *body;
-    for (id, local) in &attribution.locals {
+    let mut slots_by_id = function_debug.locals.borrow_mut();
+    for (id, declarations) in &attribution.locals {
         let (Some(storage), Some(slot)) = (
             function.storage.get(id.0 as usize),
             slots.get(id.0 as usize),
@@ -954,15 +921,14 @@ pub(super) fn declare_locals<'ctx>(
         let Some(layout) = target.layout(&storage.ty) else {
             continue;
         };
-        let Some((variable, scope, line)) =
-            emitter.local_variable(function_debug, local, &storage.ty, layout, target)
-        else {
-            continue;
-        };
-        let location = emitter.location_in(ctx, scope, line);
-        function_debug.locals.borrow_mut().insert(
-            *id,
-            LocalSlot {
+        for local in declarations {
+            let Some((variable, scope, line)) =
+                emitter.local_variable(function_debug, local, &storage.ty, layout, target)
+            else {
+                continue;
+            };
+            let location = emitter.location_in(ctx, scope, line);
+            slots_by_id.entry(*id).or_default().push(LocalSlot {
                 variable,
                 location,
                 slot: *slot,
@@ -971,8 +937,8 @@ pub(super) fn declare_locals<'ctx>(
                     storage.origin,
                     StorageOrigin::Local(_) | StorageOrigin::Aggregate(_)
                 ),
-            },
-        );
+            });
+        }
     }
 }
 

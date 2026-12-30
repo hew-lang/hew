@@ -41,7 +41,14 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 // function does, so a debugger that skips to the next line
                 // after the frame setup lands past the argument homes.
                 let start = if callable.is_resumable {
-                    emitter.location(ctx, &function_debug, attribution.decl)
+                    emitter.location(
+                        ctx,
+                        &function_debug,
+                        hew_mir::physical::PhysicalDebugSite {
+                            offset: attribution.decl,
+                            scope: None,
+                        },
+                    )
                 } else {
                     emitter.unattributed_location(ctx, &function_debug)
                 };
@@ -75,13 +82,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             // breakpoint on the function stops there, with the parameters
             // already homed, instead of at the first instruction.
             if let Some((emitter, function_debug, attribution)) = &debug {
-                if let Some(offset) = debug::first_site_from(function, attribution, function.entry)
-                {
-                    builder.set_current_debug_location(emitter.location(
-                        ctx,
-                        function_debug,
-                        offset,
-                    ));
+                if let Some(site) = debug::first_site_from(function, attribution, function.entry) {
+                    builder.set_current_debug_location(emitter.location(ctx, function_debug, site));
                 }
             }
             let mut frame =
@@ -255,8 +257,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // statement, so `prologue_end` lands on it, after every parameter
         // store, and a function breakpoint sees the arguments.
         if let Some((emitter, function_debug, attribution)) = &debug {
-            if let Some(offset) = debug::first_site_from(function, attribution, function.entry) {
-                builder.set_current_debug_location(emitter.location(ctx, function_debug, offset));
+            if let Some(site) = debug::first_site_from(function, attribution, function.entry) {
+                builder.set_current_debug_location(emitter.location(ctx, function_debug, site));
             }
         }
         if let Some(frame) = frame.as_ref().filter(|_| start_in_resume) {
@@ -459,7 +461,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .sites
             .range((block.id, 0)..=(block.id, u32::MAX))
             .next()
-            .map(|(_, offset)| *offset)
+            .map(|(_, site)| *site)
             // The entry's own jump to the first statement is that statement's
             // first instruction, where `prologue_end` lands. An entry that
             // first moves its parameters into place does so before it.
@@ -470,7 +472,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             });
         let location = first.map_or_else(
             || emitter.unattributed_location(self.ctx, function_debug),
-            |offset| emitter.location(self.ctx, function_debug, offset),
+            |site| emitter.location(self.ctx, function_debug, site),
         );
         self.builder.set_current_debug_location(location);
         // Unoptimized value ranges follow the order blocks are laid out, not
@@ -499,14 +501,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let Ok(index) = u32::try_from(index) else {
             return;
         };
-        let Some(offset) = attribution.sites.get(&(block, index)) else {
+        let Some(site) = attribution.sites.get(&(block, index)) else {
             return;
         };
-        self.builder.set_current_debug_location(emitter.location(
-            self.ctx,
-            function_debug,
-            *offset,
-        ));
+        self.builder
+            .set_current_debug_location(emitter.location(self.ctx, function_debug, *site));
     }
 
     /// Point the builder at the source a terminator lowered from.
@@ -532,11 +531,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             PhysicalTerminator::Goto(edge) if block.id == self.function.entry => edge,
             _ => return,
         };
-        if let Some(offset) = debug::first_site_from(self.function, attribution, normal.target) {
+        if let Some(site) = debug::first_site_from(self.function, attribution, normal.target) {
             self.builder.set_current_debug_location(emitter.location(
                 self.ctx,
                 function_debug,
-                offset,
+                site,
             ));
         }
     }

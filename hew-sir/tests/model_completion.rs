@@ -41,6 +41,7 @@ fn two_aliases_can_target_one_value() {
     let function = function(
         vec![
             Binding {
+                hir_id: None,
                 id: BindingId(0),
                 name: "source".to_string(),
                 span: 1..7,
@@ -49,6 +50,7 @@ fn two_aliases_can_target_one_value() {
                 origin: hew_sir::BindingOrigin::Authored,
             },
             Binding {
+                hir_id: None,
                 id: BindingId(1),
                 name: "alias".to_string(),
                 span: 9..14,
@@ -85,6 +87,7 @@ fn mutable_source_binding_can_target_a_place() {
     let place = PlaceId(3);
     let function = function(
         vec![Binding {
+            hir_id: None,
             id: BindingId(0),
             name: "counter".to_string(),
             span: 4..11,

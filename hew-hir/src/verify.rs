@@ -63,6 +63,8 @@ impl<'a> HirAnalysis<'a> {
 pub struct HirSourceFacts {
     pub sites: HashMap<SiteId, HirSiteSource>,
     pub scopes: HashMap<ScopeId, HirScopeExtent>,
+    /// The lexical owner of each declaration, including patterns outside the body span.
+    pub binding_scopes: HashMap<BindingId, Option<ScopeId>>,
     /// The file span index each item with a body was lowered from.
     pub item_files: HashMap<crate::ids::ItemId, u32>,
     /// The `Self` type of each impl method body.
@@ -75,6 +77,7 @@ pub struct HirSourceFacts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirSiteSource {
+    pub scope: Option<ScopeId>,
     pub span: Range<usize>,
     pub source_module: Option<String>,
     /// The file span index `span` indexes, when the enclosing item recorded one.
@@ -94,7 +97,10 @@ pub struct HirScopeExtent {
 /// Analyze structural contracts and collect source attribution together.
 #[must_use]
 pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
-    let mut verifier = Verifier::default();
+    let mut verifier = Verifier {
+        pattern_scopes: module.pattern_scopes.clone(),
+        ..Verifier::default()
+    };
     verifier.module(module);
     for source in verifier.site_spans.values_mut() {
         if let Some(origin) = module.source_origins.source_span(&source.span) {
@@ -127,6 +133,7 @@ pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
         source_facts: HirSourceFacts {
             sites: verifier.site_spans,
             scopes: verifier.scope_extents,
+            binding_scopes: verifier.bindings,
             item_files: module.item_files.clone(),
             item_receivers: module.item_receivers.clone(),
             return_sites: verifier.return_sites,
@@ -138,7 +145,8 @@ pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
 
 #[derive(Debug, Default)]
 struct Verifier {
-    bindings: HashSet<BindingId>,
+    bindings: HashMap<BindingId, Option<ScopeId>>,
+    pattern_scopes: crate::HirPatternScopes,
     sites: HashSet<SiteId>,
     nodes: HashSet<HirNodeId>,
     diagnostics: Vec<HirDiagnostic>,
@@ -380,9 +388,31 @@ impl Verifier {
         value: &HirExpr,
         fields: &[crate::node::HirDestructureField],
     ) {
-        self.expr(value);
+        self.initializer(value);
         for binding in fields.iter().filter_map(|field| field.binding.as_ref()) {
             self.binding(binding.id, binding.span.clone());
+        }
+    }
+
+    fn enter_scope(&mut self, id: ScopeId, span: Range<usize>) {
+        let parent = self.current_scope.replace(id);
+        self.scope_extents
+            .entry(id)
+            .or_insert_with(|| HirScopeExtent {
+                span,
+                parent,
+                source_module: self.current_source_module.clone(),
+                file: self.current_source_file,
+            });
+    }
+
+    fn initializer(&mut self, value: &HirExpr) {
+        self.expr(value);
+        if let Some(&scope) = self.pattern_scopes.continuations.get(&value.site) {
+            let end = self
+                .current_scope
+                .map_or(value.span.end, |id| self.scope_extents[&id].span.end);
+            self.enter_scope(scope, value.span.end..end);
         }
     }
 
@@ -392,7 +422,8 @@ impl Verifier {
             self.site(*site, span.clone());
             self.scope_exit_sites.insert(*site);
         }
-        let enclosing = self.current_scope.replace(block.scope);
+        let enclosing = self.current_scope;
+        self.enter_scope(block.scope, block.span.clone());
         self.scope_parts.entry(block.scope).or_insert_with(|| {
             block
                 .statements
@@ -401,14 +432,6 @@ impl Verifier {
                 .chain(block.tail.iter().map(|expr| expr.span.clone()))
                 .collect()
         });
-        self.scope_extents
-            .entry(block.scope)
-            .or_insert_with(|| HirScopeExtent {
-                span: block.span.clone(),
-                parent: enclosing,
-                source_module: self.current_source_module.clone(),
-                file: self.current_source_file,
-            });
         self.block_body(block);
         self.current_scope = enclosing;
     }
@@ -418,10 +441,10 @@ impl Verifier {
             self.node(stmt.node, stmt.span.clone());
             match &stmt.kind {
                 HirStmtKind::Let(binding, value) => {
-                    self.binding(binding.id, binding.span.clone());
                     if let Some(value) = value {
-                        self.expr(value);
+                        self.initializer(value);
                     }
+                    self.binding(binding.id, binding.span.clone());
                 }
                 HirStmtKind::Destructure { value, fields } => {
                     self.destructure_bindings(value, fields);
@@ -449,10 +472,15 @@ impl Verifier {
     }
 
     fn expr(&mut self, expr: &HirExpr) {
+        let enclosing = self.current_scope;
+        if let Some(first_arm) = self.pattern_scopes.fallthroughs.get(&expr.site) {
+            self.current_scope = self.scope_extents[first_arm].parent;
+        }
         let parent = self.current_expr_parent.replace(expr.site);
         self.site_parents.insert(expr.site, parent);
         hew_parser::stack::ensure_sufficient_stack(|| self.expr_inner(expr));
         self.current_expr_parent = parent;
+        self.current_scope = enclosing;
     }
 
     /// A chain's intermediate values are expressions of their own: each has
@@ -942,7 +970,15 @@ impl Verifier {
                             self.expr(duration);
                         }
                     }
+                    let enclosing = self.current_scope;
+                    if let Some(scope) = arm.scope {
+                        self.enter_scope(scope, arm.body.span.clone());
+                    }
+                    if let Some(binding) = arm.binding_id {
+                        self.binding(binding, arm.body.span.clone());
+                    }
                     self.expr(&arm.body);
+                    self.current_scope = enclosing;
                 }
             }
             HirExprKind::Closure {
@@ -951,6 +987,8 @@ impl Verifier {
                 captures,
                 ..
             } => {
+                // A closure has its own subprogram, even inside a binding arm.
+                self.current_scope = None;
                 // Register the closure's own parameters BEFORE walking the
                 // body: a nested closure in the body may capture one of these
                 // params (`|x| { |y| x + y }`), and the capture-declared check
@@ -967,7 +1005,7 @@ impl Verifier {
 
                 let mut seen = std::collections::HashSet::new();
                 for capture in captures {
-                    if !self.bindings.contains(&capture.binding) {
+                    if !self.bindings.contains_key(&capture.binding) {
                         self.diagnostics.push(self.diagnostic(
                             HirDiagnosticKind::DanglingRef {
                                 resolved: ResolvedRef::Binding(capture.binding),
@@ -999,7 +1037,7 @@ impl Verifier {
                 // the closure/lambda capture verification above.
                 let mut seen_captures = std::collections::HashSet::new();
                 for capture in captures {
-                    if !self.bindings.contains(&capture.binding) {
+                    if !self.bindings.contains_key(&capture.binding) {
                         self.diagnostics.push(self.diagnostic(
                             HirDiagnosticKind::DanglingRef {
                                 resolved: ResolvedRef::Binding(capture.binding),
@@ -1156,6 +1194,18 @@ impl Verifier {
             HirExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {
+                    let enclosing = self.current_scope;
+                    if let Some(scope) = arm.scope {
+                        self.enter_scope(scope, arm.span.clone());
+                        self.scope_parts.insert(
+                            scope,
+                            arm.guard
+                                .iter()
+                                .map(|guard| guard.span.clone())
+                                .chain(std::iter::once(arm.body.span.clone()))
+                                .collect(),
+                        );
+                    }
                     match &arm.predicate {
                         HirMatchArmPredicate::Literal { lit, ty } => {
                             self.match_literal_predicate(lit, ty, arm.span.clone());
@@ -1178,8 +1228,10 @@ impl Verifier {
                                 arm.span.clone(),
                             );
                         }
+                        HirMatchArmPredicate::Binding { binding_id, .. } => {
+                            self.binding(*binding_id, arm.span.clone());
+                        }
                         HirMatchArmPredicate::Wildcard
-                        | HirMatchArmPredicate::Binding { .. }
                         | HirMatchArmPredicate::EnumVariant { .. }
                         | HirMatchArmPredicate::Regex { .. } => {}
                     }
@@ -1213,6 +1265,7 @@ impl Verifier {
                         self.expr(guard);
                     }
                     self.expr(&arm.body);
+                    self.current_scope = enclosing;
                 }
             }
             HirExprKind::RangeValue { start, end, .. } => {
@@ -1232,11 +1285,11 @@ impl Verifier {
                 walks,
                 ..
             } => {
-                self.binding(binding.id, binding.span.clone());
                 self.expr(range);
                 if let Some(walks) = walks {
                     self.expr(walks);
                 }
+                self.binding_in(binding.id, binding.span.clone(), Some(body.scope));
                 self.block(body);
             }
             HirExprKind::Return { value, .. } => {
@@ -1259,7 +1312,11 @@ impl Verifier {
     }
 
     fn binding(&mut self, id: BindingId, span: std::ops::Range<usize>) {
-        if !self.bindings.insert(id) {
+        self.binding_in(id, span, self.current_scope);
+    }
+
+    fn binding_in(&mut self, id: BindingId, span: Range<usize>, scope: Option<ScopeId>) {
+        if self.bindings.insert(id, scope).is_some() {
             self.diagnostics.push(self.diagnostic(
                 HirDiagnosticKind::DuplicateBindingId { id },
                 span,
@@ -1421,6 +1478,7 @@ impl Verifier {
 
     fn site(&mut self, id: SiteId, span: Range<usize>) {
         self.site_spans.entry(id).or_insert_with(|| HirSiteSource {
+            scope: self.current_scope,
             span: span.clone(),
             source_module: self.current_source_module.clone(),
             file: self.current_source_file,
@@ -1547,6 +1605,7 @@ mod tests {
             first_synthetic_binding: crate::BindingId(0),
             session_entry: None,
             source_origins: Arc::default(),
+            pattern_scopes: crate::HirPatternScopes::default(),
             checked_sites: HashMap::new(),
             io_timeouts: HashSet::default(),
             indexed_place_operations: HashMap::new(),

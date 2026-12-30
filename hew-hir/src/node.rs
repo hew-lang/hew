@@ -25,8 +25,18 @@ pub enum HirSpawnSlot {
     ArgumentDefault(usize),
 }
 
+/// Lexical boundaries that pattern lowering flattens into ordinary control flow.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HirPatternScopes {
+    /// A taking `let ... else` introduces its names after the initializer succeeds.
+    pub continuations: HashMap<SiteId, ScopeId>,
+    /// Each copy of a condition chain's `else` leaves the first binding arm.
+    pub fallthroughs: HashMap<SiteId, ScopeId>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirModule {
+    pub pattern_scopes: HirPatternScopes,
     /// Start of the callable-local binding range available to synthesized
     /// bodies that embed expressions from this module.
     pub first_synthetic_binding: BindingId,

@@ -117,12 +117,54 @@ use entry::{
     remove_entry_from_list, Bucket, ExpiredEntry, Live,
 };
 
+/// Which slots of one wheel level hold entries, so that finding the next
+/// deadline visits only those.
+#[derive(Debug)]
+struct Occupied<const WORDS: usize>([u64; WORDS]);
+
+impl<const WORDS: usize> Occupied<WORDS> {
+    const EMPTY: Self = Self([0; WORDS]);
+
+    fn set(&mut self, slot: usize, occupied: bool) {
+        let bit = 1 << (slot % 64);
+        if occupied {
+            self.0[slot / 64] |= bit;
+        } else {
+            self.0[slot / 64] &= !bit;
+        }
+    }
+
+    /// Occupied slots in time order: from `start` to the end, then round to
+    /// the slots before it.
+    fn slots_from(&self, start: usize) -> impl Iterator<Item = usize> + '_ {
+        let later = u64::MAX << (start % 64);
+        (0..=WORDS).flat_map(move |step| {
+            let word = (start / 64 + step) % WORDS;
+            let mut bits = self.0[word]
+                & match step {
+                    0 => later,
+                    _ if step == WORDS => !later,
+                    _ => u64::MAX,
+                };
+            std::iter::from_fn(move || {
+                let slot = bits.trailing_zeros() as usize;
+                (bits != 0).then(|| {
+                    bits &= bits - 1;
+                    word * 64 + slot
+                })
+            })
+        })
+    }
+}
+
 /// Internal state protected by a [`Mutex`].
 #[derive(Debug)]
 struct WheelInner {
     live: Live,
     l0: [*mut HewTimerEntry; L0_SIZE],
     l1: [*mut HewTimerEntry; L1_SIZE],
+    l0_occupied: Occupied<{ L0_SIZE / 64 }>,
+    l1_occupied: Occupied<{ L1_SIZE / 64 }>,
     overflow: *mut HewTimerEntry,
     current_ms: u64,
     current_fraction_ns: u32,
@@ -178,6 +220,7 @@ fn insert_entry(w: &mut WheelInner, entry: *mut HewTimerEntry) {
         Bucket::Overflow
     };
     entry::prepend(w.head(bucket), entry, bucket);
+    w.note_occupied(bucket);
 }
 
 impl WheelInner {
@@ -189,8 +232,18 @@ impl WheelInner {
         }
     }
 
+    /// Record whether a bucket still holds entries after its list changed.
+    fn note_occupied(&mut self, bucket: Bucket) {
+        match bucket {
+            Bucket::Near(i) => self.l0_occupied.set(i, !self.l0[i].is_null()),
+            Bucket::Far(i) => self.l1_occupied.set(i, !self.l1[i].is_null()),
+            Bucket::Overflow => {}
+        }
+    }
+
     fn collect(&mut self, slot: usize, now: Deadline, expired: &mut Vec<ExpiredEntry>) {
         collect_expired_entries_at(&mut self.l0[slot], now, expired, &mut self.live);
+        self.note_occupied(Bucket::Near(slot));
     }
 }
 
@@ -199,6 +252,7 @@ fn cascade_l1_to_l0(w: &mut WheelInner) {
     let l1_slot = (w.current_ms / L1_MS) as usize & (L1_SIZE - 1);
     let mut entry = w.l1[l1_slot];
     w.l1[l1_slot] = ptr::null_mut();
+    w.l1_occupied.set(l1_slot, false);
 
     while !entry.is_null() {
         // SAFETY: entry is a valid node formerly in the L1 slot.
@@ -231,17 +285,25 @@ fn mark_entry_cancelled(w: &WheelInner, entry: *mut HewTimerEntry, generation: u
 }
 
 fn remove_entry(w: &mut WheelInner, entry: *mut HewTimerEntry, generation: u64) -> *mut c_void {
-    remove_entry_from_list(
-        |bucket| match bucket {
-            Bucket::Near(i) => &mut w.l0[i],
-            Bucket::Far(i) => &mut w.l1[i],
-            Bucket::Overflow => &mut w.overflow,
+    let mut touched = None;
+    let removed = remove_entry_from_list(
+        |bucket| {
+            touched = Some(bucket);
+            match bucket {
+                Bucket::Near(i) => &mut w.l0[i],
+                Bucket::Far(i) => &mut w.l1[i],
+                Bucket::Overflow => &mut w.overflow,
+            }
         },
         &mut w.live,
         entry,
         generation,
     )
-    .unwrap_or_default()
+    .unwrap_or_default();
+    if let Some(bucket) = touched {
+        w.note_occupied(bucket);
+    }
+    removed
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +323,8 @@ pub unsafe extern "C" fn hew_timer_wheel_new() -> *mut HewTimerWheel {
             live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
+            l0_occupied: Occupied::EMPTY,
+            l1_occupied: Occupied::EMPTY,
             overflow: ptr::null_mut(),
             current_ms: now,
             current_fraction_ns: 0,
@@ -347,6 +411,8 @@ fn advance_large_gap(w: &mut WheelInner, now: Deadline, expired: &mut Vec<Expire
     for slot in &mut w.l1 {
         take(std::mem::replace(slot, ptr::null_mut()));
     }
+    w.l0_occupied = Occupied::EMPTY;
+    w.l1_occupied = Occupied::EMPTY;
     take(std::mem::replace(&mut w.overflow, ptr::null_mut()));
     w.current_ms = now.millis;
     for entry in entries {
@@ -677,14 +743,18 @@ fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
         reason = "masked to the level size, which fits in usize"
     )]
     let l0_start = (w.current_ms / L0_MS) as usize & (L0_SIZE - 1);
-    let l0 =
-        (0..L0_SIZE).find_map(|offset| list_earliest(w.l0[(l0_start + offset) & (L0_SIZE - 1)]));
+    let l0 = w
+        .l0_occupied
+        .slots_from(l0_start)
+        .find_map(|slot| list_earliest(w.l0[slot]));
     // The current L1 bucket was already cascaded. A newly inserted entry
     // there belongs to the next rotation, so visit that bucket last. Starting
     // there can hide a nearer deadline after a large-gap re-bucket.
     let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);
-    let l1 =
-        (0..L1_SIZE).find_map(|offset| list_earliest(w.l1[(l1_start + offset) & (L1_SIZE - 1)]));
+    let l1 = w
+        .l1_occupied
+        .slots_from(l1_start)
+        .find_map(|slot| list_earliest(w.l1[slot]));
     let overflow = list_earliest(w.overflow);
     [l0, l1, overflow].into_iter().flatten().min()
 }
@@ -915,6 +985,8 @@ mod tests {
             live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
+            l0_occupied: Occupied::EMPTY,
+            l1_occupied: Occupied::EMPTY,
             overflow: ptr::null_mut(),
             current_ms,
             current_fraction_ns: 0,
@@ -1375,6 +1447,50 @@ mod tests {
                     )
                     .is_null());
                 }
+            }
+        }
+
+        #[test]
+        fn earliest_skips_cancelled_slots_across_word_and_level_wrap() {
+            // SAFETY: all handles belong to this isolated wheel.
+            unsafe {
+                let wheel = hew_timer_wheel_new();
+                let mut count = AtomicI32::new(0);
+                let data = std::ptr::from_ref(&count).cast_mut().cast();
+                // Move cursor near the end of word 2 (slot 190) so L0 scans wrap
+                // across words 2 -> 3 -> 0 -> 1 -> 2 and L1 wraps across 63 -> 0.
+                let base_ms = timer_wheel_cursor_ms(wheel);
+                let start_ms = ((base_ms / 16_384) + 1) * 16_384 + 63 * 256 + 190;
+                timer_wheel_tick_to(wheel, start_ms);
+
+                // Earlier L0 slot (word 3) cancelled in place, live L0 wraps into word 1.
+                let c_l0 = timer_wheel_schedule_at_handle(wheel, start_ms + 20, test_cb, data);
+                let live_l0 = timer_wheel_schedule_at_handle(wheel, start_ms + 180, test_cb, data);
+                hew_timer_wheel_cancel(wheel, c_l0.entry, c_l0.generation);
+                assert_eq!(
+                    timer_wheel_next_deadline(wheel),
+                    Some(Deadline::from_millis(start_ms + 180))
+                );
+
+                // Removing the live L0 entry falls through to a live L1 entry past a
+                // cancelled earlier L1 slot wrapping across L1 slot 63 -> 0 -> 2.
+                let c_l1 = timer_wheel_schedule_at_handle(wheel, start_ms + 400, test_cb, data);
+                let live_l1 = timer_wheel_schedule_at_handle(wheel, start_ms + 900, test_cb, data);
+                hew_timer_wheel_cancel(wheel, c_l1.entry, c_l1.generation);
+                assert!(
+                    !hew_timer_wheel_remove(wheel, live_l0.entry, live_l0.generation).is_null()
+                );
+                assert_eq!(
+                    timer_wheel_next_deadline(wheel),
+                    Some(Deadline::from_millis(start_ms + 900))
+                );
+
+                assert!(
+                    !hew_timer_wheel_remove(wheel, live_l1.entry, live_l1.generation).is_null()
+                );
+                assert_eq!(timer_wheel_next_deadline(wheel), None);
+                hew_timer_wheel_free(wheel);
+                let _ = count.get_mut();
             }
         }
 

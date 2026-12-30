@@ -122,9 +122,9 @@ running `hew check <source> --format json` against the built debug compiler
 and reading the JSON array it prints on stdout, rather than guessing from the
 text renderer or from the source-level `E_*` name.
 
-`make core-safety` builds the compiler and runtime together with nightly Rust
-AddressSanitizer, then runs the safety cases with generated LLVM instrumentation
-and leak detection. This target requires Linux and a compatible clang toolchain;
+`make core-safety` builds the runtime with nightly Rust AddressSanitizer, then
+runs the safety cases with generated LLVM instrumentation and leak detection.
+The compiler itself is an ordinary optimized build. This target requires Linux and a compatible clang toolchain;
 missing tools or instrumentation fail the run. No leak suppressions are used.
 The safety cases include bounds faults and nested-call failure with live owners;
 their expected failure exits do not excuse leaks or post-failure execution.

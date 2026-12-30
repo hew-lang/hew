@@ -824,7 +824,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
             "unknown core-acceptance suite {suite:?}; expected acceptance or safety"
         ));
     }
-    let jobs = jobs.unwrap_or_else(|| default_suite_jobs(&suite));
+    let jobs = jobs.unwrap_or_else(default_jobs);
     // Repeating the safety suite looks for unsynchronized memory accesses
     // between worker threads, which a single-thread schedule cannot reach.
     if repeat > 1 && suite == "acceptance" {
@@ -903,7 +903,6 @@ fn partition_cases(selected: Vec<&Case>, partition: (usize, usize)) -> Vec<&Case
 /// compile is an LLVM pass and a link against a multi-hundred-MB archive, and
 /// past a point more of those at once only produces timeouts on a shared box.
 const MAX_DEFAULT_JOBS: usize = 16;
-const MAX_SAFETY_DEFAULT_JOBS: usize = 8;
 
 /// Failed runs of one row a `--repeat` run details before it only counts.
 const MAX_DETAILED_REPEAT_FAILURES: usize = 3;
@@ -911,25 +910,10 @@ const MAX_DETAILED_REPEAT_FAILURES: usize = 3;
 /// Runs of one row a `--repeat` run ends at the deadline before it gives up.
 const MAX_REPEAT_TIMEOUTS: usize = 3;
 
-/// Safety runs sanitizer-instrumented binaries, and each case has its own
-/// isolated temp directory; cap concurrency at 8 to keep memory pressure
-/// bounded while avoiding serial ~1.8h bottlenecks.
-fn default_suite_jobs(suite: &str) -> usize {
-    if suite == "safety" {
-        default_jobs_capped(MAX_SAFETY_DEFAULT_JOBS)
-    } else {
-        default_jobs()
-    }
-}
-
 fn default_jobs() -> usize {
-    default_jobs_capped(MAX_DEFAULT_JOBS)
-}
-
-fn default_jobs_capped(cap: usize) -> usize {
     thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
-        .min(cap)
+        .min(MAX_DEFAULT_JOBS)
 }
 
 fn required_value<'a>(args: &'a [String], index: &mut usize, flag: &str) -> Result<&'a str> {
@@ -948,7 +932,7 @@ fn usage() -> String {
         "  --case ID                             run one named manifest case",
         "  --hew-bin PATH                        use a prebuilt compiler binary",
         "  --kind run,check,reject               run only cases of these kinds",
-        "  --jobs N                              cases to run concurrently (default: min(cores, 16); min(cores, 8) for safety)",
+        "  --jobs N                              cases to run concurrently (default: min(cores, 16))",
         "  --timeout-seconds N                   override each runtime or check timeout",
         &format!("  --compile-timeout-seconds N           compiler process deadline (default: {})", hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs()),
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",

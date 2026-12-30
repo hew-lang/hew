@@ -241,7 +241,7 @@ pub(crate) fn render_frontend_diagnostics(
                             || inner.channel != DiagChannel::User)
                             && !inner.code.starts_with("E_")
                         {
-                            // A checker kind name (`InvalidOperation`) is not a
+                            // A checker kind name (`CheckerInvariant`) is not a
                             // stable code; the message stands on its own.
                             crate::diagnostic::render_diagnostic(
                                 source,

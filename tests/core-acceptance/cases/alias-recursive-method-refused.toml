@@ -8,24 +8,24 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_RECURSIVE_ALIAS"
 line = 3
 column = 1
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_RECURSIVE_ALIAS"
 line = 5
 column = 1
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_RECURSIVE_ALIAS"
 line = 7
 column = 1
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_RECURSIVE_ALIAS"
 line = 9
 column = 1

@@ -570,12 +570,10 @@ fn main() {
 ",
     );
     assert!(
-        output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
-                && error
-                    .message
-                    .contains("`impl Drop` is not supported (its `drop` method would not run)")
-        }),
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::DropImpl),
         "expected fail-closed impl Drop diagnostic, got: {:#?}",
         output.errors
     );
@@ -641,7 +639,7 @@ fn public_cancellation_tokens_direct_programmers_to_structured_cancellation() {
         output
             .errors
             .iter()
-            .any(|error| error.kind == TypeErrorKind::InvalidOperation
+            .any(|error| error.kind == TypeErrorKind::UndefinedType
                 && error.message.contains("scope, fork and select")),
         "{:#?}",
         output.errors

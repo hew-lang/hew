@@ -7,7 +7,7 @@ kind = "reject"
 timeout_seconds = 15
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_EXTERN_ABI"
 severity = "error"
 line = 1
 column = 1

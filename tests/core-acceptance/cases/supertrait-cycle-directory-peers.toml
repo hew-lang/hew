@@ -15,7 +15,7 @@ file = "shapes/left.hew"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_RECURSIVE_ALIAS"
 line = 4
 column = 1
 file = "shapes/right.hew"

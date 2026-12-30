@@ -168,9 +168,10 @@ impl Checker {
         self.check_interceptor_storage(item, span);
         match item {
             Item::Macro(_) | Item::MacroCall(_) => self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CheckerInvariant,
                 span,
-                "macro syntax must be expanded before type checking".to_string(),
+                "macro syntax must be expanded before type checking. Report this compiler bug"
+                    .to_string(),
             ),
             Item::Function(fd) => self.check_function(fd),
             Item::Actor(ad) => {

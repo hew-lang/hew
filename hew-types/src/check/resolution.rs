@@ -1020,10 +1020,10 @@ impl Checker {
                 self.resolve_type_expr_tracking_holes_with_context(&binding.ty, hole_vars, context);
             if !seen_assoc.insert(binding.name.to_string()) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::DynBound,
                     span,
                     format!(
-                        "duplicate associated type binding `{}` in `dyn {}`",
+                        "duplicate associated type binding `{}` in `dyn {}`. Keep only one binding",
                         binding.name, bound.path
                     ),
                 );
@@ -1054,9 +1054,9 @@ impl Checker {
             .filter(|predicate| predicate.is_object_bound());
         if predicate.is_some() && (!args.is_empty() || !assoc_bindings.is_empty()) {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DynBound,
                 span,
-                "a trait-object predicate takes no type arguments or associated bindings".into(),
+                format!("a trait-object predicate takes no type arguments or associated bindings. Write `{}` on its own", bound.path),
             );
         }
         if predicate.is_none() && trait_id.and_then(|id| self.trait_info(id)).is_none() {
@@ -1149,19 +1149,19 @@ impl Checker {
             for (assoc_name, _) in &assoc_bindings {
                 if !declared_assoc.contains(assoc_name.as_str()) {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::DynBound,
                         span,
                         format!(
-                            "trait `{}` has no associated type `{}` for dyn binding",
+                            "trait `{}` has no associated type `{}` for dyn binding. Remove the binding or name an associated type declared by the trait",
                             bound.path, assoc_name
                         ),
                     );
                 } else if self.associated_type_owners(trait_id, assoc_name).len() != 1 {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::AssocItemAmbiguous,
                         span,
                         format!(
-                            "ambiguous associated type `{assoc_name}` in `dyn {}`",
+                            "ambiguous associated type `{assoc_name}` in `dyn {}`. Choose a trait with a single declaration of `{assoc_name}`",
                             bound.path
                         ),
                     );
@@ -1957,12 +1957,12 @@ impl Checker {
                     .collect::<Vec<_>>()
                     .join(", ");
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::AssocItemAmbiguous,
                     span,
                     format!(
-                        "ambiguous associated-type projection `{base}.{assoc_name}`: \
-                         declared by multiple bounds on `{base}`: [{cites}]. \
-                         qualify the use so it selects one trait"
+                        "ambiguous associated-type projection `{base}.{assoc_name}` \
+                         declared by multiple bounds on `{base}` [{cites}]. \
+                         Qualify the projection with the trait and its type arguments"
                     ),
                 );
                 Some(Ty::Error)
@@ -2000,11 +2000,11 @@ impl Checker {
         let selected = arguments.next().unwrap_or_default();
         if arguments.any(|args| args != selected) {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::AssocItemAmbiguous,
                 span,
                 format!(
-                    "ambiguous associated-type projection `{}.{associated}` on `{base}`: \
-                     multiple trait applications are in scope; specify the trait arguments",
+                    "ambiguous associated-type projection `{}.{associated}` on `{base}`. \
+                     Multiple trait applications are in scope. Specify the trait arguments",
                     self.defs.path(owner),
                 ),
             );
@@ -2663,10 +2663,10 @@ impl Checker {
             };
             if !valid {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::ActorRequired,
                     &te.1,
                     format!(
-                        "`{}` requires one actor type as its member type",
+                        "`{}` requires one actor type as its member type. Supply the name of an actor",
                         kind.canonical_name()
                     ),
                 );
@@ -2801,9 +2801,9 @@ impl Checker {
                 let single = named_path.as_single().map(|id| id.name.as_str());
                 if single == Some("CancellationToken") {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::UndefinedType,
                         &te.1,
-                        "public cancellation tokens are unavailable; use scope, fork and select for structured cancellation".to_string(),
+                        "public cancellation tokens are unavailable. Use scope, fork and select for structured cancellation".to_string(),
                     );
                     return Ty::Error;
                 }
@@ -2894,10 +2894,10 @@ impl Checker {
                         }
                         let [owner] = owners.as_slice() else {
                             self.report_error(
-                                TypeErrorKind::InvalidOperation,
+                                TypeErrorKind::AssocItemAmbiguous,
                                 &te.1,
                                 format!(
-                                    "associated type `Self.{alias_name}` must have one declaring trait; found {}",
+                                    "associated type `Self.{alias_name}` must have one declaring trait, but {} declare it. Qualify the projection with the intended trait",
                                     owners.len()
                                 ),
                             );
@@ -2976,11 +2976,11 @@ impl Checker {
                     // Multi-segment projections (`T::Iter::Bar`) are not supported.
                     if assoc_name.contains("::") {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CheckerInvariant,
                             &te.1,
                             format!(
                                 "multi-segment associated-type projections like `{base_name}::{assoc_name}` are not supported; \
-                                 introduce an intermediate type parameter"
+                                 introduce an intermediate type parameter and report this compiler bug"
                             ),
                         );
                         return Ty::Error;

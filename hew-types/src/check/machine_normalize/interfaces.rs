@@ -8,7 +8,7 @@ use hew_parser::ast::{ActorDecl, ImportDecl, ReceiveFnDecl, TraitBound};
 use std::collections::{HashMap, VecDeque};
 
 fn invalid(span: &Span, message: impl Into<String>) -> TypeError {
-    TypeError::new(TypeErrorKind::InvalidOperation, span.clone(), message)
+    TypeError::new(TypeErrorKind::ServiceInterface, span.clone(), message)
 }
 
 struct Parent<'a> {
@@ -24,15 +24,20 @@ fn parent<'a>(
     bound: &TraitBound,
 ) -> Result<Parent<'a>, TypeError> {
     let (name, span) = bound.path.segments.last().expect("parsed interface name");
+    let unknown_parent = || {
+        TypeError::new(
+            TypeErrorKind::UndefinedType,
+            span.clone(),
+            format!(
+                "unknown parent interface `{}`. Declare or import an interface and use its name or module-qualified name",
+                bound.path
+            ),
+        )
+    };
     let qualifier = match bound.path.segments.as_slice() {
         [_] => None,
         [(module, _), _] => Some(*module),
-        _ => {
-            return Err(invalid(
-                span,
-                format!("unknown parent interface `{}`", bound.path),
-            ))
-        }
+        _ => return Err(unknown_parent()),
     };
     let mut parents = Vec::new();
     for (index, (item, _)) in items.iter().enumerate() {
@@ -90,13 +95,14 @@ fn parent<'a>(
     }
     match parents.len() {
         1 => Ok(parents.pop().unwrap()),
-        0 => Err(invalid(
-            span,
-            format!("unknown parent interface `{}`", bound.path),
-        )),
-        _ => Err(invalid(
-            span,
-            format!("ambiguous parent interface `{}`", bound.path),
+        0 => Err(unknown_parent()),
+        _ => Err(TypeError::new(
+            TypeErrorKind::AmbiguousType,
+            span.clone(),
+            format!(
+                "ambiguous parent interface `{}`. Qualify the parent with its module",
+                bound.path
+            ),
         )),
     }
 }
@@ -122,7 +128,7 @@ impl FreshSpans for Instantiate<'_> {
                     if type_args.is_some() {
                         self.error = Some(invalid(
                             &self.builder.origin,
-                            "an interface type parameter cannot take arguments",
+                            "an interface type parameter cannot take arguments. Remove the arguments",
                         ));
                     }
                     ty.clone_from(arg);
@@ -135,7 +141,7 @@ impl FreshSpans for Instantiate<'_> {
                     if path.as_single().is_none() {
                         self.error = Some(invalid(
                             &self.builder.origin,
-                            format!("cannot inherit qualified type `{path}` across modules"),
+                            format!("cannot inherit qualified type `{path}` across modules. Name the type directly in the parent and import it with the interface"),
                         ));
                     } else if !crate::ty::is_reserved_type_name(text)
                         && crate::builtin_type::lookup_builtin_type(text).is_none()
@@ -162,7 +168,7 @@ impl FreshSpans for Instantiate<'_> {
             } => {
                 self.error = Some(invalid(
                     &self.builder.origin,
-                    "cannot inherit an unresolved interface member type",
+                    "cannot inherit an unresolved interface member type. Use a concrete type in the parent signature",
                 ));
             }
             _ => {}
@@ -209,9 +215,9 @@ fn inherit(
         return Err(invalid(
             span,
             format!(
-                "interface `{}` expects {} type arguments",
+                "interface `{}` expects {}. Supply only positional type arguments",
                 bound.path,
-                parent.actor.type_params.len()
+                crate::error::count_of(parent.actor.type_params.len(), "type argument")
             ),
         ));
     }
@@ -237,7 +243,7 @@ fn inherit(
             if !same_signature(existing, &signature) {
                 return Err(invalid(
                     span,
-                    format!("conflicting inherited signatures for `{}`", signature.name),
+                    format!("conflicting inherited signatures for `{}`. Give the operation the same parameters and return type in both parents or rename one operation", signature.name),
                 ));
             }
         } else {
@@ -269,7 +275,7 @@ pub(super) fn compose(
             {
                 return Err(invalid(
                     &signature.span,
-                    "interface operations cannot declare attributes or default arguments",
+                    "interface operations cannot declare attributes or default arguments. Remove them from the interface",
                 ));
             }
         }
@@ -305,9 +311,13 @@ pub(super) fn compose(
         }
         for own in &actor.receive_fns {
             if signatures.iter().any(|s| s.name == own.name) {
-                return Err(invalid(
-                    &own.span,
-                    format!("duplicate interface operation `{}`", own.name),
+                return Err(TypeError::new(
+                    TypeErrorKind::DuplicateDefinition,
+                    own.span.clone(),
+                    format!(
+                        "duplicate interface operation `{}`. Remove the repeated declaration or rename it",
+                        own.name
+                    ),
                 ));
             }
             signatures.push(own.clone());
@@ -326,7 +336,10 @@ pub(super) fn compose(
         }
     }
     if let Some(first) = pending.keys().min() {
-        return Err(invalid(&items[*first].1, "cycle in interface inheritance"));
+        return Err(invalid(
+            &items[*first].1,
+            "cycle in interface inheritance. Remove a parent to break the cycle",
+        ));
     }
     Ok(())
 }
@@ -379,27 +392,38 @@ mod tests {
 
     #[test]
     fn interface_composition_refuses_invalid_contracts() {
+        use super::TypeErrorKind;
+
         for (source, expected) in [
-            ("interface A: B {} interface B: A {}", "cycle"),
-            ("interface A: Missing {}", "unknown parent"),
-            ("actor Worker {} interface A: Worker {}", "unknown parent"),
-            ("interface A<T> {} interface B: A {}", "expects 1"),
+            (
+                "interface A: B {} interface B: A {}",
+                TypeErrorKind::ServiceInterface,
+            ),
+            ("interface A: Missing {}", TypeErrorKind::UndefinedType),
+            (
+                "actor Worker {} interface A: Worker {}",
+                TypeErrorKind::UndefinedType,
+            ),
+            (
+                "interface A<T> {} interface B: A {}",
+                TypeErrorKind::ServiceInterface,
+            ),
             (
                 "interface A { receive fn f(x: i64 = 1); }",
-                "default arguments",
+                TypeErrorKind::ServiceInterface,
             ),
             (
                 "interface A<T> { receive fn f() -> T; } interface B: A<i64> + A<bool> {}",
-                "conflicting",
+                TypeErrorKind::ServiceInterface,
             ),
             (
                 "interface A { receive fn f(); } interface B: A { receive fn f(); }",
-                "duplicate",
+                TypeErrorKind::DuplicateDefinition,
             ),
         ] {
             let errors = normalize(&parse(source)).unwrap_err();
             assert!(
-                errors.iter().any(|e| e.message.contains(expected)),
+                errors.iter().any(|e| e.kind == expected),
                 "{source}: {errors:?}"
             );
         }

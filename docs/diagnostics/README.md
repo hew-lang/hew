@@ -28,7 +28,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_AMBIGUOUS_NAME`](E_AMBIGUOUS_NAME.md)                                           | A bare name refers to declarations from more than one imported module.                                                    |
 | [`E_ARGUMENT_COUNT`](E_ARGUMENT_COUNT.md)                                           | A call, type or pattern was given a different number of arguments than its declaration takes.                             |
 | [`E_ARRAY_LENGTH`](E_ARRAY_LENGTH.md)                                               | A fixed-size array was given a different number of elements than its type declares.                                       |
-| [`E_ASSOC_ITEM_AMBIGUOUS`](E_ASSOC_ITEM_AMBIGUOUS.md)                               | A trait-qualified item names a trait that more than one import provides.                                                  |
+| [`E_ASSOC_ITEM_AMBIGUOUS`](E_ASSOC_ITEM_AMBIGUOUS.md)                               | More than one trait or trait application could provide the associated item.                                               |
 | [`E_ASSOC_TYPE_PROJECTION`](E_ASSOC_TYPE_PROJECTION.md)                             | A value was converted to a `dyn Trait<Assoc = T>` type, but its implementation's associated type could not be worked out. |
 | [`E_ATTRIBUTE_ARGUMENT`](E_ATTRIBUTE_ARGUMENT.md)                                   | An attribute was given arguments it does not accept, or combined with one it conflicts with.                              |
 | [`E_ATTRIBUTE_MACRO_POSITION`](E_ATTRIBUTE_MACRO_POSITION.md)                       | An attribute macro was applied to something it cannot rewrite.                                                            |
@@ -85,11 +85,13 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DETERMINISTIC_TYPECHECK_REQUIRED`](E_DETERMINISTIC_TYPECHECK_REQUIRED.md)       | A deterministic run needs a fully type-checked program.                                                                   |
 | [`E_DIRECT_CALL_REQUIRED`](E_DIRECT_CALL_REQUIRED.md)                               | An operation that requires a direct call was used as a function value.                                                    |
 | [`E_DIVISION_BY_ZERO`](E_DIVISION_BY_ZERO.md)                                       | An integer or duration division or remainder uses a compile-time zero divisor.                                            |
+| [`E_DROP_IMPL`](E_DROP_IMPL.md)                                                     | Hew cannot run a handwritten `impl Drop` during cleanup.                                                                  |
 | [`E_DUPLEX_NON_SEND`](E_DUPLEX_NON_SEND.md)                                         | An actor message, reply, stream item or capture lacks a `Send` guarantee.                                                 |
 | [`E_DUPLICATE_DEFINITION`](E_DUPLICATE_DEFINITION.md)                               | The same name is declared twice where only one declaration is allowed.                                                    |
 | [`E_DUPLICATE_FIELD`](E_DUPLICATE_FIELD.md)                                         | A record literal or record pattern names the same field more than once.                                                   |
 | [`E_DUPLICATE_HOOK`](E_DUPLICATE_HOOK.md)                                           | An actor or supervisor declares a hook more than once.                                                                    |
 | [`E_DUPLICATE_PARAMETER`](E_DUPLICATE_PARAMETER.md)                                 | Two parameters of one function have the same name.                                                                        |
+| [`E_DYN_BOUND`](E_DYN_BOUND.md)                                                     | A trait object has invalid or conflicting bounds.                                                                         |
 | [`E_DYN_NOT_SEND`](E_DYN_NOT_SEND.md)                                               | An actor message or reply contains a trait object without a `Send` guarantee.                                             |
 | [`E_DYN_SLOT_SUSPENDS`](E_DYN_SLOT_SUSPENDS.md)                                     | A trait method that may suspend was used through a `dyn Trait` whose method is declared as never suspending.              |
 | [`E_ELEMENT_EQUALITY`](E_ELEMENT_EQUALITY.md)                                       | `Vec.contains` cannot compare the vector's elements for equality.                                                         |
@@ -107,9 +109,10 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_EVERY_SIGNATURE`](E_EVERY_SIGNATURE.md)                                         | A periodic receive function takes arguments, returns a value or generates a stream.                                       |
 | [`E_EXPECTED_EXPRESSION`](E_EXPECTED_EXPRESSION.md)                                 | A value was required, but the code at that position cannot start one.                                                     |
 | [`E_EXPECTED_PATTERN`](E_EXPECTED_PATTERN.md)                                       | A pattern was required, but the code at that position cannot start one.                                                   |
+| [`E_EXTERN_ABI`](E_EXTERN_ABI.md)                                                   | A foreign declaration uses an unsupported ABI or a type with no C representation.                                         |
 | [`E_EXTERN_OWNERSHIP`](E_EXTERN_OWNERSHIP.md)                                       | An `extern` declaration disagrees with what a Hew runtime symbol does with ownership.                                     |
 | [`E_EXTERN_RT_SYMBOL`](E_EXTERN_RT_SYMBOL.md)                                       | An `extern "rt"` block declares a runtime function that is not part of the runtime's stable interface.                    |
-| [`E_EXTERN_SYMBOL_TEMPLATE`](E_EXTERN_SYMBOL_TEMPLATE.md)                           | An `#[extern_symbol(...)]` attribute has a malformed symbol template.                                                     |
+| [`E_EXTERN_SYMBOL_TEMPLATE`](E_EXTERN_SYMBOL_TEMPLATE.md)                           | An `#[extern_symbol(...)]` template is malformed or cannot expand for this receiver.                                      |
 | [`E_FAILS_UNIT_ARROW`](E_FAILS_UNIT_ARROW.md)                                       | A function that returns nothing but can fail wrote `-> ()` before `fails`.                                                |
 | [`E_FILE_ACCESS`](E_FILE_ACCESS.md)                                                 | A file or directory could not be read or written.                                                                         |
 | [`E_FIX_REFUSED`](E_FIX_REFUSED.md)                                                 | `hew fix` did not apply a change.                                                                                         |
@@ -282,6 +285,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_RC_PAYLOAD`](E_RC_PAYLOAD.md)                                                   | An `Rc` needs a concrete payload that the last owner can release.                                                         |
 | [`E_RECEIVER_AMBIGUOUS`](E_RECEIVER_AMBIGUOUS.md)                                   | A binding in a consuming method may hold either the receiver or another linear value where a call can fail.               |
 | [`E_RECORD_ONE_BASE`](E_RECORD_ONE_BASE.md)                                         | A record literal has more than one `..base`.                                                                              |
+| [`E_RECURSIVE_ALIAS`](E_RECURSIVE_ALIAS.md)                                         | A type alias or associated type depends on its own definition.                                                            |
 | [`E_RECURSIVE_LAMBDA_ACTOR`](E_RECURSIVE_LAMBDA_ACTOR.md)                           | A lambda actor refers to the variable that holds its own handle.                                                          |
 | [`E_RECURSIVE_TYPE`](E_RECURSIVE_TYPE.md)                                           | A type contains itself by value, so it would have no finite size.                                                         |
 | [`E_REFUTABLE_FOR`](E_REFUTABLE_FOR.md)                                             | A `for` loop binds its elements with a pattern that can fail to match.                                                    |
@@ -311,7 +315,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_SERIAL_LEGACY_SPELLING`](E_SERIAL_LEGACY_SPELLING.md)                           | A type or field used a retired serialization attribute.                                                                   |
 | [`E_SERIAL_SKIP`](E_SERIAL_SKIP.md)                                                 | A field marked `#[serial(skip)]` is not an `Option`.                                                                      |
 | [`E_SERVICE_HANDLER`](E_SERVICE_HANDLER.md)                                         | An actor lacks a matching receive function for a service interface.                                                       |
-| [`E_SERVICE_INTERFACE`](E_SERVICE_INTERFACE.md)                                     | An actor names an invalid service interface in its header.                                                                |
+| [`E_SERVICE_INTERFACE`](E_SERVICE_INTERFACE.md)                                     | An interface declaration or its use by an actor is invalid.                                                               |
 | [`E_SERVICE_WIRE`](E_SERVICE_WIRE.md)                                               | A peer service is missing wire handlers.                                                                                  |
 | [`E_SHIFT_OVERFLOW`](E_SHIFT_OVERFLOW.md)                                           | A bitwise shift uses a constant shift count outside `0..bit_width` of the left operand.                                   |
 | [`E_SHUTDOWN_ARG`](E_SHUTDOWN_ARG.md)                                               | `shutdown` was called with an argument it does not take.                                                                  |
@@ -389,6 +393,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_VARIADIC_ARGUMENT`](E_VARIADIC_ARGUMENT.md)                                     | A value passed through the `...` of a variadic `extern` function has no C representation there.                           |
 | [`E_VISIBILITY_PACKAGE`](E_VISIBILITY_PACKAGE.md)                                   | A declaration marked `package` was used from outside its package.                                                         |
 | [`E_VISIBILITY_PRIVATE`](E_VISIBILITY_PRIVATE.md)                                   | A declaration that is private to its module was used from another module.                                                 |
+| [`E_WHERE_SUBJECT`](E_WHERE_SUBJECT.md)                                             | A `where` clause puts a bound on something other than a type parameter or its associated type.                            |
 | [`E_WILDCARD_VALUE`](E_WILDCARD_VALUE.md)                                           | `_` was used as a value.                                                                                                  |
 | [`E_WIRE_OPTIONAL_REQUIRES_OPTION`](E_WIRE_OPTIONAL_REQUIRES_OPTION.md)             | A `#[wire]` field is marked `optional` but its type is not an `Option`.                                                   |
 | [`E_WIRE_SERVICE_CONTRACT`](E_WIRE_SERVICE_CONTRACT.md)                             | A service contract names two payload types alike or does not fit a peer offer.                                            |
@@ -474,7 +479,6 @@ in the `code` field of `hew check --format json` and in editor diagnostics.
 | `VecIndexElementTypeUnsupported`        | User     | `hew-hir`   | `Vec<T>` indexing uses an element type without a runtime index ABI.                                                                         |
 | `VecSliceElementTypeUnsupported`        | User     | `hew-hir`   | `Vec<T>` range slicing uses an element type without a runtime slice ABI.                                                                    |
 | `CloneNotYetSupported`                  | User     | `hew-hir`   | `.clone()` was called on a type without a wired runtime copy path.                                                                          |
-| `InvalidOperation`                      | User     | `hew-types` | Operation or construct is not supported for this type.                                                                                      |
 | `CheckerInvariant`                      | Internal | `hew-types` | A type checker invariant failed.                                                                                                            |
 | `UnusedVariable`                        | User     | `hew-types` | Declared binding is never read.                                                                                                             |
 | `UnusedMut`                             | User     | `hew-types` | Mutable `var` binding is never reassigned.                                                                                                  |

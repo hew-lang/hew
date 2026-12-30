@@ -2,7 +2,7 @@
 //!
 //! The checker owns these rejections, before HIR:
 //! - No `receive fn send` handler → `UndefinedMethod`.
-//! - Non-unit `receive fn send` without `await` → `InvalidOperation`.
+//! - Non-unit `receive fn send` without `await`.
 //!
 //! Covered:
 //! - Type-checker rejects anonymous `.send()` on actors with no `send` handler.

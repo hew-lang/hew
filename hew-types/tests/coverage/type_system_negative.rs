@@ -732,7 +732,7 @@ fn shadowing_inner_scope_shadows_outer_binding() {
     );
 }
 
-// ── 8. InvalidOperation — binary op on incompatible types ───────────
+// ── 8. BinaryOperandTypes — binary op on incompatible types ───────────
 
 #[test]
 fn invalid_operation_string_plus_int() {

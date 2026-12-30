@@ -5,6 +5,34 @@
 pub(super) use super::*;
 
 #[test]
+fn trait_objects_distinguish_bad_bounds_from_ambiguous_associated_types() {
+    for (source, kind) in [
+        (
+            "trait Source { type Item; } fn f(x: dyn Source<Item = i64, Item = bool>) {}",
+            TypeErrorKind::DynBound,
+        ),
+        (
+            "trait Read<T> { fn read(self) -> T; }
+             trait Left: Read<i64> {} trait Right: Read<bool> {}
+             fn f(x: dyn (Left + Right)) { x.read(); }",
+            TypeErrorKind::DynBound,
+        ),
+        (
+            "trait Left { type Item; } trait Right { type Item; }
+             trait Both: Left + Right {} fn f(x: dyn Both<Item = i64>) {}",
+            TypeErrorKind::AssocItemAmbiguous,
+        ),
+    ] {
+        let output = check_source(source);
+        assert!(
+            output.errors.iter().any(|e| e.kind == kind),
+            "{source}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn trait_impl_must_match_consume_self_axis() {
     let source = r"type Builder {
     value: i64;

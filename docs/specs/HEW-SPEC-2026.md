@@ -345,7 +345,7 @@ available. The view refuses immediately and infers a concrete sealed
 request type for `Req`. It returns `ActorError.Rejected(failure)` with
 `failure.reason == SendError.Full`. The view also returns
 `SendError.Restarting` while a supervised role is restarting (§5.6) or
-`SendError.LocalShutdown` once a shutdown request refuses root calls (§5.9.3).
+`SendError.LocalShutdown` once a shutdown request refuses a call (§5.9.3).
 The owned request remains in `failure.message`; `.retry()` consumes it and
 resubmits to the original actor, while `.to(other)` consumes it and resubmits
 to a compatible handler. Both return the handler completion result. The
@@ -9235,8 +9235,8 @@ fn main() {
 
 A request moves the program through three phases.
 
-1. **Close.** Listeners end admission, root calls report `SendError.LocalShutdown`
-   and shutdown observers wake. Periodic ticks and one-shot timers that are
+1. **Close.** Listeners end admission, shutdown observers wake, and a `main`
+   that has no part in the stop ends at the next new work it starts. Periodic ticks and one-shot timers that are
    not yet due are cancelled. Armed restart backoffs run under their existing
    policy, budget and deadline.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
@@ -9269,7 +9269,25 @@ every actor idle runs every hook and exits 0.
 The deadline is measured on the runtime clock. Under the deterministic driver
 that is virtual time, so a cut happens at exactly its virtual instant.
 
-Once Close refuses root work, the destination actor is still alive, so a
+**`main` after Close.** `main` is work, and Close treats it by whether it hears
+of the stop. It does when `main`, or a task of it, has called
+`os.wait_for_shutdown()`, waited for a connection on a listener, opened
+`os.shutdown_signal()`, or called `shutdown`, before or after the request. Such
+a `main` finishes like an accepted turn: its calls, processes and connections
+are admitted until it returns. It can save through its actors before it ends.
+
+Any other `main` keeps what it already waits for. The first new work it or a
+task of it starts after Close ends it there, in place of a refusal: a call or
+submission to an actor, a call still waiting for room in a full mailbox, a
+process, a connection or a listener. `main` is cancelled as a scope whose
+deadline has expired: its deferred actions run and its resources close. The
+stop reports nothing for it and the exit status is the request's own (§5.8,
+§5.9.6), so a program that loops over calls to its actors needs no code for
+Ctrl-C. A `panic` that unwraps the refused start of a process or a listener is
+part of that end, not a failure. A panic in a deferred action still is.
+
+Code outside `main` and every accepted turn, such as an embedding host, has
+nothing to cancel and is refused. The destination actor is still alive, so a
 refused call never reports `Dead`. A completion call without `.Reject` reports
 `ActorError.NodeNotRunning`: it holds no request to return. A
 `policy(target, on_full: .Reject)` call reports `ActorError.Rejected` and a
@@ -9297,14 +9315,9 @@ arrives while it does is read as usual. A program that has called
 whether to save, so its reads of standard input still wait. So does a read
 after a `shutdown()` that the program itself requested.
 
-New root work is refused: `process.start`, `process.run` and
-`process.run_argv` report `ProcessError.LaunchFailed`. New root
-`net.connect`, `net.connect_timeout` and `net.listen` calls report
-`NetError.Cancelled`. Listeners stop admitting connections everywhere and
-their `incoming` streams end. To finish work already accepted, `main` may
-spawn an actor and submit its first handler turn after Close, for example to
-serve a connection just returned by `accept`. Later root calls to that actor
-follow the ordinary admission rule.
+Listeners stop admitting connections everywhere and their `incoming` streams
+end. Every `main` may spawn an actor and submit its first handler turn after
+Close.
 
 **Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes
 effect. All observers wake, including for a program's own `shutdown()`.
@@ -9506,8 +9519,8 @@ when one was running.
 
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
 termination requests. By default a request is a shutdown request (§5.9.2);
-`main` keeps running and observes it only through refused calls and cancelled
-waits. A program that never starts the actor runtime keeps the platform
+`main` ends at the next new work it starts, or finishes in its own time when it
+hears of the stop (§5.9.3). A program that never starts the actor runtime keeps the platform
 default and ends without cleanup. Actors and tasks start it, and so do library
 operations that wait on I/O, offload work or read a stream, such as
 `io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the

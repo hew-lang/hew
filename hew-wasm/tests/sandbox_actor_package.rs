@@ -3859,12 +3859,12 @@ fn main() {
 
 #[test]
 fn main_can_give_a_new_actor_its_first_turn_after_close() {
-    // Main can hand off an accepted session. Subsequent calls and calls to
-    // actors it already owned still see the closed root admission gate.
+    // Main can hand off an accepted session. Its next call to an actor it
+    // already owned ends it.
     let trace = execute(include_str!(
         "../../tests/core-acceptance/cases/program-end-main-first-turn.hew"
     ));
-    ends(&trace, "served\n", "", 0);
+    ends(&trace, "served\nmain ended at its second call\n", "", 0);
     assert_native_manifest("actor-stream-shutdown", hew_compile::SourceSet::in_memory());
 }
 
@@ -3903,45 +3903,35 @@ actor Stopper {
     receive fn ping() -> i64 {
         1
     }
-    receive fn note() {}
 }
 
 fn main() -> i32 {
     let stopper = spawn Stopper;
     let _ = stopper.request();
-    match policy(stopper, on_full: .Reject).ping() {
-        .Ok(_) => println("ping accepted"),
-        .Err(ActorError.Rejected(failure)) => println(f"ping rejected: {failure.reason}"),
-        .Err(_) => println("ping failed"),
+    defer {
+        println("main ended");
     }
-    match stopper.ping() {
-        .Ok(_) => println("call accepted"),
-        .Err(ActorError.NodeNotRunning) => println("call refused"),
-        .Err(_) => println("call failed"),
-    }
-    match mailbox(stopper).note() {
-        .Ok(_) => println("note accepted"),
-        .Err(ActorError.Rejected(failure)) => println(f"note rejected: {failure.reason}"),
-        .Err(_) => println("note failed"),
-    }
-    STATUS
+    CALL
+    println("main returned");
+    4
 }
 "#;
 
 #[test]
-fn a_shutdown_request_refuses_root_calls_and_sets_the_status() {
-    // Once a handler requests shutdown, new root work is refused with
-    // `LocalShutdown`, and the request's code is the exit status.
-    let trace = execute(&REQUESTED_CODE.replace("STATUS", "0"));
-    let reason = "LocalShutdown: the local node is shutting down before the send could complete";
-    assert_eq!(
-        stdout(&trace),
-        format!("ping rejected: {reason}\ncall refused\nnote rejected: {reason}\n")
-    );
-    assert_eq!(exit_code(&trace), 3);
-    // `main`'s own non-zero status wins.
-    let trace = execute(&REQUESTED_CODE.replace("STATUS", "4"));
-    assert_eq!(exit_code(&trace), 4);
+fn a_shutdown_request_ends_main_at_its_next_call_and_sets_the_status() {
+    // Once a handler requests shutdown, new work of a `main` that has no part
+    // in it ends `main`, and the request's code is the exit status.
+    for call in [
+        "let _ = policy(stopper, on_full: .Reject).ping();",
+        "let _ = stopper.ping();",
+        "let _ = mailbox(stopper).request();",
+    ] {
+        let trace = execute(&REQUESTED_CODE.replace("CALL", call));
+        ends(&trace, "main ended\n", "", 3);
+    }
+    // `main`'s own non-zero status wins when it returns.
+    let trace = execute(&REQUESTED_CODE.replace("CALL", ""));
+    ends(&trace, "main returned\nmain ended\n", "", 4);
 }
 
 #[test]
@@ -4011,9 +4001,9 @@ fn main() {
 }
 
 #[test]
-fn a_root_call_parked_on_a_full_mailbox_is_refused_by_the_request() {
+fn a_request_ends_main_at_a_call_parked_on_a_full_mailbox() {
     // The call waits for a seat when the request closes root admission; it
-    // was never accepted, so it reports `NodeNotRunning` (§5.9).
+    // was never accepted, so `main` ends there (§5.9.3).
     let trace = execute(
         r#"
 import std.stream;
@@ -4043,16 +4033,16 @@ fn main() {
     let _ = mailbox(gate).hold(second);
     let stopper = spawn Stopper;
     let _ = mailbox(stopper).request();
-    match gate.ping() {
-        .Ok(_) => println("ping accepted"),
-        .Err(ActorError.NodeNotRunning) => println("ping refused"),
-        .Err(_) => println("ping failed"),
+    defer {
+        release.close();
+        println("main ended");
     }
-    let _ = release.send(1);
+    let _ = gate.ping();
+    println("unreachable");
 }
 "#,
     );
-    assert_eq!(stdout(&trace), "ping refused\n");
+    assert_eq!(stdout(&trace), "main ended\n");
     assert_eq!(exit_code(&trace), 2);
     assert_eq!(virtual_ms(&trace), 10);
 }

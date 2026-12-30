@@ -143,7 +143,16 @@ pub(crate) fn admit_external_work() -> Result<IngressPermit, ()> {
     if crate::execution_context::current_work_is_accepted() {
         return Ok(IngressPermit(None));
     }
-    crate::runtime::rt_current_opt().map_or(Ok(IngressPermit(None)), ExternalIngress::enter)
+    crate::runtime::rt_current_opt()
+        .map_or(Ok(IngressPermit(None)), ExternalIngress::enter)
+        .or_else(|()| {
+            // `main` is work itself: it holds the program until it returns.
+            if crate::program_end::main_finishes_its_work() {
+                Ok(IngressPermit(None))
+            } else {
+                Err(())
+            }
+        })
 }
 
 /// Whether a termination request has closed admission for new root work: a
@@ -151,7 +160,11 @@ pub(crate) fn admit_external_work() -> Result<IngressPermit, ()> {
 /// handles the program already holds stay admitted, and accepted actor turns
 /// keep starting the work they need to finish.
 pub(crate) fn refuses_new_root_work() -> bool {
-    admit_external_work().is_err()
+    let refused = admit_external_work().is_err();
+    if refused {
+        crate::program_end::refusal_ends_main();
+    }
+    refused
 }
 
 /// The message naming a root operation that shutdown refused.

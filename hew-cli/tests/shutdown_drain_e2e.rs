@@ -230,13 +230,12 @@ fn main() {
     let root = Ticket { id: 1 };
     let peer = spawn Peer;
     let service = spawn Service { held: Ticket { id: 2 } };
-    loop {
-        match service.poll(peer) {
-            .Ok(value) => assert(value == 42),
-            .Err(_) => break,
-        }
+    defer {
+        println("ROOT_DONE");
     }
-    println("ROOT_DONE");
+    loop {
+        assert(service.poll(peer).expect("service is running") == 42);
+    }
 }
 "#;
     for opt_level in [0, 2] {
@@ -1444,46 +1443,52 @@ fn main() {
     }
 }
 
-/// After SIGTERM starts runtime shutdown, the destination actor is alive but
-/// the runtime refuses new root calls. A bare call reports `NodeNotRunning`,
-/// never `Dead`; the rejecting views report `LocalShutdown` and keep the
-/// request.
+/// After SIGTERM starts runtime shutdown, the next call, send or process that
+/// `main` starts ends it: its deferred actions run, nothing is reported and
+/// the turn it left running finishes.
 #[test]
-fn signal_shutdown_refuses_root_calls_as_local_shutdown() {
+fn signal_shutdown_ends_main_at_its_next_work() {
     require_codegen();
     let source = r#"
+import std.process;
+
 actor Saver {
     var n: i64 = 0;
     receive fn tick() {
         n = n + 1;
     }
+    receive fn upload() {
+        sleep(500ms);
+        println("UPLOADED");
+    }
 }
 
 fn main() {
     let saver = spawn Saver;
+    let uploader = spawn Saver;
     saver.tick().expect("a running runtime admits root calls");
+    let _ = mailbox(uploader).upload();
+    defer {
+        println("CLEANUP");
+    }
     println("READY");
     for i in 0..1000 {
-        match saver.tick() {
-            .Ok(_) => sleep(10ms),
-            .Err(error) => {
-                println(f"BARE:{error}");
-                match policy(saver, on_full: .Reject).tick() {
-                    .Err(ActorError.Rejected(failure)) => println(f"REJECT:{failure.reason}"),
-                    _ => println("REJECT:other"),
-                }
-                match mailbox(saver).tick() {
-                    .Err(ActorError.Rejected(failure)) => println(f"MAILBOX:{failure.reason}"),
-                    .Ok(_) => println("MAILBOX:accepted"),
-                    .Err(_) => println("MAILBOX:uncertain"),
-                }
-                return;
-            }
-        }
+        WORK
+        sleep(10ms);
     }
+    println("UNREACHABLE");
 }
 "#;
-    for opt_level in [0, 2] {
+    for (opt_level, work) in [
+        (2, r#"saver.tick().expect("tick");"#),
+        (0, r#"mailbox(saver).tick().expect("tick");"#),
+        (0, r#"process.run("true").expect("run");"#),
+        (
+            0,
+            r#"process.start(process.command("true", [])).expect("start");"#,
+        ),
+    ] {
+        let source = &source.replace("WORK", work);
         let dir = tempfile::tempdir().expect("create shutdown refusal fixture directory");
         let binary = compile_fixture(source, dir.path(), opt_level);
         let fixture = spawn_fixture(&binary);
@@ -1496,14 +1501,10 @@ fn main() {
         assert!(status.success(), "shutdown exited {status}: {stderr}");
         assert_eq!(
             stdout,
-            [
-                "READY",
-                "BARE:NodeNotRunning: the local node is not running or is shutting down",
-                "REJECT:LocalShutdown: the local node is shutting down before the send could complete",
-                "MAILBOX:LocalShutdown: the local node is shutting down before the send could complete",
-            ],
-            "O{opt_level} stderr={stderr}"
+            ["READY", "CLEANUP", "UPLOADED"],
+            "O{opt_level} {work} stderr={stderr}"
         );
+        assert!(!stderr.contains("failure"), "{work}: {stderr}");
     }
 }
 
@@ -2350,7 +2351,8 @@ fn main() {
 }
 
 /// A subscription works without any actor runtime, and closing it restores
-/// the default: the next request starts shutdown, refusing root calls.
+/// the default: the next request starts shutdown. A `main` that has held one
+/// takes its own steps at the stop, so its calls still run.
 #[test]
 fn shutdown_signal_without_actors_and_after_close() {
     require_codegen();
@@ -2382,15 +2384,9 @@ fn main() {
     let saver = spawn Saver;
     saver.tick().expect("tick before the request");
     println("READY");
-    for i in 0..1000 {
-        match saver.tick() {
-            .Ok(_) => sleep(10ms),
-            .Err(error) => {
-                println(f"DEFAULT:{error}");
-                return;
-            }
-        }
-    }
+    os.wait_for_shutdown();
+    saver.tick().expect("tick after the request");
+    println("SAVED");
 }
 "#;
     for opt_level in [0, 2] {
@@ -2404,14 +2400,7 @@ fn main() {
 
         let (status, stdout, stderr) = run_until_signalled(closed, opt_level);
         assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
-        assert_eq!(
-            stdout,
-            [
-                "READY",
-                "DEFAULT:NodeNotRunning: the local node is not running or is shutting down"
-            ],
-            "O{opt_level} {stderr}"
-        );
+        assert_eq!(stdout, ["READY", "SAVED"], "O{opt_level} {stderr}");
     }
 }
 

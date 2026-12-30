@@ -4,6 +4,7 @@ intent = "Ownership-balance fixture. Driven 200,000 times, it releases every obl
 source = "fixtures/ownership-balance/rG_inline.hew"
 suites = ["acceptance", "safety"]
 # The instrumented workload can take over three minutes under contention.
+not_races = "Thousands of rounds of one call on one actor at a time: nothing to race, and minutes under ThreadSanitizer."
 timeout_seconds = 360
 # Keep the leak workload independent of the host CPU count.
 engines = ["threads", "wasi", "vm"]

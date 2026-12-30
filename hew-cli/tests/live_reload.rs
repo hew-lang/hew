@@ -291,6 +291,44 @@ fn main() {
 }
 
 #[test]
+fn held_vec_of_plain_struct_restarts_when_element_shape_changes() {
+    let source = r#"type Point {
+    x: i64;
+    y: i64;
+}
+
+actor Keeper {
+    var items: Vec<Point> = [Point { x: 1, y: 2 }];
+
+    receive fn show() -> string {
+        let p = items[0];
+        f"x={p.x} y={p.y}"
+    }
+}
+
+fn main() {
+    let keeper = spawn Keeper;
+    loop {
+        if let .Ok(text) = keeper.show() {
+            println(text);
+        }
+        sleep(20ms);
+    }
+}
+"#;
+    let mut live = Live::start(&[("app.hew", source)], &["--restart"]);
+    live.wait("x=1 y=2");
+    live.edit(
+        "app.hew",
+        "    x: i64;\n    y: i64;",
+        "    y: i64;\n    x: i64;",
+    );
+    live.wait("hew live: restarting, because the data Keeper holds changed.");
+    live.wait("hew live: running app.hew");
+    live.wait("x=1 y=2");
+}
+
+#[test]
 fn a_crash_is_fixed_while_its_supervisor_runs() {
     let source = r#"actor Worker {
     receive fn work() -> string {

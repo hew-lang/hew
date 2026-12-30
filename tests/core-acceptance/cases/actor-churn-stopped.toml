@@ -3,6 +3,7 @@ id = "actor-churn-stopped"
 intent = "Every wait for an actor's end returns in each of twenty thousand spawn, ask, stop and wait rounds: two forked waiters, main's own wait and a wait after cleanup."
 source = "cases/actor-churn-stopped.hew"
 suites = ["acceptance"]
+not_races = "Twenty thousand rounds take ThreadSanitizer over twenty minutes; actor-stopped-waits runs the same waits."
 timeout_seconds = 60
 engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2]

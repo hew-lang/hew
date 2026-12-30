@@ -3,6 +3,7 @@ id = "stack-overflow-unsupervised-root"
 intent = "Stack exhaustion in main unwinds through cleanup and exits 1 with StackOverflow instead of a signal."
 source = "cases/stack-overflow-unsupervised-root.hew"
 suites = ["acceptance", "safety"]
+not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 

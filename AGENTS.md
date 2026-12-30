@@ -172,8 +172,10 @@ reverts a failure there first. A new crate or top-level directory needs a
 rule.
 
 Nightly workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests
-and Clippy, formal verification) run on main only; `dev-image.yml` rebuilds
-the dev image when a pin changes.
+and Clippy, formal verification) are scheduled on main. For a release from a
+fix branch, they are dispatched on the candidate's release branch (see the
+runbook's "Fix branches"). `dev-image.yml` rebuilds the dev image when a pin
+changes.
 
 ## Releases
 

@@ -5989,6 +5989,54 @@ fn an_end_that_retires_a_handed_back_actor_waits_for_the_hand_back() {
     }
 }
 
+/// A supervised incarnation that its supervisor's stop releases while the
+/// turn that published its end is still running stays allocated until the
+/// release has claimed or ceded its retirement, even when that turn retires
+/// it and releases the last other reference in between.
+#[test]
+fn an_end_that_retires_a_released_incarnation_waits_for_the_release() {
+    use crate::util::{test_allocator, MutexExt};
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = NativeSchedulerGuard::new();
+    let _watch = test_allocator::WATCH.lock_or_recover();
+    // SAFETY: this test owns the spawned actor until it releases it, then
+    // plays the activation that runs its end.
+    unsafe {
+        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
+        assert!(!actor.is_null());
+        let actor_id = actor_id_of(actor);
+        (*actor)
+            .actor_state
+            .store(HewActorState::Stopping as i32, Ordering::Release);
+        // The end's activation holds its own reference while it runs.
+        live_actors::retain_lifetime_ref(actor);
+        test_allocator::watch_release(actor.cast());
+        let address = actor as usize;
+        crate::actor::free::RELEASE_ENDED_HOOK.with(|hook| {
+            hook.set(Some(Box::new(move || {
+                let actor = address as *mut HewActor;
+                // The end publishes, retires the now runtime-owned actor, and
+                // its activation lets go.
+                (*actor)
+                    .actor_state
+                    .store(HewActorState::Stopped as i32, Ordering::Release);
+                crate::actor::call_terminate_fn(actor);
+                if live_actors::release_lifetime_ref(actor) {
+                    crate::actor::free::reclaim_retired_actor(actor);
+                }
+                assert!(
+                    test_allocator::watched_release().is_none(),
+                    "the incarnation was freed while its release still read it"
+                );
+            })));
+        });
+        crate::actor::release_ended_actor(actor);
+        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
+        // The release's reference was the last; a worker frees the actor.
+        wait_until(|| test_allocator::watched_release().is_some());
+    }
+}
+
 static SELF_FREE_FROM_TERMINATE_RC: AtomicI32 = AtomicI32::new(i32::MIN);
 
 unsafe extern "C-unwind" fn terminate_frees_itself(_state: *mut c_void) {

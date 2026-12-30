@@ -73,13 +73,6 @@ filter = "package(hew-cli) and binary(lsp_protocol)"
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
-# This corpus check creates one frontend worker per available CPU. Reserve the
-# pool for its internal parallelism instead of scheduling it as one single-core
-# test alongside other compiler work. Keep the same corpus and hang deadline.
-filter = "binary(diagnostic_determinism) and test(/^reports_are_identical_across_checks$/)"
-threads-required = "num-test-threads"
-
-[[profile.default.overrides]]
 # Twenty-four processes hold hundreds of encrypted sessions between them.
 # Reserve the pool: competing work would only stretch every handshake.
 filter = "binary(cluster_scale_e2e)"

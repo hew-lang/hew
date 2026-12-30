@@ -928,3 +928,38 @@ fn a_stop_after_a_restarts_self_start_waits_leaves_it_waiting() {
     wait_all_released();
     crate::exit_status::reset_process_exit_status();
 }
+
+/// A start whose poller does not come back keeps its set's reservation, and
+/// with it a pin on the supervisor, past the call that took it. A stop then
+/// waits for that pin, which only the start's next poll releases: with
+/// nothing else able to move, the program is stuck, and the stall is found.
+#[test]
+fn a_stop_waiting_on_a_held_reservation_is_not_progress() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let control = local_handles::current_supervisor_control_for_raw(tree.owner, tree.sup)
+        .expect("the tree has a control");
+    let held = tree.start(spawn_gated);
+    assert!(!held.poll(), "the gated init waits");
+
+    let _ = crate::supervisor::lifecycle::hew_local_pid_supervisor_stop(tree.owner);
+    spin_until("a stop waiting on the reservation", || {
+        control.is_closing()
+            && control.has_pins()
+            && !crate::scheduler::worker_awake()
+            && !crate::scheduler::has_runnable_work()
+            && !crate::program_end::waking_parked()
+    });
+    assert!(
+        !crate::shutdown::can_progress(),
+        "only the start's poller releases its reservation"
+    );
+
+    // The poller comes back: the cancelled init ends and the stop goes on.
+    held.finish();
+    let _ = held.take();
+    crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    local_handles::hew_actor_handle_release(tree.owner);
+}

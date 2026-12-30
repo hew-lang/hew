@@ -259,7 +259,7 @@ fn actor_reasons(
         || names.is_none()
         || names != next.outline.actor_fields(&next_slot.declaration)
     {
-        reasons.push(format!("the fields of {name} changed"));
+        reasons.push(format!("the data {name} holds changed"));
     }
     for handler in handlers {
         let label = format!("{name}.{}", handler.name);

@@ -2866,6 +2866,10 @@ mod tests {
             !first.is_null(),
             "the group has not reached the delayed role"
         );
+        // The freed role's address may be handed to its replacement, so
+        // the incarnation is told apart by its pid.
+        // SAFETY: the role is live until the trap below.
+        let first = unsafe { (*first).local_pid_id };
         trap_role(root, 0);
         // Hold the sibling's turn back: the supervisor rules on the crash,
         // and any delay that crash armed comes due, while the group waits.
@@ -2880,9 +2884,12 @@ mod tests {
         crate::activation::activate_queued_actor(held);
         run_ready();
         let back = child(0);
-        assert!(
-            !back.is_null() && back != first,
-            "the group brought the role back"
+        assert!(!back.is_null(), "the group brought the role back");
+        assert_ne!(
+            // SAFETY: the roster holds the live replacement.
+            unsafe { (*back).local_pid_id },
+            first,
+            "the role back is a new incarnation"
         );
         assert_eq!(
             (root_state(root), faults()),

@@ -42,9 +42,11 @@ actor Store {
     receive fn produce(text: string) -> string {
         let parts = text.split(",");
         let lines = "x\ny".lines();
+        // The separator is the host's: check the parts' order and the length.
         let joined = path.join("a", parts[0]);
+        let ordered = joined.starts_with("a") && joined.ends_with("left");
         let loud = "a".repeat(3).pad_left(5, '.');
-        f"{parts.len()} {lines.len()} {joined} {loud}"
+        f"{parts.len()} {lines.len()} {ordered} {joined.len()} {loud}"
     }
 
     receive fn codec(text: string) -> string {

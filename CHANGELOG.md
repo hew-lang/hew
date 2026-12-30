@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.15.0-rc2]
+## [0.15.0-rc2] - 2026-12-29
 
 ### Changed (breaking)
 
@@ -81,9 +81,37 @@
   sends a generator holding `x` is refused whatever it is called with,
   because a generic closure's instances are not listed. It compiled, with an
   `Rc` too. Write it as a generic function.
+- A generic method that meets a trait bound without an `impl` of the trait is
+  checked for `Send` and waiting when only the bound reaches it. 0.15.0-rc1
+  accepted such a call with an `Rc`; 0.14.0 refused it.
+- A transport stream's `lines()` reports invalid UTF-8 as
+  `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
+- Decoding a finite number past the `f32` range into `f32` is
+  `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
+- `gzip_decompress` returns every gzip member, and `gzip_decompress`,
+  `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
+  data as corrupt input. Trailing bytes used to be ignored. Zero padding after
+  the last gzip member is still accepted.
+- `string.to_float()` results are correctly rounded, so some values differ in
+  the last bit, and a magnitude past the `f64` range is an infinity rather
+  than a hang, a trap or NaN.
+- `stream.forward_io` fails with `IoError.TimedOut` or `IoError.Cancelled` when
+  a write stops partway, where it used to return success.
+- A QUIC stream whose send timed out or was cancelled is reset, and later
+  sends on it fail.
+- `brew install hew-lang/hew/hew` gives finished releases, and
+  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
+  candidates.
 
 ### Fixed
 
+- A program with a nested supervisor that its parent stops during a group
+  restart no longer ends, rarely, with "program cannot finish".
+- A nested supervisor stopped by its parent no longer reads one of its own
+  actors after another thread has freed it.
+- `hew live` asks for a restart when an edit adds or removes the `close` or the
+  `Clone` of a type that running actors hold. It used to apply the edit, and
+  the program could abort when it replaced or copied a value it already held.
 - A generic function that calls itself with a type that is not `Send` can no
   longer send a generator, or start a task over one, that holds a value of
   that type. Every instance the recursion builds is checked, through one
@@ -94,9 +122,6 @@
   `walk` sends a generator holding `x`, this coercion is refused, whether or
   not a call names that method:
   `let w: dyn Walk = Holder { x: Rc.new(1) };`.
-- A generic method that meets a trait bound without an `impl` of the trait is
-  checked for `Send` and waiting when only the bound reaches it. 0.15.0-rc1
-  accepted such a call with an `Rc`; 0.14.0 refused it.
 - A generic call or a coercion to `dyn Trait` inside a generator block or a
   `gen fn` is checked in the instance that made the generator, and one inside
   a trait's default method in each impl that inherits it. A generic call in
@@ -126,27 +151,6 @@
 - A generator inside a closure or a `fork` body that takes a captured value,
   or loops over a captured stream, compiles. The compiler used to stop with
   an internal error.
-- A transport stream's `lines()` reports invalid UTF-8 as
-  `.Err(IoError.InvalidUtf8(error))` and ends, where it used to fault.
-- Decoding a finite number past the `f32` range into `f32` is
-  `.Err(DecodeError.Range)`, where it used to be `.Ok` with an infinity.
-- `gzip_decompress` returns every gzip member, and `gzip_decompress`,
-  `zlib_decompress` and `deflate_decompress` refuse bytes after the compressed
-  data as corrupt input. Trailing bytes used to be ignored. Zero padding after
-  the last gzip member is still accepted.
-- `string.to_float()` results are correctly rounded, so some values differ in
-  the last bit, and a magnitude past the `f64` range is an infinity rather
-  than a hang, a trap or NaN.
-- `stream.forward_io` fails with `IoError.TimedOut` or `IoError.Cancelled` when
-  a write stops partway, where it used to return success.
-- A QUIC stream whose send timed out or was cancelled is reset, and later
-  sends on it fail.
-- `brew install hew-lang/hew/hew` gives finished releases, and
-  `hew-lang/hew/hew-next` release candidates too. `hew` used to follow
-  candidates.
-
-### Fixed
-
 - A `#[max_heap]` actor that cancels a `mailbox(self, after:)` timer gets its
   message back in its budget. The cancelled message stayed counted, so a later
   string of a different length could trap with `HeapExceeded`, and one of the
@@ -477,6 +481,22 @@
 - A `#[max_heap]` actor that takes a TLS or WebSocket connection in active
   mode traps with `HeapExceeded` if the peer sends faster than its handler
   drains the messages. For an untrusted peer, pull data with `read` instead.
+- On a machine without the Rust version Hew pins, `hew test` over several
+  packages with Rust code can fail with `E_NATIVE_TOOLCHAIN`, because each
+  package starts its own `rustup toolchain install` at the same time.
+  Install that toolchain once first, then run the tests again.
+- Filling a large `HashMap` or `HashSet` from a loop over another one takes
+  quadratic time: copying 350,000 integer entries takes about 4 s, and
+  1.4 million about 68 s. To copy a map, use `clone()`; to build another map
+  from one, insert from its sorted keys instead of looping over the map
+  itself. Sets and maps keyed by whole numbers stored as `f64` are also slow
+  to fill, and these workarounds don't help them.
+- A recursive generic function with four or more type parameters, a
+  generator in its body, and two recursive calls that pass its arguments in
+  different orders can make the compiler run out of memory when an argument
+  is a copy, such as `a.clone()`. Pass the arguments in the same order at
+  both calls, or pass the parameters themselves (`drain(b, c, d, a, n - 1)`)
+  with no copies.
 
 ## [0.15.0-rc1] - 2026-12-27
 

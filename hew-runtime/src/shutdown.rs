@@ -390,6 +390,19 @@ fn has_wake_source() -> bool {
         || crate::program_end::waking_parked()
         || (scheduler::actor_progress_available()
             && (scheduler::worker_awake() || has_runnable_actor()))
+        // Read last: a teardown parks before the worker that ran it does.
+        || parked_wait_ends_by_itself()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parked_wait_ends_by_itself() -> bool {
+    crate::program_end::parked_wait_ends_by_itself()
+}
+
+/// Only the driver runs on wasm32, and it decides progress itself.
+#[cfg(target_arch = "wasm32")]
+fn parked_wait_ends_by_itself() -> bool {
+    false
 }
 
 /// Whether an actor is queued or running. It is a wake source only while a

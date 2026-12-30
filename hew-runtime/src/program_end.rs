@@ -269,11 +269,22 @@ pub(crate) fn idle_edge() {
 
 /// Scheduled work that parks until the program moves: a supervisor teardown
 /// waiting on what it stops (HEW-SPEC-2026 §5.10.5). It is a waiter, not a
-/// source of progress, and never decides a stall.
+/// source of progress unless what it waits on ends by itself, and never
+/// decides a stall.
 pub(crate) trait EdgeWaiter: Send + Sync {
     /// Publish the parked work to run again. Called with no lock held that
     /// the work's own poll takes.
     fn wake(self: std::sync::Arc<Self>);
+
+    /// Whether what the parked work waits on ends with an edge whatever the
+    /// program does: a supervisor pin that its holder drops within the
+    /// runtime call that took it, or drained pins whose last release is
+    /// about to raise its edge. That holder is progress no turn counts.
+    /// Read live at each look for a stall, with the parked list locked.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ends_by_itself(&self) -> bool {
+        false
+    }
 
     /// What the parked work is and where it waits.
     #[cfg(feature = "stall-dump")]
@@ -383,6 +394,16 @@ impl Drop for WakingParkedGuard {
     fn drop(&mut self) {
         WAKING_PARKED.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Whether parked work waits on something that ends by itself: see
+/// [`EdgeWaiter::ends_by_itself`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn parked_wait_ends_by_itself() -> bool {
+    PARKED
+        .lock_or_recover()
+        .iter()
+        .any(|entry| entry.waiter.ends_by_itself())
 }
 
 /// Wake the parked work: all of it on an idle edge, and at an idle point only

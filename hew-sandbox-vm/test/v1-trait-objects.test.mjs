@@ -37,7 +37,7 @@ function traitPackage(options = {}) {
 
   return {
     schema_version: "hew.sandbox.bytecode.v1",
-    hew_version: "0.15.0-rc1",
+    hew_version: "0.15.0-rc2",
     compiler_version: "trait-object-test",
     profile: "sandbox-vm-export",
     entry: { function: 0, exit: "unit" },

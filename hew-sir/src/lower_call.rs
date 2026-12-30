@@ -134,14 +134,10 @@ impl Builder<'_, '_> {
             if args.is_empty() || evaluation_sequence(order, args.len()).first() != Some(&0) {
                 break;
             }
-            // Keep `s[a..b].starts_with(p)` intact when `p` is pure so
-            // `lower_runtime_operation_with_temporaries` can borrow the slice.
-            if matches!(
-                family,
-                ReceiverCall::Runtime(hew_types::RuntimeCallFamily::StringStartsWith)
-            ) && args.len() == 2
-                && Self::string_slice_range_args(args[0]).is_some()
-                && Self::is_pure_string_operand(args[1])
+            // `lower_runtime_operation_with_temporaries` tests this slice in
+            // place, so do not lower it as a receiver of its own.
+            if matches!(family, ReceiverCall::Runtime(family)
+                if Self::slice_prefix_test(family, &args).is_some())
             {
                 chain.push((current, family, args, order));
                 break;
@@ -182,6 +178,22 @@ impl Builder<'_, '_> {
             value = self.finish_expression_value(call, result, loan_floor)?;
         }
         Ok(Some(value))
+    }
+
+    /// The slice's five arguments and `p`, if a call is
+    /// `s[a..b].starts_with(p)` and can read `s` in place: `p` cannot run
+    /// code, fault, or change `s`.
+    fn slice_prefix_test<'e>(
+        family: hew_types::RuntimeCallFamily,
+        args: &[&'e HirExpr],
+    ) -> Option<[&'e HirExpr; 6]> {
+        let (hew_types::RuntimeCallFamily::StringStartsWith, &[slice, prefix]) = (family, args)
+        else {
+            return None;
+        };
+        let [text, start, end, inclusive, open_end] = Self::string_slice_range_args(slice)?;
+        Self::is_pure_string_operand(prefix)
+            .then_some([text, start, end, inclusive, open_end, prefix])
     }
 
     /// If `expr` is a checker-resolved `StringSliceRange(s, start, end,
@@ -3059,26 +3071,16 @@ impl Builder<'_, '_> {
 
         let order = evaluation_sequence(evaluation_order, args.len());
 
-        // Narrow borrowed-slice rewrite: `s[a..b].starts_with(p)` (including
-        // open-ended and inclusive ranges) avoids copying the slice when `p`
-        // cannot run code, fault, or mutate/move `s`. Bounds and fault site
-        // match `StringSliceRange`.
-        if family == hew_types::RuntimeCallFamily::StringStartsWith
-            && prelowered.is_empty()
-            && intermediates.is_empty()
-            && args.len() == 2
-            && order == [0, 1]
-            && Self::is_pure_string_operand(args[1])
-        {
-            if let Some([text, start, end, inclusive, open_end]) =
-                Self::string_slice_range_args(args[0])
-            {
+        // Test the slice in place. A bad range faults at the slice, as it
+        // would when copied.
+        if prelowered.is_empty() && intermediates.is_empty() && order == [0, 1] {
+            if let Some(slice_args) = Self::slice_prefix_test(family, args) {
                 let mut slice_test = args[0].clone();
                 slice_test.ty = ResolvedTy::Bool;
                 return self.lower_runtime_operation_with_temporaries(
                     &slice_test,
                     hew_types::RuntimeCallFamily::StringSliceRangeStartsWith,
-                    (&[text, start, end, inclusive, open_end, args[1]], &[]),
+                    (&slice_args, &[]),
                     value_required,
                     &[],
                     &[],

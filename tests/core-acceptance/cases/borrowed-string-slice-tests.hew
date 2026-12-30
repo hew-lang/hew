@@ -61,6 +61,15 @@ fn check_pure_ops(text: string, param: string) {
     println(f"temp_eq {make_text()[1..4] == "bcd"}");
     println(f"temp_eq_rev {"bcd" == make_text()[1..4]}");
     println(f"temp_sw {make_text()[1..].starts_with("bc")}");
+
+    // Equality needs the whole slice, not a common start.
+    println(f"longer_eq {text[0..3] == "he"} {"he" == text[0..3]}");
+    println(f"shorter_eq {text[0..2] == "hel"} {"hel" == text[0..2]}");
+}
+
+fn noisy(text: string) -> string {
+    println(f"ran {text}");
+    text
 }
 
 // Bad bounds must produce the exact same kind, trap, message, and site line
@@ -90,6 +99,33 @@ actor BoundsProbe {
     receive fn neg_start_oob() -> bool {
         let s = "abc";
         s[-1..].starts_with("")
+    }
+
+    receive fn neg_inclusive_end_oob() -> bool {
+        let s = "abc";
+        s[0..=-1] == ""
+    }
+
+    receive fn neg_inclusive_end_copied_oob() -> bool {
+        let s = "abc";
+        let copy = s[0..=-1];
+        copy == ""
+    }
+
+    // The range faults before the other operand runs.
+    receive fn noisy_operand_oob() -> bool {
+        let s = "abc";
+        s[9..] == noisy("too late") || s[9..].starts_with(noisy("too late"))
+    }
+
+    // With `copied`, the fault is two lines above the borrowed slice's.
+    receive fn second_line_oob(copied: bool) -> bool {
+        let s = "abc";
+        let p = "x";
+        let early = copied && s[9..].is_empty();
+        let late = p ==
+            s[9..];
+        early || late
     }
 }
 
@@ -223,6 +259,20 @@ fn main() {
     println(f"oob_eq_same {eq_oob.0 == plain.0} {eq_oob.1 > sw_oob.1}");
     println(f"oob_rev_same {rev_oob.0 == plain.0} {rev_oob.1 > eq_oob.1}");
     println(f"oob_neg_same {neg_oob.0 == plain.0} {neg_oob.1 > rev_oob.1}");
+
+    let p6 = spawn BoundsProbe;
+    let inc_oob = describe_bounds(p6.neg_inclusive_end_oob());
+    let p7 = spawn BoundsProbe;
+    let inc_copied_oob = describe_bounds(p7.neg_inclusive_end_copied_oob());
+    let p8 = spawn BoundsProbe;
+    let noisy_oob = describe_bounds(p8.noisy_operand_oob());
+    let p9 = spawn BoundsProbe;
+    let copied_line = describe_bounds(p9.second_line_oob(true));
+    let p10 = spawn BoundsProbe;
+    let borrowed_line = describe_bounds(p10.second_line_oob(false));
+    println(f"oob_inc_same {inc_oob.0 == plain.0} {inc_copied_oob.0 == plain.0}");
+    println(f"oob_noisy_same {noisy_oob.0 == plain.0}");
+    println(f"oob_second_line {borrowed_line.1 - copied_line.1}");
 
     let mutator = spawn MutationOrder { s: "", p: "" };
     println(f"mut_sw {mutator.sw_mutating_arg().expect("sw_mut")}");

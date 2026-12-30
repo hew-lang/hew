@@ -948,26 +948,8 @@ const UNIT_FAMILIES = {
       throw new ShimFault("vector_bounds", "string range out of bounds");
     return value;
   },
-  StringSliceRangeStartsWith: (_host, args) => {
-    const bounds = stringRangeBounds(args);
-    if (bounds === undefined)
-      throw new ShimFault("vector_bounds", "string range out of bounds");
-    const [value, start, end] = bounds;
-    const matched = value.sliceStartsWith(start, end, indexed(args, 5));
-    if (matched === undefined)
-      throw new ShimFault("vector_bounds", "string range out of bounds");
-    return bool(matched);
-  },
-  StringSliceRangeEquals: (_host, args) => {
-    const bounds = stringRangeBounds(args);
-    if (bounds === undefined)
-      throw new ShimFault("vector_bounds", "string range out of bounds");
-    const [value, start, end] = bounds;
-    const matched = value.sliceEquals(start, end, indexed(args, 5));
-    if (matched === undefined)
-      throw new ShimFault("vector_bounds", "string range out of bounds");
-    return bool(matched);
-  },
+  StringSliceRangeStartsWith: (_host, args) => stringRangeTest(args, false),
+  StringSliceRangeEquals: (_host, args) => stringRangeTest(args, true),
   StringSliceCodepoints: (_host, args) => {
     const value = indexed(args, 0);
     const start = index(args, 1);
@@ -2625,12 +2607,23 @@ function stringRangeBounds(
   if (inclusive.kind !== "bool" || openEnd.kind !== "bool")
     throw new TypeError("string range flags must be bool");
   const start = integer(args, 1);
-  const end = openEnd.value
-    ? BigInt(value.scalarLength)
-    : integer(args, 2) + (inclusive.value ? 1n : 0n);
+  const last = openEnd.value ? BigInt(value.scalarLength) : integer(args, 2);
+  // `0..=-1` names a character before the text, so it is not an empty range.
+  if (last < 0n) return undefined;
+  const end = last + (inclusive.value && !openEnd.value ? 1n : 0n);
   if (start < 0n || end < start || end > BigInt(value.scalarLength))
     return undefined;
   return [value, Number(start), Number(end)];
+}
+
+function stringRangeTest(args: VmValue[], whole: boolean): VmValue {
+  const bounds = stringRangeBounds(args);
+  if (bounds !== undefined) {
+    const [value, start, end] = bounds;
+    const matched = value.sliceMatches(start, end, indexed(args, 5), whole);
+    if (matched !== undefined) return bool(matched);
+  }
+  throw new ShimFault("vector_bounds", "string range out of bounds");
 }
 
 function stringRange(args: VmValue[]): VmValue | undefined {

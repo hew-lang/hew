@@ -38,10 +38,15 @@ mid_empty_eq_rev true
 temp_eq true
 temp_eq_rev true
 temp_sw true
+longer_eq false false
+shorter_eq false false
 oob_sw_same true true
 oob_eq_same true true
 oob_rev_same true true
 oob_neg_same true true
+oob_inc_same true true
+oob_noisy_same true
+oob_second_line 2
 mut_sw true
 mut_eq true
 mut_rev false

@@ -67,6 +67,7 @@ pub use generic_schema::AssociatedTypeSchemas;
 mod c_abi;
 mod generator_send;
 mod generics;
+mod import_lint;
 mod items;
 mod lints;
 mod literals;
@@ -3950,54 +3951,6 @@ impl Checker {
         self.finish_supervisor_bounds();
         self.check_supervisor_child_cycles();
 
-        for (source, span) in &self.expansions.used_imports {
-            if let Some(module) = self.defs.module_for_source(source) {
-                self.scopes
-                    .mark_import_used(scope::ImportSite::new(module, span));
-            }
-        }
-
-        self.credit_public_impl_provider_imports();
-
-        // Emit unused import warnings. A REPL fragment imports modules it will
-        // reference on later inputs, so suppress this lint for eval fragments.
-        if !self.repl_fragment {
-            for import in &self.reportable_imports {
-                if self.is_canonical_prelude_manifest_import(import.source_module.as_deref()) {
-                    continue;
-                }
-                // A compiler-injected import carries an empty span; the
-                // programmer has no line to remove.
-                if import.span.is_empty() {
-                    continue;
-                }
-                // An import that was itself refused already has its error.
-                let refused = self.errors.iter().any(|error| {
-                    error.span == import.span && error.source_module == import.source_module
-                });
-                if refused {
-                    continue;
-                }
-                if !self.scopes.import_used(import.site) {
-                    self.warnings.push(TypeError {
-                        fixes: vec![hew_parser::diagnostic::DiagnosticFix::replace(
-                            "Remove unused import",
-                            import.span.clone(),
-                            "",
-                            hew_parser::diagnostic::Applicability::MachineApplicable,
-                        )],
-                        severity: crate::error::Severity::Warning,
-                        kind: TypeErrorKind::UnusedImport,
-                        span: import.span.clone(),
-                        message: format!("unused import: `{}`", import.name),
-                        notes: vec![],
-                        suggestions: vec!["remove this import".to_string()],
-                        source_module: import.source_module.clone(),
-                    });
-                }
-            }
-        }
-
         self.emit_dead_code_warnings();
 
         self.report_literal_misfits();
@@ -4501,6 +4454,14 @@ impl Checker {
         } else {
             HashMap::new()
         };
+        for (source, span, name) in &self.expansions.used_imports {
+            if let Some(module) = self.defs.module_for_source(source) {
+                self.scopes
+                    .mark_import_used(scope::ImportSite::new(module, span), *name);
+            }
+        }
+        self.scopes.credit_impl_imports(&self.defs);
+        self.credit_public_impl_provider_imports();
         let mut output = TypeCheckOutput {
             pointer_width: self.pointer_width,
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
@@ -4709,7 +4670,7 @@ impl Checker {
             lang_items: std::mem::take(&mut self.lang_items),
             // Publish after the remaining pattern/signature finalization has
             // finished crediting lexical and implementation-provider routes.
-            used_imports: self.scopes.take_used_imports(),
+            used_imports: HashSet::new(),
             scopes: std::sync::Arc::new(self.scopes.clone()),
             focused_file: None,
             focused_file_index: 0,
@@ -4768,6 +4729,10 @@ impl Checker {
             Self::project_machine_expr_types(normalized, &mut output.expr_types);
         }
 
+        if output.errors.is_empty() && !self.repl_fragment {
+            self.emit_unused_imports(&mut output.warnings);
+        }
+        output.used_imports = self.scopes.take_used_imports();
         output
     }
 

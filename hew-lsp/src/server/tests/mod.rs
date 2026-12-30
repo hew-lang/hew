@@ -34,7 +34,7 @@ use super::analysis::tests::make_temp_workspace_dir;
 use super::analysis::{analyze_document, diagnostic_data};
 use super::convert::analysis_symbol_kind_to_lsp;
 use super::handlers::language_features::{
-    code_action_response, lsp_code_actions_for_diagnostic, lsp_inlay_hint_from_analysis,
+    code_action_response, lsp_code_actions_for_diagnostics, lsp_inlay_hint_from_analysis,
     lsp_signature_help_from_analysis, remove_unused_imports_kind,
 };
 use super::handlers::navigation::rename_error_to_jsonrpc;

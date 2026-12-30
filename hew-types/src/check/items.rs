@@ -1809,7 +1809,13 @@ impl Checker {
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = previous_function;
 
-        if !ad.is_interface {
+        if ad.is_interface {
+            // Composition has already copied the operations. Resolve the
+            // written parents in their original file as well.
+            for parent in ad.super_traits.iter().flatten() {
+                self.resolve_type_path(&parent.path);
+            }
+        } else {
             self.bind_service_interface(ad, &identity);
         }
         self.check_private_actor_methods(ad, &identity);

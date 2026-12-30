@@ -324,6 +324,7 @@ impl Checker {
         } else {
             UserComparisonDispatch::Ordering { method }
         };
+        self.note_impl_import_use(method);
         self.record_user_comparison_dispatch(span, dispatch);
         Ok(true)
     }
@@ -693,6 +694,7 @@ impl Checker {
         else {
             return;
         };
+        self.note_trait_import_use(Some(declaring), None);
         let mut substitution =
             HashMap::from([(crate::ParamHead::receiver(declaring), receiver.clone())]);
         if let Some(info) = self.trait_info(declaring) {
@@ -725,6 +727,7 @@ impl Checker {
         impl_arguments: impl IntoIterator<Item = Ty>,
         span: &Span,
     ) {
+        self.note_impl_import_use(declaration);
         let Some(binders) = self.impl_method_binders.get(&declaration) else {
             return;
         };

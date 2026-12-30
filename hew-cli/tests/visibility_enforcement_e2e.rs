@@ -733,3 +733,27 @@ fn unused_import_is_reported_in_its_file_of_a_directory_module() {
         "{stderr}"
     );
 }
+
+#[test]
+fn selective_import_fix_keeps_a_trait_used_by_a_directory_peer() {
+    let (dir, stderr) = check_files(&[
+        ("hew.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"),
+        ("main.hew", "import group; fn main() { group.run(); }"),
+        ("model.hew", "pub type Count { n: i64; } pub fn make() -> Count { Count { n: 1 } }
+          pub trait Greet { fn hi(self) -> i64; } impl Greet for Count { fn hi(self) -> i64 { self.n } }
+          pub trait Idle { fn bye(self); }"),
+        ("group/group.hew", "import model.{Greet, Idle};\n"),
+        ("group/other.hew", "import model.{make}; pub fn run() { println(make().hi()); }"),
+    ]);
+    assert_eq!(stderr.matches("unused import:").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("group.hew:1:22: warning: unused import: `Idle`"),
+        "{stderr}"
+    );
+    let fixed = support::run_hew_in(dir.path(), &["fix", "main.hew"]);
+    assert!(fixed.status.success(), "{}", describe_output(&fixed));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("group/group.hew")).unwrap(),
+        "import model.{Greet};\n"
+    );
+}

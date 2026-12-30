@@ -443,7 +443,7 @@ in the `code` field of `hew check --format json` and in editor diagnostics.
 | `UnusedVariable`                        | User     | `hew-types` | Declared binding is never read.                                                                                                             |
 | `UnusedMut`                             | User     | `hew-types` | Mutable `var` binding is never reassigned.                                                                                                  |
 | `StyleSuggestion`                       | User     | `hew-types` | Style warning suggesting a clearer idiomatic Hew construct.                                                                                 |
-| `UnusedImport`                          | User     | `hew-types` | Imported module or symbol is never referenced.                                                                                              |
+| `UnusedImport`                          | User     | `hew-types` | An imported module or an individual name in a selective import is unused.                                                                   |
 | `RedundantIs`                           | User     | `hew-types` | `is` check is statically known to be tautological.                                                                                          |
 | `UnreachableCode`                       | User     | `hew-types` | Code following a diverging expression or statement is unreachable.                                                                          |
 | `Shadowing`                             | User     | `hew-types` | Binding shadows an existing binding in an enclosing scope.                                                                                  |

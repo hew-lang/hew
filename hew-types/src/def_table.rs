@@ -1735,6 +1735,20 @@ impl DefTable {
         id
     }
 
+    /// A synthesized default body has no source module. The impl that
+    /// inherited it is the declaration an importer must keep in scope.
+    pub(crate) fn impl_provider(&self, method: DefId) -> Option<ModuleId> {
+        if self.kind(method) == DeclarationKind::DefaultImplMethod {
+            let implementation = self
+                .default_bodies
+                .iter()
+                .find_map(|(&(owner, _), &body)| (body == method).then_some(owner))?;
+            self.module(implementation)
+        } else {
+            self.module(method)
+        }
+    }
+
     /// Every trait default body minted for this source impl.
     #[must_use]
     pub fn default_impl_bodies_in(&self, implementation: DefId) -> Vec<DefId> {

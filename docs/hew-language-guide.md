@@ -5851,6 +5851,13 @@ other public items. Writing `import src.a.b.{self, Thing, other_fn};`
 makes that qualifier explicit. Each `self` refers to its own module.
 Both forms resolve only `pub` items.
 
+Hew warns about each unused name in a selection. For example, if you write
+`import std.math.{pi, sqrt};` and call only `pi()`, the warning points to
+`sqrt`. Running `hew fix` removes the unused names. If none remain, it
+removes the import or keeps a plain module import when the program still
+needs the qualifier or an implementation. An alias beginning with `_`
+marks a binding you intend to keep.
+
 **Reserved-word module path segments.** A dotted path segment may be a
 keyword: `import src.workflow.machine.{Thing};`. Bare and selective imports
 parse and resolve normally, as do `type` and `trait` segments.

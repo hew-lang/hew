@@ -192,33 +192,13 @@ impl Checker {
                     .iter()
                     .any(|(module, span)| *module == error.source_module && *span == error.span)
         });
-        // Code that failed to check may hold the assignment `var` is for, and
-        // a name that is not found may be the import's use.
-        let modules_with = |wanted: fn(&TypeErrorKind) -> bool| -> Vec<Option<String>> {
-            self.errors
-                .iter()
-                .filter(|error| wanted(&error.kind))
-                .map(|error| error.source_module.clone())
-                .collect()
-        };
-        let broken = modules_with(|_| true);
-        let unresolved = modules_with(|kind| {
-            matches!(
-                kind,
-                TypeErrorKind::UndefinedFunction
-                    | TypeErrorKind::UndefinedVariable
-                    | TypeErrorKind::UndefinedType
-                    | TypeErrorKind::UnresolvedImport
-                    | TypeErrorKind::ImportBindingCollision
-                    | TypeErrorKind::PathMemberNotFound
-                    | TypeErrorKind::VisibilityViolationPrivate { .. }
-                    | TypeErrorKind::VisibilityViolationPackage { .. }
-            )
-        });
-        self.warnings.retain(|warning| match warning.kind {
-            TypeErrorKind::UnusedMut => !broken.contains(&warning.source_module),
-            TypeErrorKind::UnusedImport => !unresolved.contains(&warning.source_module),
-            _ => true,
+        // Code that failed to check may hold the assignment `var` is for.
+        self.warnings.retain(|warning| {
+            warning.kind != TypeErrorKind::UnusedMut
+                || !self
+                    .errors
+                    .iter()
+                    .any(|error| error.source_module == warning.source_module)
         });
     }
 

@@ -3687,6 +3687,8 @@ impl Default for FnSig {
 /// the impl's own binders they may mention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TraitImplArgs {
+    /// An impl can supply conformance without writing a single method.
+    pub(super) provider: Option<crate::ModuleId>,
     /// The impl's target as written, binders included.
     pub(super) target: Ty,
     pub(super) args: Vec<Ty>,

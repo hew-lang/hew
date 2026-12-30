@@ -405,16 +405,16 @@ impl World {
         }
     }
 
-    /// Whether the strategy restarts `role` for `cause`, a role that ended. A
+    /// Whether the strategy restarts `role` for `failed`, a role that ended. A
     /// set's member is answered for alone (spec 5.3).
-    fn follows(&self, case: &Case, node: NodeId, role: RoleIx, cause: RoleIx) -> bool {
-        let set = case.child(self, node, cause).set;
-        role == cause
+    fn follows(&self, case: &Case, node: NodeId, role: RoleIx, failed: RoleIx) -> bool {
+        let set = case.child(self, node, failed).set;
+        role == failed
             || !set
                 && match case.shape_at(&self.sups[&node].path).strategy {
                     Strategy::OneForOne => false,
                     Strategy::OneForAll => true,
-                    Strategy::RestForOne => role > cause,
+                    Strategy::RestForOne => role > failed,
                 }
     }
 
@@ -429,7 +429,7 @@ impl World {
             .copied()
             .chain(asked)
             .chain(self.ended_nested.iter().copied())
-            .any(|(at, cause)| at == node && self.follows(case, node, role, cause))
+            .any(|(at, failed)| at == node && self.follows(case, node, role, failed))
     }
 
     /// A restart stops the roles it takes last started first, one at a time.
@@ -563,7 +563,7 @@ impl World {
         else {
             return;
         };
-        let (node, cause) = raised.path[0];
+        let (node, failed) = raised.path[0];
         if !raised.started
             || raised.outcome != Some(Outcome::Recovered)
             || self.gave_up.contains(&node)
@@ -575,7 +575,7 @@ impl World {
         };
         for (at, child) in case.shape_at(&sup.path).children.iter().enumerate() {
             let named = child.kind != Temporary && !child.later;
-            if named && self.follows(case, node, ix(at), cause) {
+            if named && self.follows(case, node, ix(at), failed) {
                 assert!(
                     self.built.contains_key(&(node, ix(at))),
                     "a group restart left out {:?}",

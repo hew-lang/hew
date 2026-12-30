@@ -468,7 +468,7 @@ fn actors_of_one_name_in_two_modules_are_compared_apart() {
     live.wait("v1 get 1 2 get 3 4");
 
     live.edit("one.hew", fields, "    let b: i64;\n    let a: i64;");
-    live.wait("hew live: not applied, because the fields of Worker changed");
+    live.wait("hew live: not applied, because the data Worker holds changed");
 }
 
 #[test]
@@ -902,7 +902,7 @@ fn main() {
     );
     live.wait("holds 1 2");
     live.edit("app.hew", "import one", "import two");
-    live.wait("hew live: not applied, because the fields of Holder changed");
+    live.wait("hew live: not applied, because the data Holder holds changed");
     live.wait("holds 1 2");
 }
 

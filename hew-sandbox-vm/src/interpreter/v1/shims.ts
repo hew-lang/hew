@@ -2234,6 +2234,19 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     timer.closed = true;
     return UNIT;
   },
+  hew_bytes_find_byte_in: (_host, args) => {
+    const items = vectorItems(vec(args, 0));
+    const target = integer(args, 1);
+    const len = items.length;
+    const lo = Math.max(0, Math.min(len, Number(integer(args, 2))));
+    const hi = Math.max(0, Math.min(len, Number(integer(args, 3))));
+    for (let i = lo; i < hi; i++) {
+      if (integer([items[i]!], 0) === target) {
+        return int(BigInt(i));
+      }
+    }
+    return int(-1n);
+  },
   hew_stream_channel: (host, args) => host.newPipe!(Number(integer(args, 0))),
   hew_stream_pair_is_valid: () => ({ kind: "bool", value: true }),
   hew_stream_pair_free: (host, args) => {

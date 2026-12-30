@@ -212,6 +212,7 @@ stable = [
   "hew_bytes_clone_ref",
   "hew_bytes_drop",
   "hew_bytes_eq",
+  "hew_bytes_find_byte_in",
   "hew_bytes_hash",
   "hew_bytes_from_str",
   "hew_bytes_index",
@@ -1685,6 +1686,13 @@ discharge-depth = "none"
 symbol = "hew_bytes_clear"
 result = "none"
 params = ["borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_bytes_find_byte_in"
+result = "none"
+params = ["borrow", "borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

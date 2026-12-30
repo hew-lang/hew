@@ -1,0 +1,12 @@
+[[case]]
+id = "stream-line-buffer"
+intent = "LineBuffer produces identical lines across arbitrary chunk boundaries, CRLF/LF/empty/unterminated lines, non-zero read offsets, invalid UTF-8, and the 1 MiB line limit."
+source = "cases/stream-line-buffer.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+vm_step_budget = 80_000_000
+
+[case.expected]
+stdout = "line buffer ok\n"
+exit = 0

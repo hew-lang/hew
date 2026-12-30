@@ -13,3 +13,4 @@ pub use physical::{
     emit_physical_object, target_scalars_for_triple, validate_physical_codegen, DebugSource,
     PhysicalEmitOptions,
 };
+pub use sanitizer::Sanitizer;

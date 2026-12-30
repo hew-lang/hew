@@ -54,6 +54,8 @@ struct Prompt {
     context: Context,
     directory: PathBuf,
     definitions: Definitions,
+    /// Whether an input failed.
+    failed: bool,
 }
 
 impl Prompt {
@@ -244,6 +246,7 @@ impl Prompt {
         let _ = std::io::stdout().flush();
         result.unwrap_or_else(|error| {
             report(error);
+            self.failed = true;
             false
         })
     }
@@ -348,13 +351,14 @@ fn read_input(editor: &mut Editor, terminal: bool) -> rustyline::Result<Option<S
 /// Run the prompt until its input ends.
 ///
 /// On a terminal it greets, prompts, completes names and keeps a history.
-/// Piped input gets none of these, only the results.
+/// Piped input gets none of these, only the results. Returns whether piped
+/// input held a line that failed.
 pub(super) fn run(
     context: Context,
     directory: &Path,
     timeout: Option<Duration>,
     quiet: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error>> {
     let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let config = rustyline::Config::builder()
         // A program may leave the cursor in the middle of a line.
@@ -379,6 +383,7 @@ pub(super) fn run(
         context,
         directory: directory.to_owned(),
         definitions: Definitions::default(),
+        failed: false,
     };
     if !prompt.keeps_values() && terminal && !quiet {
         println!("Values do not carry over between lines here; :help says more.");
@@ -413,7 +418,10 @@ pub(super) fn run(
     if let Engine::Persistent(engine) = &mut prompt.engine {
         engine.finish().unwrap_or_else(report);
     }
-    Ok(())
+    if prompt.failed && !terminal && !prompt.keeps_values() {
+        eprint!("{FORGETS_VALUES}");
+    }
+    Ok(prompt.failed && !terminal)
 }
 
 #[cfg_attr(

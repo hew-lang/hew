@@ -323,30 +323,6 @@ pub const CURRENT_TRACE_EVENT_METADATA: &[TraceEventMeta] = &[
         actionable: true,
     },
     TraceEventMeta {
-        name: "supervisor_circuit_open",
-        label: "supervisor circuit open",
-        glyph: '\u{26A0}',
-        tone: TraceEventTone::Error,
-        group: TraceEventGroup::Lifecycle,
-        actionable: true,
-    },
-    TraceEventMeta {
-        name: "supervisor_circuit_half_open",
-        label: "supervisor circuit half-open",
-        glyph: '\u{26A1}',
-        tone: TraceEventTone::Warning,
-        group: TraceEventGroup::Lifecycle,
-        actionable: true,
-    },
-    TraceEventMeta {
-        name: "supervisor_circuit_close",
-        label: "supervisor circuit close",
-        glyph: '\u{2713}',
-        tone: TraceEventTone::Healthy,
-        group: TraceEventGroup::Lifecycle,
-        actionable: true,
-    },
-    TraceEventMeta {
         name: "supervisor_max_restarts",
         label: "supervisor max restarts",
         glyph: '\u{2716}',
@@ -630,9 +606,6 @@ mod tests {
         for event_type in [
             "supervisor_restart",
             "supervisor_escalate",
-            "supervisor_circuit_open",
-            "supervisor_circuit_half_open",
-            "supervisor_circuit_close",
             "supervisor_max_restarts",
             "supervisor_backoff",
         ] {

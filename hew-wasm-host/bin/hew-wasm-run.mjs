@@ -21,6 +21,21 @@ function refuse(message) {
   writeSync(2, `${message}\n`);
   process.exit(2);
 }
+function readInput(path) {
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    refuse(`cannot read ${path}: ${error.code ?? error.message}`);
+  }
+}
+async function compile(path) {
+  const bytes = readInput(path);
+  try {
+    return await WebAssembly.compile(bytes);
+  } catch (error) {
+    refuse(`${path} is not a WebAssembly module: ${error.message}`);
+  }
+}
 const argv = process.argv.slice(2);
 const options = { env: {} };
 let runtimePath;
@@ -41,7 +56,7 @@ while (argv.length && argv[0].startsWith('--')) {
   } else if (flag === '--dir') {
     if (value !== '.') refuse('only --dir . is supported');
     options.files = readTree(process.cwd());
-  } else if (flag === '--stdin') options.stdin = readFileSync(value === '-' ? 0 : value);
+  } else if (flag === '--stdin') options.stdin = value === '-' ? readFileSync(0) : readInput(value);
   else if (flag === '--time-limit-ms') {
     const limit = Number(value);
     if (!Number.isFinite(limit) || limit < 0) {
@@ -66,8 +81,8 @@ function readTree(root, dir = root, out = {}) {
 }
 
 const [runtime, program] = await Promise.all([
-  WebAssembly.compile(readFileSync(runtimePath)),
-  WebAssembly.compile(readFileSync(programPath)),
+  compile(runtimePath),
+  compile(programPath),
 ]);
 
 // A worker can be given the deep native stack that wasmtime gets from the

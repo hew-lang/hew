@@ -1,11 +1,11 @@
 [[case]]
 id = "shutdown-signal-root-waits"
-intent = "After a default SIGTERM, main's waits on a socket, a child and standard input proceed; new processes, connections, listeners and actor calls are refused with typed errors."
+intent = "After a default SIGTERM, main's waits on a socket, a child and standard input proceed, and so do its new processes, connections and actor calls."
 source = "cases/shutdown-signal-root-waits.hew"
 platforms = ["linux", "macos", "freebsd"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "call refused\nrecv 4 bytes\nclient end\nchild Exited(3)\nstdin end\nstart refused\nrun refused\nconnect cancelled\nlisten cancelled\n"
+stdout = "bumped 1\nrecv 4 bytes\nclient end\nchild Exited(3)\nstdin end\nstart admitted\nrun admitted\nconnect admitted\nlisten admitted\n"
 exit = 0

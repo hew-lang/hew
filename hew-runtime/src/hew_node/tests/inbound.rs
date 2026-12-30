@@ -1963,6 +1963,78 @@ fn linking_to_an_unreachable_peer_crashes_the_linker_unless_it_unlinks() {
 }
 
 #[test]
+fn a_link_setup_that_ends_while_its_node_stops_leaves_the_actor_alone() {
+    let _guard = crate::runtime_test_guard();
+    let (node, _, peer, _) = start_authorized_tcp_pair(375, 376);
+    crate::pid::hew_pid_set_local_node(375);
+    let actor = spawn_remote_test_actor(noop_dispatch);
+    // SAFETY: this test owns both nodes and the actor, which no worker runs.
+    unsafe {
+        let node_ref = &*node.as_ptr();
+        let manager = &*node_ref.conn_mgr;
+        let linker =
+            Location::direct((*peer.as_ptr()).auth.node_identity().unwrap(), 7, 1).unwrap();
+        let payload = crate::envelope::LinkReqPayload {
+            grant_id: 1,
+            reciprocal_ref: 1,
+            linker,
+            ref_id: 1,
+            target: connection::local_location_for_actor(manager, (*actor).id).unwrap(),
+            policy_tag: crate::link::LINK_PARTITION_CRASH,
+            reciprocate: 1,
+            setup_id: 1,
+        };
+        let monitors = &crate::runtime::rt_current().monitors;
+        // Both the peer's yes, which can no longer be passed on, and its loss.
+        for status in [
+            crate::envelope::SETUP_STATUS_ACCEPTED,
+            crate::envelope::SETUP_STATUS_TARGET_GONE,
+        ] {
+            for (state, crashes) in [(NODE_STATE_RUNNING, true), (NODE_STATE_STOPPING, false)] {
+                let reverse_ref = monitors.next_observation_id().unwrap();
+                monitors.insert_admitted_observation(
+                    reverse_ref,
+                    linker,
+                    crate::monitor::WatcherAction::Link {
+                        local_actor_id: (*actor).id,
+                        policy_tag: payload.policy_tag,
+                    },
+                    crate::monitor::ObservationAuthority {
+                        grant: payload.grant_id,
+                        publication: 1,
+                        watcher: payload.target,
+                    },
+                    None,
+                );
+                with_known_nodes(|_| node_ref.state.store(state, Ordering::Release));
+                complete_inbound_link_setup(
+                    &payload,
+                    reverse_ref,
+                    status,
+                    SendConnMgr(node_ref.conn_mgr),
+                    &Arc::downgrade(&manager.service_exports),
+                    1,
+                    1,
+                );
+                with_known_nodes(|_| node_ref.state.store(NODE_STATE_RUNNING, Ordering::Release));
+                assert_eq!(monitors.pending_observation_count(), 0);
+                assert_eq!(
+                    crate::link::claim_exit(
+                        (*actor).id,
+                        crate::monitor::HewNotificationTarget::remote(linker)
+                    ),
+                    crashes,
+                    "status {status}, node state {state}"
+                );
+            }
+        }
+        crate::actor::hew_actor_free(actor);
+        assert_eq!(hew_node_stop(peer.as_ptr()), 0);
+        assert_eq!(hew_node_stop(node.as_ptr()), 0);
+    }
+}
+
+#[test]
 fn silent_inbound_handshake_does_not_stall_other_admissions() {
     use std::io::Read;
     let _guard = crate::runtime_test_guard();

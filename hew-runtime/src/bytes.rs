@@ -509,8 +509,9 @@ pub unsafe extern "C" fn hew_bytes_drop(data_ptr: *mut u8) {
     // SAFETY: Caller guarantees data_ptr is a valid bytes allocation.
     let rc = unsafe { refcount(data_ptr) };
     if rc.fetch_sub(1, Ordering::Release) == 1 {
-        // Acquire fence before deallocation — same pattern as std::sync::Arc.
-        std::sync::atomic::fence(Ordering::Acquire);
+        // Every other owner's use happens before the free. This is a load and
+        // not a fence, which ThreadSanitizer does not model.
+        rc.load(Ordering::Acquire);
         // SAFETY: Refcount reached zero; we have exclusive access.
         let base = unsafe { data_ptr.sub(HEADER_SIZE) };
         // SAFETY: base was allocated by alloc_buf's sized-block allocation.

@@ -354,7 +354,7 @@ available. The view refuses immediately and infers a concrete sealed
 request type for `Req`. It returns `ActorError.Rejected(failure)` with
 `failure.reason == SendError.Full`. The view also returns
 `SendError.Restarting` while a supervised role is restarting (§5.6) or
-`SendError.LocalShutdown` once a shutdown request refuses root calls (§5.9.3).
+`SendError.LocalShutdown` once a shutdown request refuses a call (§5.9.3).
 The owned request remains in `failure.message`; `.retry()` consumes it and
 resubmits to the original actor, while `.to(other)` consumes it and resubmits
 to a compatible handler. Both return the handler completion result. The
@@ -7923,8 +7923,7 @@ of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
 own bound (§5.5). A restart whose replacement's `init` waits on a member start
 of the same supervisor does not settle; §5.1 says which ends meet it. A
-restart waiting out a backoff delay or an open circuit
-does not hold it. `terminate` is never held: it cuts the restart, the
+restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
 unrecovered. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
@@ -8014,9 +8013,6 @@ intensity budget, which stays one per supervisor and counts each restart when
 it is applied. Stopping a supervisor cancels pending delays and waits for their
 cleanup. A child with no effective `backoff` restarts immediately; the
 intensity budget alone bounds its crash loop.
-
-Circuit-breaker configuration remains outside the source restart contract;
-runtime support alone does not imply a source API.
 
 ### 5.5 Nested Supervisors
 
@@ -8182,7 +8178,7 @@ fn main() {
 
 A supervised actor reference names a stable role and resolves its current incarnation for
 each call or submission. While the role is restarting — including during a backoff
-delay, a circuit-breaker cooldown, or an `#[on(crash)]` hook that has yet to answer
+delay or an `#[on(crash)]` hook that has yet to answer
 for a child its policy and restart budget would bring back — calls and submissions
 fail fast instead of silently parking the caller:
 
@@ -8446,7 +8442,7 @@ authority left:
   decision; a top-level supervisor actor crashing is this case, since it has no
   supervisor of its own;
 - a supervisor rules that it cannot recover the fault: the restart budget is
-  exhausted (§5.4), a circuit breaker has tripped, the restart itself produces
+  exhausted (§5.4), the restart itself produces
   no child, or an `#[on(crash)]` hook answers `Escalate` at a supervisor with
   no parent. The last two that reach a top-level supervisor also stop the
   program (§5.9.2);
@@ -8605,7 +8601,7 @@ restarts children to answer a crash waits for that restart to settle (§5.3),
 so the crash counts as recovered and the program's status follows it. A
 `terminate`, or a stop that a shutdown request or a signal applies before the
 restart settles, cuts the restart, as does a stop that cancels a restart waiting out
-a backoff delay or an open circuit: the crash stays unrecovered, but the tree
+a backoff delay: the crash stays unrecovered, but the tree
 does not request shutdown, since the request ended it, not a failed
 recovery. To keep a part's failure local, give it
 a parent supervisor that restarts it.
@@ -8639,8 +8635,8 @@ fn main() {
 
 A request moves the program through three phases.
 
-1. **Close.** Listeners end admission, root calls report `SendError.LocalShutdown`
-   and shutdown observers wake. Periodic ticks and one-shot timers that are
+1. **Close.** Listeners end admission, shutdown observers wake, and a `main`
+   that has no part in the stop ends at the next new work it starts. Periodic ticks and one-shot timers that are
    not yet due are cancelled. Armed restart backoffs run under their existing
    policy, budget and deadline.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
@@ -8673,7 +8669,25 @@ every actor idle runs every hook and exits 0.
 The deadline is measured on the runtime clock. Under the deterministic driver
 that is virtual time, so a cut happens at exactly its virtual instant.
 
-Once Close refuses root work, the destination actor is still alive, so a
+**`main` after Close.** `main` is work, and Close treats it by whether it hears
+of the stop. It does when `main`, or a task of it, has called
+`os.wait_for_shutdown()`, waited for a connection on a listener, opened
+`os.shutdown_signal()`, or called `shutdown`, before or after the request. Such
+a `main` finishes like an accepted turn: its calls, processes and connections
+are admitted until it returns. It can save through its actors before it ends.
+
+Any other `main` keeps what it already waits for. The first new work it or a
+task of it starts after Close ends it there, in place of a refusal: a call or
+submission to an actor, a call still waiting for room in a full mailbox, a
+process, a connection or a listener. `main` is cancelled as a scope whose
+deadline has expired: its deferred actions run and its resources close. The
+stop reports nothing for it and the exit status is the request's own (§5.8,
+§5.9.6), so a program that loops over calls to its actors needs no code for
+Ctrl-C. A `panic` that unwraps the refused start of a process or a listener is
+part of that end, not a failure. A panic in a deferred action still is.
+
+Code outside `main` and every accepted turn, such as an embedding host, has
+nothing to cancel and is refused. The destination actor is still alive, so a
 refused call never reports `Dead`. A completion call without `.Reject` reports
 `ActorError.NodeNotRunning`: it holds no request to return. A
 `policy(target, on_full: .Reject)` call reports `ActorError.Rejected` and a
@@ -8701,14 +8715,9 @@ arrives while it does is read as usual. A program that has called
 whether to save, so its reads of standard input still wait. So does a read
 after a `shutdown()` that the program itself requested.
 
-New root work is refused: `process.start`, `process.run` and
-`process.run_argv` report `ProcessError.LaunchFailed`. New root
-`net.connect`, `net.connect_timeout` and `net.listen` calls report
-`NetError.Cancelled`. Listeners stop admitting connections everywhere and
-their `incoming` streams end. To finish work already accepted, `main` may
-spawn an actor and submit its first handler turn after Close, for example to
-serve a connection just returned by `accept`. Later root calls to that actor
-follow the ordinary admission rule.
+Listeners stop admitting connections everywhere and their `incoming` streams
+end. Every `main` may spawn an actor and submit its first handler turn after
+Close.
 
 **Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes
 effect. All observers wake, including for a program's own `shutdown()`.
@@ -8910,8 +8919,8 @@ when one was running.
 
 SIGTERM and SIGINT on Unix, and Ctrl-C and console close on Windows, are
 termination requests. By default a request is a shutdown request (§5.9.2);
-`main` keeps running and observes it only through refused calls and cancelled
-waits. A program that never starts the actor runtime keeps the platform
+`main` ends at the next new work it starts, or finishes in its own time when it
+hears of the stop (§5.9.3). A program that never starts the actor runtime keeps the platform
 default and ends without cleanup. Actors and tasks start it, and so do library
 operations that wait on I/O, offload work or read a stream, such as
 `io.read_line`. SIGQUIT, SIGINFO and Ctrl-Break are not requests: they print the
@@ -9264,7 +9273,7 @@ in §5.10.3 reads it:
 | Ruling | When |
 |---|---|
 | `Live` | The role holds a `Running` incarnation and no fault that restarts it is unsettled. |
-| `Returning` | The occupant is ending, or the slot is vacant, and the restart kind, the budget and the crash hook, once it has answered, bring the role back. This includes a backoff delay, an open circuit breaker, a crash hook that has yet to answer, and a group restart that takes the role. |
+| `Returning` | The occupant is ending, or the slot is vacant, and the restart kind, the budget and the crash hook, once it has answered, bring the role back. This includes a backoff delay, a crash hook that has yet to answer, and a group restart that takes the role. |
 | `Gone` | The budget is spent, the restart kind declines, a requested stop or termination of the role is one its restart kind does not bring back, the crash hook answered `GiveUp`, or the supervisor or any supervisor above it is ending. |
 
 An unsupervised actor reads as `Gone` once it has begun to end.
@@ -9348,7 +9357,7 @@ Five rules make every answer independent of scheduling:
      hook yet to answer, a group restart): the request is held and applied to
      the incarnation the return installs, which runs its `#[on(start)]` and
      then its stop. A later `terminate` escalates a held stop.
-   - `Returning` through a restart delay (a backoff, an open circuit breaker):
+   - `Returning` through a restart delay (a backoff):
      the request settles at once. A transient or temporary role becomes
      `Gone`, its armed restart is cancelled and the crash that armed it is
      unrecovered; a permanent role keeps its delayed return.
@@ -10257,8 +10266,8 @@ consuming it. The crashing incarnation's cleanup releases only the fields that
 are still initialized.
 
 The crash hook returns a `CrashAction`. `Restart` requests the supervisor's
-ordinary restart handling, including the child's restart policy, restart
-budget and circuit breaker; it does not restart a `temporary` child. `GiveUp`
+ordinary restart handling, including the child's restart policy and
+restart budget; it does not restart a `temporary` child. `GiveUp`
 permanently spends the child's role: the child stays down as the hook chose,
 also when a group restart took its slot while the hook ran (§5.3), and the
 crash does not fail the run (§5.8). `Escalate` gives the failure up as

@@ -1115,12 +1115,10 @@ fn machine_diagram_renders_no_machine_a_file_does_not_reach() {
 }
 
 #[test]
-fn machine_commands_succeed_on_every_compiling_machine_example() {
-    // The shipped examples are the front door: every one that compiles must
-    // diagram and list. The `reject_*` fixtures are deliberate compile errors
-    // and are this test's negative control — they must keep failing, not be
-    // skipped. `select_on_transition.hew` carries an imported machine beside an
-    // f-string interpolation, so the pairing is covered here too.
+fn machine_diagram_checks_every_machine_example() {
+    // List and checked diagrams share check_and_lower. Exercise every example
+    // through the diagram, including imported machines and reject fixtures.
+    // The list tests cover its own rendering and exits.
     let examples = support::repo_root().join("examples/machine");
     let mut sources: Vec<std::path::PathBuf> = std::fs::read_dir(&examples)
         .unwrap_or_else(|e| panic!("read {}: {e}", examples.display()))
@@ -1142,32 +1140,20 @@ fn machine_commands_succeed_on_every_compiling_machine_example() {
             rejected += 1;
         }
 
-        for (subcommand, marker) in [("diagram", "stateDiagram-v2"), ("list", "machine ")] {
-            let output = Command::new(hew_binary())
-                .args(["machine", subcommand])
-                .arg(source)
-                .output()
-                .unwrap();
+        let output = Command::new(hew_binary())
+            .args(["machine", "diagram"])
+            .arg(source)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(reject_fixture)),
+            "{name}: {}",
+            support::describe_output(&output)
+        );
+        if !reject_fixture {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-
-            if reject_fixture {
-                assert!(
-                    !output.status.success(),
-                    "{name} is a reject fixture; `machine {subcommand}` must refuse it; \
-                     stdout:\n{stdout}"
-                );
-                continue;
-            }
-
-            assert!(
-                output.status.success(),
-                "{name}: `hew machine {subcommand}` must succeed; stderr:\n{stderr}"
-            );
-            assert!(
-                stdout.contains(marker),
-                "{name}: `machine {subcommand}` must render a machine; stdout:\n{stdout}"
-            );
+            assert!(stdout.contains("stateDiagram-v2"), "{name}: {stdout}");
         }
     }
     assert!(

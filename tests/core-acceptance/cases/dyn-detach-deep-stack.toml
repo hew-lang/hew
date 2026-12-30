@@ -3,6 +3,7 @@ id = "dyn-detach-deep-stack"
 intent = "An authored Clone that detaches each next link through a write recurses into a recoverable StackOverflow on a deep chain."
 source = "cases/dyn-detach-deep-stack.hew"
 suites = ["acceptance", "safety"]
+not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 # 40,000 links is twice the VM's 20,000-frame limit and over four times the

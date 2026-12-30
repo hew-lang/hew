@@ -315,20 +315,17 @@ pub(crate) unsafe fn try_terminalize_idle_actor(
     mb: *mut HewMailbox,
     reclaim_queued: bool,
 ) -> bool {
-    if a.actor_state
-        .compare_exchange(
-            HewActorState::Idle as i32,
-            HewActorState::Stopped as i32,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        return false;
+    // SAFETY: the caller keeps the actor live.
+    let end = unsafe { end_idle(actor) };
+    match end {
+        IdleEnd::Stopped => {}
+        // The trap has published the end and emptied the mailbox.
+        IdleEnd::Crashed => return true,
+        IdleEnd::Lost => return false,
     }
 
     if reclaim_queued {
-        // SAFETY: winning Idle -> Stopped proves no activation owns this
+        // SAFETY: winning the end of an idle actor proves no activation owns this
         // mailbox's consumer side. The actor and mailbox remain live until this
         // function returns, and the closed mailbox rejects later sends.
         unsafe { mailbox::mailbox_reclaim_queued_terminal(mb) };
@@ -418,7 +415,7 @@ fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) {
     let state = a.actor_state.load(Ordering::Acquire);
     if state == HewActorState::Crashing as i32
         || state == HewActorState::Crashed as i32
-        || a.pending_external_trap_code.load(Ordering::Acquire) != 0
+        || a.external_trap.code().is_some()
     {
         completion.begin(crate::actor_native::EndCause::Crash);
     }

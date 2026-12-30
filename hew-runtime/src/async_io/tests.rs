@@ -2115,13 +2115,18 @@ fn ambient_tcp_timeout_reports_exactly_the_prefix_received_by_the_peer() {
         Arc::increment_strong_count(write);
         let operation = Arc::from_raw(write);
         operation.fire_cap_for_test();
-        drop(operation);
+        // The reactor can still be advancing the write that has just expired.
+        // It holds the action and asks for the state, so reading the result
+        // must not ask for the action.
+        let advancing = operation.native.net.as_ref().unwrap().lock_action();
         assert_eq!(
             hew_async_io_restore_error(write),
             AsyncIoStatus::Error as i32
         );
         let count = crate::stream_error::hew_stream_last_write_committed();
         assert_eq!(write_failure(write), WriteFailure::TimedOut(count));
+        drop(advancing);
+        drop(operation);
         assert_eq!(
             crate::stream_error::take_last_error_kind(),
             crate::stream_error::IO_ERROR_KIND_TIMED_OUT

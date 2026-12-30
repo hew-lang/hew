@@ -272,10 +272,9 @@ fn build_spawned_actor(
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
         sys_dispatch: config.sys_dispatch,
         state_drop_consumed: AtomicBool::new(false),
-        state_drop_borrowed: AtomicBool::new(false),
         parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
         checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
-        pending_external_trap_code: AtomicI32::new(0),
+        external_trap: crate::actor::ExternalTrap::new(),
         native: config.native,
         parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
         state_lock: ActorStateLock::new(),
@@ -1008,7 +1007,7 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
         mailbox::hew_mailbox_has_messages(actor.mailbox.cast()) != 0
             || mailbox::mailbox_is_closed(actor.mailbox.cast())
     };
-    if pending || actor.pending_external_trap_code.load(Ordering::Acquire) != 0 {
+    if pending || actor.external_trap.code().is_some() {
         // SAFETY: the caller pins the actor through its wake handoff.
         unsafe { finish_mailbox_enqueue(raw, actor) };
     }
@@ -1027,10 +1026,19 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
 /// whenever the body's turn waits.
 #[derive(Debug, Default)]
 pub(crate) struct AdoptionHold {
+    /// Whether the child is a supervisor.
+    nested: bool,
     held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
 }
 
 impl AdoptionHold {
+    pub(crate) fn new(nested: bool) -> Self {
+        Self {
+            nested,
+            held: std::sync::Mutex::default(),
+        }
+    }
+
     fn hold(&self, actor: crate::lifetime::local_handles::HewLocalPidId) {
         let actor = crate::lifetime::local_handles::hew_actor_handle_retain(actor);
         self.held.lock_or_recover().push(actor);
@@ -1123,6 +1131,12 @@ impl AdoptionHold {
         });
     }
 
+    /// Whether the running code is inside the body of a nested supervisor's
+    /// role, which returns that supervisor for its parent to adopt.
+    pub(crate) fn in_nested_body() -> bool {
+        ADOPTING.with_borrow(|holds| holds.last().is_some_and(|hold| hold.nested))
+    }
+
     /// Take the running turn's holds off the thread it parks on.
     pub(crate) fn take_for_park() -> Vec<std::sync::Arc<Self>> {
         ADOPTING.take()
@@ -1179,7 +1193,10 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
     crate::timer_periodic::cancel_all_timers_for_actor(raw);
     // Timer cancellation joins every winning fault handoff. The constructor
     // already owns its failure; rollback must not run a crash hook on it.
-    actor.pending_external_trap_code.store(0, Ordering::Release);
+    actor.external_trap.discard();
+    if let Some(native) = &actor.native {
+        native.tell_refused();
+    }
     actor
         .actor_state
         .store(HewActorState::Runnable as i32, Ordering::Release);
@@ -1545,17 +1562,22 @@ unsafe fn admit_bound_native_request(
                 crate::tracing::SPAN_MAX_HEAP_EXCEEDED,
                 crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
             );
-            trap_live_actor(actor, crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
+            if !trap_live_actor(actor, crate::internal::types::HEW_TRAP_HEAP_EXCEEDED) {
+                // The actor stopped first, as it would for a later request.
+                return mailbox::SendOutcome::Closed;
+            }
             if reply.is_null() && (*envelope).request.is_some() {
                 return mailbox::SendOutcome::Oom;
             }
             if !reply.is_null() {
-                crate::reply_channel::publish_crash_fallback_with_failure(
-                    reply.cast(),
-                    a.native
-                        .as_ref()
-                        .and_then(crate::actor_native::NativeActor::fault_snapshot),
-                );
+                match &a.native {
+                    Some(native) => native.answer_refused(reply.cast()),
+                    // Its crash was published before the trap returned.
+                    None => crate::reply_channel::publish_crash_fallback_with_failure(
+                        reply.cast(),
+                        None,
+                    ),
+                }
             }
             crate::mailbox::hew_msg_envelope_release(envelope);
         }

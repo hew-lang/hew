@@ -384,10 +384,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
             work.state_started = true;
             work.releasing = Releasing::State;
             let start = cleanup.state_release.load(Ordering::Acquire);
-            if !actor.state_drop_consumed.swap(true, Ordering::AcqRel)
-                && !actor.state_drop_borrowed.load(Ordering::Acquire)
-                && !actor.state.is_null()
-            {
+            if !actor.state_drop_consumed.swap(true, Ordering::AcqRel) && !actor.state.is_null() {
                 if start.is_null() {
                     if let Some(drop) = actor.state_drop_fn {
                         // SAFETY: this cleanup owns the exact initialized state.
@@ -467,6 +464,9 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
     // SAFETY: every generated child has completed and been destroyed.
     unsafe { crate::coro_state::hew_coro_state_free(work.state) };
     let terminal = cleanup.terminal.swap(0, Ordering::AcqRel);
+    if let Some(owner) = cleanup.value_owner.as_ref().filter(|_| terminal != 0) {
+        owner.settle();
+    }
     if !work.fault.is_null() {
         // SAFETY: every child finished using this uniquely owned diagnostic.
         let fault = unsafe { Box::from_raw(work.fault) };

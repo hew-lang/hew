@@ -3,6 +3,7 @@ id = "stack-overflow-monitor"
 intent = "Links and monitors observe a stack-exhausted actor with CrashKind.StackOverflow."
 source = "cases/stack-overflow-monitor.hew"
 suites = ["acceptance", "safety"]
+not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 workers = [2]

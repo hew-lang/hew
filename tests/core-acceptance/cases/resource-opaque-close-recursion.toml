@@ -3,6 +3,7 @@ id = "resource-opaque-close-recursion"
 intent = "Unbounded recursion through an opaque resource's close ends with a clean StackOverflow fault. The innermost close overflows before it starts, so its handle is never released; the case stays out of the leak-checked safety suite."
 source = "cases/resource-opaque-close-recursion.hew"
 suites = ["acceptance"]
+not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
 engines = ["threads"]
 

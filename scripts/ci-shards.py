@@ -140,13 +140,23 @@ def balance(costs, loads, category=lambda _: 0):
 
 def nextest_costs(inventory, weights):
     groups = Counter()
+    listed = Counter()
     for binary, suite in inventory["rust-suites"].items():
         for test, case in suite["testcases"].items():
-            if not case["ignored"] and case["filter-match"]["status"] == "matches":
+            if case["ignored"]:
+                continue
+            listed[unit(binary, test)] += 1
+            if case["filter-match"]["status"] == "matches":
                 groups[unit(binary, test)] += 1
     # Four test threads per runner. New binaries initially get the mean
     # per-test cost. Membership never depends on recorded timings.
-    mean = sum(weights.get(key, 0) for key in groups) / max(1, groups.total())
+    # A plan that takes part of a binary pays for that part.
+    weights = {
+        key: weights[key] * count / listed[key]
+        for key, count in groups.items()
+        if key in weights
+    }
+    mean = sum(weights.values()) / max(1, groups.total())
     # A positive cost gives every runner a unit before any gets a second.
     return {
         key: max(0.01, weights.get(key, mean * count))

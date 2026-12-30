@@ -1,0 +1,43 @@
+[[case]]
+id = "vec-inline-plain-elements"
+intent = "Inline Vec access for plain bit-copyable aggregates preserves COW sharing across local aliases and actor messages, exact bounds faults and get(.None), full-slot copies of enums/tuples/padded/nested structs, zero-size struct fallback, authored Clone and resource close hooks (direct and nested), and independent read copies across write/growth/drop."
+source = "cases/vec-inline-plain-elements.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """local snap=1:100:2:2 live=9:999:8:3
+actor held=9:999:8:3 sender=7:777:7:4
+push alone=3:3 4:3
+get_ok=30:2000:40
+oob_read_hi=Fault:vector index 2 out of bounds for length 2
+oob_read_neg=Fault:vector index -1 out of bounds for length 2
+oob_write=Fault:vector index 5 out of bounds for length 2
+shape=empty
+shape=large(9.5,8.25,7.125,42,-1234567890)
+shape=medium(-42,3.5)
+shape=small(55)
+shape=medium(17,-0.5)
+shape_get=large(9.5,8.25,7.125,42,-1234567890)
+tuple0=0:0:true:0.5 tuple39=250:-99:true:42.25
+nested=9:99:10:11:111:12:13:133
+zst_len=2
+independent=large(4.5,5.5,6.5,77,123456789)|medium(88,9.25)
+clone 1
+direct_clone=101
+clone 2
+tuple_clone=102:20
+clone 3
+enum_clone=103
+clone 4
+generic_clone=104:40
+close 10
+close 11
+close 20
+close 21
+close 30
+close 40
+close 41
+"""
+exit = 1

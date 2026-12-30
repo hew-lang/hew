@@ -202,9 +202,11 @@ main" with the failed jobs and the merges since main last passed; fix it or
 revert its cause. `release/` and `release-` branches also run everything,
 because a release needs a passing run on the exact commit it tags.
 
-Nightly workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests
-and Clippy, formal verification) run on main only; `dev-image.yml` rebuilds
+Scheduled workflows (sanitizers, macOS and Windows tests and Clippy, formal
+verification every night; FreeBSD and coverage weekly) run on main only; `dev-image.yml` rebuilds
 the dev image when a pin changes.
+Each opens one issue when it fails on main, "<workflow> is failing on main", and
+closes it when it next passes.
 
 ## Releases
 

@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1403u
-#define HEW_CABI_MANIFEST_STATIC_COUNT 25u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1404u
+#define HEW_CABI_MANIFEST_STATIC_COUNT 22u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1403] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1404] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4418,6 +4418,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1403] = {
      "{\"native\": \"fn hew_listener_is_valid( c_int) -> bool\"}", "native",
      "stable", "not-applicable", "not-applicable", HEW_CABI_OWNERSHIP_NONE,
      NULL},
+    {"hew_live_output_flush", "{\"native\": \"fn hew_live_output_flush()\"}",
+     "native", "non-declarable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_live_slot_changed",
      "{\"native\": \"fn hew_live_slot_changed( *mut HewLiveSession, usize)\"}",
      "native", "non-declarable", "not-applicable", "no-in-signature-extent",
@@ -8215,26 +8218,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1403] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
 };
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[25] = {
-    {"HEW_CIRCUIT_BREAKER_CLOSED",
-     "{\"native\": \"static HEW_CIRCUIT_BREAKER_CLOSED: c_int\", "
-     "\"wasm32-wasip1\": \"static HEW_CIRCUIT_BREAKER_CLOSED: c_int\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"HEW_CIRCUIT_BREAKER_HALF_OPEN",
-     "{\"native\": \"static HEW_CIRCUIT_BREAKER_HALF_OPEN: c_int\", "
-     "\"wasm32-wasip1\": \"static HEW_CIRCUIT_BREAKER_HALF_OPEN: c_int\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"HEW_CIRCUIT_BREAKER_OPEN",
-     "{\"native\": \"static HEW_CIRCUIT_BREAKER_OPEN: c_int\", "
-     "\"wasm32-wasip1\": \"static HEW_CIRCUIT_BREAKER_OPEN: c_int\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[22] = {
     {"hew_last_fault_record",
      "{\"native\": \"static hew_last_fault_record: LastFault\", "
      "\"wasm32-wasip1\": \"static hew_last_fault_record: LastFault\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
+     "native,wasm32-wasip1", "runtime-static", "not-applicable",
      "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_layout_key_bool",
      "{\"native\": \"static hew_layout_key_bool: HewMapKeyLayout\", "

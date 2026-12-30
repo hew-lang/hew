@@ -16,8 +16,10 @@ use std::sync::PoisonError;
 const MODE_MASK: u64 = 0b11;
 const ARMED: u64 = 1;
 const PENDING: u64 = 2;
-/// The bits above the mode count entries into `PENDING`.
-const EPOCH_ONE: u64 = MODE_MASK + 1;
+/// Set with `PENDING` on a wait that a crash of its actor cuts short.
+const CUT_BY_CRASH: u64 = 0b100;
+/// The bits above both count entries into `PENDING`.
+const EPOCH_ONE: u64 = CUT_BY_CRASH << 1;
 
 const FLAG_HAS_EXTRA: u8 = 1 << 0;
 const FLAG_SHIELDED: u8 = 1 << 1;
@@ -194,6 +196,13 @@ impl WaitSlot {
     /// concurrently cannot both read the other's slot as not yet pending.
     #[inline]
     pub(crate) fn try_mark_pending(&self, reg_seq: u64) -> bool {
+        self.try_mark_pending_as(reg_seq, false)
+    }
+
+    /// [`Self::try_mark_pending`], saying whether a crash of the actor cuts
+    /// the wait short. See [`Self::withdraw_for_crash`].
+    #[inline]
+    pub(crate) fn try_mark_pending_as(&self, reg_seq: u64, cut_by_crash: bool) -> bool {
         if self.seq.load(Ordering::Acquire) != reg_seq {
             return false;
         }
@@ -202,7 +211,9 @@ impl WaitSlot {
             if word & MODE_MASK != ARMED {
                 return false;
             }
-            let pending = ((word & !MODE_MASK).wrapping_add(EPOCH_ONE)) | PENDING;
+            let cut = if cut_by_crash { CUT_BY_CRASH } else { 0 };
+            let epoch = word & !(MODE_MASK | CUT_BY_CRASH);
+            let pending = epoch.wrapping_add(EPOCH_ONE) | cut | PENDING;
             match self
                 .state
                 .compare_exchange(word, pending, Ordering::SeqCst, Ordering::Acquire)
@@ -212,6 +223,18 @@ impl WaitSlot {
             }
         }
         true
+    }
+
+    /// Withdraw a pending wait that a crash asked for by another thread cuts
+    /// short. A wait of cleanup outlasts the crash, so it stays: nothing
+    /// would poll it again to register it anew.
+    pub(crate) fn withdraw_for_crash(&self) {
+        let _ = self
+            .state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                (word & (MODE_MASK | CUT_BY_CRASH) == PENDING | CUT_BY_CRASH)
+                    .then_some(word & !MODE_MASK)
+            });
     }
 
     /// The continuation's own current registration.

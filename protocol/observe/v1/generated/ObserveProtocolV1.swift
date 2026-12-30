@@ -94,9 +94,6 @@ public let observeSchemaVersion = "v1"
 public let actionableTraceEventTypes: Set<String> = [
     "supervisor_restart",
     "supervisor_escalate",
-    "supervisor_circuit_open",
-    "supervisor_circuit_half_open",
-    "supervisor_circuit_close",
     "supervisor_max_restarts",
     "supervisor_backoff",
     "actor.delivery_refused",

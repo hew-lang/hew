@@ -10,6 +10,7 @@ use crate::owned_value_budget::{
     copying::{abandon_value, copying},
     current_owner,
     materialize::{HewManagedInput, MaterializationPermit},
+    ManagedStorage,
 };
 use core::{ffi::c_void, ptr};
 use hew_cabi::managed::{HEAP_EXCEEDED, UNDESCRIBED};
@@ -35,11 +36,7 @@ pub(super) unsafe fn empty_replacement(
 ) -> Result<*mut HewLayoutHashMap, i32> {
     let backing = if let Some(owner) = current_owner() {
         let bytes = backing_bytes(map, LAYOUT_INIT_CAP)?;
-        Some(
-            owner
-                .prepare_backing_change(None, bytes, false)
-                .map_err(|_| HEAP_EXCEEDED)?,
-        )
+        Some((owner.reserve_new(bytes).map_err(|_| HEAP_EXCEEDED)?, bytes))
     } else {
         None
     };
@@ -47,9 +44,12 @@ pub(super) unsafe fn empty_replacement(
     let empty = unsafe {
         hew_hashmap_new_with_layout(&raw const map.key_layout, &raw const map.val_layout)
     };
-    if let Some(backing) = backing {
-        // SAFETY: the constructor returned an initialized, unpublished table.
-        backing.commit(unsafe { (*empty).entries } as usize);
+    if let Some((backing, bytes)) = backing {
+        backing.commit(&[ManagedStorage {
+            // SAFETY: the constructor returned an initialized, unpublished table.
+            identity: unsafe { (*empty).entries } as usize,
+            bytes,
+        }]);
     }
     crate::observe::record_collection_detach(0, 0, 0);
     Ok(empty)

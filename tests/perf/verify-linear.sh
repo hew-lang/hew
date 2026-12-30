@@ -23,8 +23,8 @@
 # below into a measurement of the lowering rather than of the verifiers, and
 # says so instead of passing quietly.
 #
-# The measurement is the compiler's own `physical lowering` phase, which covers
-# source through verified physical MIR. It is not `--dump-mir physical`: that
+# The measurement is the sum of the compiler's own phases before LLVM, source
+# through verified physical MIR. It is not `--dump-mir physical`: that
 # text is itself quadratic in the chain length and would swamp the phase.
 set -euo pipefail
 
@@ -133,10 +133,10 @@ lowering_ms() {
             return 1
         fi
         reported="$(
-            awk '/^hew measure: physical lowering /{ reported = $5 } END { printf "%d", reported }' "$log"
+            awk '/^hew measure: /{ if ($3 == "LLVM" || $3 == "link" || $3 == "total") next; ms += $(NF - 1); seen = 1 } END { if (seen) printf "%d", ms }' "$log"
         )"
         if [[ -z "$reported" ]]; then
-            echo "verify-linear: the compiler reported no physical lowering phase" >&2
+            echo "verify-linear: the compiler reported no phase times" >&2
             return 1
         fi
         if [[ -z "$best" || "$reported" -lt "$best" ]]; then
@@ -175,7 +175,7 @@ check_chain() {
             echo "verify-linear: the $chain chain at N=$n lowered to no SIR operations" >&2
             exit 1
         fi
-        echo "verify-linear: $chain N=$n physical lowering ${elapsed_ms[$n]} ms over ${ops[$n]} SIR operations"
+        echo "verify-linear: $chain N=$n reaches LLVM after ${elapsed_ms[$n]} ms with ${ops[$n]} SIR operations"
     done
 
     local first="${LENGTHS[0]}"

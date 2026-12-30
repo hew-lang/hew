@@ -9,10 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 use hew_mir::physical::CallableId;
 use hew_mir::VerifiedPhysicalModule;
+use hew_types::timing::Phase;
 use inkwell::context::Context;
 use inkwell::llvm_sys::prelude::{LLVMContextRef, LLVMModuleRef};
 use inkwell::module::{Linkage, Module};
@@ -23,8 +23,8 @@ use inkwell::GlobalVisibility;
 use super::symtab::{self, SymtabRow};
 use super::transports;
 use crate::llvm::{
-    measure, run_module_pipeline, target_machine_for_triple_with_opt_level, CodegenError,
-    CodegenResult, OptLevel,
+    run_module_pipeline, target_machine_for_triple_with_opt_level, CodegenError, CodegenResult,
+    OptLevel,
 };
 
 /// Unoptimized LLVM instructions per unit. A smaller program stays whole.
@@ -191,15 +191,15 @@ impl Division {
         node_support: Option<u8>,
         path: &Path,
     ) -> CodegenResult<Arc<NativeUnits>> {
-        let start = Instant::now();
+        let phase = Phase::start("LLVM units");
         let directory = tempfile::Builder::new().prefix("hew-units-").tempdir()?;
         let objects: Vec<_> = (0..self.units)
             .map(|index| directory.path().join(format!("unit-{index}.o")))
             .collect();
         let units = self.emit_units(triple, level, &objects)?;
-        measure("LLVM units", start);
+        drop(phase);
 
-        let start = Instant::now();
+        let _phase = Phase::start("LLVM image tables");
         let machine = target_machine_for_triple_with_opt_level(triple, level)?;
         let context = Context::create();
         let module = context.create_module("hew.image");
@@ -240,7 +240,6 @@ impl Division {
         machine
             .write_to_file(&module, FileType::Object, path)
             .map_err(|error| CodegenError::unwritable(path, error))?;
-        measure("LLVM image tables", start);
         Ok(Arc::new(NativeUnits {
             _directory: directory,
             objects,

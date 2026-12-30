@@ -1,0 +1,68 @@
+import std.failure;
+
+// A crash hook answers for a crash that follows a stop request as for any
+// other (HEW-SPEC-2026 §5.2, §5.10.3): `GiveUp` leaves the `permanent` child
+// down, and `Escalate` ends its supervisor, which the one above replaces.
+actor Worker {
+    let gives_up: bool;
+    receive fn wait() {
+        sleep(20ms);
+    }
+    receive fn fail() {
+        panic("fault");
+    }
+    receive fn read() -> i64 {
+        7
+    }
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        if gives_up {
+            failure.CrashAction.GiveUp
+        } else {
+            failure.CrashAction.Escalate
+        }
+    }
+}
+
+actor Peer {
+    receive fn read() -> i64 {
+        7
+    }
+    #[on(stop)]
+    fn wind() {
+        println("peer stops");
+    }
+}
+
+supervisor Inner(gives_up: bool) {
+    child worker: Worker { gives_up: gives_up };
+    child peer: Peer;
+}
+
+supervisor Outer {
+    child down: Inner { gives_up: true };
+    child up: Inner { gives_up: false };
+}
+
+fn main() {
+    let outer = spawn Outer;
+
+    let down = outer.down.worker;
+    mailbox(down).wait().expect("queued");
+    mailbox(down).fail().expect("queued");
+    stop(down);
+    stopped(down);
+    restarted(down);
+    println(f"GiveUp: {down.read():?}, peer {outer.down.peer.read():?}");
+
+    let up = outer.up.worker;
+    mailbox(up).wait().expect("queued");
+    mailbox(up).fail().expect("queued");
+    stop(up);
+    stopped(outer.up.peer);
+    restarted(up);
+    restarted(outer.up.peer);
+    println(f"Escalate: {up.read():?}, peer {outer.up.peer.read():?}");
+    terminate(outer);
+    stopped(outer);
+}

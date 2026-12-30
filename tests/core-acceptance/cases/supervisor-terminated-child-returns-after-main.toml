@@ -1,0 +1,17 @@
+[[case]]
+id = "supervisor-terminated-child-returns-after-main"
+intent = "A terminated transient child's delayed restart keeps the program running after main returns."
+source = "cases/supervisor-terminated-child-returns-after-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+worker starts
+Ok(7)
+Terminated
+main returns
+worker starts
+"""
+exit = 0

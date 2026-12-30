@@ -563,6 +563,12 @@ impl World {
         }
         match outcome {
             Outcome::Recovered => {
+                assert!(
+                    raised.answer != Some(Answer::Escalate)
+                        || self.forest.outermost_ending(node).is_some()
+                        || !self.forest.nodes.contains_key(&node),
+                    "an escalated crash was restarted by its own supervisor"
+                );
                 // A crash below a `temporary` supervisor that a group restart
                 // stops settles with that restart (spec 5.5).
                 assert!(
@@ -1686,20 +1692,26 @@ fn every_ordering_of_one_supervisor() {
 /// (spec 5.4).
 #[test]
 fn a_restart_counts_until_its_window_has_passed() {
-    for (second_crash, gives_up) in [(60, true), (61, false)] {
+    let counts: [(u64, &[u64], bool); 4] = [
+        (1, &[0, 60], true),
+        (1, &[0, 61], false),
+        (2, &[0, 60, 60], true),
+        (2, &[0, 60, 61], false),
+    ];
+    for (intensity, crashes, gives_up) in counts {
         let case = Case {
-            name: format!("a second crash at {second_crash}"),
-            shape: tree(Strategy::OneForOne, 1, vec![actor(Permanent)]),
+            name: format!("{intensity} restarts, crashes at {crashes:?}"),
+            shape: tree(Strategy::OneForOne, intensity, vec![actor(Permanent)]),
             budget: Budget {
-                crashes: 2,
+                crashes: u32::try_from(crashes.len()).expect("a few crashes"),
                 ..Budget::default()
             },
             answers: vec![Answer::Restart],
         };
         let mut world = World::new(&case);
-        for at in [0, second_crash] {
+        for at in crashes {
             world = settled(&case, world);
-            world.now = at;
+            world.now = *at;
             world = world
                 .steps(&case)
                 .into_iter()

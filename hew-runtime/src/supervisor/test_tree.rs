@@ -34,6 +34,71 @@ pub(crate) unsafe fn make_native(actor: *mut HewActor) {
     }
 }
 
+unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
+    crate::mem::buf_alloc(1)
+}
+
+/// Build one published native actor with a byte of state within
+/// `construction`, as a compiled constructor does. `prepare` sees the actor
+/// before anyone can reach it. `None` when a cancellation refused the
+/// publication, which rolls the actor back.
+///
+/// # Safety
+/// `construction` is a live construction state, and the callbacks obey the
+/// native construction ABI.
+pub(crate) unsafe fn build_native(
+    construction: *mut HewCoroState,
+    dispatch: HewDispatchFn,
+    release_state: unsafe extern "C" fn(*mut c_void),
+    prepare: impl FnOnce(*mut HewActor),
+) -> Option<HewLocalPidId> {
+    let mut fault = ptr::null_mut();
+    // SAFETY: forwarded from this function's contract; the actor is fresh and
+    // this construction owns it until its publication.
+    unsafe {
+        let token = crate::actor::hew_actor_construct_native(
+            crate::mem::buf_alloc(1),
+            1,
+            dispatch,
+            release_state,
+            clone_state,
+            None,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            &raw mut fault,
+            None,
+            0,
+            None,
+            ptr::null_mut(),
+            construction,
+            0,
+            ptr::null(),
+        );
+        prepare(
+            crate::lifetime::live_actors::pin_actor(token)
+                .expect("the fresh actor is live")
+                .as_ptr(),
+        );
+        let refused = crate::actor::hew_actor_publish_native(
+            token,
+            ptr::null(),
+            0,
+            construction,
+            &raw mut fault,
+        ) != 0;
+        if refused {
+            crate::fault::hew_fault_drop(fault);
+            crate::actor::hew_actor_abort_construction(token, construction);
+            local_handles::hew_actor_handle_release(token);
+        }
+        (!refused).then_some(token)
+    }
+}
+
 /// Finish a role's construction with the occupant `token` names.
 ///
 /// # Safety

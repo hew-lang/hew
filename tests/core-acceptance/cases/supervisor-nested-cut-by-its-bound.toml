@@ -1,0 +1,16 @@
+[[case]]
+id = "supervisor-nested-cut-by-its-bound"
+intent = "A nested supervisor that its stop bound cuts ends Terminated."
+source = "cases/supervisor-nested-cut-by-its-bound.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+Ok(7) Ok(7) Ok(7)
+stop: 0s: Terminated
+stop: 50ms: Terminated
+in time: Stopped
+"""
+exit = 0

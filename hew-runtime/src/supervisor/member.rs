@@ -446,6 +446,11 @@ impl HewMemberStart {
         // could hold it.
         let invocation = self.invocation.take().expect("constructor acquired");
         invocation.release_member();
+        #[cfg(test)]
+        super::order_hooks::hit(
+            super::order_hooks::Point::MemberReleased,
+            ptr::from_ref(sup) as usize,
+        );
         if let Ok(orders) = published {
             orders.carry_out();
             return Some(Outcome::Started);

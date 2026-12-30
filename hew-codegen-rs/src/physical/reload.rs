@@ -153,6 +153,18 @@ fn data(module: &PhysicalModule, ty: &ResolvedTy) -> String {
                 let clone = &module.callables[clone.0 as usize];
                 module.defs.path(clone.declaration).hash(&mut hasher);
             }
+            // A type's own `close` can go while a field's `close` leaves the
+            // effects below as they were.
+            if let Some(DestroyAction::Resource(id)) = recipe.destroy {
+                let release = &module.resources[id.0 as usize].release;
+                release
+                    .close_callable()
+                    .map(|close| {
+                        let close = &module.callables[close.0 as usize];
+                        module.defs.path(close.declaration)
+                    })
+                    .hash(&mut hasher);
+            }
             let effects = &module.releases;
             recipe
                 .destroy

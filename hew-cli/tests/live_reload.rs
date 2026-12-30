@@ -833,6 +833,65 @@ fn main() {{
     live.wait("swapped 2");
 }
 
+/// The `close` of a field runs either way, so only the type's own is missed.
+#[test]
+fn a_type_that_loses_its_close_but_not_its_fields_waits_for_a_restart() {
+    let close = r#"impl Folder {
+    fn close(consume self) {
+        println("folder closed");
+    }
+}
+"#;
+    let source = format!(
+        r#"#[resource]
+type Ticket {{
+    id: i64;
+}}
+
+impl Ticket {{
+    fn close(consume self) {{
+        println(f"ticket {{self.id}} closed");
+    }}
+}}
+
+#[resource]
+type Folder {{
+    ticket: Ticket;
+}}
+
+{close}
+actor Desk {{
+    var held: Vec<Folder> = Vec.new();
+    var next: i64 = 0;
+
+    receive fn swap() {{
+        next = next + 1;
+        held.clear();
+        held.push(Folder {{ ticket: Ticket {{ id: next }} }});
+    }}
+}}
+
+fn main() {{
+    let desk = spawn Desk;
+    loop {{
+        let _ = desk.swap();
+        sleep(20ms);
+    }}
+}}
+"#
+    );
+    let mut live = Live::start(&[("app.hew", &source)], &[]);
+    live.wait("folder closed");
+    live.wait("ticket ");
+
+    let plain = source
+        .replace("#[resource]\ntype Folder", "type Folder")
+        .replace(close, "");
+    std::fs::write(live.path("app.hew"), plain).expect("save edit");
+    live.wait("hew live: not applied, because the data Desk holds changed");
+    live.wait("folder closed");
+}
+
 #[test]
 fn a_metadata_key_of_another_type_waits_for_a_restart() {
     let app = r#"const TENANT: MetaKey<i64> = MetaKey.new();

@@ -1,0 +1,30 @@
+// A generator `main` drives is part of `main`: its refused call ends both.
+actor Counter {
+    var n: i64 = 0;
+
+    receive fn increment() -> i64 {
+        n += 1;
+        if n == 2 {
+            shutdown();
+        }
+        n
+    }
+}
+
+gen fn counts(counter: Counter) -> i64 {
+    loop {
+        yield counter.increment().expect("counter is running");
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    defer {
+        println("main cleaned up");
+    }
+    for n in counts(counter) {
+        println(n);
+        sleep(10ms);
+    }
+    println("unreachable");
+}

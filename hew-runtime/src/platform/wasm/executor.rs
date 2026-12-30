@@ -88,7 +88,10 @@ pub(crate) fn with_supervisor_roots<R>(f: impl FnOnce(&mut Vec<SupervisorPtr>) -
 
 #[inline]
 pub(crate) fn admit_external_work() -> Result<ExternalIngressPermit, ()> {
-    if crate::program_end::is_requested() && !crate::execution_context::current_work_is_accepted() {
+    if crate::program_end::is_requested()
+        && !crate::execution_context::current_work_is_accepted()
+        && !crate::program_end::main_finishes_its_work()
+    {
         return Err(());
     }
     Ok(ExternalIngressPermit)

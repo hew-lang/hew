@@ -77,8 +77,8 @@
 //! 6. A ruling the program declared settles [`FaultRuling::Accepted`]: a
 //!    `temporary` child is never restarted, and an `#[on(crash)]` hook that
 //!    answers `GiveUp` chose to leave the child down. The supervisor ruled as
-//!    asked, so neither fails the run. A tripped circuit breaker or a spent
-//!    restart budget is a recovery that failed, and stays `Unrecovered`.
+//!    asked, so neither fails the run. A spent restart budget is a recovery
+//!    that failed, and stays `Unrecovered`.
 //!
 //! ## The final exit code
 //!
@@ -987,11 +987,8 @@ mod tests {
     fn a_crash_while_its_subtree_stops_takes_a_ruling_that_settled_first() {
         let _runtime = crate::runtime_test_guard();
         super::reset_process_exit_status();
+        let sup = crate::supervisor::test_tree::unstarted();
         // SAFETY: the test owns the supervisor until it stops it.
-        let sup = unsafe {
-            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 3, 5)
-        };
-        // SAFETY: as above.
         let subtree = unsafe { (*sup).token() };
         let first = crash_under(subtree);
         super::hand_over_subtree(subtree, first);
@@ -1022,11 +1019,8 @@ mod tests {
         let _runtime = crate::runtime_test_guard();
         super::reset_process_exit_status();
         let _hooks = order_hooks::Reset::install();
+        let sup = crate::supervisor::test_tree::unstarted();
         // SAFETY: the test owns the supervisor until it stops it.
-        let sup = unsafe {
-            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 3, 5)
-        };
-        // SAFETY: as above.
         let subtree = unsafe { (*sup).token() };
         let first = crash_under(subtree);
         super::hand_over_subtree(subtree, first);

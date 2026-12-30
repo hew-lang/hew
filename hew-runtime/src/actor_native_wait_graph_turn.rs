@@ -81,6 +81,7 @@ pub(crate) struct ActorTurn {
     tasks: AtomicPtr<TurnTasks>,
 }
 
+#[cfg_attr(feature = "std-locks", track_caller)]
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

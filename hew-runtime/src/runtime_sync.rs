@@ -14,18 +14,19 @@ pub(crate) use std::sync::{Condvar, Mutex, MutexGuard};
 // Free a record that holds one only once every thread that locked it has
 // returned, not after taking the lock yourself: parking_lot 0.13's unlock
 // writes to the lock again after another thread can take it.
-#[cfg(miri)]
+#[cfg(all(not(hew_protocol_host), any(miri, feature = "std-locks")))]
 pub(crate) use interpreted::{InlineCondvar, InlineMutex};
-#[cfg(not(any(hew_protocol_host, miri)))]
+#[cfg(not(any(hew_protocol_host, miri, feature = "std-locks")))]
 pub(crate) use parking_lot::{Condvar as InlineCondvar, Mutex as InlineMutex};
 
 /// The inline locks over std's, which Miri models itself. It rejects the futex
-/// call parking_lot parks with, which passes a reference where the kernel takes
-/// a pointer, so any test that blocked would stop there.
-#[cfg(miri)]
+/// call `parking_lot` parks with, which passes a reference where the kernel takes
+/// a pointer, so any test that blocked would stop there. The race run uses
+/// them too: its std pauses before each lock and records their order.
+#[cfg(all(not(hew_protocol_host), any(miri, feature = "std-locks")))]
 mod interpreted {
     use std::ops::{Deref, DerefMut};
-    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError, WaitTimeoutResult};
+    use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, WaitTimeoutResult};
     use std::time::Duration;
 
     #[derive(Debug, Default)]
@@ -39,17 +40,20 @@ mod interpreted {
             Self(Mutex::new(value))
         }
 
+        #[cfg_attr(feature = "std-locks", track_caller)]
         pub(crate) fn lock(&self) -> InlineMutexGuard<'_, T> {
             InlineMutexGuard(Some(self.0.lock().unwrap_or_else(PoisonError::into_inner)))
         }
 
+        #[cfg(test)]
+        #[cfg_attr(feature = "std-locks", track_caller)]
         pub(crate) fn try_lock(&self) -> Option<InlineMutexGuard<'_, T>> {
             match self.0.try_lock() {
                 Ok(guard) => Some(InlineMutexGuard(Some(guard))),
-                Err(TryLockError::Poisoned(held)) => {
+                Err(std::sync::TryLockError::Poisoned(held)) => {
                     Some(InlineMutexGuard(Some(held.into_inner())))
                 }
-                Err(TryLockError::WouldBlock) => None,
+                Err(std::sync::TryLockError::WouldBlock) => None,
             }
         }
     }
@@ -84,11 +88,13 @@ mod interpreted {
             self.0.notify_all();
         }
 
+        #[cfg_attr(feature = "std-locks", track_caller)]
         pub(crate) fn wait<T>(&self, guard: &mut InlineMutexGuard<'_, T>) {
             let held = guard.0.take().expect("a held lock");
             guard.0 = Some(self.0.wait(held).unwrap_or_else(PoisonError::into_inner));
         }
 
+        #[cfg_attr(feature = "std-locks", track_caller)]
         pub(crate) fn wait_for<T>(
             &self,
             guard: &mut InlineMutexGuard<'_, T>,

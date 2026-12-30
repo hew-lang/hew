@@ -2,9 +2,8 @@
 //
 // Exercises a two-level supervision tree end-to-end:
 //   1. `spawn Root` runs Root's bootstrap, which builds its actor child
-//      (`direct`) via hew_supervisor_add_child_spec AND brings up the nested
-//      `Inner` supervisor by calling InnerSupervisor's own bootstrap, then
-//      registers it via hew_supervisor_add_child_supervisor_with_init.
+//      (`direct`) AND brings up the nested `Inner` supervisor by calling
+//      Inner's own bootstrap, then adopts it.
 //   2. `root.sub` lowers through hew_supervisor_nested_get, returning the
 //      child supervisor pointer as a Inner.
 //   3. `inner.leaf` creates a stable Worker owned by that nested

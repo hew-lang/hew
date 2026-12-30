@@ -6,6 +6,8 @@ use crate::bytes::BytesTriple;
 use crate::coro_state::HewCoroState;
 use crate::internal::types::{HEW_TRAP_HEAP_EXCEEDED, HEW_TRAP_METADATA_LIMIT};
 use crate::tracing::HewTraceContext;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::util::RwLockExt;
 use std::ffi::c_void;
 
 type Decoder =
@@ -22,8 +24,8 @@ struct Schema {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-static SCHEMAS: parking_lot::RwLock<std::collections::BTreeMap<u64, Vec<Schema>>> =
-    parking_lot::RwLock::new(std::collections::BTreeMap::new());
+static SCHEMAS: std::sync::RwLock<std::collections::BTreeMap<u64, Vec<Schema>>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
 
 /// Publish the canonical declaration and wire schema before admitting calls.
 ///
@@ -43,7 +45,7 @@ pub unsafe extern "C" fn hew_meta_register(
 ) {
     // SAFETY: the compiler lends the descriptor through this registration.
     let layout = unsafe { *layout };
-    let mut registry = SCHEMAS.write();
+    let mut registry = SCHEMAS.write_or_recover();
     let readers = registry.entry(key).or_default();
     assert!(
         readers.iter().all(|reader| reader.fingerprint == schema),
@@ -63,7 +65,7 @@ pub unsafe extern "C" fn hew_meta_register(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn unregister_code(owner: *const hew_cabi::code::HewCodeLeaseSlot) {
-    SCHEMAS.write().retain(|_, readers| {
+    SCHEMAS.write_or_recover().retain(|_, readers| {
         readers.retain(|reader| reader.layout.code_owner != owner);
         !readers.is_empty()
     });
@@ -97,7 +99,7 @@ impl Entry<'_> {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn compatible(&self) -> bool {
-        let registry = SCHEMAS.read();
+        let registry = SCHEMAS.read_or_recover();
         let Some(readers) = registry.get(&self.key) else {
             // No interceptor in this process consumes the key.
             return true;

@@ -5,53 +5,6 @@ use std::process::Command;
 use support::{describe_output, hew_binary, run_bounded_command};
 
 #[test]
-fn completed_source_forms_execute_at_both_optimization_levels() {
-    support::require_codegen();
-    let dir = support::tempdir();
-    // Each case's manifest is the one record of its expected output.
-    for name in [
-        "qualified-record-bindings",
-        "irrefutable-iteration-bindings",
-        "selected-product-patterns",
-        "whole-owner-index",
-        "lifecycle-function-values",
-        "scalar-constant-composition",
-        "associated-record-constructor",
-        "execution-context-readers",
-        "intrinsic-function-values",
-        "scalar-pattern-composition",
-        "generic-numeric-bounds",
-        "guarded-aggregate-match",
-        "range-adapter-composition",
-    ] {
-        let cases = support::repo_root().join("tests/core-acceptance/cases");
-        let source = cases.join(format!("{name}.hew"));
-        let manifest: toml::Table =
-            toml::from_str(&std::fs::read_to_string(cases.join(format!("{name}.toml"))).unwrap())
-                .unwrap();
-        let expected = manifest["case"][0]["expected"]["stdout"].as_str().unwrap();
-        for level in ["0", "2"] {
-            let binary = hew_testutil::compiled_binary_path(dir.path(), &format!("{name}-{level}"));
-            let mut build = Command::new(hew_binary());
-            build
-                .arg("build")
-                .arg(&source)
-                .args(["--opt-level", level, "-o"])
-                .arg(&binary);
-            let output = run_bounded_command(build, format!("build {name} O{level}"));
-            assert!(output.status.success(), "{}", describe_output(&output));
-            let output = run_bounded_command(Command::new(binary), format!("run {name} O{level}"));
-            assert!(output.status.success(), "{}", describe_output(&output));
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                expected,
-                "{name} O{level}"
-            );
-        }
-    }
-}
-
-#[test]
 fn associated_record_constructors_validate_the_selected_record_fields() {
     let dir = support::tempdir();
     let source = dir.path().join("main.hew");

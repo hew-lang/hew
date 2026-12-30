@@ -4,7 +4,7 @@
 //   - `Crasher` actor declares an `#[on(crash)]` handler
 //   - the handler is synthesized as `Crasher__on_crash` in MIR with the
 //     ActorHandler ABI (EnterContext/ExitContext + i32 param/return coercion)
-//   - the codegen emits a non-null on_crash fn-pointer into `HewChildSpec`
+//   - the codegen emits a non-null on_crash fn-pointer into the child's spec
 //   - `AppSupervisor` bootstrap registers the spec and starts; main returns 42
 //
 // The crash handler body uses `panic(...)` (a diverging expression) so the

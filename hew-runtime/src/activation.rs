@@ -393,16 +393,12 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     // Lexical and coroutine-frame owners are handled by LLVM cleanup edges.
     // SAFETY: this activation exclusively owns the live actor state through
     // the matching finish/recovery call.
-    let crash_state_drop = if a.state_drop_borrowed.load(Ordering::Acquire) {
-        None
-    } else {
-        match (a.state_clone_fn, a.state_drop_fn) {
-            (Some(_), Some(drop)) => Some(drop),
-            (None, None) => None,
-            _ => {
-                eprintln!("fatal: actor state has incomplete clone/drop registration");
-                std::process::abort();
-            }
+    let crash_state_drop = match (a.state_clone_fn, a.state_drop_fn) {
+        (Some(_), Some(drop)) => Some(drop),
+        (None, None) => None,
+        _ => {
+            eprintln!("fatal: actor state has incomplete clone/drop registration");
+            std::process::abort();
         }
     };
     // SAFETY: this activation exclusively owns the live actor state through
@@ -872,16 +868,12 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                 // The handler's state is fully initialized at this point.
                 // SAFETY: this activation exclusively owns the live actor
                 // state until the matching finish/recovery call.
-                let crash_state_drop = if a.state_drop_borrowed.load(Ordering::Acquire) {
-                    None
-                } else {
-                    match (a.state_clone_fn, a.state_drop_fn) {
-                        (Some(_), Some(drop)) => Some(drop),
-                        (None, None) => None,
-                        _ => {
-                            eprintln!("fatal: actor state has incomplete clone/drop registration");
-                            std::process::abort();
-                        }
+                let crash_state_drop = match (a.state_clone_fn, a.state_drop_fn) {
+                    (Some(_), Some(drop)) => Some(drop),
+                    (None, None) => None,
+                    _ => {
+                        eprintln!("fatal: actor state has incomplete clone/drop registration");
+                        std::process::abort();
                     }
                 };
                 // SAFETY: this activation exclusively owns the live actor

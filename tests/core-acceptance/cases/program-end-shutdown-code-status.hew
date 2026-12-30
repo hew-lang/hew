@@ -1,8 +1,7 @@
 // A handler requests shutdown(code: 3) while main keeps calling another
-// actor. Once the request closes admission, main's next call is rejected
-// with LocalShutdown and nothing is accepted.
+// actor. Once the request closes admission, main ends at its next call.
 //
-// main returns unit, so the first non-zero shutdown code is the status: 3.
+// main chose no status, so the first non-zero shutdown code is the status: 3.
 //
 // Negative control: program-end-shutdown-main-status, where main returns 4,
 // exits 4.
@@ -22,23 +21,10 @@ fn main() {
     let controller = spawn Controller;
     let counter = spawn Counter;
     let _ = mailbox(controller).finish_up();
-    var refused = false;
-    while !refused {
-        match policy(counter, on_full: .Reject).bump() {
-            .Ok(_) => {}
-            .Err(ActorError.Rejected(failure)) => {
-                if failure.reason == SendError.LocalShutdown {
-                    println("call rejected: LocalShutdown");
-                } else {
-                    println("call rejected for another reason");
-                }
-                refused = true;
-            }
-            .Err(_) => {
-                println("call failed without rejection");
-                refused = true;
-            }
-        }
+    defer {
+        println("main ended");
     }
-    println("main done");
+    loop {
+        counter.bump().expect("counter is running");
+    }
 }

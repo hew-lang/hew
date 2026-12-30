@@ -875,6 +875,7 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | FreeBSD aarch64 compiler + smoke      | release-gate.yml                                                        | Platform policy                                           |
 | Rust runtime ASan (`make asan`)       | release-gate.yml (`gate-sanitizers`) + nightly-sanitizers.yml           | Select for affected contracts; an executed gate must pass |
 | Generated-code/runtime ASan/LSan      | nightly-sanitizers.yml (`core-safety`, three partitions)                | Blocks nightly result; review when relevant               |
+| Races and lock order in programs      | nightly-sanitizers.yml (`core-races`, four partitions)                  | Blocks nightly result; review when relevant               |
 | Host and extern-byte safety           | nightly-sanitizers.yml (`test-host-safety`, `test-extern-bytes-safety`) | Blocks nightly result; review when relevant               |
 | Bounded parser fuzz smoke             | nightly-sanitizers.yml (`make fuzz-smoke`)                              | Blocks nightly result; review when relevant               |
 | Minimal runtime, link-race & lowering | nightly-extras.yml (daily / manual dispatch)                            | Blocks nightly result; dispatch before same-day cut       |
@@ -900,7 +901,8 @@ waiver parser.
 
 The current [nightly sanitizer workflow](../.github/workflows/nightly-sanitizers.yml)
 executes `make asan`, `make tsan` over the runtime's unit and integration
-tests with every feature, the partitions of `make core-safety`, the
+tests with every feature, the partitions of `make core-safety`, those of
+`make core-races` with a check of the lock order over all of them, the
 `make test-host-safety` and `make test-extern-bytes-safety` integrations, and
 `make fuzz-smoke`. One job builds the compiler and the instrumented runtime for
 the compiled-program suites, which run those files. Every job blocks the nightly result. When that evidence is

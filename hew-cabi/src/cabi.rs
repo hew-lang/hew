@@ -157,7 +157,7 @@ pub unsafe fn cstr_to_string_lossy(ptr: *const c_char) -> String {
 // an owner, [`free_cstring`] releases one owner and frees only at zero, and
 // [`cstring_ensure_unique`] forks a shared string copy-on-write. Memory
 // ordering matches `std::sync::Arc` / `hew-runtime/src/bytes.rs`: retain
-// `fetch_add(Relaxed)`, release `fetch_sub(Release)` then `fence(Acquire)`
+// `fetch_add(Relaxed)`, release `fetch_sub(Release)` then `load(Acquire)`
 // before free. A freshly produced string starts at `rc == 1`.
 //
 // Container string *elements*: `vec<string>` elements are header-aware and
@@ -555,7 +555,7 @@ pub unsafe fn cstring_ensure_unique(data: *mut c_char) -> *mut c_char {
 /// `rc == 1`, so a single release frees it.
 ///
 /// Memory ordering matches `std::sync::Arc` / `hew-runtime/src/bytes.rs`:
-/// `fetch_sub(Release)` then, on the final release, `fence(Acquire)` before
+/// `fetch_sub(Release)` then, on the final release, `load(Acquire)` before
 /// `buf_free`.
 ///
 /// Registry lookup rejects a mis-provenanced or already-retired address before
@@ -583,7 +583,7 @@ pub unsafe fn free_cstring(data: *mut c_char) {
         // SAFETY: abort is always safe to call; it does not return.
         unsafe { libc::abort() };
     };
-    // Release one owner. `fetch_sub(Release)` pairs with the `fence(Acquire)`
+    // Release one owner. `fetch_sub(Release)` pairs with the `load(Acquire)`
     // below exactly like `std::sync::Arc` and `bytes.rs`: every prior write by
     // any owner happens-before the deallocation.
     // SAFETY: data is a live header-aware allocation (validated above).
@@ -594,7 +594,8 @@ pub unsafe fn free_cstring(data: *mut c_char) {
     }
     // Last owner — retire provenance before reclaiming. A second release now
     // fails by registry lookup and never touches freed storage.
-    std::sync::atomic::fence(Ordering::Acquire);
+    // This is a load and not a fence, which ThreadSanitizer does not model.
+    rc.load(Ordering::Acquire);
     if !unregister_cstring_allocation(data, base) {
         eprintln!("hew-cabi: C-string provenance disappeared during final release {data:p}");
         std::process::abort();

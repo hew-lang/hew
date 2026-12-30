@@ -662,7 +662,7 @@ def expected_manifest() -> dict[str, Any]:
                     "classification": (
                         "layout-descriptor"
                         if static and symbol.startswith("hew_layout_")
-                        else "circuit-breaker-constant"
+                        else "runtime-static"
                         if static
                         else classes[symbol]
                     ),

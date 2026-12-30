@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-refused-generator-call-ends-main"
+intent = "A call that a generator of main makes after the request ends main."
+source = "cases/program-end-refused-generator-call-ends-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "1\n2\nmain cleaned up\n"
+exit = 0
+reports = ""

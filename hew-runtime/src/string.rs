@@ -248,45 +248,18 @@ pub unsafe extern "C" fn hew_string_concat(
     result
 }
 
-/// Byte-level substring search using `memchr` for 1–4 byte needles and
-/// `memchr::memmem::find` for longer needles, avoiding two-way searcher setup
-/// on the short delimiters (`:`, ` `, `\r\n`, `\r\n\r\n`) common in parsers.
-#[inline]
+/// Where `needle` first occurs in `haystack`. Delimiters such as `\r\n\r\n`
+/// are found by their first byte, which costs less than preparing a searcher.
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    match needle {
-        [] => Some(0),
-        [b] => memchr::memchr(*b, haystack),
-        [b0, b1] => {
-            if haystack.len() < 2 {
-                return None;
-            }
-            let last = haystack.len() - 1;
-            let mut pos = 0;
-            while let Some(rel) = memchr::memchr(*b0, &haystack[pos..last]) {
-                let idx = pos + rel;
-                if haystack[idx + 1] == *b1 {
-                    return Some(idx);
-                }
-                pos = idx + 1;
-            }
-            None
-        }
-        [b0, rest @ ..] if needle.len() <= 4 => {
-            let Some(last) = haystack.len().checked_sub(needle.len()) else {
-                return None;
-            };
-            let mut pos = 0;
-            while let Some(rel) = memchr::memchr(*b0, &haystack[pos..=last]) {
-                let idx = pos + rel;
-                if haystack[idx + 1..].starts_with(rest) {
-                    return Some(idx);
-                }
-                pos = idx + 1;
-            }
-            None
-        }
-        _ => memchr::memmem::find(haystack, needle),
+    let [first, rest @ ..] = needle else {
+        return Some(0);
+    };
+    if needle.len() > 4 {
+        return memchr::memmem::find(haystack, needle);
     }
+    let starts = haystack.len().checked_sub(rest.len())?;
+    memchr::memchr_iter(*first, &haystack[..starts])
+        .find(|&at| haystack[at + 1..].starts_with(rest))
 }
 
 /// Find the first occurrence of `substr` in `s`. Returns its codepoint offset or -1.
@@ -301,16 +274,9 @@ pub unsafe extern "C" fn hew_string_find(s: *const HewString, substr: *const Hew
     let Some(byte_offset) = find_bytes(bytes, needle) else {
         return -1;
     };
-    // SAFETY: the caller holds a live managed handle; ASCII strings have
-    // identical byte and scalar offsets.
-    let scalar_len = unsafe { string_scalar_len(s) };
-    let scalar = if scalar_len == bytes.len() {
-        byte_offset
-    } else {
-        // SAFETY: a UTF-8 substring search returns a scalar boundary in `s`.
-        unsafe { string_byte_scalar_offset(s, byte_offset) }
-            .unwrap_or_else(|| std::process::abort())
-    };
+    // SAFETY: a UTF-8 substring search returns a scalar boundary in `s`.
+    let scalar = unsafe { string_byte_scalar_offset(s, byte_offset) }
+        .unwrap_or_else(|| std::process::abort());
     i64::try_from(scalar).unwrap_or_else(|_| std::process::abort())
 }
 
@@ -1130,22 +1096,11 @@ pub unsafe extern "C" fn hew_string_find_from(
     };
     // SAFETY: both handles are live borrowed strings; null is empty.
     unsafe {
-        let bytes = string_as_bytes(s);
-        let needle_bytes = string_as_bytes(needle);
-        let scalar_len = string_scalar_len(s);
-        if scalar_len == bytes.len() {
-            if start > bytes.len() {
-                return -1;
-            }
-            let Some(found) = find_bytes(&bytes[start..], needle_bytes) else {
-                return -1;
-            };
-            return i64::try_from(start + found).unwrap_or(-1);
-        }
         let Some(byte_start) = string_scalar_byte_offset(s, start) else {
             return -1;
         };
-        let Some(found) = find_bytes(&bytes[byte_start..], needle_bytes) else {
+        let text = &string_as_bytes(s)[byte_start..];
+        let Some(found) = find_bytes(text, string_as_bytes(needle)) else {
             return -1;
         };
         string_byte_scalar_offset(s, byte_start + found)
@@ -2946,6 +2901,7 @@ mod tests {
 
     #[test]
     fn find_matches_str_find_across_needle_lengths_and_utf8() {
+        let int = |count: usize| i64::try_from(count).expect("short text");
         let haystacks = [
             "",
             "a",
@@ -2987,20 +2943,20 @@ mod tests {
 
                     let expected_find = hay
                         .find(needle)
-                        .map_or(-1, |byte_pos| hay[..byte_pos].chars().count() as i64);
+                        .map_or(-1, |byte_pos| int(hay[..byte_pos].chars().count()));
                     assert_eq!(hew_string_find(hs, ns), expected_find);
 
                     assert_eq!(hew_string_find_from(hs, ns, -1), -1);
-                    assert_eq!(hew_string_find_from(hs, ns, (char_len + 1) as i64), -1);
+                    assert_eq!(hew_string_find_from(hs, ns, int(char_len + 1)), -1);
 
                     for start in 0..=char_len {
                         let byte_start =
                             hay.char_indices().nth(start).map_or(hay.len(), |(b, _)| b);
                         let expected = hay[byte_start..]
                             .find(needle)
-                            .map_or(-1, |rel| hay[..byte_start + rel].chars().count() as i64);
+                            .map_or(-1, |rel| int(hay[..byte_start + rel].chars().count()));
                         assert_eq!(
-                            hew_string_find_from(hs, ns, start as i64),
+                            hew_string_find_from(hs, ns, int(start)),
                             expected,
                             "hay={hay:?} needle={needle:?} start={start}"
                         );

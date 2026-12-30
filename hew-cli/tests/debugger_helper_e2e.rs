@@ -385,17 +385,17 @@ mod lldb {
     #[test]
     fn a_waiting_actor_shows_its_wait_and_its_stack() {
         // The program ticks until both turns are parked.
-        let until_parked = "script [\
-            lldb.debugger.GetSelectedTarget().GetProcess().Continue() \
-            for _ in iter(lambda: (output := lldb.SBCommandReturnObject(), \
-                lldb.debugger.GetCommandInterpreter().HandleCommand('hew-actors', output), \
-                output.GetOutput().count('suspended'))[2] < 2, False)]";
+        let until_parked = "script while (output.Clear(), \
+            lldb.debugger.GetCommandInterpreter().HandleCommand('hew-actors', output), \
+            output.GetOutput().count('suspended'))[2] < 2: \
+            lldb.debugger.GetSelectedTarget().GetProcess().Continue()";
         let transcript = transcript(
             WAITING,
             Debugger::Lldb,
             &[
                 "hew-break tick",
                 "run",
+                "script output = lldb.SBCommandReturnObject()",
                 until_parked,
                 "hew-actors",
                 "hew-actor 1",

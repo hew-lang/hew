@@ -270,8 +270,8 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: macos-15
-      nextest_shards: "[1, 2, 3]"
-      acceptance_shards: "[0, 1]"
+      nextest_shards: "[1, 2, 3, 4]"
+      acceptance_shards: "[0, 1, 2]"
       # Leak-oracle binaries drive macOS leaks(1) with MallocScribble and
       # need entitlements/wall-time hosted runners cannot give (300s
       # timeouts, no failure signal). They are local release evidence and
@@ -302,7 +302,7 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: windows-2022
-      nextest_shards: "[1, 2, 3, 4]"
+      nextest_shards: "[1, 2, 3, 4, 5, 6]"
       acceptance_shards: "[0, 1, 2, 3, 4]"
 
   gate-windows-debugger:

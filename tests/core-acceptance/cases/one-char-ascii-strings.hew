@@ -18,10 +18,11 @@ actor Echo {
     }
 }
 
-// 8 bytes covers only the `i64` reply slot, leaving 0 bytes for heap strings.
+// `held` fills the budget, so any other text that is charged is refused.
 #[max_heap(8)]
 actor ZeroStringBudget {
     receive fn ascii_producers() -> i64 {
+        let held = "1234567" + "8";
         let src = "abc";
         let ch = 'a';
         let digit = 7;
@@ -49,7 +50,7 @@ actor ZeroStringBudget {
             && rep == "q"
             && app == "k"
             && psh == "m";
-        if ok { 1 } else { 0 }
+        if ok && held.len() == 8 { 1 } else { 0 }
     }
 
     receive fn non_ascii_traps() -> i64 {

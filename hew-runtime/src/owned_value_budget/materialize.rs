@@ -406,22 +406,20 @@ pub unsafe extern "C" fn hew_budget_string_literal(
     out: *mut *mut hew_cabi::string::HewString,
 ) -> i32 {
     // SAFETY: the caller retains its optional invocation through publication.
-    let Some(owner) = (unsafe { invocation_owner(state) }) else {
+    let owner = unsafe { invocation_owner(state) };
+    // Shared text is charged to nobody.
+    let Some(owner) = owner.filter(|_| {
+        // SAFETY: non-null `data` is readable for `len` bytes per caller contract.
+        data.is_null()
+            || hew_cabi::string::string_shared(unsafe {
+                core::slice::from_raw_parts(data, len as usize)
+            })
+            .is_none()
+    }) else {
         // SAFETY: forwarded literal and output obligations.
         unsafe { crate::string::hew_string_literal_new(data, len, out) };
         return 0;
     };
-    // SAFETY: non-null `data` is readable for `len` bytes per caller contract.
-    let shared = !data.is_null()
-        && hew_cabi::string::string_shared(unsafe {
-            core::slice::from_raw_parts(data, len as usize)
-        })
-        .is_some();
-    if shared {
-        // SAFETY: forwarded literal and output obligations.
-        unsafe { crate::string::hew_string_literal_new(data, len, out) };
-        return 0;
-    }
     // SAFETY: a literal has no typed inputs to keep live.
     let permit = match unsafe { MaterializationPermit::prepare(owner, u64::from(len), &[]) } {
         Ok(permit) => permit,

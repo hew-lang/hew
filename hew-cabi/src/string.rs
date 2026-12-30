@@ -461,12 +461,15 @@ pub unsafe fn string_join(parts: &[*const HewString], sep: *const HewString) -> 
         return core::ptr::null_mut();
     }
     if total_bytes == 1 {
-        let shared = parts
-            .iter()
-            // SAFETY: all part handles are live managed strings per contract.
-            .find_map(|&part| string_shared(unsafe { string_as_bytes(part) }))
-            .or_else(|| string_shared(sep_bytes));
-        return shared.unwrap_or_else(|| std::process::abort());
+        // One of the inputs is that byte, and the others are empty.
+        let inputs = parts.iter().copied().chain([sep]);
+        for input in inputs {
+            // SAFETY: every input is null or a live managed handle.
+            let bytes = unsafe { string_as_bytes(input) };
+            if let Some(shared) = string_shared(bytes) {
+                return shared;
+            }
+        }
     }
 
     let indexed = total_scalars != total_bytes;

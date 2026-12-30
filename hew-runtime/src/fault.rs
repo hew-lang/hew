@@ -991,31 +991,7 @@ pub unsafe extern "C" fn hew_fault_take_message(fault: *mut HewFault) -> *mut He
     // Recovery settles the fault: its cleanup window closes before the
     // recovery value is charged, so the recovery body runs under the limit.
     drop(fault);
-    if text.is_empty() {
-        return std::ptr::null_mut();
-    }
-    if let Some(shared) = hew_cabi::string::string_shared(text.as_bytes()) {
-        return shared;
-    }
-    let reservation = if let Some(owner) = crate::owned_value_budget::current_owner() {
-        let Ok(reservation) = owner.reserve_new(text.len() as u64) else {
-            return std::ptr::null_mut();
-        };
-        Some(reservation)
-    } else {
-        None
-    };
-    let Some(message) = hew_cabi::string::string_try_from_str(&text) else {
-        return std::ptr::null_mut();
-    };
-    if let Some(reservation) = reservation {
-        reservation.commit(&[crate::owned_value_budget::ManagedStorage {
-            identity: message as usize,
-            // SAFETY: this function owns the freshly allocated string.
-            bytes: unsafe { hew_cabi::string::string_payload_capacity(message) } as u64,
-        }]);
-    }
-    message
+    crate::owned_value_budget::charged_string(&text).unwrap_or(std::ptr::null_mut())
 }
 
 /// Release one fault owner. Null is accepted for an empty fault output slot.

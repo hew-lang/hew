@@ -37,6 +37,32 @@ pub use account::{
 use account::{Ledger, Retention};
 pub use budget_limit::CLEANUP_RESERVE_BYTES;
 
+/// Build text the running code will own, charged to its account. Empty and
+/// shared text is free. `None` when the account refuses it or memory runs out.
+pub(crate) fn charged_string(text: &str) -> Option<*mut hew_cabi::string::HewString> {
+    use hew_cabi::string::{string_payload_capacity, string_shared, string_try_from_str};
+
+    if text.is_empty() {
+        return Some(std::ptr::null_mut());
+    }
+    if let Some(shared) = string_shared(text.as_bytes()) {
+        return Some(shared);
+    }
+    let reservation = current_owner()
+        .map(|owner| owner.reserve_new(text.len() as u64))
+        .transpose()
+        .ok()?;
+    let string = string_try_from_str(text)?;
+    if let Some(reservation) = reservation {
+        reservation.commit(&[ManagedStorage {
+            identity: string as usize,
+            // SAFETY: this function owns the freshly allocated string.
+            bytes: unsafe { string_payload_capacity(string) } as u64,
+        }]);
+    }
+    Some(string)
+}
+
 /// Borrow the current invocation's retained account, including independently
 /// scheduled scoped tasks, before falling back to its actor incarnation.
 #[must_use]

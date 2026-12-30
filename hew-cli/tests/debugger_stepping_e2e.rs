@@ -41,14 +41,15 @@ fn apply(f: fn(i64) -> i64, n: i64) -> i64 {
 
 fn main() {
     let ledger = spawn Ledger;
-    let _ = ledger.record("tea", 3);
-    let _ = ledger.record("milk", 4);
+    let first = ledger.record("tea", 3);
+    let second = ledger.record("milk", 4);
     let base = 100;
     let shift = |n: i64| -> i64 {
         let moved = n + base;
         moved
     };
     println(apply(shift, 5));
+    println(f"{first:?} {second:?}");
 }
 "#;
 
@@ -171,6 +172,23 @@ fn a_handler_shows_its_actor_fields() {
         .map(|(_, value)| value)
         .collect();
     assert_eq!(totals, ["3", "7"], "{transcript}");
+}
+
+/// Each result is stored after its call has suspended `main`, so the store
+/// opens a block of its own.
+#[test]
+fn a_local_holds_its_value_on_the_next_line() {
+    for (stop, local) in [("let second =", "first"), ("let base =", "second")] {
+        let transcript = session(stop, &["LOCALS"]);
+        let shown = transcript
+            .lines()
+            .find(|line| line.contains(&format!("{local} = ")))
+            .unwrap_or_else(|| panic!("no `{local}` at `{stop}`:\n{transcript}"));
+        assert!(
+            !shown.contains("optimized out") && !shown.contains("not available"),
+            "`{local}` has no value at `{stop}`:\n{transcript}"
+        );
+    }
 }
 
 #[test]

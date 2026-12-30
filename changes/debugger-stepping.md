@@ -7,3 +7,5 @@
   steps onto the next handler's declaration.
 - A breakpoint on the first line of a handler is one location, and the resumed
   part of a function that waits is named after the function.
+- A local that holds the result of a call that waits shows its value from the
+  next line on, not one line later.

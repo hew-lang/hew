@@ -1951,6 +1951,9 @@ pub struct PhysicalDebugFunction {
     /// Source byte of each physical op, by block and index within the block.
     /// Sparse: an op lowered from a synthesized operation has no source point.
     pub sites: BTreeMap<(BlockId, u32), PhysicalDebugSite>,
+    /// Source byte of the last value the body returns, where a refused reply
+    /// is located. A debugger stops at the closing brace instead.
+    pub returned: Option<u32>,
 }
 
 /// One position in the body's file and its lexical block, if any.

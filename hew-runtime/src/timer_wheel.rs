@@ -100,6 +100,7 @@ const L0_BITS: u32 = 8;
 const L1_BITS: u32 = 6;
 const L0_SIZE: usize = 1 << L0_BITS; // 256
 const L1_SIZE: usize = 1 << L1_BITS; // 64
+const L0_WORDS: usize = L0_SIZE / 64; // 4
 const L0_MS: u64 = 1;
 const L1_MS: u64 = (L0_SIZE as u64) * L0_MS; // 256
 const MAX_MS: u64 = (L1_SIZE as u64) * L1_MS; // 16384
@@ -123,6 +124,8 @@ struct WheelInner {
     live: Live,
     l0: [*mut HewTimerEntry; L0_SIZE],
     l1: [*mut HewTimerEntry; L1_SIZE],
+    l0_nonempty: [u64; L0_WORDS],
+    l1_nonempty: u64,
     overflow: *mut HewTimerEntry,
     current_ms: u64,
     current_fraction_ns: u32,
@@ -178,6 +181,7 @@ fn insert_entry(w: &mut WheelInner, entry: *mut HewTimerEntry) {
         Bucket::Overflow
     };
     entry::prepend(w.head(bucket), entry, bucket);
+    w.set_bucket_nonempty(bucket);
 }
 
 impl WheelInner {
@@ -189,8 +193,41 @@ impl WheelInner {
         }
     }
 
+    #[inline]
+    fn set_bucket_nonempty(&mut self, bucket: Bucket) {
+        match bucket {
+            Bucket::Near(i) => self.l0_nonempty[i >> 6] |= 1u64 << (i & 63),
+            Bucket::Far(i) => self.l1_nonempty |= 1u64 << i,
+            Bucket::Overflow => {}
+        }
+    }
+
+    #[inline]
+    fn sync_bucket_bit(&mut self, bucket: Bucket) {
+        match bucket {
+            Bucket::Near(i) => {
+                let mask = 1u64 << (i & 63);
+                if self.l0[i].is_null() {
+                    self.l0_nonempty[i >> 6] &= !mask;
+                } else {
+                    self.l0_nonempty[i >> 6] |= mask;
+                }
+            }
+            Bucket::Far(i) => {
+                let mask = 1u64 << i;
+                if self.l1[i].is_null() {
+                    self.l1_nonempty &= !mask;
+                } else {
+                    self.l1_nonempty |= mask;
+                }
+            }
+            Bucket::Overflow => {}
+        }
+    }
+
     fn collect(&mut self, slot: usize, now: Deadline, expired: &mut Vec<ExpiredEntry>) {
         collect_expired_entries_at(&mut self.l0[slot], now, expired, &mut self.live);
+        self.sync_bucket_bit(Bucket::Near(slot));
     }
 }
 
@@ -199,6 +236,7 @@ fn cascade_l1_to_l0(w: &mut WheelInner) {
     let l1_slot = (w.current_ms / L1_MS) as usize & (L1_SIZE - 1);
     let mut entry = w.l1[l1_slot];
     w.l1[l1_slot] = ptr::null_mut();
+    w.l1_nonempty &= !(1u64 << l1_slot);
 
     while !entry.is_null() {
         // SAFETY: entry is a valid node formerly in the L1 slot.
@@ -231,17 +269,25 @@ fn mark_entry_cancelled(w: &WheelInner, entry: *mut HewTimerEntry, generation: u
 }
 
 fn remove_entry(w: &mut WheelInner, entry: *mut HewTimerEntry, generation: u64) -> *mut c_void {
-    remove_entry_from_list(
-        |bucket| match bucket {
-            Bucket::Near(i) => &mut w.l0[i],
-            Bucket::Far(i) => &mut w.l1[i],
-            Bucket::Overflow => &mut w.overflow,
+    let mut touched = None;
+    let removed = remove_entry_from_list(
+        |bucket| {
+            touched = Some(bucket);
+            match bucket {
+                Bucket::Near(i) => &mut w.l0[i],
+                Bucket::Far(i) => &mut w.l1[i],
+                Bucket::Overflow => &mut w.overflow,
+            }
         },
         &mut w.live,
         entry,
         generation,
     )
-    .unwrap_or_default()
+    .unwrap_or_default();
+    if let Some(bucket) = touched {
+        w.sync_bucket_bit(bucket);
+    }
+    removed
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +307,8 @@ pub unsafe extern "C" fn hew_timer_wheel_new() -> *mut HewTimerWheel {
             live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
+            l0_nonempty: [0; L0_WORDS],
+            l1_nonempty: 0,
             overflow: ptr::null_mut(),
             current_ms: now,
             current_fraction_ns: 0,
@@ -292,6 +340,8 @@ pub unsafe extern "C" fn hew_timer_wheel_free(tw: *mut HewTimerWheel) {
         free_entry_list(*slot);
         *slot = ptr::null_mut();
     }
+    w.l0_nonempty = [0; L0_WORDS];
+    w.l1_nonempty = 0;
     free_entry_list(w.overflow);
     w.overflow = ptr::null_mut();
     // Mutex + Box dropped automatically.
@@ -347,6 +397,8 @@ fn advance_large_gap(w: &mut WheelInner, now: Deadline, expired: &mut Vec<Expire
     for slot in &mut w.l1 {
         take(std::mem::replace(slot, ptr::null_mut()));
     }
+    w.l0_nonempty = [0; L0_WORDS];
+    w.l1_nonempty = 0;
     take(std::mem::replace(&mut w.overflow, ptr::null_mut()));
     w.current_ms = now.millis;
     for entry in entries {
@@ -665,6 +717,62 @@ fn list_earliest(mut entry: *mut HewTimerEntry) -> Option<Deadline> {
     earliest
 }
 
+/// Earliest live deadline in L0, visiting only occupied slots in circular
+/// time order starting at `start`.
+fn earliest_in_l0(w: &WheelInner, start: usize) -> Option<Deadline> {
+    if (w.l0_nonempty[0] | w.l0_nonempty[1] | w.l0_nonempty[2] | w.l0_nonempty[3]) == 0 {
+        return None;
+    }
+    let start_word = start >> 6;
+    let start_bit = start & 63;
+    let scan_word = |word_idx: usize, mut bits: u64| -> Option<Deadline> {
+        let base = word_idx << 6;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            if let Some(deadline) = list_earliest(w.l0[base + bit]) {
+                return Some(deadline);
+            }
+            bits &= bits - 1;
+        }
+        None
+    };
+    if let Some(deadline) = scan_word(start_word, w.l0_nonempty[start_word] & (!0u64 << start_bit))
+    {
+        return Some(deadline);
+    }
+    for step in 1..L0_WORDS {
+        let word_idx = (start_word + step) & (L0_WORDS - 1);
+        if let Some(deadline) = scan_word(word_idx, w.l0_nonempty[word_idx]) {
+            return Some(deadline);
+        }
+    }
+    if start_bit != 0 {
+        let low_mask = (1u64 << start_bit) - 1;
+        if let Some(deadline) = scan_word(start_word, w.l0_nonempty[start_word] & low_mask) {
+            return Some(deadline);
+        }
+    }
+    None
+}
+
+/// Earliest live deadline in L1, visiting only occupied slots in circular
+/// time order starting at `start`.
+fn earliest_in_l1(w: &WheelInner, start: usize) -> Option<Deadline> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "start is masked to L1_SIZE (64), which fits in u32"
+    )]
+    let mut bits = w.l1_nonempty.rotate_right(start as u32);
+    while bits != 0 {
+        let offset = bits.trailing_zeros() as usize;
+        if let Some(deadline) = list_earliest(w.l1[(start + offset) & (L1_SIZE - 1)]) {
+            return Some(deadline);
+        }
+        bits &= bits - 1;
+    }
+    None
+}
+
 /// The earliest live deadline. Within one level the slots cover consecutive,
 /// non-overlapping ranges, so visiting them in time order from the cursor
 /// finds that level's earliest entry; entries left in a slot the cursor has
@@ -677,14 +785,12 @@ fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
         reason = "masked to the level size, which fits in usize"
     )]
     let l0_start = (w.current_ms / L0_MS) as usize & (L0_SIZE - 1);
-    let l0 =
-        (0..L0_SIZE).find_map(|offset| list_earliest(w.l0[(l0_start + offset) & (L0_SIZE - 1)]));
+    let l0 = earliest_in_l0(w, l0_start);
     // The current L1 bucket was already cascaded. A newly inserted entry
     // there belongs to the next rotation, so visit that bucket last. Starting
     // there can hide a nearer deadline after a large-gap re-bucket.
     let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);
-    let l1 =
-        (0..L1_SIZE).find_map(|offset| list_earliest(w.l1[(l1_start + offset) & (L1_SIZE - 1)]));
+    let l1 = earliest_in_l1(w, l1_start);
     let overflow = list_earliest(w.overflow);
     [l0, l1, overflow].into_iter().flatten().min()
 }
@@ -915,6 +1021,8 @@ mod tests {
             live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
+            l0_nonempty: [0; L0_WORDS],
+            l1_nonempty: 0,
             overflow: ptr::null_mut(),
             current_ms,
             current_fraction_ns: 0,
@@ -1375,6 +1483,50 @@ mod tests {
                     )
                     .is_null());
                 }
+            }
+        }
+
+        #[test]
+        fn earliest_skips_cancelled_slots_across_word_and_level_wrap() {
+            // SAFETY: all handles belong to this isolated wheel.
+            unsafe {
+                let wheel = hew_timer_wheel_new();
+                let mut count = AtomicI32::new(0);
+                let data = std::ptr::from_ref(&count).cast_mut().cast();
+                // Move cursor near the end of word 2 (slot 190) so L0 scans wrap
+                // across words 2 -> 3 -> 0 -> 1 -> 2 and L1 wraps across 63 -> 0.
+                let base_ms = timer_wheel_cursor_ms(wheel);
+                let start_ms = ((base_ms / 16_384) + 1) * 16_384 + 63 * 256 + 190;
+                timer_wheel_tick_to(wheel, start_ms);
+
+                // Earlier L0 slot (word 3) cancelled in place, live L0 wraps into word 1.
+                let c_l0 = timer_wheel_schedule_at_handle(wheel, start_ms + 20, test_cb, data);
+                let live_l0 = timer_wheel_schedule_at_handle(wheel, start_ms + 180, test_cb, data);
+                hew_timer_wheel_cancel(wheel, c_l0.entry, c_l0.generation);
+                assert_eq!(
+                    timer_wheel_next_deadline(wheel),
+                    Some(Deadline::from_millis(start_ms + 180))
+                );
+
+                // Removing the live L0 entry falls through to a live L1 entry past a
+                // cancelled earlier L1 slot wrapping across L1 slot 63 -> 0 -> 2.
+                let c_l1 = timer_wheel_schedule_at_handle(wheel, start_ms + 400, test_cb, data);
+                let live_l1 = timer_wheel_schedule_at_handle(wheel, start_ms + 900, test_cb, data);
+                hew_timer_wheel_cancel(wheel, c_l1.entry, c_l1.generation);
+                assert!(
+                    !hew_timer_wheel_remove(wheel, live_l0.entry, live_l0.generation).is_null()
+                );
+                assert_eq!(
+                    timer_wheel_next_deadline(wheel),
+                    Some(Deadline::from_millis(start_ms + 900))
+                );
+
+                assert!(
+                    !hew_timer_wheel_remove(wheel, live_l1.entry, live_l1.generation).is_null()
+                );
+                assert_eq!(timer_wheel_next_deadline(wheel), None);
+                hew_timer_wheel_free(wheel);
+                let _ = count.get_mut();
             }
         }
 

@@ -1,4 +1,5 @@
 ### Changed
 
-- Waiting for I/O and timers no longer clears a buffer first. A small HTTP
-  service runs 3 to 6% fewer instructions per request.
+- Waiting for I/O and timers no longer clears a buffer first. Requests to a
+  small HTTP service that wait for a socket or a timer run 2 to 6% fewer
+  instructions.

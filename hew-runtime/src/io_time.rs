@@ -208,7 +208,7 @@ mod platform {
                         MAX_EVENTS as c_int,
                         spec_ptr,
                         std::ptr::null::<libc::sigset_t>(),
-                        8,
+                        8usize,
                     )
                 } as c_int;
                 if count < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {

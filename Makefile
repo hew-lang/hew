@@ -1450,7 +1450,7 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 
 .PHONY: nextest-archive nextest-plan-inventory test-weighted
 # The programs that the archive holds, as a nextest filterset without tests.
-NEXTEST_ARCHIVE_PROGRAMS ?= not package(hew-wasm)
+NEXTEST_ARCHIVE_PROGRAMS ?= not (package(hew-wasm) - kind(lib))
 nextest-archive:
 	@mkdir -p "$(CARGO_TARGET_ROOT)"
 	$(TEST_RUN_ENV) cargo nextest archive $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_ARCHIVE_PROGRAMS)' --archive-file "$(NEXTEST_ARCHIVE)"

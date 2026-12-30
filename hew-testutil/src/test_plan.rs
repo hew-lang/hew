@@ -504,6 +504,7 @@ impl Plan {
     /// The test programs to hand to the test jobs. The programs that they start
     /// come with the compiler, or with the tests of their own crate. Nextest cannot choose what
     /// it archives by test name, so this leaves out the exclusions by test.
+    /// The integration tests of hew-wasm need Node, and have jobs of their own.
     #[must_use]
     pub fn archive(&self) -> String {
         let mut programs = if self.full {
@@ -516,7 +517,7 @@ impl Plan {
         if self.runs(WasmHost) {
             programs.push_str(" | binary_id(hew-cli::wasi_run_e2e)");
         }
-        format!("({programs}) - package(hew-wasm)")
+        format!("({programs}) - (package(hew-wasm) - kind(lib))")
     }
 }
 
@@ -704,14 +705,25 @@ mod tests {
     }
 
     #[test]
+    fn a_checker_change_runs_the_browser_package_s_own_tests() {
+        let plan = Plan::for_paths(["hew-types/src/check/mod.rs"]);
+        // They read the checker's results, and hew-wasm depends on hew-types.
+        assert!(plan.nextest().unwrap().contains("rdeps(hew-types)"));
+        assert!(plan
+            .archive()
+            .ends_with(" - (package(hew-wasm) - kind(lib))"));
+        assert!(!plan.runs(Playground));
+    }
+
+    #[test]
     fn the_archive_holds_every_selected_program() {
         assert_eq!(
             Plan::for_paths(["hew-cli/tests/await_e2e.rs"]).archive(),
-            "((binary_id(hew-cli::await_e2e))) - package(hew-wasm)"
+            "((binary_id(hew-cli::await_e2e))) - (package(hew-wasm) - kind(lib))"
         );
         assert_eq!(
             Plan::for_paths(["hew-wasm-host/index.js"]).archive(),
-            "(none() | binary_id(hew-cli::wasi_run_e2e)) - package(hew-wasm)"
+            "(none() | binary_id(hew-cli::wasi_run_e2e)) - (package(hew-wasm) - kind(lib))"
         );
     }
 

@@ -46,6 +46,8 @@ fn wheel_registration_preserves_generation_and_deadline() {
             live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
+            l0_occupied: Occupied::EMPTY,
+            l1_occupied: Occupied::EMPTY,
             overflow: ptr::null_mut(),
             current_ms: cursor,
             current_fraction_ns: 0,

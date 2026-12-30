@@ -1209,7 +1209,11 @@ impl Checker {
         self.task_scope_depth = prev_task_scope_depth;
         self.in_generator = prev_in_generator;
         self.pop_scope_with_cleanup();
-        if self.in_lambda_actor_body {
+        let reaches_end = self
+            .expr_types
+            .get(&SpanKey::in_module(&body.1, self.current_module_idx))
+            .is_none_or(|ty| !Self::arm_skips_join(ty));
+        if self.in_lambda_actor_body && reaches_end {
             self.report_actor_state_holes(None);
         }
         self.in_lambda_actor_body = prev_in_lambda_actor_body;

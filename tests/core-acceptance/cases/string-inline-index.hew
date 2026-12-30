@@ -1,0 +1,140 @@
+// Inline ASCII string character indexing (`s[i]` and `s.get(i)`):
+// - Empty text, ASCII text, and multi-byte UTF-8 text
+// - First and last index, one past the end, and negative indexes
+// - Exact IndexOutOfBounds faults (index, scalar length, source position) and .None
+// - Text changing while a loop runs (ASCII growth, ASCII -> multi-byte, empty)
+// - #[max_heap] actors reading ASCII and multi-byte strings without altering heap accounting
+
+actor BoundsProbe {
+    receive fn at(text: string, idx: i64) -> char {
+        text[idx]
+    }
+}
+
+#[max_heap(96)]
+actor BudgetReader {
+    receive fn scan_ascii(n: i64) -> string {
+        var s = "ab";
+        var out = "";
+        for i in 0..n {
+            if i == 1 {
+                s += "cd";
+            }
+            let c = s[i];
+            let g = s.get(i).expect("in bounds");
+            assert(c == g);
+            out.push(c);
+        }
+        assert(s.get(-1).is_none());
+        assert(s.get(s.len()).is_none());
+        out
+    }
+
+    receive fn scan_utf8() -> string {
+        let s = "h\u{00E9}\u{1F30D}!";
+        let c0 = s[0];
+        let c1 = s[1];
+        let c2 = s[2];
+        let c3 = s[3];
+        assert(s.get(0) == .Some(c0));
+        assert(s.get(1) == .Some(c1));
+        assert(s.get(2) == .Some(c2));
+        assert(s.get(3) == .Some(c3));
+        assert(s.get(4).is_none());
+        assert(s.get(-1).is_none());
+        f"{c0}:{c1}:{c2}:{c3}"
+    }
+}
+
+fn check_empty_and_ascii() {
+    let empty = "";
+    assert(empty.get(0).is_none());
+    assert(empty.get(-1).is_none());
+    assert(empty.get(1).is_none());
+    let ascii = "Hello!";
+    assert(ascii[0] == 'H');
+    assert(ascii[5] == '!');
+    assert(ascii.get(0) == .Some('H'));
+    assert(ascii.get(5) == .Some('!'));
+    assert(ascii.get(6).is_none());
+    assert(ascii.get(-1).is_none());
+    println(f"ascii={ascii[0]}{ascii[5]}");
+}
+
+fn check_multibyte() {
+    // 4 scalars, 8 UTF-8 bytes: 'a' (1), 'é' (2), '🌍' (4), 'z' (1)
+    let text = "a\u{00E9}\u{1F30D}z";
+    assert(text.len() == 4);
+    assert(text[0] == 'a');
+    assert(text[1] == '\u{00E9}');
+    assert(text[2] == '\u{1F30D}');
+    assert(text[3] == 'z');
+    assert(text.get(0) == .Some('a'));
+    assert(text.get(1) == .Some('\u{00E9}'));
+    assert(text.get(2) == .Some('\u{1F30D}'));
+    assert(text.get(3) == .Some('z'));
+    assert(text.get(4).is_none());
+    assert(text.get(-1).is_none());
+    println(f"utf8={text[0]}:{text[1]}:{text[2]}:{text[3]}");
+}
+
+fn check_mutating_loop() {
+    // Starts ASCII, grows ASCII, switches to multi-byte mid-loop, then empties.
+    var s = "ab";
+    var seen = "";
+    var i = 0;
+    while i < 6 {
+        let g = s.get(i);
+        match g {
+            .Some(ch) => {
+                assert(s[i] == ch);
+                seen.push(ch);
+            }
+            .None => seen.push('?'),
+        }
+        if i == 0 {
+            s += "cd";
+        } else if i == 2 {
+            s += "\u{00E9}\u{1F30D}";
+        } else if i == 4 {
+            s = "";
+        }
+        i += 1;
+    }
+    println(f"loop={seen}");
+}
+
+fn check_bounds_faults() {
+    let cases = [
+        ("empty_0", "", 0),
+        ("empty_neg", "", -1),
+        ("ascii_past", "abc", 3),
+        ("ascii_neg", "abc", -1),
+        ("utf8_past", "a\u{00E9}\u{1F30D}z", 4),
+        ("utf8_neg", "a\u{00E9}\u{1F30D}z", -1),
+    ];
+    for (label, text, idx) in cases {
+        let probe = spawn BoundsProbe;
+        match probe.at(text, idx) {
+            .Err(.Trapped(info)) => println(f"{label}={info.kind:?}:{info.message}"),
+            _ => panic(f"expected trap for {label}"),
+        }
+    }
+}
+
+fn check_max_heap_actor() {
+    let reader = spawn BudgetReader;
+    let a = reader.scan_ascii(4).expect("scan_ascii");
+    let u = reader.scan_utf8().expect("scan_utf8");
+    println(f"budget={a}|{u}");
+    stop(reader);
+    stopped(reader);
+}
+
+fn main() {
+    check_empty_and_ascii();
+    check_multibyte();
+    check_mutating_loop();
+    check_max_heap_actor();
+    check_bounds_faults();
+}

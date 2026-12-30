@@ -578,12 +578,233 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         Ok(value.into_int_value())
     }
 
+    /// Load `(byte_len, scalar_len)` from a non-null `HewStringHeader`.
+    fn string_header_lengths(
+        &self,
+        text_ptr: PointerValue<'ctx>,
+    ) -> CodegenResult<(
+        inkwell::values::IntValue<'ctx>,
+        inkwell::values::IntValue<'ctx>,
+    )> {
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let header_ty = runtime_abi::string_header::RECORD.llvm_type(self.ctx, self.target_data);
+        let byte_slot = self
+            .builder
+            .build_struct_gep(
+                header_ty,
+                text_ptr,
+                runtime_abi::string_header::BYTE_LEN,
+                "string.byte_len.slot",
+            )
+            .llvm_ctx("address string byte length")?;
+        let byte_len = self
+            .builder
+            .build_load(word, byte_slot, "string.byte_len")
+            .llvm_ctx("load string byte length")?
+            .into_int_value();
+        let scalar_slot = self
+            .builder
+            .build_struct_gep(
+                header_ty,
+                text_ptr,
+                runtime_abi::string_header::SCALAR_LEN,
+                "string.scalar_len.slot",
+            )
+            .llvm_ctx("address string scalar length")?;
+        let scalar_len = self
+            .builder
+            .build_load(word, scalar_slot, "string.scalar_len")
+            .llvm_ctx("load string scalar length")?
+            .into_int_value();
+        Ok((byte_len, scalar_len))
+    }
+
+    /// Read one checked Unicode scalar from a non-null `HewString` whose
+    /// `index_value` has already been verified in `0..scalar_len`.
+    /// When `byte_len == scalar_len`, every scalar is a single ASCII byte
+    /// directly after `HewStringHeader`; otherwise call `fallback_symbol`.
+    fn emit_string_char_checked(
+        &self,
+        text_ptr: PointerValue<'ctx>,
+        byte_len: inkwell::values::IntValue<'ctx>,
+        scalar_len: inkwell::values::IntValue<'ctx>,
+        index_value: inkwell::values::IntValue<'ctx>,
+        fallback_symbol: &str,
+    ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let i8_ty = self.ctx.i8_type();
+        let i32_ty = self.ctx.i32_type();
+        let header_ty = runtime_abi::string_header::RECORD.llvm_type(self.ctx, self.target_data);
+        let is_ascii = self
+            .builder
+            .build_int_compare(IntPredicate::EQ, byte_len, scalar_len, "string.is_ascii")
+            .llvm_ctx("test ASCII string fast path")?;
+        let ascii_bb = self.ctx.append_basic_block(self.value, "string.char.ascii");
+        let utf8_bb = self.ctx.append_basic_block(self.value, "string.char.utf8");
+        let done_bb = self.ctx.append_basic_block(self.value, "string.char.done");
+        let branch = self
+            .builder
+            .build_conditional_branch(is_ascii, ascii_bb, utf8_bb)
+            .llvm_ctx("select ASCII or UTF-8 string index")?;
+        attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
+
+        self.builder.position_at_end(ascii_bb);
+        // SAFETY: `text_ptr` is a live non-null `HewString` allocation whose
+        // UTF-8 payload starts immediately after `HewStringHeader`, and
+        // `index_value < scalar_len == byte_len`.
+        let byte_ptr = unsafe {
+            let data = self
+                .builder
+                .build_in_bounds_gep(
+                    header_ty,
+                    text_ptr,
+                    &[word.const_int(1, false)],
+                    "string.data",
+                )
+                .llvm_ctx("address string payload bytes")?;
+            let word_index = self
+                .builder
+                .build_int_truncate_or_bit_cast(index_value, word, "string.byte.index")
+                .llvm_ctx("narrow checked string index to target word")?;
+            self.builder
+                .build_in_bounds_gep(i8_ty, data, &[word_index], "string.byte.slot")
+                .llvm_ctx("address checked ASCII byte")?
+        };
+        let byte = self
+            .builder
+            .build_load(i8_ty, byte_ptr, "string.byte")
+            .llvm_ctx("load checked ASCII byte")?
+            .into_int_value();
+        let ascii_scalar = self
+            .builder
+            .build_int_z_extend(byte, i32_ty, "string.ascii.char")
+            .llvm_ctx("widen ASCII byte to char")?;
+        let ascii_end = self.builder.get_insert_block().ok_or_else(|| {
+            CodegenError::FailClosed("ASCII string read has no insertion block".into())
+        })?;
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .llvm_ctx("finish ASCII string read")?;
+
+        self.builder.position_at_end(utf8_bb);
+        let function = get_or_declare_external(
+            self.llvm,
+            fallback_symbol,
+            i32_ty.fn_type(
+                &[
+                    self.ctx.ptr_type(AddressSpace::default()).into(),
+                    self.ctx.i64_type().into(),
+                ],
+                false,
+            ),
+        )?;
+        let utf8_scalar = self
+            .runtime_call_value(
+                function,
+                &[text_ptr.into(), index_value.into()],
+                "string.utf8.char",
+            )?
+            .into_int_value();
+        let utf8_end = self.builder.get_insert_block().ok_or_else(|| {
+            CodegenError::FailClosed("UTF-8 string read has no insertion block".into())
+        })?;
+        self.builder
+            .build_unconditional_branch(done_bb)
+            .llvm_ctx("finish UTF-8 string read")?;
+
+        self.builder.position_at_end(done_bb);
+        let scalar = self
+            .builder
+            .build_phi(i32_ty, "string.char")
+            .llvm_ctx("merge string character result")?;
+        scalar.add_incoming(&[(&ascii_scalar, ascii_end), (&utf8_scalar, utf8_end)]);
+        Ok(scalar.as_basic_value().into_int_value())
+    }
+
+    /// `s.get(i)` — optional codepoint read on `string`. Inlines the null,
+    /// bounds and single-byte ASCII load; multi-byte strings keep calling
+    /// `hew_string_get`.
+    pub(super) fn emit_string_get(
+        &self,
+        text: StorageId,
+        index: StorageId,
+        destination: PointerValue<'ctx>,
+        option: PhysicalVariantId,
+    ) -> CodegenResult<()> {
+        let i64_ty = self.ctx.i64_type();
+        let text_ptr = self.load(text, "string.get.text")?.into_pointer_value();
+        let index_value = self.load(index, "string.get.index")?.into_int_value();
+        let is_null = self
+            .builder
+            .build_is_null(text_ptr, "string.get.is_null")
+            .llvm_ctx("check empty string")?;
+        let nonnull = self
+            .ctx
+            .append_basic_block(self.value, "string.get.nonnull");
+        let in_bounds_bb = self
+            .ctx
+            .append_basic_block(self.value, "string.get.in_bounds");
+        let absent = self.ctx.append_basic_block(self.value, "string.get.absent");
+        let complete = self
+            .ctx
+            .append_basic_block(self.value, "string.get.complete");
+        let null_branch = self
+            .builder
+            .build_conditional_branch(is_null, absent, nonnull)
+            .llvm_ctx("branch on empty string")?;
+        attach_branch_weights(self.ctx, null_branch, 1, 1 << 12)?;
+
+        self.builder.position_at_end(nonnull);
+        let (byte_len, scalar_len) = self.string_header_lengths(text_ptr)?;
+        let len64 = self
+            .builder
+            .build_int_z_extend_or_bit_cast(scalar_len, i64_ty, "string.get.len")
+            .llvm_ctx("widen string scalar length")?;
+        // Unsigned comparison also rejects every negative signed index.
+        let in_bounds = self
+            .builder
+            .build_int_compare(
+                IntPredicate::ULT,
+                index_value,
+                len64,
+                "string.get.in_bounds",
+            )
+            .llvm_ctx("check string get bounds")?;
+        let bounds_branch = self
+            .builder
+            .build_conditional_branch(in_bounds, in_bounds_bb, absent)
+            .llvm_ctx("branch on string get bounds")?;
+        attach_branch_weights(self.ctx, bounds_branch, 1 << 12, 1)?;
+
+        self.builder.position_at_end(in_bounds_bb);
+        let scalar = self.emit_string_char_checked(
+            text_ptr,
+            byte_len,
+            scalar_len,
+            index_value,
+            "hew_string_get",
+        )?;
+        self.write_variant_value(destination, 0, &[scalar.into()], option)?;
+        self.builder
+            .build_unconditional_branch(complete)
+            .llvm_ctx("finish string get hit")?;
+
+        self.builder.position_at_end(absent);
+        self.write_variant_value(destination, 1, &[], option)?;
+        self.builder
+            .build_unconditional_branch(complete)
+            .llvm_ctx("finish string get miss")?;
+
+        self.builder.position_at_end(complete);
+        Ok(())
+    }
+
     /// `s[i]` — codepoint index on `string`. MIR proves the bounds check
     /// here (mirrors [`Self::emit_bytes_index`]) so a violation reports
     /// through the canonical `Trap { IndexOutOfBounds }` edge rather than
-    /// the runtime's own internal abort path. `hew_string_index` still
-    /// carries its own defense-in-depth check, but the codegen guard below
-    /// means it can never observe an out-of-range offset in practice.
+    /// the runtime's own internal abort path. ASCII strings load the byte
+    /// directly after `HewStringHeader`; multi-byte strings call
+    /// `hew_string_index`.
     pub(super) fn emit_string_index(
         &self,
         text: StorageId,
@@ -592,63 +813,78 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         normal: &PhysicalEdge,
         failure: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let len = self.string_length(text, "string.index.length")?;
+        let i64_ty = self.ctx.i64_type();
+        let text_ptr = self.load(text, "string.index.text")?.into_pointer_value();
         let index_value = self.load(index, "string.index.index")?.into_int_value();
-        let negative = self
+        let is_null = self
             .builder
-            .build_int_compare(
-                IntPredicate::SLT,
-                index_value,
-                self.ctx.i64_type().const_zero(),
-                "string.index.negative",
-            )
-            .llvm_ctx("guard negative string index")?;
-        let past_end = self
-            .builder
-            .build_int_compare(IntPredicate::SGE, index_value, len, "string.index.past.end")
-            .llvm_ctx("guard string index upper bound")?;
-        let out_of_bounds = self
-            .builder
-            .build_or(negative, past_end, "string.index.bounds")
-            .llvm_ctx("combine string index guards")?;
+            .build_is_null(text_ptr, "string.index.is_null")
+            .llvm_ctx("check empty string")?;
+        let entry_end = self.builder.get_insert_block().ok_or_else(|| {
+            CodegenError::FailClosed("string index has no insertion block".into())
+        })?;
+        let nonnull = self
+            .ctx
+            .append_basic_block(self.value, "string.index.nonnull");
         let safe = self.ctx.append_basic_block(self.value, "string.index.safe");
         let failed = self
             .ctx
             .append_basic_block(self.value, "string.index.failure");
-        self.builder
-            .build_conditional_branch(out_of_bounds, failed, safe)
+        let null_branch = self
+            .builder
+            .build_conditional_branch(is_null, failed, nonnull)
+            .llvm_ctx("branch on empty string index")?;
+        attach_branch_weights(self.ctx, null_branch, 1, 1 << 12)?;
+
+        self.builder.position_at_end(nonnull);
+        let (byte_len, scalar_len) = self.string_header_lengths(text_ptr)?;
+        let len64 = self
+            .builder
+            .build_int_z_extend_or_bit_cast(scalar_len, i64_ty, "string.index.length")
+            .llvm_ctx("widen string scalar length")?;
+        // Unsigned comparison also rejects every negative signed index.
+        let in_bounds = self
+            .builder
+            .build_int_compare(
+                IntPredicate::ULT,
+                index_value,
+                len64,
+                "string.index.in_bounds",
+            )
+            .llvm_ctx("guard string index bounds")?;
+        let nonnull_end = self.builder.get_insert_block().ok_or_else(|| {
+            CodegenError::FailClosed("string index bounds check has no insertion block".into())
+        })?;
+        let bounds_branch = self
+            .builder
+            .build_conditional_branch(in_bounds, safe, failed)
             .llvm_ctx("branch around fallible string index call")?;
+        attach_branch_weights(self.ctx, bounds_branch, 1 << 12, 1)?;
 
         self.builder.position_at_end(failed);
+        let failed_len = self
+            .builder
+            .build_phi(i64_ty, "string.index.failed.len")
+            .llvm_ctx("merge failed string length")?;
+        let zero = i64_ty.const_zero();
+        failed_len.add_incoming(&[(&zero, entry_end), (&len64, nonnull_end)]);
         self.initialize_bounds_fault(
             hew_runtime::fault::BOUNDS_STRING_INDEX,
             index_value,
-            self.ctx.i64_type().const_zero(),
-            len,
+            zero,
+            failed_len.as_basic_value().into_int_value(),
         )?;
         self.emit_edge(failure)?;
 
         self.builder.position_at_end(safe);
-        let function = get_or_declare_external(
-            self.llvm,
+        let value = self.emit_string_char_checked(
+            text_ptr,
+            byte_len,
+            scalar_len,
+            index_value,
             "hew_string_index",
-            self.ctx.i32_type().fn_type(
-                &[
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                    self.ctx.i64_type().into(),
-                ],
-                false,
-            ),
         )?;
-        let value = self.runtime_call_value(
-            function,
-            &[
-                self.load(text, "string.index.text")?.into(),
-                index_value.into(),
-            ],
-            "string.index",
-        )?;
-        self.store(result, value)?;
+        self.store(result, value.into())?;
         self.emit_result_edge(Some(result), normal)
     }
 

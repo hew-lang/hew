@@ -92,6 +92,8 @@ struct NameFacts<'a> {
     /// the `Self` binder, though the token names the receiver value.
     receivers: HashSet<usize>,
     parameters: HashSet<hew_types::env::TypeBindingId>,
+    /// The names of this file's own declarations.
+    declared: HashSet<&'a str>,
     /// The import statements.
     imports: Vec<Span>,
 }
@@ -148,6 +150,15 @@ fn name_facts<'a>(
             end: span.end,
         })
         .collect();
+    let defs = &output.defs;
+    let declared = defs
+        .ids()
+        .filter(|id| {
+            defs.site(*id)
+                .is_some_and(|site| site.module() == defs.root_module())
+        })
+        .map(|id| defs.name(id).as_str())
+        .collect();
     NameFacts {
         viewed: Viewed {
             source,
@@ -158,6 +169,7 @@ fn name_facts<'a>(
         annotations,
         receivers,
         parameters,
+        declared,
         imports,
     }
 }
@@ -184,20 +196,22 @@ fn checked_name_kind(
     {
         return (token_types::PROPERTY, 0);
     }
-    let (kind, modifiers) =
-        if let Some(resolution) = resolved.or_else(|| facts.viewed.named(name, span)) {
-            resolution_kind(facts, resolution)
-        } else if facts.annotations.contains(&span.start) {
-            (token_types::TYPE, 0)
-        } else if facts
-            .imports
-            .iter()
-            .any(|import| import.start <= span.start && span.end <= import.end)
-        {
-            (token_types::NAMESPACE, 0)
-        } else {
-            (token_types::VARIABLE, 0)
-        };
+    let imported = facts
+        .imports
+        .iter()
+        .any(|import| import.start <= span.start && span.end <= import.end);
+    let named = || facts.viewed.named(name, span);
+    let (kind, modifiers) = if let Some(resolution) =
+        resolved.or_else(|| (imported || facts.declared.contains(name)).then(named)?)
+    {
+        resolution_kind(facts, resolution)
+    } else if facts.annotations.contains(&span.start) {
+        (token_types::TYPE, 0)
+    } else if imported {
+        (token_types::NAMESPACE, 0)
+    } else {
+        (token_types::VARIABLE, 0)
+    };
     // A call names a function, whatever else the checker could publish about
     // it: builtins have no declaration of their own.
     match (kind, next, prev) {

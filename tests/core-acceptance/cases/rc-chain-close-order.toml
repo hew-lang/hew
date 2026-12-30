@@ -1,0 +1,14 @@
+[[case]]
+id = "rc-chain-close-order"
+intent = "Releasing a chain of Rc cells whose payloads hold resources runs every close in release order, with ordinary cells between them."
+source = "cases/rc-chain-close-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+1
+1000 2000 3000 4000 5000 released
+"""
+exit = 0

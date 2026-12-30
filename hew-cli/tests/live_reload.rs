@@ -243,7 +243,7 @@ fn data_that_no_longer_fits_waits_for_a_restart() {
     );
     let refused = live.wait("hew live: not applied");
     assert!(
-        refused.contains("the fields of Counter changed"),
+        refused.contains("the data Counter holds changed"),
         "{refused}"
     );
     assert!(count(&live.wait("first ")) > 1);
@@ -285,7 +285,7 @@ fn main() {
     let mut live = Live::start(&[("app.hew", source)], &["--restart"]);
     live.wait("x=1 y=2");
     live.edit("app.hew", "x: i64;\n    y: i64;", "y: i64;\n    x: i64;");
-    live.wait("hew live: restarting, because the fields of Keeper changed.");
+    live.wait("hew live: restarting, because the data Keeper holds changed.");
     live.wait("hew live: running app.hew");
     live.wait("x=1 y=2");
 }
@@ -776,6 +776,61 @@ fn main() {
         assert!(Instant::now() < limit, "{helper} still runs");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// A stored value is released the way it was when it was stored.
+#[test]
+fn a_type_that_loses_its_close_waits_for_a_restart() {
+    let close = r#"impl Ticket {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+"#;
+    let source = format!(
+        r#"#[resource]
+type Ticket {{
+    id: i64;
+}}
+
+{close}
+actor Desk {{
+    var held: HashMap<string, Ticket> = HashMap.new();
+    var next: i64 = 0;
+
+    receive fn swap() -> i64 {{
+        next = next + 1;
+        held.insert("only", Ticket {{ id: next }});
+        next
+    }}
+}}
+
+fn main() {{
+    let desk = spawn Desk;
+    loop {{
+        if let .Ok(id) = desk.swap() {{
+            println(f"swapped {{id}}");
+        }}
+        sleep(20ms);
+    }}
+}}
+"#
+    );
+    let mut live = Live::start(&[("app.hew", &source)], &[]);
+    live.wait("closed 1");
+
+    // Another body for the same `close` applies to the values already held.
+    live.edit("app.hew", "closed {self.id}", "shut {self.id}");
+    live.wait("hew live: applied Ticket.close in");
+    live.wait("shut ");
+
+    let plain = source.replace("#[resource]\n", "").replace(close, "");
+    std::fs::write(live.path("app.hew"), plain).expect("save edit");
+    live.wait("hew live: not applied, because the data Desk holds changed");
+    live.wait("shut ");
+    live.enter("r");
+    live.wait("hew live: running app.hew");
+    live.wait("swapped 2");
 }
 
 #[test]

@@ -130,8 +130,10 @@ fn is_program_declaration(module: &PhysicalModule, declaration: DefId) -> bool {
 }
 
 /// `ty` by name, with a digest of the storage and the declarations it is built
-/// from. Storage alone does not show that two fields were swapped, or that a
-/// name now means another module's type.
+/// from, and of how its values are copied and released. Storage alone does not
+/// show that two fields were swapped, or that a name now means another
+/// module's type. A stored value keeps the copy and the release it was made
+/// with, so code that expects others cannot take it over.
 fn data(module: &PhysicalModule, ty: &ResolvedTy) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -144,6 +146,25 @@ fn data(module: &PhysicalModule, ty: &ResolvedTy) -> String {
         }
         ty.to_string().hash(&mut hasher);
         pending.extend(components(ty));
+        if let Some(managed) = module.managed_types.get(ty) {
+            let recipe = &managed.recipe;
+            recipe.clone.is_some().hash(&mut hasher);
+            if let Some(CloneAction::User(clone)) = recipe.clone {
+                let clone = &module.callables[clone.0 as usize];
+                module.defs.path(clone.declaration).hash(&mut hasher);
+            }
+            let effects = &module.releases;
+            recipe
+                .destroy
+                .map(|action| {
+                    (
+                        effects.runs_user_code(action),
+                        effects.raises_fault(action),
+                        effects.suspends(action),
+                    )
+                })
+                .hash(&mut hasher);
+        }
         for field in module.debug.records.get(ty).into_iter().flatten() {
             field.name.hash(&mut hasher);
             pending.push(&field.ty);

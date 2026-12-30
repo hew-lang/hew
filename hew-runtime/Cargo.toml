@@ -32,9 +32,17 @@ sim-transport = []
 otel = ["dep:reqwest"]
 
 # Supervisor and edge-waiter state written after a stall report, for the
-# nightly stress run. Never in `default` or `full`: a shipped runtime holds
+# nightly race run. Never in `default` or `full`: a shipped runtime holds
 # none of it.
 stall-dump = []
+
+# std's locks in place of parking_lot's, and each lock's own line in its
+# records. The race run needs both: its std pauses before each lock and records
+# their order. The WebSocket client's parking_lot locks stay as they are: the
+# run pauses in them, as they take a lock by an atomic write, but does not
+# record their order (receiving, framer, write gate, session). Never in
+# `default` or `full`.
+std-locks = []
 
 # Deterministic clone-failure injection for the TCP stream-bridge consumed-
 # connection ownership tests (#2650). Lets a test force `tcp_clone_stream`'s

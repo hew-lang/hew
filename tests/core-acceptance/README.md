@@ -48,6 +48,12 @@ natively, under `[case.env]` as written.
   `fixtures` receives a preopen for that directory, populated with private
   copies of the fixture files.
 
+`make core-races` runs every `run` case that has a row on worker threads under
+ThreadSanitizer. `not_races = "reason"` leaves out one that ThreadSanitizer
+itself cannot run, never one that it finds a race in. The runtime pauses at
+random before its locks: `CORE_RACES_SEED` picks the pauses, and a failure prints
+a `REPLAY` command with its seed.
+
 A case that names `engines` must run on `threads` or `driver`, and the runner
 owns the scheduler: `HEW_WORKERS` and `HEW_DETERMINISTIC` are refused in
 `[case.env]`. Each native row runs at O0 and O2 (`--opt-level 0` or `2`

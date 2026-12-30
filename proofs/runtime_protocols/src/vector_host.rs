@@ -88,6 +88,9 @@ pub mod owned_value_budget {
         None
     }
     impl ValueOwner {
+        pub fn reserve_new(&self, _: u64) -> Result<StorageReservation, ()> {
+            panic!("vector: quota path outside proof")
+        }
         pub fn prepare_backing_change(
             &self,
             _: Option<ManagedStorage>,
@@ -120,6 +123,9 @@ pub mod owned_value_budget {
         }
     }
     impl ClonePermit {
+        pub fn commit(self, _: &[ManagedStorage]) {
+            panic!("vector: quota path outside proof")
+        }
         pub fn copying<R>(&mut self, _: impl FnOnce() -> R) -> R {
             panic!("vector: quota path outside proof")
         }

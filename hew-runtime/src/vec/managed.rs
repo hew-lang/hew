@@ -29,9 +29,7 @@ pub(super) unsafe fn detach_prefix(
         let vector = *slot;
         let width = crate::owned_value_budget::visit::slot_bytes(owned_descriptor(vector))?;
         let bytes = width.checked_mul(capacity as u64).ok_or(HEAP_EXCEEDED)?;
-        let backing = owner
-            .prepare_backing_change(None, bytes, false)
-            .map_err(|_| HEAP_EXCEEDED)?;
+        let backing = owner.reserve_new(bytes).map_err(|_| HEAP_EXCEEDED)?;
         let mut children = crate::owned_value_budget::prepare_vector_detach(owner, vector, len)?;
         let detached = children.copying(|| super::copy_vector(vector, len, capacity))?;
         if let Err(status) = children.commit_vector(detached) {
@@ -39,7 +37,10 @@ pub(super) unsafe fn detach_prefix(
             super::abandon_vector(detached);
             return Err(status);
         }
-        backing.commit(buffer_start(detached) as usize);
+        backing.commit(&[ManagedStorage {
+            identity: buffer_start(detached) as usize,
+            bytes,
+        }]);
         slot.write(detached);
         Ok(OldVector(vector))
     }

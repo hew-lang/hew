@@ -28,6 +28,10 @@ on:
         description: "Partitions of native acceptance, as a JSON array from 0; [] skips it."
         type: string
         required: true
+      glibc_tunables:
+        description: "GLIBC_TUNABLES for native acceptance on Linux."
+        type: string
+        default: ""
       acceptance_case:
         description: "Run only this acceptance case (its ID)."
         type: string
@@ -240,6 +244,7 @@ jobs:
       - name: Run native acceptance partition
         env:
           ACCEPTANCE_CASE: ${{ inputs.acceptance_case }}
+          GLIBC_TUNABLES: ${{ inputs.glibc_tunables }}
         run: >-
           make SHELL=bash -o hew-native core-acceptance
           XTASK_BIN=target/debug/xtask

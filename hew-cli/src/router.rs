@@ -229,18 +229,41 @@ impl CommandDispatcher for MainCommandDispatcher {
 
 pub(crate) fn parse_cli_or_exit() -> Cli {
     let args: Vec<OsString> = std::env::args_os().collect();
-    hew_pkg::failure::use_json(wants_json(&args, std::env::var_os("HEW_FORMAT")));
+    hew_pkg::failure::use_json(reports_json(&args));
+    parse_or_exit(args)
+}
+
+/// Whether a command with these arguments reports its failures as JSON.
+pub(crate) fn reports_json(args: &[OsString]) -> bool {
+    wants_json(args, std::env::var_os("HEW_FORMAT"))
+}
+
+/// Parse a command line, program name included, or end the command.
+pub(crate) fn parse_or_exit(args: Vec<OsString>) -> Cli {
     let moved = command_index(&args)
         .and_then(|index| args[index].to_str())
         .is_some_and(|name| moved_command(name).is_some());
     try_parse_cli(args).unwrap_or_else(|error| {
         // `--help` and `--version` are answers, not failures.
         if !error.use_stderr() || !hew_pkg::failure::json() {
-            error.exit();
+            exit_with_usage(&error);
         }
         let kind = if moved { Kind::Moved } else { Kind::Usage };
         usage_failure(kind, &error).exit()
     })
+}
+
+/// Print what clap answers a command line with, and end the command.
+fn exit_with_usage(error: &clap::Error) -> ! {
+    if !hew_compile::command::contained() {
+        error.exit();
+    }
+    if error.use_stderr() {
+        hew_compile::err!("{}", error.render());
+    } else {
+        hew_compile::out!("{}", error.render());
+    }
+    hew_compile::command::exit(error.exit_code())
 }
 
 /// Whether the command line, or `HEW_FORMAT` without it, asks for JSON. Read
@@ -336,6 +359,7 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         Some(Command::New(args)) => dispatcher.new_project(args),
         Some(Command::Tool(tool)) => match &tool.command {
             ToolSubcommand::Compile(args) => dispatcher.compile(args),
+            ToolSubcommand::Batch(args) => crate::batch::cmd_batch(args),
             ToolSubcommand::Expand(args) => dispatcher.expand(args),
             ToolSubcommand::PlaygroundVerify(args) => dispatcher.playground_verify(args),
         },
@@ -637,7 +661,7 @@ mod tests {
                 dump_sir: false,
                 dump_defs: false,
                 target: None,
-                opt_level: "0".to_string(),
+                opt_level: vec!["0".to_string()],
                 deterministic: false,
                 format: crate::args::OutputFormat::Text,
             }),

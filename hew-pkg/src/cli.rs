@@ -458,8 +458,8 @@ fn cmd_native(
             }
             crate::atomic_fs::write_atomic(output, &archive.data, 0o644)
                 .map_err(|error| error.to_string())?;
-            println!("Native archive: {}", output.display());
-            println!("Checksum: {}", archive.checksum);
+            hew_compile::outln!("Native archive: {}", output.display());
+            hew_compile::outln!("Checksum: {}", archive.checksum);
         }
     }
     Ok(())
@@ -689,23 +689,23 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
             created.push(".gitignore".to_string());
 
             match manifest::parse_manifest(&manifest_path) {
-                Ok(m) => println!("Created hew.toml: {}", m.summary()),
+                Ok(m) => hew_compile::outln!("Created hew.toml: {}", m.summary()),
                 Err(e) => {
-                    eprintln!("hew init: warning: created manifest may be invalid: {e}");
-                    println!("Created hew.toml for project `{name}`");
+                    hew_compile::errln!("hew init: warning: created manifest may be invalid: {e}");
+                    hew_compile::outln!("Created hew.toml for project `{name}`");
                 }
             }
-            println!("Scaffolded {}", created.join(", "));
+            hew_compile::outln!("Scaffolded {}", created.join(", "));
             match crate::workspace::join(dir, &name) {
-                Ok(Some(root)) => println!("Joined the workspace in {}", root.display()),
+                Ok(Some(root)) => hew_compile::outln!("Joined the workspace in {}", root.display()),
                 Ok(None) => {}
                 Err(error) => {
-                    eprintln!(
+                    hew_compile::errln!(
                         "warning: {name} is not a member of the workspace around it: {error}"
                     );
                 }
             }
-            println!("{}", init_follow_up_hint(template, dir));
+            hew_compile::outln!("{}", init_follow_up_hint(template, dir));
         }
         Err(e) => {
             failure::exit(Kind::Command, e);
@@ -757,7 +757,7 @@ fn write_template_sources(
         }
         match std::fs::write(&path, content) {
             Ok(()) => created.push(filename),
-            Err(error) => eprintln!("warning: could not create {filename}: {error}"),
+            Err(error) => hew_compile::errln!("warning: could not create {filename}: {error}"),
         }
     }
     created
@@ -847,7 +847,7 @@ fn ensure_gitignore_entry(dir: &Path, entry: &str) {
             let _ = std::fs::write(&path, format!("{entry}\n"));
         }
         Err(e) => {
-            eprintln!(
+            hew_compile::errln!(
                 "warning: could not update {}: {e} (leaving the file unchanged)",
                 path.display()
             );
@@ -903,11 +903,11 @@ fn cmd_add(command: &AddCommand) {
         failure::exit(Kind::Usage, format!("`{package}` cannot depend on itself"));
     }
     if command.dry_run {
-        println!("Would add {addition} to hew.toml");
+        hew_compile::outln!("Would add {addition} to hew.toml");
         return;
     }
     match manifest::set_dependency(&manifest_path, &addition.name, &addition.spec) {
-        Ok(()) => println!("Added {addition} to hew.toml"),
+        Ok(()) => hew_compile::outln!("Added {addition} to hew.toml"),
         Err(error) => failure::exit(Kind::Manifest, error),
     }
 }
@@ -1187,8 +1187,8 @@ pub(crate) enum Progress {
 impl Progress {
     fn line(self, text: &str) {
         match self {
-            Self::Stdout => println!("{text}"),
-            Self::Stderr => eprintln!("{text}"),
+            Self::Stdout => hew_compile::outln!("{text}"),
+            Self::Stderr => hew_compile::errln!("{text}"),
         }
     }
 }
@@ -1716,7 +1716,7 @@ pub(crate) fn install_dependencies(
         };
         if mode.write_lock {
             if let Err(e) = lockfile::write_lockfile(&lock_path, &lf) {
-                eprintln!("hew pkg install: cannot write hew.lock: {e}");
+                hew_compile::errln!("hew pkg install: cannot write hew.lock: {e}");
             }
             mode.progress.line("Nothing to install.");
         }
@@ -1724,7 +1724,7 @@ pub(crate) fn install_dependencies(
     }
 
     if mode.offline {
-        eprintln!(
+        hew_compile::errln!(
             "Offline mode: using cached packages from {}; the registry will not be contacted.",
             registry.root().display()
         );
@@ -2468,14 +2468,14 @@ fn fetch_packages(
         let requirements = &failure.requirements;
         let requirement_summary = requirements.join(", ");
 
-        eprint!("Fetching {name} from registry... ");
+        hew_compile::err!("Fetching {name} from registry... ");
 
         // The registry is authoritative in online mode. A failed request must
         // never admit an unconfirmed cache entry.
         let entries = match api_client.get_package(name) {
             Ok(entries) => entries,
             Err(api_err) => {
-                eprintln!("failed");
+                hew_compile::errln!("failed");
                 let cache_path = registry.source_root(registry_id).join(name);
                 return Err(Failure::new(Kind::from(&api_err), format!(
                     "registry request failed for package `{name}` version `{requirement_summary}` at `{}`: {api_err}; cached package path `{}` was not used (rerun with `hew pkg install --offline` to use cached packages)",
@@ -2494,12 +2494,12 @@ fn fetch_packages(
         let matched = match selected {
             Ok(result) => result,
             Err(e) => {
-                eprintln!("failed");
+                hew_compile::errln!("failed");
                 return Err(e.to_string().into());
             }
         };
         let Some(resolved) = matched else {
-            eprintln!("no matching version");
+            hew_compile::errln!("no matching version");
             return Err(format!(
                 "registry `{}` has no version of package `{name}` matching [{requirement_summary}]; cached package path `{}` was not used",
                 api_client.package_url(name),
@@ -2520,12 +2520,12 @@ fn fetch_packages(
                     checksum: verified.tree_checksum,
                 },
             );
-            eprintln!("confirmed cached {name}@{version}");
+            hew_compile::errln!("confirmed cached {name}@{version}");
             continue;
         }
 
         let Some(ref dl_url) = resolved.dl else {
-            eprintln!("failed");
+            hew_compile::errln!("failed");
             return Err(format!(
                 "registry did not provide a download URL for package `{name}` version `{version}`"
             )
@@ -2535,7 +2535,7 @@ fn fetch_packages(
         let tarball_data = match api_client.download_package_tarball(name, version, dl_url) {
             Ok(data) => data,
             Err(e) => {
-                eprintln!("download failed");
+                hew_compile::errln!("download failed");
                 return Err(Failure::new(
                     Kind::from(&e),
                     format!("could not download package `{name}` version `{version}`: {e}"),
@@ -2545,10 +2545,10 @@ fn fetch_packages(
 
         let actual_checksum = tarball::checksum_bytes(&tarball_data);
         if actual_checksum != resolved.checksum {
-            eprintln!("CHECKSUM MISMATCH");
-            eprintln!("  error: tarball integrity check failed for {name}@{version}");
-            eprintln!("  expected: {}", resolved.checksum);
-            eprintln!("  actual:   {actual_checksum}");
+            hew_compile::errln!("CHECKSUM MISMATCH");
+            hew_compile::errln!("  error: tarball integrity check failed for {name}@{version}");
+            hew_compile::errln!("  expected: {}", resolved.checksum);
+            hew_compile::errln!("  actual:   {actual_checksum}");
             return Err(format!("tarball integrity check failed for {name}@{version}").into());
         }
 
@@ -2597,7 +2597,7 @@ fn fetch_packages(
                     checksum: verified.tree_checksum,
                 },
             );
-            eprintln!("confirmed cached {name}@{version}");
+            hew_compile::errln!("confirmed cached {name}@{version}");
             continue;
         }
 
@@ -2609,7 +2609,7 @@ fn fetch_packages(
             )
         })?;
         if let Err(e) = tarball::unpack(&tarball_data, staged.path()) {
-            eprintln!("unpack failed");
+            hew_compile::errln!("unpack failed");
             return Err(format!("could not unpack {name}@{version}: {e}").into());
         }
         registry::Registry::write_cache_metadata(
@@ -2639,7 +2639,7 @@ fn fetch_packages(
                 checksum: tree_checksum,
             },
         );
-        eprintln!("{name}@{version}");
+        hew_compile::errln!("{name}@{version}");
     }
 
     Ok(())
@@ -2749,7 +2749,9 @@ pub(crate) fn verify_supplied_package_signatures(
     entry: &resolver::ResolvedEntry,
 ) -> Result<(), String> {
     match (entry.sig.is_empty(), entry.key_fp.is_empty()) {
-        (true, true) => eprintln!("warning: package {name}@{} is unsigned", entry.version),
+        (true, true) => {
+            hew_compile::errln!("warning: package {name}@{} is unsigned", entry.version);
+        }
         (false, false) => {
             verify_package_signature(api_client, &entry.checksum, &entry.sig, &entry.key_fp)?;
         }
@@ -2864,7 +2866,7 @@ fn cmd_publish(
     let selected: Vec<&Path> = selected.iter().map(PathBuf::as_path).collect();
     let members = publish::plan(&workspace, &selected).unwrap_or_else(|error| fail(&error));
     if flags.workspace {
-        println!(
+        hew_compile::outln!(
             "workspace {}: {} package{}",
             workspace.root.display(),
             members.len(),
@@ -2983,7 +2985,7 @@ fn warn_of_unpublished_paths(
                     .is_ok_and(|entry| entry.is_some())
             });
             if !published {
-                eprintln!(
+                hew_compile::errln!(
                     "warning: {} needs {name} `{}`, which the registry does not have yet; publish \
                      {name} too",
                     package.name(),
@@ -3123,30 +3125,30 @@ fn publish_local_packages(
             &package.archive.data,
         )
         .map_err(|error| publish::PublishError::Invalid(error.to_string()))?;
-        println!(
+        hew_compile::outln!(
             "Published {}@{} to {} (local registry only — not published to a remote registry)",
             package.name(),
             package.version(),
             published.path().display()
         );
-        println!("Checksum: {}", package.archive.checksum);
-        println!(
+        hew_compile::outln!("Checksum: {}", package.archive.checksum);
+        hew_compile::outln!(
             "Signature: {}",
             keypair.sign(package.archive.checksum.as_bytes())
         );
-        println!("Key: {}", keypair.fingerprint());
+        hew_compile::outln!("Key: {}", keypair.fingerprint());
     }
     Ok(())
 }
 
 fn print_would_publish(package: &publish::PackedPackage) {
-    println!(
+    hew_compile::outln!(
         "Would publish {}@{} ({} bytes)",
         package.name(),
         package.version(),
         package.archive.data.len()
     );
-    println!("Checksum: {}", package.archive.checksum);
+    hew_compile::outln!("Checksum: {}", package.archive.checksum);
 }
 
 /// Prints each remote outcome as it is decided and counts them.
@@ -3169,7 +3171,7 @@ impl PublishTally {
                 self.published += 1;
                 match item {
                     publish::PublicationItem::Source(package) => print_would_publish(package),
-                    publish::PublicationItem::Native(_) => println!(
+                    publish::PublicationItem::Native(_) => hew_compile::outln!(
                         "Would publish {}@{}{native}\nChecksum: {}",
                         item.name(),
                         item.version(),
@@ -3179,22 +3181,22 @@ impl PublishTally {
             }
             publish::Outcome::Skipped(skip) => {
                 self.skipped += 1;
-                println!("Skipped {}@{}{native}: {skip}", item.name(), item.version());
+                hew_compile::outln!("Skipped {}@{}{native}: {skip}", item.name(), item.version());
             }
             publish::Outcome::Published {
                 signature,
                 key_fingerprint,
             } => {
                 self.published += 1;
-                println!(
+                hew_compile::outln!(
                     "Published {}@{}{native} to registry",
                     item.name(),
                     item.version()
                 );
-                println!("Checksum: {}", item.checksum());
-                println!("Signature: {signature}");
-                println!("Key: {key_fingerprint}");
-                println!(
+                hew_compile::outln!("Checksum: {}", item.checksum());
+                hew_compile::outln!("Signature: {signature}");
+                hew_compile::outln!("Key: {key_fingerprint}");
+                hew_compile::outln!(
                     "Verified: stored record, publisher and registry signatures, and served archive"
                 );
             }
@@ -3207,7 +3209,7 @@ impl PublishTally {
         } else {
             "published"
         };
-        println!("{verb} {}, skipped {}", self.published, self.skipped);
+        hew_compile::outln!("{verb} {}, skipped {}", self.published, self.skipped);
     }
 }
 
@@ -3234,15 +3236,15 @@ fn cmd_list(registry: &registry::Registry, format: FormatArgs) {
             "registry": registry.root(),
             "packages": packages,
         });
-        println!("{document}");
+        hew_compile::outln!("{document}");
         return;
     }
     if packages.is_empty() {
-        println!("No packages installed in global registry.");
+        hew_compile::outln!("No packages installed in global registry.");
     } else {
-        println!("Installed packages in {}:", registry.root().display());
+        hew_compile::outln!("Installed packages in {}:", registry.root().display());
         for pkg in &packages {
-            println!("  {}@{}  ({})", pkg.name, pkg.version, pkg.path.display());
+            hew_compile::outln!("  {}@{}  ({})", pkg.name, pkg.version, pkg.path.display());
         }
     }
 }
@@ -3270,8 +3272,8 @@ fn cmd_search(
     {
         Ok(result) => ("registry", result),
         Err(error) => {
-            eprintln!("warning: remote search failed: {error}");
-            eprintln!("Falling back to local search.");
+            hew_compile::errln!("warning: remote search failed: {error}");
+            hew_compile::errln!("Falling back to local search.");
             ("cache", search_cache(registry, query))
         }
     };
@@ -3284,14 +3286,14 @@ fn cmd_search(
             "page": page,
             "results": result.results,
         });
-        println!("{document}");
+        hew_compile::outln!("{document}");
         return;
     }
     if result.results.is_empty() {
-        println!("No packages matching `{query}`.");
+        hew_compile::outln!("No packages matching `{query}`.");
         return;
     }
-    println!(
+    hew_compile::outln!(
         "Packages matching `{query}` ({} total, page {page}):",
         result.total
     );
@@ -3302,8 +3304,10 @@ fn cmd_search(
             .map(|n| format!(" ({n} downloads)"))
             .unwrap_or_default();
         match hit.description.as_deref() {
-            None | Some("") => println!("  {}@{version}{downloads}", hit.name),
-            Some(description) => println!("  {}@{version} — {description}{downloads}", hit.name),
+            None | Some("") => hew_compile::outln!("  {}@{version}{downloads}", hit.name),
+            Some(description) => {
+                hew_compile::outln!("  {}@{version} — {description}{downloads}", hit.name);
+            }
         }
     }
 }
@@ -3357,7 +3361,7 @@ fn print_cached_package_json(package: &str, installed: &[&registry::InstalledPac
         "dependencies": dependencies,
         "versions": versions.iter().map(|(_, p)| &p.version).collect::<Vec<_>>(),
     });
-    println!("{document}");
+    hew_compile::outln!("{document}");
 }
 
 fn print_remote_package_info(
@@ -3399,19 +3403,19 @@ fn print_remote_package_info(
             "dependencies": dependencies,
             "versions": versions.iter().map(|(_, version)| version).collect::<Vec<_>>(),
         });
-        println!("{document}");
+        hew_compile::outln!("{document}");
         return;
     }
-    println!("{}@{}", latest.name, latest.vers);
+    hew_compile::outln!("{}@{}", latest.name, latest.vers);
     match registry_name {
-        Some(name) => println!("  source: registry `{name}`"),
-        None => println!("  source: default registry"),
+        Some(name) => hew_compile::outln!("  source: registry `{name}`"),
+        None => hew_compile::outln!("  source: default registry"),
     }
-    println!("  checksum: {}", latest.cksum);
+    hew_compile::outln!("  checksum: {}", latest.cksum);
     if !latest.deps.is_empty() {
-        println!("  dependencies:");
+        hew_compile::outln!("  dependencies:");
         for dep in latest.deps {
-            println!("    {} {}", dep.name, dep.req);
+            hew_compile::outln!("    {} {}", dep.name, dep.req);
         }
     }
 }
@@ -3456,8 +3460,8 @@ fn cmd_info(
             // local cache below before giving up.
         }
         Err(e) => {
-            eprintln!("warning: remote lookup failed: {e}");
-            eprintln!("Falling back to local cache.");
+            hew_compile::errln!("warning: remote lookup failed: {e}");
+            hew_compile::errln!("Falling back to local cache.");
         }
     }
 
@@ -3487,33 +3491,33 @@ fn cmd_info(
 
     let Some((latest_ver, latest_path)) = latest else {
         let pkg = versions.last().unwrap();
-        println!("{package}@{}", pkg.version);
+        hew_compile::outln!("{package}@{}", pkg.version);
         return;
     };
 
     let manifest_path = latest_path.join("hew.toml");
     if let Ok(m) = manifest::parse_manifest(&manifest_path) {
-        println!("{}", m.package.name);
-        println!("  version: {latest_ver}");
+        hew_compile::outln!("{}", m.package.name);
+        hew_compile::outln!("  version: {latest_ver}");
         if let Some(desc) = &m.package.description {
-            println!("  description: {desc}");
+            hew_compile::outln!("  description: {desc}");
         }
         if let Some(authors) = &m.package.authors {
             if !authors.is_empty() {
-                println!("  authors: {}", authors.join(", "));
+                hew_compile::outln!("  authors: {}", authors.join(", "));
             }
         }
         if let Some(license) = &m.package.license {
-            println!("  license: {license}");
+            hew_compile::outln!("  license: {license}");
         }
         if !m.dependencies.is_empty() {
-            println!("  dependencies:");
+            hew_compile::outln!("  dependencies:");
             for (dep, spec) in &m.dependencies {
-                println!("    {dep} = \"{}\"", spec.version_req());
+                hew_compile::outln!("    {dep} = \"{}\"", spec.version_req());
             }
         }
     } else {
-        println!("{package}@{latest_ver}");
+        hew_compile::outln!("{package}@{latest_ver}");
     }
 
     if versions.len() > 1 {
@@ -3523,7 +3527,7 @@ fn cmd_info(
             .collect();
         all_vers.sort();
         let ver_strs: Vec<String> = all_vers.iter().map(ToString::to_string).collect();
-        println!("  available versions: {}", ver_strs.join(", "));
+        hew_compile::outln!("  available versions: {}", ver_strs.join(", "));
     }
 }
 
@@ -3556,7 +3560,7 @@ impl TreeNode {
             .path
             .as_ref()
             .map_or_else(String::new, |path| format!(" ({path})"));
-        println!("{indent}{branch}{}@{resolved}{source}", self.name);
+        hew_compile::outln!("{indent}{branch}{}@{resolved}{source}", self.name);
         let indent = format!("{indent}{}", if last { "    " } else { "│   " });
         for (index, node) in self.dependencies.iter().enumerate() {
             node.print(&indent, index + 1 == self.dependencies.len());
@@ -3646,13 +3650,13 @@ fn cmd_tree(registry: &registry::Registry, format: FormatArgs) {
             "version": m.package.version,
             "dependencies": nodes.iter().map(TreeNode::json).collect::<Vec<_>>(),
         });
-        println!("{document}");
+        hew_compile::outln!("{document}");
         return;
     }
 
-    println!("{} v{}", m.package.name, m.package.version);
+    hew_compile::outln!("{} v{}", m.package.name, m.package.version);
     if nodes.is_empty() {
-        println!("  (no dependencies)");
+        hew_compile::outln!("  (no dependencies)");
     }
     for (index, node) in nodes.iter().enumerate() {
         node.print("", index + 1 == nodes.len());
@@ -3701,10 +3705,10 @@ fn cmd_update(
         );
     }
     if changes.is_empty() {
-        println!("Everything is up to date.");
+        hew_compile::outln!("Everything is up to date.");
     }
     for change in changes {
-        println!("{change}");
+        hew_compile::outln!("{change}");
     }
 }
 
@@ -3745,23 +3749,25 @@ fn cmd_remove(package: &str) {
             let link = match crate::paths::package_link(&project_packages_path(&cwd), package) {
                 Ok(link) => link,
                 Err(e) => {
-                    eprintln!("warning: could not remove local materialization for {package}: {e}");
-                    println!("Removed {package} from hew.toml");
+                    hew_compile::errln!(
+                        "warning: could not remove local materialization for {package}: {e}"
+                    );
+                    hew_compile::outln!("Removed {package} from hew.toml");
                     return;
                 }
             };
             let packages = project_packages_path(&cwd);
             if let Some(outer) = crate::paths::linked_package_above(&packages, &link) {
-                eprintln!(
+                hew_compile::errln!(
                     "warning: left {} alone: it is inside {outer}, a path dependency's source",
                     link.display()
                 );
             } else if std::fs::symlink_metadata(&link).is_ok() {
                 if let Err(e) = crate::atomic_fs::remove_entry(&link) {
-                    eprintln!("warning: could not remove {}: {e}", link.display());
+                    hew_compile::errln!("warning: could not remove {}: {e}", link.display());
                 }
             }
-            println!("Removed {package} from hew.toml");
+            hew_compile::outln!("Removed {package} from hew.toml");
         }
         Ok(false) => {
             failure::exit(
@@ -3896,14 +3902,14 @@ fn cmd_outdated(format: FormatArgs) {
                 })
             })
             .collect();
-        println!(
+        hew_compile::outln!(
             "{}",
             json!({"schema": "hew.outdated/1", "dependencies": dependencies})
         );
         return;
     }
     if rows.is_empty() {
-        println!("No dependencies.");
+        hew_compile::outln!("No dependencies.");
         return;
     }
     let width = rows
@@ -3912,13 +3918,17 @@ fn cmd_outdated(format: FormatArgs) {
         .max()
         .unwrap_or(0)
         .max(7);
-    println!(
+    hew_compile::outln!(
         "{:<width$}  {:<11}  {:<10}  {:<10}  {:<10}  Status",
-        "Package", "Requirement", "Locked", "Compatible", "Latest"
+        "Package",
+        "Requirement",
+        "Locked",
+        "Compatible",
+        "Latest"
     );
     for row in &rows {
         let version = |version: &Option<String>| version.clone().unwrap_or_else(|| "-".to_owned());
-        println!(
+        hew_compile::outln!(
             "{:<width$}  {:<11}  {:<10}  {:<10}  {:<10}  {}",
             row.name,
             row.requirement,
@@ -3982,12 +3992,12 @@ fn cmd_login() {
         }
     };
 
-    println!("Open this URL in your browser:");
-    println!("  {}", device.verification_uri);
-    println!();
-    println!("Enter code: {}", device.user_code);
-    println!();
-    println!("Waiting for authorization...");
+    hew_compile::outln!("Open this URL in your browser:");
+    hew_compile::outln!("  {}", device.verification_uri);
+    hew_compile::outln!();
+    hew_compile::outln!("Enter code: {}", device.user_code);
+    hew_compile::outln!();
+    hew_compile::outln!("Waiting for authorization...");
 
     let interval = std::time::Duration::from_secs(device.interval.max(5));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(device.expires_in);
@@ -4012,7 +4022,7 @@ fn cmd_login() {
                         failure::exit(Kind::File, e);
                     }
                     let user = resp.github_user.as_deref().unwrap_or("unknown");
-                    println!("Logged in as {user}");
+                    hew_compile::outln!("Logged in as {user}");
                     return;
                 }
                 if resp.error.as_deref() != Some("authorization_pending") {
@@ -4035,9 +4045,9 @@ fn cmd_logout() {
         if let Err(e) = std::fs::remove_file(&cred_path) {
             failure::exit(Kind::File, e);
         }
-        println!("Logged out.");
+        hew_compile::outln!("Logged out.");
     } else {
-        println!("Not logged in.");
+        hew_compile::outln!("Not logged in.");
     }
 }
 
@@ -4055,10 +4065,10 @@ fn cmd_key_generate() {
         failure::exit(Kind::File, e);
     }
 
-    println!("Generated Ed25519 signing key:");
-    println!("  Private: {}", secret_path.display());
-    println!("  Public:  {}", key_dir.join("id_ed25519.pub").display());
-    println!("  Fingerprint: {}", keypair.fingerprint());
+    hew_compile::outln!("Generated Ed25519 signing key:");
+    hew_compile::outln!("  Private: {}", secret_path.display());
+    hew_compile::outln!("  Public:  {}", key_dir.join("id_ed25519.pub").display());
+    hew_compile::outln!("  Fingerprint: {}", keypair.fingerprint());
 
     // Try to register the key with the registry. A generated key is usable
     // for local work without registration, so a failure here is reported and
@@ -4066,14 +4076,16 @@ fn cmd_key_generate() {
     let cred_path = credentials::credentials_path();
     if let Ok(token) = resolve_registry_token(&cred_path, None) {
         match register_signing_key(None, token, &keypair.public_key_base64()) {
-            Ok(fp) => println!("Key registered with registry (fingerprint: {fp})"),
+            Ok(fp) => hew_compile::outln!("Key registered with registry (fingerprint: {fp})"),
             Err(e) => {
-                eprintln!("warning: could not register key with registry: {e}");
-                eprintln!("Run `hew pkg key register` once the registry is reachable.");
+                hew_compile::errln!("warning: could not register key with registry: {e}");
+                hew_compile::errln!("Run `hew pkg key register` once the registry is reachable.");
             }
         }
     } else {
-        println!("Run `hew pkg login`, then `hew pkg key register`, to register this key.");
+        hew_compile::outln!(
+            "Run `hew pkg login`, then `hew pkg key register`, to register this key."
+        );
     }
 }
 
@@ -4124,7 +4136,7 @@ fn cmd_key_register(registry_name: Option<&str>) {
     });
 
     match register_signing_key(registry_name, token, &keypair.public_key_base64()) {
-        Ok(fp) => println!("Key registered with registry (fingerprint: {fp})"),
+        Ok(fp) => hew_compile::outln!("Key registered with registry (fingerprint: {fp})"),
         Err(e) => {
             failure::exit(Kind::from(&e), e);
         }
@@ -4136,17 +4148,17 @@ fn cmd_key_list() {
     let pub_path = key_dir.join("id_ed25519.pub");
 
     if !pub_path.exists() {
-        println!("No signing keys found.");
-        println!("Run `hew pkg key generate` to create one.");
+        hew_compile::outln!("No signing keys found.");
+        hew_compile::outln!("Run `hew pkg key generate` to create one.");
         return;
     }
 
     match signing::load_keypair(&key_dir) {
         Ok(kp) => {
-            println!("Ed25519 signing key:");
-            println!("  Path:        {}", key_dir.display());
-            println!("  Fingerprint: {}", kp.fingerprint());
-            println!("  Public key:  {}", kp.public_key_base64());
+            hew_compile::outln!("Ed25519 signing key:");
+            hew_compile::outln!("  Path:        {}", key_dir.display());
+            hew_compile::outln!("  Fingerprint: {}", kp.fingerprint());
+            hew_compile::outln!("  Public key:  {}", kp.public_key_base64());
         }
         Err(e) => {
             failure::exit(Kind::File, e);
@@ -4158,10 +4170,10 @@ fn cmd_registry_key() {
     let api_client = client::RegistryClient::new();
     match api_client.get_registry_key() {
         Ok(key) => {
-            println!("Registry signing key:");
-            println!("  Key ID:     {}", key.key_id);
-            println!("  Algorithm:  {}", key.algorithm);
-            println!("  Public key: {}", key.public_key);
+            hew_compile::outln!("Registry signing key:");
+            hew_compile::outln!("  Key ID:     {}", key.key_id);
+            hew_compile::outln!("  Algorithm:  {}", key.algorithm);
+            hew_compile::outln!("  Public key: {}", key.public_key);
         }
         Err(e) => {
             failure::exit(Kind::from(&e), e);
@@ -4173,12 +4185,12 @@ fn cmd_key_info(fingerprint: &str) {
     let api_client = client::RegistryClient::new();
     match api_client.get_public_key(fingerprint) {
         Ok(key) => {
-            println!("Signing key:");
-            println!("  Fingerprint:  {}", key.fingerprint);
-            println!("  Key type:     {}", key.key_type);
-            println!("  Public key:   {}", key.public_key);
-            println!("  GitHub user:  {}", key.github_user);
-            println!("  GitHub ID:    {}", key.github_id);
+            hew_compile::outln!("Signing key:");
+            hew_compile::outln!("  Fingerprint:  {}", key.fingerprint);
+            hew_compile::outln!("  Key type:     {}", key.key_type);
+            hew_compile::outln!("  Public key:   {}", key.public_key);
+            hew_compile::outln!("  GitHub user:  {}", key.github_user);
+            hew_compile::outln!("  GitHub ID:    {}", key.github_id);
         }
         Err(e) => {
             failure::exit(Kind::from(&e), e);
@@ -4190,9 +4202,9 @@ fn cmd_namespace_info(prefix: &str) {
     let api_client = client::RegistryClient::new();
     match api_client.get_namespace(prefix) {
         Ok(info) => {
-            println!("Namespace `{}`:", info.prefix);
-            println!("  Owner:  {}", info.owner);
-            println!("  Source: {}", info.source);
+            hew_compile::outln!("Namespace `{}`:", info.prefix);
+            hew_compile::outln!("  Owner:  {}", info.owner);
+            hew_compile::outln!("  Source: {}", info.source);
         }
         Err(e) => {
             failure::exit(Kind::from(&e), e);
@@ -4208,7 +4220,7 @@ fn cmd_namespace_register(prefix: &str) {
 
     let api_client = client::RegistryClient::new().with_token(token);
     match api_client.register_namespace(prefix) {
-        Ok(()) => println!("Registered namespace `{prefix}`"),
+        Ok(()) => hew_compile::outln!("Registered namespace `{prefix}`"),
         Err(e) => {
             failure::exit(Kind::from(&e), e);
         }
@@ -4230,9 +4242,9 @@ fn cmd_yank(version: &str, reason: Option<&str>, undo: bool) {
     match api_client.yank(&m.package.name, version, yanked, reason) {
         Ok(()) => {
             if yanked {
-                println!("Yanked {}@{}", m.package.name, version);
+                hew_compile::outln!("Yanked {}@{}", m.package.name, version);
             } else {
-                println!("Unyanked {}@{}", m.package.name, version);
+                hew_compile::outln!("Unyanked {}@{}", m.package.name, version);
             }
         }
         Err(e) => {
@@ -4264,7 +4276,7 @@ fn cmd_deprecate(
 
     if undo {
         match api_client.set_deprecation(&name, false, None, None) {
-            Ok(()) => println!("Undid deprecation of {name}"),
+            Ok(()) => hew_compile::outln!("Undid deprecation of {name}"),
             Err(e) => {
                 failure::exit(Kind::from(&e), e);
             }
@@ -4272,11 +4284,11 @@ fn cmd_deprecate(
     } else {
         match api_client.deprecate(&name, message, successor) {
             Ok(()) => {
-                print!("Deprecated {name}");
+                hew_compile::out!("Deprecated {name}");
                 if let Some(succ) = successor {
-                    print!(" (successor: {succ})");
+                    hew_compile::out!(" (successor: {succ})");
                 }
-                println!();
+                hew_compile::outln!();
             }
             Err(e) => {
                 failure::exit(Kind::from(&e), e);
@@ -4291,13 +4303,13 @@ fn cmd_index_sync() {
     let index_dir = config::local_index_path();
 
     if index_dir.join(".git").exists() {
-        eprintln!("Updating local index...");
+        hew_compile::errln!("Updating local index...");
         let status = std::process::Command::new("git")
             .args(["pull", "--ff-only"])
             .current_dir(&index_dir)
             .status();
         match status {
-            Ok(s) if s.success() => eprintln!("Index updated."),
+            Ok(s) if s.success() => hew_compile::errln!("Index updated."),
             Ok(s) => failure::exit(
                 Kind::Registry,
                 format!("git pull failed (exit {})", s.code().unwrap_or(-1)),
@@ -4307,7 +4319,7 @@ fn cmd_index_sync() {
             }
         }
     } else {
-        eprintln!("Cloning registry index...");
+        hew_compile::errln!("Cloning registry index...");
         if let Some(parent) = index_dir.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -4320,7 +4332,7 @@ fn cmd_index_sync() {
             ])
             .status();
         match status {
-            Ok(s) if s.success() => eprintln!("Index cloned to {}", index_dir.display()),
+            Ok(s) if s.success() => hew_compile::errln!("Index cloned to {}", index_dir.display()),
             Ok(s) => failure::exit(
                 Kind::Registry,
                 format!("git clone failed (exit {})", s.code().unwrap_or(-1)),
@@ -4346,12 +4358,12 @@ fn cmd_index_resolve(package: &str, version_req: &str) {
 
     match index::resolve_from_index(&index_dir, package, version_req) {
         Ok(Some(entry)) => {
-            println!("{} v{}", entry.name, entry.vers);
-            println!("  checksum: {}", entry.cksum);
+            hew_compile::outln!("{} v{}", entry.name, entry.vers);
+            hew_compile::outln!("  checksum: {}", entry.cksum);
             if !entry.deps.is_empty() {
-                println!("  dependencies:");
+                hew_compile::outln!("  dependencies:");
                 for dep in &entry.deps {
-                    println!("    {} {}", dep.name, dep.req);
+                    hew_compile::outln!("    {} {}", dep.name, dep.req);
                 }
             }
         }
@@ -4379,14 +4391,14 @@ fn cmd_index_list(package: &str) {
     if let Ok(content) = std::fs::read_to_string(&deprecation_path) {
         if let Ok(info) = serde_json::from_str::<index::DeprecationInfo>(&content) {
             if info.deprecated {
-                eprint!("warning: {package} is deprecated");
+                hew_compile::err!("warning: {package} is deprecated");
                 if let Some(ref msg) = info.message {
-                    eprint!(" — {msg}");
+                    hew_compile::err!(" — {msg}");
                 }
                 if let Some(ref succ) = info.successor {
-                    eprint!(" (use {succ} instead)");
+                    hew_compile::err!(" (use {succ} instead)");
                 }
-                eprintln!();
+                hew_compile::errln!();
             }
         }
     }
@@ -4399,7 +4411,7 @@ fn cmd_index_list(package: &str) {
             );
         }
         Ok(entries) => {
-            println!("{package} — {} version(s):", entries.len());
+            hew_compile::outln!("{package} — {} version(s):", entries.len());
             for entry in &entries {
                 let status = if entry.yanked.is_tombstoned() {
                     " (tombstoned)"
@@ -4408,7 +4420,7 @@ fn cmd_index_list(package: &str) {
                 } else {
                     ""
                 };
-                println!("  v{}{status}", entry.vers);
+                hew_compile::outln!("  v{}{status}", entry.vers);
             }
         }
         Err(e) => {
@@ -4511,13 +4523,16 @@ fn replace_registry_package_copy_verified(
 }
 
 fn unique_materialization_path(path: &Path, purpose: &str) -> std::io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     let name = path.file_name().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("{} has no final path component", path.display()),
         )
     })?;
-    for counter in 0..100_u32 {
+    for _ in 0..100_u32 {
+        let counter = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let candidate = path.with_file_name(format!(
             ".{}.{}-{}-{counter}",
             name.to_string_lossy(),

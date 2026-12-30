@@ -74,6 +74,7 @@ fn typecheck_program_with_diagnostics(
         input,
         options,
         entry_selection,
+        Path::new(input),
         DependencyRequest::Program(None),
     )
 }
@@ -116,6 +117,7 @@ fn typecheck_program_with_dependency_cache(
     input: &str,
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
+    requested: &Path,
     request: DependencyRequest<'_>,
 ) -> (TypeCheckResult, Vec<FrontendDiagnostic>) {
     let std_roots = options.std_roots();
@@ -161,12 +163,8 @@ fn typecheck_program_with_dependency_cache(
     }
     if !options.test_entry_selections.is_empty() {
         checker.set_test_entry_selections(options.test_entry_selections.clone());
-        if let Some(module) = canonical_direct_stdlib_module_for_source(
-            Path::new(input),
-            &std_roots,
-            &options.documents,
-        ) {
-            checker.set_test_entry_module(module);
+        if let Some(module) = test_module(program, requested, options) {
+            checker.set_test_entry_module(module.id.clone());
         }
     } else if let Some(entry_selection) = entry_selection {
         checker.set_entry_selection(entry_selection);
@@ -433,7 +431,7 @@ fn run_directory_module_frontend(
     } else {
         DependencyRequest::Program(None)
     };
-    run_frontend_after_parse(state, &project, &label, options, None, request)
+    run_frontend_after_parse(state, &project, &label, options, None, entry, request)
 }
 
 /// State produced by [`run_file_frontend_to_typecheck`] after loading,
@@ -479,7 +477,29 @@ pub fn run_file_frontend_to_typecheck(
     input: &str,
     options: &FrontendOptions,
 ) -> Result<FileFrontendState, FrontendFailure> {
-    run_document_frontend_from(input, None, options, RootSelection::AsWritten).into_result()
+    let roots = if options.test_entry_selections.is_empty() {
+        RootSelection::AsWritten
+    } else {
+        RootSelection::Module
+    };
+    run_document_frontend_from(input, None, options, roots).into_result()
+}
+
+/// The module that owns an input reached through a synthetic root.
+/// Graph paths reflect the resolved import, which can differ from the
+/// package-qualified spelling. Ordinary files keep their program root.
+#[must_use]
+pub fn test_module<'a>(
+    program: &'a Program,
+    input: &Path,
+    options: &FrontendOptions,
+) -> Option<&'a hew_parser::module::Module> {
+    let graph = program.module_graph.as_ref()?;
+    let file = resolve_candidate(&options.documents, input)?;
+    graph
+        .modules
+        .values()
+        .find(|module| module.id != graph.root && module.source_paths.contains(&file))
 }
 
 /// Load and expand a source file without requiring the expanded program to type-check.
@@ -757,10 +777,7 @@ fn run_admitted_document_frontend(
     roots: RootSelection,
     cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
 ) -> DocumentFrontendState {
-    // Discovery selects tests by span and ordinal in the expanded source
-    // file. A synthetic importing root would move those declarations out
-    // of the root for VM tests of a package's own library.
-    if roots == RootSelection::Module && options.test_entry_selections.is_empty() {
+    if roots == RootSelection::Module {
         if let Some(membership) = module_membership(Path::new(input), options)
             .filter(|m| m.checks_as_directory_module() || m.is_package_root_module())
         {
@@ -829,6 +846,7 @@ fn run_admitted_document_frontend(
         input,
         options,
         entry_selection,
+        Path::new(input),
         DependencyRequest::Program(cache),
     );
     if let Some(diagnostics) = parse_diagnostics {
@@ -873,6 +891,7 @@ fn run_frontend_after_parse(
     input: &str,
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
+    requested: &Path,
     request: DependencyRequest<'_>,
 ) -> DocumentFrontendState {
     if let Err(failure) = require_host_typecheck(options) {
@@ -898,6 +917,7 @@ fn run_frontend_after_parse(
         input,
         options,
         entry_selection,
+        requested,
         request,
     );
     state.diagnostics.extend(type_diagnostics);
@@ -1003,6 +1023,7 @@ pub fn run_program_frontend(
         source_label,
         options,
         None,
+        Path::new(source_label),
         DependencyRequest::Program(None),
     )
 }

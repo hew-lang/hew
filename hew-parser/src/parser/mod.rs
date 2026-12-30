@@ -32,6 +32,7 @@ use crate::macro_syntax::{Fragment, FragmentInputs, FragmentKind, TokenContexts}
 mod actor_machine_supervisor;
 mod attributes;
 mod core;
+mod example;
 mod expressions;
 mod fragments;
 mod items;
@@ -44,6 +45,7 @@ mod statements;
 mod types;
 mod wire;
 
+pub use example::Example;
 pub use fragments::{
     parse_fragment, parse_generated, parse_generated_fragment, FragmentParseResult,
 };

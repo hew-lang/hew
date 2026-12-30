@@ -1097,13 +1097,14 @@ impl crate::program_end::EdgeWaiter for TeardownTask {
     }
 
     /// A pin its runtime call holds ends with that call, and the last
-    /// release raises an edge.
+    /// release raises an edge: see
+    /// [`SupervisorControl::pins_end_by_themselves`](crate::lifetime::local_handles::SupervisorControl::pins_end_by_themselves).
     #[cfg(not(target_arch = "wasm32"))]
     fn ends_by_itself(&self) -> bool {
         self.pin_wait
             .lock_or_recover()
             .as_ref()
-            .is_some_and(|control| control.has_scoped_pins())
+            .is_some_and(|control| control.pins_end_by_themselves())
     }
 
     #[cfg(feature = "stall-dump")]

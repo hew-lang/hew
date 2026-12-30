@@ -1489,7 +1489,7 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
     renamed_vec_facts.insert(
         SpanKey::in_module(&object.1, 0),
         Ty::Named {
-            args: vec![Ty::Unit],
+            args: vec![Ty::Never],
             head: hew_types::TypeHead::Builtin(BuiltinType::Vec),
         },
     );
@@ -1509,13 +1509,13 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
                 ..
             }]
         ),
-        "a renamed builtin Vec<Unit> must retain the Vec runtime ABI gate"
+        "a renamed builtin Vec<Never> must retain the Vec runtime ABI gate"
     );
 
     let mut user_vec_facts = HashMap::new();
     user_vec_facts.insert(
         SpanKey::in_module(&object.1, 0),
-        Ty::user_for_test("Vec", vec![Ty::Unit]),
+        Ty::user_for_test("Vec", vec![Ty::Never]),
     );
     let mut user_vec_diagnostics = Vec::new();
     check_vec_index_element_type(
@@ -1527,7 +1527,7 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
     );
     assert!(
         user_vec_diagnostics.is_empty(),
-        "a user Vec<Unit> must not enter the builtin Vec ABI gate"
+        "a user Vec<Never> must not enter the builtin Vec ABI gate"
     );
 }
 

@@ -1427,7 +1427,7 @@ fn make_stop_test_actor_with_id(
             state_drop_borrowed: AtomicBool::new(false),
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
-            pending_external_trap_code: AtomicI32::new(0),
+            external_trap: crate::actor::ExternalTrap::new(),
             native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: ActorStateLock::new(),
@@ -2408,6 +2408,49 @@ fn crash_trap_retires_asks_queued_behind_inflight_ask() {
         run_case(false);
         run_case(true);
     }
+}
+
+/// Cleanup that finds an idle actor with a crash on its way, and no worker
+/// left to publish it, still counts the crash and answers its callers.
+#[test]
+fn an_idle_actor_with_a_waiting_crash_ends_as_a_fault_without_workers() {
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
+    let (actor, mailbox) = make_stop_test_actor(HewActorState::Idle);
+    // SAFETY: the helper hands over sole ownership. The refused reply gets a
+    // sender reference of its own.
+    unsafe {
+        (*actor).native = Some(crate::actor_native::NativeActor::default());
+        let a = &*actor;
+        let reply = crate::reply_channel::hew_reply_channel_new();
+        crate::reply_channel::hew_reply_channel_retain(reply);
+        assert_eq!(a.external_trap.request(200), TrapRequest::Accepted);
+        a.native.as_ref().unwrap().answer_refused(reply);
+        assert!(!crate::reply_channel::hew_reply_channel_is_ready_for_test(
+            reply
+        ));
+
+        assert!(matches!(
+            decide_finalize_by_latch(a),
+            FinalizeDecision::Finalize(state) if state == HewActorState::Crashed as i32
+        ));
+        assert!(crate::reply_channel::hew_reply_channel_is_ready_for_test(
+            reply
+        ));
+        assert_eq!(a.error_code.load(Ordering::Acquire), 200);
+        let completion = &a.native.as_ref().unwrap().completion;
+        assert!(completion.is_finished());
+        assert_eq!(
+            completion.cause(),
+            Some(crate::actor_native::EndCause::Crash)
+        );
+        assert_eq!(crate::exit_status::final_exit_code(0), 1);
+        crate::reply_channel::hew_reply_channel_free(reply);
+        drop(Box::from_raw(actor));
+        mailbox::hew_mailbox_free(mailbox);
+    }
+    crate::exit_status::reset_process_exit_status();
 }
 
 /// An actor parked at a suspend point is not quiescent, so the shutdown

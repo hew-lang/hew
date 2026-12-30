@@ -1438,6 +1438,12 @@ fn leave_waiting_cleanups() -> bool {
                 left = true;
             }
         }
+        // A crash still waiting for this actor's turn is never published now.
+        if let Some(native) = &pin.actor().native {
+            if native.has_refused() {
+                left |= native.tell_refused();
+            }
+        }
     }
     left
 }

@@ -21,7 +21,7 @@ install_root="$4"
 shift 4
 
 echo "Downloading ${url}"
-curl -fL --retry 3 --retry-delay 5 --retry-all-errors -o "${tarball}" "${url}"
+curl -fL --ssl-revoke-best-effort --retry 3 --retry-delay 5 --retry-all-errors -o "${tarball}" "${url}"
 
 echo "${expected}  ${tarball}" >"${tarball}.sha256"
 if command -v sha256sum >/dev/null 2>&1; then

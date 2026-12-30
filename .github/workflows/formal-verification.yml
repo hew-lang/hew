@@ -2,9 +2,7 @@ name: Formal verification
 
 # The nightly depth behind the PR checks: `make lint-rust` type-checks every
 # proof host and harness on each PR, and this workflow runs the proofs
-# themselves. A failing scheduled run opens or updates one issue; the next
-# passing run closes it. Manual runs can select a development branch and
-# never touch the issue.
+# themselves. ci-upkeep.yml reports a failing scheduled run.
 on:
   schedule:
     - cron: "23 8 * * *"
@@ -197,33 +195,3 @@ jobs:
             proofs/target/tla.*
           if-no-files-found: ignore
           retention-days: 14
-
-  alert:
-    name: Nightly failure issue
-    needs: [machines, runtime, llvm, failure-safety, tla]
-    if: ${{ !cancelled() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      issues: write
-    steps:
-      - name: Open, update or close the nightly failure issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          title="Nightly assurance failing"
-          number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
-            --jq "map(select(.title == \"$title\")) | first | .number // empty")
-          if [ "$FAILED" = "true" ]; then
-            body="Formal verification failed at $GITHUB_SHA: $RUN_URL"
-            if [ -n "$number" ]; then
-              gh issue comment "$number" --body "$body"
-            else
-              gh issue create --title "$title" --body "$body"
-            fi
-          elif [ -n "$number" ]; then
-            gh issue close "$number" --comment "Formal verification passed at $GITHUB_SHA: $RUN_URL"
-          fi

@@ -1280,6 +1280,7 @@ non-declarable = [
   "hew_json_ser_variant_end",
   "hew_json_stringify_checked",
   "hew_link_probe_terminal_state",
+  "hew_live_output_flush",
   "hew_live_slot_changed",
   "hew_live_slot_initialized",
   "hew_live_slot_leaf",

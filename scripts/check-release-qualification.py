@@ -3,10 +3,23 @@
 
 import argparse
 import json
+import re
 import subprocess
 import sys
+import tomllib
 
 LEDGER = "tests/expected-failures.tsv"
+PRIMARY = (
+    "Release Gate — Identity and dependencies",
+    "Release Gate — Sanitizers",
+    "Release Gate — Linux aarch64",
+)
+SECONDARY = (
+    "Release Gate — macOS aarch64",
+    "Release Gate — Windows x86_64",
+    "Release Gate — FreeBSD x86_64",
+    "Release Gate — FreeBSD aarch64",
+)
 
 
 def api(path):
@@ -80,6 +93,18 @@ def ledger(sha):
     return subprocess.check_output(["git", "show", f"{sha}:{LEDGER}"], text=True)
 
 
+def version(sha):
+    manifest = subprocess.check_output(["git", "show", f"{sha}:Cargo.toml"], text=True)
+    return tomllib.loads(manifest)["workspace"]["package"]["version"]
+
+
+def gate_jobs(release):
+    """A final minor or major release needs every platform."""
+    if re.fullmatch(r"\d+\.\d+\.0", release):
+        return PRIMARY + SECONDARY
+    return PRIMARY
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sha")
@@ -91,11 +116,7 @@ def main():
         args.gate,
         args.sha,
         "release-gate",
-        (
-            "Release Gate — Identity and dependencies",
-            "Release Gate — Sanitizers",
-            "Release Gate — Linux aarch64",
-        ),
+        gate_jobs(version(args.sha)),
     )
     _, dry_run = check_run(args.dry_run, args.sha, "release", ("release-assets",))
     missing = gate + dry_run + check_linux(args.ci, args.sha)

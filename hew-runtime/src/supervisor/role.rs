@@ -135,7 +135,7 @@ pub(crate) unsafe fn supervisor_ending(sup: *mut HewSupervisor) -> bool {
             return true;
         }
         // SAFETY: as above; `parent` is immutable after registration.
-        current = unsafe { (*current).parent };
+        current = unsafe { (*current).parent() };
     }
     false
 }
@@ -159,8 +159,8 @@ pub(super) unsafe fn ruling_at(sup: *mut HewSupervisor, slot: Slot) -> (Ruling, 
         let (book, parent, index) = unsafe {
             (
                 &(*current).book,
-                (*current).parent,
-                (*current).index_in_parent,
+                (*current).parent(),
+                (*current).index_in_parent(),
             )
         };
         over = book.ending().or(over);
@@ -296,6 +296,15 @@ fn refusal_restarts(
 /// the ruling.
 fn live_occupant(view: &RoleView) -> Option<ActorIncarnation> {
     view.occupant.as_ref().and_then(Occupant::actor)
+}
+
+/// Whether a live role's occupant has taken another thread's request for a
+/// crash that it has not published yet. A sender whose value was refused by
+/// the occupant's `#[max_heap]` can know of that crash before the role does.
+fn occupant_is_crashing(view: &RoleView) -> bool {
+    live_occupant(view)
+        .and_then(crate::lifetime::live_actors::pin_incarnation)
+        .is_some_and(|pin| pin.actor().external_trap.is_crash())
 }
 
 /// Resolve the CURRENT incarnation of a stable-role slot, with every refusal
@@ -563,8 +572,8 @@ pub(crate) fn end_held(end: Option<(Occupant, crate::actor_native::EndCause)>) {
                     // supervisor's parent outlives it.
                     let parent = unsafe {
                         let sup = child.supervisor();
-                        (!(*sup).parent.is_null())
-                            .then(|| ((*(*sup).parent).local_pid_id, (*sup).index_in_parent))
+                        let parent = (*sup).parent().as_ref();
+                        parent.map(|parent| (parent.local_pid_id, (*sup).index_in_parent()))
                     };
                     if let Some((parent, Ok(slot))) =
                         parent.map(|(parent, index)| (parent, u32::try_from(index)))
@@ -605,7 +614,7 @@ pub(crate) unsafe fn record_end_request(
     let state = a.actor_state.load(Ordering::Acquire);
     if state == HewActorState::Crashing as i32
         || state == HewActorState::Crashed as i32
-        || a.pending_external_trap_code.load(Ordering::Acquire) != 0
+        || a.external_trap.code().is_some()
     {
         return;
     }
@@ -645,6 +654,7 @@ pub(crate) unsafe fn record_end_request(
 
 /// Whether `sup`'s restart budget lets `spec` return now: a backoff or a
 /// parent takes an exhausted budget over, so only a root without one gives up.
+/// A supervisor that waits for its adoption already counts as having one.
 ///
 /// # Safety
 ///
@@ -654,10 +664,11 @@ unsafe fn budget_allows(
     roster: &SupervisorRoster,
     spec: &InternalChildSpec,
 ) -> bool {
-    // SAFETY: `parent` and the budget are immutable while `sup` is live.
+    // SAFETY: the caller keeps `sup` live; its budget is immutable. The
+    // parent is read last: an adoption names it before it lets go.
     let (has_parent, max_restarts, window_ns) = unsafe {
         (
-            !(*sup).parent.is_null(),
+            (*sup).awaits_adoption() || !(*sup).parent().is_null(),
             (*sup).max_restarts,
             (*sup).window_ns,
         )
@@ -795,7 +806,7 @@ pub(crate) unsafe fn publish_crash_ruling(
     let mut current = sup;
     loop {
         // SAFETY: each parent outlives its children; the links are immutable.
-        let (parent, hop) = unsafe { ((*current).parent, (*current).index_in_parent) };
+        let (parent, hop) = unsafe { ((*current).parent(), (*current).index_in_parent()) };
         let Ok(hop) = u32::try_from(hop) else { break };
         if parent.is_null() {
             break;
@@ -1233,8 +1244,12 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     cabi_guard!(wait.is_null(), 1);
     // SAFETY: the caller owns the wait until it is freed.
     let wait = unsafe { &*wait };
-    let ruling = read_role(wait.owner, wait.slot, Some(&wait.waker))
-        .map_or_else(|ruling| ruling, |view| view.ruling);
+    let ruling = match read_role(wait.owner, wait.slot, Some(&wait.waker)) {
+        // The crash's ruling is a write to the role, which wakes this wait.
+        Ok(view) if view.ruling == Ruling::Live && occupant_is_crashing(&view) => return 0,
+        Ok(view) => view.ruling,
+        Err(ruling) => ruling,
+    };
     if !matches!(ruling, Ruling::Returning(_)) {
         return 1;
     }

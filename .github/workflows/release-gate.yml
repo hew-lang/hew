@@ -234,7 +234,7 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: ubuntu-24.04-arm
-      nextest_shards: "[1, 2, 3, 4]"
+      nextest_shards: "[1, 2]"
       acceptance_shards: "[0, 1, 2]"
       # The two-process remote-ask tests fail only on hosted arm64 runners
       # (child helper exits 101); they pass natively on arm64 Linux
@@ -270,7 +270,7 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: macos-15
-      nextest_shards: "[1, 2, 3, 4]"
+      nextest_shards: "[1, 2]"
       acceptance_shards: "[0, 1, 2]"
       # Leak-oracle binaries drive macOS leaks(1) with MallocScribble and
       # need entitlements/wall-time hosted runners cannot give (300s
@@ -302,7 +302,7 @@ jobs:
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       runner: windows-2022
-      nextest_shards: "[1, 2, 3, 4, 5, 6]"
+      nextest_shards: "[1, 2, 3, 4]"
       acceptance_shards: "[0, 1, 2, 3, 4]"
 
   gate-windows-debugger:
@@ -398,14 +398,30 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # FreeBSD x86_64 — full build + workspace tests, in partitions
   # ─────────────────────────────────────────────────────────────────────────
-  gate-freebsd-x86_64:
+  gate-freebsd-x86_64-suites:
     needs: gate-release-checks
     if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'freebsd-x86_64'
-    name: Release Gate — FreeBSD x86_64
+    name: FreeBSD x86_64
     uses: ./.github/workflows/freebsd-suites.yml
     with:
       source_sha: ${{ needs.gate-release-checks.outputs.source_sha }}
       release_gate: true
+
+  gate-freebsd-x86_64:
+    name: Release Gate — FreeBSD x86_64
+    needs: [gate-release-checks, gate-freebsd-x86_64-suites]
+    if: >-
+      always() &&
+      (needs.gate-release-checks.outputs.platforms == 'all' ||
+       needs.gate-release-checks.outputs.platforms == 'freebsd-x86_64')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every FreeBSD x86_64 partition
+        env:
+          RESULT: ${{ needs.gate-freebsd-x86_64-suites.result }}
+        run: |
+          test "$RESULT" = success
 
   # ─────────────────────────────────────────────────────────────────────────
   # FreeBSD aarch64 — the compiler and runtime are cross-built in an x86_64

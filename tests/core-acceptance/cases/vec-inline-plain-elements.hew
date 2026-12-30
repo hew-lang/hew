@@ -111,6 +111,17 @@ fn check_cow_and_actor_sharing() {
     stopped(vault);
 }
 
+fn check_push_alone_separates() {
+    // The shared buffer has room for a third element.
+    var v: Vec<Padded> = [];
+    v.push(Padded { a: 1, b: 1, c: 1 });
+    v.push(Padded { a: 2, b: 2, c: 2 });
+    var other = v;
+    v.push(Padded { a: 3, b: 3, c: 3 });
+    other.push(Padded { a: 4, b: 4, c: 4 });
+    println(f"push alone={v[2].b}:{v.len()} {other[2].b}:{other.len()}");
+}
+
 fn check_bounds_and_get() {
     let v: Vec<Padded> = [
         Padded { a: 10, b: 1000, c: 20 },
@@ -251,6 +262,7 @@ fn check_authored_clone_and_resources() {
 
 fn main() {
     check_cow_and_actor_sharing();
+    check_push_alone_separates();
     check_bounds_and_get();
     check_shapes_tuples_nested_and_zst();
     check_read_is_independent_copy();

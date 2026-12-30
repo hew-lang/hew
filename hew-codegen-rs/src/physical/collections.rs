@@ -854,7 +854,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 if let Some(done) = done {
                     self.builder
                         .build_unconditional_branch(done)
-                        .llvm_ctx("converge scalar vector store")?;
+                        .llvm_ctx("converge inline vector store")?;
                     self.builder.position_at_end(done);
                 }
             }

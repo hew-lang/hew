@@ -229,6 +229,22 @@ pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const 
     }
 }
 
+/// Replace the poll suppression `lent` to a suspended producer by its last
+/// consumer with that of `consumer`, beside what its own regions hold.
+/// # Safety
+/// The caller exclusively owns the suspended producer.
+pub(crate) unsafe fn lend_suppression(
+    state: *mut HewCoroState,
+    consumer: Option<&HewCoroState>,
+    lent: &mut u32,
+) {
+    let next = consumer.map_or(0, |consumer| consumer.invocation.poll_suppression);
+    // SAFETY: the caller owns the producer exclusively.
+    let own = unsafe { &mut (*state).invocation.poll_suppression };
+    *own = *own - *lent + next;
+    *lent = next;
+}
+
 /// Retained cancellation token and wake target for an invocation that may be
 /// cancelled by an owner other than the suspended invocation itself.
 /// It never points into a coroutine frame or invocation state.
@@ -657,8 +673,15 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
     let execution = parent.execution();
     let construction = Construction::new(&execution.waker, execution.construction());
     let waker = Construction::waker(&construction);
+    // A cancellation of its function does not reach what a deferred region
+    // starts.
+    let above = if parent.invocation.poll_suppression == 0 {
+        execution.token
+    } else {
+        std::ptr::null_mut()
+    };
     // SAFETY: construction can be cancelled independently of its spawning caller.
-    let token = unsafe { hew_cancel_token_new_child(execution.token) };
+    let token = unsafe { hew_cancel_token_new_child(above) };
     // SAFETY: the waker stays live through initialization.
     let mut context = unsafe {
         context_with_token(
@@ -761,7 +784,7 @@ pub unsafe extern "C" fn hew_coro_state_cleanup_child(
             },
             Ordering::Release,
         );
-        if cleanup_abandons_io(parent) || hew_coro_state_is_cancelled(parent) != 0 {
+        if cleanup_abandons_io(parent) || cancel_requested(parent) {
             abandon_cleanup_io(child);
         }
     }
@@ -896,7 +919,8 @@ unsafe fn inherited_context(
 /// parent's token, which it shares; with no parent, it shares the running
 /// execution context's token, if any. Work that a deferred region does is
 /// `uncancelled`: it runs to its end although its function is unwinding. It
-/// still sees that function's deadline, as the region itself does.
+/// still sees that function's deadline, as the region itself does, but what it
+/// sends does not take it.
 ///
 /// # Safety
 /// `parent` is null or live through this call, and `waker` obeys the
@@ -956,7 +980,7 @@ pub(crate) unsafe fn wait_child(
     context.resumed_by_operation = true;
     allocate_owned(
         context,
-        parent.map_or(0, |parent| parent.invocation.poll_suppression),
+        parent.map_or(0, |parent| parent.invocation.poll_suppression) + u32::from(uncancelled),
     )
 }
 
@@ -1072,17 +1096,31 @@ pub unsafe extern "C" fn hew_coro_state_token(
     unsafe { (*state).execution().token }
 }
 
-/// Capture the incoming request budget and explicit enclosing scope deadlines.
-/// Expiry constrains outgoing calls without cancelling the receiving actor.
+/// The deadline of a request the running body sends: the incoming request's
+/// or an enclosing scope's, the earlier one. Expiry constrains outgoing calls
+/// without cancelling the receiving actor. What a deferred region sends has
+/// none: the region runs to its end after its function's deadline.
+///
 /// # Safety
 /// `state` remains live through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_request_deadline(state: *const HewCoroState) -> i64 {
-    // SAFETY: the caller retains the state and its token ancestry.
-    let state = unsafe { &*state };
+    // SAFETY: forwarded live state.
+    unsafe {
+        if suppressed(state) {
+            crate::request_deadline::RequestDeadline::default().raw()
+        } else {
+            body_deadline(&*state).raw()
+        }
+    }
+}
+
+/// The deadline that the running body sees, in a deferred region too.
+pub(crate) fn body_deadline(state: &HewCoroState) -> crate::request_deadline::RequestDeadline {
+    let execution = state.execution();
     // SAFETY: the invocation retains the active lexical token and its ancestry.
-    let lexical = unsafe { crate::cancel_token::token_deadline(state.execution().token) };
-    state.execution().request_deadline.earlier(lexical).raw()
+    let lexical = unsafe { crate::cancel_token::token_deadline(execution.token) };
+    execution.request_deadline.earlier(lexical)
 }
 
 /// Enter a lexical cancellation boundary for this invocation's operations.
@@ -1152,38 +1190,31 @@ pub unsafe extern "C" fn hew_coro_state_waker(state: *const HewCoroState) -> *co
     unsafe { &*state }.execution().waker.descriptor()
 }
 
-/// Read the retained cancellation token at a compiler-authored safepoint.
+/// Whether the running body is cancelled. A deferred region runs to
+/// completion, so nothing it does is.
 ///
 /// # Safety
 /// `state` must be a live invocation state.
 #[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_is_cancelled(state: *const HewCoroState) -> i32 {
-    if state.is_null() {
-        return 1;
-    }
-    // SAFETY: the owned or borrowed context keeps its token ancestry live.
-    let token = unsafe { &*state }.execution().token;
-    if token.is_null() {
-        0
-    } else {
-        // SAFETY: the current execution context retains this non-null token.
-        unsafe { hew_cancel_token_is_requested(token) }
-    }
+    // SAFETY: forwarded live state.
+    i32::from(unsafe { (state.is_null() || !suppressed(state)) && cancel_requested(state) })
 }
 
-/// Whether cancellation keeps this invocation from recovering a scope's
-/// failure. A deferred region runs to completion, so it still recovers.
+/// Whether a cancellation was requested on the invocation's current scope,
+/// also while a deferred region keeps it from the running body.
 ///
 /// # Safety
-/// `state` must be a live invocation state.
-#[no_mangle]
-pub unsafe extern "C" fn hew_coro_state_recovery_cancelled(state: *const HewCoroState) -> i32 {
-    // SAFETY: forwarded live state.
+/// `state` is null or a live invocation state.
+pub(crate) unsafe fn cancel_requested(state: *const HewCoroState) -> bool {
+    if state.is_null() {
+        return true;
+    }
+    // SAFETY: the owned or borrowed context keeps its token ancestry live, and
+    // retains a non-null token.
     unsafe {
-        if !state.is_null() && suppressed(state) {
-            return 0;
-        }
-        hew_coro_state_is_cancelled(state)
+        let token = (*state).execution().token;
+        !token.is_null() && hew_cancel_token_is_requested(token) != 0
     }
 }
 
@@ -1511,6 +1542,16 @@ mod tests {
                 hew_coro_state_cancel_code(child),
                 crate::fault::HEW_FAULT_DEADLINE
             );
+            // A deferred region runs on, and what it sends takes no deadline.
+            hew_coro_safepoint_suppress(child);
+            assert_eq!(hew_coro_state_is_cancelled(child), 0);
+            assert!(cancel_requested(child));
+            let unbounded = crate::request_deadline::RequestDeadline::default().raw();
+            assert_eq!(hew_coro_state_request_deadline(child), unbounded);
+            assert_eq!(body_deadline(&*child).raw(), 0);
+            hew_coro_safepoint_restore(child);
+            assert_eq!(hew_coro_state_is_cancelled(child), 1);
+            assert_eq!(hew_coro_state_request_deadline(child), 0);
             hew_cancel_token_cancel(lexical, crate::fault::HEW_FAULT_CANCELLED);
             assert_eq!(
                 hew_coro_state_cancel_code(child),

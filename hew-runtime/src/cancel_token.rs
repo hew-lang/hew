@@ -176,6 +176,25 @@ pub(crate) unsafe fn token_deadline(
     deadline
 }
 
+/// Whether `token` is `ancestor` or below it, so that a request on `ancestor`
+/// reaches it.
+///
+/// # Safety
+/// `token` is null or live through this call.
+pub(crate) unsafe fn descends_from(
+    mut token: *const HewCancellationToken,
+    ancestor: *const HewCancellationToken,
+) -> bool {
+    // SAFETY: the caller retains `token`, which retains its ancestry.
+    while let Some(current) = unsafe { token.as_ref() } {
+        if std::ptr::eq(token, ancestor) {
+            return true;
+        }
+        token = current.parent;
+    }
+    false
+}
+
 /// Request cancellation on `token`.
 ///
 /// The transition from `Active` to `CancelRequested` happens at most once.

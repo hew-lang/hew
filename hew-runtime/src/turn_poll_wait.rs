@@ -476,7 +476,7 @@ fn wake_if_ended(signal: &WaitSignal) {
         crate::mailbox::mailbox_turn_cancel_pending(mailbox)
             || (!turn.is_null()
                 && crate::actor_native::turn_stop_requested(actor)
-                && crate::coro_state::hew_coro_state_is_cancelled(turn.cast()) == 0)
+                && !crate::coro_state::cancel_requested(turn.cast()))
     };
     if unobserved {
         signal.wake();

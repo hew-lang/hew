@@ -4241,7 +4241,9 @@ Deferred cleanup is block-scoped and LIFO, including each loop iteration. A
 deferred action cannot escape with `return` or `?` or suspend. It may inspect a
 fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
-must not replace the primary fault.
+must not replace the primary fault. A cancellation or an expired deadline of its
+function does not cut a deferred action short or refuse what it submits to an
+actor.
 
 A deferred action runs at every exit of its scope, a failure included. When
 a step that can fail runs while a value is moved out, after the move and
@@ -9236,9 +9238,9 @@ fn main() {
 A request moves the program through three phases.
 
 1. **Close.** Listeners end admission, shutdown observers wake, and a `main`
-   that has no part in the stop ends at the next new work it starts. Periodic ticks and one-shot timers that are
-   not yet due are cancelled. Armed restart backoffs run under their existing
-   policy, budget and deadline.
+   that has no part in the stop ends at the next new work it starts. Periodic
+   ticks and one-shot timers that are not yet due are cancelled. Armed restart
+   backoffs run under their existing policy, budget and deadline.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
@@ -9280,7 +9282,8 @@ Any other `main` keeps what it already waits for. The first new work it or a
 task of it starts after Close ends it there, in place of a refusal: a call or
 submission to an actor, a call still waiting for room in a full mailbox, a
 process, a connection or a listener. `main` is cancelled as a scope whose
-deadline has expired: its deferred actions run and its resources close. The
+deadline has expired: its deferred actions run and its resources close. What
+that cleanup starts, such as a submission to an actor, is admitted. The
 stop reports nothing for it and the exit status is the request's own (§5.8,
 §5.9.6), so a program that loops over calls to its actors needs no code for
 Ctrl-C. A `panic` that unwraps the refused start of a process or a listener is

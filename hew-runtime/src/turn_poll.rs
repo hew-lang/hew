@@ -652,6 +652,26 @@ pub(crate) fn cancellation_is_pending() -> bool {
     !suppressed() && unsafe { cancellation(published_invocation()) } != 0
 }
 
+/// Whether a request on `token` cancels the running code. It doesn't cancel
+/// cleanup: a deferred region ignores requests, and a release runs under a
+/// token of its own.
+pub(crate) fn cancelled_through(token: *const crate::cancel_token::HewCancellationToken) -> bool {
+    if suppressed() {
+        return false;
+    }
+    let state = published_invocation();
+    let running = if state.is_null() {
+        let context = crate::execution_context::current_context();
+        // SAFETY: an installed context is live for the dispatch.
+        unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
+    } else {
+        // SAFETY: a published invocation is live while its body runs.
+        unsafe { crate::coro_state::hew_coro_state_token(state) }
+    };
+    // SAFETY: the running code holds its token, which retains its ancestry.
+    unsafe { crate::cancel_token::descends_from(running, token) }
+}
+
 /// The fault code of a cancellation the running code observes, or 0.
 ///
 /// # Safety

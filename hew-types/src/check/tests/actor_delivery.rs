@@ -275,7 +275,7 @@ fn actor_delivery_seals_message_destructuring_and_construction() {
             output
                 .errors
                 .iter()
-                .any(|error| error.message.contains("sealed")),
+                .any(|error| error.kind == TypeErrorKind::DeliveryFields),
             "{body}: {:?}",
             output.errors
         );
@@ -352,13 +352,16 @@ fn a_value_returning_handler_through_a_mailbox_view_names_fork() {
         "actor Worker { receive fn total() -> i64 { 1 } } \
          fn main() { let w = mailbox(spawn Worker, on_full: .Reject); let _ = w.total(); }",
     );
-    let message = output
+    let message = &output
         .errors
         .iter()
-        .map(|error| error.message.clone())
-        .find(|message| message.contains("mailbox view"))
-        .unwrap_or_else(|| panic!("expected the mailbox-view refusal: {:?}", output.errors));
-    assert!(message.contains("fork target.total(..)"), "{message}");
+        .find(|error| error.kind == TypeErrorKind::MailboxReply)
+        .unwrap_or_else(|| panic!("expected the mailbox-view refusal: {:?}", output.errors))
+        .message;
+    assert!(
+        message.contains("fork") && message.contains("total"),
+        "{message}"
+    );
 }
 
 /// A `fails` handler that owes no value may be submitted one way: its declared
@@ -426,12 +429,12 @@ fn static_completion_call_cycles_are_refused_and_name_the_path() {
     let output = check_source(
         "actor Beta {\n    var alpha: Alpha;\n    receive fn pong(n: i64) -> i64 {\n        match alpha.ping(n) {\n            .Ok(v) => v,\n            .Err(_) => 0,\n        }\n    }\n}\n\nactor Alpha {\n    var beta: Beta;\n    receive fn ping(n: i64) -> i64 {\n        match beta.pong(n) {\n            .Ok(v) => v,\n            .Err(_) => 0,\n        }\n    }\n}\n\nfn main() {}\n",
     );
-    let message = output
+    let message = &output
         .errors
         .iter()
-        .map(|error| error.message.clone())
-        .find(|message| message.contains("completion calls form a cycle"))
-        .unwrap_or_else(|| panic!("expected the cycle refusal: {:?}", output.errors));
+        .find(|error| error.kind == TypeErrorKind::CompletionCycle)
+        .unwrap_or_else(|| panic!("expected the cycle refusal: {:?}", output.errors))
+        .message;
     assert!(message.contains("Alpha.ping"), "{message}");
     assert!(message.contains("Beta.pong"), "{message}");
 }
@@ -457,7 +460,7 @@ fn a_same_type_completion_chain_through_a_field_is_accepted() {
         !output
             .errors
             .iter()
-            .any(|error| error.message.contains("completion calls form a cycle")),
+            .any(|error| error.kind == TypeErrorKind::CompletionCycle),
         "{:?}",
         output.errors
     );
@@ -478,9 +481,7 @@ fn self_completion_is_refused_inside_receive_and_private_method_bodies() {
             "actor Worker {{ {body} receive fn done() {{}} }} fn main() {{}}"
         ));
         assert!(
-            output.errors.iter().any(|error| error
-                .message
-                .contains("a completion call to self waits for the actor turn")),
+            output.errors.iter().any(|error| error.kind == TypeErrorKind::CompletionCycle),
             "{body}: {:?}",
             output.errors
         );
@@ -589,7 +590,8 @@ fn stored_completion_request_preserves_reply_and_rejects_incompatible_redirect()
                 output
                     .errors
                     .iter()
-                    .any(|error| error.message.contains("Worker::echo")
+                    .any(|error| error.kind == TypeErrorKind::RequestTarget
+                        && error.message.contains("Worker::echo")
                         && error.message.contains(&format!("{destination}::echo"))),
                 "{:?}",
                 output.errors
@@ -672,7 +674,8 @@ fn sealed_request_keeps_the_declared_callable_protocol_after_coercion() {
                 output
                     .errors
                     .iter()
-                    .any(|error| error.message.contains("Original::invoke")
+                    .any(|error| error.kind == TypeErrorKind::RequestTarget
+                        && error.message.contains("Original::invoke")
                         && error.message.contains("Narrower::invoke")),
                 "{:?}",
                 output.errors
@@ -836,7 +839,7 @@ fn a_coalesce_key_names_a_receive_parameter_with_a_key_type() {
         unknown
             .errors
             .iter()
-            .any(|error| error.message.contains("names no parameter")),
+            .any(|error| error.kind == TypeErrorKind::CoalesceKey),
         "{:?}",
         unknown.errors
     );
@@ -848,7 +851,7 @@ fn a_coalesce_key_names_a_receive_parameter_with_a_key_type() {
         untypeable
             .errors
             .iter()
-            .any(|error| error.message.contains("must be an integer, bool or string")),
+            .any(|error| error.kind == TypeErrorKind::CoalesceKey),
         "{:?}",
         untypeable.errors
     );
@@ -1630,5 +1633,92 @@ fn mailbox_declarations_check_each_constant_before_spawn() {
              fn main() {{}}"
         ));
         assert!(!output.errors.is_empty(), "{limits}");
+    }
+}
+
+#[test]
+fn delivery_view_arguments_and_timer_options() {
+    for (call, expected) in [
+        ("mailbox(1)", TypeErrorKind::ActorRequired),
+        ("policy(self, .Reject)", TypeErrorKind::DeliveryArguments),
+        (
+            "mailbox(self, full: .Reject)",
+            TypeErrorKind::NamedArgUnknown,
+        ),
+        (
+            "mailbox(self, 1s, overdue: 2s)",
+            TypeErrorKind::DeliveryArguments,
+        ),
+        (
+            "mailbox(self, after: 1s, late: 2s)",
+            TypeErrorKind::NamedArgUnknown,
+        ),
+        (
+            "mailbox(self, after: 1s, after: 2s)",
+            TypeErrorKind::NamedArgDuplicate,
+        ),
+        ("mailbox(self, overdue: 1s)", TypeErrorKind::NamedArgMissing),
+    ] {
+        let output = check_source(&format!(
+            "actor Clock {{ receive fn arm() {{ let _ = {call}; }} }} fn main() {{}}"
+        ));
+        assert!(
+            output.errors.iter().any(|error| error.kind == expected),
+            "{call}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn returned_messages_and_requests_reject_other_operations() {
+    for view in ["mailbox", "policy"] {
+        let output = check_source(&format!(
+            "actor Worker {{ receive fn tick() {{}} }}
+             fn main() {{
+                 match {view}(spawn Worker, on_full: .Reject).tick() {{
+                     .Err(ActorError.Rejected(f)) => {{ let _ = f.message.again(); }}
+                     _ => {{}}
+                 }}
+             }}"
+        ));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.kind == TypeErrorKind::MessageRecovery),
+            "{view}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn interceptor_declarations_and_method_calls() {
+    for (source, expected) in [
+        ("actor W { #[intercept] fn guard() {} }", TypeErrorKind::InterceptSignature),
+        ("actor W {} supervisor S { #[intercept] fn guard() {} child w: W; }", TypeErrorKind::InterceptSignature),
+        ("actor W { #[intercept] #[intercept] fn guard(call: Call<Self>) -> Outcome<Self> { call.proceed() } }", TypeErrorKind::DuplicateHook),
+        ("actor W { #[intercept] fn guard(call: Call<Self>) -> Outcome<Self> { call.proceed(2) } }", TypeErrorKind::ArityMismatch),
+    ] {
+        let output = check_source(source);
+        assert!(output.errors.iter().any(|error| error.kind == expected), "{source}: {:?}", output.errors);
+    }
+}
+
+#[test]
+fn lambda_views_use_the_same_call_syntax_as_handles() {
+    for (method, expected) in [
+        ("send", TypeErrorKind::LambdaActorSend),
+        ("foo", TypeErrorKind::UndefinedMethod),
+    ] {
+        let output = check_source(&format!(
+            "fn main() {{ let w = actor |n: i64| {{}}; let _ = mailbox(w).{method}(1); }}"
+        ));
+        assert!(
+            output.errors.iter().any(|error| error.kind == expected),
+            "{method}: {:?}",
+            output.errors
+        );
     }
 }

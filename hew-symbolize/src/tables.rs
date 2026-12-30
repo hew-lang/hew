@@ -27,7 +27,7 @@ pub(crate) struct HewTables {
 
 impl HewTables {
     /// Read the tables of `file`; an image without them yields none.
-    pub(crate) fn parse(file: &object::File<'_>) -> Self {
+    pub(crate) fn parse<'data>(file: &object::File<'data, impl object::ReadRef<'data>>) -> Self {
         let Some((symtab_address, symtab)) = find(file, TableKind::Symtab) else {
             return Self::default();
         };
@@ -48,6 +48,15 @@ impl HewTables {
             .collect();
         functions.sort_unstable_by_key(|function| function.start);
         Self { functions }
+    }
+
+    /// The source to pass back to `hew build` when attaching to a stripped image.
+    pub(crate) fn main_source(&self) -> Option<&str> {
+        self.functions
+            .iter()
+            .find(|function| function.name == "main")?
+            .file
+            .as_deref()
     }
 
     fn function_at(&self, address: u64) -> Option<&HewFunction> {
@@ -78,7 +87,10 @@ impl HewTables {
 
 /// The first well-formed table of `kind` in the image's read-only data, with
 /// its static address.
-fn find<'data>(file: &object::File<'data>, kind: TableKind) -> Option<(u64, Table<'data>)> {
+fn find<'data>(
+    file: &object::File<'data, impl object::ReadRef<'data>>,
+    kind: TableKind,
+) -> Option<(u64, Table<'data>)> {
     let magic = TABLE_MAGIC.to_le_bytes();
     file.sections()
         .filter(|section| {

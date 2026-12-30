@@ -48,6 +48,9 @@ pub(crate) enum Point {
     /// A sweep of settled hand-overs read one of its two tables and is about
     /// to read the other. `who` is [`thread_mark`].
     HandOverSweep,
+    /// The last pin of this closing supervisor was released; the edge that
+    /// says so is not yet raised.
+    PinsDrained,
 }
 
 /// A value that names the calling thread, for points that no supervisor or

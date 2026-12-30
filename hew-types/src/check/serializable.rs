@@ -162,10 +162,10 @@ impl Checker {
                     if options.skip {
                         if !is_option(field_ty) {
                             self.report_error(
-                                TypeErrorKind::InvalidOperation,
+                                TypeErrorKind::SerialSkip,
                                 &ty.1,
                                 format!(
-                                    "E_SERIAL_SKIP: `#[serial(skip)]` field `{name}` must be an \
+                                    "`#[serial(skip)]` field `{name}` must be an \
                                      `Option`: a skipped field decodes as `None`"
                                 ),
                             );
@@ -182,11 +182,11 @@ impl Checker {
                 TypeBodyItem::Variant(variant) => {
                     if !tagged && variant.tag.is_some() {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::WireVariantTag,
                             &variant.span,
                             format!(
-                                "variant `{}` has a tag but `{}` is not `#[wire]`: tags are \
-                                 the wire schema's stable identities",
+                                "variant `{}` has a tag but `{}` is not `#[wire]`. Remove the tag \
+                                 or mark the enum with `#[wire]`",
                                 variant.name, td.name
                             ),
                         );
@@ -315,30 +315,28 @@ impl Checker {
         let mut seen = HashSet::new();
         for member in members {
             if !seen.insert(member.key.as_str()) {
-                let what = if td.kind == hew_parser::ast::TypeDeclKind::Enum {
-                    "variants"
+                let (what, help) = if td.kind == hew_parser::ast::TypeDeclKind::Enum {
+                    ("variants", "rename one variant so the two text keys differ")
                 } else {
-                    "fields"
+                    (
+                        "fields",
+                        "give one field a unique text key with `#[serial(key = \"other_name\")]`",
+                    )
                 };
-                self.errors.push(crate::error::TypeError {
-                    fixes: Vec::new(),
-                    severity: crate::error::Severity::Error,
-                    kind: TypeErrorKind::InvalidOperation,
-                    span: self
-                        .type_def_spans
-                        .get(td.name.name.as_str())
-                        .cloned()
-                        .unwrap_or(0..0),
-                    message: format!(
-                        "E_SERIAL_KEY_COLLISION: two {what} of `{}` share the text key `{}`",
+                let span = self
+                    .type_def_spans
+                    .get(td.name.name.as_str())
+                    .cloned()
+                    .unwrap_or(0..0);
+                self.report_error_with_suggestions(
+                    TypeErrorKind::SerialKeyCollision,
+                    &span,
+                    format!(
+                        "two {what} of `{}` share the text key `{}`",
                         td.name, member.key
                     ),
-                    notes: vec![],
-                    suggestions: vec![
-                        "give one of them its own key with `#[serial(key = \"..\")]`".to_string(),
-                    ],
-                    source_module: self.current_module.clone(),
-                });
+                    vec![help.to_string()],
+                );
             }
         }
     }

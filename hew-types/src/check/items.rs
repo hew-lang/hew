@@ -367,13 +367,12 @@ impl Checker {
                     "returns a value"
                 };
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CoalesceKey,
                     span,
                     format!(
                         "coalesce key `{key_field}` is declared on `receive fn {}`, which \
-                         {obligation}; a call that waits for a reply is never superseded \
-                         or discarded, so the key can never take effect. Remove the parameter \
-                         from this handler or coalesce on a one-way handler",
+                         {obligation}; a call that waits for a reply cannot be superseded. \
+                         Choose a key that only one-way handlers declare",
                         rf.name
                     ),
                 );
@@ -382,7 +381,7 @@ impl Checker {
             let ty = self.resolve_type_expr(&param.ty);
             let Some(equality) = CoalesceEq::for_type(&ty) else {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CoalesceKey,
                     span,
                     format!(
                         "coalesce key `{key_field}` on `receive fn {}` has type `{}`; a mailbox \
@@ -402,7 +401,7 @@ impl Checker {
                     selected.push((handler, CoalesceKey { param, equality }));
                 } else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CheckerInvariant,
                         span,
                         "coalesce key parameter index exceeds u32".to_string(),
                     );
@@ -411,11 +410,11 @@ impl Checker {
         }
         if !declared {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CoalesceKey,
                 span,
                 format!(
                     "coalesce key `{key_field}` names no parameter of any `receive fn` on actor \
-                     `{}`",
+                     `{}`. Choose an integer, bool or string parameter of a one-way handler",
                     ad.name
                 ),
             );
@@ -513,9 +512,12 @@ impl Checker {
             .is_some_and(|d| d.is_interface)
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::SupervisorError {
+                    subkind: SupervisorErrorKind::ChildNotSupervisable,
+                },
                 &child_span,
-                "a supervisor needs a concrete actor child, not a service interface".to_owned(),
+                "a supervisor needs a concrete actor child. Name the actor that implements this interface"
+                    .to_owned(),
             );
             return None;
         }
@@ -1809,7 +1811,13 @@ impl Checker {
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = previous_function;
 
-        if !ad.is_interface {
+        if ad.is_interface {
+            // Composition has already copied the operations. Resolve the
+            // written parents in their original file as well.
+            for parent in ad.super_traits.iter().flatten() {
+                self.resolve_type_path(&parent.path);
+            }
+        } else {
             self.bind_service_interface(ad, &identity);
         }
         self.check_private_actor_methods(ad, &identity);
@@ -1894,11 +1902,11 @@ impl Checker {
 
             if hook_attrs.len() > 1 {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::AttributeArgument,
                     hook_attrs[1].span.clone(),
                     format!(
                         "function `{}` in actor `{}` cannot carry more than one \
-                         lifecycle-hook annotation; combine the bodies or split into separate fns",
+                         lifecycle-hook annotation. Use a separate function for each event",
                         method.name, ad.name
                     ),
                 ));
@@ -1913,34 +1921,26 @@ impl Checker {
                 continue;
             };
 
-            if hook_kind_str == "start" {
-                if let Some(prev) = &on_start_seen {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
-                        hook_attr.span.clone(),
+            let seen = match hook_kind_str {
+                "start" => Some(&mut on_start_seen),
+                "down" => Some(&mut on_down_seen),
+                _ => None,
+            };
+            if let Some(first) = seen {
+                if let Some(prev) = first {
+                    self.report_error_with_note(
+                        TypeErrorKind::DuplicateHook,
+                        &hook_attr.span,
                         format!(
-                            "actor `{}` declares more than one `#[on(start)]` hook; \
-                             only one is allowed (see prior at {}..{})",
-                            ad.name, prev.start, prev.end
+                            "actor `{}` declares more than one `#[on({hook_kind_str})]` hook. \
+                             Combine the bodies in one hook",
+                            ad.name
                         ),
-                    ));
+                        prev,
+                        "first hook declared here".to_string(),
+                    );
                 } else {
-                    on_start_seen = Some(hook_attr.span.clone());
-                }
-            }
-            if hook_kind_str == "down" {
-                if let Some(prev) = &on_down_seen {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
-                        hook_attr.span.clone(),
-                        format!(
-                            "actor `{}` declares more than one `#[on(down)]` hook; \
-                             only one is allowed (see prior at {}..{})",
-                            ad.name, prev.start, prev.end
-                        ),
-                    ));
-                } else {
-                    on_down_seen = Some(hook_attr.span.clone());
+                    *first = Some(hook_attr.span.clone());
                 }
             }
 
@@ -1985,7 +1985,7 @@ impl Checker {
         match hook_kind {
             None | Some("") => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::AttributeArgument,
                     hook_attr.span.clone(),
                     format!(
                         "`#[on]` on `{actor_name}.{method_name}` requires a hook kind argument; \
@@ -2009,7 +2009,7 @@ impl Checker {
             }
             Some(unknown) => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::AttributeArgument,
                     hook_attr.span.clone(),
                     format!(
                         "`#[on({unknown})]` on `{actor_name}.{method_name}` is not a recognized \
@@ -2021,13 +2021,10 @@ impl Checker {
         }
         let hook_kind_str = hook_kind.unwrap();
 
-        // Reject typed hooks with extra arguments.
-        // start/stop already reject extra args via `check_lifecycle_hook`'s
-        // signature checks; for typed hooks we validate the attribute shape here
-        // because their signature/body checking is event-specific.
+        // Typed hooks take only the event name in the attribute.
         if matches!(hook_kind_str, "crash" | "link" | "down") && hook_attr.args.len() > 1 {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::AttributeArgument,
                 hook_attr.span.clone(),
                 format!(
                     "`#[on({hook_kind_str})]` on `{actor_name}.{method_name}` does not accept \
@@ -2387,10 +2384,10 @@ impl Checker {
             .collect();
         for (name, decl_span) in missing {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ActorFieldUninitialized,
                 &decl_span,
                 format!(
-                    "E_ACTOR_FIELD_UNINITIALIZED: `init` can {exit} without initializing state \
+                    "`init` can {exit} without initializing state \
                      field `{name}`; assign it on every path before init finishes"
                 ),
             );
@@ -2418,10 +2415,10 @@ impl Checker {
         let method = method_key.rsplit("::").next().unwrap_or(method_key);
         for name in missing {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ActorFieldUninitialized,
                 span,
                 format!(
-                    "E_ACTOR_FIELD_UNINITIALIZED: `init` calls `{method}` before initializing \
+                    "`init` calls `{method}` before initializing \
                      state field `{name}`; assign it first"
                 ),
             );
@@ -2451,10 +2448,10 @@ impl Checker {
             .collect();
         for (name, decl_span) in conflicting {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ActorFieldConditionalInit,
                 &decl_span,
                 format!(
-                    "E_ACTOR_FIELD_CONDITIONAL_INIT: state field `{name}` is initialized on \
+                    "state field `{name}` is initialized on \
                      only some paths of a branch or loop in `init`; initialize it in every \
                      arm, or before the branch"
                 ),
@@ -2647,29 +2644,7 @@ impl Checker {
         hook_kind: &str,
         fields: &[FieldDecl],
     ) {
-        // ── Signature validation ────────────────────────────────────────
-        if hook.type_params.as_ref().is_some_and(|tps| !tps.is_empty()) {
-            self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
-                hook.decl_span.clone(),
-                format!(
-                    "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` cannot \
-                     have type parameters",
-                    hook.name
-                ),
-            ));
-        }
-        if hook.where_clause.is_some() {
-            self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
-                hook.decl_span.clone(),
-                format!(
-                    "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` cannot \
-                     have a `where` clause",
-                    hook.name
-                ),
-            ));
-        }
+        self.reject_hook_modifier_set(actor_name, hook, hook_kind);
         if let Some(rt) = &hook.return_type {
             // Only `()` is permitted; reject any explicit return type.
             // `resolve_type_expr` returns `Ty::Unit` for the unit type
@@ -2677,11 +2652,11 @@ impl Checker {
             let ty = self.resolve_type_expr(rt);
             if !matches!(ty, Ty::Unit) {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::HookSignature,
                     rt.1.clone(),
                     format!(
                         "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must \
-                         return `()` (the unit type); declared return type rejected",
+                         return `()`. Remove the return annotation and any returned value",
                         hook.name
                     ),
                 ));
@@ -2696,11 +2671,11 @@ impl Checker {
         // Hew actor methods work.
         if !hook.params.is_empty() {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::HookSignature,
                 hook.decl_span.clone(),
                 format!(
                     "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must take \
-                     no parameters; actor fields are in scope by bare name (see \
+                     no parameters. Actor fields are in scope by bare name (see \
                      `init() {{ }}` for the same convention)",
                     hook.name
                 ),
@@ -2732,28 +2707,11 @@ impl Checker {
         self.env.pop_scope();
     }
 
-    /// Type-check an actor `#[on(crash)]` hook.
-    ///
-    /// Signature shape:
-    /// - exactly one parameter `info: CrashInfo` (the runtime supplies
-    ///   the int-tag payload).
-    /// - return type `CrashAction` (variants `Restart | Escalate | Kill`;
-    ///   the supervisor consults but honours its own budget rules).
-    /// - no type parameters, no `where` clause.
-    ///
-    /// `CrashInfo` and `CrashAction` are provided by `std/failure.hew`
-    /// (also pre-bound via `register_builtin_failure_surface` for inline
-    /// tests).  Body type-checking binds actor fields as bare names in
-    /// scope, same idiom as `init() { }` / `#[on(start)]` / `#[on(stop)]`.
-    /// Reject generic and `where`-clause modifiers shared by every
-    /// `#[on(<event>)]` lifecycle hook.  Extracted from `check_crash_hook`
-    /// because the same triad applies to future event-specific validators
-    /// and keeps the per-event entry under the clippy `too_many_lines`
-    /// threshold.
+    /// Lifecycle hooks cannot introduce generic parameters or bounds.
     fn reject_hook_modifier_set(&mut self, actor_name: &str, hook: &FnDecl, hook_kind: &str) {
         if hook.type_params.as_ref().is_some_and(|tps| !tps.is_empty()) {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::HookSignature,
                 hook.decl_span.clone(),
                 format!(
                     "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` cannot \
@@ -2764,7 +2722,7 @@ impl Checker {
         }
         if hook.where_clause.is_some() {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::HookSignature,
                 hook.decl_span.clone(),
                 format!(
                     "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` cannot \
@@ -2789,7 +2747,7 @@ impl Checker {
                 );
                 if !is_crash_info {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::HookSignature,
                         p.ty.1.clone(),
                         format!(
                             "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` parameter \
@@ -2801,7 +2759,7 @@ impl Checker {
             }
             other => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::HookSignature,
                     hook.decl_span.clone(),
                     format!(
                         "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must take \
@@ -2832,7 +2790,7 @@ impl Checker {
                 "std.failure.CrashAction",
             ) {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::HookSignature,
                     rt.1.clone(),
                     format!(
                         "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must \
@@ -2844,7 +2802,7 @@ impl Checker {
             ty
         } else {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::HookSignature,
                 hook.decl_span.clone(),
                 format!(
                     "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must declare \
@@ -2947,7 +2905,7 @@ impl Checker {
                     is_canonical_lifecycle_source_type(&pty, "std.failure.CrashNotification");
                 if !is_crash_notification && !matches!(pty, Ty::Error) {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::HookSignature,
                         p.ty.1.clone(),
                         format!(
                             "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` parameter \
@@ -2959,7 +2917,7 @@ impl Checker {
             }
             other => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::HookSignature,
                     hook.decl_span.clone(),
                     format!(
                         "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must take \
@@ -2976,7 +2934,7 @@ impl Checker {
             let ty = self.resolve_type_expr(rt);
             if !matches!(ty, Ty::Unit) {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::HookSignature,
                     rt.1.clone(),
                     format!(
                         "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must return `()`; \
@@ -3033,7 +2991,7 @@ impl Checker {
                     is_canonical_lifecycle_source_type(&pty, "std.link_monitor.DownNotification");
                 if !is_down_notification && !matches!(pty, Ty::Error) {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::HookSignature,
                         p.ty.1.clone(),
                         format!(
                             "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` parameter \
@@ -3045,7 +3003,7 @@ impl Checker {
             }
             other => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::HookSignature,
                     hook.decl_span.clone(),
                     format!(
                         "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must take \
@@ -3061,7 +3019,7 @@ impl Checker {
             let ty = self.resolve_type_expr(rt);
             if !matches!(ty, Ty::Unit) {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::HookSignature,
                     rt.1.clone(),
                     format!(
                         "lifecycle hook `#[{hook_kind}]` on `{actor_name}.{}` must return `()`",
@@ -3097,21 +3055,23 @@ impl Checker {
 
     fn validate_receive_attributes(&mut self, rf: &ReceiveFnDecl) {
         for attr in &rf.attributes {
-            let message = if attr.name == "wire" && !attr.args.is_empty() {
-                Some("#[wire] on a receive fn takes no arguments".to_string())
-            } else if !hew_parser::is_valid_receive_attribute(attr.name.as_str()) {
-                Some(format!(
-                    "unknown attribute `#[{}]` on receive fn `{}`",
-                    attr.name, rf.name
-                ))
-            } else {
-                None
-            };
-            if let Some(message) = message {
+            // Direct checker clients can supply a program without macro expansion.
+            if attr.name == "wire" && !attr.args.is_empty() {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::AttributeArgument,
                     attr.span.clone(),
-                    message,
+                    "remove the arguments from `#[wire]` on a receive function",
+                ));
+            } else if !hew_parser::is_valid_receive_attribute(attr.name.as_str()) {
+                self.errors.push(TypeError::new(
+                    TypeErrorKind::UnknownAttribute {
+                        name: attr.name.clone(),
+                    },
+                    attr.span.clone(),
+                    format!(
+                        "remove `#[{}]` from receive function `{}`",
+                        attr.name, rf.name
+                    ),
                 ));
             }
         }
@@ -3127,10 +3087,10 @@ impl Checker {
 
         if every_attrs.len() > 1 {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::AttributeArgument,
                 every_attrs[1].span.clone(),
                 format!(
-                    "receive fn `{}` has multiple #[every] attributes; only one is allowed",
+                    "receive fn `{}` has multiple `#[every]` attributes. Keep one interval",
                     rf.name
                 ),
             ));
@@ -3142,10 +3102,10 @@ impl Checker {
         // Must have exactly one duration argument.
         if attr.args.len() != 1 {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::AttributeArgument,
                 attr.span.clone(),
                 format!(
-                    "#[every] requires exactly one duration argument, e.g. #[every(5s)], got {} arguments",
+                    "`#[every]` requires one duration, as in `#[every(5s)]`. Found {} arguments",
                     attr.args.len()
                 ),
             ));
@@ -3156,7 +3116,7 @@ impl Checker {
             AttributeArg::Duration(ns) => {
                 if *ns <= 0 {
                     self.errors.push(TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::InvalidDuration,
                         attr.span.clone(),
                         "#[every] duration must be positive",
                     ));
@@ -3174,7 +3134,7 @@ impl Checker {
         // Periodic handlers must not have parameters (they receive no message payload).
         if !rf.params.is_empty() {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::EverySignature,
                 rf.span.clone(),
                 format!(
                     "#[every] receive fn `{}` must not have parameters; periodic handlers are called automatically with no arguments",
@@ -3186,7 +3146,7 @@ impl Checker {
         // Periodic handlers must not have a return type (fire-and-forget).
         if rf.return_type.is_some() {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::EverySignature,
                 rf.span.clone(),
                 format!(
                     "#[every] receive fn `{}` must not have a return type; periodic handlers are fire-and-forget",
@@ -3201,7 +3161,7 @@ impl Checker {
         // reject at check time rather than arm a message no handler accepts.
         if rf.is_generator {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::EverySignature,
                 rf.span.clone(),
                 format!(
                     "#[every] receive fn `{}` must not be a generator; periodic handlers are plain fire-and-forget receive fns",
@@ -3270,10 +3230,10 @@ impl Checker {
     ) {
         if rf.type_params.as_ref().is_some_and(|tp| !tp.is_empty()) {
             self.report_error_with_suggestions(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::GenericHandler,
                 &rf.span,
                 format!(
-                    "E_GENERIC_HANDLER: `receive fn {}` cannot have type parameters of its own; \
+                    "`receive fn {}` cannot have type parameters of its own; \
                      a message has one fixed type",
                     rf.name
                 ),

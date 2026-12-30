@@ -185,6 +185,14 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Runs once on this thread after the next release of an ended
+    /// incarnation gives it to the runtime and before it claims retirement.
+    pub(crate) static RELEASE_ENDED_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Hand a supervised incarnation whose end has finished back to the runtime,
 /// which frees it once its last lifetime reference is released: a pin held by
 /// a caller, or the activation that published the end. A supervisor's stop
@@ -195,12 +203,26 @@ std::thread_local! {
 /// `actor` is a detached supervised incarnation whose terminal cleanup has
 /// finished, owned by the caller, which does not use it afterwards.
 pub(crate) unsafe fn release_ended_actor(actor: *mut HewActor) {
+    // Once the runtime owns the actor, the end of its last turn, still
+    // running on another thread, may retire and free it, so the hand-back
+    // holds a reference until retirement is decided.
     // SAFETY: the caller owns the live allocation.
-    let a = unsafe { &*actor };
-    live_actors::mark_runtime_owned(a);
-    if !live_actors::begin_retirement(a) {
+    let pin = unsafe { live_actors::pin_owned(actor) };
+    live_actors::mark_runtime_owned(pin.actor());
+    #[cfg(test)]
+    RELEASE_ENDED_HOOK.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
+    let retiring = live_actors::begin_retirement(pin.actor());
+    // An end that retired it first frees it as this reference lets go.
+    drop(pin);
+    if !retiring {
         return;
     }
+    // SAFETY: the retirement this release claimed keeps it from being freed.
+    let a = unsafe { &*actor };
     // SAFETY: its terminal cleanup has finished, and it is still tracked.
     unsafe {
         prepare_quiescent_actor_for_cleanup(actor);

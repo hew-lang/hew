@@ -1095,18 +1095,7 @@ impl Checker {
             }
         };
         if !permitted {
-            let error = crate::TypeError::visibility_violation(
-                visibility,
-                span.clone(),
-                self.defs.name(id).as_str(),
-                owner.map_or("(root)", |module| self.defs.module_path(module)),
-                self.defs.module_path(accessor),
-                self.defs
-                    .site(id)
-                    .map_or_else(|| span.clone(), crate::DeclarationOccurrence::span),
-                owner.map(|module| self.defs.module_path(module).to_string()),
-            );
-            self.errors.push(error);
+            self.report_not_visible(id, span, self.current_module.clone().as_deref());
             return Some(Ty::Error);
         }
         Some(ty)

@@ -369,6 +369,7 @@ impl Checker {
             &mut Vec::new(),
         );
         let head = TraitImplArgs {
+            provider: self.current_declaration_module(),
             target,
             args: trait_ref.as_ref().map_or_else(Vec::new, |bound| {
                 bound

@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use dashmap::DashMap;
 use hew_analysis::references::count_all_references;
 use hew_analysis::symbols::build_document_symbols;
+use hew_analysis::test_discovery::{discover_benchmarks, discover_tests};
 use hew_analysis::{util::compute_line_offsets, SymbolInfo};
 use hew_parser::ast::{Item, Program};
-use hew_parser::ParseResult;
 use tower_lsp_server::ls_types::{CodeLens, Command, Location, SymbolInformation, Uri as Url};
 
 use super::analysis::{frontend_options, open_document_uri, source_for_path};
@@ -16,24 +16,14 @@ use super::{offset_range_to_lsp, span_to_range, DocumentState};
 
 // ── Code lens helpers ───────────────────────────────────────────────
 
-#[cfg(test)]
 pub(super) fn build_code_lenses(
-    source: &str,
-    lo: &[usize],
-    parse_result: &ParseResult,
+    doc: &DocumentState,
     file: &str,
+    seeds: &DashMap<String, String>,
 ) -> Vec<CodeLens> {
-    build_code_lenses_with_seeds(source, lo, parse_result, None, file, None)
-}
-
-pub(super) fn build_code_lenses_with_seeds(
-    source: &str,
-    lo: &[usize],
-    parse_result: &ParseResult,
-    expanded_program: Option<&Program>,
-    file: &str,
-    seeds: Option<&DashMap<String, String>>,
-) -> Vec<CodeLens> {
+    let source = &doc.source;
+    let lo = &doc.line_offsets;
+    let parse_result = &doc.parse_result;
     let ref_counts = count_all_references(parse_result);
     let mut lenses = Vec::new();
 
@@ -50,8 +40,11 @@ pub(super) fn build_code_lenses_with_seeds(
         }
     };
 
-    let program = expanded_program.unwrap_or(&parse_result.program);
-    let tests = hew_analysis::test_discovery::discover_tests(program);
+    let program = doc
+        .expanded_program
+        .as_deref()
+        .unwrap_or(&parse_result.program);
+    let tests = discover_tests(program);
     if !tests.is_empty() {
         lenses.push(CodeLens {
             range: offset_range_to_lsp(source, lo, 0, 0),
@@ -63,10 +56,17 @@ pub(super) fn build_code_lenses_with_seeds(
             data: None,
         });
     }
+    // The runner calls these declarations. Match their authored spans because
+    // the run lenses use the expanded program and reference lenses use the parse.
+    let mut runner_entries: HashSet<_> = discover_benchmarks(program)
+        .iter()
+        .map(|bench| authored_test_span(program, bench, Path::new(file)))
+        .collect();
     for declaration in tests {
         let selector = format!("{file}::{}", declaration.name);
         let span = authored_test_span(program, &declaration, Path::new(file));
         let range = span_to_range(source, lo, &span);
+        runner_entries.insert(span);
         lenses.push(CodeLens {
             range,
             command: Some(Command {
@@ -76,7 +76,7 @@ pub(super) fn build_code_lenses_with_seeds(
             }),
             data: None,
         });
-        if let Some(seed) = seeds.and_then(|seeds| seeds.get(&selector)) {
+        if let Some(seed) = seeds.get(&selector) {
             let display = seed
                 .parse::<u64>()
                 .map_or_else(|_| seed.to_string(), |seed| format!("{seed:#x}"));
@@ -97,13 +97,19 @@ pub(super) fn build_code_lenses_with_seeds(
     for (item, item_span) in &parse_result.program.items {
         match item {
             Item::Function(f) => {
-                let range = span_to_range(source, lo, item_span);
-                lenses.push(ref_lens(range, f.name.name.as_str()));
+                let name = f.name.name.as_str();
+                if name == "main" || runner_entries.contains(item_span) {
+                    continue;
+                }
+                lenses.push(ref_lens(span_to_range(source, lo, item_span), name));
             }
             Item::Actor(a) => {
                 let range = span_to_range(source, lo, item_span);
                 lenses.push(ref_lens(range, a.name.name.as_str()));
                 for recv in &a.receive_fns {
+                    if recv.attributes.iter().any(|attr| attr.name == "every") {
+                        continue;
+                    }
                     let recv_range = if recv.span.is_empty() {
                         range
                     } else {
@@ -265,7 +271,7 @@ fn append_test_items(
         .and_then(|root| path.strip_prefix(root).ok())
         .unwrap_or(path);
     let file = relative.to_string_lossy().replace('\\', "/");
-    for test in hew_analysis::test_discovery::discover_tests(program) {
+    for test in discover_tests(program) {
         let span = authored_test_span(program, &test, path);
         inventory.push(serde_json::json!({
             "identity": format!("{file}::{}", test.name),

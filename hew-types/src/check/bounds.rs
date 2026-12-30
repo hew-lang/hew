@@ -788,6 +788,7 @@ impl Checker {
         bounds: ParamBounds,
     ) -> Option<&mut TraitImplArgs> {
         let key = Self::impl_self_key(target)?;
+        let provider = self.current_declaration_module();
         let rows = self
             .trait_impls
             .entry((key, trait_ref.trait_id))
@@ -803,6 +804,7 @@ impl Checker {
             .unwrap_or_else(|| {
                 let index = rows.len();
                 rows.push(TraitImplArgs {
+                    provider,
                     target: target.clone(),
                     args: trait_ref.args.clone(),
                     params,
@@ -1162,6 +1164,7 @@ impl Checker {
                 }
                 self.subst.restore(snapshot);
                 if applies && matches!(proof, ImplProof::First) {
+                    self.note_trait_import_use(Some(declared), row.provider);
                     return matches;
                 }
             }

@@ -173,7 +173,7 @@ impl Checker {
         }) else {
             return (!actor.contains_error()).then(|| {
                 crate::TypeError::new(
-                    super::TypeErrorKind::InvalidOperation,
+                    super::TypeErrorKind::ActorRequired,
                     span.clone(),
                     format!(
                         "a service requires an actor or interface, found `{}`",
@@ -216,12 +216,8 @@ impl Checker {
             )
         };
         Some(
-            crate::TypeError::new(
-                super::TypeErrorKind::InvalidOperation,
-                span.clone(),
-                message,
-            )
-            .with_suggestion(help),
+            crate::TypeError::new(super::TypeErrorKind::ServiceWire, span.clone(), message)
+                .with_suggestion(help),
         )
     }
 
@@ -335,10 +331,10 @@ impl Checker {
             return;
         }
         let mut error = crate::TypeError::new(
-            super::TypeErrorKind::InvalidOperation,
+            super::TypeErrorKind::CheckerInvariant,
             span,
             format!(
-                "internal compiler error: `{}` was not settled for the wire protocol",
+                "`{}` was not settled for the wire protocol",
                 ty.user_facing()
             ),
         );
@@ -400,7 +396,7 @@ impl Checker {
             };
             if provider.service_interface.is_some() {
                 self.report_error(
-                    super::TypeErrorKind::InvalidOperation,
+                    super::TypeErrorKind::ServiceInterface,
                     span,
                     "combine the service interfaces in a single interface declaration".to_owned(),
                 );
@@ -417,7 +413,7 @@ impl Checker {
                     .find(|h| h.name == required.name)
                 else {
                     errors.push(format!(
-                        "actor `{identity}` lacks receive handler `{}` required by `{}`",
+                        "actor `{identity}` lacks receive handler `{}` required by `{}`. Add a matching `receive fn`",
                         required.name, bound.path
                     ));
                     continue;
@@ -428,7 +424,7 @@ impl Checker {
                     != self.receive_fails_methods.contains(&required.declaration)
                 {
                     errors.push(format!(
-                        "receive handler `{identity}.{}` has a different signature from `{}`",
+                        "receive handler `{identity}.{}` has a different signature from `{}`. Match its parameter types, reply and `fails` clause",
                         handler.name, required.wire_declaration
                     ));
                     continue;
@@ -441,7 +437,7 @@ impl Checker {
             provider.wire_owner.clone_from(&contract.wire_owner);
             provider.service_interface = Some((owner, arguments));
             for error in errors {
-                self.report_error(super::TypeErrorKind::InvalidOperation, span, error);
+                self.report_error(super::TypeErrorKind::ServiceHandler, span, error);
             }
         }
     }
@@ -457,18 +453,21 @@ impl Checker {
     )> {
         if !bound.assoc_type_bindings.is_empty() {
             self.report_error(
-                super::TypeErrorKind::InvalidOperation,
+                super::TypeErrorKind::ServiceInterface,
                 span,
-                "service interfaces have no associated type bindings".to_owned(),
+                "remove associated type bindings from the service interface".to_owned(),
             );
             return None;
         }
         let Some(super::scope::Resolution::Nominal(owner)) = self.resolve_type_path(&bound.path)
         else {
             self.report_error(
-                super::TypeErrorKind::InvalidOperation,
+                super::TypeErrorKind::UndefinedType,
                 span,
-                format!("unknown service interface `{}`", bound.path),
+                format!(
+                    "unknown service interface `{}`. Check its spelling or import the interface",
+                    bound.path
+                ),
             );
             return None;
         };
@@ -483,9 +482,9 @@ impl Checker {
             .cloned()
         else {
             self.report_error(
-                super::TypeErrorKind::InvalidOperation,
+                super::TypeErrorKind::ServiceInterface,
                 span,
-                format!("expected a service interface, found `{key}`"),
+                format!("expected a service interface, found `{key}`. Name an `interface` declaration in the actor header"),
             );
             return None;
         };

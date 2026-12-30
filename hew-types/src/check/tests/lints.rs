@@ -3108,6 +3108,9 @@ fn check_resolved_selective_import(child_source: &str, root_source: &str) -> Typ
         .expect("fixture import");
     import.resolved_items = Some(child.program.items.into());
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    let mut sources = LintSources::new();
+    sources.set_root(root_source.to_owned());
+    checker.set_lint_sources(sources);
     checker.check_program(&root.program)
 }
 
@@ -3159,7 +3162,7 @@ fn warn_selective_import_genuinely_unused() {
         output
             .warnings
             .iter()
-            .any(|w| w.kind == TypeErrorKind::UnusedImport && w.message.contains("fixture")),
+            .any(|w| w.kind == TypeErrorKind::UnusedImport && &root[w.span.clone()] == "Widget"),
         "a genuinely unused selective import must still warn: {:?}",
         output.warnings
     );

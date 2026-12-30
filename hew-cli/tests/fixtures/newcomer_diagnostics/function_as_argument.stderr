@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/function_as_argument.hew:3:18: error[E_TYPE_MISMATCH]: `answer` is a function that returns `i64`
+ 3 | fn main() { show(answer); }
+   |                  ^^^^^^
+  = help: call it with `answer()` to get its result

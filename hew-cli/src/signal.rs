@@ -146,6 +146,13 @@ pub(crate) fn pending_terminations() -> Option<(usize, libc::c_int)> {
     (count > 0).then(|| (count, LAST_TERMINATION.load(Ordering::SeqCst)))
 }
 
+/// The build watcher and the compiling thread must both see the request.
+pub(crate) fn pending() -> Option<libc::c_int> {
+    pending_terminations()
+        .map(|(_, signal)| signal)
+        .or_else(|| (QUITS.load(Ordering::SeqCst) > 0).then_some(libc::SIGQUIT))
+}
+
 /// Take any pending request, from any thread, as the signal that should end a
 /// runner that is still building: the latest termination, else SIGQUIT.
 pub(crate) fn take_pending() -> Option<libc::c_int> {

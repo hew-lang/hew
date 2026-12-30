@@ -3586,6 +3586,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, target)| crate::Binding {
+                hir_id: None,
                 id: crate::BindingId(u32::try_from(index).unwrap()),
                 name: format!("binding{index}"),
                 span: 0..0,

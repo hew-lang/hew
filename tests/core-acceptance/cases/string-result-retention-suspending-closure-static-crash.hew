@@ -1,4 +1,4 @@
-import std.net.{Listener};
+import std.net;
 
 import std.observe;
 

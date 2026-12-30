@@ -486,19 +486,17 @@ fn lookup_rejects_non_actor_types_through_generic_wrappers() {
 
 #[test]
 fn service_arguments_are_checked_where_a_wrapper_selects_the_actor() {
+    use crate::error::TypeErrorKind;
     for (call, expected) in [
-        ("acquire<i64>(peer)", "requires an actor or interface"),
+        ("acquire<i64>(peer)", TypeErrorKind::ActorRequired),
         (
             "acquire<Option<Reader>>(peer)",
-            "requires an actor or interface",
+            TypeErrorKind::ActorRequired,
         ),
-        ("acquire<Private>(peer)", "cannot cross nodes"),
-        ("acquire<Group>(peer)", "requires an actor or interface"),
-        (
-            "peer.receive_service<i64>()",
-            "requires an actor or interface",
-        ),
-        ("offer(peer, 7)", "requires an actor or interface"),
+        ("acquire<Private>(peer)", TypeErrorKind::ServiceWire),
+        ("acquire<Group>(peer)", TypeErrorKind::ActorRequired),
+        ("peer.receive_service<i64>()", TypeErrorKind::ActorRequired),
+        ("offer(peer, 7)", TypeErrorKind::ActorRequired),
     ] {
         let source = format!(
             "import std.net;
@@ -519,7 +517,7 @@ fn service_arguments_are_checked_where_a_wrapper_selects_the_actor() {
         let start = source.find(call).unwrap();
         assert_eq!(output.errors.len(), 1, "{call}: {:?}", output.errors);
         assert!(
-            output.errors[0].message.contains(expected),
+            output.errors[0].kind == expected,
             "{call}: {:?}",
             output.errors
         );

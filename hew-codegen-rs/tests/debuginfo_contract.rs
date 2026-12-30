@@ -168,7 +168,59 @@ struct Row {
     prologue_end: bool,
 }
 
+struct Local {
+    name: String,
+    declaration: u64,
+    scope: Vec<std::ops::Range<u64>>,
+}
+
+/// Locals are listed throughout the enclosing DIE's address ranges, even
+/// where their own location lists have gaps.
+fn read_locals(
+    dwarf: &gimli::Dwarf<EndianSlice<'_, RunTimeEndian>>,
+    unit: &gimli::Unit<EndianSlice<'_, RunTimeEndian>>,
+) -> Vec<Local> {
+    let mut locals = Vec::new();
+    let mut scopes = BTreeMap::new();
+    let mut entries = unit.entries();
+    while let Some(entry) = entries.next_dfs().expect("walk local DIEs") {
+        match entry.tag() {
+            constants::DW_TAG_subprogram | constants::DW_TAG_lexical_block => {
+                let mut ranges = dwarf.die_ranges(unit, entry).expect("scope ranges");
+                let mut scope = Vec::new();
+                while let Some(range) = ranges.next().expect("address range") {
+                    scope.push(range.begin..range.end);
+                }
+                scopes.insert(entry.depth(), scope);
+            }
+            constants::DW_TAG_variable => {
+                let Some(name) = entry.attr_value(constants::DW_AT_name) else {
+                    continue;
+                };
+                let Some(scope) = scopes.get(&(entry.depth() - 1)) else {
+                    continue;
+                };
+                locals.push(Local {
+                    name: dwarf
+                        .attr_string(unit, name)
+                        .expect("local name")
+                        .to_string_lossy()
+                        .into_owned(),
+                    declaration: entry
+                        .attr_value(constants::DW_AT_decl_line)
+                        .and_then(|line| line.udata_value())
+                        .unwrap_or(0),
+                    scope: scope.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+    locals
+}
+
 struct Unit {
+    locals: Vec<Local>,
     version: u16,
     comp_dir: String,
     file_has_md5: bool,
@@ -286,6 +338,7 @@ fn read_unit(object: &Path) -> Unit {
         });
     }
     Unit {
+        locals: read_locals(&dwarf, &unit),
         version,
         comp_dir,
         file_has_md5,
@@ -295,6 +348,25 @@ fn read_unit(object: &Path) -> Unit {
 }
 
 impl Unit {
+    fn check_locals(&self, line: u64, expected: &[(&str, u64)]) {
+        let mut rows = self
+            .rows
+            .iter()
+            .filter(|row| row.line == line && row.is_stmt)
+            .peekable();
+        assert!(rows.peek().is_some(), "no statement on line {line}");
+        for row in rows {
+            let mut visible: Vec<_> = self
+                .locals
+                .iter()
+                .filter(|local| local.scope.iter().any(|range| range.contains(&row.address)))
+                .map(|local| (local.name.as_str(), local.declaration))
+                .collect();
+            visible.sort_unstable();
+            assert_eq!(visible, expected, "at {row:?}");
+        }
+    }
+
     fn named(&self, name: &str) -> Vec<&Subprogram> {
         self.subprograms
             .iter()
@@ -308,6 +380,109 @@ impl Unit {
             .filter(|row| subprogram.low <= row.address && row.address < subprogram.high)
             .copied()
             .collect()
+    }
+}
+
+const BINDINGS: &str = include_str!("../../hew-cli/tests/fixtures/debug_binding_scopes.hew");
+
+/// Compare each breakpoint with the lexical ranges in the emitted object.
+/// A name alone cannot distinguish two sibling arms declaring `part`.
+#[test]
+fn lexical_ranges_select_the_current_pattern_at_each_statement() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let unit = read_unit(&emit_source(dir.path(), BINDINGS, OptLevel::O0, true));
+    for (line, binding) in [
+        (3, None),
+        (4, None),
+        (5, Some(("index", 4))),
+        (7, None),
+        (8, None),
+        (9, Some(("found", 8))),
+        (11, None),
+        (13, None),
+        (16, Some(("part", 15))),
+        (18, Some(("part", 18))),
+        (20, None),
+        (21, None),
+        (22, Some(("item", 21))),
+        (25, None),
+        (27, None),
+        (30, Some(("kept", 26))),
+    ] {
+        let mut expected = vec![("outside", 2)];
+        expected.extend(binding);
+        expected.sort_unstable();
+        unit.check_locals(line, &expected);
+    }
+}
+
+#[test]
+fn nested_patterns_keep_their_scope_in_closures_and_across_suspension() {
+    let program = "\
+actor Source {
+    receive fn value() -> i64 { 41 }
+}
+
+fn main() {
+    let run = |n: i64| {
+        let original = n + 1;
+        println(original);
+        match original {
+            0 => println(0),
+            alias => println(alias),
+        }
+        println(original);
+    };
+    run(7);
+    let source = spawn Source;
+    let candidate: Option<i64> = .Some(3);
+    if let .Some(limit) = candidate && limit > 1 {
+        for step in 1..limit {
+            match source.value() {
+                .Ok(reply) => {
+                    match candidate {
+                        .Some(extra) if extra > 0 => {
+                            sleep(1ms);
+                            println(reply + extra + step);
+                        },
+                        _ => println(reply),
+                    }
+                    println(reply);
+                },
+                .Err(_) => println(step),
+            }
+            println(step);
+        }
+        println(limit);
+    } else {
+        println(0);
+    }
+    println(1);
+}
+";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let unit = read_unit(&emit_source(dir.path(), program, OptLevel::O0, true));
+    // The alias shares its slot with the scrutinee.
+    unit.check_locals(8, &[("original", 7)]);
+    unit.check_locals(10, &[("original", 7)]);
+    unit.check_locals(11, &[("alias", 11), ("original", 7)]);
+    unit.check_locals(13, &[("original", 7)]);
+
+    let outer = [("candidate", 17), ("run", 6), ("source", 16)];
+    let mut expected = outer.to_vec();
+    unit.check_locals(37, &outer);
+    unit.check_locals(39, &outer);
+    for (binding, lines) in [
+        (("limit", 18), &[35][..]),
+        (("step", 19), &[20, 31, 33]),
+        (("reply", 21), &[27, 29]),
+        (("extra", 23), &[24, 25]),
+    ] {
+        expected.push(binding);
+        expected.sort_unstable();
+        for &line in lines {
+            unit.check_locals(line, &expected);
+        }
     }
 }
 
@@ -548,6 +723,7 @@ fn sections_of(object: &Path, wanted: impl Fn(&object::Section<'_, '_>) -> bool)
 fn debug_information_leaves_optimized_code_unchanged() {
     let shapes = [
         ("recursion", PROGRAM),
+        ("loop and pattern bindings", BINDINGS),
         (
             "shadowing",
             include_str!("../../hew-cli/tests/fixtures/debug_corpus/02-shadowing-blocks.hew"),

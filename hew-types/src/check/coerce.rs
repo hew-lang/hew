@@ -569,6 +569,9 @@ impl Checker {
             expected: expected_label.clone(),
             actual: actual_label.clone(),
         };
+        if self.report_uncalled_function(kind.clone(), span, actual, Some(expected)) {
+            return;
+        }
         if matches!((expected, actual), (Ty::Closure { .. }, Ty::Closure { .. })) {
             self.report_error_with_suggestions(
                 TypeErrorKind::ClosureShapeMismatch,

@@ -1,0 +1,4 @@
+#[ignore]
+fn example() {}
+
+fn main() {}

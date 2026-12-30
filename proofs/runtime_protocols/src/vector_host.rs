@@ -239,6 +239,7 @@ pub mod layout_intrinsics {
                 size: std::mem::size_of::<$ty>(),
                 align: std::mem::align_of::<$ty>(),
                 ownership_kind: HewTypeOwnershipKind::Plain,
+                release_flags: 0,
                 drop_fn: None,
                 clone_fn: None,
             };

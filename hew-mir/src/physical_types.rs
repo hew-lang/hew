@@ -713,17 +713,21 @@ pub struct PhysicalVectorGlue {
 }
 
 impl PhysicalVectorGlue {
-    /// Whether element access needs only a checked scalar load or store,
-    /// without invoking cloning or destruction glue.
+    /// Whether element access needs only a checked inline slot copy, without
+    /// invoking cloning, destruction, or budget glue.
+    ///
+    /// Covers every non-zero-sized plain bit-copyable element (scalars,
+    /// pointers, structs, tuples, arrays, and direct enums with plain
+    /// payloads). Zero-sized elements stay on the runtime path.
     #[must_use]
-    pub fn has_inline_scalar_access(&self, layout: &PhysicalLayout) -> bool {
+    pub fn has_inline_plain_access(&self, layout: &PhysicalLayout) -> bool {
         self.element.own == OwnKind::None
             && self.element.clone == Some(CloneAction::Bitwise)
             && self.element.destroy.is_none()
-            && matches!(
-                layout.repr,
-                PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
-            )
+            && layout.size > 0
+            && layout.align > 0
+            && layout.align.is_power_of_two()
+            && layout.size.is_multiple_of(u64::from(layout.align))
     }
 }
 
@@ -2060,5 +2064,91 @@ mod debug_table_tests {
         assert_eq!(debug.fault_site_id(site(0, 4)), Some(0));
         assert_eq!(debug.fault_site_id(site(3, 4)), Some(2));
         assert_eq!(debug.fault_site_id(site(1, 4)), None);
+    }
+
+    #[test]
+    fn inline_plain_access_matches_plain_non_empty_layouts_only() {
+        let plain_glue = PhysicalVectorGlue {
+            id: PhysicalVectorId(0),
+            ty: ResolvedTy::named_builtin(hew_types::BuiltinType::Vec, vec![ResolvedTy::I64]),
+            element: PhysicalValueRecipe {
+                ty: ResolvedTy::I64,
+                own: OwnKind::None,
+                clone: Some(CloneAction::Bitwise),
+                destroy: None,
+            },
+        };
+        let scalar = PhysicalLayout {
+            size: 8,
+            align: 8,
+            repr: PhysicalRepr::Integer { bits: 64 },
+        };
+        let padded_struct = PhysicalLayout {
+            size: 24,
+            align: 8,
+            repr: PhysicalRepr::Struct(vec![
+                PhysicalLayout {
+                    size: 1,
+                    align: 1,
+                    repr: PhysicalRepr::Integer { bits: 8 },
+                },
+                scalar.clone(),
+                PhysicalLayout {
+                    size: 1,
+                    align: 1,
+                    repr: PhysicalRepr::Integer { bits: 8 },
+                },
+            ]),
+        };
+        let zero_sized = PhysicalLayout {
+            size: 0,
+            align: 1,
+            repr: PhysicalRepr::Unit,
+        };
+        let bad_stride = PhysicalLayout {
+            size: 10,
+            align: 8,
+            repr: PhysicalRepr::Struct(vec![]),
+        };
+        assert!(plain_glue.has_inline_plain_access(&scalar));
+        assert!(plain_glue.has_inline_plain_access(&padded_struct));
+        assert!(!plain_glue.has_inline_plain_access(&zero_sized));
+        assert!(!plain_glue.has_inline_plain_access(&bad_stride));
+
+        let owned_glue = PhysicalVectorGlue {
+            element: PhysicalValueRecipe {
+                own: OwnKind::Owned,
+                ..plain_glue.element.clone()
+            },
+            ..plain_glue.clone()
+        };
+        assert!(!owned_glue.has_inline_plain_access(&padded_struct));
+
+        let authored_clone_glue = PhysicalVectorGlue {
+            element: PhysicalValueRecipe {
+                clone: Some(CloneAction::User(CallableId(0))),
+                ..plain_glue.element.clone()
+            },
+            ..plain_glue.clone()
+        };
+        assert!(!authored_clone_glue.has_inline_plain_access(&padded_struct));
+
+        let non_cloneable_glue = PhysicalVectorGlue {
+            element: PhysicalValueRecipe {
+                clone: None,
+                ..plain_glue.element.clone()
+            },
+            ..plain_glue.clone()
+        };
+        assert!(!non_cloneable_glue.has_inline_plain_access(&padded_struct));
+
+        let destructible_glue = PhysicalVectorGlue {
+            element: PhysicalValueRecipe {
+                destroy: Some(DestroyAction::StringRelease),
+                ..plain_glue.element.clone()
+            },
+            ..plain_glue
+        };
+        assert!(!destructible_glue.has_inline_plain_access(&padded_struct));
     }
 }

@@ -47,6 +47,13 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "tests/core-acceptance/cases/indexed-field-write-in-place.hew",
     },
     ParityCase {
+        // Inline plain-aggregate Vec access matches the VM on COW sharing,
+        // bounds faults, multi-size enums, padded structs, zero-size structs,
+        // and authored Clone / resource close hooks.
+        test_name: "vec_inline_plain_elements",
+        source_rel: "tests/core-acceptance/cases/vec-inline-plain-elements.hew",
+    },
+    ParityCase {
         test_name: "recursive_structural_equality",
         source_rel: "tests/core-acceptance/cases/recursive-structural-equality.hew",
     },

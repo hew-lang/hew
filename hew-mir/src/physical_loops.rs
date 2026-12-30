@@ -177,7 +177,7 @@ impl PhysicalFunction {
                 let glue_id = glue;
                 let glue = &module.vector_glue[glue.0 as usize];
                 let element = module.target.layout(&glue.element.ty)?;
-                if !glue.has_inline_scalar_access(element) {
+                if !glue.has_inline_plain_access(element) {
                     return None;
                 }
                 match operation {

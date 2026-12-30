@@ -121,15 +121,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .into_int_value())
     }
 
-    /// Append a scalar in place when the unique buffer has spare capacity.
-    /// Branches to `slow` otherwise, leaving the vector and element untouched.
-    /// A scalar element has no clone, release or managed-storage effect, so
-    /// only buffer growth and detachment need the runtime.
-    fn emit_vector_scalar_push(
+    /// Append a plain bit-copyable element in place when the unique buffer has
+    /// spare capacity. Branches to `slow` otherwise, leaving the vector and
+    /// element untouched. A plain element has no clone, release or
+    /// managed-storage effect, so only buffer growth and detachment need the
+    /// runtime.
+    fn emit_vector_plain_push(
         &self,
         vector: PointerValue<'ctx>,
         element: StorageId,
         element_ty: BasicTypeEnum<'ctx>,
+        element_layout: &PhysicalLayout,
         done: inkwell::basic_block::BasicBlock<'ctx>,
         slow: inkwell::basic_block::BasicBlock<'ctx>,
     ) -> CodegenResult<()> {
@@ -179,18 +181,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("select unshared vector append")?;
         attach_branch_weights(self.ctx, unique_branch, 1 << 12, 1)?;
         self.builder.position_at_end(inline);
-        let value = self
-            .builder
-            .build_load(
-                element_ty,
-                self.slots[element.0 as usize],
-                "vector.push.value",
-            )
-            .llvm_ctx("read scalar vector element")?;
-        let slot = self.vector_element_slot(vector, len, element_ty)?;
-        self.builder
-            .build_store(slot, value)
-            .llvm_ctx("append scalar vector element")?;
+        let slot = self.vector_element_slot(vector, len, element_ty, element_layout)?;
+        self.copy_plain_slot(
+            slot,
+            self.slots[element.0 as usize],
+            element_ty,
+            element_layout,
+        )?;
         let next = self
             .builder
             .build_int_nuw_add(len, word.const_int(1, false), "vector.push.next")
@@ -235,9 +232,18 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         vector: PointerValue<'ctx>,
         index: IntValue<'ctx>,
         element: BasicTypeEnum<'ctx>,
+        layout: &PhysicalLayout,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        // `data` is the first C-ABI field. The checked target layout supplies
-        // the element stride; no descriptor dispatch is needed for scalars.
+        let (abi_size, _) = measure_layout(self.target_data, element);
+        if abi_size != layout.size {
+            return Err(CodegenError::FailClosed(format!(
+                "vector element ABI stride {abi_size} disagrees with layout size {}",
+                layout.size
+            )));
+        }
+        // `data` is the first C-ABI field. `hew-runtime` allocates the backing
+        // buffer with `Layout::from_size_align(cap * elem_size, layout.align)`
+        // and enforces `elem_size == layout.size` as a multiple of `layout.align`.
         let data = self
             .builder
             .build_load(
@@ -253,6 +259,29 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 .build_in_bounds_gep(element, data, &[index], "vector.element")
                 .llvm_ctx("address checked vector element")
         }
+    }
+
+    /// Copy one whole non-zero-sized plain element slot using the exact byte
+    /// size and known alignment of both the `HewVec` backing slot and the
+    /// local LLVM `alloca` slot. Copying the whole slot preserves every byte
+    /// of tagged-enum payloads and struct padding.
+    fn copy_plain_slot(
+        &self,
+        dst: PointerValue<'ctx>,
+        src: PointerValue<'ctx>,
+        element: BasicTypeEnum<'ctx>,
+        layout: &PhysicalLayout,
+    ) -> CodegenResult<()> {
+        let (_, abi_align) = measure_layout(self.target_data, element);
+        let known_align = layout.align.min(abi_align);
+        let size = self
+            .ctx
+            .ptr_sized_int_type(self.target_data, None)
+            .const_int(layout.size, false);
+        self.builder
+            .build_memcpy(dst, known_align, src, known_align, size)
+            .llvm_ctx("copy plain vector element slot")?;
+        Ok(())
     }
 
     fn new_array_storage(
@@ -582,7 +611,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let element_layout = self.module.target.layout(&glue.element.ty).ok_or_else(|| {
             CodegenError::FailClosed("vector element lacks its target layout".into())
         })?;
-        let scalar = glue.has_inline_scalar_access(element_layout);
+        let inline_plain = glue.has_inline_plain_access(element_layout);
         let copies = self.recipes_call_clone(&[&glue.element]);
         if operation == PhysicalVectorOp::New {
             let descriptor = self
@@ -632,14 +661,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     let accepted = self
                         .ctx
                         .append_basic_block(self.value, "vector.push.accepted");
-                    if scalar {
+                    if inline_plain {
                         let runtime = self
                             .ctx
                             .append_basic_block(self.value, "vector.push.runtime");
-                        self.emit_vector_scalar_push(
+                        self.emit_vector_plain_push(
                             vector,
                             source(1)?,
                             llvm_type(self.ctx, &element_layout.repr)?,
+                            element_layout,
                             accepted,
                             runtime,
                         )?;
@@ -766,7 +796,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let index = self.load(source(1)?, "vector.set.index")?.into_int_value();
                 self.emit_vector_index_guard(vector, index, failure()?, false)?;
                 let moved = matches!(transfers.get(2), Some(ArgumentTransfer::Move(_)));
-                let done = if scalar {
+                let done = if inline_plain {
                     let element_ty = llvm_type(self.ctx, &element_layout.repr)?;
                     let inline = self.ctx.append_basic_block(self.value, "vector.set.inline");
                     let slow = self.ctx.append_basic_block(self.value, "vector.set.slow");
@@ -778,25 +808,21 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         .llvm_ctx("select unshared vector store")?;
                     attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
                     self.builder.position_at_end(inline);
-                    let value = self
-                        .builder
-                        .build_load(
-                            element_ty,
-                            self.slots[source(2)?.0 as usize],
-                            "vector.set.value",
-                        )
-                        .llvm_ctx("read scalar vector set element")?;
-                    let slot = self.vector_element_slot(vector, index, element_ty)?;
-                    self.builder
-                        .build_store(slot, value)
-                        .llvm_ctx("store scalar vector element")?;
+                    let slot =
+                        self.vector_element_slot(vector, index, element_ty, element_layout)?;
+                    self.copy_plain_slot(
+                        slot,
+                        self.slots[source(2)?.0 as usize],
+                        element_ty,
+                        element_layout,
+                    )?;
                     if moved {
                         self.clear_owned(source(2)?)?;
                     }
                     self.publish_collection(receiver, result)?;
                     self.builder
                         .build_unconditional_branch(done)
-                        .llvm_ctx("finish inline scalar vector store")?;
+                        .llvm_ctx("finish inline plain vector store")?;
                     self.builder.position_at_end(slow);
                     Some(done)
                 } else {
@@ -875,7 +901,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 // A borrowed read aliases the slot the vector still owns; the
                 // owning read hands back a fresh owner.
                 let index = self.load(source(1)?, "vector.index")?.into_int_value();
-                let found = if scalar {
+                let found = if inline_plain {
                     self.builder
                         .build_int_compare(
                             IntPredicate::ULT,
@@ -883,7 +909,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             self.vector_length(vector)?,
                             "vector.found",
                         )
-                        .llvm_ctx("check scalar vector read bounds")?
+                        .llvm_ctx("check plain vector read bounds")?
                 } else {
                     let borrowed = matches!(
                         operation,
@@ -959,15 +985,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.emit_edge(failure()?)?;
                 }
                 self.builder.position_at_end(present);
-                if scalar {
-                    let slot = self.vector_element_slot(vector, index, element_ty)?;
-                    let element = self
-                        .builder
-                        .build_load(element_ty, slot, "vector.scalar")
-                        .llvm_ctx("read scalar vector element")?;
-                    self.builder
-                        .build_store(output, element)
-                        .llvm_ctx("initialize scalar vector read")?;
+                if inline_plain {
+                    let slot =
+                        self.vector_element_slot(vector, index, element_ty, element_layout)?;
+                    self.copy_plain_slot(output, slot, element_ty, element_layout)?;
                 }
                 if let Some(option) = optional {
                     let element = self

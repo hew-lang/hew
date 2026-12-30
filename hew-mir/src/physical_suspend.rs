@@ -789,6 +789,34 @@ pub(super) fn terminator_dependencies(
     Ok((direct, callees))
 }
 
+/// The bodies `roots` can reach through calls, `roots` among them.
+pub(super) fn reached(
+    module: &PhysicalModule,
+    roots: &BTreeSet<hew_sir::CallableId>,
+) -> Result<BTreeSet<hew_sir::CallableId>, PhysicalError> {
+    let functions: BTreeMap<_, _> = module
+        .functions
+        .iter()
+        .map(|function| (function.callable, function))
+        .collect();
+    let mut reached = BTreeSet::new();
+    let mut pending: Vec<_> = roots.iter().copied().collect();
+    while let Some(callable) = pending.pop() {
+        if !reached.insert(callable) {
+            continue;
+        }
+        let Some(function) = functions.get(&callable) else {
+            continue;
+        };
+        for block in &function.blocks {
+            let (_, callees) =
+                terminator_dependencies(module, function, &block.terminator, &module.releases)?;
+            pending.extend(callees);
+        }
+    }
+    Ok(reached)
+}
+
 pub(super) fn terminator_suspends(
     module: &PhysicalModule,
     function: &super::PhysicalFunction,

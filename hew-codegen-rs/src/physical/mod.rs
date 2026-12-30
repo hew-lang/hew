@@ -99,8 +99,8 @@ use value_emitter::*;
 pub use debug::DebugSource;
 pub use host::HostExport;
 pub use reload::{
-    metadata_schemas, reload_slots, ReloadHandler, ReloadKind, ReloadPlan, ReloadRedirect,
-    ReloadSlot,
+    key_functions, metadata_schemas, reload_slots, KeyFunctions, ReloadHandler, ReloadKind,
+    ReloadPlan, ReloadRedirect, ReloadSlot,
 };
 pub use units::NativeUnits;
 

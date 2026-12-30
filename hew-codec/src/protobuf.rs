@@ -308,6 +308,27 @@ impl Message {
         }
     }
 
+    /// The bytes a heap budget charges for the message's fields: a fixed
+    /// entry per field plus a length-delimited field's payload.
+    #[must_use]
+    pub fn retained_bytes(&self) -> u64 {
+        self.fields
+            .iter()
+            .map(|field| field_bytes(&field.value))
+            .sum()
+    }
+
+    /// [`Self::retained_bytes`] after `set_field(field_number, value)`.
+    #[must_use]
+    pub fn retained_bytes_with(&self, field_number: u32, value: &Value) -> u64 {
+        self.fields
+            .iter()
+            .filter(|field| field.field_number != field_number)
+            .map(|field| field_bytes(&field.value))
+            .sum::<u64>()
+            .saturating_add(field_bytes(value))
+    }
+
     /// Set a field, replacing any existing field with the same number.
     pub fn set_field(&mut self, field_number: u32, value: Value) {
         self.fields.retain(|f| f.field_number != field_number);
@@ -315,6 +336,15 @@ impl Message {
             field_number,
             value,
         });
+    }
+}
+
+/// One field's charge: a fixed entry, plus a length-delimited payload.
+fn field_bytes(value: &Value) -> u64 {
+    const ENTRY: u64 = 32;
+    match value {
+        Value::Bytes(bytes) => ENTRY.saturating_add(bytes.len() as u64),
+        Value::Varint(_) | Value::Fixed64(_) | Value::Fixed32(_) => ENTRY,
     }
 }
 

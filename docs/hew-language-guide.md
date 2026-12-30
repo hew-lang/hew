@@ -2775,6 +2775,51 @@ the remaining client connections. Use [`http.listen_with`](../std/net/http/READM
 to set a connection cap, a request timeout and an optional lifetime for
 each connection. The lifetime still applies during the drain.
 
+When a stop is requested, `main` finishes what it is waiting for and ends at
+the next new work it starts, such as a call to an actor. Its `defer`s run,
+its resources close and nothing is reported, so a loop needs no code for
+Ctrl-C:
+
+```hew,no_run
+actor Counter {
+    var n: i64 = 0;
+
+    receive fn increment() -> i64 {
+        n += 1;
+        n
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    loop {
+        println(counter.increment().expect("counter is running"));
+        sleep(1s);
+    }
+}
+```
+
+A `main` that hears of the stop keeps calling its actors until it returns. It
+hears of it by waiting with `os.wait_for_shutdown()`, by accepting
+connections, by calling `shutdown()` itself or by reading
+`os.shutdown_signal()`. Use that to save something at the end:
+
+```hew,no_run
+import std.os;
+
+actor Store {
+    receive fn save() -> i64 {
+        3
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    os.wait_for_shutdown();
+    println(f"saved {store.save().expect("save")} entries");
+}
+```
+
 A daemon can call `os.wait_for_shutdown()` in `main` to wait for a signal or
 a call to `shutdown()`. The call returns immediately once Close takes effect.
 It leaves default signal handling active. A task or actor waiting only to

@@ -291,6 +291,71 @@ fn the_chat_server_ends_cleanly_with_clients_connected() {
     }
 }
 
+/// A `main` that serves requests itself answers the one it holds when the stop
+/// arrives, and can save before it returns. `hold` returns only after Close,
+/// so both later calls are new work.
+#[test]
+fn a_main_that_serves_finishes_its_request_and_saves() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("server.hew");
+    std::fs::write(
+        &source,
+        r#"
+import std.net.http.server;
+import std.os;
+
+actor Store {
+    var served: i64 = 0;
+
+    receive fn hold() {
+        os.wait_for_shutdown();
+    }
+
+    receive fn get() -> string {
+        served += 1;
+        "stored"
+    }
+
+    receive fn save() -> i64 {
+        served
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let requests = server.listen("127.0.0.1:0").expect("listen");
+    println(f"PORT {requests.port()}");
+    for request in requests.incoming() {
+        println("REQUEST");
+        store.hold().expect("hold");
+        let body = store.get().expect("get");
+        request.respond_text(200, body).expect("respond");
+    }
+    println(f"SAVED {store.save().expect("save")}");
+}
+"#,
+    )
+    .expect("write the server");
+    for opt_level in [0, 2] {
+        let binary = build(&source, dir.path(), opt_level);
+        let server = Server::start(&binary, &[]);
+        let mut client = connect(&server.output("PORT "));
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .expect("send a request");
+        server.output("REQUEST");
+        let (status, stdout, stderr) = server.terminate();
+        assert_clean(status, &stderr, &format!("O{opt_level}"));
+        assert_eq!(stdout, ["SAVED 1"], "O{opt_level}");
+        let mut response = String::new();
+        client
+            .read_to_string(&mut response)
+            .expect("read the response");
+        assert!(response.ends_with("stored"), "O{opt_level}: {response}");
+    }
+}
+
 /// The body of a streamed response is a sink whose reader is the client.
 #[test]
 fn a_streamed_response_is_closed_when_its_client_leaves() {

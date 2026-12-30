@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stopped-waits"
+intent = "The waits of actor-churn-stopped, in as many rounds as the race run has time for."
+source = "cases/actor-stopped-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads"]
+workers = [2]
+
+[case.expected]
+stdout = "sum=124750\n"
+exit = 0

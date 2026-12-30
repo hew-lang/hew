@@ -958,7 +958,7 @@ pub unsafe extern "C" fn hew_tls_read(
     }
     // SAFETY: `stream` is a valid HewTlsStream pointer per caller contract.
     let s = unsafe { &*stream };
-    let result = read_tls_shared(&s.inner, size, None);
+    let result = read_tls_shared(&s.inner, caller_read_size(size), None);
     let _ = write_out_status(out_status, result.status);
     result.data
 }
@@ -1549,6 +1549,19 @@ fn drain_inbound_on_close(inner: &TlsShared) -> bool {
     true
 }
 
+/// The most of a `size`-byte read the calling reader takes; its account is
+/// charged for the bytes it receives.
+fn caller_read_size(size: c_int) -> c_int {
+    let Ok(requested) = usize::try_from(size) else {
+        return size;
+    };
+    let limit = hew_runtime::owned_value_budget::read_limit(
+        hew_runtime::owned_value_budget::current_owner().as_ref(),
+        requested.min(READ_BUFFER_SIZE),
+    );
+    c_int::try_from(limit).unwrap_or(size)
+}
+
 fn read_tls_shared(
     inner: &TlsShared,
     size: c_int,
@@ -1786,7 +1799,8 @@ fn run_tls_attach_reader(inner: &TlsInner, delivery: &NativeAttachment) {
             break;
         }
 
-        let read_result = read_from_tls(inner, &mut buf, None);
+        let limit = delivery.read_limit(buf.len());
+        let read_result = read_from_tls(inner, &mut buf[..limit], None);
 
         match read_result {
             Ok(0) => {
@@ -3768,9 +3782,8 @@ pub(crate) mod tests {
                 conn.complete_io(&mut tcp_hs)
                     .expect("complete server handshake");
             }
-            // Hold off draining briefly so the client's send buffer fills and
-            // triggers partial / retryable writes before we start reading.
-            let _ = release_server_rx.recv_timeout(Duration::from_secs(2));
+            // Read nothing until the client has met a full connection, or is gone.
+            let _ = release_server_rx.recv();
             let mut tls = rustls::StreamOwned::new(conn, tcp);
             let mut received = Vec::with_capacity(total_len);
             tls.read_to_end(&mut received)
@@ -3788,11 +3801,17 @@ pub(crate) mod tests {
         );
         assert!(!stream.is_null(), "connect failed: {}", last_error_string());
 
+        // How much a connection holds is up to the kernel, so send the payload
+        // again until a write meets a full one.
         let mut offset = 0usize;
-        let mut saw_partial_or_retry = false;
+        let mut rounds = 1;
         let mut released_server = false;
         let deadline = Instant::now() + Duration::from_secs(15);
-        while offset < payload.len() {
+        while offset < payload.len() || !released_server {
+            if offset == payload.len() {
+                offset = 0;
+                rounds += 1;
+            }
             assert!(
                 Instant::now() < deadline,
                 "timed out writing payload at offset {offset}/{}",
@@ -3807,20 +3826,16 @@ pub(crate) mod tests {
             match status {
                 TLS_STATUS_SUCCESS => {
                     let count = usize::try_from(written).expect("non-negative write count");
-                    if count < remaining.len() {
-                        saw_partial_or_retry = true;
-                        if !released_server {
-                            let _ = release_server_tx.send(());
-                            released_server = true;
-                        }
+                    if count < remaining.len() && !released_server {
+                        release_server_tx.send(()).expect("server waits");
+                        released_server = true;
                     }
                     offset += count;
                 }
                 TLS_STATUS_RETRYABLE => {
                     assert_eq!(written, -1);
-                    saw_partial_or_retry = true;
                     if !released_server {
-                        let _ = release_server_tx.send(());
+                        release_server_tx.send(()).expect("server waits");
                         released_server = true;
                     }
                     thread::sleep(Duration::from_millis(2));
@@ -3831,19 +3846,18 @@ pub(crate) mod tests {
                 ),
             }
         }
-        if !released_server {
-            let _ = release_server_tx.send(());
-        }
-        assert!(
-            saw_partial_or_retry,
-            "test must exercise at least one partial write or retryable timeout"
-        );
 
         // SAFETY: releases the single owner and flushes remaining ciphertext + close_notify.
         unsafe { hew_tls_close(stream) };
         let received = server.join().expect("server thread");
-        assert_eq!(received.len(), payload.len(), "no duplicated or lost bytes");
-        assert_eq!(received, payload);
+        assert_eq!(
+            received.len(),
+            payload.len() * rounds,
+            "no duplicated or lost bytes"
+        );
+        assert!(received
+            .chunks(payload.len())
+            .all(|round| round == payload.as_slice()));
     }
 
     #[test]

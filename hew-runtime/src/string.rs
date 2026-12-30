@@ -1092,6 +1092,8 @@ pub unsafe extern "C" fn hew_string_find_from(
 }
 
 /// Repeat a string `count` times. Caller must free the result with `hew_string_drop`.
+/// A count of zero or less is the empty string; a result that cannot be
+/// allocated aborts, as every infallible stable producer does.
 ///
 /// # Safety
 ///
@@ -1101,11 +1103,103 @@ pub unsafe extern "C" fn hew_string_repeat(s: *const HewString, count: i64) -> *
     if count <= 0 {
         return core::ptr::null_mut();
     }
-    // SAFETY: `s` is a live managed handle; null is empty.
-    let count = usize::try_from(count).unwrap_or_else(|_| std::process::abort());
-    // SAFETY: `s` is a live managed string handle.
-    let text = unsafe { string_as_str(s) };
-    string_from_str(&text.repeat(count))
+    // A count past the address space, as on wasm32, fits only empty text.
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    // SAFETY: `s` is null or a live managed handle.
+    unsafe { hew_cabi::string::string_try_repeat(s, count) }
+        .unwrap_or_else(|| std::process::abort())
+}
+
+/// Whether the running code's account has room for `len` bytes of new text.
+/// Text of one byte is one ASCII character, which is shared and free.
+fn new_text_fits(len: usize) -> bool {
+    len <= 1
+        || crate::owned_value_budget::current_owner()
+            .is_none_or(|owner| owner.reserve_new(len as u64).is_ok())
+}
+
+/// Compiler-facing `string.repeat`. A length that does not fit in memory, or
+/// in a bounded actor's budget, sets `out_status` to `HEAP_EXCEEDED` and
+/// returns null before anything is allocated, so the caller faults instead of
+/// the process aborting. The caller charges an accepted result.
+///
+/// # Safety
+///
+/// `s` must be null or a live managed string handle, and `out_status` writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_string_repeat_checked(
+    s: *const HewString,
+    count: i64,
+    out_status: *mut i32,
+) -> *mut HewString {
+    cabi_guard!(out_status.is_null(), core::ptr::null_mut());
+    // SAFETY: the caller lends a writable status.
+    unsafe { out_status.write(0) };
+    if count <= 0 {
+        return core::ptr::null_mut();
+    }
+    // A count past the address space, as on wasm32, cannot fit either.
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    // SAFETY: `s` is null or a live managed handle.
+    let admitted =
+        unsafe { hew_cabi::string::string_repeat_len(s, count) }.is_some_and(new_text_fits);
+    let repeated = if admitted {
+        // SAFETY: `s` is null or a live managed handle.
+        unsafe { hew_cabi::string::string_try_repeat(s, count) }
+    } else {
+        None
+    };
+    repeated.unwrap_or_else(|| {
+        // SAFETY: the caller lends a writable status.
+        unsafe { out_status.write(hew_cabi::managed::HEAP_EXCEEDED) };
+        core::ptr::null_mut()
+    })
+}
+
+/// Compiler-facing `string.pad_left` and `string.pad_right`: `s` padded with
+/// `pad` to `width` scalars in one write, so a bounded actor pays only for
+/// the result. A value already that wide is shared as it is. A length that
+/// does not fit in memory, or in a bounded actor's budget, sets `out_status`
+/// to `HEAP_EXCEEDED` and returns null before anything is allocated. The
+/// caller charges an accepted result.
+///
+/// # Safety
+///
+/// `s` must be null or a live managed string handle, `pad` a Unicode scalar,
+/// and `out_status` writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_string_pad_checked(
+    s: *const HewString,
+    width: i64,
+    pad: u32,
+    left: bool,
+    out_status: *mut i32,
+) -> *mut HewString {
+    cabi_guard!(out_status.is_null(), core::ptr::null_mut());
+    // SAFETY: the caller lends a writable status.
+    unsafe { out_status.write(0) };
+    let pad = char::from_u32(pad).unwrap_or_else(|| std::process::abort());
+    // A width past the address space, as on wasm32, cannot fit either.
+    let width = usize::try_from(width.max(0)).unwrap_or(usize::MAX);
+    // SAFETY: `s` is null or a live managed handle.
+    if unsafe { hew_cabi::string::string_scalar_len(s) } >= width {
+        // SAFETY: as above.
+        return unsafe { share_string(s) };
+    }
+    // SAFETY: `s` is null or a live managed handle.
+    let admitted =
+        unsafe { hew_cabi::string::string_pad_len(s, width, pad) }.is_some_and(new_text_fits);
+    let padded = if admitted {
+        // SAFETY: `s` is null or a live managed handle narrower than `width`.
+        unsafe { hew_cabi::string::string_try_pad(s, width, pad, left) }
+    } else {
+        None
+    };
+    padded.unwrap_or_else(|| {
+        // SAFETY: the caller lends a writable status.
+        unsafe { out_status.write(hew_cabi::managed::HEAP_EXCEEDED) };
+        core::ptr::null_mut()
+    })
 }
 
 /// Release one owner of a string. `String` is refcounted: this decrements
@@ -1782,6 +1876,35 @@ mod tests {
         fn drop(&mut self) {
             // SAFETY: the fixture owns one managed string share.
             unsafe { string_release(self.0) };
+        }
+    }
+
+    #[test]
+    fn checked_repeat_refuses_an_unrepresentable_length() {
+        let text = ManagedString::new("ab");
+        let scalar = ManagedString::new("é✓");
+        let empty = ManagedString::new("");
+        let mut status = 0;
+        // SAFETY: the fixtures stay live and `status` is writable.
+        unsafe {
+            for count in [i64::MAX, i64::MAX / 2 + 1] {
+                let refused = hew_string_repeat_checked(text.as_ptr(), count, &raw mut status);
+                assert!(refused.is_null());
+                assert_eq!(status, hew_cabi::managed::HEAP_EXCEEDED, "{count}");
+            }
+            for (input, count, expected) in [
+                (&text, 3, "ababab"),
+                (&text, 0, ""),
+                (&text, -1, ""),
+                (&scalar, 2, "é✓é✓"),
+                (&empty, i64::MAX, ""),
+            ] {
+                status = 7;
+                let repeated = hew_string_repeat_checked(input.as_ptr(), count, &raw mut status);
+                assert_eq!(status, 0);
+                assert_eq!(string_scalar_len(repeated), expected.chars().count());
+                assert_eq!(read_and_free(repeated), expected);
+            }
         }
     }
 

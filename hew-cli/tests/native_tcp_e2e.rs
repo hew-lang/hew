@@ -202,7 +202,7 @@ fn main() {
 
 #[test]
 fn network_timeouts_require_explicit_duration_units() {
-    for call in [
+    let calls = [
         "net.connect_timeout(\"127.0.0.1:9\", TIME)",
         "conn.set_read_timeout(TIME)",
         "conn.set_write_timeout(TIME)",
@@ -212,43 +212,36 @@ fn network_timeouts_require_explicit_duration_units() {
         "server.set_request_timeout(TIME)",
         "stream.recv_timeout(TIME)",
         "stream.send_timeout(b\"data\", TIME)",
-    ] {
-        let source = format!(
-            r"
-            import std.net;
-            import std.net.dns;
-            import std.net.http.server as http;
-            import std.net.http.client;
-            import std.net.quic;
-            fn probe(conn: net.Connection, server: http.Server, stream: quic.QUICStream) {{
-                let _ = {call};
-            }}
-        "
+    ];
+    // Keep one call per line so an error on another API cannot satisfy this one.
+    let imports = "import std.net; import std.net.dns; import std.net.http.server as http; import std.net.http.client; import std.net.quic;";
+    let mut source = String::from(imports);
+    for (index, call) in calls.iter().enumerate() {
+        use std::fmt::Write as _;
+        write!(source, "\nfn probe{index}(conn: net.Connection, server: http.Server, stream: quic.QUICStream) {{ let _ = {call}; }}").unwrap();
+    }
+    let dir = tempdir();
+    let input = dir.path().join("timeouts.hew");
+    for (timeout, status) in [("250ms", 0), ("250", 1)] {
+        std::fs::write(&input, source.replace("TIME", timeout)).unwrap();
+        let mut command = Command::new(hew_binary());
+        command.arg("check").arg(&input).env("NO_COLOR", "1");
+        let output = run_bounded_command(command, "check network timeout units");
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{}",
+            describe_output(&output)
         );
-        let dir = tempdir();
-        let input = dir.path().join("timeouts.hew");
-        for (timeout, valid) in [("250ms", true), ("250", false)] {
-            std::fs::write(&input, source.replace("TIME", timeout)).unwrap();
-            let mut command = Command::new(hew_binary());
-            command.arg("check").arg(&input);
-            let output = run_bounded_command(command, "check network timeout units");
-            assert_eq!(
-                output.status.success(),
-                valid,
-                "{call}: {}",
-                describe_output(&output)
-            );
-            if !valid {
-                assert_eq!(
-                    output.status.code(),
-                    Some(1),
-                    "{}",
-                    describe_output(&output)
-                );
+        if status == 1 {
+            let diagnostics = String::from_utf8_lossy(&output.stderr);
+            for (index, call) in calls.iter().enumerate() {
+                let location = format!("timeouts.hew:{}:", index + 2);
                 assert!(
-                    String::from_utf8_lossy(&output.stderr).contains("duration"),
-                    "{}",
-                    describe_output(&output)
+                    diagnostics.lines().any(|line| line.contains(&location)
+                        && line.contains("error[")
+                        && line.contains("duration")),
+                    "{call}: {diagnostics}"
                 );
             }
         }

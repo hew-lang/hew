@@ -456,7 +456,7 @@ fn local_codec_string_results_are_transferred() {
     let message = crate::protobuf::hew_proto_msg_new();
     let value = ManagedString::new(FIELD);
     // SAFETY: message/value stay live and the setter copies the input.
-    unsafe { crate::protobuf::hew_proto_msg_set_string(message, 7, value.as_ptr()) };
+    unsafe { crate::protobuf::hew_proto_msg_set_string_checked(message, 7, value.as_ptr()) };
     assert_managed_transferred(
         "hew_proto_msg_get_string",
         // SAFETY: message stays live through the measurement.

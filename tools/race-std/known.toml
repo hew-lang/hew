@@ -1,0 +1,27 @@
+# Lock orders that `make core-races` reports and that cannot stop a program.
+# `held` and `then` are the names from the report, without a line number.
+
+[[order]]
+held = "Option<hew_runtime::async_io::sink::finish::Finish>"
+then = "Option<hew_runtime::async_io::sink::finish::Finish>"
+reason = "An operation polls the one below it, never the one above."
+
+[[order]]
+held = "hew_cabi::sink::SinkState"
+then = "hew_cabi::sink::SinkState"
+reason = "A sink over another sink locks its own state first, and a sink cannot be built over itself."
+
+[[order]]
+held = "static hew_runtime::link::LinkShard at hew-runtime/src/link.rs"
+then = "static hew_runtime::link::LinkShard at hew-runtime/src/link.rs"
+reason = "Two shards are always locked in the order of their index."
+
+[[order]]
+held = "Option<hew_runtime::lifetime::local_handles::SupervisorStopConstraint>"
+then = "Option<hew_runtime::lifetime::local_handles::SupervisorStopConstraint>"
+reason = "A child supervisor asks its parent, never the other way round."
+
+[[order]]
+held = "static () at hew-runtime/src/timer_periodic.rs"
+then = "hew_runtime::timer_actor::Request"
+reason = "The timer is new: no other thread can hold its request yet."

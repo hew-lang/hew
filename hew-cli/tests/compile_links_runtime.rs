@@ -178,11 +178,15 @@ fn compile_native_link_produces_runnable_binary() {
             panic!("hew tool compile stdout did not contain a `native:` line:\n{stdout}")
         });
 
-    // Verify the binary exists and runs to completion. The arith fixture
-    // computes `3 + 4 = 7` and returns it as the exit code.
     assert!(
-        std::path::Path::new(binary_path).exists(),
-        "binary not found at {binary_path}"
+        !stdout.lines().any(|line| line.starts_with("wasm:")),
+        "{stdout}"
+    );
+    // The reported file must carry the host suffix, including .exe on Windows.
+    assert_eq!(
+        std::path::Path::new(binary_path).file_name(),
+        hew_testutil::compiled_binary_path(emit_dir.path(), "01-arith").file_name(),
+        "{stdout}"
     );
 
     let run_output = Command::new(binary_path)
@@ -197,35 +201,6 @@ fn compile_native_link_produces_runnable_binary() {
         "compiled binary exited with unexpected code; expected 7 (3+4)\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&run_output.stdout),
         String::from_utf8_lossy(&run_output.stderr),
-    );
-}
-
-/// The linked binary carries the host's executable extension.
-///
-/// `hew build` names its output through `TargetSpec::executable_suffix`;
-/// `hew tool compile` used the bare module stem, so on Windows it produced (and
-/// reported) an extensionless file that the shell does not treat as a program.
-#[test]
-fn compiled_binary_carries_the_host_executable_extension() {
-    require_codegen();
-    let (_emit_dir, binary_path) = compile_to_native("fn main() -> i64 { return 0; }\n");
-
-    let file_name = binary_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .expect("compiled binary has a file name");
-    assert_eq!(
-        file_name,
-        hew_testutil::compiled_binary_path(std::path::Path::new(""), "prog")
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("expected binary path has a UTF-8 file name"),
-        "the compiled binary must be named like an executable on this host"
-    );
-    assert!(
-        binary_path.exists(),
-        "the reported native path must name the file that was written: {}",
-        binary_path.display()
     );
 }
 
@@ -307,13 +282,27 @@ fn printed_link_args_link_a_c_program_with_a_hew_object() {
         &["build", "lib.hew", "--emit-obj", "-o", "lib.o"],
     );
     assert!(build.status.success(), "{}", describe_output(&build));
-    let printed = run(&hew_binary(), &["env", "--link-args"]);
-    assert!(printed.status.success(), "{}", describe_output(&printed));
-    let printed = String::from_utf8(printed.stdout).expect("link arguments are UTF-8");
-    let mut args = vec!["main.c", "lib.o"];
-    args.extend(printed.split_whitespace());
-    args.extend(["-o", "main"]);
-    let link = run("cc".as_ref(), &args);
+    // Even a checkout without spaces must exercise a quoted archive path.
+    let install = dir.path().join("Hew's local $build");
+    std::fs::create_dir(&install).unwrap();
+    let compiler = hew_binary();
+    let library = hew_testutil::ensure_hew_lib_built().unwrap();
+    for (file, name) in [(&compiler, "hew"), (&library, "libhew_native.a")] {
+        let dest = install.join(name);
+        if std::fs::hard_link(file, &dest).is_err() {
+            std::fs::copy(file, dest).unwrap();
+        }
+    }
+    let link = run(
+        "sh".as_ref(),
+        &[
+            "-ec",
+            r#"libs=$("$1" env --link-args)
+               eval "cc main.c lib.o $libs -o main""#,
+            "link",
+            install.join("hew").to_str().unwrap(),
+        ],
+    );
     assert!(link.status.success(), "{}", describe_output(&link));
 
     let output = run(&dir.path().join("main"), &[]);
@@ -324,4 +313,93 @@ fn printed_link_args_link_a_c_program_with_a_hew_object() {
         describe_output(&output)
     );
     assert_eq!(output.stdout, b"hew got 21\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn pasted_repair_test_and_dependency_commands_keep_their_paths() {
+    require_codegen();
+    let dir = support::tempdir();
+    let root = dir.path();
+    let file = "a pilot's $fees.hew";
+    std::fs::write(root.join(file), "fn main() { let v = [1, 2]; println(v.len() == 0); }\n#[test]\nfn test_charge() { assert(2 == 3); }\n").unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(hew_binary())
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    let paste = |output: &std::process::Output, prefix: &str| {
+        let text = describe_output(output);
+        let command = text
+            .lines()
+            .find_map(|line| {
+                let (_, args) = line.split_once(prefix)?;
+                Some(args.split('`').next().unwrap().trim())
+            })
+            .unwrap_or_else(|| panic!("{text}"));
+        Command::new("sh")
+            .current_dir(root)
+            .args(["-c", &format!("exec \"$1\" {command}"), "paste"])
+            .arg(hew_binary())
+            .output()
+            .unwrap()
+    };
+    let fix = paste(&invoke(&["check", file]), "`hew ");
+    assert!(fix.status.success(), "{}", describe_output(&fix));
+    assert!(invoke(&["check", "-D", "len_zero_comparison", file])
+        .status
+        .success());
+
+    let replay = paste(&invoke(&["test", file]), "reproduce: hew ");
+    assert!(!replay.status.success());
+    assert!(
+        describe_output(&replay).contains("2 == 3"),
+        "{}",
+        describe_output(&replay)
+    );
+
+    std::fs::create_dir_all(root.join("local packages/fees")).unwrap();
+    std::fs::write(
+        root.join("local packages/hew.toml"),
+        "[workspace]\nmembers = [\"fees\"]\n",
+    )
+    .unwrap();
+    for (path, name) in [
+        ("hew.toml", "app"),
+        ("local packages/fees/hew.toml", "fees"),
+    ] {
+        std::fs::write(
+            root.join(path),
+            format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\n"),
+        )
+        .unwrap();
+    }
+    let add = paste(&invoke(&["add", "--path", "local packages"]), "`hew ");
+    assert!(add.status.success(), "{}", describe_output(&add));
+    assert!(invoke(&["pkg", "install", "--offline"]).status.success());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", all(windows, target_env = "msvc")))]
+fn unsupported_split_debug_preserves_the_previous_build() {
+    let dir = support::tempdir();
+    let binary = hew_testutil::compiled_binary_path(dir.path(), "old app");
+    std::fs::write(&binary, b"last good build").unwrap();
+    std::fs::write(dir.path().join("main.hew"), "fn main() { println(19); }\n").unwrap();
+    let output = Command::new(hew_binary())
+        .current_dir(dir.path())
+        .args(["build", "-g", "--split-debug", "main.hew", "-o"])
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        describe_output(&output)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--split-debug"));
+    assert_eq!(std::fs::read(binary).unwrap(), b"last good build");
 }

@@ -1,6 +1,7 @@
 //! Execute discovered test cases via the native compilation pipeline.
 
 use super::discovery::{TestCase, TestClock};
+use hew_pkg::cli::shell_word;
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
@@ -1056,7 +1057,7 @@ fn run_compiled_test(
                 };
                 let _ = write!(failure.message, "\nminimal counterexample: {values:?}\nproperty seed: {seed:#x}\nreproduce: hew test {}{} --engine {engine} --seed {seed:#x} --cases {} --schedule {} --schedules {} --step-budget {} --timeout {}ms{}",
                     if test.doc.is_some() { "--doc " } else { "" },
-                    super::test_selector(test), options.cases,
+                    shell_word(&super::test_selector(test)), options.cases,
                     options.schedules.schedule.as_str(), options.schedules.explore,
                     options.step_budget, options.timeout.as_millis(),
                     if options.include_ignored { " --include-ignored" } else { "" });
@@ -1226,7 +1227,7 @@ fn run_compiled_test_input(
                     message,
                     "\nschedule {}, seed {seed:#x}\nreproduce: hew test --doc {} --schedule {} --seed {seed:#x}",
                     schedule.as_str(),
-                    super::test_selector(test),
+                    shell_word(&super::test_selector(test)),
                     schedule.as_str(),
                 );
             } else {
@@ -1234,8 +1235,8 @@ fn run_compiled_test_input(
                     message,
                     "\nschedule {}, seed {seed:#x}\nreproduce: hew test {} --filter {} --schedule {} --seed {seed:#x}",
                     schedule.as_str(),
-                    test.file,
-                    test.name,
+                    shell_word(&test.file),
+                    shell_word(&test.name),
                     schedule.as_str(),
                 );
             }
@@ -1771,23 +1772,6 @@ mod tests {
     }
 
     #[test]
-    fn passing_test() {
-        if !require_codegen() {
-            return;
-        }
-        let summary = run_inline(
-            r"
-#[test]
-fn test_pass() {
-    assert(true);
-}
-",
-        );
-        assert_eq!(summary.passed, 1, "{}", describe(&summary));
-        assert_eq!(summary.failed, 0, "{}", describe(&summary));
-    }
-
-    #[test]
     fn selected_test_runs_instead_of_authored_main() {
         if !require_codegen() {
             return;
@@ -1937,6 +1921,7 @@ fn test_add() {
 ",
         );
         assert_eq!(summary.passed, 1, "{}", describe(&summary));
+        assert_eq!(summary.failed, 0, "{}", describe(&summary));
     }
 
     #[test]
@@ -1976,27 +1961,6 @@ fn test_bad_eq() {
     }
 
     #[test]
-    fn compile_failure_has_compile_kind() {
-        if !require_codegen() {
-            return;
-        }
-        let summary = run_inline(
-            r#"
-#[test]
-fn test_compile_failure() {
-    let value: i64 = "not an integer";
-    assert(value == 0);
-}
-"#,
-        );
-        assert_eq!(summary.failed, 1, "{}", describe(&summary));
-        assert!(summary.results.is_empty(), "{summary:?}");
-        assert_eq!(summary.compile_failures.len(), 1);
-        assert!(summary.compile_failures[0].message.contains("type"));
-        assert_eq!(summary.compile_failures[0].tests, ["test_compile_failure"]);
-    }
-
-    #[test]
     fn one_file_error_names_every_selected_test_once() {
         if !require_codegen() {
             return;
@@ -2013,6 +1977,7 @@ fn second() { let value: i64 = "wrong"; assert(value == 0); }
         assert_eq!(summary.failed, 1, "{}", describe(&summary));
         assert!(summary.results.is_empty(), "{summary:?}");
         assert_eq!(summary.compile_failures.len(), 1);
+        assert!(summary.compile_failures[0].message.contains("type"));
         assert_eq!(summary.compile_failures[0].tests, ["first", "second"]);
     }
 

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::diagnostic::emit_plain_diagnostic_line;
 use crate::failure::{Failure, Kind};
 use crate::target::{DebugInfoLayout, EntryAlias, TargetArch, TargetOs, TargetSpec};
+use hew_codegen_rs::Sanitizer;
 use hew_mir::physical::debug_names::C_ENTRY_DEBUG_NAME;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,18 +281,18 @@ pub(crate) fn link_executable_with_hew_lib(
         std::env::var_os("HEW_COVERAGE").as_deref() == Some(std::ffi::OsStr::new("1")),
     );
 
-    let sanitize_address = address_sanitizer_requested();
-    validate_address_sanitizer_linker(&compiler, sanitize_address).map_err(missing_tool)?;
-    if dynamic && (sanitize_address || coverage_instrument) {
+    let sanitizer = requested_sanitizer();
+    validate_sanitizer_linker(&compiler, sanitizer).map_err(missing_tool)?;
+    if dynamic && (sanitizer.is_some() || coverage_instrument) {
         return Err(Failure::new(
             Kind::Usage,
             format!(
                 "--link=dynamic cannot be combined with {}; the instrumented runtime \
              is only built as a static archive",
-                if sanitize_address {
-                    "HEW_SANITIZE_ADDRESS=1"
-                } else {
-                    "HEW_COVERAGE=1"
+                match sanitizer {
+                    Some(Sanitizer::Address) => "HEW_SANITIZE_ADDRESS=1",
+                    Some(Sanitizer::Thread) => "HEW_SANITIZE_THREAD=1",
+                    None => "HEW_COVERAGE=1",
                 }
             ),
         ));
@@ -347,11 +348,11 @@ pub(crate) fn link_executable_with_hew_lib(
         cmd.arg("-fprofile-instr-generate");
     }
 
-    // Before the inputs, so the driver resolves `__asan_init` before scanning
-    // libhew.a. Needed at both compile and link; omitting either silently
-    // produces a binary where ASan reports nothing.
-    if sanitize_address {
-        cmd.arg("-fsanitize=address");
+    // Before the inputs, so the driver resolves the sanitizer's entry points
+    // before scanning libhew.a. Needed at both compile and link; omitting
+    // either silently produces a binary where the sanitizer reports nothing.
+    if let Some(sanitizer) = sanitizer {
+        cmd.arg(sanitizer.driver_flag());
     }
 
     // libhew.a is the only provider of runtime and stdlib symbols. Any second
@@ -385,7 +386,7 @@ pub(crate) fn link_executable_with_hew_lib(
     }
     // Sanitizer reports need function symbols even when source debug metadata
     // is not requested, including frames inside the linked runtime.
-    if !debug && !coverage_instrument && !sanitize_address {
+    if !debug && !coverage_instrument && sanitizer.is_none() {
         cmd.args(plan.strip_flags);
     }
 
@@ -455,7 +456,7 @@ pub(crate) fn link_executable_with_hew_lib(
         finish_linked_debug_info(plan.debug_layout, &compiler, &safe_output);
     }
     // A stripped image has no symbol table left to clean.
-    let symbols_kept = debug || coverage_instrument || sanitize_address;
+    let symbols_kept = debug || coverage_instrument || sanitizer.is_some();
     if plan.entry == EntryAlias::Defsym && symbols_kept {
         strip_main_alias(&safe_output);
     }
@@ -790,8 +791,21 @@ fn pdb_output_path(output: &str) -> String {
 pub(crate) fn debug_script_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let bin = exe.parent()?;
+    // Cargo may put this checkout's compiler on another volume. Load
+    // executable scripts from the build tree only for that compiler, never
+    // from the project being debugged or a relocated installation.
+    #[cfg(debug_assertions)]
+    let checkout = Path::new(env!("OUT_DIR"))
+        .ancestors()
+        .nth(3)
+        .and_then(|profile| profile.canonicalize().ok())
+        .filter(|profile| profile == bin)
+        .map(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/debug"));
+    #[cfg(not(debug_assertions))]
+    let checkout: Option<PathBuf> = None;
     [bin.join("../share/hew"), bin.join("../../scripts/debug")]
         .into_iter()
+        .chain(checkout)
         .find(|dir| dir.join("hew-gdb.py").is_file())
         .and_then(|dir| dir.canonicalize().ok())
 }
@@ -804,25 +818,10 @@ fn installed_natvis() -> Option<PathBuf> {
         .filter(|natvis| natvis.is_file())
 }
 
-/// Finish a `hew build -g` binary's debug info and describe where it lives.
-///
-/// With `split`, ELF DWARF moves from the binary into `<binary>.debug`,
-/// which the binary names in `.gnu_debuglink` beside its build-id; gdb
-/// loads it from the same directory or from a `.build-id/` tree. Each
-/// returned line names one artefact and the identity a debugger matches it
-/// by.
-///
-/// # Errors
-///
-/// Returns a message when `split` is requested for a target whose debug info
-/// is not embedded ELF DWARF, or when the split tools fail.
-pub(crate) fn finish_debug_output(
-    binary: &Path,
-    target: &TargetSpec,
-    split: bool,
-) -> Result<Vec<String>, Failure> {
+/// Reject an unsupported split before the linker replaces an existing binary.
+pub(crate) fn validate_split_debug(target: &TargetSpec) -> Result<(), Failure> {
     let layout = target.native_link_plan().debug_layout;
-    if split && layout != DebugInfoLayout::ElfDwarf {
+    if layout != DebugInfoLayout::ElfDwarf {
         return Err(Failure::new(
             Kind::Usage,
             format!(
@@ -836,7 +835,26 @@ pub(crate) fn finish_debug_output(
             ),
         ));
     }
-    match layout {
+    Ok(())
+}
+
+/// Finish a `hew build -g` binary's debug info and describe where it lives.
+///
+/// With `split`, ELF DWARF moves from the binary into `<binary>.debug`,
+/// which the binary names in `.gnu_debuglink` beside its build-id; gdb
+/// loads it from the same directory or from a `.build-id/` tree. Each
+/// returned line names one artefact and the identity a debugger matches it
+/// by.
+///
+/// # Errors
+///
+/// Returns a message when the split tools fail.
+pub(crate) fn finish_debug_output(
+    binary: &Path,
+    target: &TargetSpec,
+    split: bool,
+) -> Result<Vec<String>, Failure> {
+    match target.native_link_plan().debug_layout {
         DebugInfoLayout::ElfDwarf => {
             let identity = binary_identity(binary)
                 .map(|id| format!(" ({id})"))
@@ -1063,8 +1081,8 @@ pub(crate) fn native_toolchain(
     } else {
         flags.push("-fPIC".to_string());
     }
-    if address_sanitizer_requested() {
-        flags.push("-fsanitize=address".to_string());
+    if let Some(sanitizer) = requested_sanitizer() {
+        flags.push(sanitizer.driver_flag().to_string());
     }
     if plan.needs_darwin_sdk {
         if let Some(sdk) = find_darwin_sdk() {
@@ -1111,21 +1129,30 @@ fn coverage_instrument_enabled(compiler_program: &str, hew_coverage_env_set: boo
 }
 
 /// The build setting shared by generated-code instrumentation and linking.
-pub(crate) fn address_sanitizer_requested() -> bool {
-    std::env::var_os("HEW_SANITIZE_ADDRESS").as_deref() == Some(std::ffi::OsStr::new("1"))
+/// The runtime archive must be built for the same sanitizer.
+pub(crate) fn requested_sanitizer() -> Option<Sanitizer> {
+    let requested = |name: &str| std::env::var_os(name).is_some_and(|value| value == "1");
+    if requested("HEW_SANITIZE_ADDRESS") {
+        Some(Sanitizer::Address)
+    } else if requested("HEW_SANITIZE_THREAD") {
+        Some(Sanitizer::Thread)
+    } else {
+        None
+    }
 }
 
-fn validate_address_sanitizer_linker(
+fn validate_sanitizer_linker(
     compiler: &NativeCompiler,
-    requested: bool,
+    requested: Option<Sanitizer>,
 ) -> Result<(), String> {
-    if requested && !compiler.accepts_target_flag {
-        return Err(format!(
-            "AddressSanitizer requires a clang linker; selected driver is `{}`",
+    match requested {
+        Some(sanitizer) if !compiler.accepts_target_flag => Err(format!(
+            "{} requires a clang linker; selected driver is `{}`",
+            sanitizer.name(),
             compiler.program
-        ));
+        )),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether a C driver's `--version` banner identifies a clang-family driver.
@@ -2377,6 +2404,7 @@ where
 fn format_probe_command(program: &str, args: &[&str]) -> String {
     std::iter::once(program)
         .chain(args.iter().copied())
+        .map(hew_pkg::cli::shell_word)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -2838,10 +2866,9 @@ mod tests {
 
     #[test]
     fn split_debug_is_refused_where_debug_info_is_already_separate() {
-        let binary = Path::new("app");
         for triple in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
             let target = TargetSpec::from_requested(Some(triple)).expect("target");
-            let error = finish_debug_output(binary, &target, true).unwrap_err();
+            let error = validate_split_debug(&target).unwrap_err();
             assert_eq!(error.kind, Kind::Usage, "{triple}: {error}");
         }
     }
@@ -3221,8 +3248,8 @@ mod tests {
             program: "gcc".to_string(),
             accepts_target_flag: false,
         };
-        assert!(validate_address_sanitizer_linker(&compiler, false).is_ok());
-        let error = validate_address_sanitizer_linker(&compiler, true).unwrap_err();
+        assert!(validate_sanitizer_linker(&compiler, None).is_ok());
+        let error = validate_sanitizer_linker(&compiler, Some(Sanitizer::Address)).unwrap_err();
         assert!(error.contains("AddressSanitizer requires a clang linker"));
     }
 
@@ -3232,7 +3259,7 @@ mod tests {
             program: "/opt/llvm/bin/clang-22".to_string(),
             accepts_target_flag: true,
         };
-        assert!(validate_address_sanitizer_linker(&compiler, true).is_ok());
+        assert!(validate_sanitizer_linker(&compiler, Some(Sanitizer::Address)).is_ok());
     }
 
     #[cfg(not(target_os = "windows"))]

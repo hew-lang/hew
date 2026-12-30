@@ -762,6 +762,8 @@ impl<'src> Parser<'src> {
             && self.pos.checked_sub(1).and_then(|at| self.peek_at(at)) == Some(&Token::RightParen)
         {
             Some("a function's body is in `{ ... }`, and its return type follows `->`".to_string())
+        } else if expected == "`{`" && self.peek_starts_statement_only() {
+            Some("open the block with `{` before this statement".to_string())
         } else if expected == "`:`" && self.peek() == Some(&Token::Equal) {
             Some("write the type, as in `const LIMIT: i64 = 5;`".to_string())
         } else {

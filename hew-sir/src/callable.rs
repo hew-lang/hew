@@ -550,7 +550,212 @@ impl SemClosure {
     }
 }
 
+fn source_ordinals<T: Ord>(
+    sites: impl Iterator<Item = (CallableId, Option<(usize, usize)>, HirNodeId, T)>,
+) -> std::collections::BTreeMap<T, usize> {
+    let mut literals: Vec<_> = sites.collect();
+    literals.sort_unstable();
+    let mut last = None;
+    let mut ordinal = 0;
+    literals
+        .into_iter()
+        .map(|(owner, _, _, id)| {
+            if last != Some(owner) {
+                last = Some(owner);
+                ordinal = 0;
+            }
+            ordinal += 1;
+            (id, ordinal)
+        })
+        .collect()
+}
+
 impl SemModule {
+    /// One-based source positions shared by linkage and debugger names.
+    /// Nested bodies have their own sequences. Only a tie between synthetic
+    /// expressions at the same span needs the HIR traversal order.
+    #[must_use]
+    pub fn closure_ordinals(&self) -> std::collections::BTreeMap<ClosureId, usize> {
+        source_ordinals(self.closures.iter().map(|closure| {
+            (
+                closure.instance.enclosing,
+                closure
+                    .origin
+                    .as_ref()
+                    .map(|site| (site.span.start, site.span.end)),
+                closure.instance.literal,
+                closure.id,
+            )
+        }))
+    }
+
+    fn enclosing_symbol(&self, enclosing: CallableId) -> String {
+        let mut owner = &self.callables[enclosing.0 as usize];
+        if let CallableInstance::DirectBody { entry } = owner.instance {
+            owner = &self.callables[entry.0 as usize];
+        }
+        match &owner.instance {
+            CallableInstance::Generic(key) => {
+                let template = self
+                    .generic_templates
+                    .iter()
+                    .find(|t| t.id == key.template)
+                    .expect("admitted generic owner has a template");
+                hew_hir::monomorph::function_monomorph_symbol(&template.symbol, &key.type_args)
+            }
+            CallableInstance::ActorMember { .. }
+            | CallableInstance::ActorSupervisorIntercept { .. }
+            | CallableInstance::ActorInterceptEntry { .. } => {
+                let SemCallableKind::HewActor(actor) = owner.kind else {
+                    unreachable!()
+                };
+                let actor = &self.actors[actor.0 as usize];
+                let path = hew_hir::symbol::declaration_symbol(&self.defs, owner.declaration);
+                let mut args = vec![actor.handle_ty.clone()];
+                args.extend_from_slice(&actor.lambda_args);
+                args.extend_from_slice(&actor.interceptor_chain);
+                let suffix = match &owner.instance {
+                    CallableInstance::ActorMember { type_args } => {
+                        args.extend_from_slice(type_args);
+                        String::new()
+                    }
+                    CallableInstance::ActorSupervisorIntercept { layer } => {
+                        format!("$layer${layer}")
+                    }
+                    CallableInstance::ActorInterceptEntry { handler } => {
+                        format!("$handler${handler}")
+                    }
+                    _ => unreachable!(),
+                };
+                hew_hir::monomorph::function_monomorph_symbol(
+                    &format!("__hew_actor_{path}{suffix}"),
+                    &args,
+                )
+            }
+            CallableInstance::ActorConstruction { enclosing, .. } => {
+                // A default expression can itself create a closure. The
+                // construction callable's table index is local to this build.
+                let positions = source_ordinals(self.functions.iter().filter_map(|f| {
+                    let CallableInstance::ActorConstruction {
+                        enclosing: parent,
+                        site,
+                    } = self.callables[f.callable.0 as usize].instance
+                    else {
+                        return None;
+                    };
+                    (parent == *enclosing).then_some((
+                        parent,
+                        Some((f.span.start, f.span.end)),
+                        site,
+                        f.callable,
+                    ))
+                }));
+                format!(
+                    "{}$construction${}",
+                    self.enclosing_symbol(*enclosing),
+                    positions[&owner.id]
+                )
+            }
+            CallableInstance::SupervisorChild { supervisor, child } => {
+                self.supervisor_owner(*supervisor, &format!("child_{child}"))
+            }
+            CallableInstance::SupervisorIntensity { supervisor, window } => {
+                self.supervisor_owner(*supervisor, if *window { "window" } else { "restarts" })
+            }
+            CallableInstance::SupervisorSize {
+                supervisor,
+                child,
+                maximum,
+            } => self.supervisor_owner(
+                *supervisor,
+                &format!("child_{child}_{}", if *maximum { "max" } else { "count" }),
+            ),
+            CallableInstance::SupervisorBackoff { supervisor, child } => self.supervisor_owner(
+                *supervisor,
+                &child.map_or_else(|| "backoff".to_owned(), |c| format!("child_{c}_backoff")),
+            ),
+            CallableInstance::SupervisorStopBound { supervisor, child } => {
+                self.supervisor_owner(*supervisor, &format!("child_{child}_stop"))
+            }
+            _ => owner.symbol.clone(),
+        }
+    }
+
+    fn supervisor_owner(&self, supervisor: crate::SupervisorId, suffix: &str) -> String {
+        let instance = &self.supervisors[supervisor.0 as usize];
+        let path = hew_hir::symbol::declaration_symbol(&self.defs, instance.declaration);
+        let mut args = vec![instance.handle_ty.clone()];
+        args.extend_from_slice(&instance.interceptor_chain);
+        hew_hir::monomorph::function_monomorph_symbol(
+            &format!("__hew_supervisor_{path}${suffix}"),
+            &args,
+        )
+    }
+
+    /// An enclosing callable is always admitted before its lifted bodies.
+    /// Name entries in that order so a nested literal extends its parent.
+    pub(crate) fn name_lifted_entries(&mut self) {
+        let ordinals = self.closure_ordinals();
+        let members = source_ordinals(self.functions.iter().filter_map(|function| {
+            let CallableInstance::SupervisorMember {
+                enclosing, site, ..
+            } = self.callables[function.callable.0 as usize].instance
+            else {
+                return None;
+            };
+            Some((
+                enclosing,
+                Some((function.span.start, function.span.end)),
+                site,
+                function.callable,
+            ))
+        }));
+        if ordinals.is_empty() && members.is_empty() {
+            return;
+        }
+        for index in 0..self.callables.len() {
+            let callable = &self.callables[index];
+            let name = match callable.instance {
+                CallableInstance::Closure(id) => {
+                    let closure = &self.closures[id.0 as usize];
+                    let base = self.enclosing_symbol(closure.instance.enclosing);
+                    let name = format!("{base}$closure${}", ordinals[&id]);
+                    let entry = closure
+                        .entries
+                        .iter()
+                        .find(|entry| entry.body == callable.id)
+                        .expect("a lifted closure belongs to its environment");
+                    match entry.specialization {
+                        Some(id) => {
+                            name + &hew_hir::monomorph::mangle(
+                                "",
+                                &self.callable_specializations[id.0 as usize],
+                            )
+                        }
+                        None => name,
+                    }
+                }
+                CallableInstance::SupervisorMember { enclosing, .. } => {
+                    let Some(ordinal) = members.get(&callable.id) else {
+                        continue;
+                    };
+                    format!("{}$start${ordinal}", self.enclosing_symbol(enclosing))
+                }
+                _ => continue,
+            };
+            self.callables[index].symbol = name;
+        }
+        for function in &mut self.functions {
+            let callable = &self.callables[function.callable.0 as usize];
+            if matches!(
+                callable.instance,
+                CallableInstance::Closure(_) | CallableInstance::SupervisorMember { .. }
+            ) {
+                function.name.clone_from(&callable.symbol);
+            }
+        }
+    }
+
     /// Resolve a closure only when its identity agrees with its table position.
     #[must_use]
     pub fn closure(&self, id: ClosureId) -> Option<&SemClosure> {

@@ -12,7 +12,7 @@
 
 use core::ffi::c_void;
 use core::ptr;
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::release_walker::{self, HewReleaseCursor, ReleaseItem};
 use hew_cabi::hash_policy::HASH_STATE;
@@ -176,6 +176,10 @@ pub use managed::*;
 
 /// Create an iterator over the occupied entries in `m`.
 ///
+/// In a bounded actor the cursor's interest is charged to its account. A map
+/// the account cannot describe faults that actor, and the cursor yields
+/// nothing.
+///
 /// # Safety
 ///
 /// `m` must point to a live map with cloneable entries.
@@ -185,6 +189,19 @@ pub unsafe extern "C" fn hew_hashmap_iter_new_layout(
 ) -> *mut HewLayoutHashMapIter {
     // SAFETY: m is a live map per this fn's contract.
     unsafe { validate_op_map(m) };
+    if let Some(owner) = crate::owned_value_budget::current_owner() {
+        // SAFETY: the caller pins the map; freeing the cursor releases this
+        // edge through the ordinary shared release.
+        if unsafe { crate::owned_value_budget::retain_map_share(&owner, m) }.is_err() {
+            // The account cannot count the cursor's interest. Fault the
+            // iterating actor and hand back a cursor that yields nothing.
+            owner.heap_exceeded();
+            return Box::into_raw(Box::new(HewLayoutHashMapIter {
+                map: ptr::null(),
+                next_slot: 0,
+            }));
+        }
+    }
     Box::into_raw(Box::new(HewLayoutHashMapIter {
         // SAFETY: the caller lends a live map through construction.
         map: unsafe { hew_hashmap_clone_layout(m) },
@@ -211,6 +228,10 @@ pub unsafe extern "C" fn hew_hashmap_iter_next_layout(
     // SAFETY: all three pointers were checked above; the caller guarantees the
     // iterator and its source map remain live and unmodified.
     let cursor = unsafe { &mut *iter };
+    // A cursor its account refused holds no map and yields nothing.
+    if cursor.map.is_null() {
+        return false;
+    }
     // SAFETY: cursor.map is the live source map captured by the constructor.
     unsafe { validate_op_map(cursor.map) };
     // SAFETY: validate_op_map just established that cursor.map is live.
@@ -1425,7 +1446,9 @@ pub(crate) unsafe fn last_map(m: *mut HewLayoutHashMap) -> bool {
             .filter(|_| (*m).owners.load(Ordering::Acquire) != 1)
             .map(|owner| crate::owned_value_budget::prepare_shared_map_release(owner, m));
         if (*m).owners.fetch_sub(1, Ordering::Release) == 1 {
-            fence(Ordering::Acquire);
+            // Every other owner's use happens before the teardown. This is a
+            // load and not a fence, which ThreadSanitizer does not model.
+            (*m).owners.load(Ordering::Acquire);
             return true;
         }
         if let Some(release) = release {
@@ -1852,6 +1875,56 @@ unsafe fn try_values(m: *const HewLayoutHashMap) -> Result<*mut HewVec, i32> {
 mod review_tests {
     use super::*;
     use crate::layout_intrinsics::{hew_layout_key_i64, hew_layout_val_i64};
+
+    #[test]
+    fn refused_cursor_faults_only_the_iterating_actor() {
+        use crate::internal::types::{HewActorState, HEW_TRAP_HEAP_EXCEEDED};
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+        use crate::test_actor::{stub_actor, TrackedTestActor};
+
+        let _runtime = crate::runtime_test_guard();
+        // A value layout with no managed descriptor, which no account can count.
+        let undescribed = HewValueLayout {
+            managed: ptr::null(),
+            ..hew_layout_val_i64
+        };
+        let actor = TrackedTestActor::install(stub_actor());
+        let bystander = TrackedTestActor::install(stub_actor());
+        let owner = ValueOwner::new(Some(32 * 1024));
+        // SAFETY: the tracked actors outlive the account and every map pointer
+        // below stays live until it is freed at the end.
+        unsafe {
+            owner.bind_incarnation(actor.ptr());
+            let map =
+                hew_hashmap_new_with_layout(&raw const hew_layout_key_i64, &raw const undescribed);
+            let before = (*map).owners.load(Ordering::Acquire);
+            with_value_owner(&Some(owner.clone()), || {
+                let iter = hew_hashmap_iter_new_layout(map);
+                let (mut key, mut value) = (ptr::null(), ptr::null());
+                assert!(!hew_hashmap_iter_next_layout(
+                    iter,
+                    &raw mut key,
+                    &raw mut value
+                ));
+                hew_hashmap_iter_free_layout(iter);
+            });
+            assert_eq!((*map).owners.load(Ordering::Acquire), before);
+            assert_eq!(owner.live_bytes(), 0);
+            assert_eq!(
+                actor.actor_state.load(Ordering::Acquire),
+                HewActorState::Crashed as i32
+            );
+            assert_eq!(
+                actor.error_code.load(Ordering::Acquire),
+                HEW_TRAP_HEAP_EXCEEDED
+            );
+            assert_ne!(
+                bystander.actor_state.load(Ordering::Acquire),
+                HewActorState::Crashed as i32
+            );
+            hew_hashmap_free_layout(map);
+        }
+    }
 
     #[test]
     fn insert_layout_null_val_clears_fault_out_before_returning_undescribed() {

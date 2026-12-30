@@ -9,9 +9,11 @@ mod command;
 mod core_acceptance;
 mod diagnostic_codes;
 mod diagnostics_docs;
+mod lock_order;
 mod node_protocol;
 mod package_copy;
 mod ratchet;
+mod stdlib_targets;
 mod syntax_data;
 mod test_schedules;
 mod wasm_runtime_module;
@@ -53,6 +55,7 @@ fn main() {
 fn run() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
+        Some("stdlib-targets") => stdlib_targets::check(&args[1..]),
         Some("sandbox-fixtures") => {
             let options = parse_options(&args)?;
             run_sandbox_fixtures(&options)
@@ -66,6 +69,7 @@ fn run() -> Result<()> {
         Some("changes") => changes::run(&args[1..]),
         Some("ratchet") => ratchet::run(&args[1..]),
         Some("core-acceptance") => core_acceptance::run(&args[1..]),
+        Some("lock-order") => lock_order::run(&args[1..]),
         Some("test-schedules") => test_schedules::run(&args[1..]),
         Some("stage-packages") => package_copy::run(&workspace_root()?, &args[1..]),
         Some("sandbox-bytecode") => sandbox_bytecode(&args[1..]),
@@ -116,12 +120,14 @@ fn usage() -> String {
         "usage: cargo run -p xtask -- <command> [options]",
         "",
         "commands:",
+        "  stdlib-targets    check the supplied std sources for both WASM targets and the sandbox VM",
         "  sandbox-fixtures  update or validate sandbox bytecode fixtures",
         "  sandbox-bytecode  write or check derived instruction bindings",
         "  live-sources      generate ordinary Hew modules from the live WIT contracts",
         "  changes           check the entries in changes/, or move them into CHANGELOG.md and BREAKING.md",
         "  ratchet           check|issues against the unified expected-failure ledger",
         "  core-acceptance   run audited native cases at O0 and O2",
+        "  lock-order        look for locks taken in both orders in a directory of recordings",
         "  test-schedules    repeat nextest tests under seeded schedules",
         "  stage-packages    copy the packages enclosing sources, so checking them leaves the tree alone",
         "  runtime-declarations  write or check declaration-owned FFI metadata",

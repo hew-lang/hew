@@ -35,6 +35,8 @@ actor ZeroStringBudget {
         let repl = "ab".replace("b", "");
         let dig = int_str(digit);
         let rep = "q".repeat(1);
+        let left = "".pad_left(1, 'z');
+        let right = "".pad_right(1, '-');
         var app = "";
         app += "k";
         var psh = "";
@@ -48,6 +50,8 @@ actor ZeroStringBudget {
             && repl == "a"
             && dig == "7"
             && rep == "q"
+            && left == "z"
+            && right == "-"
             && app == "k"
             && psh == "m";
         if ok && held.len() == 8 { 1 } else { 0 }

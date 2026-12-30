@@ -479,8 +479,11 @@ impl StreamIoFields {
         };
         if status == 1 {
             if let Some(reservation) = reservation {
+                // The decoded value is a copy of the content image, and its
+                // constructor can round a short read up to a minimum capacity,
+                // so only the account's limit refuses it.
                 // SAFETY: decoding initialized `out` with the descriptor used for this reservation.
-                if let Err(failure) = unsafe { reservation.commit_value(layout, out) } {
+                if let Err(failure) = unsafe { reservation.commit_copy(layout, out) } {
                     // SAFETY: typed source is initialized; its charge was released before destruction.
                     crate::owned_value_budget::with_value_owner(&None, || unsafe {
                         layout.drop_fn.expect("content destructor")(out);
@@ -574,4 +577,50 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
 #[inline]
 pub(crate) fn missing_stream_pipe_backing(operation: &str) -> ! {
     imp::host_io::missing_stream_pipe_backing(operation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StreamIoFields;
+    use crate::async_io::content::Content;
+    use crate::owned_value_budget::{with_value_owner, ValueOwner};
+
+    /// A read shorter than the bytes constructor's minimum capacity is
+    /// published at that capacity, charged within the account's limit, and
+    /// refunded when the value is dropped.
+    #[test]
+    fn short_read_is_published_at_its_rounded_capacity() {
+        let layout = hew_cabi::value::HewValueLayout {
+            ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Bytes,
+            ..crate::layout_intrinsics::hew_layout_val_bytes
+        };
+        let owner = Some(ValueOwner::new(Some(64)));
+        let mut fields = StreamIoFields::EMPTY;
+        fields.set_content(Content::new(vec![1, 2, 3], owner.clone()).unwrap());
+        let mut out = crate::bytes::BytesTriple {
+            ptr: std::ptr::null_mut(),
+            offset: 0,
+            len: 0,
+        };
+        let mut fault = std::ptr::null_mut();
+        // SAFETY: `out` is a writable bytes slot for this layout.
+        let status =
+            unsafe { fields.take_read_content(&layout, (&raw mut out).cast(), &mut fault) };
+        assert_eq!(status, Some(1));
+        assert!(fault.is_null());
+        assert_eq!(out.len, 3);
+        let charged = owner.as_ref().unwrap().live_bytes();
+        // SAFETY: `out` holds a live published backing.
+        let capacity = u64::from(unsafe { crate::bytes::capacity(out.ptr) });
+        assert_eq!(
+            charged, capacity,
+            "the published value is charged for the storage it holds"
+        );
+        assert!(charged > 3);
+        // SAFETY: `out` holds the initialized published value.
+        with_value_owner(&owner, || unsafe {
+            layout.drop_fn.unwrap()((&raw mut out).cast());
+        });
+        assert_eq!(owner.as_ref().unwrap().live_bytes(), 0);
+    }
 }

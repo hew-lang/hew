@@ -5,9 +5,6 @@ pub const OBSERVE_SCHEMA_VERSION: &str = "v1";
 pub const ACTIONABLE_TRACE_EVENT_TYPES: &[&str] = &[
     "supervisor_restart",
     "supervisor_escalate",
-    "supervisor_circuit_open",
-    "supervisor_circuit_half_open",
-    "supervisor_circuit_close",
     "supervisor_max_restarts",
     "supervisor_backoff",
     "actor.delivery_refused",

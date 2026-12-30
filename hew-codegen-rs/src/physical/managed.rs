@@ -274,10 +274,6 @@ fn runtime_managed_visit(ty: &ResolvedTy, shape: &Shape) -> Option<&'static str>
             kind: Provider::Encoding(hew_types::BuiltinType::TomlValue),
             ..
         } => Some("hew_managed_visit_toml"),
-        Shape::Provider {
-            kind: Provider::Opaque,
-            ..
-        } => Some("hew_managed_visit_opaque"),
         _ => None,
     }
 }
@@ -1165,7 +1161,7 @@ mod abi_tests {
                 target_triple: Some(triple),
                 opt_level,
                 emit_llvm: true,
-                address_sanitizer: false,
+                sanitizer: None,
                 debug_source: None,
                 link_freestanding_wasm: false,
                 build_info: None,

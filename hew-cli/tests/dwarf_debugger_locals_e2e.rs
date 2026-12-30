@@ -1880,3 +1880,87 @@ fn debug_launch_builds_with_symbols_and_passes_program_arguments() {
     );
     assert!(stderr.contains("debugger argv: two words"), "{stderr}");
 }
+
+/// Use the actual Hew command and its automatic script discovery. Resolving
+/// locations in a loaded image needs no permission to start an inferior.
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn hew_debug_resolves_qualified_breakpoints_in_the_loaded_program() {
+    require_codegen();
+    let dir = tempfile::Builder::new()
+        .prefix("night shift ")
+        .tempdir()
+        .unwrap();
+    std::fs::write(
+        dir.path().join("rates.hew"),
+        "pub fn toll(n: i64) -> i64 {\n    n + 1\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("main.hew"), "import rates;\nactor Desk {\n    receive fn charge(n: i64) -> i64 {\n        return rates.toll(n);\n    }\n}\nfn main() { let desk = spawn Desk; println(desk.charge(5).expect(\"bill\")); stop(desk); }\n").unwrap();
+    let mut command = Command::new(hew_binary());
+    command.current_dir(dir.path()).args(["debug", "main.hew"]);
+    let output = hew_testutil::run_command_bounded_with_stdin(
+        &mut command,
+        "Hew source breakpoints",
+        debugger_query_timeout(),
+        b"hew-break rates.toll\nhew-break Desk.charge\nhew-break-receive Desk charge\nquit\n",
+    )
+    .unwrap();
+    let text = support::describe_output(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("where = rates.hew:"), "{text}");
+    assert_eq!(text.matches("where = main.hew:").count(), 2, "{text}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pasted_lldb_source_map_finds_a_remapped_source_with_spaces() {
+    require_codegen();
+    let dir = tempfile::Builder::new()
+        .prefix("port office ")
+        .tempdir()
+        .unwrap();
+    let source = dir.path().join("fees.hew");
+    std::fs::write(&source, "fn main() {\n    println(907);\n}\n").unwrap();
+    let build = Command::new(hew_binary())
+        .current_dir(dir.path())
+        .args([
+            "build",
+            "-g",
+            "fees.hew",
+            "-o",
+            "fees",
+            "--remap-path-prefix",
+        ])
+        .arg(format!(
+            "{}=/virtual port",
+            dir.path().canonicalize().unwrap().display()
+        ))
+        .output()
+        .unwrap();
+    let text = support::describe_output(&build);
+    assert!(build.status.success(), "{text}");
+    let command = text
+        .lines()
+        .find_map(|line| line.split_once("lldb: ")?.1.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("{text}"));
+    let mut debugger = Command::new("lldb");
+    debugger.arg(dir.path().join("fees")).args([
+        "--batch",
+        "-o",
+        command,
+        "-o",
+        "source list -f fees.hew -l 2",
+    ]);
+    let result = run_debugger_query(debugger, "paste the source map");
+    assert!(
+        result.status.success(),
+        "{}",
+        support::describe_output(&result)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("907"),
+        "{}",
+        support::describe_output(&result)
+    );
+}

@@ -1,0 +1,106 @@
+// A bounded actor holds a QUIC stream and drains it. Each receive is sized to
+// what the reader can hold, so a reader that keeps only one chunk live at a
+// time runs to completion on a budget far smaller than the stream. A reader
+// that keeps every chunk exceeds its budget and traps alone: the caller sees
+// the trap as a value and the program goes on.
+
+import std.net.quic;
+import std.string;
+
+#[max_heap(16384)]
+actor Reader {
+    let stream: quic.QUICStream;
+
+    receive fn drain() -> i64 {
+        var total = 0;
+        loop {
+            let chunk = stream.recv() handle e { panic(f"recv failed: {e}") };
+            if chunk.len() == 0 {
+                break;
+            }
+            total = total + chunk.len();
+        }
+        total
+    }
+
+    receive fn hoard() -> i64 {
+        var kept: Vec<bytes> = [];
+        loop {
+            let chunk = stream.recv() handle e { panic(f"recv failed: {e}") };
+            if chunk.len() == 0 {
+                break;
+            }
+            kept.push(chunk);
+        }
+        kept.len()
+    }
+}
+
+// Sends `kib` KiB on a fresh stream, or until the reader is gone. Finishes
+// only after a complete send, as the end of stream a draining reader waits for.
+actor Sender {
+    receive fn pump(port: string, kib: i64, finish: bool) -> bool {
+        let client = quic.new_client().expect("client");
+        let connection = client.connect(f"127.0.0.1:{port}", "localhost").expect("connect");
+        let out = connection.open_stream().expect("open stream");
+        var chunk = bytes.new();
+        for _ in 0..1024 {
+            chunk.push(97);
+        }
+        var sent_all = true;
+        for _ in 0..kib {
+            if out.send(chunk).is_err() {
+                sent_all = false;
+                break;
+            }
+        }
+        if finish && sent_all {
+            out.finish().expect("finish");
+            // The peer reads to the end before the connection closes.
+            sleep(500ms);
+        }
+        out.close();
+        connection.close();
+        client.close();
+        sent_all
+    }
+}
+
+fn main() {
+    let server = quic.new_server("127.0.0.1:0").expect("server");
+    let port = (server.observe().local_addr).split(":")[1];
+
+    let sender = spawn Sender;
+    let total = scope {
+        let pumped = fork sender.pump(port, 4096, true);
+        let incoming = server.accept().expect("accept");
+        let stream = incoming.accept_stream().expect("accept stream");
+        let reader = spawn Reader { stream: stream };
+        let total = reader.drain();
+        stop(reader);
+        stopped(reader);
+        assert((await pumped).expect("sender"));
+        total
+    };
+    println(total.expect("a bounded reader drains the stream"));
+
+    let kept = scope {
+        let pumped = fork sender.pump(port, 4096, false);
+        let incoming = server.accept().expect("accept");
+        let stream = incoming.accept_stream().expect("accept stream");
+        let hoarder = spawn Reader { stream: stream };
+        let kept = hoarder.hoard();
+        stopped(hoarder);
+        let _ = await pumped;
+        kept
+    };
+    match kept {
+        .Err(.Trapped(info)) => println(f"hoarder trapped: {info.kind:?}"),
+        .Ok(n) => println(f"hoarder kept {n} chunks"),
+        .Err(_) => println("hoarder failed otherwise"),
+    }
+    stop(sender);
+    stopped(sender);
+    server.close();
+    println("main continues");
+}

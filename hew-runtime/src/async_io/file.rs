@@ -67,6 +67,7 @@ impl FileRequest {
         self,
         #[cfg(windows)] cancellation: &FileCancellation,
         host_source: &mut Option<crate::shutdown::HostSource>,
+        read_owner: Option<&crate::owned_value_budget::ValueOwner>,
     ) -> Result<IoValue, IoFailure> {
         match self {
             Self::Open(request, caller) => request.acquire(&caller, host_source),
@@ -133,7 +134,7 @@ impl FileRequest {
                     .map_err(|error| IoFailure::from_io("read stream", &error))?;
                 drop(caller);
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
-                unsafe { crate::stream::native::read_content(stream, deadline) }
+                unsafe { crate::stream::native::read_content(stream, deadline, read_owner) }
                     .map(IoValue::StreamItem)
             }
             Self::SinkWrite { sink, content, .. } => {
@@ -209,11 +210,13 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
         return;
     }
     let mut host_source = None;
+    let read_owner = operation.read_owner();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         request.run(
             #[cfg(windows)]
             &operation.file_cancel,
             &mut host_source,
+            read_owner.as_ref(),
         )
     }))
     .unwrap_or_else(|_| {

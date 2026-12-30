@@ -280,7 +280,7 @@ fn bool_strings_are_immortal_and_stable() {
 fn single_ascii_strings_are_immortal_and_stable() {
     use super::{
         string_append_str, string_from_str_nonnull, string_is_immortal, string_join, string_shared,
-        string_try_from_str,
+        string_try_from_str, string_try_pad, string_try_repeat,
     };
 
     // SAFETY: static immortal handles outlive every retain, release, and read.
@@ -297,6 +297,11 @@ fn single_ascii_strings_are_immortal_and_stable() {
                 &[core::ptr::null(), from_str, core::ptr::null()],
                 core::ptr::null(),
             );
+            for left in [false, true] {
+                let padded = string_try_pad(core::ptr::null(), 1, byte.into(), left);
+                assert_eq!(padded, Some(direct));
+            }
+            assert_eq!(string_try_repeat(direct, 1), Some(direct));
             assert_eq!(from_str, direct);
             assert_eq!(from_nonnull, direct);
             assert_eq!(from_try, direct);

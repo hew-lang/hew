@@ -715,7 +715,7 @@ fn emit_module_with_triple(
         target_triple: Some(target_triple.unwrap_or(&pipeline.module().target.triple)),
         opt_level,
         emit_llvm,
-        address_sanitizer: link::address_sanitizer_requested(),
+        sanitizer: link::requested_sanitizer(),
         debug_source: if debug {
             source
                 .zip(display_source.as_deref())
@@ -1580,6 +1580,12 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
             Kind::Usage,
             target.unsupported_native_link_error(),
         ));
+    }
+
+    if a.split_debug && !target.is_wasm() {
+        if let Err(error) = link::validate_split_debug(&target) {
+            return failure::report(&error);
+        }
     }
 
     let output_path = resolve_output(
@@ -2709,6 +2715,7 @@ fn check_source(
     });
     if repairable > 0 {
         let fixes = if repairable == 1 { "fix" } else { "fixes" };
+        let input = hew_pkg::cli::shell_word(&input);
         eprintln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
     }
     if exit_code != 0 {
@@ -3448,7 +3455,14 @@ fn cmd_version(args: args::VersionArgs) {
 fn cmd_env(args: args::EnvArgs) {
     if args.link_args {
         match link::host_link_args() {
-            Ok(link_args) => println!("{}", link_args.join(" ")),
+            Ok(link_args) => println!(
+                "{}",
+                link_args
+                    .iter()
+                    .map(|arg| hew_pkg::cli::shell_word(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             Err(error) => {
                 eprintln!("hew: {error}");
                 std::process::exit(1);

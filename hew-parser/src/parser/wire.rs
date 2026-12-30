@@ -281,23 +281,42 @@ impl Parser<'_> {
         reserved: &[u32],
         start: u32,
         member: &str,
-    ) -> Option<Vec<u32>> {
-        crate::wire::assign_wire_numbers(explicit, reserved, start)
-            .map_err(|error| {
-                use crate::wire::WireNumberError;
-                self.error(match error {
-                    WireNumberError::Duplicate(number) => {
-                        format!("duplicate wire {member} @{number}")
-                    }
-                    WireNumberError::Reserved(number) => {
-                        format!("wire {member} @{number} is reserved")
-                    }
-                    WireNumberError::Exhausted => {
-                        format!("no wire {member} remains for automatic assignment")
-                    }
-                });
-            })
-            .ok()
+        span_at: impl Fn(usize) -> Span,
+    ) -> Vec<u32> {
+        use crate::wire::WireNumberError;
+        match crate::wire::assign_wire_numbers(explicit, reserved, start) {
+            Ok(numbers) => numbers,
+            Err(error) => {
+                let (index, message) = match error {
+                    WireNumberError::Duplicate(number) => (
+                        explicit
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, tag)| **tag == Some(number))
+                            .nth(1)
+                            .map(|(i, _)| i),
+                        format!("duplicate wire {member} @{number}"),
+                    ),
+                    WireNumberError::Reserved(number) => (
+                        explicit.iter().position(|tag| *tag == Some(number)),
+                        format!("wire {member} @{number} is reserved"),
+                    ),
+                    WireNumberError::Exhausted => (
+                        explicit.iter().position(Option::is_none),
+                        format!("no wire {member} remains for automatic assignment"),
+                    ),
+                };
+                self.error_at_with_hint(
+                    message,
+                    span_at(index.expect("a numbering error has an offending member")),
+                    "choose a distinct, unreserved number",
+                );
+                // The declaration is already closed. Retain its invalid tags
+                // for editor recovery so synchronization cannot swallow the
+                // next declaration's attributes. The error blocks compilation.
+                explicit.iter().map(|tag| tag.unwrap_or(start)).collect()
+            }
+        }
     }
 
     /// Parse `#[wire] type Name { field: Type, ... }` into a `TypeDecl` with wire metadata.
@@ -395,7 +414,13 @@ impl Parser<'_> {
             .iter()
             .flat_map(|clause| clause.numbers.iter().copied())
             .collect::<Vec<_>>();
-        let numbers = self.resolve_wire_numbers(&explicit, &reserved_numbers, 1, "field number")?;
+        let numbers =
+            self.resolve_wire_numbers(&explicit, &reserved_numbers, 1, "field number", |i| {
+                let TypeBodyItem::Field { span, .. } = &fields[i] else {
+                    unreachable!()
+                };
+                span.clone()
+            });
         let mut resolved_meta = Vec::new();
 
         for (
@@ -507,7 +532,9 @@ impl Parser<'_> {
             .iter()
             .flat_map(|clause| clause.numbers.iter().copied())
             .collect::<Vec<_>>();
-        let numbers = self.resolve_wire_numbers(&explicit, &reserved, 0, "variant tag")?;
+        let numbers = self.resolve_wire_numbers(&explicit, &reserved, 0, "variant tag", |i| {
+            variants[i].span.clone()
+        });
         for (variant, number) in variants.into_iter().zip(numbers) {
             variant.tag = Some(number);
         }

@@ -12,6 +12,40 @@ use std::collections::VecDeque;
 #[derive(Debug)]
 pub struct HewDeque {
     inner: VecDeque<i64>,
+    /// The ring's retained capacity, charged to the actor that grew it.
+    charge: crate::owned_value_budget::ForeignCharge,
+}
+
+/// The ring capacity after a push: doubling from four slots, as `Vec` grows.
+const fn grown_capacity(len: usize, capacity: usize) -> usize {
+    if len < capacity {
+        capacity
+    } else if capacity < 4 {
+        4
+    } else {
+        capacity * 2
+    }
+}
+
+impl HewDeque {
+    /// Charge the ring's growth, then push. A refusal leaves it unchanged.
+    fn push(&mut self, value: i64, front: bool) -> i32 {
+        let capacity = grown_capacity(self.inner.len(), self.inner.capacity());
+        if capacity != self.inner.capacity() {
+            let bytes = (capacity as u64).saturating_mul(8);
+            let identity = core::ptr::from_ref(self) as usize;
+            if self.charge.resize(identity, bytes).is_err() {
+                return hew_cabi::managed::HEAP_EXCEEDED;
+            }
+            self.inner.reserve_exact(capacity - self.inner.len());
+        }
+        if front {
+            self.inner.push_front(value);
+        } else {
+            self.inner.push_back(value);
+        }
+        0
+    }
 }
 
 /// Emit a deque empty-pop diagnostic and route through the trap seam.
@@ -38,37 +72,37 @@ unsafe fn deque_bounds_trap(message: &str) -> ! {
 pub extern "C" fn hew_deque_new() -> *mut HewDeque {
     Box::into_raw(Box::new(HewDeque {
         inner: VecDeque::new(),
+        charge: crate::owned_value_budget::ForeignCharge::default(),
     }))
 }
 
 // ── Push ────────────────────────────────────────────────────────────────
 
-/// Push a value onto the front of the deque.
+/// Push a value onto the front of the deque, charging any growth of its ring
+/// to the running actor's budget first. Returns `HEAP_EXCEEDED`, leaving the
+/// deque unchanged, when the actor cannot hold the larger ring.
 ///
 /// # Safety
 ///
 /// `dq` must be a valid pointer returned by [`hew_deque_new`].
 #[no_mangle]
-pub unsafe extern "C" fn hew_deque_push_front(dq: *mut HewDeque, value: i64) {
-    if dq.is_null() {
-        return;
-    }
+pub unsafe extern "C" fn hew_deque_push_front_checked(dq: *mut HewDeque, value: i64) -> i32 {
+    cabi_guard!(dq.is_null(), 0);
     // SAFETY: Caller guarantees `dq` is valid.
-    unsafe { &mut *dq }.inner.push_front(value);
+    unsafe { &mut *dq }.push(value, true)
 }
 
-/// Push a value onto the back of the deque.
+/// Push a value onto the back of the deque; see
+/// [`hew_deque_push_front_checked`].
 ///
 /// # Safety
 ///
 /// `dq` must be a valid pointer returned by [`hew_deque_new`].
 #[no_mangle]
-pub unsafe extern "C" fn hew_deque_push_back(dq: *mut HewDeque, value: i64) {
-    if dq.is_null() {
-        return;
-    }
+pub unsafe extern "C" fn hew_deque_push_back_checked(dq: *mut HewDeque, value: i64) -> i32 {
+    cabi_guard!(dq.is_null(), 0);
     // SAFETY: Caller guarantees `dq` is valid.
-    unsafe { &mut *dq }.inner.push_back(value);
+    unsafe { &mut *dq }.push(value, false)
 }
 
 // ── Pop ─────────────────────────────────────────────────────────────────
@@ -165,9 +199,8 @@ pub unsafe extern "C" fn hew_deque_free(dq: *mut HewDeque) {
         return;
     }
     // SAFETY: Caller guarantees `dq` was Box-allocated and is exclusively owned.
-    unsafe {
-        drop(Box::from_raw(dq));
-    }
+    let mut deque = unsafe { Box::from_raw(dq) };
+    deque.charge.release(dq as usize);
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────
@@ -193,9 +226,9 @@ mod tests {
         let dq = hew_deque_new();
         // SAFETY: `dq` was just created above.
         unsafe {
-            hew_deque_push_back(dq, 10);
-            hew_deque_push_back(dq, 20);
-            hew_deque_push_back(dq, 30);
+            hew_deque_push_back_checked(dq, 10);
+            hew_deque_push_back_checked(dq, 20);
+            hew_deque_push_back_checked(dq, 30);
             assert_eq!(hew_deque_len(dq), 3);
             assert_eq!(hew_deque_pop_front(dq), 10);
             assert_eq!(hew_deque_pop_front(dq), 20);
@@ -210,9 +243,9 @@ mod tests {
         let dq = hew_deque_new();
         // SAFETY: `dq` was just created above.
         unsafe {
-            hew_deque_push_front(dq, 1);
-            hew_deque_push_front(dq, 2);
-            hew_deque_push_front(dq, 3);
+            hew_deque_push_front_checked(dq, 1);
+            hew_deque_push_front_checked(dq, 2);
+            hew_deque_push_front_checked(dq, 3);
             assert_eq!(hew_deque_pop_back(dq), 1);
             assert_eq!(hew_deque_pop_back(dq), 2);
             assert_eq!(hew_deque_pop_back(dq), 3);
@@ -225,8 +258,8 @@ mod tests {
         let dq = hew_deque_new();
         // SAFETY: `dq` was just created above.
         unsafe {
-            hew_deque_push_front(dq, 100);
-            hew_deque_push_front(dq, 200);
+            hew_deque_push_front_checked(dq, 100);
+            hew_deque_push_front_checked(dq, 200);
             assert_eq!(hew_deque_pop_front(dq), 200);
             assert_eq!(hew_deque_pop_front(dq), 100);
             hew_deque_free(dq);
@@ -326,9 +359,9 @@ mod tests {
         let dq = hew_deque_new();
         // SAFETY: `dq` was just created above.
         unsafe {
-            hew_deque_push_back(dq, 1);
-            hew_deque_push_front(dq, 2);
-            hew_deque_push_back(dq, 3);
+            hew_deque_push_back_checked(dq, 1);
+            hew_deque_push_front_checked(dq, 2);
+            hew_deque_push_back_checked(dq, 3);
             // deque: [2, 1, 3]
             assert_eq!(hew_deque_len(dq), 3);
             assert_eq!(hew_deque_pop_front(dq), 2);
@@ -344,8 +377,8 @@ mod tests {
     fn null_pointer_safety() {
         // SAFETY: testing null-safety of all deque functions.
         unsafe {
-            hew_deque_push_front(std::ptr::null_mut(), 1);
-            hew_deque_push_back(std::ptr::null_mut(), 1);
+            assert_eq!(hew_deque_push_front_checked(std::ptr::null_mut(), 1), 0);
+            assert_eq!(hew_deque_push_back_checked(std::ptr::null_mut(), 1), 0);
             assert_eq!(hew_deque_pop_front(std::ptr::null_mut()), 0);
             assert_eq!(hew_deque_pop_back(std::ptr::null_mut()), 0);
             assert_eq!(hew_deque_len(std::ptr::null()), 0);
@@ -360,9 +393,9 @@ mod tests {
         // SAFETY: `dq` was just created above.
         unsafe {
             assert_eq!(hew_deque_len(dq), 0);
-            hew_deque_push_back(dq, 10);
+            hew_deque_push_back_checked(dq, 10);
             assert_eq!(hew_deque_len(dq), 1);
-            hew_deque_push_front(dq, 20);
+            hew_deque_push_front_checked(dq, 20);
             assert_eq!(hew_deque_len(dq), 2);
             hew_deque_pop_front(dq);
             assert_eq!(hew_deque_len(dq), 1);
@@ -370,5 +403,29 @@ mod tests {
             assert_eq!(hew_deque_len(dq), 0);
             hew_deque_free(dq);
         }
+    }
+
+    #[test]
+    fn a_bounded_actor_pays_for_the_ring_it_grows() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+        let owner = ValueOwner::new(Some(64));
+        let dq = hew_deque_new();
+        with_value_owner(&Some(owner.clone()), || {
+            // SAFETY: `dq` was just created above.
+            unsafe {
+                for value in 0..8 {
+                    assert_eq!(hew_deque_push_back_checked(dq, value), 0);
+                }
+                assert_eq!(owner.live_bytes(), 64, "eight slots fill the budget");
+                assert_eq!(
+                    hew_deque_push_front_checked(dq, 8),
+                    hew_cabi::managed::HEAP_EXCEEDED
+                );
+                assert_eq!(hew_deque_len(dq), 8, "a refused push changes nothing");
+            }
+        });
+        // SAFETY: `dq` is live and freed once.
+        unsafe { hew_deque_free(dq) };
+        assert_eq!(owner.live_bytes(), 0);
     }
 }

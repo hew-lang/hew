@@ -2775,10 +2775,10 @@ the remaining client connections. Use [`http.listen_with`](../std/net/http/READM
 to set a connection cap, a request timeout and an optional lifetime for
 each connection. The lifetime still applies during the drain.
 
-When a stop is requested, `main` finishes what it is waiting for and ends at
-the next new work it starts, such as a call to an actor. Its `defer`s run,
-its resources close and nothing is reported, so a loop needs no code for
-Ctrl-C:
+Ctrl-C or SIGTERM ends `main` wherever it is: in a `sleep`, a call to an actor,
+a prompt or a loop that computes. Its `defer`s run, its resources close and
+nothing is reported, and its actors finish the messages they accepted, so a
+program needs no code for Ctrl-C:
 
 ```hew,no_run
 actor Counter {
@@ -2799,10 +2799,13 @@ fn main() {
 }
 ```
 
-A `main` that hears of the stop keeps calling its actors until it returns. It
-hears of it by waiting with `os.wait_for_shutdown()`, by accepting
-connections, by calling `shutdown()` itself or by reading
-`os.shutdown_signal()`. Use that to save something at the end:
+When a handler calls `shutdown()` instead, `main` finishes what it is waiting
+for and ends the same way at the next new work it starts.
+
+A `main` that takes part in the stop is not ended. It keeps running, and
+calling its actors, until it returns. It takes part once it has called
+`os.wait_for_shutdown()`, waited for a connection, called `shutdown()` itself or
+opened `os.shutdown_signal()`. Use that to save something at the end:
 
 ```hew,no_run
 import std.os;
@@ -2834,11 +2837,11 @@ is cancelled quietly and the exit status is unaffected.
 If a program seems not to end, send it SIGQUIT (Ctrl-\ at a terminal): it
 prints what is holding it open, one line per actor with its handler and what
 it waits on, for example `hew:   Refresher#3 handler refresh: sleeping, wakes
-in 58m, 2 queued`. Ctrl-C starts an orderly stop and, while work remains,
-prints `hew: stopping; finishing 2 actors (no deadline). Signal again to end
-now.` Press it a second time to end the program at once. A program that only
-waits at a prompt, such as `io.read_line()`, ends on the first Ctrl-C: its
-`defer`s, closes and stop hooks run. A program that has called
+in 58m, 2 queued`. If a program is still running after Ctrl-C, it prints what
+it waits for, such as `hew: stopping; finishing 2 actors (no deadline). Signal
+again to end now.` That is work an actor had accepted, a `main` that takes part
+in the stop, or a `defer` or stop hook that takes longer than a second. Press
+Ctrl-C a second time to end the program at once. A program that has called
 `os.wait_for_shutdown()` can still ask a question before it stops.
 
 **Deploying.** A platform ends a service that outlasts its grace period with
@@ -2847,7 +2850,7 @@ grace period. Three settings share the budget:
 
 - `HEW_SHUTDOWN_WITHIN` bounds the finishing of accepted work after a signal.
   Past it, Hew cuts what is still running, `main` included. It does not bound
-  the stop hooks that follow.
+  a `defer` that is running, or the stop hooks that follow.
 - `stop:` on a supervised child bounds that child's stop hook. A child with
   `stop: none`, or with no clause, and every unsupervised actor, may take as
   long as its hook needs, so a hook that can be slow belongs to a supervised

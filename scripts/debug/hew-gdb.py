@@ -385,7 +385,7 @@ def parked_registers(stack):
 
 
 class HewActorCommand(gdb.Command):
-    """Run a command where a waiting actor is parked, as `thread apply` does.
+    """Run a command on the Hew line where a waiting actor is parked.
 
     Usage: hew-actor ID [COMMAND]
 
@@ -416,6 +416,11 @@ class HewActorCommand(gdb.Command):
         try:
             for name, value in parked.items():
                 gdb.execute(f"set ${name} = {value}")
+            frame = gdb.newest_frame()
+            while frame is not None and not is_hew_frame(frame):
+                frame = frame.older()
+            if frame is not None:
+                frame.select()
             gdb.execute(command or "bt")
         finally:
             for name, value in current.items():

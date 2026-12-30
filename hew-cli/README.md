@@ -386,23 +386,24 @@ fail-closed on discovery errors).
 no stripping) and immediately launches it under the system debugger (`gdb` on
 Linux, `lldb` on macOS). If a Hew helper script (`hew-gdb.py` / `hew_lldb.py`)
 is found in the installation's `share/hew` directory it is loaded automatically
-to display managed strings and bytes, including values retained across suspension.
+to display Hew values, including those retained across suspension.
 
 ```sh
 hew debug myapp.hew -- arg1 arg2   # debug myapp, passing args to the program
 ```
 
-In gdb the helper shows Hew values in their own shape, leaves the runtime's
-frames out of `bt` (`bt -no-filters` shows them all), stops a failure on the Hew
-line that failed, and adds these commands:
+The helper stops a failure on the Hew line that failed and adds these commands
+to gdb and lldb:
 
 | Command                             | What it does                                                       |
 | ----------------------------------- | ------------------------------------------------------------------ |
 | `hew-break NAME`                    | Break on a function, method or handler, and every generic form     |
 | `hew-break-receive ACTOR [HANDLER]` | Break on one of an actor's functions, or on all of them            |
 | `hew-actors`                        | List the actors: state, handler, what each waits on, mailbox depth |
-| `hew-actor ID [COMMAND]`            | Show a waiting actor's stack, or run a gdb command there           |
-| `hew-bt`                            | Show the Hew frames of the current stack with their variables      |
+| `hew-actor ID [COMMAND]`            | Show a waiting actor's stack, or run a debugger command there      |
+| `hew-bt`                            | Show the current stack with its variables, without runtime frames  |
+
+In gdb, `bt` leaves the runtime's frames out too; `bt -no-filters` shows them.
 
 ## Profiling and observability
 

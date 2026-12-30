@@ -10,6 +10,8 @@ Or automatically via `hew debug <file.hew>`.
 """
 
 import json
+import re
+import struct
 
 import lldb  # type: ignore[import-untyped]
 
@@ -77,9 +79,27 @@ def _vec_element(header, index):
     return data.CreateValueFromAddress(f"[{index}]", address, element)
 
 
-def _inline(value):
-    """One value on one line, or `{...}` for one that needs several."""
-    return value.GetSummary() or value.GetValue() or "{...}"
+def _fields(value):
+    return [value.GetChildAtIndex(index) for index in range(value.GetNumChildren())]
+
+
+def _inline(value, depth=1):
+    """One value on one line, with a record's fields down to `depth`."""
+    if _is_enum(value.GetType()):
+        fields = [
+            _inline(field, depth)
+            if re.fullmatch(r"_\d+", field.GetName())
+            else f"{field.GetName()} = {_inline(field, depth)}"
+            for field in _fields(value)
+        ]
+        return value.GetSummary() + (f"({', '.join(fields)})" if fields else "")
+    text = value.GetSummary() or value.GetValue()
+    if text or depth == 0:
+        return text or "{...}"
+    fields = [
+        f"{field.GetName()} = {_inline(field, depth - 1)}" for field in _fields(value)
+    ]
+    return f"{{{', '.join(fields)}}}"
 
 
 # LLDB does not expand a pointer's children by itself, so the summary shows
@@ -132,185 +152,487 @@ class HewVecChildren:
         return _vec_element(self.valobj, index)
 
 
+def _is_enum(value_type):
+    """Whether the type is an enum that the Hew compiler described."""
+    value_type = value_type.GetCanonicalType()
+    return (
+        value_type.GetNumberOfFields() == 2
+        and value_type.GetFieldAtIndex(0).GetName() == "tag"
+        and value_type.GetFieldAtIndex(1).GetName() == "payload"
+        and value_type.GetFieldAtIndex(0).GetType().GetName().endswith(".Tag")
+    )
+
+
+def is_enum(value_type, _internal_dict):
+    # A formatter for a type also applies to pointers to it.
+    return not value_type.IsPointerType() and _is_enum(value_type)
+
+
+def hew_enum_summary(valobj, _internal_dict):
+    tag = valobj.GetNonSyntheticValue().GetChildMemberWithName("tag").GetValue()
+    return tag or "<unavailable Hew enum>"
+
+
+class HewEnumChildren:
+    """Present the fields of the variant an enum holds."""
+
+    def __init__(self, valobj, _internal_dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        tag = self.valobj.GetChildMemberWithName("tag").GetValue()
+        payload = self.valobj.GetChildMemberWithName("payload")
+        self.variant = payload.GetChildMemberWithName(tag) if tag else None
+        return False
+
+    def has_children(self):
+        return self.num_children() > 0
+
+    def num_children(self):
+        return self.variant.GetNumChildren() if self.variant else 0
+
+    def get_child_index(self, name):
+        return self.variant.GetIndexOfChildWithName(name) if self.variant else -1
+
+    def get_child_at_index(self, index):
+        return self.variant.GetChildAtIndex(index) if self.variant else None
+
+
+def _table_entries(header, limit):
+    """The occupied entries of a map or set, in slot order."""
+    if not _vec_length(header):
+        return []
+    entries = header.GetChildMemberWithName("entries")
+    element = entries.GetType().GetPointeeType()
+    found = []
+    for slot in range(_unsigned_member(header, "cap")):
+        if len(found) == limit:
+            break
+        entry = entries.CreateValueFromAddress(
+            f"[{slot}]",
+            entries.GetValueAsUnsigned() + slot * element.GetByteSize(),
+            element,
+        )
+        if entry.GetChildMemberWithName("state").GetValue() == "OCCUPIED":
+            found.append(entry)
+    return found
+
+
+def _is_map(header):
+    return header.GetType().GetCanonicalType().GetName().startswith("HashMap<")
+
+
+def hew_table_summary(valobj, _internal_dict):
+    """Show a map's or set's length and first entries."""
+    header = valobj.GetNonSyntheticValue()
+    name = "HashMap" if _is_map(header) else "HashSet"
+    try:
+        length = _vec_length(header)
+        entries = _table_entries(header, min(length, VEC_SUMMARY_ELEMENTS))
+    except ValueError:
+        return f"<unavailable Hew {name}>"
+    shown = []
+    for entry in entries:
+        text = _inline(entry.GetChildMemberWithName("key"))
+        if name == "HashMap":
+            text += ": " + _inline(entry.GetChildMemberWithName("value"))
+        shown.append(text)
+    if length > len(shown):
+        shown.append("...")
+    return f"{name}({length}) {{{', '.join(shown)}}}"
+
+
+class HewTableChildren:
+    """Present a map's values by key, or a set's elements by position."""
+
+    def __init__(self, valobj, _internal_dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        try:
+            self.entries = _table_entries(self.valobj, _vec_length(self.valobj))
+        except ValueError:
+            self.entries = []
+        return False
+
+    def has_children(self):
+        return bool(self.entries)
+
+    def num_children(self):
+        return len(self.entries)
+
+    def get_child_index(self, name):
+        for index in range(len(self.entries)):
+            if self.get_child_at_index(index).GetName() == name:
+                return index
+        return -1
+
+    def get_child_at_index(self, index):
+        if not 0 <= index < len(self.entries):
+            return None
+        entry = self.entries[index]
+        key = entry.GetChildMemberWithName("key")
+        is_map = _is_map(self.valobj)
+        name = f"[{_inline(key) if is_map else index}]"
+        shown = entry.GetChildMemberWithName("value") if is_map else key
+        return self.valobj.CreateValueFromAddress(
+            name, shown.GetLoadAddress(), shown.GetType()
+        )
+
+
+def hew_function_summary(valobj, _internal_dict):
+    """Show a function value as its type and the captures it holds."""
+    environment = valobj.GetChildMemberWithName("env").GetValueAsUnsigned()
+    name = valobj.GetType().GetCanonicalType().GetName()
+    return f"{name} @ {environment:#x}" if environment else name
+
+
+NANOSECONDS = {"h": 3_600_000_000_000, "m": 60_000_000_000, "s": 1_000_000_000}
+NANOSECONDS |= {"ms": 1_000_000, "us": 1_000, "ns": 1}
+
+# The Hew names of the types that an integer holds. Any other name over an
+# integer is an actor's, whose handle it is.
+INTEGERS = {
+    *(f"{sign}{width}" for sign in "iu" for width in (8, 16, 32, 64, "size")),
+    *("duration", "instant", "bool", "char"),
+}
+
+
+def hew_duration_summary(valobj, _internal_dict):
+    """The value in the largest unit that needs no more than three decimals."""
+    nanoseconds = valobj.GetValueAsSigned()
+    size = abs(nanoseconds)
+    for unit, scale in NANOSECONDS.items():
+        if size >= scale and size * 1000 % scale == 0:
+            return f"{nanoseconds / scale:.3f}".rstrip("0").rstrip(".") + unit
+    return f"{nanoseconds}ns"
+
+
+def is_hew_char(value_type, _internal_dict):
+    return value_type.GetName() == "char" and value_type.GetByteSize() == 4
+
+
+def hew_char_summary(valobj, _internal_dict):
+    text = json.dumps(chr(valobj.GetValueAsUnsigned()), ensure_ascii=False)[1:-1]
+    return "'" + text.replace('\\"', '"').replace("'", "\\'") + "'"
+
+
+def is_actor_handle(value_type, _internal_dict):
+    if not value_type.IsTypedefType() or value_type.GetName() in INTEGERS:
+        return False
+    # A C typedef such as `size_t` has the same shape. An actor is a type, whose
+    # name is in upper case.
+    actor = value_type.GetName().split("<")[0].split(".")[-1]
+    unsigned = lldb.eBasicTypeUnsignedLong, lldb.eBasicTypeUnsignedLongLong
+    return actor[:1].isupper() and (
+        value_type.GetCanonicalType().GetBasicType() in unsigned
+    )
+
+
+def hew_actor_handle_summary(valobj, _internal_dict):
+    return f"{valobj.GetTypeName()} {valobj.GetValueAsUnsigned():#x}"
+
+
+# ---------------------------------------------------------------------------
+# Frames
+# ---------------------------------------------------------------------------
+
+
+RUNTIME_SYMBOL = re.compile(
+    r"_*(hew_|rust_|libc_start_call_main|libc_start_main|clone|start_thread$)"
+    r"|_start$|start$|_pthread_"
+)
+
+
+def _source_of(frame):
+    return frame.GetLineEntry().GetFileSpec().GetFilename() or ""
+
+
+def _is_hew_frame(frame):
+    """Whether the frame is Hew source, not code the compiler made for it."""
+    name = frame.GetFunctionName() or ""
+    return _source_of(frame).endswith(".hew") and not name.startswith("__hew_")
+
+
+def _is_runtime_frame(frame):
+    """Whether the frame belongs to the runtime rather than to the program."""
+    if _is_hew_frame(frame):
+        return False
+    return _source_of(frame).endswith(".rs") or bool(
+        RUNTIME_SYMBOL.match((frame.GetFunctionName() or "_start").lstrip(":"))
+    )
+
+
+def _select_hew_frame(thread):
+    for frame in thread:
+        if _is_hew_frame(frame):
+            thread.SetSelectedFrame(frame.GetFrameID())
+            return
+
+
+class FailingLine:
+    """Select the Hew line that failed when a stop is in the raise itself."""
+
+    def __init__(self, _target, _extra_args, _internal_dict):
+        pass
+
+    def handle_stop(self, context, _stream):
+        thread = context.GetThread()
+        if thread.GetFrameAtIndex(0).GetFunctionName() != "hew_fault_raise":
+            return True
+        _select_hew_frame(thread)
+        return True
+
+
+def _frame_text(frame):
+    # Both halves of a function that waits are named after the function.
+    name = (frame.GetFunctionName() or "<unknown>").removesuffix(".resume")
+    arguments = ", ".join(
+        f"{value.GetName()}={_inline(value)}"
+        for value in frame.GetVariables(True, False, False, True)
+    )
+    entry = frame.GetLineEntry()
+    place = ""
+    if entry.IsValid():
+        place = f" at {entry.GetFileSpec().GetFilename()}:{entry.GetLine()}"
+    return f"#{frame.GetFrameID()}  {name} ({arguments}){place}"
+
+
 # ---------------------------------------------------------------------------
 # Custom LLDB Commands
 # ---------------------------------------------------------------------------
 
 
+def _stopped_frame(debugger, result):
+    """The selected frame of a stopped program, or None after an error."""
+    process = debugger.GetSelectedTarget().GetProcess()
+    frame = process.GetSelectedThread().GetSelectedFrame()
+    if frame.IsValid():
+        return frame
+    result.SetError("the program is not stopped")
+    return None
+
+
+def _ask_runtime(frame, call, result):
+    """The address a runtime accessor returns, or None after an error."""
+    options = lldb.SBExpressionOptions()
+    options.SetIgnoreBreakpoints(True)
+    options.SetLanguage(lldb.eLanguageTypeC99)
+    value = frame.EvaluateExpression(f"(unsigned long long)({call})", options)
+    if value.GetError().Fail():
+        result.SetError(f"cannot ask the runtime: {value.GetError()}")
+        return None
+    return value.GetValueAsUnsigned()
+
+
+def _actor_name(identity):
+    return f"{identity.get('actor_type') or 'actor'} {identity['actor_id']}"
+
+
 def hew_actors_command(debugger, command, result, _internal_dict):
-    """List active Hew actors.
+    """List the program's actors: state, handler, wait and mailbox.
 
     Usage: hew-actors
-
-    Reads the runtime's global actor count (if debug symbols are available).
     """
-    target = debugger.GetSelectedTarget()
-    if not target:
-        result.AppendMessage("No target selected.")
+    frame = _stopped_frame(debugger, result)
+    if frame is None:
         return
-
-    # Try to evaluate the global actor count symbol
-    sym_contexts = target.FindSymbols("hew_runtime_actor_count")
-    if sym_contexts.GetSize() > 0:
-        # Read the value from memory
-        sym = sym_contexts.GetContextAtIndex(0).GetSymbol()
-        addr = sym.GetStartAddress().GetLoadAddress(target)
-        process = target.GetProcess()
-        if process and addr != lldb.LLDB_INVALID_ADDRESS:
-            error = lldb.SBError()
-            # Actor count is typically a u64/usize
-            ptr_size = target.GetAddressByteSize()
-            count = process.ReadUnsignedFromMemory(addr, ptr_size, error)
-            if error.Success():
-                result.AppendMessage(f"Active actors: {count}")
-                return
-            else:
-                result.AppendMessage(f"Could not read actor count: {error}")
-                return
-
-    result.AppendMessage("Actor introspection requires runtime debug symbols.")
-    result.AppendMessage("The runtime was likely built in release mode.")
-    result.AppendMessage("")
-    result.AppendMessage("Tip: You can still debug your Hew program:")
-    result.AppendMessage(
-        "  - Set breakpoints on your functions: (lldb) break set -n main"
-    )
-    result.AppendMessage(
-        "  - Break on actor dispatch: (lldb) break set -n hew_actor_send"
-    )
-    result.AppendMessage(
-        "  - Break on actor creation: (lldb) break set -n hew_actor_spawn"
-    )
+    text = _ask_runtime(frame, "((void *(*)(void)) hew_debug_dump_actors)()", result)
+    if text is None:
+        return
+    if not text:
+        result.SetError("the runtime is already listing its actors")
+        return
+    content = _read_text(frame.GetThread().GetProcess(), text)
+    rows = [("ID", "ACTOR", "STATE", "HANDLER", "WAITING ON", "MAILBOX", "HANDLED")]
+    for actor in json.loads(content):
+        activity = actor.get("activity") or {}
+        capacity = actor.get("mailbox", {}).get("capacity")
+        depth = actor.get("mbox_depth", "0")
+        waits = map(_actor_name, activity.get("waiting_for") or [])
+        rows.append(
+            (
+                actor["id"],
+                actor.get("actor_type") or "-",
+                actor.get("state") or "-",
+                activity.get("handler") or "-",
+                ", ".join(filter(None, [activity.get("wait"), *waits])) or "-",
+                f"{depth}/{capacity}" if capacity else depth,
+                actor.get("msgs", "-"),
+            )
+        )
+    rows = [tuple(map(str, row)) for row in rows]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    for row in rows:
+        cells = (cell.ljust(width) for cell, width in zip(row, widths))
+        result.AppendMessage("  ".join(cells).rstrip())
 
 
-def hew_break_receive_command(debugger, command, result, internal_dict):
-    """Set a breakpoint on a Hew receive handler.
+def _read_text(process, address):
+    """The NUL-terminated UTF-8 text at `address`."""
+    content = b""
+    while b"\0" not in content:
+        # A page at a time: the text can end just before unmapped memory.
+        size = 4096 - (address + len(content)) % 4096
+        error = lldb.SBError()
+        part = process.ReadMemory(address + len(content), size, error)
+        if error.Fail():
+            break
+        content += part
+    return content.split(b"\0", 1)[0].decode("utf-8")
 
-    Usage: hew-break-receive <actor_name> [method_name]
+
+# What `hew_fiber_switch` leaves at a parked stack pointer, in 8-byte words.
+PARKED_REGISTERS = {
+    "x86_64": (["r15", "r14", "r13", "r12", "rbx", "rbp", "pc"], 1, 8),
+    "arm64": ([f"x{number}" for number in range(19, 29)] + ["fp", "pc"], 0, 20),
+}
+PARKED_REGISTERS["aarch64"] = PARKED_REGISTERS["arm64"]
+
+
+def hew_actor_command(debugger, command, result, internal_dict):
+    """Run a command on the Hew line where a waiting actor is parked.
+
+    Usage: hew-actor ID [COMMAND]
+
+    ID is the actor's in `hew-actors`. COMMAND is `hew-bt` when left out.
     """
-    args = command.strip().split()
-    if len(args) not in (1, 2):
-        result.AppendMessage("Usage: hew-break-receive <actor_name> [method_name]")
+    actor, _, command = command.strip().partition(" ")
+    if not actor.isdigit():
+        result.SetError("usage: hew-actor ID [COMMAND]")
         return
-    if len(args) == 2:
-        hew_break_command(debugger, ".".join(args), result, internal_dict)
+    frame = _stopped_frame(debugger, result)
+    if frame is None:
         return
-
     target = debugger.GetSelectedTarget()
-    if not target:
-        result.AppendMessage("No target selected.")
+    architecture = target.GetTriple().split("-")[0]
+    if architecture not in PARKED_REGISTERS:
+        result.SetError(f"parked turns can't be read on {architecture}")
         return
+    stack = _ask_runtime(
+        frame,
+        f"((void *(*)(unsigned long long)) hew_debug_parked_stack)({actor})",
+        result,
+    )
+    if stack is None:
+        return
+    if not stack:
+        result.SetError(f"actor {actor} has no parked turn")
+        return
+    names, first, words = PARKED_REGISTERS[architecture]
+    thread = frame.GetThread()
+    selected = frame.GetFrameID()
+    error = lldb.SBError()
+    memory = thread.GetProcess().ReadMemory(stack, words * 8, error)
+    if error.Fail():
+        result.SetError(f"cannot read the parked turn: {error}")
+        return
+    parked = dict(zip(names, struct.unpack(f"<{words}Q", memory)[first:]))
+    parked["sp"] = stack + words * 8
+    newest = thread.GetFrameAtIndex(0)
+    current = {name: newest.FindRegister(name).GetValueAsUnsigned() for name in parked}
 
-    actor = args[0]
-    bp = target.BreakpointCreateByName(f"{actor}_dispatch")
-    if bp.GetNumLocations():
-        result.AppendMessage(f"Breakpoint set on {actor}_dispatch")
-    else:
+    interpreter = debugger.GetCommandInterpreter()
+
+    def borrow(registers):
+        # Unlike the API, the command also drops the frames lldb has unwound.
+        thread.SetSelectedFrame(0)
+        for name, value in registers.items():
+            interpreter.HandleCommand(
+                f"register write {name} {value:#x}", lldb.SBCommandReturnObject()
+            )
+
+    output = lldb.SBCommandReturnObject()
+    try:
+        borrow(parked)
+        _select_hew_frame(thread)
+        context = lldb.SBExecutionContext(thread.GetSelectedFrame())
+        interpreter.HandleCommand(command or "hew-bt", context, output)
+    finally:
+        borrow(current)
+        thread.SetSelectedFrame(selected)
+    result.AppendMessage((output.GetOutput() or "").rstrip("\n"))
+    if not output.Succeeded():
+        result.SetError(output.GetError() or f"cannot run `{command}`")
+
+
+def _break_on(debugger, pattern, wanted, result):
+    """Break on each Hew function whose whole name matches `pattern`."""
+    target = debugger.GetSelectedTarget()
+    if not target.IsValid():
+        result.SetError("no program is loaded")
+        return
+    # The runtime and system libraries also have names like `accept`.
+    modules, units = lldb.SBFileSpecList(), lldb.SBFileSpecList()
+    modules.Append(target.GetExecutable())
+    for unit in target.FindModule(target.GetExecutable()).compile_units:
+        if (unit.GetFileSpec().GetFilename() or "").endswith(".hew"):
+            units.Append(unit.GetFileSpec())
+    bp = target.BreakpointCreateByRegex(f"^{pattern}$", modules, units)
+    if not bp.GetNumLocations():
         target.BreakpointDelete(bp.GetID())
+        result.SetError(f"no Hew function matches `{wanted}`")
+        return
+    result.AppendMessage(f"Breakpoint {bp.GetID()}:")
+    for location in bp:
+        address = location.GetAddress()
+        entry = address.GetLineEntry()
         result.AppendMessage(
-            f"No named dispatch function for '{actor}'. "
-            f"Try hew-break-receive {actor} <method_name>."
+            f"  {address.GetFunction().GetName()} at "
+            f"{entry.GetFileSpec().GetFilename()}:{entry.GetLine()}"
         )
 
 
 def hew_break_command(debugger, command, result, _internal_dict):
-    """Set a breakpoint by the Hew source name recorded in debug information.
+    """Break on a Hew function, in every form the compiler made of it.
 
-    Usage: hew-break <name>  |  hew-break <TypeName>.<method>
+    Usage: hew-break NAME
+
+    NAME is a function (`area`), a method or handler (`Ledger.record`), or
+    its last part (`record`).
     """
     name = command.strip()
     if not name:
-        result.AppendMessage(
-            "Usage: hew-break <name>  |  hew-break <TypeName>.<method>"
-        )
+        result.SetError("usage: hew-break NAME")
         return
+    pattern = rf"(.+\.)?{re.escape(name)}(<.*>)?"
+    _break_on(debugger, pattern, name, result)
 
-    target = debugger.GetSelectedTarget()
-    if not target:
-        result.AppendMessage("No target selected.")
+
+def hew_break_receive_command(debugger, command, result, _internal_dict):
+    """Break on one of an actor's functions, or on all of them.
+
+    Usage: hew-break-receive ACTOR [HANDLER]
+    """
+    parts = command.replace(".", " ").split()
+    if len(parts) not in (1, 2):
+        result.SetError("usage: hew-break-receive ACTOR [HANDLER]")
         return
-
-    # A dotted DWARF name identifies an imported function, method or
-    # closure directly. Keep common names like "accept" out of system libraries.
-    bp = target.BreakpointCreateByName(name, target.GetExecutable().GetFilename())
-
-    n_locs = bp.GetNumLocations()
-    if n_locs > 0:
-        result.AppendMessage(f"Breakpoint {bp.GetID()}: {n_locs} location(s).")
-        for i in range(n_locs):
-            loc = bp.GetLocationAtIndex(i)
-            addr = loc.GetAddress()
-            line_entry = addr.GetLineEntry()
-            if line_entry.IsValid():
-                file_spec = line_entry.GetFileSpec()
-                result.AppendMessage(
-                    f"  where = {file_spec.GetFilename()}:{line_entry.GetLine()}"
-                )
-    else:
-        target.BreakpointDelete(bp.GetID())
-        result.AppendMessage(f"hew-break: no locations found for '{name}'.")
-        if "." in name:
-            result.AppendMessage(
-                "Tip: check that the type and method names match the Hew source."
-            )
-        else:
-            result.AppendMessage(
-                "Tip: try 'image lookup -r -n <name>' to inspect symbols."
-            )
+    handler = re.escape(parts[1]) if len(parts) == 2 else r"[A-Za-z0-9_]+"
+    pattern = rf"(.+\.)?{re.escape(parts[0])}(<.*>)?\.{handler}(<.*>)?"
+    _break_on(debugger, pattern, ".".join(parts), result)
 
 
 def hew_bt_command(debugger, command, result, _internal_dict):
-    """Show a Hew-focused backtrace, filtering out runtime internals.
+    """Show the stack without the runtime's frames.
 
     Usage: hew-bt
     """
-    target = debugger.GetSelectedTarget()
-    if not target:
-        result.AppendMessage("No target selected.")
+    selected = _stopped_frame(debugger, result)
+    if selected is None:
         return
-
-    process = target.GetProcess()
-    if not process:
-        result.AppendMessage("No process running.")
-        return
-
-    thread = process.GetSelectedThread()
-    if not thread:
-        result.AppendMessage("No thread selected.")
-        return
-
-    skip_patterns = [
-        "hew_runtime_",
-        "__pthread",
-        "__libc",
-        "std::rt::",
-        "core::ops::",
-        "tokio::",
-        "__GI_",
-        "_start",
-        "__libc_start",
-    ]
-
-    idx = 0
-    for i in range(thread.GetNumFrames()):
-        frame = thread.GetFrameAtIndex(i)
-        name = frame.GetFunctionName() or "<unknown>"
-
-        if any(skip in name for skip in skip_patterns):
+    frames = list(selected.GetThread())
+    whole = not any(map(_is_hew_frame, frames))
+    resumed = None
+    for level, frame in enumerate(frames):
+        name = frame.GetFunctionName() or ""
+        if not whole and level and (_is_runtime_frame(frame) or name == resumed):
             continue
-
-        line_entry = frame.GetLineEntry()
-        loc = ""
-        if line_entry.IsValid():
-            file_spec = line_entry.GetFileSpec()
-            if file_spec.IsValid():
-                loc = f" at {file_spec.GetFilename()}:{line_entry.GetLine()}"
-
-        result.AppendMessage(f"  #{idx} {name}{loc}")
-        idx += 1
-
-    if idx == 0:
-        result.AppendMessage("  (no user frames found -- try 'bt' for full backtrace)")
+        # The first half of a function that waited calls the other.
+        resumed = name.removesuffix(".resume") if name.endswith(".resume") else None
+        result.AppendMessage(_frame_text(frame))
 
 
 # ---------------------------------------------------------------------------
@@ -329,17 +651,28 @@ def __lldb_init_module(debugger, _internal_dict):
     debugger.HandleCommand(f"type summary add -F hew_lldb.hew_vec_summary {vec}")
     debugger.HandleCommand(f"type synthetic add -l hew_lldb.HewVecChildren {vec}")
 
-    # Custom commands
-    debugger.HandleCommand(
-        "command script add -f hew_lldb.hew_actors_command hew-actors"
-    )
-    debugger.HandleCommand(
-        "command script add -f hew_lldb.hew_break_receive_command hew-break-receive"
-    )
-    debugger.HandleCommand("command script add -f hew_lldb.hew_bt_command hew-bt")
-    debugger.HandleCommand("command script add -f hew_lldb.hew_break_command hew-break")
+    table = '-x "^Hash(Map|Set)<.*>\\.Header \\*$"'
+    enum = "--recognizer-function hew_lldb.is_enum"
+    for formatter in (
+        f"summary add -F hew_lldb.hew_table_summary {table}",
+        f"synthetic add -l hew_lldb.HewTableChildren {table}",
+        f"summary add -e -F hew_lldb.hew_enum_summary {enum}",
+        f"synthetic add -l hew_lldb.HewEnumChildren {enum}",
+        'summary add -F hew_lldb.hew_function_summary -x "^fn\\("',
+        "summary add -v -F hew_lldb.hew_duration_summary duration",
+        "summary add -v -F hew_lldb.hew_char_summary"
+        " --recognizer-function hew_lldb.is_hew_char",
+        "summary add -v -F hew_lldb.hew_actor_handle_summary"
+        " --recognizer-function hew_lldb.is_actor_handle",
+    ):
+        debugger.HandleCommand(f"type {formatter}")
 
-    print(
-        "Hew LLDB extensions loaded. "
-        "Commands: hew-actors, hew-break, hew-break-receive, hew-bt"
-    )
+    debugger.HandleCommand("target stop-hook add -P hew_lldb.FailingLine")
+
+    commands = ["actors", "actor", "break", "break_receive", "bt"]
+    names = [f"hew-{command.replace('_', '-')}" for command in commands]
+    for command, name in zip(commands, names):
+        debugger.HandleCommand(
+            f"command script add -f hew_lldb.hew_{command}_command {name}"
+        )
+    print("Hew: " + ", ".join(names))

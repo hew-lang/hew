@@ -347,7 +347,7 @@ if corpus_selected cli-e2e; then
             test(/wasi|wasm/)
             | binary(wasi_run_e2e) | binary(link_dynamic) | binary(eval_prompt)
             | binary(dwarf_debugger_locals_e2e) | binary(debugger_stepping_e2e)
-            | binary(gdb_helper_e2e)
+            | binary(debugger_helper_e2e)
             | binary(live_reload)
             | test(=static_node_images_only_link_selected_drivers)
             | test(=only_a_debug_run_carries_debug_information)

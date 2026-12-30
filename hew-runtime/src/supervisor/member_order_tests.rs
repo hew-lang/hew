@@ -26,6 +26,8 @@ const FAIL: i32 = 1;
 /// Every incarnation built for each role, the latest last.
 static BUILT: Mutex<[Vec<HewLocalPidId>; 2]> = Mutex::new([const { Vec::new() }; 2]);
 static BUILT_MOVED: Condvar = Condvar::new();
+/// How many counters were constructed, also those refused publication.
+static CONSTRUCTED: AtomicUsize = AtomicUsize::new(0);
 /// How many counter states were released.
 static RELEASED: AtomicUsize = AtomicUsize::new(0);
 /// Whether a gated member's `init` may return.
@@ -114,6 +116,7 @@ unsafe fn build_counter(state: *mut HewCoroState) -> Option<HewLocalPidId> {
             0,
             ptr::null(),
         );
+        CONSTRUCTED.fetch_add(1, Ordering::AcqRel);
         let refused = crate::actor::hew_actor_publish_native(
             token,
             ptr::null(),
@@ -364,6 +367,7 @@ impl Tree {
     fn spawn_with(strategy: c_int, named: HewNativeChildSpawnFn) -> Self {
         *BUILT.lock_or_recover() = [const { Vec::new() }; 2];
         RELEASED.store(0, Ordering::Release);
+        CONSTRUCTED.store(0, Ordering::Release);
         OPEN.store(false, Ordering::Release);
         let roles = [
             role_of(ROLE_KIND_ACTOR, 0, Some(named)),
@@ -414,8 +418,13 @@ impl Tree {
     }
 
     fn stop(self) {
+        let ended = local_handles::current_supervisor_completion(self.owner);
         // SAFETY: the tree is live and this test owns its stop.
         unsafe { hew_supervisor_stop(self.sup) };
+        // A restart under way finishes before the stop takes effect.
+        spin_until("the tree stops", || {
+            ended.as_ref().is_none_or(|ended| ended.is_finished())
+        });
         local_handles::wait_for_current_supervisor_teardowns();
         local_handles::hew_actor_handle_release(self.owner);
     }
@@ -448,9 +457,9 @@ fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Wait until every counter built so far has been released.
+/// Wait until every counter constructed so far has been released.
 fn wait_all_released() {
-    let all = built(NAMED) + built(MEMBER);
+    let all = CONSTRUCTED.load(Ordering::Acquire);
     while RELEASED.load(Ordering::Acquire) < all {
         std::thread::yield_now();
     }

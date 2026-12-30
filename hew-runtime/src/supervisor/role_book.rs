@@ -334,36 +334,68 @@ pub(crate) struct RoleView {
     pub(crate) book: Arc<RoleBook>,
 }
 
-/// The supervisor that `path`, the nested slots from `root` down, reaches, or
-/// that was there last. The ruling is that of the first empty slot on the way,
-/// which decides for everything below it.
+/// The supervisor that `path`, the nested slots from `root` down, reaches. At
+/// an empty slot that is the one under construction for it, once `slot`, if
+/// given, has held an incarnation there, else the one that was there last. The ruling is
+/// that of the first empty slot on the way, which decides for everything below
+/// it.
 ///
 /// The roles on the way are added to `roles_passed`.
 fn walk(
     root: &RoleOwner,
     path: &[u32],
+    slot: Option<Slot>,
     roles_passed: &mut Vec<RoleIx>,
 ) -> Option<(RoleOwner, Option<supervision::Ruling>)> {
-    let mut at = root.clone();
-    let mut over = None;
-    for &hop in path {
-        let next = {
-            let roles = at.book.lock();
-            let state = roles.get(Slot::nested(hop))?;
-            if state.occupant.is_none() && over.is_none() {
-                over = Some(at.book.tree.ruling(at.book.node, state.role));
+    let Some((&hop, below)) = path.split_first() else {
+        return Some((root.clone(), None));
+    };
+    let book = &root.book;
+    let (role, vacant, held) = {
+        let roles = book.lock();
+        let state = roles.get(Slot::nested(hop))?;
+        let vacant = state
+            .occupant
+            .is_none()
+            .then(|| book.tree.ruling(book.node, state.role));
+        (state.role, vacant, state.occupant_or_last().cloned())
+    };
+    roles_passed.push(role);
+    let mark = roles_passed.len();
+    if let Some(target) = slot.filter(|_| vacant.is_some()) {
+        let coming = book
+            .tree
+            .read(|forest| forest.next_holder(book.node, role))
+            .and_then(|node| owner_of(super::tree::token_of(node.0)));
+        if let Some((owner, _)) = coming.and_then(|coming| walk(&coming, below, slot, roles_passed))
+        {
+            let reached = owner
+                .book
+                .lock()
+                .get(target)
+                .is_some_and(|state| state.last.is_some());
+            if reached {
+                return Some((owner, vacant));
             }
-            roles_passed.push(state.role);
-            state.occupant_or_last()?.supervisor()?
-        };
-        at = next;
+        }
+        roles_passed.truncate(mark);
     }
-    Some((at, over))
+    let (owner, over) = walk(&held?.supervisor()?, below, slot, roles_passed)?;
+    Some((owner, vacant.or(over)))
 }
 
-/// The supervisor `path` reaches from `root`, or that was there last.
-pub(crate) fn owner_at(root: &RoleOwner, path: &[u32]) -> Option<RoleOwner> {
-    walk(root, path, &mut Vec::new()).map(|(owner, _)| owner)
+/// The live supervisor `token` names, with its book.
+fn owner_of(token: HewLocalPidId) -> Option<RoleOwner> {
+    let control = crate::lifetime::local_handles::current_supervisor_control(token)?;
+    Some(RoleOwner {
+        token,
+        book: Arc::clone(control.book()),
+    })
+}
+
+/// The supervisor `path` reaches from `root`, for its role `slot` if given.
+pub(crate) fn owner_at(root: &RoleOwner, path: &[u32], slot: Option<Slot>) -> Option<RoleOwner> {
+    walk(root, path, slot, &mut Vec::new()).map(|(owner, _)| owner)
 }
 
 /// Read role `slot` reached from `root` through the nested slots `path`.
@@ -379,7 +411,7 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
     }
     loop {
         let mut way = Vec::new();
-        let (owner, over) = walk(root, path, &mut way)?;
+        let (owner, over) = walk(root, path, Some(slot), &mut way)?;
         let book = owner.book;
         let roles = book.lock();
         let state = roles.get(slot)?;
@@ -415,7 +447,7 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
         } else {
             state.left.clone().or(holds)
         };
-        return Some(RoleView {
+        let view = RoleView {
             ruling,
             role: state.role,
             address,
@@ -424,11 +456,14 @@ pub(crate) fn view<T: crate::wake::WakeTarget + 'static>(
             latest,
             ended: state.ended,
             held,
-            book: {
-                drop(roles);
-                book
-            },
-        });
+            book: Arc::clone(&book),
+        };
+        drop(roles);
+        // A request may have reached an incarnation just after this went past
+        // it: `held` is then no longer true of an end that is.
+        if over.is_none() || held || Arc::ptr_eq(&owner_at(root, path, Some(slot))?.book, &book) {
+            return Some(view);
+        }
     }
 }
 

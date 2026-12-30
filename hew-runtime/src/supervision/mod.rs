@@ -984,7 +984,7 @@ impl Forest {
 
     /// The supervisor in `role`, or under construction for it, unless it is
     /// being replaced or ends.
-    fn next_holder(&self, node: NodeId, role: RoleIx) -> Option<NodeId> {
+    pub(crate) fn next_holder(&self, node: NodeId, role: RoleIx) -> Option<NodeId> {
         if self.is_taken(node, role) && self.role(node, role)?.occupant.is_some() {
             return None;
         }

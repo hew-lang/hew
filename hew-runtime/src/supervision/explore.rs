@@ -16,6 +16,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 
@@ -1376,7 +1377,7 @@ fn key(world: &World) -> u64 {
 
 /// Visit every state the case can reach. A failed check reports the shortest
 /// ordering that leads to it.
-fn explore(case: &Case) -> usize {
+fn explore(case: &Case) {
     let mut seen = HashSet::new();
     let mut frontier = vec![(World::new(case), None::<Rc<Trace>>)];
     while !frontier.is_empty() {
@@ -1413,7 +1414,6 @@ fn explore(case: &Case) -> usize {
         }
         frontier = next;
     }
-    seen.len()
 }
 
 const STRATEGIES: [Strategy; 3] = [
@@ -1423,20 +1423,30 @@ const STRATEGIES: [Strategy; 3] = [
 ];
 const KINDS: [Kind; 3] = [Permanent, Transient, Temporary];
 
+/// Explore every shape under every budget, one case to a thread at a time.
 fn run(shapes: Vec<(String, Shape)>, budgets: &[Budget], answers: &[Answer]) {
-    let mut states = 0;
-    for (name, shape) in shapes {
-        for budget in budgets {
-            let case = Case {
+    let cases: Vec<_> = shapes
+        .iter()
+        .flat_map(|(name, shape)| {
+            budgets.iter().map(move |budget| Case {
                 name: format!("{name} with {budget:?}"),
                 shape: shape.clone(),
                 budget: budget.clone(),
                 answers: answers.to_vec(),
-            };
-            states += explore(&case);
+            })
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    explore(case);
+                }
+            });
         }
-    }
-    println!("{states} states");
+    });
 }
 
 fn flat_trees() -> Vec<(String, Shape)> {
@@ -1566,6 +1576,8 @@ fn growing_trees() -> Vec<(String, Shape)> {
     shapes
 }
 
+/// What may happen in one exploration. It covers every part of its budget as
+/// well, because nothing in a budget has to happen.
 fn budgets() -> Vec<Budget> {
     let crash = Budget {
         crashes: 1,
@@ -1594,10 +1606,6 @@ fn budgets() -> Vec<Budget> {
             node_requests: vec![Request::Stop, Request::Terminate],
             ..crash.clone()
         },
-        Budget {
-            node_requests: vec![Request::Stop],
-            ..crash.clone()
-        },
     ];
     all.push(Budget {
         role_requests: vec![Request::Stop, Request::Terminate],
@@ -1607,10 +1615,6 @@ fn budgets() -> Vec<Budget> {
         all.push(Budget {
             role_requests: vec![request],
             node_requests: vec![Request::Stop],
-            ..crash.clone()
-        });
-        all.push(Budget {
-            role_requests: vec![request],
             ..crash.clone()
         });
     }

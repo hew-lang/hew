@@ -177,7 +177,7 @@ pub(super) fn supervisor_owner(
     owner: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<crate::lifetime::local_handles::RoleOwner> {
     let (root, path) = crate::lifetime::local_handles::current_role_path(owner)?;
-    role_book::owner_at(&root, &path)
+    role_book::owner_at(&root, &path, None)
 }
 
 /// What an observation of a stable actor role answers for (spec 5.7.1).

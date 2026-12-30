@@ -291,6 +291,12 @@ pub(crate) unsafe fn poll_request_admission(
             terminal => terminal,
         },
     };
+    if matches!(outcome, super::SendOutcome::ShuttingDown)
+        && crate::program_end::refusal_ends_main()
+    {
+        // The cancellation withdraws the request this leaves waiting.
+        return Ok(super::SendOutcome::WouldWait);
+    }
     if !matches!(
         outcome,
         super::SendOutcome::WouldWait | super::SendOutcome::TransferPending

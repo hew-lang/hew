@@ -3736,8 +3736,17 @@ fn wire_number_conflicts_are_refused_even_when_reservation_follows_member() {
         "#[wire] type Packet { a: i64 @3; reserved @3; }",
         "#[wire] enum Command { A @3; reserved @3; }",
     ] {
-        let result = parse(source);
-        assert!(!result.errors.is_empty(), "{:?}", result.errors);
+        let input = format!("{source}\n#[wire] type Following {{ id: i64 @1; }}");
+        let result = parse(&input);
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        let span = &result.errors[0].span;
+        let bad = if source.contains("reserved") {
+            source.find("@3")
+        } else {
+            source.rfind("@3")
+        };
+        assert!(span.contains(&bad.unwrap()), "{span:?}");
+        assert_eq!(result.program.items.len(), 2);
     }
 }
 
@@ -6427,4 +6436,11 @@ fn zero_key_children_preserve_the_written_template() {
             "{formatted}"
         );
     }
+}
+
+#[test]
+fn a_body_in_place_of_the_closing_parenthesis_only_needs_the_delimiter() {
+    let result = parse("fn work( { }");
+    assert_eq!(result.errors.len(), 1);
+    assert!(result.errors[0].message.contains(')'));
 }

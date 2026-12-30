@@ -503,6 +503,11 @@ impl Checker {
         let (spellings, prose): (Vec<String>, Vec<String>) = suggestions
             .into_iter()
             .partition(|suggestion| !suggestion.chars().any(char::is_whitespace));
+        // Anchor a spelling error on its token, including when there is
+        // no close replacement. The enclosing call or literal can span pages.
+        let span = fix_span
+            .filter(|token| !token.is_empty() && span.start <= token.start && token.end <= span.end)
+            .unwrap_or(span);
         let fixes = fix_span
             .into_iter()
             .flat_map(|span| {

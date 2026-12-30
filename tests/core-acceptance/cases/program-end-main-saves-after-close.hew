@@ -1,0 +1,41 @@
+// A `main` that waits for the shutdown finishes like an accepted turn: its
+// calls run until it returns, and work it waits on is not cut.
+import std.os;
+
+actor Store {
+    var saved: i64 = 0;
+
+    receive fn save(value: i64) -> i64 {
+        saved += value;
+        saved
+    }
+
+    receive fn add(value: i64) {
+        saved += value;
+    }
+
+    receive fn close() {
+        shutdown();
+    }
+
+    #[on(stop)]
+    fn stopped() {
+        println(f"store stopped with {saved}");
+    }
+}
+
+fn save_last(store: Store) -> i64 {
+    store.save(1).expect("save from a task")
+}
+
+fn main() {
+    let store = spawn Store;
+    let _ = mailbox(store).close();
+    os.wait_for_shutdown();
+    println(store.save(40).expect("save"));
+    mailbox(store).add(1).expect("send");
+    scope {
+        let last = fork save_last(store);
+        println(await last);
+    }
+}

@@ -626,7 +626,7 @@ impl Builder<'_, '_> {
             &source,
             spawn,
             instance,
-            &format!("member_{}_{}", self.callable.id.0, expression.node.0),
+            "member",
             &substitution,
         )?;
         let operation = ActorOperation::SupervisorStart {

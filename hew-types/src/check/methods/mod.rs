@@ -23,6 +23,11 @@ use crate::stdlib::{STD_NET_CONNECTION, STD_NET_LISTENER};
 use crate::BuiltinType;
 
 mod actor_wire;
+mod catalogue;
+use catalogue::collection_method_desc;
+pub use catalogue::compiler_methods;
+pub(super) use catalogue::float_method;
+pub(crate) use catalogue::provided_methods;
 mod bound_receiver;
 mod clone_rc;
 mod collections;
@@ -85,16 +90,6 @@ pub(in crate::check) enum CollectionKind {
 }
 
 impl CollectionKind {
-    /// Methods this collection implements without a source declaration.
-    fn builtin_method_names(self) -> &'static [&'static str] {
-        match self {
-            CollectionKind::HashMap => {
-                &["len", "insert", "contains_key", "is_empty", "get", "remove"]
-            }
-            CollectionKind::HashSet => &["len", "insert", "contains", "is_empty", "remove"],
-        }
-    }
-
     /// User-facing collection name used in arity contexts and `UndefinedMethod`
     /// diagnostics (e.g. `` `HashMap::insert` ``, `no method `x` on Vec`).
     fn name(self) -> &'static str {
@@ -186,6 +181,7 @@ pub(in crate::check) enum ArgTemplate {
 /// receiver's concrete `K`/`V`/`elem`/`Self` at the call site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::check) enum RetTemplate {
+    OptionalValue,
     Unit,
     Bool,
     I64,
@@ -228,56 +224,6 @@ const fn desc(
     }
 }
 
-/// The descriptor table: the pure-data front-half admission shape for every
-/// table-driven builtin collection method.  Returns `None` for methods that are
-/// unknown (→ fail-closed fallback). Vec is sourced from `std/builtins.hew`.
-#[allow(
-    clippy::match_same_arms,
-    reason = "rows are kept per-method even when arity/arg/ret coincide; their downstream validation/record hooks differ (e.g. HashMap remove uses the owned validator, contains_key the key_value one)"
-)]
-fn collection_method_desc(kind: CollectionKind, method: &str) -> Option<CollectionMethodDesc> {
-    use ArgTemplate::{Elem, Key, Value};
-    use RetTemplate::{
-        Bool, SelfTy, Unit, VecOfElem, VecOfKey, VecOfPair, VecOfVal, I64 as RetI64,
-    };
-    Some(match kind {
-        CollectionKind::HashMap => match method {
-            "insert" => desc(Some(2), &[Key, Value], Unit),
-            // `get` is intentionally ABSENT: it is routed through the
-            // `Index<K>` trait (`<HashMap<K, V> as Index>::get -> Option<V>`)
-            // so the accessor model is uniform with `Vec`. `check_hashmap_method`
-            // has an explicit `get` arm that records the `Index` primitive-trait
-            // dispatch and the `hew_hashmap_get_layout` resolved call; the bare
-            // `m[k]` read is the trapping `Index::at` (`-> V`).
-            //
-            // `remove` is likewise intentionally ABSENT: it projects
-            // `Option<V>`, so `check_hashmap_method` has an explicit
-            // `remove` arm — mirroring `get` — that records the
-            // `hew_hashmap_remove_take_layout` move-out call (drop the key,
-            // MOVE the value out into the `Some` payload).
-            "contains_key" => desc(Some(1), &[Key], Bool),
-            "keys" => desc(Some(0), &[], VecOfKey),
-            "values" => desc(Some(0), &[], VecOfVal),
-            "entries" => desc(Some(0), &[], VecOfPair),
-            "clone" => desc(Some(0), &[], SelfTy),
-            "len" => desc(None, &[], RetI64),
-            "is_empty" => desc(Some(0), &[], Bool),
-            "clear" => desc(Some(0), &[], Unit),
-            _ => return None,
-        },
-        CollectionKind::HashSet => match method {
-            "insert" => desc(Some(1), &[Elem], Bool),
-            "contains" | "remove" => desc(Some(1), &[Elem], Bool),
-            "clone" => desc(Some(0), &[], SelfTy),
-            "to_vec" => desc(Some(0), &[], VecOfElem),
-            "len" => desc(None, &[], RetI64),
-            "is_empty" => desc(None, &[], Bool),
-            "clear" => desc(Some(0), &[], Unit),
-            _ => return None,
-        },
-    })
-}
-
 /// The receiver's concrete type arguments for a collection method call, carried
 /// through the descriptor-driven driver.  Only the fields relevant to a given
 /// `CollectionKind` are meaningful (`HashMap` uses `key`/`val`; `HashSet`/`Vec`
@@ -318,21 +264,6 @@ impl CollectionTyCx {
         };
         Ty::named_head(crate::TypeHead::Builtin(kind.builtin()), args)
     }
-}
-
-/// The runtime operation and result of a method the compiler provides on `f64`.
-pub(super) fn float_method(name: &str) -> Option<(crate::RuntimeCallFamily, Ty)> {
-    use crate::runtime_call::MathIntrinsic;
-    use crate::RuntimeCallFamily::{FloatMethod, MathIntrinsic as Math};
-    Some(match name {
-        "to_bits" => (FloatMethod(FloatMethodOp::ToBits), Ty::U64),
-        "is_nan" => (FloatMethod(FloatMethodOp::IsNan), Ty::Bool),
-        "is_finite" => (FloatMethod(FloatMethodOp::IsFinite), Ty::Bool),
-        "is_infinite" => (FloatMethod(FloatMethodOp::IsInfinite), Ty::Bool),
-        "is_sign_negative" => (FloatMethod(FloatMethodOp::IsSignNegative), Ty::Bool),
-        "abs" => (Math(MathIntrinsic::AbsF64), Ty::F64),
-        _ => return None,
-    })
 }
 
 /// Map a checked receiver type to its `RuntimeCallFamily::IntMethod`/

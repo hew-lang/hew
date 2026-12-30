@@ -739,12 +739,23 @@ struct DefRow {
 /// Source impl block and trait method slot of a materialized default.
 type DefaultBodyKey = (DefId, DefId);
 
+/// State of an ordinary standard-library body eligible for demand checking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StdBody {
+    Deferred {
+        module: hew_parser::module::ModulePath,
+        item: usize,
+    },
+    Checked,
+}
+
 /// The per-compilation declaration table: the single minting authority for
 /// module and declaration identity. The checker owns it mutably while it
 /// inventories the program and publishes it as `TypeCheckOutput.defs`;
 /// every later stage reads the same `Arc`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DefTable {
+    pub(crate) std_bodies: HashMap<DefId, StdBody>,
     modules: Vec<ModuleEntry>,
     pub(crate) source_namespace: crate::module_registry::SourceNamespace,
     module_by_source: HashMap<PathBuf, ModuleId>,
@@ -813,10 +824,30 @@ const _: () = {
 };
 
 impl DefTable {
+    /// A body-dependent query on a declaration outside the checked graph
+    /// means its consumer failed to record a demand.
+    ///
+    /// # Panics
+    /// Panics on a deferred declaration.
+    pub fn require_checked_body(&self, id: DefId) {
+        assert!(
+            !matches!(self.std_body(id), Some(StdBody::Deferred { .. })),
+            "compiler requested facts for deferred standard-library body {}",
+            self.path(id)
+        );
+    }
+
+    /// Only declarations admitted to demand checking have an entry.
+    #[must_use]
+    pub fn std_body(&self, id: DefId) -> Option<&StdBody> {
+        self.std_bodies.get(&id)
+    }
+
     /// An empty table holding the compiler predicates and known `std.builtins` rows.
     #[must_use]
     pub fn new() -> Self {
         let mut table = Self {
+            std_bodies: HashMap::new(),
             modules: Vec::new(),
             source_namespace: crate::module_registry::SourceNamespace::Filesystem,
             module_by_source: HashMap::new(),
@@ -880,6 +911,9 @@ impl DefTable {
                     | BuiltinType::Option
                     | BuiltinType::Result
                     | BuiltinType::Generator
+                    | BuiltinType::Rc
+                    | BuiltinType::Weak
+                    | BuiltinType::Range
                     | BuiltinType::Stream
                     | BuiltinType::Sink
             ),

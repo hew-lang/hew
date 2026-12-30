@@ -37,6 +37,8 @@ pub const SYMBOL_SLOT_LEAF: &str = "hew_live_slot_leaf";
 pub const SYMBOL_SLOT_REVISION: &str = "hew_live_slot_revision";
 /// Live-session slot semantic release symbol.
 pub const SYMBOL_SLOT_RELEASE: &str = "hew_live_slot_release";
+/// Live-session output flush symbol.
+pub const SYMBOL_OUTPUT_FLUSH: &str = "hew_live_output_flush";
 
 /// Compiler-emitted module initializer/finalizer hook (`HewLiveInitialize` / `HewLiveFinalize`).
 pub type LiveModuleHookFn = unsafe extern "C" fn();
@@ -89,6 +91,9 @@ pub type LiveSlotReleaseFn = unsafe extern "C" fn(
     index: usize,
     error: *mut *mut HewError,
 ) -> i32;
+
+/// `hew_live_output_flush` C ABI signature.
+pub type LiveOutputFlushFn = unsafe extern "C" fn();
 
 /// A host-owned array of individually typed persistent slots. Generated code
 /// borrows this context for one exclusive submission; it never owns the array.

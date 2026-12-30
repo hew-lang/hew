@@ -8,6 +8,11 @@
   type that a map or set has as its key, or a function either of them calls.
   Before, it applied the edit, and maps the program already had could miss the
   keys they held.
+- An actor with a heap limit no longer crashes with `HeapExceeded` far below
+  that limit when a value from another actor arrives at an address the actor
+  has just freed, as while it grows a vector.
+- `hew eval` writes everything a line printed before it answers the next line
+  or ends. On a busy machine the output of the last line could be lost.
 - A crash asked for from another thread, such as a call refused by the
   receiver's `#[max_heap]`, is no longer lost when the actor is just becoming
   idle. It was recorded as a clean stop: nothing reported it, and a program
@@ -19,11 +24,21 @@
   of that end. On more than one worker the call could be handled first.
 - A socket write that timed out while the socket became ready again could
   freeze all of the program's network I/O.
+- A program that ends while a supervisor restarts a group can no longer hang
+  when a child that the restart left behind, after failing to stop it, waits
+  for one of the group's roles.
+- A `spawn` into a supervisor's set that waits behind a group restart when the
+  supervisor is stopped always answers `.Stopping`. It could answer `.Ok` with
+  an actor that was already being stopped.
 - A node that stops while a peer is linking to one of its actors no longer
   waits out its five-second limit for accepted requests. An actor that ended
   during a node's stop also kept its worker waiting until the stop was over.
 - An actor whose link with a peer's actor is still being set up when its own
   node stops no longer crashes as if the peer had been lost.
+- Releasing the last owner of an `Rc` is about as fast as in 0.14 again. Since
+  0.15.0-rc1 a loop that built and released a short `Rc` chain each turn ran
+  about three times slower. Long chains still release without using native
+  stack for each cell, in the same order.
 
 ### Security
 

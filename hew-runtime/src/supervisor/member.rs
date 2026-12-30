@@ -380,13 +380,12 @@ impl HewMemberStart {
         sup: &HewSupervisor,
         invocation: &native::NativeInvocation,
         token: HewLocalPidId,
-        cancelled: bool,
+        admission: Result<(), Outcome>,
     ) -> Outcome {
-        let published = if cancelled {
-            None
-        } else {
-            self.publish(sup, token)
-        };
+        let published = admission
+            .is_ok()
+            .then(|| self.publish(sup, token))
+            .flatten();
         invocation.release_member();
         if let Some(result) = published {
             self.result = result;
@@ -403,11 +402,9 @@ impl HewMemberStart {
             // SAFETY: this completed but unadopted child remains runtime-owned.
             unsafe { child_stop::stop_detached(pin.as_ptr(), bound) };
         }
-        if cancelled {
-            Outcome::Cancelled
-        } else {
-            self.stopped_during_init(&sup.roster.lock_or_recover())
-        }
+        admission
+            .err()
+            .unwrap_or_else(|| self.stopped_during_init(&sup.roster.lock_or_recover()))
     }
 
     fn poll(
@@ -455,15 +452,21 @@ impl HewMemberStart {
         // returns, and a cancellation may arrive while publication waits.
         // Recheck before publishing a member.
         let cancelled = start_cancelled(cancellation, caller);
-        let serialized = if cancelled {
-            false
+        // A refusal is final. Publishing would ask again, and a held stop is
+        // between two states while its supervisor's turn applies it.
+        let admission = if cancelled {
+            Err(Outcome::Cancelled)
+        } else if self.acquire_publication(sup)? {
+            Ok(())
         } else {
-            self.acquire_publication(sup)?
+            #[cfg(test)]
+            super::order_hooks::hit(super::order_hooks::Point::StartRefused, raw as usize);
+            Err(self.stopped_during_init(&sup.roster.lock_or_recover()))
         };
         let token = self.built.take().expect("built member");
         let invocation = self.invocation.take().expect("constructor acquired");
-        let outcome = self.complete(sup, &invocation, token, cancelled);
-        if serialized {
+        let outcome = self.complete(sup, &invocation, token, admission);
+        if admission.is_ok() {
             // SAFETY: the reservation retains both the parent and its dispatch
             // actor until the buffered messages have been handed off.
             unsafe { flush_construction_events(raw, sup.self_actor) };

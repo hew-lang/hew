@@ -115,22 +115,39 @@ impl ReleaseItem {
     }
 }
 
-thread_local! {
+/// This thread's release walks. One thread-local holds them all, so a release
+/// reaches its state through one lookup.
+struct Walker {
     /// Pending steps of the walk in progress, reused across releases on this
     /// thread so a release allocates nothing per element.
-    static PENDING: RefCell<Vec<ReleaseItem>> = const { RefCell::new(Vec::new()) };
+    pending: RefCell<Vec<ReleaseItem>>,
     /// How many drains are running on this thread.
-    static DRAINS: Cell<usize> = const { Cell::new(0) };
+    drains: Cell<usize>,
     /// Whether the innermost drain releases only ordinary data, so a deferred
     /// release can join it. Any other may be running a `close`, which has to
     /// see its own releases finished.
-    static JOINABLE: Cell<bool> = const { Cell::new(false) };
+    joinable: Cell<bool>,
     /// Releases in progress on this thread, innermost last, each holding the
     /// fault its `close` raised and the status that close returned. A frame
     /// arms one around a release the runtime performs for it; a walk arms one
     /// of its own so it finishes releasing before the fault leaves it.
-    static SINKS: RefCell<Vec<Option<(i32, *mut crate::fault::HewFault)>>> =
-        const { RefCell::new(Vec::new()) };
+    sinks: RefCell<Vec<Option<(i32, *mut crate::fault::HewFault)>>>,
+    /// Steps taken from the worklist.
+    #[cfg(test)]
+    steps: Cell<usize>,
+}
+
+thread_local! {
+    static WALKER: Walker = const {
+        Walker {
+            pending: RefCell::new(Vec::new()),
+            drains: Cell::new(0),
+            joinable: Cell::new(false),
+            sinks: RefCell::new(Vec::new()),
+            #[cfg(test)]
+            steps: Cell::new(0),
+        }
+    };
 }
 
 /// How many collection elements one worklist step releases. A step stays
@@ -138,21 +155,80 @@ thread_local! {
 /// the worklist traffic off the per-element path.
 pub(crate) const STEP_ELEMENTS: usize = 64;
 
-/// Take the next step above `base`, or `None` once this drain is finished.
-fn take_above(base: usize) -> Option<ReleaseItem> {
-    PENDING.with(|pending| {
-        let mut pending = pending.borrow_mut();
+/// How many steps this thread has taken from its worklist, and how many wait
+/// on it now.
+#[cfg(test)]
+pub(crate) fn walk_steps() -> (usize, usize) {
+    WALKER.with(|walker| (walker.steps.get(), walker.pending.borrow().len()))
+}
+
+impl Walker {
+    /// Take the next step above `base`, or `None` once this drain is finished.
+    fn take_above(&self, base: usize) -> Option<ReleaseItem> {
+        let mut pending = self.pending.borrow_mut();
         if pending.len() > base {
+            #[cfg(test)]
+            self.steps.set(self.steps.get() + 1);
             pending.pop()
         } else {
             None
         }
-    })
+    }
+
+    /// Run every step queued above `base` and what each of them queues.
+    ///
+    /// # Safety
+    ///
+    /// The walk above `base` owns every step queued there.
+    unsafe fn run_queued(&self, base: usize) {
+        while let Some(step) = self.take_above(base) {
+            // SAFETY: every queued step names storage the walk owns. A drop
+            // thunk whose `close` fails hands its fault to `held_fault`
+            // instead of raising here, so no step unwinds through the
+            // worklist and every remaining element is still released.
+            unsafe { self.run(step) };
+        }
+    }
+
+    /// Perform one step, queueing whatever it uncovers.
+    ///
+    /// # Safety
+    ///
+    /// `item` must name storage the walk in progress owns.
+    unsafe fn run(&self, item: ReleaseItem) {
+        if let ReleaseItem::Node { node, drop, code } = item {
+            // SAFETY: the walk owns the node; its glue queues the node's children
+            // on this walk instead of nesting, and `code` keeps the glue loaded.
+            unsafe { drop(node) };
+            std::mem::drop(code);
+        } else if let ReleaseItem::Value { slot, layout } = item {
+            // SAFETY: the walk owns the slot.
+            unsafe { release_value(slot, layout) };
+        } else {
+            // SAFETY: expansion calls no authored code and cannot re-enter the walk.
+            let _ = unsafe { expand(item, &mut self.pending.borrow_mut()) };
+        }
+    }
+
+    /// Release with a sink of its own armed, which the walk's fault leaves
+    /// through once `release` has released everything.
+    fn with_sink(&self, release: impl FnOnce()) {
+        self.sinks.borrow_mut().push(None);
+        release();
+        // The walk is complete and every element is released exactly once, so
+        // the fault a `close` raised during it can now leave it: into the sink
+        // the caller armed, or, with none, out through the trap path.
+        let held = self.sinks.borrow_mut().pop().flatten();
+        if let Some((code, fault)) = held {
+            // SAFETY: `held_fault` transferred one unique fault owner.
+            unsafe { crate::fault::hew_fault_trap(code, fault) };
+        }
+    }
 }
 
 /// Whether a walk is already draining on this thread.
 pub(crate) fn walking() -> bool {
-    DRAINS.with(|drains| drains.get() != 0)
+    WALKER.with(|walker| walker.drains.get() != 0)
 }
 
 /// Drive `item` and everything it queues to completion.
@@ -163,25 +239,15 @@ pub(crate) fn walking() -> bool {
 /// # Safety
 ///
 /// `item` must name a structure this call exclusively owns.
-unsafe fn drain(item: ReleaseItem, ordinary: bool) {
-    arm_release_sink();
-    {
-        let walk = Walk::enter(item, ordinary);
-        while let Some(step) = take_above(walk.base) {
-            // SAFETY: every queued step names storage the walk owns. A drop
-            // thunk whose `close` fails hands its fault to `held_fault`
-            // instead of raising here, so no step unwinds through the
-            // worklist and every remaining element is still released.
-            unsafe { run(step) };
+unsafe fn drain(walker: &Walker, item: ReleaseItem, ordinary: bool) {
+    walker.with_sink(|| {
+        let walk = Walk::begin(walker, ordinary);
+        // SAFETY: the walk owns the item and everything it queues.
+        unsafe {
+            walker.run(item);
+            walker.run_queued(walk.base);
         }
-    }
-    // The walk is complete and every element is released exactly once, so the
-    // fault a `close` raised during it can now leave it: into the sink the
-    // caller armed, or, with none, out through the trap path.
-    if let Some((code, fault)) = disarm_release_sink() {
-        // SAFETY: `held_fault` transferred one unique fault owner.
-        unsafe { crate::fault::hew_fault_trap(code, fault) };
-    }
+    });
 }
 
 /// The release sinks a turn armed, which stay its own while it is parked.
@@ -193,8 +259,8 @@ pub(crate) type ParkedReleaseSinks = Vec<Option<(i32, *mut crate::fault::HewFaul
 /// and its capacity, in place, so the next release on this thread does not
 /// allocate a fresh one.
 pub(crate) fn take_release_sinks_for_park() -> ParkedReleaseSinks {
-    SINKS.with(|sinks| {
-        let mut sinks = sinks.borrow_mut();
+    WALKER.with(|walker| {
+        let mut sinks = walker.sinks.borrow_mut();
         if sinks.is_empty() {
             Vec::new()
         } else {
@@ -205,8 +271,8 @@ pub(crate) fn take_release_sinks_for_park() -> ParkedReleaseSinks {
 
 /// Give a resumed turn back the release sinks it armed.
 pub(crate) fn restore_release_sinks_after_park(parked: ParkedReleaseSinks) {
-    SINKS.with(|sinks| {
-        let mut sinks = sinks.borrow_mut();
+    WALKER.with(|walker| {
+        let mut sinks = walker.sinks.borrow_mut();
         if !parked.is_empty() || !sinks.is_empty() {
             *sinks = parked;
         }
@@ -215,12 +281,12 @@ pub(crate) fn restore_release_sinks_after_park(parked: ParkedReleaseSinks) {
 
 /// Arm a sink for the release about to run on this thread.
 pub(crate) fn arm_release_sink() {
-    SINKS.with(|sinks| sinks.borrow_mut().push(None));
+    WALKER.with(|walker| walker.sinks.borrow_mut().push(None));
 }
 
 /// Take back the innermost sink and whatever fault it collected.
 pub(crate) fn disarm_release_sink() -> Option<(i32, *mut crate::fault::HewFault)> {
-    SINKS.with(|sinks| sinks.borrow_mut().pop().flatten())
+    WALKER.with(|walker| walker.sinks.borrow_mut().pop().flatten())
 }
 
 /// Arm a release sink around a release the runtime performs for a frame.
@@ -255,31 +321,30 @@ pub unsafe extern "C" fn hew_release_fault_end(
 }
 
 /// The walk in progress, restoring the worklist even if a step unwinds.
-struct Walk {
+struct Walk<'a> {
+    walker: &'a Walker,
     base: usize,
     joinable: bool,
 }
 
-impl Walk {
-    fn enter(item: ReleaseItem, ordinary: bool) -> Self {
-        let base = PENDING.with(|pending| {
-            let mut pending = pending.borrow_mut();
-            pending.push(item);
-            pending.len() - 1
-        });
-        DRAINS.with(|drains| drains.set(drains.get() + 1));
+impl<'a> Walk<'a> {
+    /// A walk with nothing queued yet.
+    fn begin(walker: &'a Walker, ordinary: bool) -> Self {
+        let base = walker.pending.borrow().len();
+        walker.drains.set(walker.drains.get() + 1);
         Self {
+            walker,
             base,
-            joinable: JOINABLE.replace(ordinary),
+            joinable: walker.joinable.replace(ordinary),
         }
     }
 }
 
-impl Drop for Walk {
+impl Drop for Walk<'_> {
     fn drop(&mut self) {
-        PENDING.with(|pending| pending.borrow_mut().truncate(self.base));
-        DRAINS.with(|drains| drains.set(drains.get() - 1));
-        JOINABLE.set(self.joinable);
+        self.walker.pending.borrow_mut().truncate(self.base);
+        self.walker.drains.set(self.walker.drains.get() - 1);
+        self.walker.joinable.set(self.joinable);
     }
 }
 
@@ -295,8 +360,8 @@ impl Drop for Walk {
 ///
 /// `fault` must transfer one live, unique, non-null fault owner.
 pub(crate) unsafe fn held_fault(code: i32, fault: *mut crate::fault::HewFault) -> bool {
-    SINKS.with(|sinks| {
-        let mut sinks = sinks.borrow_mut();
+    WALKER.with(|walker| {
+        let mut sinks = walker.sinks.borrow_mut();
         let Some(sink) = sinks.last_mut() else {
             return false;
         };
@@ -320,7 +385,7 @@ pub(crate) unsafe fn held_fault(code: i32, fault: *mut crate::fault::HewFault) -
 /// `item` must name a structure this call exclusively owns.
 pub(crate) unsafe fn release_now(item: ReleaseItem) {
     // SAFETY: forwarded ownership contract.
-    unsafe { drain(item, false) };
+    WALKER.with(|walker| unsafe { drain(walker, item, false) });
 }
 
 /// Release `item`, joining the release of ordinary data it is part of.
@@ -333,12 +398,44 @@ pub(crate) unsafe fn release_now(item: ReleaseItem) {
 /// `item` must name a structure this call exclusively owns, and its whole
 /// reachable subtree must be ordinary data.
 pub(crate) unsafe fn release_deferred(item: ReleaseItem) {
-    if JOINABLE.get() {
-        PENDING.with(|pending| pending.borrow_mut().push(item));
-        return;
-    }
-    // SAFETY: forwarded ownership contract.
-    unsafe { drain(item, true) };
+    WALKER.with(|walker| {
+        if walker.joinable.get() {
+            walker.pending.borrow_mut().push(item);
+        } else {
+            // SAFETY: forwarded ownership contract.
+            unsafe { drain(walker, item, true) };
+        }
+    });
+}
+
+/// Release one value of ordinary data, joining the walk of ordinary data in
+/// progress, where `join` waits its turn as [`release_deferred`] would queue
+/// it. With none in progress, `here` releases the value now in a walk that its
+/// nested releases join; `here` calls the `settle` it is given to finish what
+/// it queued so far, and whatever is still queued when it returns is released
+/// before this returns, also after a `close` fails.
+///
+/// # Safety
+///
+/// As [`release_deferred`], for the item `join` makes and for what `here`
+/// releases.
+pub(crate) unsafe fn release_deferred_or(
+    join: impl FnOnce() -> ReleaseItem,
+    here: impl FnOnce(&dyn Fn()),
+) {
+    WALKER.with(|walker| {
+        if walker.joinable.get() {
+            walker.pending.borrow_mut().push(join());
+            return;
+        }
+        walker.with_sink(|| {
+            let walk = Walk::begin(walker, true);
+            // SAFETY: the walk owns everything the value's release queues.
+            let settle = || unsafe { walker.run_queued(walk.base) };
+            here(&settle);
+            settle();
+        });
+    });
 }
 
 /// Release an indirect enum node of ordinary data through its generated drop
@@ -364,34 +461,40 @@ pub unsafe extern "C-unwind" fn hew_variant_free_walk(
     unsafe { release_deferred(ReleaseItem::Node { node, drop, code }) };
 }
 
-/// Perform one step, queueing whatever it uncovers.
+/// Release the initialized `slot` through its exact descriptor.
 ///
 /// # Safety
 ///
-/// `item` must name storage the walk in progress owns.
-unsafe fn run(item: ReleaseItem) {
-    if let ReleaseItem::Node { node, drop, code } = item {
-        // SAFETY: the walk owns the node; its glue queues the node's children
-        // on this walk instead of nesting, and `code` keeps the glue loaded.
-        unsafe { drop(node) };
-        std::mem::drop(code);
-    } else if let ReleaseItem::Value { slot, layout } = item {
-        if layout.release_start.is_some() {
-            // A synchronous caller cannot discharge a resumable obligation.
-            std::process::abort();
-        }
-        if let Some(drop) = layout.drop_fn {
-            // SAFETY: the walk's value owner pins the canonical descriptor.
-            let _code = unsafe { crate::code_owner::CodeRoot::acquire(layout.code_owner) };
-            // SAFETY: this walk owns the initialized slot and exact descriptor.
-            unsafe { drop(slot) };
-        }
-    } else {
-        PENDING.with(|pending| {
-            // SAFETY: expansion calls no authored code and cannot re-enter the walk.
-            let _ = unsafe { expand(item, &mut pending.borrow_mut()) };
-        });
+/// The caller owns the initialized slot, and `layout` is its descriptor.
+pub(crate) unsafe fn release_value(slot: *mut c_void, layout: HewValueLayout) {
+    if layout.release_start.is_some() {
+        // A synchronous caller cannot discharge a resumable obligation.
+        std::process::abort();
     }
+    if let Some(drop) = layout.drop_fn {
+        // SAFETY: the caller's value owner pins the canonical descriptor.
+        let _code = unsafe { crate::code_owner::CodeRoot::acquire(layout.code_owner) };
+        // SAFETY: the caller owns the initialized slot and exact descriptor.
+        unsafe { drop(slot) };
+    }
+}
+
+/// Refund `bytes` of managed backing at `pointer` to the account releasing
+/// it, then free it through `free`.
+///
+/// # Safety
+///
+/// The caller owns the backing, and `free` releases exactly that storage.
+pub(crate) unsafe fn release_backing(
+    pointer: *mut c_void,
+    bytes: u64,
+    free: unsafe fn(*mut c_void),
+) {
+    if let Some(owner) = crate::owned_value_budget::current_owner() {
+        owner.release_backing(pointer, bytes);
+    }
+    // SAFETY: forwarded ownership contract.
+    unsafe { free(pointer) };
 }
 
 /// Expand storage without executing any selected semantic value callback.
@@ -418,12 +521,7 @@ unsafe fn expand(
                 pointer,
                 bytes,
                 free,
-            } => {
-                if let Some(owner) = crate::owned_value_budget::current_owner() {
-                    owner.release_backing(pointer, bytes);
-                }
-                free(pointer);
-            }
+            } => release_backing(pointer, bytes, free),
             ReleaseItem::Allocation {
                 pointer,
                 size,

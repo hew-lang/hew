@@ -302,6 +302,9 @@ pub(crate) unsafe fn retire_unwound_turn(actor: &crate::actor::HewActor) {
         return;
     }
     let native = actor.native.as_ref();
+    if let Some(owner) = native.and_then(|native| native.cleanup.value_owner.as_ref()) {
+        owner.lose_turn();
+    }
     if native.is_some_and(|native| {
         native
             .cleanup

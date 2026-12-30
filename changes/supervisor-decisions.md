@@ -13,5 +13,7 @@
 - `stop` waits for the rebuild of a nested supervisor whose child crashed before
   the parent had taken the new subtree in. It cut the rebuild, so a program that
   had recovered could exit with status 1.
+- A program whose replacement `init` awaits a task that starts a member of its
+  own supervisor is reported as a stall at its end. It hung with no report.
 - A supervised actor whose replacement panics in `init` reports the panic.
 - Trace events and crash reports name a supervisor by its type.

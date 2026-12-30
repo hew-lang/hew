@@ -694,6 +694,14 @@ pub unsafe extern "C" fn hew_string_split(
             let mut bytes = [0_u8; 4];
             push(ch.encode_utf8(&mut bytes));
         }
+    } else if let [byte] = separator.as_bytes() {
+        let bytes = text.as_bytes();
+        let mut start = 0;
+        for pos in memchr::memchr_iter(*byte, bytes) {
+            push(&text[start..pos]);
+            start = pos + 1;
+        }
+        push(&text[start..]);
     } else {
         for part in text.split(separator) {
             push(part);
@@ -3078,6 +3086,60 @@ mod tests {
                 }
             }
             // SAFETY: `hs` is a live managed handle (or null for empty).
+            unsafe { hew_string_drop(hs) };
+        }
+    }
+
+    #[test]
+    fn split_matches_str_split_for_single_byte_and_multibyte_delimiters() {
+        let long_csv = format!(
+            "{},{},héllo 🌍,{}",
+            "a".repeat(96),
+            "b".repeat(70),
+            "c".repeat(128)
+        );
+        let haystacks = [
+            "",
+            ",",
+            ",,",
+            "a",
+            ",a",
+            "a,",
+            ",a,,b,",
+            "2026-01-01T00:00:00Z,api-1,GET,/items/42,200,1234,ok",
+            "héllo,🌍,,αβγ,fin",
+            "a::b:::c::",
+            long_csv.as_str(),
+        ];
+        let delims = [",", ":", "a", "z", "::", "🌍", ""];
+        for hay in haystacks {
+            let hs = string_from_str(hay);
+            for delim in delims {
+                let ds = string_from_str(delim);
+                // SAFETY: `hs` and `ds` are live managed handles (or null for empty).
+                let v = unsafe { hew_string_split(hs, ds) };
+                // SAFETY: `v` is a freshly allocated string `HewVec`.
+                let len = unsafe { crate::vec::hew_vec_len(v) };
+                let mut actual = Vec::with_capacity(usize::try_from(len).expect("non-negative"));
+                for i in 0..len {
+                    // SAFETY: `0 <= i < len` and elements are managed string handles.
+                    let elem = unsafe { crate::vec::hew_vec_get_str(v, i) };
+                    // SAFETY: `elem` is a live managed string handle (or null for empty).
+                    actual.push(unsafe { string_as_str(elem) }.to_owned());
+                }
+                let expected: Vec<String> = if delim.is_empty() {
+                    hay.chars().map(|c| c.to_string()).collect()
+                } else {
+                    hay.split(delim).map(str::to_owned).collect()
+                };
+                assert_eq!(actual, expected, "hay={hay:?} delim={delim:?}");
+                // SAFETY: `v` and `ds` are owned by this test.
+                unsafe {
+                    crate::vec::hew_vec_free(v);
+                    hew_string_drop(ds);
+                }
+            }
+            // SAFETY: `hs` is owned by this test.
             unsafe { hew_string_drop(hs) };
         }
     }

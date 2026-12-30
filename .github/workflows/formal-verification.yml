@@ -182,7 +182,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-ubuntu-dns
       - uses: ./.github/actions/setup-tla
-      - name: Model-check supervision and reconnect fencing
+      - name: Model-check role calls and reconnect fencing
         run: make prove-tla
       - name: Save TLC output and counterexamples
         if: always()

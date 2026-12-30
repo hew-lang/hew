@@ -11,7 +11,7 @@
 (* out, is spent.  The role may also sit below a nested supervisor that    *)
 (* gives up and is restarted by its parent: that subtree end writes the    *)
 (* role's ruling and closes the occupant to outside senders as two steps   *)
-(* (teardown.rs begin_supervisor_end), the ruling first.                   *)
+(* (supervision/mod.rs begin_end, then its commands), the ruling first.     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -90,7 +90,7 @@ Run ==
     /\ UNCHANGED <<inc, occ, alive, ruling, crashes, pc, target, ending>>
 
 \* The nested supervisor above the role gives up and its parent restarts the
-\* subtree (teardown.rs begin_supervisor_end): the role's ruling is written,
+\* subtree (supervision/mod.rs begin_end): the role's ruling is written,
 \* then the idle occupant closes to outside senders.  The mutation closes
 \* first, so a sender refused by the current incarnation reads it Live.
 SubtreeEnd ==

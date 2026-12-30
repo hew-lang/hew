@@ -1466,8 +1466,8 @@ MUTATIONS = [
         "supervisor_drain",
         "supervisor",
         "lifetime/pin_state.rs",
-        "self.access.load(Ordering::Acquire) == CLOSING",
-        "self.access.load(Ordering::Acquire) & CLOSING != 0",
+        "self.access.load(Ordering::Acquire) & PINS != 0",
+        "false",
         None,
     ),
     (

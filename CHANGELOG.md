@@ -9,6 +9,8 @@
 - The wire field qualifier `since N` and the `min_version` argument of
   `#[wire(...)]` are removed, and an unknown argument on a wire type is refused
   with `E_ATTRIBUTE_ARGUMENT`. `hew wire check` compares schemas by shape.
+- `hew eval` with lines piped into its prompt exits 1 when one of them failed.
+  The lines after it still run.
 
 ### Changed
 

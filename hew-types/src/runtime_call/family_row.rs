@@ -424,6 +424,102 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::DequePushFront => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_deque_push_front",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::Unit,
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::DequePushBack => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_deque_push_back",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::Unit,
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::ProtoSetString => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_proto_msg_set_string",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::NominalArgument(crate::KnownDecl::ProtoMessageHandle),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I32,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::String,
+                            effect: E::Borrow,
+                        },
+                    ],
+                    result: R::Unit,
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::ProtoSetVarint => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_proto_msg_set_varint",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::NominalArgument(crate::KnownDecl::ProtoMessageHandle),
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I32,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::Unit,
+                    failures: &[RuntimeLogicalFailure::HeapExceeded],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::BytesPop => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "hew_bytes_pop",
@@ -6744,6 +6840,58 @@ impl RuntimeCallFamily {
                         },
                         A {
                             ty: K::I64,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::FreshOwned(K::String),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::StringPadLeft => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_string_pad_left",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::String,
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::Char,
+                            effect: E::Copy,
+                        },
+                    ],
+                    result: R::FreshOwned(K::String),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::StringPadRight => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_string_pad_right",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::String,
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::Char,
                             effect: E::Copy,
                         },
                     ],

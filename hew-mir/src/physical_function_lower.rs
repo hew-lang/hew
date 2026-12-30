@@ -842,6 +842,7 @@ impl FunctionLowerer<'_> {
                 args,
                 result,
                 normal,
+                unwind,
                 ..
             } => Ok(PhysicalTerminator::ExternCall {
                 failure_domain: signature.failure_domain,
@@ -855,6 +856,10 @@ impl FunctionLowerer<'_> {
                     CallResult::Value(value) => Some(self.value(value.id)?),
                 },
                 normal: self.lower_edge(normal)?,
+                failure: match unwind {
+                    CallUnwind::NotApplicable => None,
+                    CallUnwind::Cleanup(edge) => Some(self.lower_edge(edge)?),
+                },
             }),
             SemTerminator::WireCodec {
                 codec,

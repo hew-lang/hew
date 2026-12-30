@@ -1,0 +1,15 @@
+[[case]]
+id = "actor-owned-budget-file-reader"
+intent = "A 16 KiB bounded actor holding 13 KiB live drains a 1 MiB file stream in chunks sized to the room it has left, and one that keeps every chunk traps alone while main goes on."
+source = "cases/actor-owned-budget-file-reader.hew"
+fixtures = "fixtures/file-resources"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi"]
+timeout_seconds = 60
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "1048576\nhoarder trapped: HeapExceeded\nmain continues\n"
+exit = 1

@@ -20,6 +20,13 @@ restarted(app.inner.worker);
 stop(app);
 ```
 
+**A panic in a replacement's `init` after `stop(child)` counts as a crash.** The
+program can exit with status 1 where it used to exit with 0. Handle the failure
+inside `init`, or make the replacement's `init` unable to fail.
+
+**A `transient` child waits out its `backoff` after `terminate`.** It used to
+restart at once. Leave out `backoff:` on a child that must return at once.
+
 **A `transient` nested supervisor restarts after `terminate`.** It follows the
 rule every other `transient` child follows. It used to stay gone. Use `stop` to
 end it for good.

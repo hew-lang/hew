@@ -18,6 +18,17 @@
 - `stop` answers a member start `Stopping` when the `init` of a restarting child
   waits on it, whenever the stop comes and also from a supervisor above. A stop
   that came after the start, or reached a nested supervisor, waited for ever.
+- `stop` and `terminate` of a child below a supervisor that is being replaced
+  reach the child that the new supervisor starts, and `stopped` waits for that
+  child. The request was lost, and `stopped` answered for the old child.
+- A restart is refused only when one intensity window holds it and too many
+  others. One that began before earlier restarts were charged could be refused
+  although no window held them all.
+- A replacement that a stop or the program's end makes unwanted, and a
+  `children` member stopped as it joins a set with `stop: 0s`, run no stop
+  hook. Neither was ever in service.
+- The line that says a supervisor gives up is written when it does. It could
+  appear although a stop had come first.
 - A supervised actor whose replacement panics in `init` reports the panic.
 - Trace events and crash reports name a supervisor by its type. A crash
   report always gives the full path from the top-level supervisor, also while

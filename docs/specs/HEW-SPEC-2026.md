@@ -8011,8 +8011,10 @@ After a replacement runs without failure for the supervisor's existing restart
 window, its next crash uses `initial` again. That healthy interval begins when
 the replacement is published; time spent waiting or constructing it does not
 count. Each role resets on its own window. Delays never change the restart
-intensity budget, which stays one per supervisor and counts each restart when
-it is applied. Stopping a supervisor cancels pending delays and waits for their
+intensity budget, which stays one per supervisor. A restart counts from the
+failure it answers, or from the end of its delay if it had one, and a restart
+is refused when one window that holds it already holds `intensity` others.
+Stopping a supervisor cancels pending delays and waits for their
 cleanup. A child with no effective `backoff` restarts immediately; the
 intensity budget alone bounds its crash loop.
 
@@ -9364,6 +9366,10 @@ Five rules make every answer independent of scheduling:
      `Gone`, its armed restart is cancelled and the crash that armed it is
      unrecovered; a permanent role keeps its delayed return.
    - `Gone`: nothing happens.
+
+   A role below a supervisor that is being replaced is `Returning` with it.
+   The request is held for the incarnation that the new supervisor starts in
+   that role, and `stopped` waits for that incarnation's end.
 
 #### 5.10.4 Waiting for an end, and stop bounds
 

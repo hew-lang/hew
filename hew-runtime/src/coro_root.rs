@@ -557,6 +557,14 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_in_a_deferred_region_leaves_polls_as_it_found_them() {
+        crate::turn_poll::suppress(1);
+        run_nest(3, observe);
+        crate::turn_poll::suppress(-1);
+        assert!(!crate::turn_poll::suppressed());
+    }
+
+    #[test]
     fn cancelling_the_parent_ends_every_hook_cancelled() {
         fn cancel_parent(state: *mut HewCoroState, nest: &mut Nest) -> i32 {
             // SAFETY: the parent's token is live under its hooks.

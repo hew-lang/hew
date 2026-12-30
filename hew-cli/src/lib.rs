@@ -817,7 +817,10 @@ fn link_native_objects_with_hew_lib_and_extra(
         extra_libs,
         false,
         hew_lib,
-        &crate::link::LinkOptions::default(),
+        &crate::link::LinkOptions {
+            temporary: true,
+            ..Default::default()
+        },
     )
     .map_err(|e| failure::report_channel(&e))
 }
@@ -2007,6 +2010,8 @@ fn compile_temp_artifact(
             failure::exit(Kind::Usage, e);
         }
     };
+    let mut options = options.clone();
+    options.link.temporary = true;
     match compile_build_binary(
         Path::new(input),
         artifact.path(),
@@ -2019,7 +2024,7 @@ fn compile_temp_artifact(
         }),
         false,
         extra_libs,
-        options,
+        &options,
     ) {
         Ok(prerequisites) => {
             artifact.prerequisites = prerequisites;

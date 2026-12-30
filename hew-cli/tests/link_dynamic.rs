@@ -143,6 +143,34 @@ fn compile_tool_links_the_shared_runtime_on_request() {
     assert_eq!(run(&program).stdout, b"hello from hew\n");
 }
 
+/// The program `hew run` and `hew test` build is deleted after it ran, so a
+/// copy of the runtime would be wasted work.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_loads_the_shared_runtime_unless_a_debugger_needs_its_symbols() {
+    require_codegen();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("maps.hew");
+    std::fs::write(
+        &input,
+        "import std.fs;\n\nfn main() {\n    match fs.read(\"/proc/self/maps\") {\n        \
+         .Ok(maps) => println(maps.contains(\"libhew\")),\n        \
+         .Err(error) => println(f\"{error}\"),\n    }\n}\n",
+    )
+    .expect("write source");
+    for (flags, shared) in [(&[][..], "true\n"), (&["-g"], "false\n")] {
+        let output = Command::new(hew_binary())
+            .arg("run")
+            .args(flags)
+            .arg(&input)
+            .current_dir(repo_root())
+            .output()
+            .expect("invoke hew run");
+        assert!(output.status.success(), "{}", describe_output(&output));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), shared, "{flags:?}");
+    }
+}
+
 #[test]
 fn dynamic_fault_report_matches_static_including_debug_backtrace() {
     require_codegen();

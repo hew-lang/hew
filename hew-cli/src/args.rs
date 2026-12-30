@@ -443,6 +443,7 @@ impl LinkArgs {
     pub fn options(&self) -> crate::link::LinkOptions {
         crate::link::LinkOptions {
             runtime: self.link,
+            temporary: false,
             rpath: (!self.rpath.is_empty()).then(|| self.rpath.clone()),
             relocatable: false,
         }

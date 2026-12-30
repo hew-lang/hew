@@ -1769,7 +1769,12 @@ impl Checker {
             );
             Ty::Error
         } else {
-            self.resolve_identifier_variant(name, span)
+            self.resolve_identifier_variant(
+                canonical_lifecycle_name
+                    .as_deref()
+                    .map_or(ident, Ident::new),
+                span,
+            )
         }
     }
 

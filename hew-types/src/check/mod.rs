@@ -1406,6 +1406,7 @@ impl Checker {
         let site = scope::ImportSite::new(file, span.unwrap_or(&(0..0)));
         let namespace = self.scopes.namespace_of(target);
         if decl.publishes_file_items() {
+            self.scopes.record_file_import(file, namespace);
             for (name, binding) in self.scopes.items(namespace) {
                 if self.binding_is_importable(file, binding) {
                     self.scopes.bind_import(file, name, binding, site);

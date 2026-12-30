@@ -981,9 +981,9 @@ impl Checker {
             .unwrap_or(owner)
     }
 
-    /// Point the "declared here" note of `error` at the file that holds
-    /// `declaration`.
-    pub(super) fn note_declaring_file(
+    /// Route the note to the declaring file and reserve advice to edit a
+    /// private item for declarations in the user's own package.
+    pub(super) fn complete_visibility_error(
         &self,
         error: &mut crate::TypeError,
         declaration: crate::DefId,
@@ -991,9 +991,23 @@ impl Checker {
         let Some(file) = self.defs.module(declaration) else {
             return;
         };
-        let owner = self.defs.module_path(self.scopes.namespace_of(file));
+        let namespace = self.scopes.namespace_of(file);
+        let owner = self.defs.module_path(namespace);
         if let Some(note) = error.notes.first_mut() {
             note.2 = Some(self.declaring_file(Some(file), owner).to_owned());
+        }
+        if matches!(error.kind, TypeErrorKind::VisibilityViolationPrivate { .. })
+            && self
+                .defs
+                .root_module()
+                .is_some_and(|root| !self.defs.same_package(root, namespace))
+        {
+            let kind = match scope::Binding::of_item(&self.defs, declaration) {
+                Some(scope::Binding::Fn(_)) => "function",
+                Some(scope::Binding::Const(_)) => "constant",
+                _ => return,
+            };
+            error.suggestions = vec![format!("use a public {kind} from `{owner}`")];
         }
     }
 
@@ -1057,7 +1071,7 @@ impl Checker {
 
     /// Report a use of `declaration` in `user` (the root file when `None`),
     /// which may not name it.
-    fn report_not_visible(
+    pub(super) fn report_not_visible(
         &mut self,
         declaration: crate::DefId,
         span: &hew_parser::ast::Span,
@@ -1079,7 +1093,7 @@ impl Checker {
             declaration_span,
             user.map(str::to_owned),
         );
-        self.note_declaring_file(&mut error, declaration);
+        self.complete_visibility_error(&mut error, declaration);
         self.errors.push(error);
     }
 

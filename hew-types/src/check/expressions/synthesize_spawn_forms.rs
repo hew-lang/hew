@@ -194,15 +194,15 @@ impl Checker {
                             name.to_string(),
                         ))
                         .map_or_else(|| lexical_key.clone(), |owner| format!("{owner}.{field}"));
-                    // If the receiver looks like a module (known to self.modules) but
-                    // the const is not exported, emit a targeted diagnostic rather than
-                    // falling through to the generic "undefined variable `module`" error.
                     if self.module_binding_in_current_file(*name) {
                         let owner = self.canonical_module_import_owner(*name);
                         let declaration = self
                             .defs
                             .module_for_path(&owner)
                             .and_then(|module| self.fn_in_module(module, Ident::new(field)));
+                        if declaration.is_some_and(|id| !self.check_declaration_visible(id, span)) {
+                            return Ty::Error;
+                        }
                         if let Some(declaration) =
                             declaration.filter(|id| self.fn_sigs.contains_key(id))
                         {

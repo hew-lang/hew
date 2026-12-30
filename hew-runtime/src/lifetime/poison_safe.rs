@@ -56,6 +56,7 @@ impl<T> PoisonSafe<T> {
     /// from poison by taking the inner value via
     /// [`PoisonError::into_inner`].
     #[inline]
+    #[cfg_attr(feature = "std-locks", track_caller)]
     pub(crate) fn access<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         f(&mut *guard)
@@ -70,6 +71,7 @@ impl<T> PoisonSafe<T> {
         dead_code,
         reason = "called only from #[cfg(test)] paths in scheduler and connection; provided for parity with PoisonSafeRw::try_access"
     )]
+    #[cfg_attr(feature = "std-locks", track_caller)]
     pub(crate) fn try_access<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         let mut guard = match self.inner.try_lock() {
             Ok(guard) => guard,
@@ -108,6 +110,7 @@ impl<T> PoisonSafeRw<T> {
     /// Shared-read access that fails closed on poison.
     #[inline]
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(feature = "std-locks", track_caller)]
     pub(crate) fn read<R>(&self, f: impl FnOnce(&T) -> R) -> Result<R, PoisonedLock> {
         match self.inner.read() {
             Ok(guard) => Ok(f(&*guard)),
@@ -119,6 +122,7 @@ impl<T> PoisonSafeRw<T> {
     /// Recovers from poison transparently.
     #[inline]
     #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+    #[cfg_attr(feature = "std-locks", track_caller)]
     pub(crate) fn read_access<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         f(&*guard)
@@ -127,6 +131,7 @@ impl<T> PoisonSafeRw<T> {
     /// Exclusive-write access that fails closed on poison.
     #[inline]
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(feature = "std-locks", track_caller)]
     pub(crate) fn write<R>(&self, f: impl FnOnce(&mut T) -> R) -> Result<R, PoisonedLock> {
         match self.inner.write() {
             Ok(mut guard) => Ok(f(&mut *guard)),
@@ -137,6 +142,7 @@ impl<T> PoisonSafeRw<T> {
     /// Exclusive-write access. Blocks until a write lock is available.
     /// Recovers from poison transparently.
     #[inline]
+    #[cfg_attr(feature = "std-locks", track_caller)]
     pub(crate) fn access<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         f(&mut *guard)
@@ -150,6 +156,7 @@ impl<T> PoisonSafeRw<T> {
         dead_code,
         reason = "no callers yet; provided for symmetry with PoisonSafe::try_access and future sweeps"
     )]
+    #[cfg_attr(feature = "std-locks", track_caller)]
     pub(crate) fn try_access<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
         let mut guard = match self.inner.try_write() {
             Ok(guard) => guard,

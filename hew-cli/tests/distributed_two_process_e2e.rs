@@ -44,7 +44,7 @@ mod support;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 use support::{hew_binary, repo_root, require_codegen};
@@ -222,15 +222,12 @@ fn compile_node(name: &str) -> PathBuf {
         hew_binary()
     };
     let sanitize = std::env::var("HEW_SANITIZE_ADDRESS").is_ok_and(|value| value == "1");
-    let mut args = Vec::new();
+    // Exercise transport and admission on the same O0 build across scenarios.
+    let level = std::env::var("HEW_DIST_E2E_OPT_LEVEL").unwrap_or_else(|_| "0".into());
+    let mut args = vec!["--opt-level", &level];
     if sanitize {
-        args.push("--emit-llvm".to_owned());
+        args.push("--emit-llvm");
     }
-    // The same scenarios prove the optimized build when requested.
-    if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
-        args.extend(["--opt-level".to_owned(), level]);
-    }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     support::distributed::compiled_fixture(
         &compiler,
         name,
@@ -482,47 +479,47 @@ fn run_client_to_completion(
     expected_exit_code: i32,
     stderr_expectation: StderrExpectation,
 ) -> String {
-    let deadline = Instant::now() + CLIENT_RUN_TIMEOUT;
-    loop {
-        match client.child.try_wait() {
-            Ok(Some(status)) => {
-                let mut stdout = String::new();
-                if let Some(mut out) = client.child.stdout.take() {
-                    let _ = out.read_to_string(&mut stdout);
-                }
-                let mut stderr = String::new();
-                if let Some(mut err) = client.child.stderr.take() {
-                    let _ = err.read_to_string(&mut stderr);
-                }
-                assert_eq!(
-                    status.code(),
-                    Some(expected_exit_code),
-                    "client should exit {expected_exit_code} ({status:?})\nstdout:\n{stdout}\nstderr:\n{stderr}"
-                );
-                assert_stderr_expectation(&stderr, stderr_expectation, &stdout);
-                return stdout;
+    // Waiting for exit first can block the peer on a full pipe. The last
+    // reader drops the sender at EOF and wakes the parent.
+    fn drain(
+        pipe: Option<impl Read + Send + 'static>,
+        done: mpsc::Sender<()>,
+    ) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                pipe.read_to_string(&mut text).expect("read peer output");
             }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = client.child.kill();
-                    let _ = client.child.wait();
-                    let mut stdout = String::new();
-                    if let Some(mut out) = client.child.stdout.take() {
-                        let _ = out.read_to_string(&mut stdout);
-                    }
-                    let mut stderr = String::new();
-                    if let Some(mut err) = client.child.stderr.take() {
-                        let _ = err.read_to_string(&mut stderr);
-                    }
-                    panic!(
-                        "client did not finish within {CLIENT_RUN_TIMEOUT:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => panic!("error polling client {}: {error}", client.label),
-        }
+            drop(done);
+            text
+        })
     }
+    let (send, closed) = mpsc::channel();
+    let out = drain(client.child.stdout.take(), send.clone());
+    let err = drain(client.child.stderr.take(), send);
+    let timed_out = matches!(
+        closed.recv_timeout(CLIENT_RUN_TIMEOUT),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    if timed_out {
+        let _ = client.child.kill();
+    }
+    let status = client.child.wait().expect("reap peer");
+    let stdout = out.join().expect("read peer stdout");
+    let stderr = err.join().expect("read peer stderr");
+    assert!(
+        !timed_out,
+        "{} timed out\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        client.label
+    );
+    assert_eq!(
+        status.code(),
+        Some(expected_exit_code),
+        "{} should exit {expected_exit_code} ({status:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        client.label
+    );
+    assert_stderr_expectation(&stderr, stderr_expectation, &stdout);
+    stdout
 }
 
 /// Spawn the server + client pair for `scenario` and return the client's

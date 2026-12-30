@@ -1,6 +1,6 @@
 //! Supervisor and edge-waiter state written after a stall report.
 //!
-//! Compiled only under the `stall-dump` feature, which the nightly stress run
+//! Compiled only under the `stall-dump` feature, which the nightly race run
 //! turns on: a restart that never finishes then shows what each supervisor
 //! held and which waits were parked, with the supervisor events that led
 //! there. Every line starts with `stall-dump:`, so the report itself reads

@@ -25,7 +25,7 @@ struct hew_cabi_manifest_row {
 };
 
 #define HEW_CABI_MANIFEST_FUNCTION_COUNT 1405u
-#define HEW_CABI_MANIFEST_STATIC_COUNT 25u
+#define HEW_CABI_MANIFEST_STATIC_COUNT 22u
 
 static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
     {"hew_actor_abort_construction",
@@ -8229,26 +8229,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
 };
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[25] = {
-    {"HEW_CIRCUIT_BREAKER_CLOSED",
-     "{\"native\": \"static HEW_CIRCUIT_BREAKER_CLOSED: c_int\", "
-     "\"wasm32-wasip1\": \"static HEW_CIRCUIT_BREAKER_CLOSED: c_int\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"HEW_CIRCUIT_BREAKER_HALF_OPEN",
-     "{\"native\": \"static HEW_CIRCUIT_BREAKER_HALF_OPEN: c_int\", "
-     "\"wasm32-wasip1\": \"static HEW_CIRCUIT_BREAKER_HALF_OPEN: c_int\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"HEW_CIRCUIT_BREAKER_OPEN",
-     "{\"native\": \"static HEW_CIRCUIT_BREAKER_OPEN: c_int\", "
-     "\"wasm32-wasip1\": \"static HEW_CIRCUIT_BREAKER_OPEN: c_int\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[22] = {
     {"hew_last_fault_record",
      "{\"native\": \"static hew_last_fault_record: LastFault\", "
      "\"wasm32-wasip1\": \"static hew_last_fault_record: LastFault\"}",
-     "native,wasm32-wasip1", "circuit-breaker-constant", "not-applicable",
+     "native,wasm32-wasip1", "runtime-static", "not-applicable",
      "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_layout_key_bool",
      "{\"native\": \"static hew_layout_key_bool: HewMapKeyLayout\", "

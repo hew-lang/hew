@@ -1,9 +1,8 @@
 // Acceptance fixture: supervisor child-accessor round-trip.
 //
 // Exercises the full `supervisor.<child>` surface end-to-end:
-//   1. `spawn App` runs the bootstrap: hew_supervisor_new + add_child_spec +
-//      hew_supervisor_start.  Children are spawned synchronously inside
-//      `add_child_spec`, so the slot is Live before `start` returns.
+//   1. `spawn App` starts the children before it returns, so the slot is
+//      Live from then on.
 //   2. `app.w1` produces a stable Worker without consulting the
 //      child's current incarnation or trapping on liveness.
 //   3. `w.ping(42)` sends an ask message to the child actor, which echoes the

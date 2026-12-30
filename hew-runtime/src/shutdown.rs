@@ -641,8 +641,7 @@ mod tests {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
 
-        // SAFETY: hew_supervisor_new is safe to call with valid parameters.
-        let mock_supervisor = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
+        let mock_supervisor = crate::supervisor::test_tree::unstarted();
 
         // This should not crash or deadlock.
         // SAFETY: mock_supervisor is a valid pointer, unregistering is safe.
@@ -674,9 +673,8 @@ mod tests {
 
         // The mutex is now poisoned.  hew_shutdown_register_supervisor must
         // not silently skip — it must recover and register the supervisor.
-        // SAFETY: hew_supervisor_new is safe to call with valid parameters.
-        let sup = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
-        // SAFETY: sup is a valid pointer returned by hew_supervisor_new.
+        let sup = crate::supervisor::test_tree::unstarted();
+        // SAFETY: sup is a valid pointer.
         unsafe { hew_shutdown_register_supervisor(sup) };
 
         assert!(
@@ -702,8 +700,7 @@ mod tests {
         reset_shutdown_state();
 
         // Register a supervisor first (mutex is clean at this point).
-        // SAFETY: hew_supervisor_new is safe to call with valid parameters.
-        let sup = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
+        let sup = crate::supervisor::test_tree::unstarted();
         // SAFETY: sup is a valid pointer.
         unsafe { hew_shutdown_register_supervisor(sup) };
         assert!(is_supervisor_registered_for_test(sup));
@@ -740,8 +737,7 @@ mod tests {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
 
-        // SAFETY: hew_supervisor_new is safe to call with valid parameters.
-        let sup = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
+        let sup = crate::supervisor::test_tree::unstarted();
         // SAFETY: sup is a valid pointer.
         unsafe { hew_shutdown_register_supervisor(sup) };
 
@@ -774,8 +770,7 @@ mod tests {
         let _guard = shutdown_test_guard();
         reset_shutdown_state();
 
-        // SAFETY: hew_supervisor_new is safe to call with valid parameters.
-        let sup = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
+        let sup = crate::supervisor::test_tree::unstarted();
         // SAFETY: sup is a valid pointer.
         unsafe { hew_shutdown_register_supervisor(sup) };
         let _ = std::panic::catch_unwind(|| {

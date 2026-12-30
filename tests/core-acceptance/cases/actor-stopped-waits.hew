@@ -1,0 +1,25 @@
+// The rounds of actor-churn-stopped, few enough for the race run, whose random
+// pauses sample the same instant far more often.
+actor Worker {
+    let n: i64;
+
+    receive fn ping() -> i64 {
+        n
+    }
+}
+
+fn main() {
+    var sum = 0;
+    for i in 0..500 {
+        let worker = spawn Worker { n: i };
+        sum += worker.ping().expect("worker answers");
+        let first = fork stopped(worker);
+        let second = fork stopped(worker);
+        stop(worker);
+        stopped(worker);
+        await first;
+        await second;
+        stopped(worker);
+    }
+    println(f"sum={sum}");
+}

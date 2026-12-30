@@ -713,17 +713,14 @@ pub struct PhysicalVectorGlue {
 }
 
 impl PhysicalVectorGlue {
-    /// Whether element access needs only a checked scalar load or store,
-    /// without invoking cloning or destruction glue.
+    /// Whether element access is a bounds check and a copy of the slot: the
+    /// element occupies storage and has no cloning or destruction glue.
     #[must_use]
-    pub fn has_inline_scalar_access(&self, layout: &PhysicalLayout) -> bool {
+    pub fn has_inline_plain_access(&self, layout: &PhysicalLayout) -> bool {
         self.element.own == OwnKind::None
             && self.element.clone == Some(CloneAction::Bitwise)
             && self.element.destroy.is_none()
-            && matches!(
-                layout.repr,
-                PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
-            )
+            && layout.size > 0
     }
 }
 

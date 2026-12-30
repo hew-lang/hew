@@ -119,9 +119,6 @@ fn lifetime_quiescent(a: &HewActor) -> bool {
 /// `actor` has finished terminal cleanup, and the caller keeps it live for the
 /// call.
 pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
-    // Pairs with the fence in [`release_after_end`]: an owner that hands the
-    // actor back reads its terminal state, or this reads the hand-back.
-    std::sync::atomic::fence(Ordering::SeqCst);
     if !live_actors::begin_retirement(actor) {
         return;
     }
@@ -140,49 +137,6 @@ pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
     }
     // SAFETY: the actor is retiring, untracked and kept live by the caller.
     unsafe { live_actors::finish_retirement(raw) };
-}
-
-/// Hand an actor its owner has detached back to the runtime, which frees it
-/// once its end has run and its last holder lets go. The owner never waits
-/// for an end it has asked for; one already over is freed here.
-///
-/// # Safety
-///
-/// `actor` is live and owned by the caller, which does not use it afterwards.
-pub(crate) unsafe fn release_after_end(actor: *mut HewActor) {
-    // Once the runtime owns the actor, an end running on another thread may
-    // retire and free it, so the hand-back holds a reference while it reads.
-    // SAFETY: the caller owns the live allocation.
-    let pin = unsafe { live_actors::pin_owned(actor) };
-    let a = pin.actor();
-    live_actors::mark_runtime_owned(a);
-    #[cfg(test)]
-    RELEASE_AFTER_END_HOOK.with(|hook| {
-        if let Some(hook) = hook.take() {
-            hook();
-        }
-    });
-    // Pairs with the fence in [`retire_terminal_runtime_actor`].
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let state = a.actor_state.load(Ordering::Acquire);
-    let ended = state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32;
-    // An end that passed retirement before the hand-back left the actor for
-    // its owner: take the allocation back and free it. Once retirement has
-    // claimed it, the runtime frees it when the last reference, perhaps this
-    // pin, lets go.
-    if ended && live_actors::claim_allocation(a) {
-        drop(pin);
-        // SAFETY: the allocation is the caller's again, and no longer used.
-        let _ = unsafe { hew_actor_free(actor) };
-    }
-}
-
-#[cfg(test)]
-std::thread_local! {
-    /// Runs once on this thread after the next hand-back gives the actor to
-    /// the runtime and before it reads the actor's state.
-    pub(crate) static RELEASE_AFTER_END_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -679,7 +633,7 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
 /// No active handler or lifecycle callback may borrow the actor's state.
 pub(crate) unsafe fn drop_initialized_actor_state(a: &HewActor) {
     let state_drop_consumed = a.state_drop_consumed.swap(true, Ordering::AcqRel);
-    if !a.state_drop_borrowed.load(Ordering::Acquire) && !state_drop_consumed {
+    if !state_drop_consumed {
         if let Some(state_drop_fn) = a.state_drop_fn {
             if !a.state.is_null() {
                 // SAFETY: `a.state` is the live state allocation;
@@ -1390,9 +1344,6 @@ pub unsafe extern "C" fn hew_actor_set_terminate(
 /// **Calling window**: between a successful spawn and the first message
 /// dispatch; calling later is a data race on `state_drop_fn`.
 ///
-/// [`hew_supervisor_set_child_state_drop`] calls this on the already-spawned
-/// actor and re-applies it to each restart.
-///
 /// # Safety
 ///
 /// - `actor` must be a valid pointer returned by a spawn function.
@@ -1433,30 +1384,6 @@ pub unsafe extern "C" fn hew_actor_set_message_drop(
     unsafe {
         mailbox::hew_mailbox_set_message_drop_fn(mailbox_ptr.cast(), Some(message_drop_fn));
     }
-}
-
-/// Register the codegen-emitted deep-clone callback on a spawned actor.
-///
-/// Symmetric to [`hew_actor_set_state_drop`]; the supervisor back-fills this
-/// slot from its child spec after every restart.
-///
-/// # Safety
-///
-/// - `actor` must be a valid pointer returned by a spawn function, or null
-///   (null is a no-op for OOM-spawn parity with [`hew_actor_set_state_drop`]).
-/// - `state_clone_fn` must point to a function matching the [`HewStateCloneFn`]
-///   contract: reads `init_state_size` bytes from `src`, returns a freshly
-///   `malloc`-compatible heap-allocated wrapper with independent owned-field
-///   clones, or null on allocation failure. The function pointer must remain
-///   valid for the entire lifetime of the actor.
-pub unsafe extern "C" fn hew_actor_set_state_clone(
-    actor: *mut HewActor,
-    state_clone_fn: HewStateCloneFn,
-) {
-    cabi_guard!(actor.is_null());
-    // SAFETY: Caller guarantees `actor` is valid.
-    let a = unsafe { &mut *actor };
-    a.state_clone_fn = Some(state_clone_fn);
 }
 
 /// Update hibernation tracking after an activation cycle.
@@ -2037,45 +1964,6 @@ where
     }
 
     send_result
-}
-
-/// Submit an ask with a caller-owned reply channel to an actor the caller has
-/// pinned (the stable-role path: `hew_supervisor_role_ask_with_channel` pins
-/// the resolved incarnation).
-///
-/// Channel-reference discipline is identical to
-/// [`hew_actor_ask_with_channel`]: the queued sender-side ref is retained here
-/// and released on a failed submission; the caller-provided creator ref
-/// survives failure so the caller can still free the channel.
-///
-/// # Safety
-///
-/// `data` and `ch` must satisfy [`hew_actor_ask_with_channel`]'s contract.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn ask_with_channel_pinned(
-    pin: &live_actors::ActorPin,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-    ch: *mut c_void,
-) -> i32 {
-    // SAFETY: `pin` keeps the actor live; channel/data follow this fn's contract.
-    unsafe {
-        submit_ask_with_reply_channel(
-            ch.cast(),
-            AskReplyChannelFailureCleanup::KeepCreatorRef,
-            |ch| {
-                actor_send_pinned_reply(
-                    pin,
-                    msg_type,
-                    data,
-                    size,
-                    ch.cast(),
-                    crate::actor_caller::local_sender(),
-                )
-            },
-        )
-    }
 }
 
 // ── Ask (request-response) ──────────────────────────────────────────────
@@ -2671,7 +2559,7 @@ fn publish_crash_fault_record(
     // The crash frame published the ruling and opened the record before it
     // released any caller; this finds that record, or publishes both now for
     // a crash that reached no frame.
-    // SAFETY: the back-pointer was set by `hew_supervisor_add_child` and the
+    // SAFETY: the back-pointer was set when the child was installed, and the
     // supervisor outlives the child that names it.
     unsafe { crate::supervisor::publish_crash_ruling(supervisor.cast(), child_index, actor) }
 }
@@ -2752,12 +2640,10 @@ impl TerminalNotification {
 
         // Propagate exit to linked actors and notify monitors.
         // Do this BEFORE notifying supervisor to ensure proper ordering.
-        run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_BEFORE_EXIT_PROPAGATION);
         crate::link::propagate_exit_to_links(
             actor_id,
             (terminal == HewActorState::Crashed as i32).then_some(error_code),
         );
-        run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION);
         crate::monitor::notify_monitors_on_end(actor, reason, close_fault);
 
         // Notify supervisor if one exists. An actor whose supervisor index was
@@ -2771,7 +2657,7 @@ impl TerminalNotification {
                 // the supervisor rules, so a stopping supervisor or an early
                 // shutdown leaves it failing rather than silently successful.
                 let record = fault_record;
-                // SAFETY: supervisor back-pointer was set by hew_supervisor_add_child.
+                // SAFETY: the supervisor back-pointer was set when the child was installed.
                 let notified = unsafe {
                     crate::supervisor::notify_child_actor_end_event(
                         supervisor.cast(),
@@ -2965,7 +2851,7 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     } else {
         Some(notice)
     };
-    run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_BEFORE_FIRST_WAKE);
+    run_first_wake_hook();
 
     // Close mailbox to reject new messages and wake any blocked senders. Safe
     // after the terminal CAS: sends are already rejected by the terminal state.

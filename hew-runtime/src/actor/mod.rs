@@ -29,47 +29,32 @@ use crate::scheduler;
 /// through its own status protocol; ordinary lossless sends never produce it.
 pub const HEW_ACTOR_SEND_MESSAGE_LOST: i32 = 1;
 
-// ── Crash teardown ordering hook ─────────────────────────────────────────
+// ── Crash teardown ordering hook (test-only) ─────────────────────────────
 
-type CrashTeardownOrderHook = Option<fn(c_int)>;
+/// Runs at the first point in the terminal publication where another thread
+/// can be released: the mailbox close that wakes blocked senders. A thread
+/// woken there may go straight to `exit(0)`, so the exit status must already
+/// carry the crash.
+#[cfg(test)]
+static FIRST_WAKE_HOOK: Mutex<Option<fn()>> = Mutex::new(None);
 
-static CRASH_TEARDOWN_ORDER_HOOK: Mutex<CrashTeardownOrderHook> = Mutex::new(None);
-
-#[doc(hidden)]
-pub const HEW_ACTOR_CRASH_TEARDOWN_BEFORE_EXIT_PROPAGATION: c_int = 1;
-
-#[doc(hidden)]
-pub const HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION: c_int = 2;
-
-/// The FIRST point in the crash teardown at which another thread can be
-/// released — the mailbox close that wakes blocked senders, immediately ahead
-/// of the queued-ask retirement that completes a waiter's `await`.
-///
-/// A thread woken here runs on to whatever it does next, including `exit(0)`,
-/// so the exit-status authority must already carry this crash by the time this
-/// event fires. That is what makes the ordering testable rather than a race
-/// whose outcome depends on which platform's scheduler is faster.
-#[doc(hidden)]
-pub const HEW_ACTOR_CRASH_TEARDOWN_BEFORE_FIRST_WAKE: c_int = 3;
-
-#[cfg(not(target_arch = "wasm32"))]
-#[doc(hidden)]
-pub fn hew_actor_set_crash_teardown_order_hook(hook: Option<fn(c_int)>) {
-    let mut guard = CRASH_TEARDOWN_ORDER_HOOK
+#[cfg(test)]
+fn set_first_wake_hook(hook: Option<fn()>) {
+    *FIRST_WAKE_HOOK
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = hook;
+        .unwrap_or_else(PoisonError::into_inner) = hook;
 }
 
-fn run_crash_teardown_order_hook(event: c_int) {
-    let hook = {
-        let guard = CRASH_TEARDOWN_ORDER_HOOK
+#[inline]
+fn run_first_wake_hook() {
+    #[cfg(test)]
+    {
+        let hook = *FIRST_WAKE_HOOK
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard
-    };
-    if let Some(hook) = hook {
-        hook(event);
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 
@@ -1050,23 +1035,16 @@ pub const HEW_PRIORITY_LOW: i32 = 2;
 
 // ── Actor struct ────────────────────────────────────────────────────────
 
-/// Codegen-emitted deep-clone function for actor initial-state templates.
-///
-/// Called by [`crate::supervisor`] when restarting a child actor to produce a
-/// fresh, independently-owned copy of the supervisor's `init_state` template.
-/// Mirror of `state_drop_fn` for the restart path.
+/// Codegen-emitted deep-clone function for an actor's state.
 ///
 /// **Contract**:
 /// - `src` points to a valid wrapper of the actor's state type
-///   (`init_state_size` bytes).
+///   (its declared size).
 /// - Returns a freshly heap-allocated wrapper (a sized-block allocation the
 ///   runtime releases with `buf_free`) whose owned heap fields
 ///   (`Vec`, `String`, IO handles…) are independent deep clones — no byte
 ///   aliasing with `src`.
-/// - Returns `NULL` on allocation failure. The supervisor treats null as
-///   "restart blocked": the new child slot is left null, the circuit-breaker
-///   success counter is NOT advanced, and the failure propagates back to the
-///   restart-budget machinery which will escalate / back off as usual.
+/// - Returns `NULL` on allocation failure.
 ///
 /// **`extern "C-unwind"`** so a panic from a generated Drop/Clone helper can
 /// unwind into the runtime's `catch_unwind` guards; a clone that allocates is
@@ -1134,15 +1112,9 @@ pub struct HewActor {
     /// after `terminate_fn`'s `#[on(stop)]` hooks have finished.
     pub state_drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
 
-    /// Optional state-clone function that deep-clones the actor's initial-state
-    /// template before a supervisor restart spawns a fresh actor. Mirror of
-    /// [`state_drop_fn`], generated when the state has an owned heap field.
-    /// Wired via [`hew_actor_set_state_clone`]; see [`HewStateCloneFn`].
-    ///
-    /// A byte copy of the template would alias the actor's owned heap
-    /// pointers, which dangle once the actor reallocates them; with this
-    /// registered, the supervisor keeps an independently-owned template and
-    /// deep-clones it for every restart.
+    /// Optional deep clone of the actor's state, generated when the state has
+    /// an owned heap field, always together with [`state_drop_fn`]; see
+    /// [`HewStateCloneFn`].
     pub state_clone_fn: Option<HewStateCloneFn>,
 
     /// Guard flag ensuring the terminate callback runs exactly once.
@@ -1283,15 +1255,6 @@ pub struct HewActor {
     /// that actually consumes a state snapshot sets this bit.
     pub state_drop_consumed: AtomicBool,
 
-    /// Provenance bit for a shallow state wrapper without typed-field ownership.
-    /// The persistent template pins copied wrapper bytes, not external pointees.
-    /// Explicitly borrowed fields remain externally owned through reclamation;
-    /// fresh init-thunk and state-clone incarnations leave this false. Separate
-    /// from `state_drop_consumed` so a successful clone registration can transfer
-    /// an implicit initial alias to owned without reviving consumed crash escrow.
-    /// Explicit external borrows cannot take that ownership-transfer path.
-    pub state_drop_borrowed: AtomicBool,
-
     /// The reply channel of the `ask` this actor's PARKED activation still
     /// owes, retained INDEPENDENTLY for the shutdown drain gate.
     ///
@@ -1386,46 +1349,6 @@ pub(crate) unsafe fn record_dispatch_state_drop_consumed(actor: *mut HewActor) {
         eprintln!("fatal: actor state-drop authority consumed by more than one crash escrow");
         std::process::abort();
     }
-}
-
-/// Mark a newly-created supervised incarnation as borrowing typed state from
-/// its persistent shallow-copy template.
-///
-/// # Safety
-///
-/// `actor` must remain live for the write and either be unpublished or already
-/// lack typed-drop authority. This must never revoke an owning incarnation's
-/// cleanup obligation. A published shallow child is protected by its roster.
-pub(crate) unsafe fn mark_state_drop_borrowed(actor: *mut HewActor) {
-    if actor.is_null() {
-        eprintln!("fatal: null actor while recording borrowed state provenance");
-        std::process::abort();
-    }
-    // SAFETY: caller keeps the non-owning actor incarnation live.
-    unsafe { &*actor }
-        .state_drop_borrowed
-        .store(true, Ordering::Release);
-}
-
-/// Transfer a shallow-template initial incarnation to independently-owned
-/// state after the supervisor successfully replaces its template with a deep
-/// clone. This changes provenance only; a concurrently consumed crash-escrow
-/// authority remains consumed in the separate atomic bit.
-///
-/// # Safety
-///
-/// `actor` must be the live child whose former template alias was just broken.
-/// Its fields must be eligible for ownership transfer, never explicitly borrowed
-/// from an external owner under the supervisor's borrowed-state contract.
-pub(crate) unsafe fn mark_state_drop_owned(actor: *mut HewActor) {
-    if actor.is_null() {
-        eprintln!("fatal: null actor while recording owned state provenance");
-        std::process::abort();
-    }
-    // SAFETY: caller guarantees the template no longer aliases actor state.
-    unsafe { &*actor }
-        .state_drop_borrowed
-        .store(false, Ordering::Release);
 }
 
 pub(crate) fn clear_suspended_cancel_token(actor: &HewActor) {

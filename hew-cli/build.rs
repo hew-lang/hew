@@ -170,7 +170,7 @@ fn build_renderer(module_name: &str, source_path: &str, exports: &[(&str, &str)]
             target_triple: Some(codegen_triple),
             opt_level: hew_codegen_rs::OptLevel::O2,
             emit_llvm: false,
-            address_sanitizer: false,
+            sanitizer: None,
             debug_source: None,
             link_freestanding_wasm: false,
             build_info: None,

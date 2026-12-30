@@ -107,7 +107,7 @@ fn hew_codegen_emit(
             target_triple: None,
             opt_level: OptLevel::O0,
             emit_llvm: true,
-            address_sanitizer: false,
+            sanitizer: None,
             debug_source,
             link_freestanding_wasm: false,
             build_info: None,

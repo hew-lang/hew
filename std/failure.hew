@@ -94,8 +94,7 @@ pub enum TrapKind {
 
 /// Recovery action returned by a `#[on(crash)]` hook.
 ///
-/// - `Restart`: apply the child's ordinary restart policy, budget and circuit
-///   breaker. A `temporary` child is not restarted.
+/// - `Restart`: apply the child's ordinary restart policy and budget. A `temporary` child is not restarted.
 /// - `Escalate`: transfer the failure to the parent supervisor instead of
 ///   restarting locally. At a top-level supervisor the tree fails: it stops,
 ///   the failure stays unrecovered, and the program is asked to shut down.

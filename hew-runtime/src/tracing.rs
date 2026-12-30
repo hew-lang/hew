@@ -88,7 +88,7 @@ pub const SPAN_STREAM_CLOSED: i32 = 12;
 // ── Supervisor lifecycle spans ─────────────────────────────────────────
 //
 // Emitted by `hew-runtime/src/supervisor/` at the core supervision
-// decision points so that restart/escalate/circuit/backoff policy is
+// decision points so that restart/escalate/backoff policy is
 // self-describing on the export surface without any programmer-written
 // observability. `actor_id` carries the supervisor's own actor id; the
 // per-event `msg_type` carries a decision-specific discriminator
@@ -100,15 +100,6 @@ pub const SPAN_STREAM_CLOSED: i32 = 12;
 pub const SPAN_SUPERVISOR_RESTART: i32 = 15;
 /// Supervisor escalated a failure to its parent supervisor.
 pub const SPAN_SUPERVISOR_ESCALATE: i32 = 16;
-/// Child circuit breaker transitioned `CLOSED`/`HALF_OPEN` → `OPEN` (restarts
-/// suppressed for the cooldown window).
-pub const SPAN_SUPERVISOR_CIRCUIT_OPEN: i32 = 17;
-/// Child circuit breaker transitioned `OPEN` → `HALF_OPEN` (one probe restart
-/// allowed).
-pub const SPAN_SUPERVISOR_CIRCUIT_HALF_OPEN: i32 = 18;
-/// Child circuit breaker transitioned `HALF_OPEN` → `CLOSED` (probe restart
-/// succeeded; normal restarts resume).
-pub const SPAN_SUPERVISOR_CIRCUIT_CLOSE: i32 = 19;
 /// Supervisor hit max-restart-intensity (`recent >= max_restarts`) and is
 /// stopping/escalating instead of restarting. `msg_type` carries the
 /// within-window restart count.
@@ -192,12 +183,6 @@ pub const EVENT_TYPE_NAMES: &[(i32, &str)] = &[
     (SPAN_STREAM_CLOSED, "stream_closed"),
     (SPAN_SUPERVISOR_RESTART, "supervisor_restart"),
     (SPAN_SUPERVISOR_ESCALATE, "supervisor_escalate"),
-    (SPAN_SUPERVISOR_CIRCUIT_OPEN, "supervisor_circuit_open"),
-    (
-        SPAN_SUPERVISOR_CIRCUIT_HALF_OPEN,
-        "supervisor_circuit_half_open",
-    ),
-    (SPAN_SUPERVISOR_CIRCUIT_CLOSE, "supervisor_circuit_close"),
     (SPAN_SUPERVISOR_MAX_RESTARTS, "supervisor_max_restarts"),
     (SPAN_SUPERVISOR_BACKOFF, "supervisor_backoff"),
     (SPAN_DELIVERY_REFUSED, "actor.delivery_refused"),
@@ -1111,8 +1096,8 @@ pub(crate) fn record_rc_survivors(
     );
 }
 
-/// Record a supervisor lifecycle decision (restart, escalate, circuit
-/// transition, max-restart-intensity, backoff) as a trace event on the same
+/// Record a supervisor lifecycle decision (restart, escalate,
+/// max-restart-intensity, backoff) as a trace event on the same
 /// ring buffer the export surface drains.
 ///
 /// Modelled on [`record_lifecycle_event`]: it is a read-only side effect that
@@ -1425,8 +1410,7 @@ pub(crate) fn system_context() -> HewTraceContext {
 ///
 /// Read-only side effect: no-op when tracing is disabled or no context slot is
 /// installed; never gates supervisor control flow.
-// KEEP(wasm32): three call sites in supervisor.rs, plus the
-// supervisor_trace_export_e2e integration test. Same cfg asymmetry as
+// KEEP(wasm32): called by the supervisor's dispatch. Same cfg asymmetry as
 // `record_supervisor_event`: the supervisor module is native-only, this module
 // is not.
 pub(crate) fn ensure_supervisor_trace_root() {
@@ -2149,9 +2133,6 @@ mod tests {
             SPAN_STREAM_CLOSED,
             SPAN_SUPERVISOR_RESTART,
             SPAN_SUPERVISOR_ESCALATE,
-            SPAN_SUPERVISOR_CIRCUIT_OPEN,
-            SPAN_SUPERVISOR_CIRCUIT_HALF_OPEN,
-            SPAN_SUPERVISOR_CIRCUIT_CLOSE,
             SPAN_SUPERVISOR_MAX_RESTARTS,
             SPAN_SUPERVISOR_BACKOFF,
             SPAN_DELIVERY_REFUSED,
@@ -2333,9 +2314,6 @@ mod tests {
         for code in [
             SPAN_SUPERVISOR_RESTART,
             SPAN_SUPERVISOR_ESCALATE,
-            SPAN_SUPERVISOR_CIRCUIT_OPEN,
-            SPAN_SUPERVISOR_CIRCUIT_HALF_OPEN,
-            SPAN_SUPERVISOR_CIRCUIT_CLOSE,
             SPAN_SUPERVISOR_MAX_RESTARTS,
             SPAN_SUPERVISOR_BACKOFF,
         ] {

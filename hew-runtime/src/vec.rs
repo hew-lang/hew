@@ -32,7 +32,7 @@ use core::ffi::c_void;
 use core::ptr;
 use hew_cabi::string::HewString;
 use std::alloc::{alloc, dealloc, realloc, Layout};
-use std::sync::atomic::{fence, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(all(kani, hew_protocol_host))]
 #[path = "../../proofs/runtime_protocols/src/vector.rs"]
@@ -1194,7 +1194,9 @@ pub(crate) unsafe fn last_vector(v: *mut HewVec) -> bool {
             .filter(|_| !hew_vec_is_unique(v))
             .map(|owner| crate::owned_value_budget::prepare_shared_vector_release(owner, v));
         if (*v).owners.fetch_sub(1, Ordering::Release) == 1 {
-            fence(Ordering::Acquire);
+            // Every other owner's use happens before the teardown. This is a
+            // load and not a fence, which ThreadSanitizer does not model.
+            (*v).owners.load(Ordering::Acquire);
             return true;
         }
         if let Some(release) = release {
@@ -4323,6 +4325,8 @@ mod vec_owned_tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn supervised_actor_oob_set_move_release_with_resumable_destructor_cleans_up_and_restarts() {
+        use crate::supervisor::test_tree::{child_constructor, role, spawn_tree};
+        use crate::supervisor::{RESTART_PERMANENT, ROLE_KIND_ACTOR, STRATEGY_ONE_FOR_ONE};
         unsafe extern "C-unwind" fn oob_child_dispatch(
             _ctx: *mut crate::execution_context::HewExecutionContext,
             _state: *mut c_void,
@@ -4351,38 +4355,18 @@ mod vec_owned_tests {
         let _guard = reset_counters();
         RESUMABLE_TEST_POLLS.store(0, Ordering::SeqCst);
 
-        // SAFETY: `hew_supervisor_new` initializes a valid supervisor handle.
-        let sup = unsafe {
-            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 3, 60)
-        };
-        assert!(!sup.is_null());
-
-        let spec = crate::supervisor::HewChildSpec {
-            name: ptr::null(),
-            init_state: ptr::null_mut(),
-            init_state_size: 0,
-            dispatch: Some(oob_child_dispatch),
-            restart_policy: crate::supervisor::RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: crate::internal::types::HewOverflowPolicy::DropNew as i32,
-            coalesce_match_fn: None,
-            coalesce_fallback: crate::internal::types::HewOverflowPolicy::DropNew as i32,
-            message_drop_fn: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: ptr::null_mut(),
-            config_size: 0,
-            sys_dispatch: None,
-        };
-        // SAFETY: `sup` and `spec` remain valid until `hew_supervisor_stop`.
+        child_constructor!(
+            spawn_oob,
+            crate::actor::hew_actor_spawn(ptr::null_mut(), 0, Some(oob_child_dispatch))
+        );
+        // SAFETY: the test owns the tree until `hew_supervisor_stop`.
         unsafe {
-            assert_eq!(
-                crate::supervisor::hew_supervisor_add_child_spec(sup, &raw const spec),
-                0
+            let sup = spawn_tree(
+                STRATEGY_ONE_FOR_ONE,
+                3,
+                &[role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_oob)],
             );
-            assert_eq!(crate::supervisor::hew_supervisor_start(sup), 0);
-            let child = crate::supervisor::hew_supervisor_get_child(sup, 0);
+            let child = crate::supervisor::hew_supervisor_child_get(sup, 0).handle;
             assert!(!child.is_null());
             (*child).native = Some(crate::actor_native::NativeActor::default());
             let initial_child_id = (*child).id;
@@ -4409,7 +4393,7 @@ mod vec_owned_tests {
             let sup_actor = (*sup).self_actor();
             assert!(!sup_actor.is_null());
             run_next(sup_actor);
-            let restarted = crate::supervisor::hew_supervisor_get_child(sup, 0);
+            let restarted = crate::supervisor::hew_supervisor_child_get(sup, 0).handle;
             assert!(!restarted.is_null());
             assert_ne!((*restarted).id, initial_child_id);
             crate::supervisor::hew_supervisor_stop(sup);

@@ -24,6 +24,7 @@ mod managed_storage;
 mod model;
 mod optimize;
 mod ownership;
+mod parallel;
 mod projection;
 mod resource;
 mod supervisor;
@@ -93,6 +94,7 @@ pub use ownership::{
     PlaceOrigin, SnapshotDecision, StringLiteralId, SuspendKind, TaskScopeId, TaskScopeJoinMode,
     TrapKind,
 };
+pub use parallel::{map_functions, COMPILER_STACK_SIZE};
 pub use projection::{place_plan, AggregateProjection, AggregateProjectionStep, PlacePlan};
 pub use resource::{
     offload_result, semantic_release_dependencies, ExternSignature, ReleaseGraph,

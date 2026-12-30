@@ -6,10 +6,10 @@
 //! Observe's hot cumulative counters are routed through the observe tier and
 //! only counted when `HEW_OBSERVE` enables them.
 //!
-//! The allocator path takes no shared atomic read-modify-write. Every
-//! scheduler worker owns one counter shard and updates it with a plain load
-//! and store, which no other thread writes; threads that are not workers share
-//! shard 0 through atomic adds. Readers sum the shards in use.
+//! Each scheduler worker owns one counter shard and updates it with a plain
+//! load and store. Other threads spread their atomic adds across shared
+//! shards so parallel hosts such as the compiler can allocate concurrently.
+//! Readers sum the shards in use.
 //!
 //! Peak is sampled whenever a shard's cumulative allocated bytes cross a
 //! [`PEAK_SAMPLE_BYTES`] boundary and on every read, so it never exceeds the
@@ -38,8 +38,26 @@ static PEAK_BYTES_LIVE: AtomicU64 = AtomicU64::new(0);
 const PEAK_SAMPLE_BYTES: u64 = 64 * 1024;
 
 // Fixed storage survives thread exit and never allocates on the allocator path.
-// Workers use the observe shard identity; non-worker threads share shard 0.
-const SHARED_SHARD: usize = 0;
+// Replace observe's shared slot with a bounded set of cache lines. A thread
+// picks one once, without allocating or registering a destructor. Reuse after
+// wraparound is safe because these counters always use atomic adds.
+const SHARED_SHARDS: usize = if cfg!(target_arch = "wasm32") { 1 } else { 32 };
+const COUNTER_COUNT: usize = SHARED_SHARDS + SHARD_COUNT - 1;
+
+#[cfg(target_arch = "wasm32")]
+const fn shared_index() -> usize {
+    0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_index() -> usize {
+    use std::sync::atomic::AtomicUsize;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static INDEX: usize = NEXT.fetch_add(1, Ordering::Relaxed) % SHARED_SHARDS;
+    }
+    INDEX.with(|&index| index)
+}
 
 #[repr(align(128))]
 struct CumulativeCounters {
@@ -60,8 +78,8 @@ impl CumulativeCounters {
     }
 }
 
-static CUMULATIVE: [CumulativeCounters; SHARD_COUNT] =
-    [const { CumulativeCounters::new() }; SHARD_COUNT];
+static CUMULATIVE: [CumulativeCounters; COUNTER_COUNT] =
+    [const { CumulativeCounters::new() }; COUNTER_COUNT];
 
 /// The calling thread's shard and whether this thread is its only writer.
 struct ShardWriter {
@@ -73,9 +91,14 @@ impl ShardWriter {
     #[inline]
     fn current() -> Self {
         let shard = crate::observe::current_shard();
+        let index = if shard == 0 {
+            shared_index()
+        } else {
+            SHARED_SHARDS + shard - 1
+        };
         Self {
-            counters: &CUMULATIVE[shard],
-            owned: shard != SHARED_SHARD,
+            counters: &CUMULATIVE[index],
+            owned: shard != 0,
         }
     }
 
@@ -111,7 +134,7 @@ impl ShardWriter {
 }
 
 fn shard_sum(counter: impl Fn(&CumulativeCounters) -> &AtomicU64) -> u64 {
-    CUMULATIVE[..crate::observe::shards_in_use()]
+    CUMULATIVE[..SHARED_SHARDS + crate::observe::shards_in_use() - 1]
         .iter()
         .fold(0_u64, |total, counters| {
             total.wrapping_add(counter(counters).load(Ordering::Relaxed))
@@ -419,11 +442,13 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn counts_survive_thread_exit_and_cross_thread_deallocation() {
+        // More threads than shared shards exercise reuse after thread exit.
+        const THREADS: u64 = 40;
         let _guard = crate::runtime_test_guard();
         let before = snapshot();
         let layout = Layout::from_size_align(64, 8).unwrap();
         let mut threads = Vec::new();
-        for _ in 0..8 {
+        for _ in 0..THREADS {
             // SAFETY: layout is valid; every successful allocation is freed
             // exactly once on another thread with the same layout.
             let ptr = unsafe { ProfilingAllocator.alloc(layout) };
@@ -448,9 +473,9 @@ mod tests {
             .flat_map(|thread| thread.join().unwrap())
             .collect::<Vec<_>>();
         let retained = snapshot();
-        assert_eq!(retained.alloc_count - before.alloc_count, 8 * 33);
-        assert_eq!(retained.dealloc_count - before.dealloc_count, 8);
-        assert_eq!(retained.bytes_live - before.bytes_live, 8 * 32 * 64);
+        assert_eq!(retained.alloc_count - before.alloc_count, THREADS * 33);
+        assert_eq!(retained.dealloc_count - before.dealloc_count, THREADS);
+        assert_eq!(retained.bytes_live - before.bytes_live, THREADS * 32 * 64);
         assert!(retained.peak_bytes_live >= retained.bytes_live);
         for address in allocations {
             // SAFETY: each address is a live allocation transferred from a
@@ -458,10 +483,13 @@ mod tests {
             unsafe { ProfilingAllocator.dealloc(address as *mut u8, layout) };
         }
         let after = snapshot();
-        assert_eq!(after.alloc_count - before.alloc_count, 8 * 33);
-        assert_eq!(after.dealloc_count - before.dealloc_count, 8 * 33);
-        assert_eq!(after.bytes_allocated - before.bytes_allocated, 8 * 33 * 64);
-        assert_eq!(after.bytes_freed - before.bytes_freed, 8 * 33 * 64);
+        assert_eq!(after.alloc_count - before.alloc_count, THREADS * 33);
+        assert_eq!(after.dealloc_count - before.dealloc_count, THREADS * 33);
+        assert_eq!(
+            after.bytes_allocated - before.bytes_allocated,
+            THREADS * 33 * 64
+        );
+        assert_eq!(after.bytes_freed - before.bytes_freed, THREADS * 33 * 64);
         assert_eq!(after.bytes_live, before.bytes_live);
         assert!(after.peak_bytes_live >= retained.peak_bytes_live);
     }

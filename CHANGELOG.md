@@ -11,6 +11,8 @@
 - An actor with a heap limit no longer crashes with `HeapExceeded` far below
   that limit when a value from another actor arrives at an address the actor
   has just freed, as while it grows a vector.
+- `hew eval` writes everything a line printed before it answers the next line
+  or ends. On a busy machine the output of the last line could be lost.
 - A crash asked for from another thread, such as a call refused by the
   receiver's `#[max_heap]`, is no longer lost when the actor is just becoming
   idle. It was recorded as a clean stop: nothing reported it, and a program

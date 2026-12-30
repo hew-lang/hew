@@ -181,7 +181,7 @@ fn reply_table_fail_all_wakes_all_pending() {
     let (id_a, pending_a) = reply_table().register(key_a);
     let (id_b, pending_b) = reply_table().register(key_b);
 
-    ReplyRoutingTable::fail_taken(reply_table().take_all());
+    ReplyRoutingTable::fail_taken(reply_table().take_for_manager(ptr::without_provenance(55)));
 
     for (id, pending) in [(id_a, &pending_a), (id_b, &pending_b)] {
         let guard = pending
@@ -777,8 +777,9 @@ fn reply_table_fail_all_wakes_waiter() {
         conn_mgr: 1,
         conn_id: 17,
     });
-    let outcome =
-        wait_for_table_reply(&pending, || ReplyRoutingTable::fail_taken(table.take_all()));
+    let outcome = wait_for_table_reply(&pending, || {
+        ReplyRoutingTable::fail_taken(table.take_for_manager(ptr::without_provenance(1)));
+    });
     assert_eq!(outcome.status, ReplyStatus::Failed);
     assert!(outcome.data.is_empty());
 }

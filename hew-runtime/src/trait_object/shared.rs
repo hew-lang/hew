@@ -82,9 +82,7 @@ impl HewTraitObject {
             }
             let mut permits = if let Some(owner) = current_owner() {
                 let width = budget::visit::slot_bytes(layout)?;
-                let backing = owner
-                    .prepare_backing_change(None, width, false)
-                    .map_err(|_| HEAP_EXCEEDED)?;
+                let backing = owner.reserve_new(width).map_err(|_| HEAP_EXCEEDED)?;
                 Some((backing, owner.reserve_clone(layout, self.data.cast())?))
             } else {
                 None
@@ -113,7 +111,10 @@ impl HewTraitObject {
                     fresh.free_storage(false);
                     return Err(status);
                 }
-                backing.commit(shared_base(data, table) as usize);
+                backing.commit(&[budget::ManagedStorage {
+                    identity: shared_base(data, table) as usize,
+                    bytes: budget::visit::slot_bytes(layout).expect("charged box"),
+                }]);
             }
             crate::observe::record_dyn_detach(table.size_of);
             Ok(fresh)

@@ -83,6 +83,26 @@ fn file_input_publishes_module_api() {
     assert!(module.contains("Adds numbers."), "module: {module}");
 }
 
+#[test]
+fn a_directory_leaves_out_its_test_files() {
+    let dir = support::tempdir();
+    assert_success(
+        &support::run_hew_in(dir.path(), &["new", "app"]),
+        "expected a new project",
+    );
+    let package = dir.path().join("app");
+
+    let output = support::run_hew_in(&package, &["doc"]);
+
+    assert_success(&output, "expected docs for the package");
+    let out = package.join("doc");
+    assert!(out.join("app.main.html").is_file(), "missing app.main.html");
+    assert!(
+        !out.join("app.main_test.html").exists(),
+        "documented a test"
+    );
+}
+
 /// Directory input should recurse through `.hew` files and use directory-qualified module names.
 #[test]
 fn directory_input_recurses_and_uses_directory_module_names() {

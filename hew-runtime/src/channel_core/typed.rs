@@ -352,13 +352,12 @@ impl TypedWrite {
             let Some(bytes) = old.checked_add(width) else {
                 return Err(self.refuse(owner));
             };
-            match owner.prepare_backing_change(
-                Some(ManagedStorage {
+            match owner.prepare_in_place_change(
+                ManagedStorage {
                     identity: Arc::as_ptr(&self.core) as usize,
                     bytes: old,
-                }),
+                },
                 bytes,
-                true,
             ) {
                 Ok(backing) => self.backing = Some(backing),
                 Err(_) => return Err(self.refuse(owner)),
@@ -594,13 +593,12 @@ impl WatchRead {
         if let Some(owner) = owner {
             let identity = Arc::as_ptr(&self.core) as usize;
             owner
-                .prepare_backing_change(
-                    Some(ManagedStorage {
+                .prepare_in_place_change(
+                    ManagedStorage {
                         identity,
                         bytes: old,
-                    }),
+                    },
                     old - width,
-                    true,
                 )
                 .expect("refund the claimed state slot")
                 .commit(identity);

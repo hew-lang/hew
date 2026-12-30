@@ -916,3 +916,60 @@ fn stream_release_follows_the_reader_and_excludes_a_pending_read() {
     ready(next);
     assert!(!source.pend(&mut Edge::ask(next)));
 }
+
+/// A crash asked for by another thread withdraws the wait of the turn it is
+/// about to cancel. A wait of cleanup outlasts it, and a published crash cuts
+/// nothing short: a cycle through either is still found.
+#[test]
+fn a_crash_withdraws_only_the_wait_it_cancels() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Crash {
+        BeforeTheWait,
+        AfterTheWait,
+        Published,
+    }
+    for crash in [Crash::BeforeTheWait, Crash::AfterTheWait, Crash::Published] {
+        for cancelled in [false, true] {
+            let actors = Actors::install(2);
+            let (a, b) = (actors.incarnation(0), actors.incarnation(1));
+            let (x, y) = (actors.handler(0), actors.handler(1));
+            // SAFETY: the fixture keeps the actor and `x`'s state live, and
+            // drives both on this thread.
+            let actor = unsafe { &*actors.tracked[0].ptr() };
+            actor
+                .checked_invocation
+                .store(x.state.cast(), Ordering::Release);
+            if cancelled {
+                // SAFETY: as above.
+                unsafe { crate::coro_state::hew_coro_state_cancel(x.state) };
+            }
+            let request = || {
+                assert_eq!(
+                    actor.external_trap.request(200),
+                    crate::actor::TrapRequest::Accepted
+                );
+                withdraw_for_crash(actor);
+            };
+            let mut first = Edge::ask(b);
+            let mut second = Edge::ask(a);
+            if crash != Crash::AfterTheWait {
+                request();
+            }
+            if crash == Crash::Published {
+                assert_eq!(actor.external_trap.take(), Some(200));
+            }
+            assert!(!x.pend(&mut first));
+            if crash == Crash::AfterTheWait {
+                request();
+            }
+            assert_eq!(
+                y.pend(&mut second),
+                cancelled || crash == Crash::Published,
+                "{crash:?}, cancelled: {cancelled}"
+            );
+            actor
+                .checked_invocation
+                .store(ptr::null_mut(), Ordering::Release);
+        }
+    }
+}

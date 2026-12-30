@@ -1,4 +1,4 @@
-# FreeBSD x86_64 build and test suites, run by freebsd.yml (nightly) and
+# FreeBSD x86_64 build and test suites, run by freebsd.yml (weekly) and
 # release-gate.yml, so the two cannot partition the work differently.
 #
 # One guest builds the compiler and another the test programs, and every
@@ -81,11 +81,9 @@ jobs:
         # equal to the number of entries for that suite. nextest numbers its
         # partitions from 1, core acceptance from 0.
         include:
-          - { suite: nextest, shard: 1, shards: 5 }
-          - { suite: nextest, shard: 2, shards: 5 }
-          - { suite: nextest, shard: 3, shards: 5 }
-          - { suite: nextest, shard: 4, shards: 5 }
-          - { suite: nextest, shard: 5, shards: 5 }
+          - { suite: nextest, shard: 1, shards: 3 }
+          - { suite: nextest, shard: 2, shards: 3 }
+          - { suite: nextest, shard: 3, shards: 3 }
           - { suite: acceptance, shard: 0, shards: 3 }
           - { suite: acceptance, shard: 1, shards: 3 }
           - { suite: acceptance, shard: 2, shards: 3 }

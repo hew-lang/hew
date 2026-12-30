@@ -415,7 +415,7 @@ thread_local! {
     unsafe(naked)
 )]
 pub unsafe extern "C" fn hew_stackful_wait(state: *mut HewCoroState) {
-    super::with_caller!(wait, state)
+    super::with_caller!(wait, state);
 }
 
 unsafe extern "C" fn wait(state: *mut HewCoroState, frame: usize, returns_to: usize) {

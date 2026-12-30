@@ -1100,3 +1100,20 @@ fn synthetic_stream_prelude_does_not_expose_qualified_module_bindings() {
         );
     }
 }
+
+#[test]
+fn rename_in_a_struct_consumer_keeps_fresh_root_identities() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("batch.hew");
+    let label = file.to_str().unwrap();
+    let mut options = test_options();
+    let original = "type Batch { names: Vec<string>; } fn ready(batch: Batch) -> bool { batch.names.len() > 0 } fn main() { let b = Batch { names: [\"A\"] }; println(ready(b)); }";
+    options.documents.insert(file.clone(), original);
+    let mut batch = SourceAnalysisBatch::new(options.clone());
+    assert_equivalent(original, label, &options, &mut batch);
+    let renamed = original.replace("ready", "has_names");
+    options.documents.insert(file.clone(), renamed.clone());
+    let mut edited = batch.for_edits(options.documents.clone());
+    assert_equivalent(&renamed, label, &options, &mut edited);
+    assert_eq!(edited.dependency_cache_hits(), 1);
+}

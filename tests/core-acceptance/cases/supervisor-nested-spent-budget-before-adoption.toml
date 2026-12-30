@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-nested-spent-budget-before-adoption"
+intent = "A child of a nested supervisor whose restart budget is spent reads as restarting before the parent has adopted that supervisor, as it does afterwards."
+source = "cases/supervisor-nested-spent-budget-before-adoption.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "Restarting: the supervised destination role is restarting\nthe parent gave up\n"
+exit = 0

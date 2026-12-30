@@ -6,7 +6,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -93,7 +93,7 @@ fn append_supervisor_rows(
     }
 
     // SAFETY: copy non-roster scalars from the live allocation.
-    let (self_actor, strategy) = unsafe { ((*sup).self_actor, (*sup).strategy) };
+    let (self_actor, strategy) = unsafe { ((*sup).self_actor(), (*sup).strategy) };
     // SAFETY: the supervisor pin retains its self actor.
     let owner = unsafe { self_actor.as_ref() }.map(crate::profiler::actor_registry::actor_identity);
     let self_serial = crate::pid::hew_pid_serial(owner.as_ref().map_or(0, |actor| actor.actor_id));
@@ -205,7 +205,7 @@ fn append_restart_rows(rows: &mut Vec<(String, String, u64)>, sup: *mut HewSuper
     }
 
     // SAFETY: copy the self-actor pointer from the live allocation.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     let self_actor_id = if self_actor.is_null() {
         0
     } else {
@@ -913,7 +913,7 @@ fn signal_group_restart(supervisor: crate::lifetime::local_handles::HewLocalPidI
     };
     let sup = pin.supervisor();
     // SAFETY: the pin protects the self actor through mailbox admission.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     if self_actor.is_null() {
         return;
     }
@@ -988,7 +988,7 @@ pub(crate) fn describe_supervisors(emit: &mut dyn FnMut(String)) {
         let label = lifecycle::supervisor_label(sup);
         let mut out = String::new();
         // SAFETY: the pin keeps the supervisor and its self actor live.
-        let self_actor = unsafe { (*sup).self_actor };
+        let self_actor = unsafe { (*sup).self_actor() };
         if !self_actor.is_null() {
             // SAFETY: the pin keeps the self actor and its mailbox live.
             unsafe {
@@ -1333,7 +1333,7 @@ unsafe fn admit_child_event(sup: *mut HewSupervisor, event: ConstructionEvent) -
     }
     // Construction publishes self_actor before its release of constructing.
     // SAFETY: the caller retains the parent and its child-notification target.
-    let target = unsafe { (*sup).self_actor };
+    let target = unsafe { (*sup).self_actor() };
     if target.is_null() {
         return false;
     }
@@ -1582,6 +1582,9 @@ pub struct HewSupervisor {
     /// Private native construction permits calls through already started roles.
     /// This does not make the supervisor running for lifecycle observations.
     constructing: AtomicBool,
+    /// Whether the body of a nested role made this supervisor, for the parent
+    /// that ran it to adopt.
+    built_in_nested_body: bool,
     /// Wait-free cancellation observation for public/hot read paths. The
     /// restart-timer control mirrors this state under its mutex only for timer
     /// wakeup and raw-borrow exclusion.
@@ -1594,16 +1597,18 @@ pub struct HewSupervisor {
     /// supervisor access is complete; teardown cancels/wakes the control and
     /// waits for every lease to drain before reclaiming this allocation.
     restart_timers: Arc<RestartTimerControl>,
-    self_actor: *mut HewActor,
+    /// Published once, by a start whose children may already be running.
+    self_actor: AtomicPtr<HewActor>,
     /// Owns every mutable roster collection and its related count/config state.
     /// Any raw template read is converted to an owned restart snapshot while
     /// this lock is held; no spec-owned pointer crosses the guard boundary.
     roster: Mutex<SupervisorRoster>,
 
     /// Parent supervisor (set by `hew_supervisor_add_child_supervisor`).
-    parent: *mut HewSupervisor,
+    /// Children run, and read it, before the adoption that names it.
+    parent: AtomicPtr<HewSupervisor>,
     /// Index of this supervisor in parent's `child_supervisors` vec.
-    index_in_parent: usize,
+    index_in_parent: AtomicUsize,
     /// Whether the role this supervisor holds in its parent is `temporary`,
     /// recorded when the parent adopts it so that a ruling made while the
     /// parent detaches or tears down the subtree never reads the parent.
@@ -1620,12 +1625,43 @@ pub struct HewSupervisor {
     book: Arc<role_book::RoleBook>,
 }
 
-#[cfg(test)]
 impl HewSupervisor {
     pub(crate) fn self_actor(&self) -> *mut HewActor {
-        self.self_actor
+        self.self_actor.load(Ordering::Acquire)
     }
 
+    fn set_self_actor(&self, actor: *mut HewActor) {
+        self.self_actor.store(actor, Ordering::Release);
+    }
+
+    fn parent(&self) -> *mut HewSupervisor {
+        self.parent.load(Ordering::Acquire)
+    }
+
+    fn set_parent(&self, parent: *mut HewSupervisor) {
+        self.parent.store(parent, Ordering::Release);
+    }
+
+    /// The role this supervisor holds in its parent. Read the parent first.
+    fn index_in_parent(&self) -> usize {
+        self.index_in_parent.load(Ordering::Acquire)
+    }
+
+    /// Whether a parent is still to adopt this supervisor, which until then
+    /// looks like a root: a nested role's body is constructing it, or its own actor
+    /// is held for the adoption. Read [`parent`](Self::parent) after this
+    /// says no.
+    fn awaits_adoption(&self) -> bool {
+        // SAFETY: a live supervisor owns its published actor.
+        match unsafe { self.self_actor().as_ref() } {
+            None => self.built_in_nested_body,
+            Some(actor) => {
+                actor.actor_state.load(Ordering::Acquire) == HewActorState::Constructing as i32
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn token(&self) -> crate::lifetime::local_handles::HewLocalPidId {
         self.local_pid_id
     }
@@ -2421,7 +2457,7 @@ fn record_restart(history: &mut restart_history::RestartHistory, max_restarts: u
 /// only to tag emitted supervisor lifecycle events.
 fn supervisor_actor_id(sup: *mut HewSupervisor) -> u64 {
     // SAFETY: callers keep the supervisor live for this scalar read.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     if self_actor.is_null() {
         0
     } else {
@@ -2448,7 +2484,7 @@ fn supervisor_actor_id(sup: *mut HewSupervisor) -> u64 {
 fn escalate_to_parent(sup: *mut HewSupervisor, record: FaultRecord) -> bool {
     // SAFETY: caller guarantees the child and its non-null parent edge remain
     // live through this synchronous notification; copy only scalar fields.
-    let (parent, index_in_parent) = unsafe { ((*sup).parent, (*sup).index_in_parent) };
+    let (parent, index_in_parent) = unsafe { ((*sup).parent(), (*sup).index_in_parent()) };
     let Ok(supervisor_index) = u32::try_from(index_in_parent) else {
         eprintln!(
             "[supervisor] refusing to escalate: child-supervisor index {index_in_parent} exceeds u32"
@@ -2644,7 +2680,7 @@ struct RestartWheelTimer {
 fn send_delayed_restart(sup: *mut HewSupervisor, child_identity: u64, arming: u64) -> bool {
     // SAFETY: the caller's supervisor pin keeps `sup` live.
     unsafe {
-        let self_actor = (*sup).self_actor;
+        let self_actor = (*sup).self_actor();
         if (*sup).cancelled.load(Ordering::Acquire)
             || (*sup).running.load(Ordering::Acquire) == 0
             || self_actor.is_null()
@@ -3116,7 +3152,7 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     // this stopping supervisor can no longer rule on, a pending restart's
     // among them, joins the escalation.
     // SAFETY: callers keep the allocation live for these scalar reads.
-    if unsafe { !(*sup).parent.is_null() } {
+    if unsafe { !(*sup).parent().is_null() } {
         // SAFETY: as above.
         crate::exit_status::hand_over_subtree(unsafe { (*sup).local_pid_id }, record);
     }
@@ -3133,7 +3169,7 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
     unsafe { (*sup).running.store(0, Ordering::Release) };
     notify_restart(sup);
     // SAFETY: callers keep the supervisor allocation live through escalation.
-    if unsafe { (*sup).parent.is_null() } {
+    if unsafe { (*sup).parent().is_null() } {
         // A supervisor detached from a `temporary` role is stopped by the
         // parent that detached it, and its give-up was declared: it neither
         // stops itself nor fails the program.
@@ -3198,8 +3234,9 @@ pub(super) unsafe fn adopt_nested_edge(
         (*child)
             .holds_temporary_role
             .store(temporary, Ordering::Release);
-        (*child).parent = parent;
-        (*child).index_in_parent = index;
+        // The index is in place before the parent that gives it a meaning.
+        (*child).index_in_parent.store(index, Ordering::Release);
+        (*child).set_parent(parent);
     }
 }
 

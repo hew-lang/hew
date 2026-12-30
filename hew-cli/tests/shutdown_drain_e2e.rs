@@ -1498,7 +1498,7 @@ fn main() {
             stdout,
             [
                 "READY",
-                "BARE:NodeNotRunning: the local node is not running or is shutting down",
+                "BARE:NodeNotRunning: this program is shutting down, or its node is not running",
                 "REJECT:LocalShutdown: the local node is shutting down before the send could complete",
                 "MAILBOX:LocalShutdown: the local node is shutting down before the send could complete",
             ],
@@ -2408,7 +2408,7 @@ fn main() {
             stdout,
             [
                 "READY",
-                "DEFAULT:NodeNotRunning: the local node is not running or is shutting down"
+                "DEFAULT:NodeNotRunning: this program is shutting down, or its node is not running"
             ],
             "O{opt_level} {stderr}"
         );

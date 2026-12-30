@@ -1328,14 +1328,14 @@ pub struct HewActor {
     /// for an actor built through the raw spawn API.
     pub(crate) native: Option<crate::actor_native::NativeActor>,
     /// An externally requested crash deferred until a parked checked turn has
-    /// drained its coroutine-owned state. Zero means no deferred terminal.
+    /// drained its coroutine-owned state.
     ///
     /// A parked checked turn cannot be made terminal in place: its invocation
     /// owns lexical cleanup and the actor state borrow until cooperative
     /// cancellation completes. The first external trap records its code here,
     /// requests cancellation, and the resumed activation publishes `Crashed`
     /// only after it has cleared [`Self::checked_invocation`].
-    pub pending_external_trap_code: AtomicI32,
+    pub external_trap: ExternalTrap,
     /// Per-actor parse/FFI last-error slots (lazy; zero heap allocation until
     /// an error is recorded). Appended at the tail so codegen-mirrored offsets
     /// (`id`, `state`) remain fixed.
@@ -1569,9 +1569,19 @@ pub(crate) fn is_actor_live_with_id(actor_id: u64, expected: *mut HewActor) -> b
 /// Stable runtime actor identifier.
 pub type ActorId = u64;
 
+/// The primitives the external trap slot is built from; the Loom models
+/// compile the same slot against Loom's.
+mod sync {
+    pub(super) use std::sync::atomic::{AtomicI32, Ordering};
+}
+
+mod external_trap;
 mod free;
 mod send;
 mod spawn;
+
+pub use external_trap::ExternalTrap;
+pub(crate) use external_trap::{end_cleanly, CleanEnd, TrapRequest};
 
 pub use free::*;
 pub use send::*;
@@ -1588,6 +1598,9 @@ pub mod composition_test_support;
 mod tests;
 #[cfg(all(test, target_arch = "wasm32"))]
 mod wasm_tests;
+// Neither Miri nor TSan can follow Loom's stack switching.
+#[cfg(all(test, not(miri), not(hew_tsan), not(target_arch = "wasm32")))]
+mod external_trap_loom;
 
 /// Take this thread's last ask error, for a turn about to park.
 pub(crate) fn take_ask_error_for_park() -> i32 {

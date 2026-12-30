@@ -40,10 +40,21 @@ fn run_eval_with_stdin(args: &[&str], input: &str) -> Output {
 
 #[track_caller]
 fn assert_prompt_stdout(output: &Output, check: impl FnOnce(&str) -> bool) {
-    assert!(
-        output.status.success(),
-        "prompt exited with {:?}\n{}",
+    assert_prompt(output, 0, check);
+}
+
+/// As `assert_prompt_stdout`, for a session in which a line failed.
+#[track_caller]
+fn assert_failed_prompt_stdout(output: &Output, check: impl FnOnce(&str) -> bool) {
+    assert_prompt(output, 1, check);
+}
+
+#[track_caller]
+fn assert_prompt(output: &Output, status: i32, check: impl FnOnce(&str) -> bool) {
+    assert_eq!(
         output.status.code(),
+        Some(status),
+        "{}",
         support::describe_output(output),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -660,7 +671,7 @@ fn repl_surfaces_runtime_stderr_and_continues() {
     let output = run_eval_with_stdin(&["eval"], "panic(\"eval stderr\")\n1 + 1\n:quit\n");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_prompt_stdout(&output, |stdout| stdout.contains("2\n"));
+    assert_failed_prompt_stdout(&output, |stdout| stdout.contains("2\n"));
     assert!(stderr.contains("eval stderr"), "stderr: {stderr}");
 }
 
@@ -740,7 +751,7 @@ fn repl_displays_typed_generator_description() {
 fn repl_type_command_surfaces_diagnostic_when_no_type_info() {
     let output = run_eval_with_stdin(&["eval"], ":type None\n:quit\n");
 
-    assert_prompt_stdout(&output, str::is_empty);
+    assert_failed_prompt_stdout(&output, str::is_empty);
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
@@ -854,8 +865,9 @@ fn eval_repl_timeout_is_reported_and_quit_still_works() {
         "scope {\n    loop {\n        println(\"tick\");\n        sleep(10ms);\n    }\n}\n:quit\n",
     );
 
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -884,8 +896,9 @@ fn eval_repl_continues_balanced_incomplete_expression() {
 fn eval_repl_reports_balanced_invalid_input_without_waiting() {
     let output = run_eval_with_stdin(&["eval"], "1 + )\n:quit\n");
 
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -1049,8 +1062,9 @@ fn eval_inline_expression_type_errors_render_user_input() {
 fn eval_repl_statement_type_errors_render_user_input() {
     let output = run_eval_with_stdin(&["eval"], "let x: i64 = \"oops\";\n:quit\n");
 
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -1074,8 +1088,9 @@ fn eval_repl_statement_type_errors_render_user_input() {
 fn eval_repl_expression_type_errors_render_user_input() {
     let output = run_eval_with_stdin(&["eval"], "1 + \"x\"\n:quit\n");
 
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -1141,8 +1156,9 @@ fn eval_repl_load_parse_errors_render_cli_diagnostics() {
 
     let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
 
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -1165,8 +1181,9 @@ fn eval_repl_load_non_root_type_errors_render_imported_filename() {
 
     let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
 
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
@@ -3137,7 +3154,7 @@ fn eval_repl_recovers_after_worker_trap_and_type_error() {
         &["eval", "--quiet"],
         "{ let zero = 0; 1 / zero }\nlet bad: i64 = \"oops\";\n6 * 7\n:quit\n",
     );
-    assert_prompt_stdout(&output, |stdout| stdout == "42\n");
+    assert_failed_prompt_stdout(&output, |stdout| stdout == "42\n");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
         stderr.contains("DivideByZero"),
@@ -3169,13 +3186,49 @@ fn eval_aot_timeout_stops_worker_and_allows_next_submission() {
         b"for i in 0..1000000000000 { }\n6 * 7\n:quit\n",
     )
     .unwrap_or_else(|error| panic!("{error}"));
-    assert_prompt_stdout(&output, |stdout| stdout == "42\n");
+    assert_failed_prompt_stdout(&output, |stdout| stdout == "42\n");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert_eq!(
-        stderr.trim(),
-        "error: evaluation timed out after 1s",
-        "expected exactly one worker timeout and no error from the next submission"
+    // Where the prompt keeps no values, a note about that follows the error.
+    assert!(
+        stderr.starts_with("error: evaluation timed out after 1s\n")
+            && stderr.matches("error:").count() == 1,
+        "expected exactly one worker timeout and no error from the next submission: {stderr}"
     );
+}
+
+/// The line prints more than a pipe holds, and nobody reads it until the
+/// prompt has had every chance to end. It has to wait for its last output.
+#[cfg(unix)]
+#[test]
+fn prompt_writes_everything_a_line_printed_before_it_ends() {
+    use std::io::{Read as _, Write as _};
+    const PRINTED: usize = 500_000;
+
+    require_codegen();
+    let mut child = Command::new(hew_binary())
+        .args(["eval", "--quiet"])
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("println(\"x\".repeat({PRINTED}))\n:quit\n").as_bytes())
+        .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let mut first = [0];
+    output.read_exact(&mut first).unwrap();
+    let unread_until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while std::time::Instant::now() < unread_until && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut rest = Vec::new();
+    output.read_to_end(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(rest.len(), PRINTED, "all but the first byte, and a newline");
 }
 
 #[test]

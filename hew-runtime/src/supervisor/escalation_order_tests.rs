@@ -17,8 +17,6 @@
 //! while it reads the supervisors of an armed restart, and past the call, as
 //! a set member's start holds its reservation.
 
-use std::sync::atomic::AtomicUsize;
-
 use super::order_hooks::{self as order, Point};
 use super::*;
 use crate::coro_state::{self, HewCoroState};
@@ -248,7 +246,7 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
 unsafe fn is_idle(sup: *mut HewSupervisor) -> bool {
     // SAFETY: forwarded from this function's contract.
     unsafe {
-        let self_actor = (*sup).self_actor;
+        let self_actor = (*sup).self_actor();
         let mailbox = (*self_actor).mailbox.cast::<crate::mailbox::HewMailbox>();
         crate::mailbox::hew_mailbox_sys_len(mailbox) == 0
             && (*self_actor).actor_state.load(Ordering::Acquire) == HewActorState::Idle as i32

@@ -4,7 +4,15 @@ name: CI upkeep
 # pass, and neither of them runs on a release branch.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows:
+      - CI
+      - Dependency advisories
+      - Formal verification
+      - FreeBSD CI
+      - Nightly compiler and runtime checks
+      - Nightly macOS and Windows
+      - Nightly Sanitizers
+      - Weekly coverage
     types: [completed]
     branches: [main]
   pull_request:
@@ -13,16 +21,18 @@ on:
 permissions: {}
 
 jobs:
-  # A failure on main has no pull request to show it. Name the jobs that failed
-  # and the merges since main last passed, and close the issue when it passes.
+  # A failure on main or in a scheduled run has no pull request to show it. Each
+  # workflow gets one issue with the jobs that failed and the merges since it
+  # last passed, and its next passing run closes the issue.
   main-status:
-    name: Report main's result
+    name: Report the result on main
     if: >-
       ${{ github.event_name == 'workflow_run'
-      && github.event.workflow_run.event == 'push' }}
+      && (github.event.workflow_run.event == 'push'
+      || github.event.workflow_run.event == 'schedule') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    concurrency: main-status
+    concurrency: main-status-${{ github.event.workflow_run.workflow_id }}
     permissions:
       actions: read
       contents: read
@@ -36,6 +46,9 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           TESTED: ${{ github.event.workflow_run.head_sha }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
         run: |
           set -euo pipefail
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
@@ -46,25 +59,25 @@ jobs:
           if [[ "$RESULT" == cancelled && -z "$jobs" ]]; then
             exit
           fi
-          title="CI is failing on main"
+          title="$WORKFLOW is failing on main"
           number=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
             --jq "map(select(.title == \"$title\")) | first | .number // empty")
           if [[ "$RESULT" == success ]]; then
             if [[ -n "$number" ]]; then
-              gh issue close "$number" --comment "CI passed at $TESTED: $RUN_URL"
+              gh issue close "$number" --comment "$WORKFLOW passed at $TESTED: $RUN_URL"
             fi
             exit
           fi
-          green=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+          green=$(gh api "repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs?branch=main&event=$EVENT&status=success&per_page=1" \
             --jq '.workflow_runs[0].head_sha // empty')
           {
-            echo "CI failed at $TESTED: $RUN_URL"
+            echo "$WORKFLOW failed at $TESTED: $RUN_URL"
             echo
             echo "Failed jobs (one that ran out of time shows as cancelled):"
             echo "$jobs"
             if [[ -n "$green" ]]; then
               echo
-              echo "Merged since main last passed at $green:"
+              echo "Merged since it last passed at $green:"
               gh api "repos/$GH_REPO/compare/$green...$TESTED" \
                 --jq '.commits[] | "- \(.sha) \(.commit.message | split("\n")[0] | gsub("@"; ""))"'
             fi

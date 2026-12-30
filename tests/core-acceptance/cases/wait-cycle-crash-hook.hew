@@ -1,0 +1,29 @@
+// `Front`'s crash hook calls `Back`, which waits for `Front` to end. Neither
+// can go on, so whichever waits last faults and the program ends.
+
+actor Front {
+    let back: Back;
+    receive fn fail() {
+        panic("front")
+    }
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        let _ = back.ping().is_err();
+        CrashAction.Escalate
+    }
+}
+
+actor Back {
+    receive fn watch(front: Front) {
+        let _ = front.fail().is_err();
+        stopped(front);
+    }
+    receive fn ping() {}
+}
+
+fn main() {
+    let back = spawn Back;
+    let front = spawn Front { back: back };
+    let _ = back.watch(front).is_err();
+    println("ended");
+}

@@ -265,7 +265,9 @@ fn function_symbols(file: &object::File<'_>) -> Vec<FunctionSymbol> {
         .collect()
 }
 
-fn image_build_id(file: &object::File<'_>) -> object::Result<Option<BuildId>> {
+pub(crate) fn image_build_id<'data>(
+    file: &object::File<'data, impl object::ReadRef<'data>>,
+) -> object::Result<Option<BuildId>> {
     if let Some(id) = file.build_id()? {
         return Ok(Some(BuildId::new(id.to_vec())));
     }
@@ -286,7 +288,10 @@ pub(crate) fn codeview_build_id(guid: [u8; 16], age: u32) -> BuildId {
 }
 
 /// The symbol file an image names, when it exists on disk.
-fn sidecar(path: &Path, file: &object::File<'_>) -> Option<Sidecar> {
+pub(crate) fn sidecar<'data>(
+    path: &Path,
+    file: &object::File<'data, impl object::ReadRef<'data>>,
+) -> Option<Sidecar> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     if let Ok(Some((name, crc))) = file.gnu_debuglink() {
         let name = std::str::from_utf8(name).ok()?;

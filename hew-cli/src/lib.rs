@@ -32,6 +32,7 @@ mod args;
 mod clean;
 mod compile;
 mod cost;
+mod debugger;
 mod depfile;
 mod diagnostic;
 mod diagnostic_json;
@@ -2781,9 +2782,12 @@ fn emit_check_reports(
 }
 
 fn cmd_debug_attach(pid: u32) {
-    let (debugger, debugger_args) = resolve_debugger_attach(pid).unwrap_or_else(|message| {
-        failure::exit(Kind::Toolchain, message);
-    });
+    let (debugger, debugger_args) =
+        debugger::Session::Attach(pid)
+            .resolve()
+            .unwrap_or_else(|message| {
+                failure::exit(Kind::Toolchain, message);
+            });
     eprintln!("Attaching {debugger} to process {pid}...");
     exit_after_debugger_run(&debugger, &debugger_args, None);
 }
@@ -2811,7 +2815,7 @@ fn cmd_debug(a: &args::DebugArgs) {
         process::exit_as_program(end);
     }
     let (debugger, debugger_args) =
-        match resolve_debugger_invocation(artifact.path(), &a.program_args) {
+        match debugger::Session::Launch(artifact.path(), &a.program_args).resolve() {
             Ok(invocation) => invocation,
             Err(message) => {
                 drop(artifact);
@@ -2903,114 +2907,6 @@ fn resolve_debug_target(requested: Option<&str>) -> target::ExecutionTarget {
     }
 
     target
-}
-
-/// Arguments every gdb launch starts with. The program names Hew's gdb script
-/// too, and gdb would warn that it does not trust that copy, so the launcher
-/// loads the script itself.
-fn quiet_gdb_args() -> Vec<String> {
-    ["-q", "-iex", "set auto-load python-scripts off"]
-        .map(str::to_string)
-        .to_vec()
-}
-
-/// Quote one LLDB command argument, independently of the host shell.
-fn lldb_script_import(path: &str) -> String {
-    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("command script import \"{escaped}\"")
-}
-
-fn resolve_debugger_invocation(
-    program_path: &Path,
-    program_args: &[String],
-) -> Result<(String, Vec<String>), String> {
-    let program = program_path.display().to_string();
-
-    #[cfg(windows)]
-    if std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|directory| directory.join("cdb.exe").is_file())
-    }) {
-        let mut cdb_args = vec!["-c".to_string(), "bu hew_fault_raise".to_string(), program];
-        cdb_args.extend(program_args.iter().cloned());
-        return Ok(("cdb.exe".to_string(), cdb_args));
-    }
-
-    if which_exists("gdb") {
-        let gdb_script = find_debug_script("hew-gdb.py");
-        let mut gdb_args = quiet_gdb_args();
-        if let Some(script) = &gdb_script {
-            gdb_args.push("-x".to_string());
-            gdb_args.push(script.clone());
-        }
-        // Stop at the common raise point before a failure unwinds, so the
-        // debugger can inspect the failing frame and its record.
-        gdb_args.extend(["-ex".to_string(), "break hew_fault_raise".to_string()]);
-        gdb_args.push("--args".to_string());
-        gdb_args.push(program);
-        gdb_args.extend(program_args.iter().cloned());
-        Ok(("gdb".to_string(), gdb_args))
-    } else if which_exists("lldb") {
-        let lldb_script = find_debug_script("hew_lldb.py");
-        let mut lldb_args = Vec::new();
-        if let Some(script) = &lldb_script {
-            lldb_args.push("-o".to_string());
-            lldb_args.push(lldb_script_import(script));
-        }
-        lldb_args.extend([
-            "-o".to_string(),
-            "breakpoint set --name hew_fault_raise".to_string(),
-        ]);
-        lldb_args.push("--".to_string());
-        lldb_args.push(program);
-        lldb_args.extend(program_args.iter().cloned());
-        Ok(("lldb".to_string(), lldb_args))
-    } else {
-        Err("no debugger found. Install gdb, lldb or cdb.".to_string())
-    }
-}
-
-fn resolve_debugger_attach(pid: u32) -> Result<(String, Vec<String>), String> {
-    #[cfg(windows)]
-    if std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|directory| directory.join("cdb.exe").is_file())
-    }) {
-        return Ok((
-            "cdb.exe".to_string(),
-            vec![
-                "-p".to_string(),
-                pid.to_string(),
-                "-c".to_string(),
-                "bu hew_fault_raise".to_string(),
-            ],
-        ));
-    }
-    if which_exists("gdb") {
-        let mut args = quiet_gdb_args();
-        if let Some(script) = find_debug_script("hew-gdb.py") {
-            args.extend(["-x".to_string(), script]);
-        }
-        args.extend([
-            "-ex".to_string(),
-            format!("attach {pid}"),
-            "-ex".to_string(),
-            "break hew_fault_raise".to_string(),
-        ]);
-        Ok(("gdb".to_string(), args))
-    } else if which_exists("lldb") {
-        let mut args = Vec::new();
-        if let Some(script) = find_debug_script("hew_lldb.py") {
-            args.extend(["-o".to_string(), lldb_script_import(&script)]);
-        }
-        args.extend([
-            "-o".to_string(),
-            format!("process attach --pid {pid}"),
-            "-o".to_string(),
-            "breakpoint set --name hew_fault_raise".to_string(),
-        ]);
-        Ok(("lldb".to_string(), args))
-    } else {
-        Err("no debugger found. Install gdb, lldb or cdb.".to_string())
-    }
 }
 
 fn exit_after_debugger_run(

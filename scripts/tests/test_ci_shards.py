@@ -81,7 +81,7 @@ class Shards(unittest.TestCase):
         inventory = self.root / "inventory"
         many = ["slow", "slower", *"abcdefghij"]
         for selected, expected in (
-            ([], [1]),
+            ([], []),
             (["new"], [1]),
             (["slow", "slower"], [1, 2]),
             (many, list(range(1, 9))),

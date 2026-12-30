@@ -281,7 +281,7 @@ impl HewMemberStart {
                 config.data.cast_const(),
                 waker,
                 native::caller_token(),
-                true,
+                native::Starts::Member,
             )
         });
         Ok(())
@@ -302,7 +302,7 @@ impl HewMemberStart {
     fn acquire_publication(&self, sup: &HewSupervisor) -> Option<bool> {
         let waker = self.waker.as_ref().expect("polling a start");
         let own_turn = crate::turn_wait::turn_actor()
-            .is_some_and(|actor| ptr::eq(ptr::from_ref(actor), sup.self_actor.cast_const()));
+            .is_some_and(|actor| ptr::eq(ptr::from_ref(actor), sup.self_actor().cast_const()));
         let roster = sup.roster.lock_or_recover();
         if roster.refuses_starts(sup) {
             roster.starts.unregister(waker);
@@ -466,7 +466,7 @@ impl HewMemberStart {
         if serialized {
             // SAFETY: the reservation retains both the parent and its dispatch
             // actor until the buffered messages have been handed off.
-            unsafe { flush_construction_events(raw, sup.self_actor) };
+            unsafe { flush_construction_events(raw, sup.self_actor()) };
         }
         Some(outcome)
     }

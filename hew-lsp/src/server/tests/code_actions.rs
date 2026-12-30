@@ -524,3 +524,27 @@ fn repeated_detach_offers_the_checked_map_edit_in_utf16() {
     );
     assert_eq!(text.new_text, "m[k].push(x);");
 }
+
+#[tokio::test]
+async fn len_zero_quick_fix_preserves_the_receiver_after_unicode() {
+    let source = r#"type Batch { names: Vec<string>; }
+pub fn ready(batch: Batch) -> bool { println("🍁"); 0 < batch.names.len() }"#;
+    let uri = Url::parse("file:///test.hew").unwrap();
+    let diagnostic = diagnostic_with_fixes(&uri, source, "len_zero_comparison");
+    let actions = request_actions(
+        &uri,
+        source,
+        vec![diagnostic],
+        Some(vec![CodeActionKind::QUICKFIX]),
+    )
+    .await;
+    let [action] = actions.as_slice() else {
+        panic!("expected one emptiness test edit: {actions:?}")
+    };
+    let updated = apply_action(source, action);
+    assert_eq!(
+        updated,
+        source.replace("0 < batch.names.len()", "!batch.names.is_empty()")
+    );
+    assert!(analyzed_diagnostics(&uri, &updated).is_empty());
+}

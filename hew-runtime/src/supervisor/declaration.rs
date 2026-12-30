@@ -1315,7 +1315,7 @@ mod tests {
             // re-spawn). This drops the first incarnation's owned alloc.
             let old = take_child_slot(s, 0);
             assert!(!old.is_null());
-            actor::hew_actor_free(old);
+            assert_eq!(actor::hew_actor_free(old), 0);
         }
         // After the crash-drop, the first incarnation's owned alloc is gone.
         assert_eq!(
@@ -1383,7 +1383,7 @@ mod tests {
         // Free the live child, then make the next thunk call fail (OOM).
         unsafe {
             let old = take_child_slot(sup_ptr, 0);
-            actor::hew_actor_free(old);
+            assert_eq!(actor::hew_actor_free(old), 0);
         }
         assert_eq!(INIT_CLOSURE_LIVE_OWNED.load(Ordering::SeqCst), 0);
 
@@ -1441,7 +1441,7 @@ mod tests {
         // restart below fails closed with a null child.
         unsafe {
             let old = take_child_slot(sup_ptr, 0);
-            actor::hew_actor_free(old);
+            assert_eq!(actor::hew_actor_free(old), 0);
         }
         INIT_CLOSURE_FAIL_NEXT.store(true, Ordering::SeqCst);
 
@@ -1492,7 +1492,7 @@ mod tests {
 
         unsafe {
             let old = take_child_slot(sup_ptr, 0);
-            actor::hew_actor_free(old);
+            assert_eq!(actor::hew_actor_free(old), 0);
         }
 
         let outcome =

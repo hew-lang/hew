@@ -436,9 +436,8 @@ impl Drop for TestActor {
         //   terminal state.
         // - unwind: the FFI fn cannot unwind.
         // - soundness: free latches an idle actor terminal before reclaiming.
-        unsafe {
-            let _ = hew_runtime::actor::hew_actor_free(self.ptr);
-        }
+        let freed = unsafe { hew_runtime::actor::hew_actor_free(self.ptr) };
+        assert!(freed == 0 || std::thread::panicking(), "the actor leaked");
     }
 }
 

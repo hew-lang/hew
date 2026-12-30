@@ -3775,7 +3775,7 @@ mod tests {
                 .is_empty());
         }
         // SAFETY: both cancellation orders retired every observation of this actor.
-        unsafe { crate::actor::hew_actor_free(actor) };
+        assert_eq!(unsafe { crate::actor::hew_actor_free(actor) }, 0);
     }
 
     #[test]
@@ -3824,7 +3824,7 @@ mod tests {
             None
         );
         // SAFETY: both selected registrations have retired and no messages were sent.
-        unsafe { crate::actor::hew_actor_free(actor) };
+        assert_eq!(unsafe { crate::actor::hew_actor_free(actor) }, 0);
     }
 
     #[test]
@@ -3900,7 +3900,7 @@ mod tests {
                 ),
                 RemoteWatcherSetup::Terminal(expected),
             );
-            crate::actor::hew_actor_free(actor);
+            assert_eq!(crate::actor::hew_actor_free(actor), 0);
         }
     }
 

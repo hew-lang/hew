@@ -1913,7 +1913,7 @@ fn main() {
             verify_on_crash_roles(on_crash, state_ptr, level);
             verify_sys_dispatch_roles(&sys_dispatch, &raw mut exec_ctx, state_ptr, level);
             let _ = set_current_context(prev_ctx);
-            hew_actor_free(actor);
+            assert_eq!(hew_actor_free(actor), 0);
         }
     }
 

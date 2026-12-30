@@ -1101,20 +1101,23 @@ fn announce_if_the_stop_lingers() {
 #[cfg(target_arch = "wasm32")]
 fn announce_if_the_stop_lingers() {}
 
+/// Whether a cut or a stall says how the stop ends, in a report of its own. A
+/// cut that is due can begin before the signal that asked for it is announced.
+fn ends_with_its_own_report(state: &State) -> bool {
+    match state.stage {
+        Stage::Running => state
+            .deadline
+            .is_some_and(|deadline| now_ns() >= deadline.at_ns),
+        Stage::Cutting | Stage::Ended | Stage::Closed => true,
+        Stage::Stopping => state.cut || state.stall_reported,
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn announce_slow_stop() {
     let (main, bound) = {
         let state = lock();
-        let due = state
-            .deadline
-            .is_some_and(|deadline| now_ns() >= deadline.at_ns);
-        // A cut or a stall writes its own report, which says how this ends.
-        let reported = match state.stage {
-            Stage::Running => due,
-            Stage::Cutting | Stage::Ended | Stage::Closed => true,
-            Stage::Stopping => state.cut || state.stall_reported,
-        };
-        if reported {
+        if ends_with_its_own_report(&state) {
             return;
         }
         // The deadline bounds only the work before Stop.
@@ -1157,7 +1160,7 @@ fn write_stopping_report(bound: &str, main: Option<&str>, work: &Census) {
 fn announce_signal_stop() -> bool {
     let (main, bound) = {
         let state = lock();
-        if matches!(state.stage, Stage::Stopping | Stage::Closed) {
+        if state.stage == Stage::Stopping || ends_with_its_own_report(&state) {
             return false;
         }
         // One the stop ended has only its cleanup left.
@@ -2491,6 +2494,18 @@ mod tests {
             within: Duration::ZERO,
         });
         state.stage = Stage::Cutting;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_signal_whose_deadline_already_cuts_leaves_the_report_to_the_cut() {
+        let _runtime = crate::runtime_test_guard();
+        reset();
+        lock().main = MainTask::Unreachable;
+        assert!(announce_signal_stop(), "a running main is announced");
+        claim_for_test();
+        assert!(!announce_signal_stop(), "the cut writes its own report");
+        reset();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

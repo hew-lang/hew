@@ -41,6 +41,7 @@ pub mod stdlib;
 pub mod stdlib_authority;
 pub mod stdlib_catalog_identity;
 pub mod stdlib_loader;
+pub mod timing;
 pub mod traits;
 pub mod ty;
 pub mod type_descriptor;

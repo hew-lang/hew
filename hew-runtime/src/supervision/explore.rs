@@ -371,10 +371,8 @@ impl World {
             let mut down = false;
             for hop in above.iter().chain([role]) {
                 let Some(node) = at else { break };
-                down |= matches!(
-                    self.forest.ruling(node, *hop),
-                    Ruling::Gone | Ruling::Returning { delayed: true }
-                );
+                down |= self.forest.ruling(node, *hop) == Ruling::Gone
+                    || self.forest.own_ruling(node, *hop) == Ruling::Returning { delayed: true };
                 at = self.child_of(node, *hop);
             }
             assert!(down, "a request waits, but does not show: {path:?}");
@@ -664,6 +662,30 @@ impl World {
         }
     }
 
+    /// A role of a supervisor that lives on is gone only for a reason: its
+    /// kind, a request, its crash hook, or the end of the program.
+    fn check_gone(&self, case: &Case, node: NodeId, role: RoleIx) {
+        let asked = || {
+            let mut asked = self.asked_roles.iter();
+            asked.any(|(at, of, _)| (*at, *of) == (node, role))
+        };
+        let gave_up = self
+            .raised
+            .values()
+            .any(|raised| raised.path[0] == (node, role) && raised.answer == Some(Answer::GiveUp));
+        let ended =
+            self.left.program_end != case.budget.program_end || self.left.cut != case.budget.cut;
+        let declined = match case.child(self, node, role).kind {
+            Permanent => false,
+            Transient => asked(),
+            Temporary => true,
+        };
+        assert!(
+            declined || gave_up || ended,
+            "{node:?} {role:?} is gone for no reason"
+        );
+    }
+
     /// What must hold when nothing inside the program is left to happen.
     fn check_rest(&self, case: &Case) {
         let forest = &self.forest;
@@ -697,6 +719,7 @@ impl World {
                             !self.occupied(*node, *role),
                             "a role that is gone still runs"
                         );
+                        self.check_gone(case, *node, *role);
                     }
                 }
             }
@@ -1346,13 +1369,23 @@ impl World {
                     w.asked_sups.insert(node);
                     w.failing.extend(w.sups[&node].parent);
                     w.ended_nested.extend(w.sups[&node].parent);
+                    let role = w.sups[&node].parent.map(|(at, role)| (at, role, request));
+                    // One that ends already is past asking.
+                    if w.forest.outermost_ending(node).is_none() {
+                        w.asked_roles.extend(role);
+                    }
                     // One a restart is about to replace passes the request on.
                     let cut = request == Request::Terminate
                         && (w.is_ending(node)
                             || w.sups[&node].parent.is_none_or(|(at, role)| {
                                 w.forest.ruling(at, role) == Ruling::Live
                             }));
+                    let path = w.sups[&node].path.clone();
                     w.event(case, Event::RequestNode { node, request });
+                    let roles: Vec<_> = path.iter().copied().map(ix).collect();
+                    if w.forest.holds_request_for(ROOT, &roles) {
+                        w.owed.insert(path);
+                    }
                     if cut {
                         assert_eq!(
                             w.sups.get(&node).map(|sup| sup.asked),

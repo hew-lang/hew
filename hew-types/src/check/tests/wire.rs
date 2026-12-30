@@ -469,7 +469,7 @@ type Cfg {
     );
     assert!(
         explicit.errors.iter().any(|error| {
-            error.message == "E_SERIAL_KEY_COLLISION: two fields of `Cfg` share the text key `x`"
+            error.kind == TypeErrorKind::SerialKeyCollision && error.message.contains("`x`")
         }),
         "{:?}",
         explicit.errors
@@ -486,8 +486,7 @@ type Cfg {
     );
     assert!(
         cased.errors.iter().any(|error| {
-            error.message
-                == "E_SERIAL_KEY_COLLISION: two fields of `Cfg` share the text key `fooBar`"
+            error.kind == TypeErrorKind::SerialKeyCollision && error.message.contains("`fooBar`")
         }),
         "{:?}",
         cased.errors
@@ -652,15 +651,6 @@ fn generic_wire_payloads_keep_concrete_encoding_refusals() {
     }
 }
 
-fn service_interface_refusals(output: &TypeCheckOutput) -> Vec<&str> {
-    output
-        .errors
-        .iter()
-        .filter(|error| error.message.contains("cannot cross nodes"))
-        .map(|error| error.message.as_str())
-        .collect()
-}
-
 #[test]
 fn service_export_projects_wire_handlers_but_import_requires_the_public_view() {
     let source = r"
@@ -680,20 +670,13 @@ fn service_export_projects_wire_handlers_but_import_requires_the_public_view() {
         fn main() {}
     ";
     let output = check_wire_program(source);
-    let expected = "actor `Mixed` cannot cross nodes: receive handlers `local_only`, `also_local` lack `#[wire]`";
-    assert_eq!(
-        service_interface_refusals(&output),
-        [expected],
-        "{:#?}",
-        output.errors
-    );
+    let [refusal] = output.errors.as_slice() else {
+        panic!("only the import needs all handlers: {:?}", output.errors);
+    };
+    assert_eq!(refusal.kind, TypeErrorKind::ServiceWire);
+    assert!(refusal.message.contains("local_only") && refusal.message.contains("also_local"));
     let call = "peer.receive_service<Mixed>()";
     let start = source.find(call).expect("import call");
-    let refusal = output
-        .errors
-        .iter()
-        .find(|error| error.message == expected)
-        .expect("refusal");
     assert_eq!(refusal.span, start..start + call.len());
 }
 
@@ -727,9 +710,11 @@ fn service_offer_refuses_an_actor_without_handlers() {
         fn main() {}
         ",
     );
-    assert_eq!(
-        service_interface_refusals(&output),
-        ["actor `Silent` cannot cross nodes: it has no receive handlers"],
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::ServiceWire && !error.suggestions.is_empty()),
         "{:#?}",
         output.errors
     );
@@ -754,11 +739,7 @@ fn service_offer_admits_an_all_wire_actor() {
         fn main() {}
         ",
     );
-    assert!(
-        service_interface_refusals(&output).is_empty(),
-        "{:#?}",
-        output.errors
-    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
 
 fn wire_receivers<'a>(
@@ -890,37 +871,42 @@ fn service_interface_selects_only_the_composed_operations() {
 
 #[test]
 fn service_interface_refuses_construction_and_incomplete_providers() {
-    for (source, message) in [
-        (
-            "fn main() { let handle = spawn Reader; }",
-            "cannot spawn interface",
-        ),
-        (
-            "actor Empty: Reader {} fn main() {}",
-            "lacks receive handler",
-        ),
-        (
-            "interface Store: Reader {} actor Local: Store { fn read() -> i64 { 1 } } fn main() {}",
-            "lacks receive handler `read` required by `Store`",
-        ),
-        (
-            "actor Bad: Reader { receive fn read() -> string { \"bad\" } } fn main() {}",
-            "different signature",
-        ),
-        (
-            "actor Bad: Reader { receive fn read(n: i64) -> i64 { n } } fn main() {}",
-            "different signature",
-        ),
-        (
-            "actor Bad: Missing { receive fn read() -> i64 { 1 } } fn main() {}",
-            "unknown service interface",
-        ),
+    let reader = "interface Reader { receive fn read() -> i64; }";
+    let output = check_wire_program(&format!(
+        "{reader} fn main() {{ let handle = spawn Reader; }}"
+    ));
+    assert!(output
+        .errors
+        .iter()
+        .any(|e| e.message.contains("cannot spawn interface")));
+
+    for (source, expected) in [
+        ("actor Empty: Reader {}", TypeErrorKind::ServiceHandler),
+        ("interface Store: Reader {} actor Local: Store { fn read() -> i64 { 1 } }", TypeErrorKind::ServiceHandler),
+        ("actor Bad: Reader { receive fn read() -> string { \"bad\" } }", TypeErrorKind::ServiceHandler),
+        ("actor Bad: Reader { receive fn read(n: i64) -> i64 { n } }", TypeErrorKind::ServiceHandler),
+        ("actor Bad: Missing { receive fn read() -> i64 { 1 } }", TypeErrorKind::UndefinedType),
+        ("actor Bad: Reader<Item = i64> {}", TypeErrorKind::ServiceInterface),
+        ("type Data { n: i64; } actor Bad: Data {}", TypeErrorKind::ServiceInterface),
+        ("interface Other { receive fn run(); } actor Bad: Reader + Other { receive fn read() -> i64 { 1 } receive fn run() {} }", TypeErrorKind::ServiceInterface),
     ] {
-        let output = check_wire_program(&format!(
-            "interface Reader {{ receive fn read() -> i64; }} {source}"
-        ));
+        let output = check_wire_program(&format!("{reader} {source} fn main() {{}}"));
+        assert!(output.errors.iter().any(|e| e.kind == expected), "{source}: {:?}", output.errors);
+    }
+}
+
+#[test]
+fn serialization_requires_optional_skipped_fields_and_wire_tags() {
+    for (source, expected) in [
+        (
+            "type T { #[serial(skip)] n: i64; }",
+            TypeErrorKind::SerialSkip,
+        ),
+        ("enum State { Idle @1; }", TypeErrorKind::WireVariantTag),
+    ] {
+        let output = check_source(source);
         assert!(
-            output.errors.iter().any(|e| e.message.contains(message)),
+            output.errors.iter().any(|e| e.kind == expected),
             "{source}: {:?}",
             output.errors
         );

@@ -1172,6 +1172,52 @@ pub enum TypeErrorKind {
     InvalidSend,
     /// Operation not supported for this type
     InvalidOperation,
+    /// A type checker invariant failed.
+    CheckerInvariant,
+    /// An attribute has invalid arguments or conflicts with another attribute.
+    AttributeArgument,
+    /// A delivery view or peer service requires an actor handle or interface.
+    ActorRequired,
+    /// A delivery view needs a positional target and named options.
+    DeliveryArguments,
+    /// Actor messages and delivery views hide their fields.
+    DeliveryFields,
+    /// A returned message or request supports only retry and redirection.
+    MessageRecovery,
+    /// A redirection target cannot handle the original request.
+    RequestTarget,
+    /// A chain of completion calls waits on its own actor turn.
+    CompletionCycle,
+    /// A one-way submission calls a handler that returns a value.
+    MailboxReply,
+    /// A mailbox key must name a suitable parameter of a one-way handler.
+    CoalesceKey,
+    /// An actor or supervisor declares the same hook more than once.
+    DuplicateHook,
+    /// An interceptor must take one call and return its outcome.
+    InterceptSignature,
+    /// A lifecycle hook has the wrong signature for its event.
+    HookSignature,
+    /// A periodic handler must be a plain receive function without parameters or a return type.
+    EverySignature,
+    /// A receive function declares its own type parameters.
+    GenericHandler,
+    /// Actor initialization can finish or call a method before a field has a value.
+    ActorFieldUninitialized,
+    /// Actor initialization assigns a field on only some paths.
+    ActorFieldConditionalInit,
+    /// A peer service lacks the required wire handlers.
+    ServiceWire,
+    /// An actor must name a single service interface with positional type arguments.
+    ServiceInterface,
+    /// An actor lacks a matching receive handler for its service interface.
+    ServiceHandler,
+    /// An enum variant has a numeric tag outside a wire schema.
+    WireVariantTag,
+    /// A skipped field must have an optional type.
+    SerialSkip,
+    /// Two fields or variants share a serialization key.
+    SerialKeyCollision,
     /// A mailbox declaration has a bound outside its allowed range.
     MailboxBound,
     /// This operation requires an actor context.
@@ -1889,6 +1935,29 @@ impl TypeErrorKind {
             Self::PathKindMismatch => "E_PATH_KIND_MISMATCH",
             Self::InvalidSend => "E_NOT_SEND",
             Self::InvalidOperation => "InvalidOperation",
+            Self::CheckerInvariant => "CheckerInvariant",
+            Self::AttributeArgument => "E_ATTRIBUTE_ARGUMENT",
+            Self::ActorRequired => "E_ACTOR_REQUIRED",
+            Self::DeliveryArguments => "E_DELIVERY_ARGUMENTS",
+            Self::DeliveryFields => "E_DELIVERY_FIELDS",
+            Self::MessageRecovery => "E_MESSAGE_RECOVERY",
+            Self::RequestTarget => "E_REQUEST_TARGET",
+            Self::CompletionCycle => "E_COMPLETION_CYCLE",
+            Self::MailboxReply => "E_MAILBOX_REPLY",
+            Self::CoalesceKey => "E_COALESCE_KEY",
+            Self::DuplicateHook => "E_DUPLICATE_HOOK",
+            Self::InterceptSignature => "E_INTERCEPT_SIGNATURE",
+            Self::HookSignature => "E_HOOK_SIGNATURE",
+            Self::EverySignature => "E_EVERY_SIGNATURE",
+            Self::GenericHandler => "E_GENERIC_HANDLER",
+            Self::ActorFieldUninitialized => "E_ACTOR_FIELD_UNINITIALIZED",
+            Self::ActorFieldConditionalInit => "E_ACTOR_FIELD_CONDITIONAL_INIT",
+            Self::ServiceWire => "E_SERVICE_WIRE",
+            Self::ServiceInterface => "E_SERVICE_INTERFACE",
+            Self::ServiceHandler => "E_SERVICE_HANDLER",
+            Self::WireVariantTag => "E_WIRE_VARIANT_TAG",
+            Self::SerialSkip => "E_SERIAL_SKIP",
+            Self::SerialKeyCollision => "E_SERIAL_KEY_COLLISION",
             Self::TimerTarget => "E_TIMER_TARGET",
             Self::MailboxBound => "E_MAILBOX_BOUND",
             Self::ActorContextRequired => "E_ACTOR_CONTEXT_REQUIRED",
@@ -2017,12 +2086,13 @@ impl TypeErrorKind {
         }
     }
 
-    /// Checker errors describe source violations, except specialization-budget
-    /// refusals and unsupported raw-pointer operations, which report on the
+    /// Broken checker invariants are internal faults. Specialization-budget
+    /// refusals and unsupported raw-pointer operations report on the
     /// [`DiagChannel::Limitation`] channel.
     #[must_use]
     pub const fn channel(&self) -> DiagChannel {
         match self {
+            Self::CheckerInvariant => DiagChannel::Internal,
             Self::SpecializationLimit | Self::RawPointerOpNotLowered { .. } => {
                 DiagChannel::Limitation
             }
@@ -2113,6 +2183,29 @@ impl TypeErrorKind {
                 "Non-`Send` value cannot cross an actor, task, or generator transfer boundary."
             }
             Self::InvalidOperation => "Operation or construct is not supported for this type.",
+            Self::CheckerInvariant => "A type checker invariant failed.",
+            Self::AttributeArgument => "An attribute has invalid arguments or conflicts with another attribute.",
+            Self::ActorRequired => "A delivery view or peer service requires an actor handle or interface.",
+            Self::DeliveryArguments => "A delivery view needs a positional target and named options.",
+            Self::DeliveryFields => "Actor messages and delivery views hide their fields.",
+            Self::MessageRecovery => "A returned message or request supports only retry and redirection.",
+            Self::RequestTarget => "A redirection target cannot handle the original request.",
+            Self::CompletionCycle => "A chain of completion calls waits on its own actor turn.",
+            Self::MailboxReply => "A one-way submission calls a handler that returns a value.",
+            Self::CoalesceKey => "A mailbox key must name a suitable parameter of a one-way handler.",
+            Self::DuplicateHook => "An actor or supervisor declares the same hook more than once.",
+            Self::InterceptSignature => "An interceptor must take one call and return its outcome.",
+            Self::HookSignature => "A lifecycle hook has the wrong signature for its event.",
+            Self::EverySignature => "A periodic handler must be a plain receive function without parameters or a return type.",
+            Self::GenericHandler => "A receive function declares its own type parameters.",
+            Self::ActorFieldUninitialized => "Actor initialization can finish or call a method before a field has a value.",
+            Self::ActorFieldConditionalInit => "Actor initialization assigns a field on only some paths.",
+            Self::ServiceWire => "A peer service lacks the required wire handlers.",
+            Self::ServiceInterface => "An actor must name a single service interface with positional type arguments.",
+            Self::ServiceHandler => "An actor lacks a matching receive handler for its service interface.",
+            Self::WireVariantTag => "An enum variant has a numeric tag outside a wire schema.",
+            Self::SerialSkip => "A skipped field must have an optional type.",
+            Self::SerialKeyCollision => "Two fields or variants share a serialization key.",
             Self::TimerTarget => "One-shot timer can target only the current actor.",
             Self::MailboxBound => "A mailbox declaration has a bound outside its allowed range.",
             Self::ActorContextRequired => "This operation requires an actor context.",
@@ -2445,6 +2538,29 @@ impl TypeErrorKind {
             Self::PathKindMismatch,
             Self::InvalidSend,
             Self::InvalidOperation,
+            Self::CheckerInvariant,
+            Self::AttributeArgument,
+            Self::ActorRequired,
+            Self::DeliveryArguments,
+            Self::DeliveryFields,
+            Self::MessageRecovery,
+            Self::RequestTarget,
+            Self::CompletionCycle,
+            Self::MailboxReply,
+            Self::CoalesceKey,
+            Self::DuplicateHook,
+            Self::InterceptSignature,
+            Self::HookSignature,
+            Self::EverySignature,
+            Self::GenericHandler,
+            Self::ActorFieldUninitialized,
+            Self::ActorFieldConditionalInit,
+            Self::ServiceWire,
+            Self::ServiceInterface,
+            Self::ServiceHandler,
+            Self::WireVariantTag,
+            Self::SerialSkip,
+            Self::SerialKeyCollision,
             Self::TimerTarget,
             Self::MailboxBound,
             Self::ActorContextRequired,
@@ -3152,6 +3268,10 @@ mod tests {
             assert!(!channel.doc_meaning().trim().is_empty());
         }
 
+        assert_eq!(
+            TypeErrorKind::CheckerInvariant.channel(),
+            DiagChannel::Internal
+        );
         let variants = TypeErrorKind::all_sample_variants();
         let mut codes = HashSet::new();
         let mut const_initializer_count = 0usize;

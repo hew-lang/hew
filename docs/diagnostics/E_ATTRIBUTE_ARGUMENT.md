@@ -7,6 +7,10 @@ Each built-in attribute takes a fixed set of arguments: for example
 `#[serial(key = "...")]` takes a string key, and `#[test]` and `#[bench]` mark
 different kinds of entry point, so one function cannot be both.
 
+For an actor lifecycle hook, put one event in `#[on]`. The events are
+`start`, `stop`, `crash`, `link` and `down`. A periodic receive function
+takes one `#[every]` attribute with a duration, as in `#[every(5s)]`.
+
 ## Example
 
 ```hew,compile_fail

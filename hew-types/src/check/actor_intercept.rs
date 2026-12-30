@@ -115,12 +115,12 @@ impl Checker {
             return None;
         };
         let expected = usize::from(matches!(operation, Op::Refuse | Op::Meta(_)));
-        if args.len() != expected {
-            self.report_error(
-                super::TypeErrorKind::InvalidOperation,
-                span,
-                format!("interceptor method `{method}` expects {expected} arguments"),
-            );
+        if !self.check_arity(
+            args,
+            expected,
+            &format!("interceptor method `{method}`"),
+            span,
+        ) {
             return Some(Ty::Error);
         }
         if let (Op::Refuse, [argument]) = (operation, args) {
@@ -173,15 +173,20 @@ impl Checker {
                     && signature.return_type
                         == crate::actor_delivery::nominal(crate::KnownDecl::Outcome, vec![actor])
             });
-            if index != 0
-                || intercepts != 1
+            if index != 0 || intercepts > 1 {
+                self.report_error(
+                    super::TypeErrorKind::DuplicateHook,
+                    &method.decl_span,
+                    "keep one `#[intercept]` method on the supervisor".to_string(),
+                );
+            } else if intercepts != 1
                 || method.type_params.as_ref().map_or(0, Vec::len) != 1
                 || !valid_signature
             {
                 self.report_error(
-                    super::TypeErrorKind::InvalidOperation,
+                    super::TypeErrorKind::InterceptSignature,
                     &method.decl_span,
-                    "a supervisor may declare one #[intercept] fn<A>(Call<A>) -> Outcome<A>"
+                    "use `#[intercept] fn guard<A>(call: Call<A>) -> Outcome<A>` for a supervisor interceptor"
                         .to_string(),
                 );
             }
@@ -209,7 +214,7 @@ impl Checker {
             let span = &intercepts[0].span;
             if seen || intercepts.len() != 1 {
                 self.report_error(
-                    super::TypeErrorKind::InvalidOperation,
+                    super::TypeErrorKind::DuplicateHook,
                     span,
                     "an actor may declare only one interceptor".to_string(),
                 );
@@ -254,9 +259,9 @@ impl Checker {
                     .any(|attribute| attribute.name.as_str() == "on")
             {
                 self.report_error(
-                    super::TypeErrorKind::InvalidOperation,
+                    super::TypeErrorKind::InterceptSignature,
                     span,
-                    format!("an actor interceptor must take one Call<Self> and return Outcome<Self>; found {:?} -> {}", signature.params, signature.return_type.user_facing()),
+                    "use `#[intercept] fn guard(call: Call<Self>) -> Outcome<Self>` without type parameters or an `#[on]` attribute".to_string(),
                 );
                 continue;
             }

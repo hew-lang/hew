@@ -68,6 +68,7 @@ mod query;
 mod reload;
 mod router;
 mod run_temp;
+mod shared_std;
 mod side_module;
 #[cfg(unix)]
 mod signal;
@@ -329,7 +330,8 @@ fn lower_file_observed(
     DiagChannel,
 > {
     let input = input_path.display().to_string();
-    let fopts = compile::frontend_options(target, options);
+    let mut fopts = compile::frontend_options(target, options);
+    shared_std::reuse(&mut fopts);
     let state = hew_compile::run_file_frontend_to_typecheck(&input, &fopts).map_err(|failure| {
         observe(None, failure.inputs);
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
@@ -2533,7 +2535,8 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
             return 2;
         }
     };
-    let frontend_options = compile::frontend_options(&target, &options);
+    let mut frontend_options = compile::frontend_options(&target, &options);
+    shared_std::reuse(&mut frontend_options);
 
     let sources = match CheckSources::select(a, &resolved) {
         Ok(sources) => sources,

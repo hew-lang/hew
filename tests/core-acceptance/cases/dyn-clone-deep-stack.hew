@@ -48,7 +48,7 @@ fn main() {
         .Ok(n) => println(n),
         .Err(_) => println("err"),
     }
-    match a.go(200000) {
+    match a.go(40000) {
         .Ok(n) => println(n),
         .Err(_) => println("err"),
     }

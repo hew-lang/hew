@@ -288,6 +288,7 @@ annotations, function signatures and `#[wire] enum` payloads.
 | `s.contains(item)`        | `bool`          | Test membership                  |
 | `s.remove(item)`          | `bool`          | Remove an item; true if present  |
 | `s.len()`                 | `i64`           | Number of entries                |
+| `s.is_empty()`            | `bool`          | True if no entries               |
 
 ### 3.3 `string` and `char`
 
@@ -386,7 +387,7 @@ fn main() {
     println(math.abs(-5));
     println(fmt.to_hex(255));
     println(iter.sum(ints.into_iter()));
-    assert(set.len() == 0);
+    assert(set.is_empty());
     println(io.read_all().expect("standard input"));
 }
 ```

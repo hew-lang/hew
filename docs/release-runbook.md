@@ -319,11 +319,22 @@ minor and the release finishes on its own branch.
    The pre-push check compares a branch with its open pull request's base,
    or before there is one, with the fix or release branch it was built on,
    so a fix checks only the commits its pull request adds.
-4. Bring the fixes back to `main` with a pull request from `vX.Y.Z-fixes`,
-   merged with a merge commit, never squashed, whenever it is convenient and
-   once more at the final. Nothing comes from `main` into the branch, except a
-   named fix taken by cherry-pick. `main` itself only has to be green when a
-   release is cut from it.
+4. Bring the fixes and release records back to `main` by cherry-pick. Don't
+   merge `vX.Y.Z-fixes` into `main`. Nothing comes from `main` into the branch,
+   except a named fix taken by cherry-pick. `main` itself only has to be green
+   when a release is cut from it.
+   - Send each fix to `main` as its own pull request, or pick the fix-branch
+     commit with `git cherry-pick -x`. Skip commits that came from `main` or
+     are already on it. Merge a pull request of picks with a merge commit, not
+     a squash, so that each pick keeps its record.
+   - From the release branch, take only the `CHANGELOG.md`, `BREAKING.md`,
+     release notes and runbook changes. Never take the version bump, so don't
+     pick a release commit whole.
+   - Replace `main`'s `X.Y.Z` sections in `CHANGELOG.md` (its candidates'
+     included) and `BREAKING.md` with the branch's, then check for duplicates.
+     Leave `main`'s `[Unreleased]` and `## Unreleased` entries in place.
+   - In the same commit, delete the `changes/` fragments those entries came
+     from, so the next release doesn't list them again.
 5. Nightlies on `main` no longer cover the candidate. Before each cut, run
    the ones that repeat the gate's platforms on the fixes branch, and cut once
    they pass:
@@ -689,15 +700,17 @@ release blocker.
 
 ## Phase 5 — Candidate tag and publication order
 
-Tag the qualified release-branch commit after its release PR merges into
-`main`. Use a merge commit so that the candidate and its tag are reachable
-from `main` and `git describe` resolves for later commits. Main can continue
+Tag the qualified release-branch commit after its release PR merges into its
+base: `main`, or `vX.Y.Z-fixes` for a release cut from a
+[fix branch](#fix-branches-main-stays-open-during-a-release). Use a merge commit
+so that the candidate and its tag are reachable from the base and
+`git describe` resolves for later commits there. Main can continue
 receiving changes while the candidate is qualified; the published source stays
 the exact source that passed the release gate and dry run.
 
 Restore `release_sha` from the recorded, fully qualified candidate if using a
 new shell, then check out that commit. Run these guards from its clean checkout
-after the merge; they use only `main`, so the release branch may be deleted:
+after the merge; they use only the base, so the release branch may be deleted:
 
 ```bash
 set -euo pipefail
@@ -706,8 +719,9 @@ set -euo pipefail
 test "$(git status --porcelain)" = ""
 test "$(git rev-parse HEAD)" = "$release_sha"
 release_tag="$(scripts/release-identity.sh)"
-git fetch origin main
-git merge-base --is-ancestor "$release_sha" origin/main
+release_base=main # vX.Y.Z-fixes for a release cut from a fix branch
+git fetch origin "$release_base"
+git merge-base --is-ancestor "$release_sha" "origin/$release_base"
 ```
 
 1. Confirm the recorded candidate satisfies the platform policy and required

@@ -1013,7 +1013,7 @@ fn main() {
 }
 ```
 
-`.contains_key(k)` returns `bool`; `.remove(k)` returns `Option<V>` — the removed value if the key was present, or `None`. Consume it with `match`. Nested string literals can appear inside interpolation expressions; bind a method result when that makes the expression easier to read. Test emptiness with `m.len() == 0`, or remove every entry at once with `m.clear()`.
+`.contains_key(k)` returns `bool`; `.remove(k)` returns `Option<V>` — the removed value if the key was present, or `None`. Consume it with `match`. Nested string literals can appear inside interpolation expressions; bind a method result when that makes the expression easier to read. Test emptiness with `m.is_empty()`, or remove every entry at once with `m.clear()`.
 
 ### Supported HashMap value types
 
@@ -3703,6 +3703,11 @@ fn main() {
 
 ### Accepting connections and reading in a handler
 
+Import `std.net` and use `let listener = net.listen("127.0.0.1:0")?;`
+in a function that can propagate `net.NetError`. Port zero lets the OS
+pick a free port. Read it with `listener.local_port()`. To bound the wait
+for a client, call `listener.accept(timeout: 3s)`.
+
 `listener.accept()` and `conn.recv()` are plain suspending calls. They park the
 calling coroutine on the reactor while other actors can run; adding `await`
 is not a switch from blocking I/O to coroutine I/O. Use the declared return
@@ -5026,7 +5031,9 @@ fn main() {
 }
 ```
 
-`.find(needle)` returns `Option<i64>` — `.Some(byte_index)` of the first occurrence, or `None` when the needle does not occur. Consume it with `match`, or use `?? -1` when a sentinel is convenient.
+`.find(needle)` returns the Unicode scalar index of the first match, or
+`.None` when there is no match. For example, `"🍁x".find("x")` returns
+`.Some(1)`. Use `match` to handle both cases or `?? -1` for a sentinel.
 
 ### .len() and .contains()
 
@@ -5942,6 +5949,10 @@ hew explain std.encoding.json    # a module and everything in it
 hew explain --search "read file" # everything that mentions both words
 ```
 
+If you remember the start of a lint name, `hew explain len_zero` suggests
+`len_zero_comparison`. To list matches, use `hew explain --search len-zero`.
+Lint names accept hyphens or underscores in both lookups.
+
 `hew query` answers what an editor would, from the shell. A position is
 written the way diagnostics print it:
 
@@ -5973,6 +5984,11 @@ with `hew fix main.hew`. The compiler rechecks changed sources. Automatic
 application selects only a single `machine_applicable` alternative per diagnostic
 and stays within the selected package or loose module. Dependencies, the standard
 library and generated files are left for their owners.
+
+For example, `len_zero_comparison` offers to change `xs.len() == 0` to
+`xs.is_empty()` and `0 < xs.len()` to `!xs.is_empty()` for `Vec`, `HashMap`,
+`HashSet`, `string` and `bytes`. The editor offers the same edit. If the edit
+would delete a comment, the compiler gives advice and leaves the edit to you.
 
 While a program has errors, `hew fix` applies the fixes for errors only: a
 warning may be wrong until the rest of the program compiles. Run it again to

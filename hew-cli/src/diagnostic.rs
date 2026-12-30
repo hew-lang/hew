@@ -181,13 +181,6 @@ const ROOT_SOURCE_CONTEXT_UNAVAILABLE: &str =
 /// Build the user-facing prose message for an HIR diagnostic without
 /// prepending a second code.
 pub(crate) fn hir_diagnostic_user_message(diagnostic: &hew_hir::HirDiagnostic) -> String {
-    if let hew_hir::HirDiagnosticKind::RecursiveLambdaActorHandle { name } = &diagnostic.kind {
-        return format!(
-            "this lambda actor names `{name}`, its own handle, so its state would own the \
-             way to reach it: {}",
-            diagnostic.note
-        );
-    }
     if diagnostic.note.is_empty() {
         diagnostic.kind.code().to_string()
     } else {
@@ -195,75 +188,30 @@ pub(crate) fn hir_diagnostic_user_message(diagnostic: &hew_hir::HirDiagnostic) -
     }
 }
 
-/// Which diagnostic channel a codegen-front failure reports on.
-///
-/// `hew-codegen-rs/src` is fenced (D342): the classification lives here in
-/// `hew-cli`, beside [`codegen_diagnostic_prefix`], rather than as a method
-/// on `CodegenError` itself. `LlvmVerify`/`FailClosed`/`FailClosedAt` are the
-/// compiler disagreeing with the LLVM module it built (Internal).
-/// `Unsupported`/`UnsupportedAt` are legal Hew
-/// this backend does not lower yet (Limitation). `Link`/`Io`/`TargetSetup`/
-/// `Llvm` are the build environment (a missing linker, a full disk, an
-/// unresolvable target triple).
-#[must_use]
-pub(crate) fn codegen_channel(
+/// Classify emitter failures at the driver boundary so the LLVM backend
+/// stays independent of the frontend diagnostic types.
+fn codegen_diagnostic(
     error: &hew_codegen_rs::CodegenError,
-) -> hew_types::error::DiagChannel {
+) -> (hew_types::error::DiagChannel, &'static str) {
+    use hew_codegen_rs::CodegenError;
     use hew_types::error::DiagChannel;
     match error {
-        hew_codegen_rs::CodegenError::LlvmVerify(_)
-        | hew_codegen_rs::CodegenError::FailClosed(_)
-        | hew_codegen_rs::CodegenError::FailClosedAt { .. } => DiagChannel::Internal,
-        hew_codegen_rs::CodegenError::Unsupported(_)
-        | hew_codegen_rs::CodegenError::UnsupportedAt { .. } => DiagChannel::Limitation,
-        hew_codegen_rs::CodegenError::Link(_)
-        | hew_codegen_rs::CodegenError::Io(_)
-        | hew_codegen_rs::CodegenError::TargetSetup { .. }
-        | hew_codegen_rs::CodegenError::Llvm(_) => DiagChannel::Environment,
+        CodegenError::LlvmVerify(_) | CodegenError::FailClosed(_) => {
+            (DiagChannel::Internal, "E_CODEGEN_FAIL_CLOSED")
+        }
+        CodegenError::Link(_)
+        | CodegenError::Io(_)
+        | CodegenError::TargetSetup { .. }
+        | CodegenError::Llvm(_) => (DiagChannel::Environment, "E_CODEGEN_ENV"),
     }
 }
 
-/// The stable code for a codegen-emit failure, classified the same three ways
-/// as [`codegen_channel`] (#3189): `LlvmVerify`/`FailClosed`/`FailClosedAt`
-/// are the compiler disagreeing with the LLVM module it built, `Unsupported`/
-/// `UnsupportedAt` identify a Hew construct outside this backend's lowering
-/// surface, and the rest describe the build environment.
-#[must_use]
-pub(crate) fn codegen_error_code(error: &hew_codegen_rs::CodegenError) -> &'static str {
-    use hew_types::error::DiagChannel;
-    match codegen_channel(error) {
-        DiagChannel::Internal => "E_CODEGEN_FAIL_CLOSED",
-        DiagChannel::Limitation => "E_CODEGEN_UNSUPPORTED",
-        DiagChannel::Environment | DiagChannel::User => "E_CODEGEN_ENV",
-    }
-}
-
-/// Render an emission failure against its retained authored source, when available.
-/// Foreign or unavailable source locations remain unpositioned.
 pub(crate) fn render_codegen_emit_error(
     error: &hew_codegen_rs::CodegenError,
-    source: Option<(&str, &str)>,
-) {
-    let prefix = codegen_channel(error).prefix();
-    let code = codegen_error_code(error);
-    if let (Some((span_start, span_end)), Some((text, filename))) = (error.span(), source) {
-        let start = span_start as usize;
-        let end = span_end as usize;
-        if start < text.len() {
-            let span = start..end.min(text.len());
-            render_coded_diagnostic(
-                text,
-                filename,
-                &span,
-                code,
-                &format!("{prefix}{error}"),
-                &[],
-                &[],
-            );
-            return;
-        }
-    }
-    emit_plain_diagnostic_line(&format!("error[{code}]: {prefix}{error}"));
+) -> hew_types::error::DiagChannel {
+    let (channel, code) = codegen_diagnostic(error);
+    emit_plain_diagnostic_line(&format!("error[{code}]: {}{error}", channel.prefix()));
+    channel
 }
 
 // ANSI colour helpers
@@ -766,7 +714,7 @@ mod tests {
         render_hir_diagnostic(None, None, &diagnostic);
         let captured = finish_diagnostic_capture();
 
-        assert!(captured.contains("error: UnresolvedInferenceVar: probe"));
+        assert!(captured.contains("error: internal compiler error: HirInvariant: probe"));
         assert!(!captured.contains("E_HIR"));
         assert!(
             captured.contains("source context unavailable: module 'dep' not in module_source_map")
@@ -789,13 +737,15 @@ mod tests {
         render_hir_diagnostic(Some("abcd\nefgh\n"), Some("dep.hew"), &diagnostic);
         let captured = finish_diagnostic_capture();
 
-        assert!(captured.contains("dep.hew:1:1: error: UnresolvedInferenceVar: primary"));
+        assert!(
+            captured.contains("dep.hew:1:1: error: internal compiler error: HirInvariant: primary")
+        );
         assert!(captured.contains("dep.hew:2:1: note: secondary uses primary source module"));
         assert!(captured.contains("efgh"));
     }
 
     #[test]
-    fn user_syntax_hir_diagnostics_have_single_canonical_codes() {
+    fn invalid_constructors_share_one_invariant_code() {
         let tuple = hew_hir::HirDiagnostic::new(
             hew_hir::HirDiagnosticKind::TuplePatternArityMismatch {
                 expected: 2,
@@ -814,11 +764,8 @@ mod tests {
             "tuple-variant constructor called with the wrong number of arguments",
         );
 
-        assert_eq!(tuple.kind.code(), "TuplePatternArityMismatch");
-        assert_eq!(
-            constructor.kind.code(),
-            "EnumVariantConstructorArityMismatch"
-        );
+        assert_eq!(tuple.kind.code(), "HirInvariant");
+        assert_eq!(constructor.kind.code(), "HirInvariant");
         assert_eq!(
             hir_diagnostic_user_message(&tuple),
             "tuple pattern element count does not match tuple value arity"

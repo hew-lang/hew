@@ -304,16 +304,16 @@ impl TargetScalars {
             }
             cursor = cursor
                 .checked_next_multiple_of(u64::from(field.align))
-                .ok_or_else(|| PhysicalError::new("physical struct offset overflow"))?;
+                .ok_or_else(|| PhysicalError::limit("physical struct offset overflow"))?;
             offsets.push(cursor);
             cursor = cursor
                 .checked_add(field.size)
-                .ok_or_else(|| PhysicalError::new("physical struct size overflow"))?;
+                .ok_or_else(|| PhysicalError::limit("physical struct size overflow"))?;
             align = align.max(field.align);
         }
         let size = cursor
             .checked_next_multiple_of(u64::from(align))
-            .ok_or_else(|| PhysicalError::new("physical struct tail-padding overflow"))?;
+            .ok_or_else(|| PhysicalError::limit("physical struct tail-padding overflow"))?;
         Ok((
             PhysicalLayout {
                 size,
@@ -355,10 +355,10 @@ impl TargetScalars {
         let stride = element
             .size
             .checked_next_multiple_of(u64::from(align))
-            .ok_or_else(|| PhysicalError::new("physical array element stride overflow"))?;
+            .ok_or_else(|| PhysicalError::limit("physical array element stride overflow"))?;
         let size = stride
             .checked_mul(u64::from(len))
-            .ok_or_else(|| PhysicalError::new("physical array size overflow"))?;
+            .ok_or_else(|| PhysicalError::limit("physical array size overflow"))?;
         Ok(PhysicalLayout {
             size,
             align,
@@ -476,19 +476,20 @@ pub fn variant_tag_bits(
     is_indirect: bool,
     ty: &ResolvedTy,
 ) -> Result<u16, PhysicalError> {
-    match case_count {
-        0..=255 => Ok(8),
-        256 if !is_indirect => Ok(8),
-        MAX_VARIANT_CASES if is_indirect => Err(PhysicalError::new(format!(
-            "physical variant `{}` has too many cases to be indirect",
-            ty.user_facing()
-        ))),
-        256..=MAX_VARIANT_CASES => Ok(16),
-        count => Err(PhysicalError::new(format!(
-            "physical variant `{}` has unsupported case count {count}",
-            ty.user_facing()
-        ))),
+    let spare = usize::from(is_indirect);
+    let limit = MAX_VARIANT_CASES - spare;
+    if case_count > limit {
+        return Err(PhysicalError::limit(format!(
+            "enum `{}` has {case_count} cases, but the compiler can represent at most {limit}{}",
+            ty.user_facing(),
+            if is_indirect {
+                " in an indirect enum"
+            } else {
+                ""
+            }
+        )));
     }
+    Ok(if case_count + spare <= 256 { 8 } else { 16 })
 }
 
 /// Canonical list of primitive semantic types always registered on every target.
@@ -612,7 +613,7 @@ pub fn callable_environment_layout(
         return Ok(TargetScalars::unit_layout());
     }
     let mask_len = u32::try_from(fields.len().div_ceil(8))
-        .map_err(|_| PhysicalError::new("capture initialization mask exceeds u32 bytes"))?;
+        .map_err(|_| PhysicalError::limit("capture initialization mask exceeds u32 bytes"))?;
     let mask = scalars.array_layout(scalars.integer_layout(8)?, mask_len)?;
     let mut storage = Vec::with_capacity(fields.len() + 1);
     storage.push(mask);
@@ -866,9 +867,9 @@ fn realize_variant_layout(
     let payload_bits = u16::try_from(
         payload_align
             .checked_mul(8)
-            .ok_or_else(|| PhysicalError::new("physical variant payload alignment overflow"))?,
+            .ok_or_else(|| PhysicalError::limit("physical variant payload alignment overflow"))?,
     )
-    .map_err(|_| PhysicalError::new("physical variant payload alignment exceeds u16"))?;
+    .map_err(|_| PhysicalError::limit("physical variant payload alignment exceeds u16"))?;
     let payload_element = scalars.integer_layout(payload_bits)?;
     if payload_element.size != u64::from(payload_align) || payload_element.align != payload_align {
         return Err(PhysicalError::new(format!(
@@ -876,7 +877,7 @@ fn realize_variant_layout(
         )));
     }
     let payload_len = u32::try_from(payload_size.div_ceil(u64::from(payload_align)))
-        .map_err(|_| PhysicalError::new("physical variant payload exceeds u32 elements"))?;
+        .map_err(|_| PhysicalError::limit("physical variant payload exceeds u32 elements"))?;
     let payload_layout = scalars.array_layout(payload_element, payload_len)?;
     if payload_layout.size < payload_size || payload_layout.align != payload_align {
         return Err(PhysicalError::new(
@@ -1009,7 +1010,7 @@ mod tests {
             let error = realize_target_for_inventory(&scalars, &too_many)
                 .expect_err("65,537 cases must be refused in hew-mir before codegen");
             assert!(
-                error.to_string().contains("unsupported case count 65537"),
+                error.to_string().contains("65537"),
                 "unexpected error: {error}"
             );
         }
@@ -1035,10 +1036,8 @@ mod tests {
                 .expect_err(
                     "65,537 cases must fail in PhysicalPlan::lower_for_target before codegen",
                 );
-            assert!(
-                err.to_string().contains("unsupported case count 65537"),
-                "unexpected error: {err}"
-            );
+            assert!(err.is_limit);
+            assert!(err.to_string().contains("65537"), "unexpected error: {err}");
         }
     }
 

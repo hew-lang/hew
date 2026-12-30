@@ -12,11 +12,11 @@ use std::{
 };
 
 use hew_parser::ast::{
-    condition_exprs, ActorDecl, ArrayElement, AttributeArg, BinaryOp, Block, CallArg,
-    CompoundAssignOp, ConditionItem, ConstDecl, Expr, FnDecl, Item, LambdaParam, Literal,
-    MachineDecl, Param, Pattern, Program, ReceiveFnDecl, RecordDecl, RecordKind, RestartPolicy,
-    SelectArm, Span, Spanned, Stmt, StringPart, SupervisorDecl, SupervisorStrategy, TimeoutClause,
-    TraitItem, TraitMethod, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, UnaryOp,
+    ActorDecl, ArrayElement, AttributeArg, BinaryOp, Block, CallArg, CompoundAssignOp,
+    ConditionItem, ConstDecl, Expr, FnDecl, Item, LambdaParam, Literal, MachineDecl, Param,
+    Pattern, Program, ReceiveFnDecl, RecordDecl, RecordKind, RestartPolicy, SelectArm, Span,
+    Spanned, Stmt, StringPart, SupervisorDecl, SupervisorStrategy, TimeoutClause, TraitItem,
+    TraitMethod, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, UnaryOp,
 };
 use hew_types::builtin_enums::BuiltinMonomorphicEnumVariant;
 use hew_types::check::scope::Resolution;
@@ -30,7 +30,7 @@ use hew_types::{
 };
 
 use crate::builtin_type_classes::seed_builtin_type_classes;
-use crate::diagnostic::{HirDiagnostic, HirDiagnosticKind, HirDiagnosticSeverity};
+use crate::diagnostic::{HirDiagnostic, HirDiagnosticKind};
 use crate::ids::{BindingId, IdGen, ItemId, ResolvedRef, ScopeId, SiteId};
 use crate::node::{
     ExternProvenance, HirActorDecl, HirActorInit, HirActorMethod, HirActorReceiveFn,
@@ -82,7 +82,6 @@ mod stmt;
 mod substitution;
 mod types;
 mod var_self;
-mod vec_index_gates;
 mod wire;
 
 use self::binary_chain::BinaryOperand;
@@ -94,7 +93,6 @@ use self::imports::*;
 use self::patterns::*;
 use self::private_refs::*;
 use self::resource_lifecycles::*;
-use self::vec_index_gates::*;
 
 #[cfg(any(test, feature = "internal-test-hooks"))]
 pub use self::call_shape_gates::run_call_shape_gates_for_test;
@@ -478,21 +476,16 @@ pub struct LowerOutput {
 }
 
 impl LowerOutput {
-    /// The module, unless a diagnostic is [`HirDiagnosticSeverity::Fatal`].
+    /// Return the module only when lowering completed successfully.
     ///
     /// # Errors
     ///
-    /// Returns `Err(diagnostics)` when the output contains at least one
-    /// [`HirDiagnosticSeverity::Fatal`] diagnostic.
+    /// Returns all contract violations and target limitations.
     pub fn into_result(self) -> Result<HirModule, Vec<HirDiagnostic>> {
-        let has_fatal = self
-            .diagnostics
-            .iter()
-            .any(|d| d.kind.severity() == HirDiagnosticSeverity::Fatal);
-        if has_fatal {
-            Err(self.diagnostics)
-        } else {
+        if self.diagnostics.is_empty() {
             Ok(self.module)
+        } else {
+            Err(self.diagnostics)
         }
     }
 }

@@ -1138,13 +1138,26 @@ impl Checker {
                     projection_base: false,
                 },
             );
-            if moving {
+            if self
+                .diagnostic_sites
+                .actor_handles
+                .contains(&fact.binding_id)
+            {
+                self.report_error(TypeErrorKind::RecursiveLambdaActor, &fact.use_span,
+                    format!("a lambda actor cannot capture its own handle `{}`. Declare a named actor and spawn it instead", fact.name));
+            } else if moving {
                 self.mark_expr_moved(&Expr::Ident(Ident::new(&fact.name)), span);
                 // An enclosing closure gives this capture up where the inner
                 // one takes it.
                 if let Some(taken) = fact.taken.clone() {
                     self.env.note_capture_take(fact.binding_id, taken);
                 }
+            } else if self
+                .env
+                .binding_by_id(fact.binding_id)
+                .is_some_and(|binding| binding.is_moved)
+            {
+                // The read already reported the consume. There is no owner to transfer.
             } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {
                 self.record_owned_generic_requirement(
                     capture_owner,

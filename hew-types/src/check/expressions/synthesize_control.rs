@@ -754,10 +754,7 @@ impl Checker {
                     self.report_error(
                         TypeErrorKind::PathKindMismatch,
                         span,
-                        format!(
-                            "E_PATH_KIND_MISMATCH: variant `{owner}.{}` does not use this constructor form",
-                            context.name
-                        ),
+                        Self::variant_form_message(&owner, context.name.name.as_str(), &variant),
                     );
                     return Ty::Error;
                 }

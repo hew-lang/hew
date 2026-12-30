@@ -470,10 +470,8 @@ fn lower_session_for_caller(
         )
     })?;
     let plan = output.physical_plan();
-    let scalars = hew_codegen_rs::physical::target_scalars_for_triple(triple).map_err(|error| {
-        diagnostic::render_codegen_emit_error(&error, None);
-        diagnostic::codegen_channel(&error)
-    })?;
+    let scalars = hew_codegen_rs::physical::target_scalars_for_triple(triple)
+        .map_err(|error| diagnostic::render_codegen_emit_error(&error))?;
     if scalars.pointer_width != output.target().pointer_width() {
         return Err(emit_semantic_error(
             "E_TARGET_POINTER_WIDTH_MISMATCH",
@@ -493,13 +491,15 @@ fn lower_session_for_caller(
     } else {
         plan.lower_for_target(&scalars)
     };
-    module.map_err(|error| {
-        emit_semantic_error(
-            "E_PHYSICAL_LOWERING",
-            &error.to_string(),
-            DiagChannel::Limitation,
-        )
-    })
+    module.map_err(|error| report_physical_error(&error))
+}
+
+fn report_physical_error(error: &hew_mir::PhysicalError) -> DiagChannel {
+    if error.is_limit {
+        emit_semantic_error("E_LIMIT_LAYOUT", &error.message, DiagChannel::Limitation)
+    } else {
+        emit_semantic_error("E_PHYSICAL_LOWERING", &error.message, DiagChannel::Internal)
+    }
 }
 
 pub(crate) fn session_target(target: &target::TargetSpec) -> hew_compile::SessionTarget {
@@ -509,19 +509,6 @@ pub(crate) fn session_target(target: &target::TargetSpec) -> hew_compile::Sessio
         target::TargetArch::Wasm32 => hew_hir::TargetArch::Wasm32,
     };
     hew_compile::SessionTarget::for_codegen(hir_arch, target.linker_triple())
-}
-
-/// `true` when `input` is a compiler-owned, import-only stdlib substrate in a
-/// Hew source checkout. Recognized by canonical path shape plus an enclosing
-/// checkout root, so lookalike external paths cannot skip deep gates.
-fn is_embedded_stdlib_substrate(input: &str, source: &str) -> bool {
-    let Ok(path) = std::path::Path::new(input).canonicalize() else {
-        return false;
-    };
-    if !path.ends_with(source) {
-        return false;
-    }
-    hew_types::module_registry::find_enclosing_hew_root(&path).is_some()
 }
 
 enum CheckOutcome {
@@ -559,40 +546,6 @@ impl CheckOutcome {
     }
 }
 
-fn collect_check_deep_gates(
-    input: &str,
-    session_target: hew_compile::SessionTarget,
-    state: &hew_compile::FileFrontendState,
-    checks: hew_compile::CheckSet,
-) -> Result<Option<hew_compile::SessionOutput>, Vec<hew_compile::FrontendDiagnostic>> {
-    // `std/builtins.hew` is compiler-embedded, while `std/prelude.hew` is an
-    // import-only authority manifest. Neither has a standalone lowering
-    // surface: the former is pre-registered by the checker and the latter's
-    // imports are consumed by later user programs. Their type-check above is
-    // authoritative, so do not lower their imported implementation bodies as
-    // though they belonged to a standalone executable.
-    if is_embedded_stdlib_substrate(input, "std/builtins.hew")
-        || is_embedded_stdlib_substrate(input, "std/prelude.hew")
-    {
-        return Ok(None);
-    }
-    let Some(tco) = state.typecheck_result.tco.as_ref() else {
-        return Ok(None);
-    };
-
-    let mut session =
-        hew_compile::Session::new(session_target, hew_compile::DiagnosticPolicy::default());
-    session.checks = checks;
-    session
-        .lower_program(&state.program, tco)
-        .map(|output| {
-            Some(output.with_sources(std::sync::Arc::clone(&state.typecheck_result.sources)))
-        })
-        .map_err(|error| {
-            hew_compile::session_error_to_frontend(error, &state.typecheck_result.sources)
-        })
-}
-
 fn finish_checked_program(
     input: &str,
     session_target: hew_compile::SessionTarget,
@@ -607,7 +560,10 @@ fn finish_checked_program(
         Err(failure) => return CheckOutcome::FrontendFailed(failure),
     };
     let deep_started = std::time::Instant::now();
-    let lowered = collect_check_deep_gates(input, session_target, &state, checks);
+    let lowered =
+        state
+            .typecheck_result
+            .check_semantics(&state.program, input, session_target, checks);
     measure_compile_phase("semantic lowering", deep_started.elapsed());
     match lowered {
         Ok(semantics) => CheckOutcome::Passed {
@@ -734,13 +690,8 @@ fn emit_module_with_triple(
                     .map(Path::to_path_buf)
             }),
     };
-    hew_codegen_rs::physical::emit_executable_object(pipeline, &options, emission).map_err(
-        |error| {
-            let channel = diagnostic::codegen_channel(&error);
-            diagnostic::render_codegen_emit_error(&error, source);
-            channel
-        },
-    )
+    hew_codegen_rs::physical::emit_executable_object(pipeline, &options, emission)
+        .map_err(|error| diagnostic::render_codegen_emit_error(&error))
 }
 
 /// Emit artefacts for an explicit target, threading the target triple into
@@ -2750,12 +2701,7 @@ fn emit_check_reports(
     let report = match output.cost_report() {
         Ok(report) => report,
         Err(error) => {
-            let code = emit_semantic_error(
-                "E_PHYSICAL_LOWERING",
-                &error.to_string(),
-                hew_types::error::DiagChannel::Internal,
-            )
-            .exit_code();
+            let code = report_physical_error(&error).exit_code();
             return Some(code);
         }
     };
@@ -3515,32 +3461,6 @@ fn cmd_lsp(options: &args::LspArgs) {
 // ---------------------------------------------------------------------------
 // Helper utilities
 // ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod embedded_stdlib_tests {
-    use super::is_embedded_stdlib_substrate;
-    use std::path::PathBuf;
-
-    #[test]
-    fn embedded_stdlib_substrates_require_their_canonical_checkout_path() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("hew-cli is in the workspace root")
-            .to_path_buf();
-        assert!(is_embedded_stdlib_substrate(
-            &root.join("std/builtins.hew").display().to_string(),
-            "std/builtins.hew"
-        ));
-        assert!(is_embedded_stdlib_substrate(
-            &root.join("std/prelude.hew").display().to_string(),
-            "std/prelude.hew"
-        ));
-        assert!(!is_embedded_stdlib_substrate(
-            &root.join("std/prelude.hew").display().to_string(),
-            "std/builtins.hew"
-        ));
-    }
-}
 
 #[cfg(test)]
 mod json_diagnostic_flush_tests {

@@ -56,7 +56,6 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_CODEGEN_ARTEFACT_MISSING`](E_CODEGEN_ARTEFACT_MISSING.md)                       | Code generation finished without producing an object file.                                                                |
 | [`E_CODEGEN_ENV`](E_CODEGEN_ENV.md)                                                 | Code generation failed because of the build environment.                                                                  |
 | [`E_CODEGEN_FAIL_CLOSED`](E_CODEGEN_FAIL_CLOSED.md)                                 | Code generation reached a state the compiler does not expect.                                                             |
-| [`E_CODEGEN_UNSUPPORTED`](E_CODEGEN_UNSUPPORTED.md)                                 | The program uses a feature that this target does not support yet.                                                         |
 | [`E_COLLECTION_ELEMENT`](E_COLLECTION_ELEMENT.md)                                   | A collection or stream cannot hold the specified element type.                                                            |
 | [`E_COMMAND_FAILED`](E_COMMAND_FAILED.md)                                           | The command ran, but could not do what it was asked.                                                                      |
 | [`E_COMMAND_MOVED`](E_COMMAND_MOVED.md)                                             | The command has a new name.                                                                                               |
@@ -171,7 +170,11 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_LEGACY_TURBOFISH`](E_LEGACY_TURBOFISH.md)                                       | A generic call used the removed `::<...>` spelling.                                                                       |
 | [`E_LET_ELSE_FALLTHROUGH`](E_LET_ELSE_FALLTHROUGH.md)                               | The `else` block of a `let ... else` can finish normally.                                                                 |
 | [`E_LIMIT_CLASS_RECURSION`](E_LIMIT_CLASS_RECURSION.md)                             | A type contains itself at a larger type argument, so its ownership cannot be decided.                                     |
+| [`E_LIMIT_LAMBDA_ACTOR_CALL`](E_LIMIT_LAMBDA_ACTOR_CALL.md)                         | The compiler cannot yet compile a call to a lambda actor from its own body.                                               |
+| [`E_LIMIT_LAYOUT`](E_LIMIT_LAYOUT.md)                                               | A value or a table needed by the program is too large for the compiler or target.                                         |
 | [`E_LIMIT_SPECIALIZATION`](E_LIMIT_SPECIALIZATION.md)                               | A generic function would need an unbounded number of versions.                                                            |
+| [`E_LIMIT_TARGET_COROUTINE`](E_LIMIT_TARGET_COROUTINE.md)                           | The selected target cannot run actors, generators or concurrent tasks.                                                    |
+| [`E_LIMIT_VEC_ELEMENT`](E_LIMIT_VEC_ELEMENT.md)                                     | The compiler cannot index or slice a vector of this element type.                                                         |
 | [`E_LINEAR_DUPLICATE_ABANDON`](E_LINEAR_DUPLICATE_ABANDON.md)                       | A `#[linear]` type marks more than one abandonment action.                                                                |
 | [`E_LINEAR_MISSING_ABANDON`](E_LINEAR_MISSING_ABANDON.md)                           | A `#[linear]` type does not mark its abandonment action.                                                                  |
 | [`E_LINEAR_NOT_RECORD`](E_LINEAR_NOT_RECORD.md)                                     | `#[linear]` is applied to something other than a record type.                                                             |
@@ -268,7 +271,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_PATTERN_MISSING_FIELDS`](E_PATTERN_MISSING_FIELDS.md)                           | A record pattern leaves out fields and does not end with `..`.                                                            |
 | [`E_PAYLOAD_SUBPATTERN`](E_PAYLOAD_SUBPATTERN.md)                                   | A tuple or record taken apart inside a variant's payload contains a pattern that can fail to match.                       |
 | [`E_PEER_IMPORT`](E_PEER_IMPORT.md)                                                 | An import names one file of a directory module.                                                                           |
-| [`E_PHYSICAL_LOWERING`](E_PHYSICAL_LOWERING.md)                                     | The compiler could not lay out the program's values for the target.                                                       |
+| [`E_PHYSICAL_LOWERING`](E_PHYSICAL_LOWERING.md)                                     | The compiler could not turn verified operations into machine operations.                                                  |
 | [`E_PKG_COMPILER_RANGE`](E_PKG_COMPILER_RANGE.md)                                   | A package's `hew` version range excludes this compiler, or is not a valid range.                                          |
 | [`E_PRELUDE_DECL_COLLISION`](E_PRELUDE_DECL_COLLISION.md)                           | A declaration reuses a name from the prelude.                                                                             |
 | [`E_PUBLISH_MISSING_GENERATED`](E_PUBLISH_MISSING_GENERATED.md)                     | Generated source is excluded from the published package.                                                                  |
@@ -427,81 +430,32 @@ a limitation from a program's own `exit(3)` runs `hew check` first.
 These diagnostics print as a plain `error:` or `warning:`. Their kind appears
 in the `code` field of `hew check --format json` and in editor diagnostics.
 
-| Kind                                    | Channel  | Stage       | Meaning                                                                                                                                     |
-| --------------------------------------- | -------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `UnresolvedSymbol`                      | User     | `hew-hir`   | Identifier or declaration reference has no resolved binding in HIR.                                                                         |
-| `ImportMissing`                         | User     | `hew-hir`   | Imported module symbol is missing from the resolved module table.                                                                           |
-| `UnresolvedBuiltinOverload`             | User     | `hew-hir`   | Builtin call has no registered monomorphic overload for the given argument type.                                                            |
-| `UnresolvedInferenceVar`                | User     | `hew-hir`   | Unresolved inference variable survived past type checking into HIR.                                                                         |
-| `DuplicateBindingId`                    | User     | `hew-hir`   | Duplicate HIR binding identifier detected.                                                                                                  |
-| `DuplicateSiteId`                       | User     | `hew-hir`   | Duplicate HIR site identifier detected.                                                                                                     |
-| `DuplicateNodeId`                       | User     | `hew-hir`   | Duplicate HIR node identifier detected.                                                                                                     |
-| `DanglingRef`                           | User     | `hew-hir`   | HIR reference points to an unknown binding or item.                                                                                         |
-| `ReturnTypeMismatch`                    | User     | `hew-hir`   | Returned expression type disagrees with the enclosing function return type in HIR.                                                          |
-| `TuplePatternArityMismatch`             | User     | `hew-hir`   | Tuple pattern element count does not match the tuple value arity.                                                                           |
-| `TuplePatternNonTupleValue`             | User     | `hew-hir`   | Tuple pattern was applied to a value that is not a tuple.                                                                                   |
-| `EnumVariantConstructorShapeMismatch`   | User     | `hew-hir`   | Enum variant constructor syntax does not match the declared variant payload shape.                                                          |
-| `EnumVariantConstructorMissingField`    | User     | `hew-hir`   | Enum struct-variant constructor omitted a declared field.                                                                                   |
-| `EnumVariantConstructorUnknownField`    | User     | `hew-hir`   | Enum struct-variant constructor named a field the variant does not declare.                                                                 |
-| `EnumVariantConstructorArityMismatch`   | User     | `hew-hir`   | Enum tuple-variant constructor received the wrong number of arguments.                                                                      |
-| `CloseableOpaqueMustBeResource`         | User     | `hew-hir`   | Owned closeable opaque type is declared without `#[resource]`.                                                                              |
-| `OpaqueResourceCloseMismatch`           | User     | `hew-hir`   | Opaque resource `close` method does not forward its receiver to the contracted release function.                                            |
-| `OpaqueResourceLifecycleConflict`       | User     | `hew-hir`   | Opaque resource declaration has conflicting ownership lifecycle contracts.                                                                  |
-| `AwaitOutOfPosition`                    | User     | `hew-hir`   | `await` appeared outside a `scope` body or `select` arm.                                                                                    |
-| `AwaitNonTask`                          | User     | `hew-hir`   | `await` was applied to an expression that is not a `Task<T>`.                                                                               |
-| `ForkChildNotACall`                     | User     | `hew-hir`   | Right-hand side of `fork name = expr` is not a call expression.                                                                             |
-| `TaskNotNameable`                       | User     | `hew-hir`   | `Task<T>` cannot be written as an explicit source type annotation.                                                                          |
-| `TaskCannotEscape`                      | User     | `hew-hir`   | `Task<T>` handle cannot escape its enclosing `scope` body via `return`.                                                                     |
-| `SelectArmNotSealedForm`                | User     | `hew-hir`   | `select` arm source expression is not one of the supported select forms.                                                                    |
-| `SelectArmTypeMismatch`                 | User     | `hew-hir`   | `select` arm body expressions do not share a single common result type.                                                                     |
-| `SelectMultipleAfterArms`               | User     | `hew-hir`   | `select` expression declares more than one `after` arm.                                                                                     |
-| `SelectStreamNextArity`                 | User     | `hew-hir`   | `select` stream `next(...)` arm must receive exactly one argument.                                                                          |
-| `MachineEmitCycle`                      | User     | `hew-hir`   | Machine transition `on E` arm directly emits `E`, creating an immediate cycle.                                                              |
-| `MachineEmitNotInManifest`              | User     | `hew-hir`   | Machine transition emits an event not listed in its `emits` manifest.                                                                       |
-| `MethodCallNoRewrite`                   | User     | `hew-hir`   | Method call reached HIR without a checker-resolved rewrite or impl target.                                                                  |
-| `ImplBlockShapeNotLowered`              | User     | `hew-hir`   | `impl` block uses a shape not lowered by HIR.                                                                                               |
-| `TraitObjectMethodNoSideTableEntry`     | User     | `hew-hir`   | Trait-object method call has no checker-resolved dispatch entry.                                                                            |
-| `TraitObjectCoercionMissing`            | User     | `hew-hir`   | `T` to `dyn Trait` coercion site has no checker-resolved vtable entry.                                                                      |
-| `ActorStateGuardMissing`                | User     | `hew-hir`   | Actor receive handler lacks its checker-produced state-guard fact.                                                                          |
-| `CheckerBoundaryViolation`              | Internal | `hew-hir`   | Checker expression type table contained an unresolved inference variable, error placeholder, or unmaterialized literal at the HIR boundary. |
-| `MonomorphisationCallTypeArgsViolation` | Internal | `hew-hir`   | Generic call-site type arguments failed conversion at the checker-to-HIR boundary.                                                          |
-| `UnknownIntrinsic`                      | User     | `hew-hir`   | `#[intrinsic("...")]` names a key absent from the standard-library intrinsic catalogue.                                                     |
-| `ImportedBodyMissingPrivateHelper`      | User     | `hew-hir`   | Imported item body calls a private helper function defined in its originating module.                                                       |
-| `ImportedFreeFnBodyUnresolvedBareCall`  | User     | `hew-hir`   | Imported free-function body calls a same-module function by an unqualified name.                                                            |
-| `TargetCoroutineUnsupported`            | User     | `hew-hir`   | Target architecture lacks the actor/supervisor coroutine runtime ABI for this construct.                                                    |
-| `TaskSpawnSignatureUnsupported`         | User     | `hew-hir`   | Spawned task callee has a non-unit or argument-taking signature.                                                                            |
-| `TaskSpawnCalleeUnsupported`            | User     | `hew-hir`   | Spawned task expression is neither a direct function call nor a supported closure.                                                          |
-| `DeadlineBodyUnsupported`               | User     | `hew-hir`   | `after(...)` deadline declares a non-empty body.                                                                                            |
-| `NestedSupervisorAccessorUnsupported`   | User     | `hew-hir`   | Legacy diagnostic retained for unsupported nested-supervisor child access.                                                                  |
-| `UnaryOperatorUnsupportedInMir`         | User     | `hew-hir`   | Unary operator reached HIR with operand/result types unsupported by MIR lowering.                                                           |
-| `CallableUnsupportedInMir`              | User     | `hew-hir`   | Direct call resolves to an item with no lowerable MIR body or runtime ABI.                                                                  |
-| `IndirectCallUnsupported`               | User     | `hew-hir`   | Indirect call targets an unresolved callable binding without a dispatch path.                                                               |
-| `VecIndexElementTypeUnsupported`        | User     | `hew-hir`   | `Vec<T>` indexing uses an element type without a runtime index ABI.                                                                         |
-| `VecSliceElementTypeUnsupported`        | User     | `hew-hir`   | `Vec<T>` range slicing uses an element type without a runtime slice ABI.                                                                    |
-| `CloneNotYetSupported`                  | User     | `hew-hir`   | `.clone()` was called on a type without a wired runtime copy path.                                                                          |
-| `CheckerInvariant`                      | Internal | `hew-types` | A type checker invariant failed.                                                                                                            |
-| `UnusedVariable`                        | User     | `hew-types` | Declared binding is never read.                                                                                                             |
-| `UnusedMut`                             | User     | `hew-types` | Mutable `var` binding is never reassigned.                                                                                                  |
-| `StyleSuggestion`                       | User     | `hew-types` | Style warning suggesting a clearer idiomatic Hew construct.                                                                                 |
-| `UnusedImport`                          | User     | `hew-types` | An imported module or an individual name in a selective import is unused.                                                                   |
-| `RedundantIs`                           | User     | `hew-types` | `is` check is statically known to be tautological.                                                                                          |
-| `UnreachableCode`                       | User     | `hew-types` | Code following a diverging expression or statement is unreachable.                                                                          |
-| `Shadowing`                             | User     | `hew-types` | Binding shadows an existing binding in an enclosing scope.                                                                                  |
-| `needless_range_loop`                   | User     | `hew-types` | Range loop `for i in 0 .. xs.len()` only indexes `xs`; iterate `xs` directly.                                                               |
-| `redundant_else_after_return`           | User     | `hew-types` | `else` branch follows an `if` branch that unconditionally diverges.                                                                         |
-| `needless_match_to_if_let`              | User     | `hew-types` | Two-arm `Option` match with an empty `.None` arm can be written with `if let`.                                                              |
-| `len_zero_comparison`                   | User     | `hew-types` | Comparing `.len()` against `0` or `1` where `.is_empty()` is clearer.                                                                       |
-| `needless_bool`                         | User     | `hew-types` | `if c { true } else { false }` (or inverted) can be simplified to `c` or `!c`.                                                              |
-| `clone_on_copy`                         | User     | `hew-types` | `.clone()` called on a `Copy` type is redundant.                                                                                            |
-| `dead_code`                             | User     | `hew-types` | Function is declared but never reached from any entry point.                                                                                |
-| `must_use`                              | User     | `hew-types` | Machine step report was discarded in statement position.                                                                                    |
-| `sleep_loop_blocks_mailbox`             | User     | `hew-types` | Actor receive handler sleeps in a loop, blocking mailbox delivery until it returns.                                                         |
-| `semaphore_progress`                    | User     | `hew-types` | Semaphore has an invalid constant capacity or cannot make progress.                                                                         |
-| `text_direction_codepoint_in_comment`   | User     | `hew-types` | Comment contains a Unicode bidirectional text-control code point.                                                                           |
-| `invisible_codepoint_in_comment`        | User     | `hew-types` | Comment contains an invisible or default-ignorable Unicode code point.                                                                      |
-| `var_param_mutation_lost`               | User     | `hew-types` | Mutation to a by-value `var` parameter is never read afterwards.                                                                            |
-| `fork_outlives_timed_select`            | User     | `hew-types` | Forked task awaited only in a timed `select` continues running after timeout.                                                               |
-| `monitor_dropped`                       | User     | `hew-types` | `MonitorRef` dropped where it is made, closing the monitor at once.                                                                         |
-| `invalid_stdlib_literal`                | User     | `hew-types` | Fallible standard-library call receives a provably invalid constant argument.                                                               |
-| `dead_error_handler`                    | User     | `hew-types` | `handle` or `?` is applied to an infallible `Result<T, Never>`.                                                                             |
-| `repeated_detach`                       | User     | `hew-types` | A loop keeps two versions of a collection alive across a write, forcing repeated copies.                                                    |
+| Kind                                  | Channel  | Stage       | Meaning                                                                                  |
+| ------------------------------------- | -------- | ----------- | ---------------------------------------------------------------------------------------- |
+| `HirInvariant`                        | Internal | `hew-hir`   | Checked source and its resolved HIR disagree.                                            |
+| `CheckerInvariant`                    | Internal | `hew-types` | A type checker invariant failed.                                                         |
+| `UnusedVariable`                      | User     | `hew-types` | Declared binding is never read.                                                          |
+| `UnusedMut`                           | User     | `hew-types` | Mutable `var` binding is never reassigned.                                               |
+| `StyleSuggestion`                     | User     | `hew-types` | Style warning suggesting a clearer idiomatic Hew construct.                              |
+| `UnusedImport`                        | User     | `hew-types` | An imported module or an individual name in a selective import is unused.                |
+| `RedundantIs`                         | User     | `hew-types` | `is` check is statically known to be tautological.                                       |
+| `UnreachableCode`                     | User     | `hew-types` | Code following a diverging expression or statement is unreachable.                       |
+| `Shadowing`                           | User     | `hew-types` | Binding shadows an existing binding in an enclosing scope.                               |
+| `needless_range_loop`                 | User     | `hew-types` | Range loop `for i in 0 .. xs.len()` only indexes `xs`; iterate `xs` directly.            |
+| `redundant_else_after_return`         | User     | `hew-types` | `else` branch follows an `if` branch that unconditionally diverges.                      |
+| `needless_match_to_if_let`            | User     | `hew-types` | Two-arm `Option` match with an empty `.None` arm can be written with `if let`.           |
+| `len_zero_comparison`                 | User     | `hew-types` | Comparing `.len()` against `0` or `1` where `.is_empty()` is clearer.                    |
+| `needless_bool`                       | User     | `hew-types` | `if c { true } else { false }` (or inverted) can be simplified to `c` or `!c`.           |
+| `clone_on_copy`                       | User     | `hew-types` | `.clone()` called on a `Copy` type is redundant.                                         |
+| `dead_code`                           | User     | `hew-types` | Function is declared but never reached from any entry point.                             |
+| `must_use`                            | User     | `hew-types` | Machine step report was discarded in statement position.                                 |
+| `sleep_loop_blocks_mailbox`           | User     | `hew-types` | Actor receive handler sleeps in a loop, blocking mailbox delivery until it returns.      |
+| `semaphore_progress`                  | User     | `hew-types` | Semaphore has an invalid constant capacity or cannot make progress.                      |
+| `text_direction_codepoint_in_comment` | User     | `hew-types` | Comment contains a Unicode bidirectional text-control code point.                        |
+| `invisible_codepoint_in_comment`      | User     | `hew-types` | Comment contains an invisible or default-ignorable Unicode code point.                   |
+| `var_param_mutation_lost`             | User     | `hew-types` | Mutation to a by-value `var` parameter is never read afterwards.                         |
+| `fork_outlives_timed_select`          | User     | `hew-types` | Forked task awaited only in a timed `select` continues running after timeout.            |
+| `monitor_dropped`                     | User     | `hew-types` | `MonitorRef` dropped where it is made, closing the monitor at once.                      |
+| `invalid_stdlib_literal`              | User     | `hew-types` | Fallible standard-library call receives a provably invalid constant argument.            |
+| `dead_error_handler`                  | User     | `hew-types` | `handle` or `?` is applied to an infallible `Result<T, Never>`.                          |
+| `repeated_detach`                     | User     | `hew-types` | A loop keeps two versions of a collection alive across a write, forcing repeated copies. |

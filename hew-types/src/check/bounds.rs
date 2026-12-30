@@ -108,6 +108,10 @@ impl Checker {
             if let Some(trait_ref) = self.resolve_written_bound(subject.spelling, bound) {
                 bounds.push(subject.id, trait_ref.clone());
                 resolved.push((subject.id, trait_ref, bound));
+            } else if let Some((_, span)) = bound.path.segments.last() {
+                self.diagnostic_sites
+                    .unknown_bounds
+                    .insert(subject.id, (self.current_module.clone(), span.clone()));
             }
         }
         self.current_type_param_bounds.push(bounds);

@@ -2781,6 +2781,10 @@ impl Checker {
                     );
                     return Ty::Error;
                 }
+                let mut help = help;
+                if self.advise_method_bound(&resolved, method, &spellings, &mut help) {
+                    return Ty::Error;
+                }
                 self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedMethod,
                     span,

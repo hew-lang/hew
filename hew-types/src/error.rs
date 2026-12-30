@@ -1527,6 +1527,12 @@ pub enum TypeErrorKind {
     /// Polymorphic recursion or a generic instantiation chain exceeded the
     /// finite specialization hop, instance, or type-complexity budget.
     SpecializationLimit,
+    /// An index or slice needs a vector element representation unavailable on this backend.
+    VecElementLimit,
+    /// The lambda actor has no callable binding for its own handle.
+    LambdaActorCallLimit,
+    /// A lambda actor would own its own handle.
+    RecursiveLambdaActor,
     /// A `machine` declaration breaks a state-machine rule: a transition
     /// that does not produce its target, a jump out of its block, an impure
     /// evaluator, or a malformed hierarchy.
@@ -2185,6 +2191,9 @@ impl TypeErrorKind {
             Self::PlatformLimitation => "E_TARGET_UNSUPPORTED",
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
             Self::SpecializationLimit => "E_LIMIT_SPECIALIZATION",
+            Self::VecElementLimit => "E_LIMIT_VEC_ELEMENT",
+            Self::LambdaActorCallLimit => "E_LIMIT_LAMBDA_ACTOR_CALL",
+            Self::RecursiveLambdaActor => "E_RECURSIVE_LAMBDA_ACTOR",
             Self::MachineDeclaration => "E_MACHINE_DECLARATION",
             Self::UnresolvedImport => "E_UNRESOLVED_IMPORT",
             Self::ForkBorrowCapture { .. } => "E_FORK_BORROW_CAPTURE",
@@ -2238,9 +2247,10 @@ impl TypeErrorKind {
     pub const fn channel(&self) -> DiagChannel {
         match self {
             Self::CheckerInvariant => DiagChannel::Internal,
-            Self::SpecializationLimit | Self::RawPointerOpNotLowered { .. } => {
-                DiagChannel::Limitation
-            }
+            Self::LambdaActorCallLimit
+            | Self::VecElementLimit
+            | Self::SpecializationLimit
+            | Self::RawPointerOpNotLowered { .. } => DiagChannel::Limitation,
             _ => DiagChannel::User,
         }
     }
@@ -2557,6 +2567,9 @@ impl TypeErrorKind {
             Self::ClassRecursion => {
                 "Type reaches itself at a growing instantiation, so no finite value class can be decided."
             }
+            Self::LambdaActorCallLimit => "The compiler cannot lower a call to a lambda actor from its own body.",
+            Self::VecElementLimit => "The compiler cannot index or slice a vector of this element type.",
+            Self::RecursiveLambdaActor => "A lambda actor refers to its own handle.",
             Self::SpecializationLimit => {
                 "Polymorphic recursion or generic instantiation exceeded the finite hop, instance, or type-complexity budget."
             }
@@ -2898,6 +2911,9 @@ impl TypeErrorKind {
             Self::PlatformLimitation,
             Self::ClassRecursion,
             Self::SpecializationLimit,
+            Self::VecElementLimit,
+            Self::LambdaActorCallLimit,
+            Self::RecursiveLambdaActor,
             Self::MachineDeclaration,
             Self::UnresolvedImport,
             Self::ForkBorrowCapture {

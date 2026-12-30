@@ -602,6 +602,7 @@ impl Checker {
                 Vec::new(),
                 help.into_iter().collect(),
             );
+            self.prioritize_closure_contract(expected, actual);
             let repeatable = self
                 .subst
                 .resolve(expected)
@@ -625,6 +626,40 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// A binding can be checked before the call which constrains its
+    /// parameter types. Put the contract before errors inside that closure,
+    /// preserving unrelated errors and other calls in their original order.
+    fn prioritize_closure_contract(&mut self, expected: &Ty, actual: &Ty) {
+        let Ty::Closure {
+            identity: effects::EffectBody::Closure(site),
+            params,
+            ..
+        } = actual
+        else {
+            return;
+        };
+        let Some((_, required, _)) = expected.callable_signature() else {
+            return;
+        };
+        if site.module_idx != self.current_module_idx
+            || !required.iter().zip(params).any(|(a, b)| a.ty != b.ty)
+        {
+            return;
+        }
+        let Some((contract, previous)) = self.errors.split_last_mut() else {
+            return;
+        };
+        let Some(first) = previous.iter().position(|error| {
+            error.source_module == contract.source_module
+                && error.span.start >= site.start
+                && error.span.end <= site.end
+                && matches!(error.kind, TypeErrorKind::Mismatch { .. })
+        }) else {
+            return;
+        };
+        self.errors[first..].rotate_right(1);
     }
 
     /// Explain a missing request type or how to extract an expected payload.

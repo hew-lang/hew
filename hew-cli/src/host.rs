@@ -94,10 +94,7 @@ pub(super) fn emit(
             debug_script_dir: None,
         },
     )
-    .map_err(|error| {
-        diagnostic::render_codegen_emit_error(&error, Some(state.typecheck_result.sources.root()));
-        diagnostic::codegen_channel(&error)
-    })?;
+    .map_err(|error| diagnostic::render_codegen_emit_error(&error))?;
     let produced = artefacts
         .native_obj_path
         .or(artefacts.wasm_obj_path)

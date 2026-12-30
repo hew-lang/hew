@@ -647,6 +647,24 @@ impl Checker {
         })
     }
 
+    fn close_scope(&mut self) -> Vec<crate::env::ScopeWarning> {
+        self.record_scope_cleanup_effects();
+        if !self.is_stdlib_source {
+            for (name, _) in self.env.current_scope_bindings() {
+                if let Some(span) = self
+                    .env
+                    .lookup_ref(name)
+                    .and_then(|b| b.shadow_span.as_ref())
+                {
+                    self.diagnostic_sites
+                        .closed_bindings
+                        .insert((self.current_module_idx, name), span.clone());
+                }
+            }
+        }
+        self.env.pop_scope_with_warnings()
+    }
+
     /// Pop the current scope and emit warnings for unused/unmutated bindings.
     pub(super) fn emit_scope_warnings(&mut self) {
         use crate::env::ScopeWarningKind;
@@ -655,8 +673,7 @@ impl Checker {
         // intentionally carried across inputs, so one unused (or never-yet
         // reassigned) within a single accumulated fragment is expected, not a
         // defect. Suppress the per-binding lints for eval fragments.
-        self.record_scope_cleanup_effects();
-        let scope_warnings = self.env.pop_scope_with_warnings();
+        let scope_warnings = self.close_scope();
         self.report_refused_lent_uses();
         if self.repl_fragment || self.is_stdlib_source {
             return;

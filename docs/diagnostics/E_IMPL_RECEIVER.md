@@ -5,6 +5,10 @@ An `impl` was written for a type that cannot have one yet.
 Impls for function types, `()` and `dyn Trait` are not supported yet; use a
 record that holds the value.
 
+Only the standard library can add inherent methods to built-in types such as
+`Option<T>`. To add a method to one of these types, declare a trait and
+implement that trait for the type.
+
 ## Example
 
 ```hew,compile_fail

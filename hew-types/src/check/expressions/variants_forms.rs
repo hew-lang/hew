@@ -469,6 +469,18 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
             })
     }
 
+    pub(super) fn variant_form_message(owner: &str, name: &str, variant: &VariantDef) -> String {
+        let form = match variant {
+            VariantDef::Unit => "takes no arguments".to_owned(),
+            VariantDef::Tuple(types) => format!(
+                "requires {} in parentheses",
+                crate::error::count_of(types.len(), "argument")
+            ),
+            VariantDef::Struct(_) => "requires named fields in braces".to_owned(),
+        };
+        format!("variant `{owner}.{name}` {form}")
+    }
+
     /// Look up an identifier as a unit enum variant or qualified variant name.
     #[allow(
         clippy::too_many_lines,
@@ -516,7 +528,7 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                     });
                 if let Some((owner, td)) = owner.and_then(|id| Some((id, self.type_defs.get(&id)?)))
                 {
-                    if let Some(_variant) = td.variants.get(variant_name) {
+                    if let Some(variant) = td.variants.get(variant_name) {
                         if Self::variant_is_source_unit(
                             td,
                             name.rsplit("::").next().unwrap_or(name),
@@ -533,6 +545,13 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                             // `Named { B, [?] }`.
                             let ty = self.instantiated_unit_variant_ty(owner, td);
                             found = Some(ty);
+                        } else {
+                            self.report_error(
+                                TypeErrorKind::PathKindMismatch,
+                                span,
+                                Self::variant_form_message(type_prefix, variant_name, variant),
+                            );
+                            return Ty::Error;
                         }
                     }
                 }
@@ -617,6 +636,22 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
                 );
             } else {
                 if self.report_private_file_import(ident, span, visibility::BareUse::Value) {
+                    return Ty::Error;
+                }
+                if let Some(definition) = self
+                    .diagnostic_sites
+                    .closed_bindings
+                    .get(&(self.current_module_idx, ident))
+                    .filter(|definition| definition.end <= span.start)
+                    .cloned()
+                {
+                    self.report_error_with_note(
+                        TypeErrorKind::UndefinedVariable,
+                        span,
+                        format!("undefined variable `{name}` in this scope"),
+                        &definition,
+                        format!("this `{name}` belongs to a scope that has ended"),
+                    );
                     return Ty::Error;
                 }
                 let local_names: Vec<&str> = self.env.all_names().map(Symbol::as_str).collect();

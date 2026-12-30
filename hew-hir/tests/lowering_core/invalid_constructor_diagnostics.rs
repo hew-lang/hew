@@ -2,7 +2,7 @@ use crate::support::checker_pipeline::lower_through_checker;
 use hew_hir::HirDiagnosticKind;
 
 #[test]
-fn tuple_pattern_arity_mismatch_is_a_user_error() {
+fn invalid_tuple_reaching_hir_is_an_invariant() {
     let output = lower_through_checker(
         r"
 fn main() {
@@ -12,7 +12,7 @@ fn main() {
 
     assert!(
         output.diagnostics.iter().any(|diagnostic| {
-            diagnostic.kind.channel() == hew_types::error::DiagChannel::User
+            diagnostic.kind.channel() == hew_types::error::DiagChannel::Internal
                 && matches!(
                     diagnostic.kind,
                     HirDiagnosticKind::TuplePatternArityMismatch {
@@ -21,7 +21,7 @@ fn main() {
                     }
                 )
         }),
-        "tuple arity mismatch must have a structured user-error diagnostic: {:#?}",
+        "tuple arity mismatch must have an internal diagnostic: {:#?}",
         output.diagnostics
     );
 }
@@ -67,6 +67,11 @@ fn enum_constructor_mistakes_are_structured_user_errors() {
             .find(|error| error.kind == kind)
             .unwrap_or_else(|| panic!("{expression}: {:?}", checked.errors));
         assert!(diagnostic.message.contains(detail), "{diagnostic:?}");
-        assert_eq!(source[diagnostic.span.clone()].trim(), expression);
+        let focus = if kind == TypeErrorKind::UndefinedField {
+            detail
+        } else {
+            expression
+        };
+        assert_eq!(source[diagnostic.span.clone()].trim(), focus);
     }
 }

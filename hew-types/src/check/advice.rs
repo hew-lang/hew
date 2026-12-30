@@ -17,6 +17,10 @@ type Site = (Option<String>, Span);
 /// Relationships that a line number or span overlap cannot establish.
 #[derive(Clone, Debug, Default)]
 pub(super) struct DiagnosticSites {
+    pub(super) actor_handles: HashSet<crate::env::TypeBindingId>,
+    pub(super) vector_reads: Vec<(super::SpanKey, Span, Option<String>, bool)>,
+    pub(super) closed_bindings: HashMap<(u32, Ident), Span>,
+    pub(super) unknown_bounds: HashMap<crate::TypeParamId, Site>,
     pub(super) vec_elements: HashSet<TypeVar>,
     pub(super) binding_holes: HashMap<Site, HashSet<TypeVar>>,
     pub(super) interpolations: HashMap<Site, String>,
@@ -145,6 +149,53 @@ pub(super) fn foreign_function_advice(name: &str) -> Option<&'static str> {
 }
 
 impl Checker {
+    /// Read the same resolved receiver as lowering, after inference and
+    /// before machine spans are mapped back to their source.
+    pub(super) fn check_vector_reads(
+        &mut self,
+        types: &HashMap<super::SpanKey, crate::ResolvedTy>,
+    ) {
+        use crate::ResolvedTy as R;
+        for (key, span, module, slice) in self.diagnostic_sites.vector_reads.drain(..) {
+            let Some(R::Named {
+                head: crate::TypeHead::Builtin(crate::BuiltinType::Vec),
+                args,
+                ..
+            }) = types.get(&key)
+            else {
+                continue;
+            };
+            let Some(element) = args.first() else {
+                continue;
+            };
+            match element {
+                R::Unit
+                | R::Never
+                | R::CancellationToken
+                | R::Slice(_)
+                | R::Generator { .. }
+                | R::GenericCallable { .. }
+                | R::Pointer { .. }
+                | R::Borrow { .. }
+                | R::Task(_) => {}
+                R::Function { .. } | R::Closure { .. } if slice => {}
+                _ => continue,
+            }
+            if self
+                .errors
+                .iter()
+                .any(|e| e.span == span && e.source_module == module)
+            {
+                continue;
+            }
+            let operation = if slice { "slice" } else { "index" };
+            let mut error = crate::error::TypeError::new(TypeErrorKind::VecElementLimit, span,
+                format!("cannot {operation} a `Vec<{}>` because the compiler cannot store this element for that operation", element.to_ty().user_facing()));
+            error.source_module = module;
+            self.errors.push(error);
+        }
+    }
+
     /// Drop reports that only repeat or follow from another one, so each
     /// mistake is reported once.
     pub(super) fn settle_errors(&mut self) {
@@ -744,10 +795,13 @@ pub(super) fn similar_unfilled<'a, T>(
     declared: impl Iterator<Item = &'a str>,
     written: &[(Ident, T)],
 ) -> Vec<String> {
-    find_similar(
-        name,
-        declared.filter(|field| written.iter().all(|(set, _)| set.name.as_str() != *field)),
-    )
+    let available: Vec<_> = declared
+        .filter(|field| written.iter().all(|(set, _)| set.name.as_str() != *field))
+        .collect();
+    if let [only] = available.as_slice() {
+        return vec![(*only).to_owned()];
+    }
+    find_similar(name, available)
 }
 
 fn display_impl_advice(shown: &str) -> String {

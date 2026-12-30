@@ -36,6 +36,7 @@ periodic_loom = ["dep:loom"]
 reactor = []
 reactor_loom = ["reactor", "dep:loom"]
 worker_wake_loom = ["dep:loom"]
+turn_wake_loom = ["dep:loom"]
 wait_slot_loom = ["dep:loom", "dep:rustc-hash"]
 vector = ["dep:hew-cabi", "dep:libc"]
 
@@ -111,6 +112,11 @@ required-features = ["periodic_loom"]
 name = "worker-wake"
 path = "src/worker_wake_main.rs"
 required-features = ["worker_wake_loom"]
+
+[[bin]]
+name = "turn-wake"
+path = "src/turn_wake_main.rs"
+required-features = ["turn_wake_loom"]
 
 [[bin]]
 name = "pipeline"

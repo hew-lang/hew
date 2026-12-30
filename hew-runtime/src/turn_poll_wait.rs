@@ -557,29 +557,23 @@ impl WorkerInbox {
             return;
         };
         inbox.tickets.push(ticket);
-        self.pending
-            .store(true, std::sync::atomic::Ordering::SeqCst);
         // Notified under the inbox lock: a worker that stops first closes the
         // inbox before its scheduler goes.
-        notify();
+        crate::turn_wake_handshake::publish_and_notify(&self.pending, || notify());
     }
 
     /// Whether woken turns wait to be taken.
     pub(crate) fn has_woken(&self) -> bool {
-        self.pending.load(std::sync::atomic::Ordering::SeqCst)
+        crate::turn_wake_handshake::has_pending(&self.pending)
     }
 
     /// Take the tickets of the woken turns into `out`, swapping buffers so
     /// both allocations are reused across wakes.
     pub(crate) fn take_woken_into(&self, out: &mut Vec<u64>) {
         out.clear();
-        if !self.has_woken() {
-            return;
-        }
-        let mut inbox = self.woken.lock_or_recover();
-        self.pending
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        std::mem::swap(&mut inbox.tickets, out);
+        crate::turn_wake_handshake::drain_pending_under_lock(&self.woken, &self.pending, |inbox| {
+            std::mem::swap(&mut inbox.tickets, out);
+        });
     }
 
     /// Take the tickets of the woken turns.

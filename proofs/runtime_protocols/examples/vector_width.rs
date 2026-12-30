@@ -451,6 +451,44 @@ static OWNED: HewValueLayout = HewValueLayout {
     managed: ptr::null(),
 };
 
+static OWNED_DIRECT: HewValueLayout = HewValueLayout {
+    release_flags: HewValueLayout::DIRECT_DROP,
+    ..OWNED
+};
+
+#[derive(Default)]
+struct DirectOwned(Owned);
+
+impl Described for DirectOwned {
+    type Slot = Slot;
+    type Element = Option<(usize, u64)>;
+
+    fn layout() -> &'static HewValueLayout {
+        &OWNED_DIRECT
+    }
+
+    fn fresh(&mut self) -> (Slot, Self::Element) {
+        self.0.fresh()
+    }
+
+    fn held(&self, slot: &Slot) -> Self::Element {
+        self.0.held(slot)
+    }
+
+    unsafe fn release(slot: &mut Slot) {
+        Owned::release(slot);
+    }
+
+    fn check_owners(
+        &self,
+        held: [&[Self::Element]; 2],
+        report: &mut Report,
+        at: &dyn Fn() -> String,
+    ) {
+        self.0.check_owners(held, report, at);
+    }
+}
+
 impl Described for Owned {
     type Slot = Slot;
     type Element = Option<(usize, u64)>;
@@ -1024,7 +1062,7 @@ fn main() {
         missing_elements(&mut report);
         widened_bytes(&mut report);
     }
-    let subjects: [fn(&mut Report); 11] = [
+    let subjects: [fn(&mut Report); 12] = [
         histories::<Compiled<Bool>>,
         histories::<Compiled<I8>>,
         histories::<Compiled<I16>>,
@@ -1036,6 +1074,7 @@ fn main() {
         histories::<Compiled<Unit>>,
         histories::<Compiled<Record>>,
         histories::<Compiled<Owned>>,
+        histories::<Compiled<DirectOwned>>,
     ];
     for subject in subjects {
         if report.violations.is_empty() {

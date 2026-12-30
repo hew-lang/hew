@@ -16,6 +16,9 @@ pub mod code_owner {
             Self::retain_for_carrier(slot);
             Self
         }
+        pub unsafe fn acquire(slot: *const HewCodeLeaseSlot) -> Self {
+            Self::take(slot)
+        }
     }
 }
 
@@ -237,6 +240,7 @@ pub mod trait_object {
 // release walker is outside this component proof. Unsupported paths fail.
 pub mod release_walker {
     use super::*;
+    pub(crate) use crate::direct_drop::{can_direct_drop, release_or_detach, StackSlot};
     use hew_cabi::{string::HewString, vec::HewVec};
     // The executed histories hold few elements, so a step takes fewer still.
     pub const STEP_ELEMENTS: usize = if cfg!(kani) { 64 } else { 2 };

@@ -107,15 +107,6 @@ impl EmitArtefacts {
         self.native_obj_path.iter().chain(units).cloned().collect()
     }
 }
-/// Report how long a compile phase took when `HEW_MEASURE_TIMINGS` is set.
-pub(crate) fn measure(phase: &str, start: std::time::Instant) {
-    if std::env::var_os("HEW_MEASURE_TIMINGS").is_some() {
-        eprintln!(
-            "hew measure: {phase} {:.3} ms",
-            start.elapsed().as_secs_f64() * 1_000.0
-        );
-    }
-}
 /// Remove what nothing in `module` can reach.
 pub(crate) fn drop_unreachable(module: &Module<'_>, machine: &TargetMachine) -> CodegenResult<()> {
     module

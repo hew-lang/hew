@@ -772,6 +772,7 @@ unsafe fn run_terminate_fn(actor: *mut HewActor) {
 ///
 /// - `actor` must have been returned by a spawn function.
 /// - The actor must not be used after this call.
+#[must_use = "a refused free leaks the actor"]
 pub unsafe extern "C" fn hew_actor_free(actor: *mut HewActor) -> c_int {
     // An explicit free takes the allocation from the runtime's terminal
     // reclamation, unless that has already claimed it.

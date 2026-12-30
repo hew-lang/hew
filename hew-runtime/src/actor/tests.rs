@@ -180,7 +180,7 @@ fn system_dispatch_is_reachable_only_by_the_system_channel() {
     // SAFETY: actor is live and tracked; stop then free it exactly once.
     unsafe {
         hew_actor_stop(actor);
-        let _ = hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -259,7 +259,7 @@ fn user_queue_system_values_never_reach_the_system_dispatch() {
     // SAFETY: actor is live and tracked; stop then free it exactly once.
     unsafe {
         hew_actor_stop(actor);
-        let _ = hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -299,7 +299,7 @@ fn shutdown_signal_stops_the_actor_and_bypasses_the_system_dispatch() {
 
     // SAFETY: actor is tracked; free it exactly once.
     unsafe {
-        let _ = hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -348,7 +348,7 @@ fn user_msg_type_minus_one_reaches_handler_and_does_not_terminate() {
     // SAFETY: actor is live and tracked; stop then free it exactly once.
     unsafe {
         hew_actor_stop(actor);
-        let _ = hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 
@@ -449,7 +449,7 @@ fn terminate_of_running_actor_is_observed_even_when_node_allocation_fails() {
 
     // SAFETY: actor is terminal and still tracked; free it exactly once.
     unsafe {
-        let _ = hew_actor_free(actor);
+        assert_eq!(hew_actor_free(actor), 0);
     }
 }
 

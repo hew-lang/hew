@@ -140,6 +140,7 @@ use hew_runtime::vec::HewTypeOwnershipKind;
 use hew_types::runtime_call::{
     FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth, MathIntrinsic,
 };
+use hew_types::timing::Phase;
 use hew_types::{
     EntryExitAction, EntryIntegerType, ResolvedTy, RuntimeCallFamily, ValueCapability,
 };
@@ -502,7 +503,7 @@ fn emit_physical_to_paths(
         }
     }
     let ctx = Context::create();
-    let started = std::time::Instant::now();
+    let phase = Phase::start("LLVM construction");
     let llvm_module = build_module_with_host(
         &ctx,
         verified.module(),
@@ -512,7 +513,7 @@ fn emit_physical_to_paths(
         debug_source,
         executable.reload,
     )?;
-    crate::llvm::measure("LLVM construction", started);
+    drop(phase);
     if let Some(version) = build_info.filter(|_| !triple.starts_with("wasm32")) {
         build_info::emit_build_info(&llvm_module, version, triple);
     }
@@ -544,9 +545,9 @@ fn emit_physical_to_paths(
             call.erase_from_basic_block();
         }
     }
-    let started = std::time::Instant::now();
+    let phase = Phase::start("LLVM optimization");
     crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
-    crate::llvm::measure("LLVM optimization", started);
+    drop(phase);
     if host.is_none() && !triple.starts_with("wasm") {
         if executable.reload.is_some() {
             transports::register_all(&ctx, &llvm_module)?;
@@ -575,11 +576,10 @@ fn emit_physical_to_paths(
             .map_err(|error| CodegenError::unwritable(path, error))?;
     }
     if let Some(path) = object_path {
-        let started = std::time::Instant::now();
+        let _phase = Phase::start("LLVM object emission");
         machine
             .write_to_file(&llvm_module, FileType::Object, path)
             .map_err(|error| CodegenError::unwritable(path, error))?;
-        crate::llvm::measure("LLVM object emission", started);
     }
     Ok(None)
 }

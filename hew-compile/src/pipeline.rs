@@ -858,6 +858,7 @@ fn run_frontend_after_parse(
     if let Err(failure) = require_host_typecheck(options) {
         return state.stop(failure);
     }
+    let phase = hew_types::timing::Phase::start("imports");
     if let Err(failure) = resolve_imports_internal(
         &mut state.program,
         &project.source,
@@ -869,6 +870,7 @@ fn run_frontend_after_parse(
         return state.stop(failure);
     }
     crate::frontend_options::order_handlers(&mut state.program, &options.handler_order);
+    drop(phase);
 
     let (typecheck_result, type_diagnostics) = typecheck_program_with_dependency_cache(
         &state.program,
@@ -897,6 +899,7 @@ fn run_frontend_after_parse(
         .as_ref()
         .and_then(|result| result.tco.as_ref())
     {
+        let _phase = hew_types::timing::Phase::start("host admission");
         let refused =
             host_admission::check(&state.program, output, &project.source, input, options);
         if !refused.is_empty() {

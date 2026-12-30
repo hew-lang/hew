@@ -584,9 +584,11 @@ pub(crate) fn escape(call: &HewRemoteCall) -> Option<Arc<dyn Escape>> {
 /// told, on the same publication and after the request.
 fn withdraw_remote(route: &RemoteCallRoute) {
     if let RemoteCallRoute::Wire(pending, route, _) = route {
+        // Not in the condition, which would keep the lock through the last arm.
+        let queued = route.queued.lock_or_recover().take();
         if pending.sent.load(Ordering::Acquire) {
             route.submit(EnvelopeMessage::Withdraw);
-        } else if let Some(queued) = route.queued.lock_or_recover().take() {
+        } else if let Some(queued) = queued {
             queued.cancel();
         } else if let Ok(claim) = route.claim() {
             claim.stop_waiting(pending.request_id);

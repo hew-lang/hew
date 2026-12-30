@@ -1,0 +1,12 @@
+[[case]]
+id = "dyn-own-method-ret-reject"
+intent = "A type's own method whose return type differs from the trait method's cannot fill it in an empty impl."
+source = "cases/dyn-own-method-ret-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 4
+column = 1

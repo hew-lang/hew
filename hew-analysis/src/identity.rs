@@ -5,8 +5,6 @@
 //! occurrence, and declaration identity comes from the checker rather than
 //! from a rendered name.
 
-use std::collections::BTreeSet;
-
 use hew_parser::ast::{FnDecl, Item, Param, RecordKind, Symbol, TraitItem, TypeBodyItem};
 use hew_parser::ParseResult;
 use hew_types::check::scope::{Binding, Resolution};
@@ -570,37 +568,6 @@ pub fn declaration_at(
                 )
             })
         })
-}
-
-/// The methods of the type that declares `method`.
-#[must_use]
-pub fn sibling_methods(output: &TypeCheckOutput, method: DefId) -> Option<BTreeSet<String>> {
-    let owner = output.defs.owner(method)?;
-    let mut names: BTreeSet<String> = output
-        .defs
-        .members_of_kind(owner, DeclarationKind::ImplMethod)
-        .map(|id| output.defs.name(id).to_string())
-        .collect();
-    if let Some(definition) = output
-        .type_defs
-        .get(&hew_types::NominalId::of_declaration(owner))
-    {
-        names.extend(definition.methods.keys().cloned());
-    }
-    Some(names)
-}
-
-/// Whether a type with these `methods` declares every method of the trait that
-/// `slot` belongs to: such a type satisfies the trait without an `impl`, and a
-/// call through the trait can reach the type's method.
-#[must_use]
-pub fn can_fill_slot(output: &TypeCheckOutput, methods: &BTreeSet<String>, slot: DefId) -> bool {
-    output.defs.owner(slot).is_some_and(|owner| {
-        output
-            .defs
-            .members_of_kind(owner, DeclarationKind::TraitMethod)
-            .all(|id| methods.contains(output.defs.name(id).as_str()))
-    })
 }
 
 /// A checker-owned declaration, with its physical source when available.

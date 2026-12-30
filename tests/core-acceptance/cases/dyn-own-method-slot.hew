@@ -1,5 +1,5 @@
-// A trait satisfied by an inherent `impl T { ... }` method, with no
-// `impl Trait for T` block, erases and dispatches like a nominal one. Each
+// An empty impl that uses the type's own method erases and dispatches like
+// one that writes the method. Each
 // concrete carries owned heap storage so the slot-0 drop has real work to do.
 
 import std.string;
@@ -12,6 +12,8 @@ type Person {
     tag: string;
 }
 
+impl Labeled for Person {}
+
 impl Person {
     fn label(self) -> string {
         f"person {self.tag}"
@@ -21,6 +23,8 @@ impl Person {
 type Bag {
     items: Vec<i64>;
 }
+
+impl Labeled for Bag {}
 
 impl Bag {
     fn label(self) -> string {
@@ -32,6 +36,8 @@ enum Status {
     Active(string);
     Retired(i64);
 }
+
+impl Labeled for Status {}
 
 impl Status {
     fn label(self) -> string {

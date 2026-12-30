@@ -1,5 +1,5 @@
-// A method of a generic type fills a trait's slot structurally: the impl's
-// own parameters come from the receiver, not from the call.
+// A method of a generic type fills a trait's slot: the impl's own
+// parameters come from the receiver, not from the call.
 trait Tag {
     fn tag(self) -> i64;
 }
@@ -14,6 +14,8 @@ impl<T> Holder<T> {
         self.code
     }
 }
+
+impl<T> Tag for Holder<T> {}
 
 fn read<T: Tag>(value: T) -> i64 {
     value.tag()

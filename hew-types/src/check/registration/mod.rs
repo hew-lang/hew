@@ -20,12 +20,14 @@ mod extern_contracts;
 mod functions;
 mod impl_coherence;
 mod imports;
+mod own_methods;
 #[cfg(test)]
 mod tests;
 mod traits;
 mod type_members;
 mod type_publication;
 
+pub(in crate::check) use own_methods::OmittedMethods;
 pub(in crate::check) use type_publication::CachedStdlibReceiverModule;
 
 /// Whether a stdlib Hew-source registration publishes its types' bare names

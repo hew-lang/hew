@@ -1,0 +1,23 @@
+// An empty impl uses the public methods that another module's type declares,
+// for this file's trait and for that module's.
+import "trait_own_method_support/cards.hew";
+
+trait Named {
+    fn label(self) -> string;
+}
+
+impl Named for Card {}
+impl Labelled for Card {}
+
+fn name<T: Named>(item: T) -> string {
+    item.label()
+}
+
+fn main() {
+    let card = Card { n: 1 };
+    println(name(card));
+    println(show(card));
+    println(Labelled.shout(card));
+    let object: dyn Labelled = card;
+    println(object.shout());
+}

@@ -1,0 +1,36 @@
+// A method that one trait's impl declares supplies nothing to another trait,
+// whether that trait has no impl or an empty one.
+trait Shout {
+    fn shout(self) -> i64;
+}
+
+trait Loud {
+    fn shout(self) -> i64;
+}
+
+type Plain {
+    n: i64;
+}
+
+impl Loud for Plain {
+    fn shout(self) -> i64 {
+        self.n
+    }
+}
+
+type Empty {
+    n: i64;
+}
+
+impl Loud for Empty {
+    fn shout(self) -> i64 {
+        self.n
+    }
+}
+
+impl Shout for Empty {}
+
+fn main() {
+    let d: dyn Shout = Plain { n: 41 };
+    println(d.shout());
+}

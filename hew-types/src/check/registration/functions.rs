@@ -467,7 +467,27 @@ impl Checker {
                     // required method) is still validated. Per-method signature
                     // equivalence is checked separately inside the loop.
                     if let Some(tb) = id.trait_bound.as_ref() {
-                        self.check_impl_method_set_against_trait(type_name, tb, &id.methods, span);
+                        let missing = self.check_impl_method_set_against_trait(
+                            type_name,
+                            tb,
+                            &id.methods,
+                            span,
+                        );
+                        match (missing, &impl_trait) {
+                            (Some(missing), Some(trait_ref)) => {
+                                self.note_omitted_methods(id, trait_ref, span, missing);
+                            }
+                            (Some(missing), None) if !missing.is_empty() => {
+                                let type_name = self.impl_type_display(type_name);
+                                self.report_missing_impl_methods(
+                                    &tb.path.to_string(),
+                                    &type_name,
+                                    missing,
+                                    span,
+                                );
+                            }
+                            _ => {}
+                        }
                     }
 
                     for method in &id.methods {

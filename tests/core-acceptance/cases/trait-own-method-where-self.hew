@@ -1,5 +1,4 @@
-// An inherent method, or another trait's method of the same name, fills a
-// trait object's slot when the type meets the trait method's
+// A type's own method fills a trait object's slot when the type meets the trait method's
 // `where Self: Send`, and a trait object that names the bound can call it.
 trait Shout {
     fn shout(self) -> i64 where Self: Send;
@@ -15,15 +14,13 @@ impl Plain {
     }
 }
 
-trait Loud {
-    fn shout(self) -> i64;
-}
+impl Shout for Plain {}
 
 type Other {
     y: i64;
 }
 
-impl Loud for Other {
+impl Shout for Other {
     fn shout(self) -> i64 {
         self.y * 2
     }

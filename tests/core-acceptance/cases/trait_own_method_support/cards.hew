@@ -1,0 +1,23 @@
+pub trait Labelled {
+    fn label(self) -> string;
+    fn shout(self) -> string {
+        self.label() + "!"
+    }
+}
+
+pub type Card {
+    n: i64;
+}
+
+impl Card {
+    pub fn label(self) -> string {
+        f"card {self.n}"
+    }
+    pub fn shout(self) -> string {
+        f"CARD {self.n}"
+    }
+}
+
+pub fn show<T: Labelled>(item: T) -> string {
+    f"{item.label()} {item.shout()}"
+}

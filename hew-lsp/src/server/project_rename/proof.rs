@@ -7,7 +7,7 @@
 //! are compared by where their names are written, because each frontend run
 //! mints its own IDs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use hew_analysis::identity;
@@ -83,6 +83,9 @@ pub(super) struct Sightings {
     implements: Vec<(Referent, Referent)>,
     /// Each `old` in the braces of an import.
     imports: Vec<ImportedName>,
+    /// The own methods with one of the names that impls use for a trait's
+    /// method, with that trait method.
+    own_method_slots: Vec<(Referent, Referent)>,
     failure: Option<String>,
     errors: usize,
 }
@@ -150,8 +153,8 @@ enum TargetKind {
     },
     /// Imports can name it.
     Item,
-    /// A type satisfies a trait by declaring its methods, so a file can depend
-    /// on this name without writing it.
+    /// An impl can use a type's own method, so a file can depend on this name
+    /// without writing it.
     Method {
         /// A trait or an implementation of one declares it.
         in_trait: bool,
@@ -177,6 +180,22 @@ impl Target {
         }
     }
 
+    /// Whether a file can name it.
+    fn is_seen_from(&self, path: &Path, checked: &Checked) -> bool {
+        *path == self.source
+            // An implementation can start the rename of a method that
+            // files without it use through the trait.
+            || matches!(self.kind, TargetKind::Method { in_trait: true })
+            || !checked.resolved
+            || checked.dependencies.contains(&self.source)
+    }
+
+    /// Whether a file that never sees the type can hold a trait whose method
+    /// this one supplies.
+    fn is_reached_through_trait(&self, checked: &Checked, names: &Names) -> bool {
+        matches!(self.kind, TargetKind::Method { .. }) && names.occur_in(&checked.doc.source)
+    }
+
     /// Whether other files can use it.
     fn is_shared(&self) -> bool {
         !matches!(
@@ -189,10 +208,15 @@ impl Target {
     }
 
     /// Every declaration that takes the new name together with this one: a
-    /// trait's method and the methods that implement it.
+    /// trait's method, the methods that implement it and the types' own methods
+    /// that impls use for it.
     fn family(&self, files: &BTreeMap<PathBuf, Sightings>) -> Vec<Referent> {
         let own = Referent::Written(self.source.clone(), self.span);
-        let implements = || files.values().flat_map(|found| &found.implements);
+        let implements = || {
+            files
+                .values()
+                .flat_map(|found| found.implements.iter().chain(&found.own_method_slots))
+        };
         let slot = implements()
             .find(|(method, _)| *method == own)
             .map_or(own, |(_, slot)| slot.clone());
@@ -423,6 +447,25 @@ impl<'a> Reader<'a> {
         found
     }
 
+    fn own_method_slots(&mut self, names: &Names) -> Vec<(Referent, Referent)> {
+        let output = self.output;
+        output
+            .own_method_slots
+            .iter()
+            .filter(|(own, _)| {
+                [&names.old, &names.new]
+                    .iter()
+                    .any(|name| *name == output.defs.name(*own).as_str())
+            })
+            .filter_map(|(own, slot)| {
+                Some((
+                    self.referent(Resolution::Member(*own))?,
+                    self.referent(Resolution::Member(*slot))?,
+                ))
+            })
+            .collect()
+    }
+
     fn referent(&mut self, resolution: Resolution) -> Option<Referent> {
         if let Some(known) = self.referents.get(&resolution) {
             return known.clone();
@@ -531,6 +574,7 @@ pub(super) fn sightings(
         tokens,
         implements: reader.implements(&names.old),
         imports: imports_of(checked, &names.old),
+        own_method_slots: reader.own_method_slots(names),
         failure: checked.failure.clone(),
         errors: checked.errors,
     })
@@ -677,6 +721,32 @@ impl Sightings {
         }
         let mut reader = Reader::new(path, edited, overlay)
             .ok_or_else(|| refused(path, "the checker published no declaration identities"))?;
+        let moved = |referent: &Referent| match referent {
+            Referent::Written(source, span) => {
+                let (_, name) = edits.landed(source, *span);
+                Referent::Written(source.clone(), name)
+            }
+            Referent::Unwritten(_) => referent.clone(),
+        };
+        // No name in the impl shows that it uses a method, so the loop below
+        // cannot see one that starts or stops being used.
+        let expected: Vec<_> = self
+            .own_method_slots
+            .iter()
+            .map(|(own, slot)| (moved(own), moved(slot)))
+            .collect();
+        let found = reader.own_method_slots(names);
+        if expected.iter().any(|slot| !found.contains(slot))
+            || found.iter().any(|slot| !expected.contains(slot))
+        {
+            return Err(refused(
+                path,
+                format!(
+                    "renaming `{}` to `{}` would change which method an impl uses",
+                    names.old, names.new
+                ),
+            ));
+        }
         for sighting in &self.tokens {
             let unexplained = sighting.meaning == Meaning::default();
             if unexplained && edits.touches(path, sighting.span) {
@@ -688,18 +758,9 @@ impl Sightings {
                 // The shorthand was written out, so its label is a name too.
                 found.label = reader.meaning(label).name;
             }
-            let moved = |referent: &Option<Referent>| {
-                referent.clone().map(|referent| match referent {
-                    Referent::Written(source, span) => {
-                        let (_, name) = edits.landed(&source, span);
-                        Referent::Written(source, name)
-                    }
-                    unwritten @ Referent::Unwritten(_) => unwritten,
-                })
-            };
             let expected = Meaning {
-                name: moved(&sighting.meaning.name),
-                label: moved(&sighting.meaning.label),
+                name: sighting.meaning.name.as_ref().map(moved),
+                label: sighting.meaning.label.as_ref().map(moved),
             };
             if found != expected {
                 let spelled = names.spelled(sighting.spelling);
@@ -1209,6 +1270,8 @@ impl Proof {
         current: &(dyn Fn() -> bool + Sync),
     ) -> Result<PlannedRename, RenameError> {
         let mut before = BTreeMap::new();
+        // Files that only a trait can tie to the target.
+        let mut beside = HashSet::new();
         // Any other file can only depend on a method through its name, or
         // through a trait that declares it.
         let by_name_only = self.project.as_ref().is_some_and(|project| {
@@ -1227,16 +1290,13 @@ impl Proof {
             .partition(|source| source.path == self.queried.0);
         let mut observe = |path: &Path, checked: &Checked| {
             let edited = !self.edits.of(path).is_empty();
-            let sees_target = self.target.as_ref().is_none_or(|target| {
-                *path == target.source
-                    // An implementation can start the rename of a method that
-                    // files without it use through the trait.
-                    || matches!(target.kind, TargetKind::Method { in_trait: true })
-                    || !checked.resolved
-                    || checked.dependencies.contains(&target.source)
-            });
-            if !edited && !sees_target {
-                return Ok(());
+            if let Some(target) = self.target.as_ref().filter(|_| !edited) {
+                if !target.is_seen_from(path, checked) {
+                    if !target.is_reached_through_trait(checked, &self.names) {
+                        return Ok(());
+                    }
+                    beside.insert(path.to_path_buf());
+                }
             }
             let found = sightings(path, checked, &self.overlay, &self.names)?;
             // Another file that does not resolve cannot be shown to use the
@@ -1269,6 +1329,7 @@ impl Proof {
                     .insert(path.clone(), found.uses(&self.names, target, &family));
             }
             self.refuse_declarations_left(&family)?;
+            before.retain(|path, _| !beside.contains(path) || !self.edits.of(path).is_empty());
         }
         for (path, found) in &before {
             found.refuse_unexplained(path, &self.names, self.target.as_ref(), &self.edits)?;

@@ -1,5 +1,4 @@
-// A type satisfies a trait without an `impl` only by declaring every method
-// the trait declares. A default is inherited through an `impl`.
+// A type's own methods satisfy no trait without an `impl`.
 
 trait Shape {
     fn area(self) -> i64;

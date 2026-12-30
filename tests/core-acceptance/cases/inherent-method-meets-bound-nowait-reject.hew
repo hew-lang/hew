@@ -1,4 +1,4 @@
-// A type meets a trait bound with a `#[nowait]` method of its own, so only
+// An impl meets a trait bound with a type's own `#[nowait]` method, so only
 // the bound call builds the instance that waits.
 trait Walk {
     fn walk(self) -> i64;
@@ -28,6 +28,8 @@ impl<T: Go> Holder<T> {
         self.x.go()
     }
 }
+
+impl<T: Go> Walk for Holder<T> {}
 
 fn through<W: Walk>(w: W) -> i64 {
     w.walk()

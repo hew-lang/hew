@@ -1029,6 +1029,27 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   unavailable workers share the backlog with movable jobs that have no
   matching profile. Retry with the same sequence.
 
+<!-- TODO(rc3 pending supervisor series): move these entries out of the
+     comment, into the list above, only once the series is on the release
+     branch. Each changes what a working 0.14.0 program does.
+
+- `terminate(sup)` after `stop(sup)` cuts short the stop hooks that are still
+  running. In 0.14.0 the program waited for them to finish. A program that
+  relied on a hook completing after `terminate` must let the `stop` finish
+  first: call `stopped(sup)` before `terminate`, or drop the `terminate`.
+- `terminate` on a `transient` child during its restart delay keeps the child
+  gone, and calls to it answer `ActorError.Dead`. In 0.14.0 they answered
+  `Restarting` and the child came back after the delay. To restart such a
+  child, have it crash instead of terminating it.
+- `stop` of a supervisor no longer waits for a restart delay of an actor
+  under a nested supervisor. In 0.14.0 the stop waited until the delay ended
+  and the actor had restarted. A program that counted on that restart
+  happening before the stop must wait for it explicitly first.
+- `terminate` on a `transient` nested supervisor lets its parent restart it,
+  as for any transient child. In 0.14.0 it stayed gone. Code that relied on it
+  staying gone should use `stop` on it, or make it `temporary`.
+-->
+
 ### Native, ABI and wire changes
 
 #### Distributed peers

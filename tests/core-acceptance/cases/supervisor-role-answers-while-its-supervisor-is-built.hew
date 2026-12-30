@@ -1,0 +1,76 @@
+// While a supervisor is being replaced, a role it has already started again
+// takes calls, and `stopped` answers at once with the end of the incarnation
+// before it (HEW-SPEC-2026 §5.10.3 and §5.10.4).
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Leaf {
+    let number: i64;
+    init(tally: Tally) {
+        number = tally.ran().expect("tally");
+    }
+    receive fn read() -> i64 {
+        number
+    }
+    #[on(stop)]
+    fn wind() {
+        println(f"leaf {number} stops");
+    }
+}
+
+// Counts its constructions, then holds each later one open.
+actor Gate {
+    init(gates: Tally) {
+        if gates.ran().expect("gates") > 1 {
+            sleep(500ms);
+        }
+    }
+}
+
+actor Failing {
+    receive fn fail() {
+        panic("give up");
+    }
+}
+
+supervisor Inner(t: Tally, gates: Tally) {
+    intensity: 0 within 60s;
+    child leaf: Leaf { tally: t } restart: transient;
+    child after: Gate { gates: gates };
+    child failing: Failing;
+}
+
+supervisor Outer(t: Tally, gates: Tally) {
+    intensity: 5 within 60s;
+    child inner: Inner { t: t, gates: gates };
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let gates = spawn Tally;
+    let outer = spawn Outer { t: tally, gates: gates };
+    let leaf = outer.inner.leaf;
+    let _ = outer.inner.failing.fail();
+    // `after` holds the construction that the new leaf is already part of.
+    while gates.total().expect("gates") < 2 {
+        sleep(1ms);
+    }
+    println(f"{leaf.read():?}");
+    println(f"{stopped(leaf):?}");
+    restarted(leaf);
+    println(f"{leaf.read():?}");
+    println(f"{stopped(leaf):?}");
+    stop(leaf);
+    println(f"{stopped(leaf):?}");
+    println(f"{leaf.read():?}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

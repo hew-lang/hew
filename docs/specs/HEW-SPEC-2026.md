@@ -8783,7 +8783,9 @@ whether to save, so its reads of standard input still wait. So does a read
 after a `shutdown()` that the program itself requested.
 
 Listeners stop admitting connections everywhere and their `incoming` streams
-end. Every `main` may still spawn an actor, which is no work until something
+end. A client that arrives after Close, or that waited and was never accepted,
+is refused at once, even while the program finishes other work. A stopped
+listener keeps its handle and still reports its port. Every `main` may still spawn an actor, which is no work until something
 calls it.
 
 **Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes

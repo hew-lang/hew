@@ -1,0 +1,65 @@
+import std.net;
+
+import std.net.http.server;
+
+import std.net.quic;
+
+import std.net.websocket;
+
+import std.os;
+
+// A program that is stopping but still has work to finish keeps its listener
+// handles. A client that comes then, or that nobody accepted before, hears at
+// once that it will not be served instead of waiting for the program to exit.
+fn refuses(port: i64) -> bool {
+    for _ in 0..500 {
+        match net.connect(f"127.0.0.1:{port}") {
+            .Ok(conn) => conn.close(),
+            .Err(.ConnectionRefused(_)) => return true,
+            .Err(error) => panic(f"connect failed: {error}"),
+        }
+        sleep(10ms);
+    }
+    false
+}
+
+actor Worker {
+    receive fn finish() {
+        let plain = net.listen("127.0.0.1:0").expect("listen");
+        let web = server.listen("127.0.0.1:0").expect("http");
+        let socket = websocket.listen("127.0.0.1:0").expect("websocket");
+        let datagram = quic.new_server("127.0.0.1:0").expect("quic");
+        let port = plain.local_port();
+        let queued = net.connect(f"127.0.0.1:{port}").expect("connect");
+        shutdown();
+        os.wait_for_shutdown();
+        let heard = match queued.recv() {
+            .Ok(.Some(_)) => "data",
+            .Ok(.None) => "turned away",
+            .Err(_) => "turned away",
+        };
+        println(f"waiting client: {heard}");
+        println(f"tcp refuses: {refuses(port)}");
+        println(f"port still known: {plain.local_port() == port}");
+        let late = net.listen("127.0.0.1:0").expect("listen after the stop");
+        println(f"late listener refuses: {refuses(late.local_port())}");
+        println(f"http refuses: {refuses(web.port())}");
+        println(f"websocket refuses: {refuses(socket.port())}");
+        let caller = quic.new_client().expect("quic client");
+        let answer = select {
+            result from fork caller.connect(datagram.observe().local_addr, "localhost") => match result {
+                .Ok(_) => "accepted",
+                .Err(_) => "refused",
+            }
+            after 5s => "no answer",
+        };
+        println(f"quic: {answer}");
+        queued.close();
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    worker.finish().expect("finish");
+    println("main ended");
+}

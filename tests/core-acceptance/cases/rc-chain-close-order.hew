@@ -1,0 +1,35 @@
+// A chain of `Rc` cells whose payloads hold resources runs each `close` once
+// the cells after it have gone, as fields release last declared first.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        print(f"{self.id} ");
+    }
+}
+
+type Cell {
+    ticket: Option<Ticket>;
+    next: Option<Rc<Cell>>;
+}
+
+fn chain(length: i64) -> Rc<Cell> {
+    var head = Rc.new(Cell { ticket: .None, next: .None });
+    for id in 1..length {
+        let ticket = if id % 1000 == 0 { Option.Some(Ticket { id: id }) } else { Option.None };
+        head = Rc.new(Cell { ticket: ticket, next: .Some(head) });
+    }
+    head
+}
+
+fn main() {
+    {
+        let head = chain(5001);
+        println(head.strong_count());
+    };
+    println("released");
+}

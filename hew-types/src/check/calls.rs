@@ -3046,6 +3046,7 @@ impl Checker {
             } else {
                 sig
             };
+            let errors_before = self.errors.len();
             let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                 &sig,
                 type_args,
@@ -3067,6 +3068,17 @@ impl Checker {
                 true,
                 Some(GenericCallee::Function { declaration }),
             );
+            if let CallTarget::Builtin { endpoint } = &target {
+                use crate::stdlib_authority::OverloadGroup;
+                if type_args.is_none()
+                    && matches!(
+                        OverloadGroup::from_key(endpoint),
+                        Some(OverloadGroup::Print | OverloadGroup::Println)
+                    )
+                {
+                    self.advise_print(endpoint, args, span, errors_before);
+                }
+            }
             // The method reads its inputs after its arguments are evaluated.
             // A consuming argument can itself have moved a state field out.
             if let Some((method, _)) = actor_method {

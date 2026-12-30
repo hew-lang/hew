@@ -1392,10 +1392,11 @@ impl Checker {
         span: &Span,
     ) -> Ty {
         if !self.in_generator {
-            self.report_error(
+            self.report_error_with_suggestions(
                 TypeErrorKind::YieldOutsideGenerator,
                 span,
-                "`yield` outside of generator function".to_string(),
+                "`yield` outside of a generator".to_string(),
+                vec!["only a `gen fn` or a `gen { ... }` block can yield values".to_string()],
             );
         }
         let seen = self.generator_values_seen();
@@ -1411,7 +1412,9 @@ impl Checker {
 
     fn synthesize_yield_operand(&mut self, value: Option<&Spanned<Expr>>, span: &Span) {
         if let Some(val_expr) = value {
-            if let Some(return_ty) = &self.current_return_type {
+            // Only a generator supplies an expected item type. Otherwise infer
+            // the operand independently, including the arms of an if or match.
+            if let (true, Some(return_ty)) = (self.in_generator, &self.current_return_type) {
                 let resolved = self.subst.resolve(return_ty);
                 let yield_ty = if let Some((yields, _)) = resolved.as_generator() {
                     yields.clone()

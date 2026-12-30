@@ -344,7 +344,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_UNDEFINED_VARIABLE`](E_UNDEFINED_VARIABLE.md)                                   | A name was used as a value, but nothing by that name is in scope.                                                         |
 | [`E_UNEXPECTED_EOF`](E_UNEXPECTED_EOF.md)                                           | The file ended while a construct was still open.                                                                          |
 | [`E_UNEXPECTED_TOKEN`](E_UNEXPECTED_TOKEN.md)                                       | The parser found one token where the grammar requires another.                                                            |
-| [`E_UNKNOWN_ATTRIBUTE`](E_UNKNOWN_ATTRIBUTE.md)                                     | An attribute is not defined.                                                                                              |
+| [`E_UNKNOWN_ATTRIBUTE`](E_UNKNOWN_ATTRIBUTE.md)                                     | An attribute is unknown or appears in the wrong place.                                                                    |
 | [`E_UNKNOWN_LOOP_LABEL`](E_UNKNOWN_LOOP_LABEL.md)                                   | `break @label` or `continue @label` names a label that no enclosing loop has.                                             |
 | [`E_UNKNOWN_MACRO`](E_UNKNOWN_MACRO.md)                                             | A macro call names a macro that is not defined.                                                                           |
 | [`E_UNRESOLVED_IMPORT`](E_UNRESOLVED_IMPORT.md)                                     | An import names an item the module does not have, or a module that could not be loaded.                                   |

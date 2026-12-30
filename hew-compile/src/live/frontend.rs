@@ -384,7 +384,9 @@ impl LiveFrontend {
             diagnostics::explain(&mut failure, &source, &next.missing);
             return Err(Refusal {
                 of_echo: kind == InputKind::Expression
-                    && echo::refuses(&front.diagnostics, |at| !input_span.contains(&at)),
+                    && echo::refuses(&front.diagnostics, &input_span, |at| {
+                        !input_span.contains(&at)
+                    }),
                 ty: typechecked
                     .and_then(|result| result.tco)
                     .and_then(|checked| echo::type_within(&checked, &input_span)),

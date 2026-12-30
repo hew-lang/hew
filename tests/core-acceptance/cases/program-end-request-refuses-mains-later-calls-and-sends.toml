@@ -7,6 +7,6 @@ timeout_seconds = 20
 engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "Rejected: LocalShutdown: the local node is shutting down before the send could complete\nNodeNotRunning: the local node is not running or is shutting down\nstopped\n"
+stdout = "Rejected: LocalShutdown: the local node is shutting down before the send could complete\nNodeNotRunning: this program is shutting down, or its node is not running\nstopped\n"
 exit = 0
 reports = ""

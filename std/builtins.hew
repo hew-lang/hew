@@ -706,7 +706,7 @@ impl<E: Display, Req> Display for ActorError<E, Req> {
             ActorError.Restarting => "Restarting: the supervised destination role is restarting",
             ActorError.Full => "Full: the mailbox has reached its waiter limit",
             ActorError.TimedOut => "TimedOut: the deadline elapsed before a reply arrived",
-            ActorError.NodeNotRunning => "NodeNotRunning: the local node is not running or is shutting down",
+            ActorError.NodeNotRunning => "NodeNotRunning: this program is shutting down, or its node is not running",
             ActorError.RoutingFailed => "RoutingFailed: the destination node or actor could not be routed",
             ActorError.EncodeFailed => "EncodeFailed: the request or reply payload could not be encoded or decoded",
             ActorError.MessageTooLarge => "MessageTooLarge: the encoded request or reply exceeds the route capacity",

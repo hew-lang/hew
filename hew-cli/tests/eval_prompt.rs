@@ -12,6 +12,12 @@ use std::time::{Duration, Instant};
 
 /// Type `input` at a prompt in `directory`; returns its output and errors.
 fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
+    let (_, stdout, stderr) = prompt_status(directory, args, input);
+    (stdout, stderr)
+}
+
+/// As `prompt`, with the exit status, which is 1 when a line failed.
+fn prompt_status(directory: &Path, args: &[&str], input: &str) -> (i32, String, String) {
     let mut process = Command::new(env!("CARGO_BIN_EXE_hew"))
         .arg("eval")
         .args(args)
@@ -29,8 +35,24 @@ fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
         .unwrap();
     let output = process.wait_with_output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{stderr}");
-    (String::from_utf8(output.stdout).unwrap(), stderr)
+    let status = output.status.code().expect("the prompt exits by itself");
+    assert!(status <= 1, "{stderr}");
+    (status, String::from_utf8(output.stdout).unwrap(), stderr)
+}
+
+#[test]
+fn piped_input_exits_1_when_a_line_failed() {
+    let project = tempfile::tempdir().unwrap();
+    let run = |input| prompt_status(project.path(), &[], input);
+    assert_eq!(run("let x = 20\nx + 1\n").0, 0);
+    for failing in [
+        "x + 1\n40 + 2\n",
+        "panic(\"stop\")\n40 + 2\n",
+        ":nope\n40 + 2\n",
+    ] {
+        let (status, stdout, stderr) = run(failing);
+        assert_eq!((status, stdout.as_str()), (1, "42\n"), "{stderr}");
+    }
 }
 
 #[test]

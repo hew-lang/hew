@@ -169,14 +169,14 @@ pub(crate) async fn diagnostic(
     server: &HewLanguageServer,
     params: &DocumentDiagnosticParams,
 ) -> Result<DocumentDiagnosticReportResult> {
-    let _analysis = server.analyzed_snapshot().await;
     let uri = &params.text_document.uri;
-    let mut items = super::super::analysis::collect_published_diagnostics(
+    let _analysis = server.checked(uri, super::super::Need::Soon).await;
+    let mut items = super::super::analysis::published_diagnostics(
         &server.documents,
         HashSet::from([uri.clone()]),
+        &server.outdated(),
     )
-    .into_iter()
-    .find(|(target, _)| target == uri)
+    .pop()
     .map_or_else(Vec::new, |(_, items)| items);
     if !server.documents.contains_key(uri) {
         // Closed files can be pulled too. Analyze them against current open

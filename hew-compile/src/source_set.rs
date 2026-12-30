@@ -98,8 +98,6 @@ impl SourceSet {
     }
 
     fn read_content(&self, path: &Path, text: bool) -> std::io::Result<SourceContent> {
-        use sha2::{Digest, Sha256};
-        use std::fmt::Write as _;
         let identity = self.input_identity(path);
         let mut admitted = self
             .admitted
@@ -133,13 +131,7 @@ impl SourceSet {
                 "compilation input was not supplied",
             ));
         };
-        let fingerprint = Sha256::digest(content.bytes()).iter().fold(
-            String::with_capacity(64),
-            |mut fingerprint, byte| {
-                write!(fingerprint, "{byte:02x}").expect("writing to a String cannot fail");
-                fingerprint
-            },
-        );
+        let fingerprint = source_fingerprint(content.bytes());
         self.reads
             .lock()
             .expect("source input table poisoned")
@@ -432,6 +424,19 @@ impl SourceSet {
                     .and_then(|path| self.sources.get(path))
             })
     }
+}
+
+/// The fingerprint a [`hew_types::compile_time::CompilationInput`] records.
+#[must_use]
+pub fn source_fingerprint(content: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    Sha256::digest(content)
+        .iter()
+        .fold(String::with_capacity(64), |mut fingerprint, byte| {
+            write!(fingerprint, "{byte:02x}").expect("writing to a String cannot fail");
+            fingerprint
+        })
 }
 
 /// Resolve the existing prefix of an input, including missing directories.

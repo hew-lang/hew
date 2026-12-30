@@ -100,7 +100,6 @@ const L0_BITS: u32 = 8;
 const L1_BITS: u32 = 6;
 const L0_SIZE: usize = 1 << L0_BITS; // 256
 const L1_SIZE: usize = 1 << L1_BITS; // 64
-const L0_WORDS: usize = L0_SIZE / 64; // 4
 const L0_MS: u64 = 1;
 const L1_MS: u64 = (L0_SIZE as u64) * L0_MS; // 256
 const MAX_MS: u64 = (L1_SIZE as u64) * L1_MS; // 16384
@@ -118,14 +117,54 @@ use entry::{
     remove_entry_from_list, Bucket, ExpiredEntry, Live,
 };
 
+/// Which slots of one wheel level hold entries, so that finding the next
+/// deadline visits only those.
+#[derive(Debug)]
+struct Occupied<const WORDS: usize>([u64; WORDS]);
+
+impl<const WORDS: usize> Occupied<WORDS> {
+    const EMPTY: Self = Self([0; WORDS]);
+
+    fn set(&mut self, slot: usize, occupied: bool) {
+        let bit = 1 << (slot % 64);
+        if occupied {
+            self.0[slot / 64] |= bit;
+        } else {
+            self.0[slot / 64] &= !bit;
+        }
+    }
+
+    /// Occupied slots in time order: from `start` to the end, then round to
+    /// the slots before it.
+    fn slots_from(&self, start: usize) -> impl Iterator<Item = usize> + '_ {
+        let later = u64::MAX << (start % 64);
+        (0..=WORDS).flat_map(move |step| {
+            let word = (start / 64 + step) % WORDS;
+            let mut bits = self.0[word]
+                & match step {
+                    0 => later,
+                    _ if step == WORDS => !later,
+                    _ => u64::MAX,
+                };
+            std::iter::from_fn(move || {
+                let slot = bits.trailing_zeros() as usize;
+                (bits != 0).then(|| {
+                    bits &= bits - 1;
+                    word * 64 + slot
+                })
+            })
+        })
+    }
+}
+
 /// Internal state protected by a [`Mutex`].
 #[derive(Debug)]
 struct WheelInner {
     live: Live,
     l0: [*mut HewTimerEntry; L0_SIZE],
     l1: [*mut HewTimerEntry; L1_SIZE],
-    l0_nonempty: [u64; L0_WORDS],
-    l1_nonempty: u64,
+    l0_occupied: Occupied<{ L0_SIZE / 64 }>,
+    l1_occupied: Occupied<{ L1_SIZE / 64 }>,
     overflow: *mut HewTimerEntry,
     current_ms: u64,
     current_fraction_ns: u32,
@@ -181,7 +220,7 @@ fn insert_entry(w: &mut WheelInner, entry: *mut HewTimerEntry) {
         Bucket::Overflow
     };
     entry::prepend(w.head(bucket), entry, bucket);
-    w.set_bucket_nonempty(bucket);
+    w.note_occupied(bucket);
 }
 
 impl WheelInner {
@@ -193,41 +232,18 @@ impl WheelInner {
         }
     }
 
-    #[inline]
-    fn set_bucket_nonempty(&mut self, bucket: Bucket) {
+    /// Record whether a bucket still holds entries after its list changed.
+    fn note_occupied(&mut self, bucket: Bucket) {
         match bucket {
-            Bucket::Near(i) => self.l0_nonempty[i >> 6] |= 1u64 << (i & 63),
-            Bucket::Far(i) => self.l1_nonempty |= 1u64 << i,
-            Bucket::Overflow => {}
-        }
-    }
-
-    #[inline]
-    fn sync_bucket_bit(&mut self, bucket: Bucket) {
-        match bucket {
-            Bucket::Near(i) => {
-                let mask = 1u64 << (i & 63);
-                if self.l0[i].is_null() {
-                    self.l0_nonempty[i >> 6] &= !mask;
-                } else {
-                    self.l0_nonempty[i >> 6] |= mask;
-                }
-            }
-            Bucket::Far(i) => {
-                let mask = 1u64 << i;
-                if self.l1[i].is_null() {
-                    self.l1_nonempty &= !mask;
-                } else {
-                    self.l1_nonempty |= mask;
-                }
-            }
+            Bucket::Near(i) => self.l0_occupied.set(i, !self.l0[i].is_null()),
+            Bucket::Far(i) => self.l1_occupied.set(i, !self.l1[i].is_null()),
             Bucket::Overflow => {}
         }
     }
 
     fn collect(&mut self, slot: usize, now: Deadline, expired: &mut Vec<ExpiredEntry>) {
         collect_expired_entries_at(&mut self.l0[slot], now, expired, &mut self.live);
-        self.sync_bucket_bit(Bucket::Near(slot));
+        self.note_occupied(Bucket::Near(slot));
     }
 }
 
@@ -236,7 +252,7 @@ fn cascade_l1_to_l0(w: &mut WheelInner) {
     let l1_slot = (w.current_ms / L1_MS) as usize & (L1_SIZE - 1);
     let mut entry = w.l1[l1_slot];
     w.l1[l1_slot] = ptr::null_mut();
-    w.l1_nonempty &= !(1u64 << l1_slot);
+    w.l1_occupied.set(l1_slot, false);
 
     while !entry.is_null() {
         // SAFETY: entry is a valid node formerly in the L1 slot.
@@ -285,7 +301,7 @@ fn remove_entry(w: &mut WheelInner, entry: *mut HewTimerEntry, generation: u64) 
     )
     .unwrap_or_default();
     if let Some(bucket) = touched {
-        w.sync_bucket_bit(bucket);
+        w.note_occupied(bucket);
     }
     removed
 }
@@ -307,8 +323,8 @@ pub unsafe extern "C" fn hew_timer_wheel_new() -> *mut HewTimerWheel {
             live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
-            l0_nonempty: [0; L0_WORDS],
-            l1_nonempty: 0,
+            l0_occupied: Occupied::EMPTY,
+            l1_occupied: Occupied::EMPTY,
             overflow: ptr::null_mut(),
             current_ms: now,
             current_fraction_ns: 0,
@@ -340,8 +356,6 @@ pub unsafe extern "C" fn hew_timer_wheel_free(tw: *mut HewTimerWheel) {
         free_entry_list(*slot);
         *slot = ptr::null_mut();
     }
-    w.l0_nonempty = [0; L0_WORDS];
-    w.l1_nonempty = 0;
     free_entry_list(w.overflow);
     w.overflow = ptr::null_mut();
     // Mutex + Box dropped automatically.
@@ -397,8 +411,8 @@ fn advance_large_gap(w: &mut WheelInner, now: Deadline, expired: &mut Vec<Expire
     for slot in &mut w.l1 {
         take(std::mem::replace(slot, ptr::null_mut()));
     }
-    w.l0_nonempty = [0; L0_WORDS];
-    w.l1_nonempty = 0;
+    w.l0_occupied = Occupied::EMPTY;
+    w.l1_occupied = Occupied::EMPTY;
     take(std::mem::replace(&mut w.overflow, ptr::null_mut()));
     w.current_ms = now.millis;
     for entry in entries {
@@ -717,62 +731,6 @@ fn list_earliest(mut entry: *mut HewTimerEntry) -> Option<Deadline> {
     earliest
 }
 
-/// Earliest live deadline in L0, visiting only occupied slots in circular
-/// time order starting at `start`.
-fn earliest_in_l0(w: &WheelInner, start: usize) -> Option<Deadline> {
-    if (w.l0_nonempty[0] | w.l0_nonempty[1] | w.l0_nonempty[2] | w.l0_nonempty[3]) == 0 {
-        return None;
-    }
-    let start_word = start >> 6;
-    let start_bit = start & 63;
-    let scan_word = |word_idx: usize, mut bits: u64| -> Option<Deadline> {
-        let base = word_idx << 6;
-        while bits != 0 {
-            let bit = bits.trailing_zeros() as usize;
-            if let Some(deadline) = list_earliest(w.l0[base + bit]) {
-                return Some(deadline);
-            }
-            bits &= bits - 1;
-        }
-        None
-    };
-    if let Some(deadline) = scan_word(start_word, w.l0_nonempty[start_word] & (!0u64 << start_bit))
-    {
-        return Some(deadline);
-    }
-    for step in 1..L0_WORDS {
-        let word_idx = (start_word + step) & (L0_WORDS - 1);
-        if let Some(deadline) = scan_word(word_idx, w.l0_nonempty[word_idx]) {
-            return Some(deadline);
-        }
-    }
-    if start_bit != 0 {
-        let low_mask = (1u64 << start_bit) - 1;
-        if let Some(deadline) = scan_word(start_word, w.l0_nonempty[start_word] & low_mask) {
-            return Some(deadline);
-        }
-    }
-    None
-}
-
-/// Earliest live deadline in L1, visiting only occupied slots in circular
-/// time order starting at `start`.
-fn earliest_in_l1(w: &WheelInner, start: usize) -> Option<Deadline> {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "start is masked to L1_SIZE (64), which fits in u32"
-    )]
-    let mut bits = w.l1_nonempty.rotate_right(start as u32);
-    while bits != 0 {
-        let offset = bits.trailing_zeros() as usize;
-        if let Some(deadline) = list_earliest(w.l1[(start + offset) & (L1_SIZE - 1)]) {
-            return Some(deadline);
-        }
-        bits &= bits - 1;
-    }
-    None
-}
-
 /// The earliest live deadline. Within one level the slots cover consecutive,
 /// non-overlapping ranges, so visiting them in time order from the cursor
 /// finds that level's earliest entry; entries left in a slot the cursor has
@@ -785,12 +743,18 @@ fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
         reason = "masked to the level size, which fits in usize"
     )]
     let l0_start = (w.current_ms / L0_MS) as usize & (L0_SIZE - 1);
-    let l0 = earliest_in_l0(w, l0_start);
+    let l0 = w
+        .l0_occupied
+        .slots_from(l0_start)
+        .find_map(|slot| list_earliest(w.l0[slot]));
     // The current L1 bucket was already cascaded. A newly inserted entry
     // there belongs to the next rotation, so visit that bucket last. Starting
     // there can hide a nearer deadline after a large-gap re-bucket.
     let l1_start = ((w.current_ms / L1_MS) as usize + 1) & (L1_SIZE - 1);
-    let l1 = earliest_in_l1(w, l1_start);
+    let l1 = w
+        .l1_occupied
+        .slots_from(l1_start)
+        .find_map(|slot| list_earliest(w.l1[slot]));
     let overflow = list_earliest(w.overflow);
     [l0, l1, overflow].into_iter().flatten().min()
 }
@@ -1021,8 +985,8 @@ mod tests {
             live: Live::default(),
             l0: [ptr::null_mut(); L0_SIZE],
             l1: [ptr::null_mut(); L1_SIZE],
-            l0_nonempty: [0; L0_WORDS],
-            l1_nonempty: 0,
+            l0_occupied: Occupied::EMPTY,
+            l1_occupied: Occupied::EMPTY,
             overflow: ptr::null_mut(),
             current_ms,
             current_fraction_ns: 0,

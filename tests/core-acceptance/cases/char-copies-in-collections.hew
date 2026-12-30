@@ -1,4 +1,10 @@
+import std.encoding.json;
+
 // Replacing or dropping one copy of a character leaves its other copies usable.
+type Mark {
+    symbol: char;
+}
+
 type Key {
     id: i64;
     mark: char;
@@ -10,7 +16,25 @@ fn replace_first<T: Clone + Debug>(x: T) {
     println(f"{items[1]:?} {x:?}");
 }
 
+fn from_every_source() {
+    let text = "éñü";
+    replace_first(text[0]);
+    replace_first(text.get(1).expect("three characters"));
+    for c in text {
+        replace_first(c);
+        replace_first(c.to_upper());
+        replace_first(c.to_upper().to_lower());
+    }
+    let code: i64 = 0x1F98A;
+    replace_first(code.try_to_char().expect("a character"));
+    match json.decode<Mark>("{\"symbol\":\"ß\"}") {
+        .Ok(mark) => replace_first(mark.symbol),
+        .Err(error) => println(error),
+    }
+}
+
 fn main() {
+    from_every_source();
     replace_first('q');
     replace_first('é');
     replace_first((1, '🦊'));
@@ -20,10 +44,6 @@ fn main() {
     marks[0] = marks[1];
     marks.clear();
     println(middle);
-    let last = text.get(2).expect("three characters");
-    var shouted = [last.to_upper(), last];
-    shouted[0] = shouted[1];
-    println(f"{shouted[0]}{shouted[1]}{last}");
     let key = Key { id: 7, mark: 'k' };
     var held: HashMap<i64, Key> = HashMap.new();
     held.insert(1, key);

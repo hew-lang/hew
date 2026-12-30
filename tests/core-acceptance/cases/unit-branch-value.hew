@@ -1,4 +1,36 @@
-// A generic body instantiated with `()` uses `if` and `match` results as values.
+// A generic body instantiated with `()` uses control expressions as values.
+const Level: MetaKey<i64> = MetaKey.new();
+
+fn blocks<T: Clone>(x: T) -> i64 {
+    let items = [
+        {
+            let y = x;
+            y
+        },
+        unsafe {
+            x
+        },
+        with (Level: 1) {
+            x
+        },
+    ];
+    items.len()
+}
+
+fn keep<T>(consume x: T) -> T {
+    x
+}
+
+fn stop_early(n: i64) {
+    defer say("deferred");
+    return if n == 0 {
+        say("zero");
+        return;
+    } else {
+        return;
+    };
+}
+
 fn collect<T: Clone>(x: T, y: T) -> i64 {
     var items: Vec<T> = [];
     for i in 0..3 {
@@ -57,5 +89,15 @@ fn main() {
     for i in 0..2 {
         done.push(if i == 0 { say("first") } else { say("second") });
     }
+    done.push({
+        for i in 0..2 {
+            print(i);
+        }
+    });
     println(done.len());
+    println(blocks(1));
+    println(blocks(()));
+    keep({});
+    stop_early(0);
+    stop_early(1);
 }

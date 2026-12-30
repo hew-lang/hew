@@ -962,9 +962,6 @@ impl Builder<'_, '_> {
         let mut value = match value {
             Some(expr) if self.ty(&expr.ty) == ResolvedTy::Unit => {
                 self.lower_discarded_expr(expr)?;
-                if !self.is_open() {
-                    return Ok(());
-                }
                 None
             }
             Some(expr) => Some(crate::BoundaryOperand {

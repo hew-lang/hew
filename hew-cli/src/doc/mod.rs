@@ -175,6 +175,13 @@ pub(crate) fn collect_hew_files(dir: &std::path::Path, files: &mut Vec<std::path
     }
 }
 
+/// A test file declares nothing that another module can use.
+fn is_test_file(path: &std::path::Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with("_test"))
+}
+
 /// Report a file that stops one page, so the other pages are still written.
 fn report_file(message: String) {
     crate::failure::report(&crate::failure::Failure::new(
@@ -216,6 +223,7 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
             });
             let mut files = Vec::new();
             collect_hew_files(&path, &mut files);
+            files.retain(|file| !is_test_file(file));
             for file in files {
                 let name = derive_module_name_with_root(&file, &path, &root_name);
                 if site_config.includes(&name) {

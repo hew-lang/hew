@@ -895,3 +895,19 @@ test('cancelling a shared browser worker settles every run before startup', { ti
   assert.equal(terminations, 1);
   await assert.rejects(runInWorker(worker, {}).result, /terminated/);
 });
+
+test('the runner names a file it cannot use, without a stack trace', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const runner = fileURLToPath(new URL('../bin/hew-wasm-run.mjs', import.meta.url));
+  const here = fileURLToPath(import.meta.url);
+  for (const [path, message] of [
+    ['missing.wasm', 'cannot read missing.wasm: ENOENT\n'],
+    [here, `${here} is not a WebAssembly module: `],
+  ]) {
+    const { status, stderr } = spawnSync(process.execPath, [runner, '--runtime', path, path], { encoding: 'utf8' });
+    assert.equal(status, 2);
+    assert.ok(stderr.startsWith(message), stderr);
+    assert.equal(stderr.trimEnd().split('\n').length, 1);
+  }
+});

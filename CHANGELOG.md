@@ -19,6 +19,9 @@
 - Taking a collection out of a record field or an enum payload, changing it and
   building the value again no longer copies the collection when nothing else
   holds it, so a loop over such an update is no longer quadratic.
+- `hew doc` leaves a directory's test files (`*_test.hew`) out of the pages.
+- A call refused because the program is shutting down, for example after
+  Ctrl-C, says so instead of naming only the local node.
 
 ## [0.15.0-rc2]
 

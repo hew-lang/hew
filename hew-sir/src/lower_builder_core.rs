@@ -450,6 +450,10 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 self.ty(&self.function.return_ty).user_facing()
             ).into());
         }
+        let span = match &source {
+            BodySource::Closure(expression) => expression.span.clone(),
+            _ => self.function.span.clone(),
+        };
         if let Err(error) = self.lower_body(source) {
             // A refusal names the source step that made it.
             return Err(error.at(self.current_span.clone()));
@@ -463,7 +467,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             callable: self.callable.id,
             declaration: self.function.declaration,
             name: self.callable.symbol.clone(),
-            span: self.function.span.clone(),
+            span,
             source_origin: self.callable.source_origin.clone(),
             terminal_receiver: self.terminal_linear_receiver(),
             params: self.params,

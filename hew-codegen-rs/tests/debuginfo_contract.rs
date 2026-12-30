@@ -533,6 +533,45 @@ fn subprograms_carry_display_names_and_prototyped_parameters() {
     }
 }
 
+/// A handler and a closure are declared where they are written, not at their
+/// first statement or at the function around them.
+#[test]
+fn handlers_and_closures_carry_their_own_declaration_line() {
+    let program = "\
+actor Counter {
+    var count: i64 = 0;
+
+    init(start: i64) {
+        count = start;
+    }
+
+    receive fn add(by: i64) -> i64 {
+        count += by;
+        count
+    }
+}
+
+fn main() {
+    let counter = spawn Counter { start: 1 };
+    let _ = counter.add(2);
+    let twice = |n: i64| -> i64 {
+        n * 2
+    };
+    println(twice(4));
+}
+";
+    let dir = tempfile::tempdir().expect("temp dir");
+    let unit = read_unit(&emit_source(dir.path(), program, OptLevel::O0, true));
+    for (name, line) in [
+        ("Counter.init", 4),
+        ("Counter.add", 8),
+        ("main.closure#1", 17),
+    ] {
+        let lines: Vec<u64> = unit.named(name).iter().map(|part| part.decl_line).collect();
+        assert_eq!(lines, [line], "`{name}` declaration line");
+    }
+}
+
 /// Compiler-generated code is artificial and on line 0: the C entry shim
 /// and the destroy part of a split coroutine never resolve a source name or
 /// line, so a breakpoint or a step never lands in them.

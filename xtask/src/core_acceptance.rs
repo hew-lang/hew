@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -435,10 +436,9 @@ struct Options {
 /// takes several times as long as sharing all three, so one case in 32 does.
 /// The safety and races suites compile every case this way.
 fn compiles_alone(case: &Case) -> bool {
-    case.id.bytes().fold(0_u32, |hash, byte| {
-        hash.wrapping_mul(31).wrapping_add(byte.into())
-    }) % 32
-        == 0
+    let mut hash = DefaultHasher::new();
+    case.id.hash(&mut hash);
+    hash.finish().is_multiple_of(32)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

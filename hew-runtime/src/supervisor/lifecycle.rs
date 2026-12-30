@@ -1764,7 +1764,10 @@ pub(crate) mod tests {
             started.wait();
             actor::hew_actor_trap(child, 1);
             wait_until(|| {
-                let now = locked_roster!(sup).children[0];
+                // The supervisor frees a child only once it has left the
+                // roster, so the lock keeps this one for the read.
+                let roster = locked_roster!(sup);
+                let now = roster.children[0];
                 !now.is_null() && (*now).id != child_id
             });
             resetter.join().expect("metrics resetter must not panic");

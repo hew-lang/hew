@@ -79,11 +79,12 @@ unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
 }
 
 /// Build one published native counter, as a compiled constructor does,
-/// within the construction `state` that runs it.
+/// within the construction `state` that runs it. `None` when that was
+/// cancelled before the publication, which rolls the actor back.
 ///
 /// # Safety
 /// `state` is the invocation's live state.
-unsafe fn build_counter(state: *mut HewCoroState) -> HewLocalPidId {
+unsafe fn build_counter(state: *mut HewCoroState) -> Option<HewLocalPidId> {
     let mut fault = ptr::null_mut();
     // SAFETY: the callbacks and the fresh one-byte state obey the native
     // construction ABI, and the invocation keeps `state` live.
@@ -113,19 +114,40 @@ unsafe fn build_counter(state: *mut HewCoroState) -> HewLocalPidId {
             0,
             ptr::null(),
         );
-        assert_eq!(
-            crate::actor::hew_actor_publish_native(
-                token,
-                ptr::null(),
-                0,
-                construction,
-                &raw mut fault
-            ),
-            0
-        );
+        let refused = crate::actor::hew_actor_publish_native(
+            token,
+            ptr::null(),
+            0,
+            construction,
+            &raw mut fault,
+        ) != 0;
+        if refused {
+            assert_ne!(coro_state::hew_coro_state_is_cancelled(state), 0);
+            crate::fault::hew_fault_drop(fault);
+            crate::actor::hew_actor_abort_construction(token, construction);
+            local_handles::hew_actor_handle_release(token);
+        }
         coro_state::hew_coro_state_free(construction);
-        assert!(fault.is_null());
-        token
+        (!refused).then_some(token)
+    }
+}
+
+/// Build a counter for `role` and end the construction with it, or with the
+/// cancellation that refused it.
+///
+/// # Safety
+/// `state` and `result` are the invocation's live state and output slot.
+unsafe fn finish_counter(role: usize, result: *mut HewLocalPidId, state: *mut HewCoroState) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        let code = if let Some(token) = build_counter(state) {
+            record(role, token);
+            *result = token;
+            0
+        } else {
+            coro_state::hew_coro_state_cancel_code(state)
+        };
+        coro_state::hew_coro_state_finish(state, code);
     }
 }
 
@@ -140,11 +162,8 @@ unsafe extern "C-unwind" fn spawn_named(
     // SAFETY: the invocation lends its output slot and state, and transfers
     // one owner handle.
     unsafe {
-        let token = build_counter(state);
-        record(NAMED, token);
-        *result = token;
+        finish_counter(NAMED, result, state);
         local_handles::hew_actor_handle_release(owner);
-        coro_state::hew_coro_state_finish(state, 0);
     }
     ptr::null_mut()
 }
@@ -159,11 +178,8 @@ unsafe extern "C-unwind" fn spawn_quick(
 ) -> *mut c_void {
     // SAFETY: as for `spawn_named`.
     unsafe {
-        let token = build_counter(state);
-        record(MEMBER, token);
-        *result = token;
+        finish_counter(MEMBER, result, state);
         local_handles::hew_actor_handle_release(owner);
-        coro_state::hew_coro_state_finish(state, 0);
     }
     ptr::null_mut()
 }
@@ -191,11 +207,8 @@ unsafe extern "C-unwind" fn resume_gated(frame: *mut c_void) {
         if !OPEN.load(Ordering::Acquire) {
             return;
         }
-        let token = build_counter(frame.state);
-        record(MEMBER, token);
-        *frame.result = token;
         frame.prefix.resume = None;
-        coro_state::hew_coro_state_finish(frame.state, 0);
+        finish_counter(MEMBER, frame.result, frame.state);
     }
 }
 
@@ -922,17 +935,11 @@ fn a_stop_waiting_on_a_held_reservation_is_not_progress() {
     assert!(!held.poll(), "the gated init waits");
 
     let _ = crate::supervisor::lifecycle::hew_local_pid_supervisor_stop(tree.owner);
-    spin_until("a stop waiting on the reservation", || {
-        control.is_closing()
-            && control.has_pins()
-            && !crate::scheduler::worker_awake()
-            && !crate::scheduler::has_runnable_work()
-            && !crate::program_end::waking_parked()
+    // Only the start's poller releases its reservation, so once the stop has
+    // come to wait for it nothing can move.
+    spin_until("a stop stuck on the reservation", || {
+        control.is_closing() && control.has_pins() && !crate::shutdown::can_progress()
     });
-    assert!(
-        !crate::shutdown::can_progress(),
-        "only the start's poller releases its reservation"
-    );
 
     // The poller comes back: the cancelled init ends and the stop goes on.
     held.finish();

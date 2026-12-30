@@ -475,7 +475,15 @@ impl World {
         for (node, state) in &forest.nodes {
             let ending = forest
                 .upward(*node)
-                .filter(|at| forest.nodes[at].end.is_some())
+                .filter(|at| {
+                    let state = &forest.nodes[at];
+                    state.end.is_some()
+                        || state.parent.is_some_and(|(parent, role)| {
+                            forest.holds(parent, role, Occupant::Supervisor(*at))
+                                && (forest.is_leaving(parent, role)
+                                    || forest.is_taken(parent, role))
+                        })
+                })
                 .count();
             for role in state.roles.keys() {
                 let ruling = forest.ruling(*node, *role);
@@ -742,7 +750,14 @@ impl World {
                         .iter()
                         .any(|(at, _)| w.asked_sups.contains(at));
                     if answer == Admission::Joined {
-                        assert!(!stopped, "a member joins after a stop");
+                        assert!(!w.is_ending(node), "a member joins after the end began");
+                        // Only a start that already waited goes on waiting
+                        // behind a stop of its top-level supervisor.
+                        let top = w.path_of(node, role).len() == 1;
+                        assert!(
+                            waited || !(top && w.asked_sups.contains(&node)),
+                            "a new member joins after a stop"
+                        );
                         assert!(
                             w.sups[&node].building.is_none()
                                 && w.builds

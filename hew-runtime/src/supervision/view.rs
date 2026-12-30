@@ -29,11 +29,15 @@ impl Forest {
                     _ => Ruling::Gone,
                 });
             } else if let Some((parent, role)) = state.parent {
-                // So does one that a restart is about to take, or has just
-                // brought back.
+                // So does one that a restart is about to take. One that a
+                // restart has just brought back holds only what will not
+                // change again.
                 if self.holds(parent, role, Occupant::Supervisor(at)) {
                     let above = self.own_ruling(parent, role);
-                    if above != Ruling::Live {
+                    let settled = over.unwrap_or(own) == Ruling::Gone
+                        && !self.is_leaving(parent, role)
+                        && !self.is_taken(parent, role);
+                    if above != Ruling::Live && !settled {
                         over = Some(above);
                     }
                 }
@@ -199,7 +203,18 @@ impl Forest {
 
     /// Whether a running role is about to be replaced: a restart takes it, or
     /// a crash not yet ruled on will.
+    /// The members of a group count as returning until the last one is back.
     pub(super) fn is_returning(&self, node: NodeId, role: RoleIx) -> bool {
+        self.is_taken(node, role)
+            || self
+                .recoveries
+                .values()
+                .any(|recovery| recovery.node == node && recovery.back.contains(&role))
+    }
+
+    /// Whether a restart takes the occupant of `role`, or a crash not yet
+    /// ruled on will.
+    pub(super) fn is_taken(&self, node: NodeId, role: RoleIx) -> bool {
         let Some(slot) = self.role(node, role) else {
             return false;
         };
@@ -209,7 +224,7 @@ impl Forest {
         self.recoveries.values().any(|recovery| {
             recovery.node == node
                 && !matches!(recovery.phase, Phase::Delayed { .. })
-                && (recovery.taken.contains(&role) || recovery.back.contains(&role))
+                && recovery.taken.contains(&role)
         }) || self.faults.values().any(|fault| {
             fault.node == node
                 && fault.owner.is_none()

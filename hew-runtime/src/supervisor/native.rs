@@ -7,6 +7,7 @@ use super::*;
 use crate::coro_state::{self, CoroStatus, HewCoroState};
 use crate::fault::HewFault;
 use crate::lifetime::local_handles::{self, HewLocalPidId};
+use crate::supervision::{Event, RoleIx};
 use crate::wake::{HewWaker, OwnedWaker};
 
 /// Restore the previous thread carrier even when a fixture callback unwinds.
@@ -33,15 +34,16 @@ pub(super) struct NativeInvocation {
     control: Arc<local_handles::SupervisorControl>,
     /// Where cancellation finds this invocation.
     registration: Registration,
+    cancellation: Arc<coro_state::RetainedCancellation>,
     /// The child's first turn, held until its supervisor adopts it.
     hold: Arc<actor::AdoptionHold>,
 }
 
 /// What a [`NativeInvocation`] starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum Starts {
-    Actor,
-    Supervisor,
+    /// The next incarnation of a declared role.
+    Child(Berth),
     /// A set member, beside the serialized constructions.
     Member,
 }
@@ -82,16 +84,20 @@ impl NativeInvocation {
             // state, and the caller retains its optional token.
             let state = coro_state::hew_coro_state_new(waker.descriptor(), caller);
             // SAFETY: this invocation owns the live state until final cleanup.
-            let cancellation = coro_state::RetainedCancellation::new(&*state);
-            let registration = if starts == Starts::Member {
-                Registration::Member(control.register_member_start(cancellation))
+            let cancellation = Arc::new(coro_state::RetainedCancellation::new(&*state));
+            let role = match starts {
+                Starts::Child(berth) => Some(berth),
+                Starts::Member => None,
+            };
+            let registration = if role.is_none() {
+                Registration::Member(control.register_member_start(Arc::clone(&cancellation)))
             } else {
                 let mut slot = control.construction();
                 assert!(
                     slot.is_none(),
                     "one serialized child invocation per supervisor"
                 );
-                *slot = Some(cancellation);
+                *slot = Some(Arc::clone(&cancellation));
                 Registration::Serialized
             };
             // Cancellation publishes its bit before consulting the registrations.
@@ -99,11 +105,12 @@ impl NativeInvocation {
             if (*sup).cancelled.load(Ordering::Acquire) {
                 Self::cancel_registered(&control, registration, crate::fault::HEW_FAULT_CANCELLED);
             }
-            let hold = Arc::new(actor::AdoptionHold::new(starts == Starts::Supervisor));
+            let hold = Arc::new(actor::AdoptionHold::new(role));
             (*state).execution_mut().await_adoption(Arc::clone(&hold));
             Box::new(Self {
                 hold,
                 registration,
+                cancellation,
                 callback,
                 owner,
                 config,
@@ -130,7 +137,12 @@ impl NativeInvocation {
 
     /// Cancel this invocation alone.
     pub(super) fn cancel(&self, reason: i32) {
-        Self::cancel_registered(&self.control, self.registration, reason);
+        self.cancellation.cancel(reason);
+    }
+
+    /// Cancels this invocation alone, also after it has gone.
+    pub(super) fn cancellation(&self) -> Arc<coro_state::RetainedCancellation> {
+        Arc::clone(&self.cancellation)
     }
 
     /// Enable the constructed child's first turn: its supervisor has
@@ -243,32 +255,6 @@ impl Drop for NativeInvocation {
     }
 }
 
-/// Discard a completed child whose publication lost to cancellation. Its
-/// canonical terminal owner remains joined to the parent until cleanup ends.
-pub(super) unsafe fn discard_native_result(
-    sup: *mut HewSupervisor,
-    kind: c_int,
-    slot: usize,
-    token: HewLocalPidId,
-) {
-    // SAFETY: The invocation transfers one unpublished result into the existing terminal owner joined to its retained parent.
-    unsafe {
-        if kind == ROLE_KIND_SUPERVISOR {
-            retain_nested_completion(sup, token);
-            stop_local_supervisor(token);
-        } else if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
-            // The unadopted actor stays runtime-owned: the runtime frees it
-            // once the stop below finishes its terminal cleanup.
-            if let Some(completion) = pin.actor().native_completion().cloned() {
-                retain_child_completion(sup, completion);
-            }
-            // Its stop is bounded by its declaration's `stop:` clause.
-            // SAFETY: the pin keeps the actor live across the stop request.
-            child_stop::stop_detached(pin.as_ptr(), child_stop_ns(sup, slot));
-        }
-    }
-}
-
 /// Initial construction remains private until every declaration is installed.
 /// Rollback transfers the parent to canonical teardown, then waits for its
 /// completion before releasing this operation's fault/result storage.
@@ -279,6 +265,8 @@ pub struct HewSupervisorConstruction {
     order: Vec<(usize, usize)>,
     next: usize,
     invocation: Option<Box<NativeInvocation>>,
+    /// The role the invocation constructs a child for.
+    building: Option<Berth>,
     rollback: Option<Arc<crate::actor_native::NativeActorCompletion>>,
     waker: Arc<OwnedWaker>,
     result: HewLocalPidId,
@@ -297,39 +285,61 @@ impl HewSupervisorConstruction {
         unsafe {
             let (declaration, slot) = self.order[self.next];
             let child = &self.children[declaration];
-            let config = {
-                let mut roster = (*self.supervisor).roster.lock_or_recover();
+            let sup = &*self.supervisor;
+            let (config, berth) = {
+                let mut roster = sup.roster.lock_or_recover();
                 roster.initial_member = (child.role_kind == ROLE_KIND_SET
                     && child.restart_policy != RESTART_TEMPORARY)
                     .then_some(slot);
-                roster.config_buf
+                let nested = child.role_kind == ROLE_KIND_SUPERVISOR;
+                let identity = if nested {
+                    roster.nested[slot].spec.identity
+                } else {
+                    roster.child_specs[slot].identity
+                };
+                let slot = Slot::new(u32::try_from(slot).expect("a slot fits i32"), nested);
+                (
+                    roster.config_buf,
+                    sup.berth(RoleIx(identity), slot, child.stop_ns),
+                )
             };
+            self.building = Some(berth.clone());
             self.invocation = Some(NativeInvocation::new(
                 self.supervisor,
                 child.spawn.expect("validated initial template"),
                 config.cast_const(),
                 &self.waker,
                 caller_token(),
-                if child.role_kind == ROLE_KIND_SUPERVISOR {
-                    Starts::Supervisor
-                } else {
-                    Starts::Actor
-                },
+                Starts::Child(berth),
             ));
         }
     }
 
+    /// Give what was started, which is this operation's alone, to a teardown.
     unsafe fn rollback(&mut self) {
         // SAFETY: The operation uniquely owns the private parent and transfers it once to canonical teardown.
         unsafe {
             // SAFETY: this operation owns the still-private parent.
-            let token = (*self.supervisor).local_pid_id;
+            let sup = &*self.supervisor;
+            let token = sup.local_pid_id;
             self.rollback = local_handles::current_supervisor_completion(token);
             if let Some(completion) = &self.rollback {
                 completion.wake_on_finish(&self.waker);
             }
-            // The stop request hands this allocation to the canonical teardown owner.
-            hew_supervisor_stop_native(token);
+            if let Some(control) = local_handles::current_supervisor_control(token) {
+                control.roll_back();
+            }
+            {
+                // A stop decided from here on tears the supervisor down
+                // itself; one decided before left that to this.
+                let _roster = sup.roster.lock_or_recover();
+                sup.constructing.store(false, Ordering::Release);
+            }
+            sup.book.tree.report(Event::RequestNode {
+                node: sup.book.node,
+                request: crate::supervision::Request::Terminate,
+            });
+            super::lifecycle::stop_local_supervisor(token);
             self.supervisor = ptr::null_mut();
         }
     }
@@ -366,7 +376,9 @@ pub(super) fn caller_token() -> *mut crate::cancel_token::HewCancellationToken {
     unsafe { context.as_ref() }.map_or(ptr::null_mut(), |context| context.cancel_token)
 }
 
-/// Adopt config and copy descriptors without invoking child code.
+/// Adopt config and copy descriptors without invoking child code. `nested`
+/// says that a child body makes the supervisor its role holds; any other
+/// supervisor is top-level, also one made for a child's arguments.
 ///
 /// # Safety
 /// Config is uniquely transferred (including refusal), descriptors are readable
@@ -383,6 +395,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
     waker: *const HewWaker,
     code_owner: *const hew_cabi::code::HewCodeLeaseSlot,
     name: *const std::ffi::c_char,
+    nested: bool,
 ) -> *mut HewSupervisorConstruction {
     // SAFETY: The caller transfers config and lends readable descriptors and a retained waker; this operation owns the private parent.
     unsafe {
@@ -408,6 +421,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             order: Vec::new(),
             next: 0,
             invocation: None,
+            building: None,
             rollback: None,
             waker,
             result: HewLocalPidId::INVALID,
@@ -440,10 +454,14 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             return Box::into_raw(op);
         }
         // Both operands passed the signed checks above.
+        let berth = nested.then(|| {
+            actor::AdoptionHold::role_under_construction().unwrap_or_else(|| std::process::abort())
+        });
         op.supervisor = super::lifecycle::new_supervisor(
             strategy,
             max_restarts.cast_unsigned(),
             window_ns.cast_unsigned(),
+            berth,
         );
         if op.supervisor.is_null() {
             declaration::release_unadopted_config(config, config_drop);
@@ -451,8 +469,6 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             op.final_state = true;
             return Box::into_raw(op);
         }
-        // Only the token reaches the program, so a spent root may retire itself.
-        (*op.supervisor).token_owned = true;
         (*op.supervisor).type_name = supervisor_type_name(name);
         let mut declarations: Vec<_> = op.children.iter().enumerate().collect();
         declarations.sort_unstable_by_key(|(_, child)| child.startup_rank);
@@ -483,9 +499,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
                     slots[*declaration].iter().map(|slot| (*declaration, *slot))
                 })
                 .collect();
-            // Private construction admits earlier sibling roles, while lifecycle
-            // notifications wait for publication or rollback.
-            (*op.supervisor).constructing.store(true, Ordering::Release);
+            declaration::declare_roles(&*op.supervisor);
         } else {
             op.fault = crate::fault::hew_fault_new(crate::internal::types::HewError::ErrOom as i32);
             op.rollback();
@@ -548,30 +562,29 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                 return 0;
             };
             (*op.supervisor).roster.lock_or_recover().initial_member = None;
-            // Keep the callback's owned result until adoption or discard has
-            // consumed its identity. The live actor owns its route separately.
+            // Keep the callback's owned result until the child is installed.
+            // The live actor owns its route separately.
             let invocation = op
                 .invocation
                 .take()
                 .unwrap_or_else(|| std::process::abort());
-            let (declaration, slot) = op.order[op.next];
-            let cancelled = cancelled || (*op.supervisor).cancelled.load(Ordering::Acquire);
             match outcome {
                 Ok(token) => {
-                    let kind = op.children[declaration].kind();
-                    let adopted = !cancelled
-                        && declaration::adopt_native_child(op.supervisor, slot, kind, token);
+                    let sup = &*op.supervisor;
+                    let berth = op.building.take().unwrap_or_else(|| std::process::abort());
+                    let role = berth.role;
+                    let orders =
+                        declaration::install(sup, berth, token, |occupant| Event::Installed {
+                            node: sup.book.node,
+                            role,
+                            occupant,
+                        });
                     invocation.release_member();
-                    if !adopted {
-                        discard_native_result(op.supervisor, kind, slot, token);
+                    orders.carry_out();
+                    if cancelled || sup.cancelled.load(Ordering::Acquire) {
                         if op.fault.is_null() {
-                            op.fault = crate::fault::hew_fault_new(
-                                if cancelled || (*op.supervisor).cancelled.load(Ordering::Acquire) {
-                                    crate::fault::HEW_FAULT_CANCELLED
-                                } else {
-                                    crate::internal::types::HewError::ErrOom as i32
-                                },
-                            );
+                            op.fault =
+                                crate::fault::hew_fault_new(crate::fault::HEW_FAULT_CANCELLED);
                         }
                         break;
                     }
@@ -587,12 +600,16 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                 }
             }
         }
-        if op.fault.is_null() && hew_supervisor_start(op.supervisor) == 0 {
+        if op.fault.is_null() {
             // The result is the program's first handle value.
-            op.result = local_handles::hew_actor_handle_retain((*op.supervisor).local_pid_id);
-            op.supervisor = ptr::null_mut();
-            op.final_state = true;
-            return 1;
+            let token = local_handles::hew_actor_handle_retain((*op.supervisor).local_pid_id);
+            if lifecycle::start_supervisor(op.supervisor) {
+                op.result = token;
+                op.supervisor = ptr::null_mut();
+                op.final_state = true;
+                return 1;
+            }
+            local_handles::hew_actor_handle_release(token);
         }
         if op.fault.is_null() {
             op.fault = crate::fault::hew_fault_new(
@@ -646,7 +663,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_take(
                 crate::fault::hew_fault_drop(op_fault);
             }
             if result != HewLocalPidId::INVALID {
-                super::lifecycle::stop_local_supervisor(result);
+                hew_supervisor_stop_native(result);
                 local_handles::hew_actor_handle_release(result);
             }
             return HewLocalPidId::INVALID;
@@ -673,411 +690,6 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_free(op: *mut HewSupervisor
                 op.final_state, op.taken
             );
             std::process::abort();
-        }
-    }
-}
-
-/// The exact declaration generation checked again when an invocation finishes.
-enum NativePublication {
-    Actor {
-        index: usize,
-        identity: u64,
-        _replay: Option<Arc<member::MemberConfig>>,
-    },
-    Supervisor {
-        index: usize,
-        identity: u64,
-        previous: *mut HewSupervisor,
-        previous_token: HewLocalPidId,
-    },
-}
-
-impl NativePublication {
-    fn kind(&self) -> c_int {
-        match self {
-            Self::Actor { .. } => ROLE_KIND_ACTOR,
-            Self::Supervisor { .. } => ROLE_KIND_SUPERVISOR,
-        }
-    }
-
-    fn index(&self) -> usize {
-        match self {
-            Self::Actor { index, .. } | Self::Supervisor { index, .. } => *index,
-        }
-    }
-
-    /// Whether `role` is an actor role whose spec is spent.
-    unsafe fn spent_actor(sup: *mut HewSupervisor, role: RestartChildRole) -> bool {
-        let RestartChildRole::Actor(identity) = role else {
-            return false;
-        };
-        // SAFETY: the caller retains the supervisor.
-        let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        roster
-            .child_specs
-            .iter()
-            .any(|spec| spec.identity == identity && spec.spent)
-    }
-
-    /// Read the callback and exact-generation publication facts together.
-    unsafe fn snapshot(
-        sup: *mut HewSupervisor,
-        role: RestartChildRole,
-    ) -> Option<(Self, HewNativeChildSpawnFn, *const c_void)> {
-        // SAFETY: The caller retains the parent; the roster lock protects each declaration and borrowed config snapshot.
-        unsafe {
-            let roster = (*sup).roster.lock_or_recover();
-            match role {
-                RestartChildRole::Actor(identity) => {
-                    let (index, spec) = roster
-                        .child_specs
-                        .iter()
-                        .enumerate()
-                        .find(|(_, spec)| spec.identity == identity && !spec.spent)?;
-                    Some((
-                        Self::Actor {
-                            index,
-                            identity,
-                            _replay: spec.replay.clone(),
-                        },
-                        spec.native_spawn?,
-                        spec.config.cast_const(),
-                    ))
-                }
-                RestartChildRole::Supervisor { index, identity } => {
-                    let spec = roster.child_supervisor_specs.get(index)?.as_ref()?;
-                    if spec.identity != identity || spec.spent {
-                        return None;
-                    }
-                    Some((
-                        Self::Supervisor {
-                            index,
-                            identity,
-                            previous: roster.child_supervisors[index],
-                            previous_token: roster.child_supervisor_tokens[index],
-                        },
-                        spec.spawn,
-                        spec.config,
-                    ))
-                }
-            }
-        }
-    }
-
-    unsafe fn publish(&self, sup: *mut HewSupervisor, token: HewLocalPidId) -> bool {
-        // SAFETY: The invocation owns its fresh result, while the caller retains the parent through exact-generation publication.
-        unsafe {
-            match self {
-                Self::Actor {
-                    index, identity, ..
-                } => {
-                    let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
-                        return false;
-                    };
-                    let child = pin.as_ptr();
-                    // The fresh actor has no supervision edge until this invocation
-                    // transfers it.
-                    (*child).supervisor = sup.cast();
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_possible_wrap,
-                        reason = "declaration slots fit i32"
-                    )]
-                    {
-                        (*child).supervisor_child_index = *index as i32;
-                    }
-                    let mut roster = (*sup).roster.lock_or_recover();
-                    // A stop publishes its cancellation before it reads the roles.
-                    if (*sup).cancelled.load(Ordering::Acquire)
-                        || !roster
-                            .child_specs
-                            .get(*index)
-                            .is_some_and(|spec| spec.identity == *identity && !spec.spent)
-                        // Adoption is the commit point: the roster takes the
-                        // allocation from the runtime, which would otherwise
-                        // free it after its terminal cleanup. A child that
-                        // already ended or began retiring is not published.
-                        || !crate::lifetime::live_actors::adopt_supervised_child(&*child)
-                    {
-                        return false;
-                    }
-                    roster.child_specs[*index].backoff.published();
-                    roster.children[*index] = child;
-                    let slot = role_book::Slot::actor(u32::try_from(*index).unwrap_or(u32::MAX));
-                    let effects = publish_actor(&(*sup).book, slot, child);
-                    drop(roster);
-                    super::role::apply_effects(sup, slot, effects);
-                    true
-                }
-                Self::Supervisor {
-                    index,
-                    identity,
-                    previous,
-                    previous_token,
-                } => {
-                    let Some(pin) = local_handles::pin_current_supervisor(token) else {
-                        return false;
-                    };
-                    let child = pin.supervisor();
-                    let mut roster = (*sup).roster.lock_or_recover();
-                    if (*sup).cancelled.load(Ordering::Acquire)
-                        || !roster
-                            .child_supervisor_specs
-                            .get(*index)
-                            .and_then(Option::as_ref)
-                            .is_some_and(|spec| spec.identity == *identity && !spec.spent)
-                        || roster.child_supervisors.get(*index) != Some(previous)
-                        || roster.child_supervisor_tokens.get(*index) != Some(previous_token)
-                    {
-                        return false;
-                    }
-
-                    adopt_nested_edge(child, sup, *index, roster.nested_is_temporary(*index));
-                    roots::hew_shutdown_unregister_supervisor(child);
-
-                    let effects = roster.publish_nested(&(*sup).book, *index, child, token);
-                    if let Some(spec) = roster.child_supervisor_specs[*index].as_mut() {
-                        spec.backoff.published();
-                    }
-                    drop(roster);
-                    super::role::apply_effects(
-                        sup,
-                        role_book::Slot::nested(u32::try_from(*index).unwrap_or(u32::MAX)),
-                        effects,
-                    );
-                    true
-                }
-            }
-        }
-    }
-
-    /// The next attempt at an actor role that failed to build waits longer.
-    fn failed(&self, sup: *mut HewSupervisor) {
-        let Self::Actor {
-            index, identity, ..
-        } = self
-        else {
-            return;
-        };
-        // SAFETY: the construction retains the supervisor.
-        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        // SAFETY: as above; cancellation freezes the roles.
-        if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
-            return;
-        }
-        if let Some(spec) = roster
-            .child_specs
-            .get_mut(*index)
-            .filter(|spec| spec.identity == *identity && !spec.spent)
-        {
-            apply_restart_backoff(spec);
-        }
-    }
-}
-
-/// How a group restart's construction ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Built {
-    /// Every role is published.
-    Complete,
-    /// The supervisor's stop, the program's end or a retired declaration
-    /// refused the rest: nothing failed, and nothing more starts.
-    Refused,
-    /// This role's replacement faulted in its `init`: a crash of the role,
-    /// which its supervisor answers like any other (spec 5.5).
-    Faulted(RestartChildRole),
-}
-
-/// The construction phase of the existing group restart transaction. The
-/// stopped wave and fault records remain owned by `PendingGroupRestart`.
-pub(super) struct NativeReconstruction {
-    roles: Vec<RestartChildRole>,
-    next: usize,
-    invocation: Option<(NativePublication, Box<NativeInvocation>)>,
-    _code: Option<crate::code_owner::CodeRoot>,
-    /// Marked rebuilding while this construction lives.
-    control: Arc<local_handles::SupervisorControl>,
-    /// The program's end epoch when this construction began, read after the
-    /// control was marked: an end that the cut finds unmarked arrived first.
-    began: u64,
-}
-
-impl Drop for NativeReconstruction {
-    fn drop(&mut self) {
-        self.control.set_rebuilding(false);
-    }
-}
-
-impl NativeReconstruction {
-    /// Whether a shutdown request or a signal arrived after this construction
-    /// began: it cancels a replacement still in its `init`, and the restart
-    /// then does not complete (spec 5.3).
-    pub(super) fn overtaken_by_program_end(&self) -> bool {
-        crate::program_end::end_epoch() != self.began
-    }
-
-    pub(super) unsafe fn new(sup: *mut HewSupervisor, roles: &[RestartChildRole]) -> Self {
-        // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
-        unsafe {
-            let roster = (*sup).roster.lock_or_recover();
-            let mut roles = roles.to_vec();
-            let order = roster.native_startup_order();
-            roles.sort_unstable_by_key(|role| {
-                order
-                    .iter()
-                    .position(|identity| *identity == role.identity())
-                    .expect("native declaration rank")
-            });
-            // Keep lifecycle policy serialized throughout suspended construction,
-            // as it was during a synchronous supervisor turn.
-            (*sup).constructing.store(true, Ordering::Release);
-            let control =
-                local_handles::current_supervisor_control_for_raw((*sup).local_pid_id, sup)
-                    .expect("a live supervisor has its control");
-            control.set_rebuilding(true);
-            Self {
-                _code: roster.native_code.clone(),
-                roles,
-                next: 0,
-                invocation: None,
-                control,
-                began: crate::program_end::end_epoch(),
-            }
-        }
-    }
-
-    /// The roles this construction has not started, in start order.
-    pub(super) fn unbuilt(&self) -> &[RestartChildRole] {
-        &self.roles[self.next.min(self.roles.len())..]
-    }
-
-    /// Leave the next role unbuilt: its own delayed restart brings it back.
-    pub(super) fn skip(&mut self) {
-        self.next += 1;
-    }
-
-    /// None retains this transaction until its ordinary readiness notification.
-    pub(super) unsafe fn poll(
-        &mut self,
-        sup: *mut HewSupervisor,
-        waker: &OwnedWaker,
-    ) -> Option<Built> {
-        // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
-        unsafe {
-            loop {
-                // Every role published: a stop that began after the last
-                // publication finds the group restarted.
-                if self.invocation.is_none() && self.next == self.roles.len() {
-                    return Some(Built::Complete);
-                }
-                if (*sup).cancelled.load(Ordering::Acquire)
-                    || !crate::program_end::permits_restart()
-                    || self.overtaken_by_program_end()
-                {
-                    return self.drain_cancelled(sup).then_some(Built::Refused);
-                }
-                if self.invocation.is_none()
-                    && NativePublication::spent_actor(sup, self.roles[self.next])
-                {
-                    // A crash hook that answered GiveUp after the group took
-                    // its role spent it: the group does not start it again.
-                    self.next += 1;
-                    continue;
-                }
-                if self.invocation.is_none() {
-                    let Some((publication, callback, config)) =
-                        NativePublication::snapshot(sup, self.roles[self.next])
-                    else {
-                        return Some(Built::Refused);
-                    };
-                    let starts = match publication {
-                        NativePublication::Actor { .. } => Starts::Actor,
-                        NativePublication::Supervisor { .. } => Starts::Supervisor,
-                    };
-                    self.invocation = Some((
-                        publication,
-                        NativeInvocation::new(
-                            sup,
-                            callback,
-                            config,
-                            waker,
-                            ptr::null_mut(),
-                            starts,
-                        ),
-                    ));
-                    // An end whose cut found no invocation registered arrived
-                    // before this registration, so this look sees it.
-                    if self.overtaken_by_program_end() {
-                        continue;
-                    }
-                }
-                let (publication, invocation) =
-                    self.invocation.as_mut().expect("active restart child");
-                // While the replacement's `init` is suspended, the program's
-                // end cancels its registration (spec 5.3).
-                let outcome = invocation.poll(None)?;
-                let overtaken = crate::program_end::end_epoch() != self.began;
-                let built = match outcome {
-                    Ok(token) => {
-                        let published = publication.publish(sup, token);
-                        invocation.release_member();
-                        if published {
-                            Built::Complete
-                        } else {
-                            discard_native_result(
-                                sup,
-                                publication.kind(),
-                                publication.index(),
-                                token,
-                            );
-                            Built::Refused
-                        }
-                    }
-                    Err(fault) => {
-                        // The pending group owns the original failure record. A
-                        // constructor refusal cannot replace or clear its ruling.
-                        crate::fault::hew_fault_drop(fault);
-                        // One the program's end or the supervisor's stop
-                        // cancelled did not fail.
-                        if overtaken || (*sup).cancelled.load(Ordering::Acquire) {
-                            Built::Refused
-                        } else {
-                            publication.failed(sup);
-                            Built::Faulted(self.roles[self.next])
-                        }
-                    }
-                };
-                self.invocation.take();
-                if built != Built::Complete {
-                    return Some(built);
-                }
-                self.next += 1;
-            }
-        }
-    }
-
-    /// Teardown has drained the self actor, so it now exclusively owns the
-    /// suspended invocation. Cancellation must finish typed cleanup before
-    /// config or any sibling can be reclaimed.
-    pub(super) unsafe fn drain_cancelled(&mut self, sup: *mut HewSupervisor) -> bool {
-        // SAFETY: Self-actor quiescence transfers this frame exclusively to teardown, which retains siblings and config until it finishes.
-        unsafe {
-            let Some((publication, invocation)) = self.invocation.as_mut() else {
-                return true;
-            };
-            invocation.cancel(crate::fault::HEW_FAULT_CANCELLED);
-            let Some(outcome) = invocation.poll(None) else {
-                return false;
-            };
-            match outcome {
-                Ok(token) => {
-                    invocation.release_member();
-                    discard_native_result(sup, publication.kind(), publication.index(), token);
-                }
-                Err(fault) => crate::fault::hew_fault_drop(fault),
-            }
-            self.invocation.take();
-            true
         }
     }
 }
@@ -1115,6 +727,7 @@ pub(crate) unsafe fn native_spawn_for_test(
             waker.descriptor(),
             ptr::null(),
             ptr::null(),
+            false,
         );
         while hew_supervisor_native_spawn_poll(op, 0) == 0 {
             ready.wait();

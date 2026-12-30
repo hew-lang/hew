@@ -64,8 +64,7 @@ pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
             hook();
         }
     }
-    let starts = Arc::clone(&sup.roster.lock_or_recover().starts);
-    starts.finish();
+    sup.book.tree.wakers.notify();
 }
 
 /// Whether a supervisor's own actor runs no turn and will run none: the turn
@@ -85,6 +84,21 @@ thread_local! {
     /// cleanup root.
     pub(crate) static HANDBACK_ROOT_RESTORED_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         std::cell::Cell::new(None);
+}
+
+/// Finish what a cancelled supervisor was building. Workers have joined, so
+/// this thread runs the construction.
+///
+/// # Safety
+///
+/// The caller owns the live `sup`, whose actor takes no more turns.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) unsafe fn drain_builder(sup: *mut HewSupervisor) {
+    // SAFETY: forwarded from this function's contract.
+    let sup = unsafe { &*sup };
+    while !builder::turn(sup) {
+        sup.builder.wait_ready();
+    }
 }
 
 pub(super) unsafe fn return_supervisor_to_runtime_cleanup(sup: *mut HewSupervisor) {
@@ -481,7 +495,7 @@ impl SupervisorTeardown {
         );
         Move::To(Stage::Nested {
             token,
-            completion: control.completion(),
+            completion: Arc::clone(control.completion()),
             escalated,
         })
     }

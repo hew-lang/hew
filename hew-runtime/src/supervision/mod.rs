@@ -252,8 +252,6 @@ struct Fault {
     node: NodeId,
     role: RoleIx,
     occupant: Occupant,
-    /// Raised by a stop hook: it counts on its own (spec 5.10.3 rule 4).
-    in_stop_hook: bool,
     /// The restart answering it; none until its supervisor rules.
     owner: Option<RecoveryId>,
 }
@@ -282,13 +280,13 @@ pub(crate) enum Event {
     Started {
         node: NodeId,
     },
-    /// A supervised actor crashed. Published before its caller is answered.
+    /// A supervised actor crashed. Published before its caller is answered. A
+    /// fault in a stop hook is not one: it counts on its own (spec 5.10.3 rule 4).
     Crashed {
         node: NodeId,
         role: RoleIx,
         occupant: Occupant,
         fault: Option<FaultId>,
-        in_stop_hook: bool,
     },
     /// An occupant has ended and released everything it held. Reported after
     /// the occupant itself was, also when it ended first.
@@ -482,8 +480,7 @@ impl Forest {
                 role,
                 occupant,
                 fault,
-                in_stop_hook,
-            } => self.crashed(node, role, occupant, fault, in_stop_hook, now),
+            } => self.crashed(node, role, occupant, fault, now),
             Event::Ended {
                 node,
                 role,
@@ -542,7 +539,7 @@ impl Forest {
         actor: u64,
         now: u64,
     ) -> Admission {
-        if self.is_ending(node) || self.stop_waits(node) {
+        if self.refuses_starts(node) {
             return Admission::Refused;
         }
         let restarting = self.recoveries.values().any(|recovery| {
@@ -557,6 +554,12 @@ impl Forest {
         state.roles.insert(role, Role::vacant(declared));
         self.install(node, role, Occupant::Actor(actor), now);
         Admission::Joined
+    }
+
+    /// Whether `node` takes in no more members: it, or a supervisor above it,
+    /// ends or was asked to.
+    pub(crate) fn refuses_starts(&self, node: NodeId) -> bool {
+        self.is_ending(node) || self.stop_waits(node)
     }
 
     /// Whether `node`, or a supervisor above it, was asked to stop and has
@@ -607,10 +610,7 @@ impl Forest {
         let ending = self.is_ending(node);
         // A child runs before its supervisor hears of it, so it can have
         // crashed already.
-        let crashed = self
-            .faults
-            .values()
-            .any(|fault| fault.occupant == occupant && !fault.in_stop_hook);
+        let crashed = self.faults.values().any(|fault| fault.occupant == occupant);
         let Some(state) = self.role_mut(node, role) else {
             self.discard(occupant);
             return;
@@ -660,7 +660,6 @@ impl Forest {
         role: RoleIx,
         occupant: Occupant,
         fault: Option<FaultId>,
-        in_stop_hook: bool,
         now: u64,
     ) {
         if let Some(fault) = fault {
@@ -670,7 +669,6 @@ impl Forest {
                     node,
                     role,
                     occupant,
-                    in_stop_hook,
                     owner: None,
                 },
             );
@@ -714,14 +712,6 @@ impl Forest {
         let returns = state.declared.returns;
         state.occupant = None;
         state.state = State::Vacant;
-        // A fault in the stop hook leaves the end what the stop made it.
-        let fault = fault.filter(|&fault| {
-            let hook = self.faults[&fault].in_stop_hook;
-            if hook {
-                self.settle(fault, Outcome::Unrecovered);
-            }
-            !hook
-        });
         if ending {
             self.spend(node, role);
             if let Some(fault) = fault {
@@ -968,15 +958,12 @@ impl Forest {
     /// Whether a stop of `node` waits: a crash below it is still being ruled
     /// on or restarted. One waiting out a delay does not hold a stop.
     fn waits_for_crash(&self, node: NodeId) -> bool {
-        self.faults.values().any(|fault| {
-            !fault.in_stop_hook
-                && match fault.owner {
-                    None => self.is_below(fault.node, node),
-                    Some(owner) => self.recoveries.get(&owner).is_some_and(|recovery| {
-                        self.is_below(recovery.node, node)
-                            && !matches!(recovery.phase, Phase::Delayed { .. })
-                    }),
-                }
+        self.faults.values().any(|fault| match fault.owner {
+            None => self.is_below(fault.node, node),
+            Some(owner) => self.recoveries.get(&owner).is_some_and(|recovery| {
+                self.is_below(recovery.node, node)
+                    && !matches!(recovery.phase, Phase::Delayed { .. })
+            }),
         })
     }
 

@@ -60,7 +60,6 @@ pub(super) fn new_supervisor(
         window_ns,
         constructing: AtomicBool::new(true),
         cancelled: AtomicBool::new(false),
-        rolling_back: AtomicBool::new(false),
         builder: Builder::default(),
         self_actor: AtomicPtr::new(ptr::null_mut()),
         roster: Mutex::new(SupervisorRoster::default()),
@@ -99,6 +98,10 @@ pub(super) fn new_supervisor(
 pub(super) unsafe fn start_supervisor(sup: *mut HewSupervisor) -> bool {
     // SAFETY: forwarded from this function's contract.
     let supervisor = unsafe { &*sup };
+    // A stop can begin as soon as construction is over; it waits for this.
+    let Some(_pin) = local_handles::pin_current_supervisor(supervisor.local_pid_id) else {
+        return false;
+    };
     // The supervisor's own actor has no application handlers: it registers
     // only the system entry point, so a message a program sends to its handle
     // is freed unread.
@@ -167,7 +170,7 @@ pub(super) fn end_node(token: HewLocalPidId, request: Request, failed: bool) {
         }
         drop(roster);
         // A construction that failed stops what it started gracefully.
-        if request == Request::Terminate && !sup.rolling_back.load(Ordering::Acquire) {
+        if request == Request::Terminate && !control.rolled_back() {
             control.request_terminate();
         }
     } else if request == Request::Terminate {
@@ -249,6 +252,11 @@ pub(crate) unsafe fn stop_supervisor_with_teardown_authority(
     // SAFETY: teardown ownership was claimed above and remains unique.
     unsafe { finish_claimed_supervisor(sup, false, teardown) };
     true
+}
+
+/// The top-level supervisor `book` belongs to has ended with its whole tree.
+pub(crate) fn release_root(book: &RoleBook) -> Orders {
+    book.tree.apply(Event::Released { node: book.node })
 }
 
 /// Ask for the end of a supervisor through its tree, which decides when it

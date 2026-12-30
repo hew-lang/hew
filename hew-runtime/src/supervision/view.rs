@@ -223,7 +223,6 @@ impl Forest {
         }) || self.faults.values().any(|fault| {
             fault.node == node
                 && fault.owner.is_none()
-                && !fault.in_stop_hook
                 && fault.role != role
                 && self
                     .role(node, fault.role)

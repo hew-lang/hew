@@ -225,8 +225,7 @@ pub(crate) struct RoleLabel {
 
 /// How each open record's role is named. Bounded by
 /// [`state::MAX_OPEN_RECORDS`].
-static LABELS: std::sync::Mutex<Vec<(FaultRecord, RoleLabel)>> =
-    std::sync::Mutex::new(Vec::new());
+static LABELS: std::sync::Mutex<Vec<(FaultRecord, RoleLabel)>> = std::sync::Mutex::new(Vec::new());
 
 fn fault_label(record: FaultRecord) -> Option<RoleLabel> {
     LABELS
@@ -420,11 +419,8 @@ pub extern "C" fn hew_process_exit_byte(code: i32) -> i32 {
 pub fn reset_process_exit_status() {
     AUTHORITY.reset();
     OUTCOME.reset();
-    FAULT_MARKS.lock_or_recover().clear();
-    HANDED_OVER.lock_or_recover().clear();
-    JOINED.lock_or_recover().clear();
-    ARMED_RESTARTS.lock_or_recover().clear();
-    RESTARTING.lock_or_recover().clear();
+    LABELS.lock_or_recover().clear();
+    crate::supervisor::reset_trees();
 }
 
 /// C ABI: the process exit status of a `main` that returned zero.

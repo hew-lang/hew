@@ -2523,45 +2523,20 @@ pub(crate) unsafe fn hew_actor_trap_from_activation(actor: *mut HewActor, error_
 /// mailbox close or queued-ask reclaim can wake another thread; a woken thread
 /// that immediately calls `exit(0)` must already see the crash.
 ///
-/// An unsupervised crash is unrecovered by construction. A supervised one gets
-/// its record opened here, and the caller carries the id to the supervisor
-/// notification.
-fn publish_crash_fault_record(
-    actor: live_actors::ActorIncarnation,
-    #[cfg_attr(
-        not(unix),
-        expect(unused_variables, reason = "code reload is Unix only")
-    )]
-    dispatch: Option<HewDispatchFn>,
-    terminal: i32,
-    error_code: i32,
-    supervisor: *mut c_void,
-    supervisor_child_index: i32,
-) -> crate::exit_status::FaultRecord {
-    if terminal != HewActorState::Crashed as i32 {
-        return crate::exit_status::FaultRecord::NONE;
+/// An unsupervised crash is unrecovered by construction. A supervised one goes
+/// to its supervisor's tree, which rules on it.
+fn publish_crash_fault_record(actor: &HewActor, terminal: i32, error_code: i32) {
+    if terminal != HewActorState::Crashed as i32 || crate::supervisor::publish_crash(actor) {
+        return;
     }
-    if supervisor.is_null() {
-        // A cancellation during a requested shutdown is expected termination,
-        // not an unrecovered fault.
-        let cancelled_by_shutdown = crate::fault::cancelled_by_shutdown(error_code);
-        if !cancelled_by_shutdown {
-            crate::crash::note_unrecovered_crash();
-            #[cfg(unix)]
-            crate::reload::note_unsupervised_crash(dispatch);
-            crate::exit_status::record_unrecovered_actor_fault();
-        }
-        return crate::exit_status::FaultRecord::NONE;
+    // A cancellation during a requested shutdown is expected termination, not
+    // an unrecovered fault.
+    if !crate::fault::cancelled_by_shutdown(error_code) {
+        crate::crash::note_unrecovered_crash();
+        #[cfg(unix)]
+        crate::reload::note_unsupervised_crash(actor.dispatch);
+        crate::exit_status::record_unrecovered_actor_fault();
     }
-    let Ok(child_index) = u32::try_from(supervisor_child_index) else {
-        return crate::exit_status::open_supervised_fault();
-    };
-    // The crash frame published the ruling and opened the record before it
-    // released any caller; this finds that record, or publishes both now for
-    // a crash that reached no frame.
-    // SAFETY: the back-pointer was set when the child was installed, and the
-    // supervisor outlives the child that names it.
-    unsafe { crate::supervisor::publish_crash_ruling(supervisor.cast(), child_index, actor) }
 }
 
 /// Publish a supervised crash's ruling from the frame that took `Crashing`,
@@ -2573,20 +2548,11 @@ fn publish_crash_fault_record(
 /// `actor` is live and owned by the calling crash frame.
 pub(crate) unsafe fn publish_supervised_crash_ruling(actor: *mut HewActor) {
     // SAFETY: forwarded from this function's contract.
-    let a = unsafe { &*actor };
-    let Ok(index) = u32::try_from(a.supervisor_child_index) else {
-        return;
-    };
-    if a.supervisor.is_null() {
-        return;
-    }
-    // SAFETY: the supervisor outlives the child that names it.
-    unsafe {
-        crate::supervisor::publish_crash_ruling(
-            a.supervisor.cast(),
-            index,
-            live_actors::ActorIncarnation::from_parts(a.id, a.local_pid_id),
-        );
+    if let Some(seat) = unsafe { &*actor }
+        .native_completion()
+        .and_then(|completion| completion.seat.get())
+    {
+        seat.crashed();
     }
 }
 
@@ -2597,13 +2563,9 @@ pub(crate) struct TerminalNotification {
     terminal: i32,
     end_reason: crate::internal::types::ActorEndReason,
     error_code: i32,
-    supervisor: *mut c_void,
-    supervisor_child_index: i32,
-    fault_record: crate::exit_status::FaultRecord,
 }
 
-// SAFETY: the terminal actor retains its supervisor until cleanup completes;
-// only the unique terminal owner transfers this notice to its scheduler turn.
+// SAFETY: only the unique terminal owner transfers this notice to its scheduler turn.
 unsafe impl Send for TerminalNotification {}
 
 impl TerminalNotification {
@@ -2612,17 +2574,14 @@ impl TerminalNotification {
         crate::monitor::TerminalMonitorReason::new(self.end_reason, self.error_code)
     }
 
-    /// Publish after cleanup while the actor still retains its supervisor.
-    pub(crate) unsafe fn publish_terminal_notification(self, close_fault: Option<&(i32, String)>) {
+    /// Publish after cleanup, before the actor's supervisor hears of the end.
+    pub(crate) fn publish_terminal_notification(self, close_fault: Option<&(i32, String)>) {
         let reason = self.reason();
         let Self {
             actor,
             terminal,
-            end_reason,
             error_code,
-            supervisor,
-            supervisor_child_index,
-            fault_record,
+            ..
         } = self;
         let actor_id = actor.actor_id();
         let lifecycle_event = if terminal == HewActorState::Crashed as i32 {
@@ -2645,52 +2604,6 @@ impl TerminalNotification {
             (terminal == HewActorState::Crashed as i32).then_some(error_code),
         );
         crate::monitor::notify_monitors_on_end(actor, reason, close_fault);
-
-        // Notify supervisor if one exists. An actor whose supervisor index was
-        // never assigned (the `-1` initial value) is not a supervised child, so
-        // there is nothing to notify — the `u32` parameter makes that case a
-        // conversion failure here rather than a negative index the supervisor has
-        // to reinterpret.
-        if !supervisor.is_null() {
-            if let Ok(child_index) = u32::try_from(supervisor_child_index) {
-                // The record opened at the terminal CAS counts as failing until
-                // the supervisor rules, so a stopping supervisor or an early
-                // shutdown leaves it failing rather than silently successful.
-                let record = fault_record;
-                // SAFETY: the supervisor back-pointer was set when the child was installed.
-                let notified = unsafe {
-                    crate::supervisor::notify_child_actor_end_event(
-                        supervisor.cast(),
-                        child_index,
-                        actor_id,
-                        terminal,
-                        end_reason,
-                        error_code,
-                        record.as_raw(),
-                    )
-                };
-                if !notified {
-                    // The supervisor never received the event — a null supervisor
-                    // actor, or a mailbox that refused it. The record reached no
-                    // authority, so it is settled here rather than left to time out
-                    // in the shutdown quiesce.
-                    crate::exit_status::settle_supervised_fault(
-                        record,
-                        crate::exit_status::FaultRuling::Unrecovered,
-                    );
-                }
-            } else if terminal == HewActorState::Crashed as i32 {
-                // A supervisor back-pointer with no usable child index names no
-                // roster entry, so no supervisor can ever rule on this crash. That
-                // is the same "no recovery authority" case as an unsupervised
-                // crash: settle the record opened above rather than leave it open
-                // forever for a supervisor that can never be reached.
-                crate::exit_status::settle_supervised_fault(
-                    fault_record,
-                    crate::exit_status::FaultRuling::Unrecovered,
-                );
-            }
-        }
     }
 }
 
@@ -2768,11 +2681,6 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     // SAFETY: Caller guarantees `actor` is valid.
     unsafe { publish_owned_crash_ruling(actor, mailbox_reclaim, terminal) };
 
-    // Read supervisor fields before setting terminal state to avoid a race
-    // where the supervisor on another thread frees the actor between the
-    // state transition and the supervisor field reads.
-    let supervisor = a.supervisor;
-    let supervisor_child_index = a.supervisor_child_index;
     let actor_id = a.id;
 
     // Claim the terminal transition before closing the mailbox. Closing first
@@ -2808,28 +2716,11 @@ pub(crate) unsafe fn hew_actor_trap_inner(
             break;
         }
     }
-    // A supervisor adopting this actor concurrently refuses it only once it
-    // sees the terminal state; otherwise its edge is visible past this fence.
-    // Read the edge again so the end reaches whichever roster committed.
-    let (supervisor, supervisor_child_index) = if supervisor.is_null() {
-        std::sync::atomic::fence(Ordering::SeqCst);
-        (a.supervisor, a.supervisor_child_index)
-    } else {
-        (supervisor, supervisor_child_index)
-    };
-
     if terminal == HewActorState::Crashed as i32 {
         crate::fault::note_actor_crash(actor_id);
     }
 
-    let fault_record = publish_crash_fault_record(
-        live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
-        a.dispatch,
-        terminal,
-        error_code,
-        supervisor,
-        supervisor_child_index,
-    );
+    publish_crash_fault_record(a, terminal, error_code);
     let notice = TerminalNotification {
         actor: live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
         terminal,
@@ -2839,9 +2730,6 @@ pub(crate) unsafe fn hew_actor_trap_inner(
             unsafe { mailbox::mailbox_terminate_requested(a.mailbox.cast()) },
         ),
         error_code,
-        supervisor,
-        supervisor_child_index,
-        fault_record,
     };
     let notice = if let Some(native) = &a.native {
         native.defer_terminal_notification(notice);
@@ -2914,7 +2802,7 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     if let Some(notice) = notice {
         // SAFETY: legacy terminal publication retains the same supervisor
         // lifetime through this tail as the original trap activation.
-        unsafe { notice.publish_terminal_notification(None) };
+        notice.publish_terminal_notification(None);
     }
 }
 

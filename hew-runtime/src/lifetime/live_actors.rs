@@ -1135,22 +1135,6 @@ pub(crate) fn claim_allocation(actor: &HewActor) -> bool {
         .is_ok()
 }
 
-/// Adopt `actor` into a supervisor roster whose supervision edge the caller
-/// has already written. An actor that reached its terminal state first may
-/// have published its end to no supervisor, so it is refused; one that
-/// reaches it later reads the edge after its terminal transition (`fence`
-/// pairs with the terminal paths), so its end always reaches the roster.
-pub(crate) fn adopt_supervised_child(actor: &HewActor) -> bool {
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let state = actor.actor_state.load(Ordering::Acquire);
-    if state == crate::internal::types::HewActorState::Stopped as i32
-        || state == crate::internal::types::HewActorState::Crashed as i32
-    {
-        return false;
-    }
-    claim_allocation(actor)
-}
-
 /// Claim a runtime-owned actor for retirement. Fails for an external actor,
 /// or one already retiring.
 pub(crate) fn begin_retirement(actor: &HewActor) -> bool {

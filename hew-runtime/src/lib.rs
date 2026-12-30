@@ -672,8 +672,6 @@ pub mod timer_wheel;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hew_node;
-#[cfg(test)]
-#[expect(dead_code, reason = "the runtime does not ask these questions yet")]
 mod supervision;
 pub mod supervisor;
 #[cfg(not(target_arch = "wasm32"))]
@@ -876,7 +874,10 @@ mod exit_code_resolution_tests {
         let _guard = crate::runtime_test_guard();
         crate::exit_status::reset_process_exit_status();
 
-        let record = crate::exit_status::open_supervised_fault();
+        let record = crate::exit_status::open_supervised_fault(crate::exit_status::RoleLabel {
+            path: String::from("App#1/worker"),
+            background: false,
+        });
         let supervisor = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(20));
             crate::exit_status::settle_supervised_fault(

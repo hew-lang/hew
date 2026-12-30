@@ -27,7 +27,7 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
     publish_supervisor_cancellation(sup);
     // SAFETY: canonical post-worker cleanup owns this live parent and its
     // constructor.
-    unsafe { teardown::drain_cancelled_native_group(sup) };
+    unsafe { teardown::drain_builder(sup) };
     // ROSTER-EXCLUSIVE: runtime cleanup runs after workers join and closes
     // supervisor access before traversing or dropping roster storage.
     // SAFETY: canonical cleanup still owns a live raw supervisor allocation.
@@ -37,9 +37,6 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
         unsafe { roots::hew_shutdown_register_supervisor(sup) };
         return false;
     };
-    // A delayed-restart timer carries the token, not the address, so a
-    // cancelled one never reaches this allocation.
-    publish_supervisor_cancellation(sup);
     // SAFETY: every pin drained above; canonical cleanup now has exclusive
     // access to the supervisor allocation.
     let self_actor = unsafe { (*sup).self_actor() };
@@ -53,18 +50,20 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
         }
     }
 
-    // Recursively free child supervisors. A child that cannot drain its
-    // restart timer becomes an independent root before its parent Box is
-    // dropped, so it never retains a dangling parent pointer.
+    // Free the nested supervisors. One that cannot close its access becomes a
+    // root of its own.
+    let nested: Vec<_> = {
+        // SAFETY: as above.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster.nested.drain(..).collect()
+    };
     let mut complete = true;
-    for (child_sup, _child_token, _child_spec) in take_nested_supervisor_roster(sup) {
-        if !child_sup.is_null() {
-            // SAFETY: child_sup is non-null (checked above), workers are joined,
-            // and the parent still owns the child supervisor allocation.
-            unsafe { (*child_sup).set_parent(ptr::null_mut()) };
-            // SAFETY: ownership was detached above; the child either frees now
-            // or re-registers itself as an independent retained root.
-            complete &= unsafe { free_supervisor_resources(child_sup) };
+    for role in nested {
+        let child = crate::lifetime::local_handles::pin_current_supervisor(role.token)
+            .map(|pin| pin.supervisor());
+        if let Some(child) = child {
+            // SAFETY: workers are joined, and only its parent owned the child.
+            complete &= unsafe { free_supervisor_resources(child) };
         }
     }
     // Drop the Box — child spec Drop impls free names + init_state.

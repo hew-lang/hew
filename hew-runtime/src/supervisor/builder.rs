@@ -17,13 +17,14 @@ struct Plan {
     slot: Slot,
     spawn: HewNativeChildSpawnFn,
     config: *const c_void,
+    stop_ns: i64,
     /// Keeps a set member's own `config` while its `init` runs.
     replay: Option<Arc<member::MemberConfig>>,
 }
 
 struct Active {
     wanted: Wanted,
-    slot: Slot,
+    berth: Berth,
     invocation: Box<native::NativeInvocation>,
     _replay: Option<Arc<member::MemberConfig>>,
 }
@@ -33,7 +34,7 @@ struct State {
     queue: VecDeque<Wanted>,
     /// The one being built, also while a turn holds its invocation.
     current: Option<Wanted>,
-    active: Option<Active>,
+    active: Option<Box<Active>>,
 }
 
 /// The replacements a supervisor was asked to build.
@@ -65,7 +66,10 @@ impl Default for Builder {
 
 impl Builder {
     pub(super) fn push(&self, recovery: RecoveryId, role: RoleIx) {
-        self.state.lock_or_recover().queue.push_back((recovery, role));
+        self.state
+            .lock_or_recover()
+            .queue
+            .push_back((recovery, role));
     }
 
     /// Whether a replacement is being built or waits for its turn.
@@ -132,7 +136,10 @@ pub(super) fn signal(supervisor: HewLocalPidId) {
         && unsafe {
             actor::send_system_message(self_actor, HewSysMsg::Construct, ptr::null_mut(), 0)
         };
-    stall_note!("{} build signal sent: {sent}", lifecycle::supervisor_label(sup));
+    stall_note!(
+        "{} build signal sent: {sent}",
+        lifecycle::supervisor_label(sup)
+    );
     if !sent {
         sup.builder.signalled.store(false, Ordering::Release);
         if crate::driver::active() || crate::platform::executor::actor_progress_available() {
@@ -166,7 +173,10 @@ impl crate::program_end::EdgeWaiter for SignalRetry {
 }
 
 /// Wakes the supervisor's actor, or the teardown that took over from it.
-fn waker(supervisor: HewLocalPidId, readiness: Arc<ConstructionReadiness>) -> crate::wake::OwnedWaker {
+fn waker(
+    supervisor: HewLocalPidId,
+    readiness: Arc<ConstructionReadiness>,
+) -> crate::wake::OwnedWaker {
     struct Target {
         supervisor: HewLocalPidId,
         readiness: Arc<ConstructionReadiness>,
@@ -207,15 +217,16 @@ pub(super) unsafe extern "C-unwind" fn supervisor_sys_dispatch(
     message: i32,
     _data: *mut c_void,
     _size: usize,
-) {
-    if state.is_null() || HewSysMsg::from_i32(message) != Some(HewSysMsg::Construct) {
-        return;
+) -> *mut c_void {
+    if state.is_null() || HewSysMsg::from_raw(message) != Some(HewSysMsg::Construct) {
+        return ptr::null_mut();
     }
     // SAFETY: the self actor's state is its supervisor, whose teardown waits
     // for this turn.
     let sup = unsafe { &*state.cast::<HewSupervisor>() };
     sup.builder.signalled.store(false, Ordering::Release);
     turn(sup);
+    ptr::null_mut()
 }
 
 /// Build until a replacement's `init` waits or nothing is wanted. False while
@@ -248,7 +259,7 @@ pub(super) fn turn(sup: &HewSupervisor) -> bool {
 }
 
 enum Begun {
-    Building(Active),
+    Building(Box<Active>),
     /// Its declaration is retired or no longer wanted; the tree knows.
     Refused,
     Idle,
@@ -278,6 +289,7 @@ fn begin(sup: &HewSupervisor) -> Begun {
         return Begun::Refused;
     };
     let waker = waker(sup.local_pid_id, Arc::clone(&sup.builder.readiness));
+    let berth = sup.berth(role, plan.slot, plan.stop_ns);
     // SAFETY: the supervisor outlives the invocation, which its teardown
     // drains, and `replay` keeps a member's own config.
     let invocation = unsafe {
@@ -287,40 +299,34 @@ fn begin(sup: &HewSupervisor) -> Begun {
             plan.config,
             &waker,
             ptr::null_mut(),
-            native::Starts::Child(sup.berth(role, plan.slot)),
+            native::Starts::Child(berth.clone()),
         )
     };
     if !sup.book.tree.read(|forest| forest.builds(recovery, role)) {
         invocation.cancel(crate::fault::HEW_FAULT_CANCELLED);
     }
-    Begun::Building(Active {
+    Begun::Building(Box::new(Active {
         wanted,
-        slot: plan.slot,
+        berth,
         invocation,
         _replay: plan.replay,
-    })
+    }))
 }
 
 fn finish(
     sup: &HewSupervisor,
-    active: Active,
+    active: Box<Active>,
     built: Result<HewLocalPidId, *mut crate::fault::HewFault>,
 ) {
     let (recovery, role) = active.wanted;
     match built {
         Ok(token) => {
-            let orders = declaration::install(
-                sup,
-                role,
-                active.slot,
-                token,
-                &active.invocation,
-                |occupant| Event::Built {
+            let orders =
+                declaration::install(sup, active.berth.clone(), token, |occupant| Event::Built {
                     recovery,
                     role,
                     occupant: Some(occupant),
-                },
-            );
+                });
             active.invocation.release_member();
             orders.carry_out();
         }
@@ -356,6 +362,7 @@ impl HewSupervisor {
                 slot: Slot::actor(u32::try_from(index).ok()?),
                 spawn: spec.native_spawn?,
                 config: spec.config.cast_const(),
+                stop_ns: spec.stop_ns,
                 replay: spec.replay.clone(),
             });
         }
@@ -368,6 +375,7 @@ impl HewSupervisor {
             slot: Slot::nested(u32::try_from(index).ok()?),
             spawn: nested.spec.spawn,
             config: nested.spec.config,
+            stop_ns: nested.spec.stop_ns,
             replay: None,
         })
     }

@@ -720,21 +720,14 @@ unsafe fn msg_node_alloc_sys(
 ) -> *mut HewMsgNode {
     // SAFETY: forwards the caller's `data`/`data_size`/`reply_channel` contract.
     unsafe {
-        let node = msg_node_alloc_with_trace(
+        msg_node_alloc_with_trace(
             msg_type,
             data,
             data_size,
             reply_channel,
             crate::tracing::system_context(),
             crate::actor_caller::HewCallerStamp::default(),
-        );
-        if !node.is_null() {
-            (*(*node).envelope).ingress_drop = Some(crate::cow_envelope::IngressDrop {
-                message: msg_type,
-                callback: crate::supervisor::discard_child_event,
-            });
-        }
-        node
+        )
     }
 }
 
@@ -1812,9 +1805,9 @@ pub struct HewMailbox {
     /// forceful close publishes rejection, cancellation and the end mode
     /// together.
     admission: AtomicUsize,
-    /// Shared with the supervisor's role book before the child is published.
+    /// The supervisor this actor is a child of, set before it is published.
     /// No actor or supervisor allocation is retained by this link.
-    supervision: std::sync::OnceLock<std::sync::Arc<crate::supervisor::TreeEnd>>,
+    supervision: std::sync::OnceLock<crate::supervisor::Membership>,
     /// Where a stall's cancellation of the parked handler turn stands: none,
     /// requested or taken. The actor goes on. See
     /// [`mailbox_request_turn_cancel`].
@@ -2209,23 +2202,19 @@ impl HewMailbox {
         }
     }
 
-    pub(crate) fn attach_supervisor(&self, tree: &std::sync::Arc<crate::supervisor::TreeEnd>) {
-        let current = self.supervision.get_or_init(|| std::sync::Arc::clone(tree));
-        debug_assert!(std::sync::Arc::ptr_eq(current, tree));
+    pub(crate) fn attach_supervisor(&self, supervisor: crate::supervisor::Membership) {
+        let _ = self.supervision.set(supervisor);
     }
 
-    pub(crate) fn belongs_to(&self, tree: &crate::supervisor::TreeEnd) -> bool {
-        self.supervision.get().is_some_and(|own| own.inside(tree))
+    pub(crate) fn supervision(&self) -> Option<&crate::supervisor::Membership> {
+        self.supervision.get()
     }
 
     /// A timer and members of the outermost stopping tree can still send.
     fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
         self.supervision
             .get()
-            .and_then(|tree| tree.outermost())
-            .is_none_or(|owner| {
-                caller.is_timer() || crate::supervisor::sender_inside(caller, owner)
-            })
+            .is_none_or(|supervision| supervision.admits(caller))
     }
 
     fn is_closed(&self) -> bool {

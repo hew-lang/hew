@@ -62,11 +62,10 @@ impl Occupant {
         }
     }
 
-    pub(crate) fn is(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Actor { actor: a, .. }, Self::Actor { actor: b, .. }) => a == b,
-            (Self::Nested { token: a, .. }, Self::Nested { token: b, .. }) => a == b,
-            _ => false,
+    pub(crate) fn token(&self) -> HewLocalPidId {
+        match self {
+            Self::Actor { actor, .. } => actor.token(),
+            Self::Nested { token, .. } => *token,
         }
     }
 }
@@ -122,17 +121,6 @@ impl RoleState {
     pub(super) fn install(&mut self, occupant: Occupant) {
         self.last = Some(occupant.clone());
         self.occupant = Some(occupant);
-    }
-
-    /// Take out `occupant`, which `ended`. False when the slot does not hold
-    /// it.
-    pub(super) fn vacate(&mut self, occupant: &Occupant, ended: TerminalMonitorReason) -> bool {
-        let holds = self.occupant.as_ref().is_some_and(|held| held.is(occupant));
-        if holds {
-            self.left = self.occupant.take().and_then(|held| held.target());
-            self.ended = Some(ended);
-        }
-        holds
     }
 }
 
@@ -213,6 +201,40 @@ impl Roles {
             .filter(|state| slot.matches(state))
     }
 
+    /// Take the incarnation `token`, which `ended`, out of `role`.
+    pub(super) fn vacate(
+        &mut self,
+        role: RoleIx,
+        token: HewLocalPidId,
+        ended: TerminalMonitorReason,
+    ) {
+        let Some(state) = self
+            .actors
+            .iter_mut()
+            .chain(&mut self.nested)
+            .find(|state| state.role == role)
+        else {
+            return;
+        };
+        if state
+            .occupant
+            .as_ref()
+            .is_some_and(|held| held.token() == token)
+        {
+            state.left = state.occupant.take().and_then(|held| held.target());
+            state.ended = Some(ended);
+        }
+    }
+
+    /// Publish an installed member. Restarting its role keeps its place until
+    /// the role is gone.
+    pub(super) fn publish_member(&mut self, index: usize, set: usize) {
+        if index >= self.membership.len() {
+            self.membership.resize(index + 1, None);
+        }
+        self.membership[index] = Some(set);
+    }
+
     /// The slot of `role`.
     pub(super) fn slot_of(&self, role: RoleIx) -> Option<Slot> {
         [false, true].into_iter().find_map(|nested| {
@@ -245,17 +267,6 @@ impl RoleBook {
 
     pub(super) fn lock(&self) -> MutexGuard<'_, Roles> {
         self.roles.lock_or_recover()
-    }
-
-    /// Publish only an adopted member. Restarting the same role retains its
-    /// place until the role is gone.
-    pub(super) fn publish_member(&self, index: usize, set: usize) {
-        let mut roles = self.lock();
-        if index >= roles.membership.len() {
-            roles.membership.resize(index + 1, None);
-        }
-        debug_assert!(roles.membership[index].is_none());
-        roles.membership[index] = Some(set);
     }
 
     /// The members of `set` that run or come back.

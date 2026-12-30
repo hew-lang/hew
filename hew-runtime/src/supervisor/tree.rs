@@ -43,14 +43,22 @@ pub(crate) fn actor_id(token: HewLocalPidId) -> u64 {
 pub(crate) struct Tree {
     forest: Mutex<Forest>,
     /// Role observers of the whole tree, woken after every event.
-    wakers: crate::wake::ReadinessRegistrations,
+    pub(super) wakers: crate::wake::ReadinessRegistrations,
     /// A supervisor of the tree has begun to end. Until then no send needs to
     /// ask who is leaving. Never cleared: an ended subtree can be replaced,
     /// and senders then ask the state.
     ending: AtomicBool,
     /// The restart delays on the process wheel. Taken before the state.
-    delays: Mutex<HashMap<ArmingId, HewTimerHandle>>,
+    delays: Mutex<HashMap<ArmingId, Armed>>,
 }
+
+/// A delay's entry on the process wheel.
+#[derive(Debug)]
+struct Armed(HewTimerHandle);
+
+// SAFETY: the handle only names the entry for its removal, which the wheel's
+// generation check makes safe from any thread.
+unsafe impl Send for Armed {}
 
 /// Every tree that still has a supervisor, and whether restarts are over.
 struct Trees {
@@ -197,7 +205,7 @@ impl Tree {
             }
         };
         if let Some(handle) = armed {
-            delays.insert(arming, handle);
+            delays.insert(arming, Armed(handle));
             return;
         }
         drop(delays);
@@ -207,7 +215,7 @@ impl Tree {
     /// Take a restart delay off the wheel. One that has fired, or was never
     /// put on it, needs nothing.
     pub(super) fn disarm(&self, arming: ArmingId) {
-        let Some(handle) = self.delays.lock_or_recover().remove(&arming) else {
+        let Some(Armed(handle)) = self.delays.lock_or_recover().remove(&arming) else {
             return;
         };
         // SAFETY: the generation check makes a fired entry a miss, and a hit
@@ -251,7 +259,7 @@ unsafe extern "C" fn delay_elapsed(data: *mut c_void) {
 
 /// What an event leaves to do once every supervision lock is released.
 #[must_use = "a report's commands are carried out after its locks are dropped"]
-pub(super) struct Orders {
+pub(crate) struct Orders {
     tree: Arc<Tree>,
     commands: Vec<Command>,
     /// Each actor whose admission closed stays until its end is requested.
@@ -259,10 +267,37 @@ pub(super) struct Orders {
 }
 
 impl Orders {
-    pub(super) fn carry_out(self) {
+    /// Carry out what `later` left to do after this.
+    pub(super) fn append(&mut self, later: Self) {
+        self.commands.extend(later.commands);
+        self._closed.extend(later._closed);
+    }
+
+    pub(crate) fn carry_out(self) {
         self.tree.wakers.notify();
         super::executor::carry_out(&self.tree, self.commands);
         crate::program_end::idle_edge();
+    }
+}
+
+/// The supervisor an actor is a child of, as the actor's mailbox knows it.
+#[derive(Debug)]
+pub(crate) struct Membership {
+    pub(super) tree: Arc<Tree>,
+    pub(super) node: NodeId,
+}
+
+impl Membership {
+    /// Whether `caller` can still send to this actor: until a supervisor above
+    /// it ends, anyone; then a timer and the members of the outermost one.
+    pub(crate) fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
+        self.tree.outermost_ending(self.node).is_none_or(|owner| {
+            caller.is_timer()
+                || super::role::running_member(caller, |member| {
+                    Arc::ptr_eq(&member.tree, &self.tree)
+                        && self.tree.read(|forest| forest.is_below(member.node, owner))
+                })
+        })
     }
 }
 

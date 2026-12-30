@@ -690,24 +690,10 @@ pub(crate) fn is_ending() -> bool {
 /// termination signal. `main` returning is not one (spec 5.3).
 static END_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-/// How often the program's end has arrived. A restart construction or a held
-/// stop that began before the latest arrival does not hold the program
-/// (spec 5.3).
-pub(crate) fn end_epoch() -> u64 {
-    END_EPOCH.load(Ordering::SeqCst)
-}
-
 /// The program's end arrived: a restart still in its replacement's `init` is
 /// cancelled and a stop held behind a restart applies now.
 fn end_arrived() {
-    END_EPOCH.fetch_add(1, Ordering::SeqCst);
-    crate::supervisor::cut_for_program_end();
-}
-
-/// A supervisor may replace children while accepted work finishes. Once a cut
-/// begins, termination notifications belong to cleanup, even for permanent roles.
-pub(crate) fn permits_restart() -> bool {
-    lock().stage == Stage::Running
+    crate::supervisor::program_end();
 }
 
 /// Whether runtime cleanup has begun and requests are refused.
@@ -725,6 +711,8 @@ pub(crate) fn close_for_cleanup() -> bool {
         return false;
     }
     state.stage = Stage::Closed;
+    drop(state);
+    crate::supervisor::cut_restarts();
     true
 }
 
@@ -1111,6 +1099,7 @@ fn claim_cut() -> bool {
 pub(crate) fn cut_if_due() -> bool {
     let claimed = claim_cut();
     if claimed {
+        crate::supervisor::cut_restarts();
         run_cut();
     }
     claimed
@@ -1337,6 +1326,7 @@ pub(crate) fn settle() {
     if let Some(handle) = timer {
         remove_deadline_timer(handle);
     }
+    crate::supervisor::cut_restarts();
     crate::platform::executor::publish_shutdown_phase(Phase::Stopping);
 }
 
@@ -1416,10 +1406,14 @@ fn main_waits_while_running() -> bool {
 
 /// A stall ends what was running: a later deadline has nothing to cut.
 fn end_running_stage() {
-    let mut state = lock();
-    if state.stage == Stage::Running {
+    {
+        let mut state = lock();
+        if state.stage != Stage::Running {
+            return;
+        }
         state.stage = Stage::Ended;
     }
+    crate::supervisor::cut_restarts();
 }
 
 /// Write the stall report, once for the program. The caller holds [`STALL`].

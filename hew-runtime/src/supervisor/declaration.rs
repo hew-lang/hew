@@ -4,6 +4,8 @@
     reason = "submodule split from a single large file; re-exports its parent scope"
 )]
 use super::*;
+use crate::lifetime::local_handles::HewLocalPidId;
+use crate::supervision::{Event, RoleIx};
 
 /// [`HewNativeChildSpec::role_kind`] for a declared actor child.
 pub const ROLE_KIND_ACTOR: c_int = 0;
@@ -86,14 +88,27 @@ impl HewNativeChildSpec {
             || (self.backoff_initial_ns > 0 && self.backoff_maximum_ns >= self.backoff_initial_ns)
     }
 
-    fn backoff(&self) -> RestartBackoff {
-        RestartBackoff::configured(
-            self.backoff_initial_ns.cast_unsigned(),
-            self.backoff_maximum_ns.cast_unsigned(),
-        )
+    /// The role as its supervisor's tree knows it. Every member of a set
+    /// shares its place in start order.
+    pub(super) fn declared(&self) -> crate::supervision::Declared {
+        let backoff = (self.backoff_initial_ns > 0).then(|| {
+            crate::supervision::Backoff::new(
+                self.backoff_initial_ns.cast_unsigned(),
+                self.backoff_maximum_ns.cast_unsigned(),
+            )
+        });
+        let set = self.role_kind == ROLE_KIND_SET;
+        crate::supervision::Declared {
+            returns: returns(self.restart_policy, set),
+            declaration: self.startup_rank,
+            set,
+            start: self.startup_rank,
+            backoff,
+        }
     }
 }
 
+/// Give one child its slot. Its tree hears of the role from the caller.
 fn register_native_child(
     book: &RoleBook,
     s: &mut SupervisorRoster,
@@ -103,34 +118,31 @@ fn register_native_child(
     if child.stop_ns < -1 {
         return None;
     }
-    // construction holds the owning supervisor mutex
-    // throughout registration; this helper invokes no callbacks or waits.
-    let invalid = crate::lifetime::local_handles::HewLocalPidId::INVALID;
-    let next_identity = s.next_child_spec_identity.checked_add(1)?;
+    let identity = s.last_identity.checked_add(1)?;
+    let role = RoleIx(identity);
     let index = if child.role_kind == ROLE_KIND_SUPERVISOR {
-        let spec = SupervisorChildSpec {
-            spawn: child.spawn?,
-            config: s.config_buf.cast_const(),
-            identity: s.next_child_spec_identity,
-            restart_policy: child.restart_policy,
-            stop_ns: child.stop_ns,
-            spent: false,
-            backoff: child.backoff(),
-        };
-        // SAFETY: a reserved role starts vacant; construction publishes it.
-        unsafe { s.push_nested(book, ptr::null_mut(), invalid, Some(spec)) }
+        s.nested.push(NestedRole {
+            token: HewLocalPidId::INVALID,
+            spec: SupervisorChildSpec {
+                spawn: child.spawn?,
+                config: s.config_buf.cast_const(),
+                identity,
+                stop_ns: child.stop_ns,
+                spent: false,
+            },
+        });
+        book.declare(true, role_book::RoleState::new(role)) as usize
     } else {
         let vacated = member.and_then(|(declaration, _)| s.declarations[declaration].vacant.pop());
         let index = vacated.unwrap_or(s.children.len());
         i32::try_from(index).ok()?;
         let mut spec = InternalChildSpec {
-            identity: s.next_child_spec_identity,
+            identity,
             spent: false,
             name: ptr::null_mut(),
             crashes: 0,
             restart_policy: child.restart_policy,
             stop_ns: child.stop_ns,
-            backoff: child.backoff(),
             config: s.config_buf,
             native_spawn: child.spawn,
             dispatch: child.dispatch,
@@ -149,13 +161,7 @@ fn register_native_child(
             // SAFETY: the name remains live until strdup has copied it.
             spec.name = unsafe { crate::cabi::cstr_strdup(name.as_ptr()) };
         }
-        let state = if member.is_some() && child.restart_policy == RESTART_TRANSIENT {
-            // Explicit termination retires a transient member (§5.1).
-            role_book::RoleState::new([false, false, true])
-        } else {
-            role_state(child.restart_policy)
-        }
-        .with_stop_bound(child.stop_ns);
+        let state = role_book::RoleState::new(role);
         let state = if member.is_some() {
             state.for_member()
         } else {
@@ -168,11 +174,10 @@ fn register_native_child(
             book.declare(false, state);
             s.child_specs.push(spec);
             s.children.push(ptr::null_mut());
-            s.child_count += 1;
         }
         index
     };
-    s.next_child_spec_identity = next_identity;
+    s.last_identity = identity;
     Some(index)
 }
 
@@ -198,9 +203,7 @@ impl SupervisorRoster {
         for entry in order {
             for &index in &entry.slots {
                 if entry.spec.role_kind == ROLE_KIND_SUPERVISOR {
-                    if let Some(spec) = &self.child_supervisor_specs[index] {
-                        identities.push(spec.identity);
-                    }
+                    identities.push(self.nested[index].spec.identity);
                 } else {
                     identities.push(self.child_specs[index].identity);
                 }
@@ -237,6 +240,7 @@ impl SupervisorRoster {
         let ordinal = entry.next_member;
         let slot = register_native_child(book, self, &descriptor, Some((declaration, ordinal)))?;
         self.declarations[declaration].next_member += 1;
+        self.declarations[declaration].slots.push(slot);
         Some(slot)
     }
 }
@@ -299,93 +303,45 @@ pub(super) unsafe fn release_unadopted_config(
     }
 }
 
-/// Install one freshly constructed incarnation into its registered declaration.
-/// The caller owns construction and keeps the parent alive.
-pub(super) unsafe fn adopt_native_child(
-    sup: *mut HewSupervisor,
-    index: usize,
-    role_kind: c_int,
-    token: crate::lifetime::local_handles::HewLocalPidId,
-) -> bool {
-    if role_kind == ROLE_KIND_SUPERVISOR {
-        let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-            return false;
-        };
-        let nested = pin.supervisor();
-        // SAFETY: construction retains the parent while the publish lock
-        // serializes its cancellation snapshot and the ownership-edge store.
-        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        // SAFETY: Construction retains the parent; its roster lock serializes this child publication with cancellation.
-        if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
-            return false;
-        }
-        // SAFETY: the result transfers this fresh subtree, protected by its pin.
-        unsafe {
-            adopt_nested_edge(nested, sup, index, roster.nested_is_temporary(index));
-            roots::hew_shutdown_unregister_supervisor(nested);
-        }
-        // SAFETY: the pin retains this fresh subtree.
-        // A role published at construction holds no request to apply.
-        let _ = unsafe { roster.publish_nested(&(*sup).book, index, nested, token) };
-        return true;
-    }
-    if !matches!(role_kind, ROLE_KIND_ACTOR | ROLE_KIND_SET) {
-        return false;
-    }
-    let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
-        return false;
-    };
-    let actor = pin.as_ptr();
-    // SAFETY: construction retains the parent throughout this publication.
-    let parent = unsafe { &*sup };
-    let mut roster = parent.roster.lock_or_recover();
-    if parent.cancelled.load(Ordering::Acquire)
-        || (role_kind == ROLE_KIND_SET && roster.refuses_starts(parent))
-    {
-        return false;
-    }
-    // SAFETY: the pinned actor is live and this thread is the only writer of
-    // its supervision edge.
-    unsafe {
-        (*actor).supervisor = sup.cast::<c_void>();
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_possible_wrap,
-            reason = "declared child index fits i32 for any declarable supervisor"
-        )]
+/// Take a constructed child into the role `berth` names, whichever way that
+/// role came to need one; `event` reports it. The caller carries out the
+/// orders once it has let the child run.
+pub(super) fn install(
+    sup: &HewSupervisor,
+    berth: Berth,
+    token: HewLocalPidId,
+    event: impl FnOnce(crate::supervision::Occupant) -> Event,
+) -> Orders {
+    let mut roster = sup.roster.lock_or_recover();
+    seat::install(sup, &mut roster, berth, token, |occupant| {
+        sup.book.tree.apply(event(occupant))
+    })
+}
+
+/// `role` does not come back: nothing is built for it again, and a set gives
+/// its member's slot back.
+pub(super) fn spend(sup: &HewSupervisor, role: RoleIx) {
+    let replay = {
+        let mut roster = sup.roster.lock_or_recover();
+        if let Some(index) = roster
+            .child_specs
+            .iter()
+            .position(|spec| spec.identity == role.0)
         {
-            (*actor).supervisor_child_index = index as i32;
+            roster.child_specs[index].spent = true;
+            roster.retire_member(index)
+        } else {
+            if let Some(nested) = roster
+                .nested
+                .iter_mut()
+                .find(|nested| nested.spec.identity == role.0)
+            {
+                nested.spec.spent = true;
+            }
+            None
         }
-    }
-    // Adoption is the commit point: the roster takes the allocation from the
-    // runtime, which would otherwise free it after its terminal cleanup. A
-    // child that already ended or began retiring is not published.
-    if !crate::lifetime::live_actors::adopt_supervised_child(pin.actor()) {
-        return false;
-    }
-    roster.children[index] = actor;
-    if let Some(position) = roster.child_specs[index].member {
-        let entry = &mut roster.declarations[position];
-        if role_kind == ROLE_KIND_SET {
-            // Convert one reservation into a published slot atomically.
-            entry.reserved -= 1;
-        }
-        entry.slots.push(index);
-    }
-    // A member's role is new, so it holds no request to apply.
-    // SAFETY: construction retains the parent and the pin keeps `actor` live.
-    let _ = unsafe {
-        publish_actor(
-            &(*sup).book,
-            role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
-            actor,
-        )
     };
-    if let Some(set) = roster.child_specs[index].member {
-        // SAFETY: construction retains the parent under the roster lock.
-        unsafe { &(*sup).book }.publish_member(index, set);
-    }
-    true
+    drop(replay);
 }
 
 /// Project a declared child's stable role from a supervisor or nested role.
@@ -419,6 +375,36 @@ pub extern "C" fn hew_supervisor_native_role_owner(
     )
 }
 
+/// Tell the tree of `sup` of every role registered so far.
+pub(super) fn declare_roles(sup: &HewSupervisor) {
+    let roles: Vec<_> = {
+        let roster = sup.roster.lock_or_recover();
+        roster
+            .declarations
+            .iter()
+            .flat_map(|entry| {
+                let nested = entry.spec.role_kind == ROLE_KIND_SUPERVISOR;
+                let roster = &roster;
+                entry.slots.iter().map(move |&slot| {
+                    let identity = if nested {
+                        roster.nested[slot].spec.identity
+                    } else {
+                        roster.child_specs[slot].identity
+                    };
+                    (RoleIx(identity), entry.spec.declared())
+                })
+            })
+            .collect()
+    };
+    for (role, declared) in roles {
+        sup.book.tree.report(Event::Declared {
+            node: sup.book.node,
+            role,
+            declared,
+        });
+    }
+}
+
 /// Request the end of the nested supervisor role `slot` under `owner`,
 /// addressed to the role (spec 5.10.3, rule 5).
 pub extern "C" fn hew_supervisor_native_role_request(
@@ -426,12 +412,12 @@ pub extern "C" fn hew_supervisor_native_role_request(
     slot: u32,
     terminate: c_int,
 ) {
-    let cause = if terminate != 0 {
-        crate::actor_native::EndCause::Terminate
+    let request = if terminate != 0 {
+        crate::supervision::Request::Terminate
     } else {
-        crate::actor_native::EndCause::Stop
+        crate::supervision::Request::Stop
     };
-    super::role::role_request(owner, role_book::Slot::nested(slot), cause);
+    super::role::role_request(owner, role_book::Slot::nested(slot), request);
 }
 
 /// Observe the end a role names for `stopped` (spec 5.10.4): the most recent
@@ -464,11 +450,11 @@ pub(crate) fn nested_child_token(
 ) -> Option<crate::lifetime::local_handles::HewLocalPidId> {
     // SAFETY: the owner pin retains the roster's allocation through the lock.
     let roster = unsafe { &(*supervisor).roster }.lock_or_recover();
-    let index = slot as usize;
-    if roster.child_supervisors.get(index)?.is_null() {
-        return None;
-    }
-    roster.child_supervisor_tokens.get(index).copied()
+    roster
+        .nested
+        .get(slot as usize)
+        .map(|nested| nested.token)
+        .filter(|token| *token != HewLocalPidId::INVALID)
 }
 
 #[allow(
@@ -493,148 +479,6 @@ mod tests {
 
     use super::*;
     use crate::supervisor::test_tree::noop_child_dispatch;
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn stopped_supervisor_dispatch_settles_each_delivered_construction_fault() {
-        use crate::supervisor::ChildSupervisorEscalation;
-        let _runtime = crate::runtime_test_guard();
-        // SAFETY: the test exclusively owns the stopped parent and typed events.
-        unsafe {
-            let sup = new_supervisor(STRATEGY_ONE_FOR_ONE, 0, 5_000_000_000);
-            let actor_record = crate::exit_status::open_supervised_fault();
-            let nested_record = crate::exit_status::open_supervised_fault();
-            let mut actor_event = ChildEvent {
-                child_index: 0,
-                child_id: 123,
-                exit_state: HewActorState::Crashed as i32,
-                end_reason: crate::internal::types::ActorEndReason::from_terminal(
-                    HewActorState::Crashed as i32,
-                    false,
-                ),
-                crash_code: 212,
-                fault_record: actor_record.as_raw(),
-                declared: false,
-            };
-            supervisor_sys_dispatch_impl(
-                ptr::null_mut(),
-                sup.cast(),
-                HewSysMsg::ChildCrashed as i32,
-                (&raw mut actor_event).cast(),
-                std::mem::size_of_val(&actor_event),
-            );
-            let mut nested_event = ChildSupervisorEscalation {
-                supervisor_index: 0,
-                child_token: (*sup).local_pid_id,
-                exit_state: HewActorState::Crashed as i32,
-                crash_code: 0,
-                fault_record: nested_record.as_raw(),
-                declared: false,
-            };
-            supervisor_sys_dispatch_impl(
-                ptr::null_mut(),
-                sup.cast(),
-                HewSysMsg::ChildSupervisorEscalated as i32,
-                (&raw mut nested_event).cast(),
-                std::mem::size_of_val(&nested_event),
-            );
-            assert!(!crate::exit_status::supervised_fault_is_open(actor_record));
-            assert!(!crate::exit_status::supervised_fault_is_open(nested_record));
-            hew_supervisor_stop(sup);
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn supervisor_construction_cancellation_settles_all_buffered_lifecycle_records() {
-        use crate::supervisor::{
-            admit_child_event, publish_supervisor_cancellation, ChildSupervisorEscalation,
-            ChildSupervisorStopped, ConstructionEvent,
-        };
-        let _runtime = crate::runtime_test_guard();
-        // SAFETY: this test exclusively owns the supervisor until stop.
-        unsafe {
-            let sup = new_supervisor(STRATEGY_ONE_FOR_ONE, 3, 5_000_000_000);
-            (*sup).constructing.store(true, Ordering::Release);
-            let actor_record = crate::exit_status::open_supervised_fault();
-            let nested_record = crate::exit_status::open_supervised_fault();
-            assert!(admit_child_event(
-                sup,
-                ConstructionEvent::Actor(ChildEvent {
-                    child_index: 0,
-                    child_id: 123,
-                    exit_state: HewActorState::Crashed as i32,
-                    end_reason: crate::internal::types::ActorEndReason::from_terminal(
-                        HewActorState::Crashed as i32,
-                        false
-                    ),
-                    crash_code: 212,
-                    fault_record: actor_record.as_raw(),
-                    declared: false,
-                })
-            ));
-            assert!(admit_child_event(
-                sup,
-                ConstructionEvent::Escalated(ChildSupervisorEscalation {
-                    supervisor_index: 0,
-                    child_token: (*sup).local_pid_id,
-                    exit_state: HewActorState::Crashed as i32,
-                    crash_code: 0,
-                    fault_record: nested_record.as_raw(),
-                    declared: false,
-                })
-            ));
-            let stopped = ConstructionEvent::Stopped(ChildSupervisorStopped {
-                supervisor_index: 0,
-                child_token: (*sup).local_pid_id,
-            });
-            assert!(admit_child_event(sup, stopped));
-            assert_eq!(locked_roster!(sup).construction_events.len(), 3);
-            assert!(crate::exit_status::supervised_fault_is_open(actor_record));
-            assert!(crate::exit_status::supervised_fault_is_open(nested_record));
-            publish_supervisor_cancellation(sup);
-            assert!(locked_roster!(sup).construction_events.is_empty());
-            assert!(!crate::exit_status::supervised_fault_is_open(actor_record));
-            assert!(!crate::exit_status::supervised_fault_is_open(nested_record));
-            assert!(!admit_child_event(sup, stopped));
-            hew_supervisor_stop(sup);
-        }
-    }
-
-    /// A child's graceful stop carries no fault: a supervisor that is stopping
-    /// and never restarts it leaves the run successful.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn cancelling_a_graceful_restart_is_no_fault() {
-        use crate::supervisor::{
-            admit_child_event, publish_supervisor_cancellation, ConstructionEvent,
-        };
-        let _runtime = crate::runtime_test_guard();
-        crate::exit_status::reset_process_exit_status();
-        // SAFETY: this test exclusively owns the supervisor until stop.
-        unsafe {
-            let sup = new_supervisor(STRATEGY_ONE_FOR_ONE, 3, 5_000_000_000);
-            (*sup).constructing.store(true, Ordering::Release);
-            assert!(admit_child_event(
-                sup,
-                ConstructionEvent::Actor(ChildEvent {
-                    child_index: 0,
-                    child_id: 123,
-                    exit_state: HewActorState::Stopped as i32,
-                    end_reason: crate::internal::types::ActorEndReason::from_terminal(
-                        HewActorState::Stopped as i32,
-                        false
-                    ),
-                    crash_code: 0,
-                    fault_record: FaultRecord::NONE.as_raw(),
-                    declared: false,
-                })
-            ));
-            publish_supervisor_cancellation(sup);
-            assert_eq!(crate::exit_status::final_exit_code(0), 0);
-            hew_supervisor_stop(sup);
-        }
-    }
 
     #[cfg(not(target_arch = "wasm32"))]
     mod native_wiring_fixture {

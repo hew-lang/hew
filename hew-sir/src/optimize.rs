@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::element_loans::next_identities;
 use crate::ownership::TypeFactTable;
-use crate::verify::verify_cfg_discard_safety;
+use crate::verify::{verify_cfg_discard_safety, BodyChecks};
 use crate::{
     build_cfg_index, BlockId, CallableId, SemFunction, SemModule, SemOpKind, SemTerminator,
     SirDiagnostic, ValueId,
@@ -31,6 +31,27 @@ pub struct CfgCanonicalizationReport {
     pub block_remap: BTreeMap<BlockId, BlockId>,
 }
 
+/// Each rewrite consults only the unchanged module tables and its own
+/// body. Keep the pass order within a body and share one callable index.
+pub(crate) fn optimize_functions(module: &mut SemModule) -> Result<(), Vec<SirDiagnostic>> {
+    let (checks, functions) = BodyChecks::split(module);
+    crate::map_functions(functions.iter_mut(), |function| {
+        canonicalize_verified_function(&checks, function)?;
+        crate::element_loans::lend_elements(&checks, function);
+        transfer_dead_local_reads(
+            checks.defs,
+            function,
+            (checks.aggregates, checks.variants),
+            checks.facts,
+            checks.resources,
+        );
+        transfer_matched_local_reads(&checks, function);
+        transfer_dead_field_reads(&checks, function);
+        Ok(())
+    })
+    .collect()
+}
+
 /// Canonicalize every body of a verified module in place.
 ///
 /// The module form preserves callable-table validation around direct calls and
@@ -44,60 +65,17 @@ pub struct CfgCanonicalizationReport {
 pub fn canonicalize_module_constant_cfg(
     module: &mut SemModule,
 ) -> Result<Vec<(CallableId, CfgCanonicalizationReport)>, Vec<SirDiagnostic>> {
-    let SemModule {
-        defs,
-        type_facts,
-        aggregate_shapes,
-        variant_shapes,
-        resources,
-        callables,
-        closures,
-        callable_specializations,
-        actors,
-        supervisors,
-        vtables,
-        offloads,
-        release_effects,
-        functions,
-        ..
-    } = module;
-    // The callables are not touched by a CFG rewrite, so one index over them
-    // serves every body.
-    let context = crate::verify::callable_context(
-        defs,
-        callables,
-        closures,
-        callable_specializations,
-        actors,
-        supervisors,
-        vtables,
-        offloads,
-        release_effects,
-    );
-    let mut reports = Vec::with_capacity(functions.len());
-    for function in functions {
-        let report = canonicalize_verified_function(
-            defs,
-            function,
-            Some(&context),
-            type_facts,
-            aggregate_shapes,
-            variant_shapes,
-            resources,
-        )?;
-        reports.push((function.callable, report));
-    }
-    Ok(reports)
+    let (checks, functions) = BodyChecks::split(module);
+    crate::map_functions(functions.iter_mut(), |function| {
+        let report = canonicalize_verified_function(&checks, function)?;
+        Ok((function.callable, report))
+    })
+    .collect()
 }
 
 fn canonicalize_verified_function(
-    defs: &hew_types::DefTable,
+    checks: &BodyChecks<'_>,
     function: &mut SemFunction,
-    callable_context: Option<&crate::verify::CallableContext<'_>>,
-    facts: &TypeFactTable,
-    aggregate_shapes: &[crate::SemAggregateShape],
-    variant_shapes: &[crate::SemVariantShape],
-    resources: &std::collections::BTreeMap<hew_types::ResolvedTy, crate::ResourceRelease>,
 ) -> Result<CfgCanonicalizationReport, Vec<SirDiagnostic>> {
     let before_folding = function.clone();
     let constants = direct_bool_constants(function);
@@ -160,15 +138,7 @@ fn canonicalize_verified_function(
     // without inventing a second validation convention.
     // A body with no folded branch is the verified input, byte for byte.
     if folded_branches > 0 {
-        let diagnostics = crate::verify::verify_function_with_context(
-            defs,
-            function,
-            callable_context,
-            facts,
-            aggregate_shapes,
-            variant_shapes,
-            resources,
-        );
+        let diagnostics = checks.refusals(function);
         if !diagnostics.is_empty() {
             return Err(diagnostics);
         }
@@ -186,15 +156,7 @@ fn canonicalize_verified_function(
     let (removed_blocks, block_remap) = compact_unreachable(function, post_fold_cfg.reachable());
     let compacted = !removed_blocks.is_empty() || block_remap.iter().any(|(old, new)| old != new);
     if compacted {
-        let diagnostics = crate::verify::verify_function_with_context(
-            defs,
-            function,
-            callable_context,
-            facts,
-            aggregate_shapes,
-            variant_shapes,
-            resources,
-        );
+        let diagnostics = checks.refusals(function);
         if !diagnostics.is_empty() {
             return Err(diagnostics);
         }
@@ -363,17 +325,15 @@ pub fn transfer_module_dead_local_reads(
         ..
     } = module;
     let shapes = (aggregate_shapes.as_slice(), variant_shapes.as_slice());
-    functions
-        .iter_mut()
-        .map(|function| {
-            let transferred_reads =
-                transfer_dead_local_reads(defs, function, shapes, type_facts, resources);
-            (
-                function.callable,
-                DeadLocalTransferReport { transferred_reads },
-            )
-        })
-        .collect()
+    crate::map_functions(functions.iter_mut(), |function| {
+        let transferred_reads =
+            transfer_dead_local_reads(defs, function, shapes, type_facts, resources);
+        (
+            function.callable,
+            DeadLocalTransferReport { transferred_reads },
+        )
+    })
+    .collect()
 }
 
 /// Apply the transfers that `propose` finds and the verifier accepts.
@@ -415,50 +375,46 @@ type Proposer<'a> =
 /// The rest of the record stays where it is, so this only applies while the
 /// verifier can account for the hole: until the field or the whole local is
 /// written again or the local ends. A body it refuses keeps those copies.
-pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
-    let (checks, functions) = crate::verify::BodyChecks::split(module);
+fn transfer_dead_field_reads(checks: &BodyChecks<'_>, function: &mut SemFunction) {
     let mut silent = checks.silent_types();
-    for function in functions {
-        let patterns = pattern_reads(function);
-        // Any other moved field is released before the record that held it, so
-        // that must not be observable.
-        let copied: BTreeSet<_> = function
-            .blocks
-            .iter()
-            .flat_map(crate::SemBlock::operations)
-            .filter_map(|operation| match operation.kind {
-                SemOpKind::LoadCopy { place } => Some((operation.id, place)),
-                _ => None,
-            })
-            .filter(|(operation, place)| {
-                let place = &function.places[place.0 as usize];
-                patterns.contains(operation)
-                    || (matches!(place.origin, crate::PlaceOrigin::Aggregate { .. })
-                        && copy_transfers(checks.facts, &place.ty)
-                        && silent.contains(&place.ty))
-            })
-            .map(|(operation, _)| operation)
-            .collect();
-        if copied.is_empty() {
-            continue;
-        }
-        transfer_accepted(&checks, function, &mut |function, only| {
-            let plan = crate::projection::place_plan_for_body(
-                checks.defs,
-                function,
-                checks.aggregates,
-                checks.facts,
-                checks.resources,
-            )
-            .ok()?;
-            let mut proposed = function.clone();
-            let transferred =
-                transfer_dead_fields(&mut proposed, &plan, checks.facts, &|operation| {
-                    copied.contains(&operation) && only.is_none_or(|only| only.contains(&operation))
-                });
-            (!transferred.is_empty()).then_some((proposed, transferred))
-        });
+    let patterns = pattern_reads(function);
+    // Any other moved field is released before the record that held it, so
+    // that must not be observable.
+    let copied: BTreeSet<_> = function
+        .blocks
+        .iter()
+        .flat_map(crate::SemBlock::operations)
+        .filter_map(|operation| match operation.kind {
+            SemOpKind::LoadCopy { place } => Some((operation.id, place)),
+            _ => None,
+        })
+        .filter(|(operation, place)| {
+            let place = &function.places[place.0 as usize];
+            patterns.contains(operation)
+                || (matches!(place.origin, crate::PlaceOrigin::Aggregate { .. })
+                    && copy_transfers(checks.facts, &place.ty)
+                    && silent.contains(&place.ty))
+        })
+        .map(|(operation, _)| operation)
+        .collect();
+    if copied.is_empty() {
+        return;
     }
+    transfer_accepted(checks, function, &mut |function, only| {
+        let plan = crate::projection::place_plan_for_body(
+            checks.defs,
+            function,
+            checks.aggregates,
+            checks.facts,
+            checks.resources,
+        )
+        .ok()?;
+        let mut proposed = function.clone();
+        let transferred = transfer_dead_fields(&mut proposed, &plan, checks.facts, &|operation| {
+            copied.contains(&operation) && only.is_none_or(|only| only.contains(&operation))
+        });
+        (!transferred.is_empty()).then_some((proposed, transferred))
+    });
 }
 
 /// The reads a pattern makes of the parts it binds.
@@ -528,14 +484,11 @@ pub(crate) fn dead_pattern_reads(
 /// An arm without an owned payload can build the value again, so the
 /// arms that do carry one receive the original contents instead of a copy.
 /// A match the verifier refuses keeps its copy.
-pub(crate) fn transfer_module_matched_locals(module: &mut SemModule) {
-    let (checks, functions) = crate::verify::BodyChecks::split(module);
+fn transfer_matched_local_reads(checks: &BodyChecks<'_>, function: &mut SemFunction) {
     let mut silent = checks.silent_types();
-    for function in functions {
-        transfer_accepted(&checks, function, &mut |function, only| {
-            transfer_matched_locals(&checks, &mut silent, function, only)
-        });
-    }
+    transfer_accepted(checks, function, &mut |function, only| {
+        transfer_matched_locals(checks, &mut silent, function, only)
+    });
 }
 
 /// One match whose scrutinee is a copy of a local.

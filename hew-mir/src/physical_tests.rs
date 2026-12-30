@@ -446,6 +446,27 @@ fn lower_source_with_demand(
 }
 
 #[test]
+fn physical_verification_reports_the_first_faulty_body() {
+    use std::fmt::Write;
+
+    let mut source = String::new();
+    for id in 0..64 {
+        writeln!(source, "fn body_{id}() {{}}").unwrap();
+    }
+    let semantic =
+        lower_source_with_demand(&source, hew_sir::SirLoweringDemand::EveryCallable, "body_0");
+    let mut module = lower_physical_module(&semantic, target_for_inventory(&semantic))
+        .unwrap()
+        .into_unverified();
+    module.functions[0].parameters.push(StorageId(0));
+    let first = verify_physical_module(&module).unwrap_err();
+    module.functions[1].parameters.push(StorageId(0));
+    assert_eq!(verify_physical_module(&module).unwrap_err(), first);
+    module.functions.swap(0, 1);
+    assert_ne!(verify_physical_module(&module).unwrap_err(), first);
+}
+
+#[test]
 fn frame_roots_follow_live_owners_at_loop_and_child_suspension() {
     for pause in [
         "for i in 0..2 { assert(held.len() > i); }",

@@ -21,23 +21,17 @@ use crate::ownership::TypeFactTable;
 use crate::verify::BodyChecks;
 use crate::{
     AggregateShapeRef, BindingTarget, BlockId, BoundaryDecision, CallResult, CallableId, OpId,
-    Operand, OwnKind, PlaceId, PlaceOrigin, SemAggregateShape, SemBlock, SemFunction, SemModule,
-    SemOp, SemOpKind, SemTerminator, SemVariantShape, ValueDef, ValueId,
+    Operand, OwnKind, PlaceId, PlaceOrigin, SemAggregateShape, SemBlock, SemFunction, SemOp,
+    SemOpKind, SemTerminator, SemVariantShape, ValueDef, ValueId,
 };
 
-/// Lend every indexed element whose copy a body only reads.
-///
-/// The module must already pass [`crate::verify_module`], and the caller
-/// verifies it again after the last pass.
-pub(crate) fn lend_module_elements(module: &mut SemModule) {
-    let (checks, functions) = BodyChecks::split(module);
-    let mut pass = Pass {
-        checks: &checks,
+/// Lend every indexed element whose copy this body only reads.
+pub(crate) fn lend_elements(checks: &BodyChecks<'_>, function: &mut SemFunction) {
+    Pass {
+        checks,
         silent: checks.silent_types(),
-    };
-    for function in functions {
-        pass.lend(function);
     }
+    .lend(function);
 }
 
 /// How many versions of one body are verified. Two or three settle almost any

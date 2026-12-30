@@ -27,7 +27,7 @@ mod wire;
 
 #[path = "physical_capability.rs"]
 mod capability;
-pub use capability::{PhysicalValueCapability, PhysicalValueMethod};
+pub use capability::{KeyBodies, PhysicalValueCapability, PhysicalValueMethod};
 
 #[path = "physical_structural.rs"]
 mod structural;

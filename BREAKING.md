@@ -1048,6 +1048,11 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 - `terminate` on a `transient` nested supervisor lets its parent restart it,
   as for any transient child. In 0.14.0 it stayed gone. Code that relied on it
   staying gone should use `stop` on it, or make it `temporary`.
+- When the replacement of a `children` set member fails in `init` during a
+  group restart, the members after it in the set start again. In 0.14.0 they
+  never did, and stayed gone. A program that worked around this by spawning
+  them again itself must stop doing so, or it gets a second copy of each.
+  (Check the 0.14.0 behaviour and this migration against the series.)
 -->
 
 ### Native, ABI and wire changes

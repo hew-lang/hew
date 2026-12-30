@@ -22,6 +22,7 @@ struct DependencyKey {
     program: Program,
     next_default_span: usize,
     sources: Vec<(String, std::sync::Arc<str>, String)>,
+    embedded_std_files: std::collections::HashSet<PathBuf>,
     registry: Vec<PathBuf>,
     lint_levels: Vec<LintLevel>,
 }
@@ -113,7 +114,8 @@ impl DependencyAnalysisCache {
         normalized_program: Option<std::sync::Arc<machine_normalize::NormalizedProgram>>,
     ) {
         let mut recorder = dependency_checker.fork_input_state();
-        recorder.settle_literal_constraints();
+        recorder
+            .settle_body_constraints(normalized_program.as_ref().map_or(program, |n| &n.program));
         if recorder.revised_actor_callback_inputs().is_some() {
             return;
         }
@@ -183,6 +185,7 @@ impl DependencyAnalysisCache {
                 |normalized| normalized.next_free_span(),
             ),
             sources,
+            embedded_std_files: checker.embedded_std_files.clone(),
             registry,
             lint_levels: LintId::ALL
                 .iter()
@@ -227,6 +230,7 @@ impl DependencyAnalysisCache {
                 });
             dependency_checker.check_dependency_bodies(prepared);
             dependency_checker.check_embedded_builtin_impl_bodies(prepared);
+            dependency_checker.check_requested_bodies(prepared);
             if dependency_checker.errors.is_empty() {
                 self.record_finalization(
                     &mut dependency_checker,
@@ -331,7 +335,7 @@ impl DependencyAnalysisCache {
         fork.current_module = None;
         fork.current_module_idx = 0;
         fork.check_root_bodies(program);
-        fork.settle_literal_constraints();
+        fork.settle_body_constraints(program);
         if fork.revised_actor_callback_inputs().is_some() {
             return checker.check_program(source_program);
         }
@@ -638,7 +642,7 @@ fn collect_interpolated_identifiers(text: &str, names: &mut std::collections::Ha
     }
 }
 
-fn signature_has_infer(function: &FnDecl) -> bool {
+pub(super) fn signature_has_infer(function: &FnDecl) -> bool {
     callable_signature_has_infer(
         &function.params,
         function.return_type.as_ref(),

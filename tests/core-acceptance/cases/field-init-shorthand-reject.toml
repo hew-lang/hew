@@ -22,13 +22,13 @@ column = 46
 severity = "error"
 code = "E_UNDEFINED_FIELD"
 line = 24
-column = 17
+column = 40
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_UNDEFINED_FIELD"
 line = 27
-column = 16
+column = 33
 
 [[case.expected.diagnostics]]
 severity = "error"

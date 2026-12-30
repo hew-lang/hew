@@ -714,3 +714,31 @@ impl Checker {
         )
     }
 }
+
+#[test]
+fn misspelt_members_point_at_the_name_and_offer_the_local_spelling() {
+    for (source, typo, suggestion) in [
+        ("type Line { amount: i64; } fn f() -> Line { Line { amunt: 1 } }", "amunt", "amount"),
+        ("trait Rate { fn charge(self) -> i64; } fn f<T: Rate>(x: T) -> i64 { x.chrge() }", "chrge", "charge"),
+        ("machine Door { events { Open; } state Shut; on Open: Shut => Shut; } fn main() { var d = Door.Sht; let _ = d.step(.Open); }", "Sht", "Shut"),
+    ] {
+        let result = check_source(source);
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        let error = &result.errors[0];
+        assert_eq!(&source[error.span.clone()], typo);
+        assert!(error.suggestions.iter().any(|name| name == suggestion), "{error:?}");
+    }
+}
+
+#[test]
+fn a_task_in_place_of_its_result_explains_await_first() {
+    let result = check_source("fn f() -> i64 { 4 } fn g() -> i64 { let t = fork f(); t }");
+    assert!(
+        result.errors[0]
+            .suggestions
+            .iter()
+            .any(|s| s.contains("await")),
+        "{:?}",
+        result.errors
+    );
+}

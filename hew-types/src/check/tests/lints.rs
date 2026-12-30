@@ -4417,6 +4417,11 @@ fn comment_codepoint_lints_cover_comment_forms_and_levels() {
             .collect();
         assert_eq!(hits.len(), 1, "{label}: {:?}", out.errors);
         assert_eq!(hits[0].severity, crate::error::Severity::Error);
+        let edit = &hits[0].fixes[0].edits[0];
+        let mut visible = source.to_owned();
+        visible.replace_range(edit.span.start..edit.span.end, &edit.new_text);
+        assert!(visible.contains("U+"));
+        assert!(check_with_lint_defaults(&visible).errors.is_empty());
         assert_eq!(count_text_direction_codepoint(&out.warnings), 0, "{label}");
     }
 
@@ -4836,5 +4841,28 @@ fn repeated_detach_requires_a_live_alias_on_a_repeating_path() {
         let warnings = detach_warnings(body);
         assert_eq!(warnings.len(), 1, "{body}");
         assert!(warnings[0].fixes.is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn mechanical_edits_leave_branch_and_call_comments_alone() {
+    let source = r"pub fn f(flag: bool, number: i64, part: Option<i64>) -> bool {
+        let _ = number.clone(/* keep */);
+        match part { .None => { /* keep */ }, .Some(n) => { let _ = n; } }
+        if flag { /* keep */ true } else { false }
+    }";
+    let output = check_with_lint_defaults(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    for id in [
+        LintId::NeedlessBool,
+        LintId::CloneOnCopy,
+        LintId::NeedlessMatchToIfLet,
+    ] {
+        let warning = output
+            .warnings
+            .iter()
+            .find(|w| w.kind == TypeErrorKind::Lint(id))
+            .unwrap();
+        assert!(warning.fixes.is_empty());
     }
 }

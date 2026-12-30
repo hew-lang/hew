@@ -821,6 +821,9 @@ impl<'a> EffectSolver<'a> {
     }
 
     fn intern_dependency(&mut self, mut instance: Instance, parent: Option<usize>) -> usize {
+        if let EffectBody::Declaration(id) | EffectBody::Generator(id) = instance.body {
+            self.checker.defs.require_checked_body(id);
+        }
         let oversized = self.erase_arguments(&mut instance);
         if !self.value_parameters.contains(&instance.body)
             && !instance.arguments.iter().any(|(_, ty)| {

@@ -1092,3 +1092,52 @@ fn ecosystem_package_layout_still_uses_explicit_pkg_path_tail_fallback() {
         "ecosystem::db::postgres should resolve through the explicit ecosystem:: package-layout fallback"
     );
 }
+
+#[test]
+fn an_edited_std_body_is_checked_even_when_unused() {
+    let dir = tempfile::tempdir().unwrap();
+    let toolchain = dir.path().join("toolchain");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    copy_tree(&repo.join("std"), &toolchain.join("std"));
+    let path = toolchain.join("std/string.hew");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{original}\nfn edited_helper() -> i64 {{ missing_value }}\n"),
+    )
+    .unwrap();
+    let input = write_source(dir.path(), "main.hew", "fn main() {}");
+    let options = FrontendOptions {
+        module_search_paths: Some(vec![toolchain]),
+        ..Default::default()
+    };
+    let failure = check_file(&input, &options).unwrap_err();
+    assert!(failure.diagnostics.iter().any(|d| matches!(&d.kind, FrontendDiagnosticKind::Type(error) if error.message.contains("missing_value"))), "{:?}",failure.diagnostics);
+}
+
+#[test]
+fn checking_std_itself_checks_unused_private_bodies() {
+    use hew_types::check::effects::EffectBody;
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let options = FrontendOptions {
+        module_search_paths: Some(vec![repo.to_owned()]),
+        ..Default::default()
+    };
+    for file in ["std/string.hew", "std/math/math.hew"] {
+        let state = crate::run_document_frontend(repo.join(file).to_str().unwrap(), &options);
+        assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
+        let output = state.typecheck_result.unwrap().tco.unwrap();
+        for id in output.defs.ids() {
+            assert!(output.defs.std_body(id).is_none());
+        }
+        let helper = output
+            .defs
+            .ids()
+            .find(|&id| output.defs.name(id).as_str() == "float_parse_start")
+            .unwrap();
+        assert!(output
+            .suspension_effects
+            .bodies
+            .contains_key(&EffectBody::Declaration(helper)));
+    }
+}

@@ -1,6 +1,6 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
-use super::{FaultId, Forest, NodeId, Occupant, Phase, RoleIx, State};
+use super::{FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ruling {
@@ -42,6 +42,39 @@ impl Forest {
         self.upward(node)
             .filter(|at| self.nodes.get(at).is_some_and(|node| node.end.is_some()))
             .last()
+    }
+
+    pub(crate) fn contains(&self, node: NodeId) -> bool {
+        self.nodes.contains_key(&node)
+    }
+
+    /// Whether the occupant of `role` has begun to end or is about to be
+    /// stopped.
+    pub(crate) fn is_leaving(&self, node: NodeId, role: RoleIx) -> bool {
+        self.role(node, role)
+            .is_some_and(|slot| slot.occupant.is_some() && slot.state != State::Up)
+    }
+
+    /// Whether a request to end `role` waits for a restart to settle.
+    pub(crate) fn holds_request(&self, node: NodeId, role: RoleIx) -> bool {
+        self.role(node, role).is_some_and(|slot| {
+            slot.held.is_some()
+                || matches!(slot.occupant, Some(Occupant::Supervisor(child))
+                    if self.nodes.get(&child).is_some_and(|child| child.held))
+        })
+    }
+
+    /// Whether `role` holds `occupant`.
+    pub(crate) fn holds(&self, node: NodeId, role: RoleIx, occupant: Occupant) -> bool {
+        self.role(node, role)
+            .is_some_and(|slot| slot.occupant == Some(occupant))
+    }
+
+    /// Whether `recovery` still waits for `role` to be built.
+    pub(crate) fn builds(&self, recovery: RecoveryId, role: RoleIx) -> bool {
+        self.recoveries
+            .get(&recovery)
+            .is_some_and(|recovery| recovery.phase == Phase::Building { role })
     }
 
     /// The roles that wait out a restart delay.
@@ -93,7 +126,7 @@ impl Forest {
         })
     }
 
-    pub(super) fn own_ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
+    pub(crate) fn own_ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
         let Some(slot) = self.role(node, role) else {
             return Ruling::Gone;
         };

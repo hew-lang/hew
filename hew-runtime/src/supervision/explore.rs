@@ -383,7 +383,10 @@ impl World {
             }
             Command::Settle { fault, outcome } => self.settled(case, fault, outcome),
             Command::FailProgram => self.failed_program = true,
-            Command::Restarting { .. } | Command::Exhausted { .. } | Command::Escalated { .. } => {}
+            Command::Spent { .. }
+            | Command::Restarting { .. }
+            | Command::Exhausted { .. }
+            | Command::Escalated { .. } => {}
         }
     }
 

@@ -369,6 +369,11 @@ pub(crate) enum Command {
         fault: FaultId,
         outcome: Outcome,
     },
+    /// `role` will not hold an incarnation again.
+    Spent {
+        node: NodeId,
+        role: RoleIx,
+    },
     /// A restart for `role` was charged. This one and the next two are for
     /// traces and reports.
     Restarting {
@@ -399,7 +404,7 @@ pub(crate) enum Admission {
     Refused,
 }
 
-/// Every local supervisor of one runtime.
+/// The supervisors of one tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Forest {
     nodes: BTreeMap<NodeId, Node>,
@@ -568,12 +573,12 @@ impl Forest {
         std::iter::successors(Some(node), |at| Some(self.nodes.get(at)?.parent?.0))
     }
 
-    fn is_below(&self, node: NodeId, above: NodeId) -> bool {
+    pub(crate) fn is_below(&self, node: NodeId, above: NodeId) -> bool {
         self.upward(node).any(|at| at == above)
     }
 
     /// Whether `node` or a supervisor above it has begun to end.
-    fn is_ending(&self, node: NodeId) -> bool {
+    pub(crate) fn is_ending(&self, node: NodeId) -> bool {
         self.upward(node)
             .any(|at| self.nodes.get(&at).is_none_or(|node| node.end.is_some()))
     }
@@ -800,10 +805,11 @@ impl Forest {
         }
     }
 
-    fn spend(&mut self, node: NodeId, role: RoleIx) {
-        if let Some(role) = self.role_mut(node, role) {
+    fn spend(&mut self, node: NodeId, at: RoleIx) {
+        if let Some(role) = self.role_mut(node, at) {
             role.state = State::Gone;
             role.held = None;
+            self.commands.push(Command::Spent { node, role: at });
         }
     }
 

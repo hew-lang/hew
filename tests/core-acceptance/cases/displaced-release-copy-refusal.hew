@@ -1,0 +1,160 @@
+// Verify that `max_heap` refusals during copying `Vec.set`, shared `Vec.set`
+// detach, copying `HashMap.insert`, and panics in authored `Clone` during
+// copying `Vec.set` all leave the original element intact in place.
+
+type CopyAlloc {
+    id: i64;
+    label: string;
+    extra: i64;
+}
+
+impl Clone for CopyAlloc {
+    fn clone(self) -> CopyAlloc {
+        // Allocate fresh bytes on copy so a bounded actor refuses the copy.
+        let fresh = if self.extra > 0 { "z".repeat(self.extra) } else { self.label };
+        CopyAlloc {
+            id: self.id,
+            label: fresh,
+            extra: 0,
+        }
+    }
+}
+
+type ClonedItem {
+    id: i64;
+    label: string;
+    fail_on_clone: bool;
+}
+
+impl Clone for ClonedItem {
+    fn clone(self) -> ClonedItem {
+        if self.fail_on_clone {
+            panic("clone refused");
+        }
+        ClonedItem {
+            id: self.id,
+            label: self.label,
+            fail_on_clone: false,
+        }
+    }
+}
+
+#[max_heap(1024)]
+actor BudgetedWorker {
+    receive fn check_vec_copy_refusal() {
+        var items: Vec<CopyAlloc> = [
+            CopyAlloc { id: 1, label: "keep-me", extra: 0 },
+        ];
+        let replacement = CopyAlloc { id: 2, label: "new", extra: 2048 };
+        scope {
+            // `replacement` stays live after `set`, forcing a copying `Vec.set`
+            // whose clone allocates 2048 bytes and exceeds `max_heap(1024)`.
+            items.set(0, replacement);
+            let _ = replacement.id;
+            panic("expected heap refusal");
+        } handle failure {
+            match failure {
+                .Fault { message } => {
+                    assert(message.contains("HeapExceeded") || message.contains("heap"));
+                }
+                .Deadline { .. } => panic("unexpected deadline"),
+            }
+        };
+        assert(items.len() == 1);
+        assert(items[0].id == 1);
+        assert(items[0].label == "keep-me");
+        println("vec copy refusal ok");
+    }
+
+    receive fn check_map_copy_refusal() {
+        var table: HashMap<string, CopyAlloc> = HashMap.new();
+        table.insert("k", CopyAlloc { id: 10, label: "keep-val", extra: 0 });
+        let replacement = CopyAlloc { id: 20, label: "new", extra: 2048 };
+        scope {
+            // `replacement` stays live after `insert`, forcing a copying
+            // overwrite whose clone exceeds `max_heap(1024)`.
+            table.insert("k", replacement);
+            let _ = replacement.id;
+            panic("expected heap refusal");
+        } handle failure {
+            match failure {
+                .Fault { message } => {
+                    assert(message.contains("HeapExceeded") || message.contains("heap"));
+                }
+                .Deadline { .. } => panic("unexpected deadline"),
+            }
+        };
+        assert(table["k"].id == 10);
+        assert(table["k"].label == "keep-val");
+        println("map copy refusal ok");
+    }
+}
+
+#[max_heap(400)]
+actor SharedDetachWorker {
+    receive fn check_shared_vec_detach_refusal() {
+        var items: Vec<string> = Vec.new();
+        for i in 0..16 {
+            items.push(f"item-{i}");
+        }
+        let alias = items;
+        scope {
+            items.set(0, "replaced");
+            panic("expected detach heap refusal");
+        } handle failure {
+            match failure {
+                .Fault { message } => {
+                    assert(message.contains("HeapExceeded") || message.contains("heap"));
+                }
+                .Deadline { .. } => panic("unexpected deadline"),
+            }
+        };
+        assert(items[0] == "item-0");
+        assert(alias[0] == "item-0");
+        println("shared vec detach refusal ok");
+    }
+}
+
+actor ClonePanicWorker {
+    receive fn check_authored_clone_panic() {
+        var items: Vec<ClonedItem> = [
+            ClonedItem { id: 1, label: "original", fail_on_clone: false },
+        ];
+        let bad = ClonedItem { id: 2, label: "replacement", fail_on_clone: true };
+        scope {
+            // Copying `bad` (kept live after `set`) runs authored Clone before displacing.
+            items.set(0, bad);
+            let _ = bad.id;
+            panic("expected clone panic");
+        } handle failure {
+            match failure {
+                .Fault { message } => {
+                    assert(message.contains("clone refused"));
+                }
+                .Deadline { .. } => panic("unexpected deadline"),
+            }
+        };
+        assert(items.len() == 1);
+        assert(items[0].id == 1);
+        assert(items[0].label == "original");
+        println("authored clone panic ok");
+    }
+}
+
+fn main() {
+    let bw = spawn BudgetedWorker;
+    bw.check_vec_copy_refusal().expect("vec refusal");
+    bw.check_map_copy_refusal().expect("map refusal");
+    stop(bw);
+    stopped(bw);
+
+    let sw = spawn SharedDetachWorker;
+    sw.check_shared_vec_detach_refusal().expect("detach refusal");
+    stop(sw);
+    stopped(sw);
+
+    let cw = spawn ClonePanicWorker;
+    cw.check_authored_clone_panic().expect("clone panic");
+    stop(cw);
+    stopped(cw);
+}

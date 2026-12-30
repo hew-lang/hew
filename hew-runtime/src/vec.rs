@@ -2318,6 +2318,21 @@ pub unsafe extern "C-unwind" fn hew_vec_set_owned_move_release(
 /// `ptr` must be non-null and hold an initialized value matching `layout` whose
 /// sole ownership was transferred to this cleanup path.
 pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
+    if layout.drop_fn.is_none() && layout.release_start.is_none() {
+        return;
+    }
+    if crate::release_walker::can_direct_drop(&layout) {
+        // SAFETY: copy out of caller's read-only slot into local storage and
+        // invoke `drop_fn` directly with a `CodeRoot` guard.
+        unsafe {
+            let mut buf = crate::release_walker::StackSlot::new(layout.size, layout.align);
+            if layout.size > 0 {
+                ptr::copy_nonoverlapping(ptr.cast::<u8>(), buf.as_mut_ptr(), layout.size);
+            }
+            let _ = crate::release_walker::release_or_detach(buf.as_mut_ptr().cast(), layout);
+        }
+        return;
+    }
     // SAFETY: caller transfers sole ownership of the initialized value at `ptr`.
     let cursor = unsafe { HewReleaseCursor::detached(ptr.cast_mut(), layout) };
     if cursor.is_null() {
@@ -2335,25 +2350,14 @@ pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValu
 struct OwnedScratchGuard {
     ptr: *mut u8,
     layout: HewValueLayout,
-    scratch_size: usize,
     live: bool,
 }
 
 impl Drop for OwnedScratchGuard {
     fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            if self.live {
-                // SAFETY: `self.ptr` holds an initialized value matching `self.layout`.
-                unsafe { release_abandoned_value(self.ptr.cast(), self.layout) };
-            }
-            // SAFETY: allocated with hew_alloc(scratch_size, layout.align) for this scratch slot.
-            unsafe {
-                crate::mem::hew_dealloc(
-                    self.ptr,
-                    self.scratch_size as u64,
-                    self.layout.align as u64,
-                );
-            }
+        if self.live && !self.ptr.is_null() {
+            // SAFETY: `self.ptr` holds an initialized value matching `self.layout`.
+            unsafe { release_abandoned_value(self.ptr.cast(), self.layout) };
         }
     }
 }
@@ -2381,6 +2385,7 @@ unsafe fn set_owned_release(
     mut permit: Option<crate::owned_value_budget::materialize::MaterializationPermit>,
 ) -> Result<*mut HewReleaseCursor, i32> {
     use crate::owned_value_budget::copying::{abandon_value, copying};
+    use crate::release_walker::{can_direct_drop, release_or_detach, StackSlot};
     // SAFETY: caller lends this owning vector slot exclusively.
     let v = unsafe { handle(slot) };
     cabi_guard!(v.is_null(), Ok(ptr::null_mut()));
@@ -2418,15 +2423,16 @@ unsafe fn set_owned_release(
             moved_guard.armed = false;
             return Ok(ptr::null_mut());
         }
-        let scratch_size = layout.size.max(1);
-        let scratch = crate::mem::hew_alloc(scratch_size as u64, layout.align as u64);
+        let mut scratch_buf = StackSlot::new(layout.size, layout.align);
+        let scratch = scratch_buf.as_mut_ptr();
         let mut scratch_guard = OwnedScratchGuard {
             ptr: scratch,
             layout,
-            scratch_size,
             live: false,
         };
-        ptr::copy_nonoverlapping(data.cast::<u8>(), scratch, layout.size);
+        if layout.size > 0 {
+            ptr::copy_nonoverlapping(data.cast::<u8>(), scratch, layout.size);
+        }
         if copy {
             let status = owned_clone_fn(&layout).map_or(0, |clone| {
                 copying(&mut permit, || clone(data, scratch.cast()))
@@ -2446,8 +2452,23 @@ unsafe fn set_owned_release(
             scratch_guard.live = true;
             moved_guard.armed = false;
         }
+        if can_direct_drop(&layout) {
+            let mut displaced_buf = StackSlot::new(layout.size, layout.align);
+            if layout.size > 0 {
+                ptr::copy_nonoverlapping(slot, displaced_buf.as_mut_ptr(), layout.size);
+                ptr::copy_nonoverlapping(scratch, slot, layout.size);
+            }
+            scratch_guard.live = false;
+            drop(scratch_guard);
+            drop(scratch_buf);
+            // All borrows of `v` have ended; drop the stashed element directly.
+            let _ = release_or_detach(displaced_buf.as_mut_ptr().cast(), layout);
+            return Ok(ptr::null_mut());
+        }
         let displaced = HewReleaseCursor::detached(slot.cast(), layout);
-        ptr::copy_nonoverlapping(scratch, slot, layout.size);
+        if layout.size > 0 {
+            ptr::copy_nonoverlapping(scratch, slot, layout.size);
+        }
         scratch_guard.live = false;
         Ok(displaced)
     }

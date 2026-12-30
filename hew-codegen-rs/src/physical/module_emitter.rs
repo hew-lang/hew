@@ -702,6 +702,16 @@ pub(super) fn value_descriptor_value<'ctx>(
     } else {
         HewTypeOwnershipKind::LayoutManaged
     };
+    let release_flags = match recipe.destroy {
+        Some(action)
+            if !module.releases.runs_user_code(action)
+                && !module.releases.raises_fault(action)
+                && !module.releases.suspends(action) =>
+        {
+            hew_cabi::value::HewValueLayout::DIRECT_DROP
+        }
+        _ => 0,
+    };
     Ok(runtime_abi::value_layout::RECORD.constant(
         descriptor_ty,
         &[
@@ -719,7 +729,9 @@ pub(super) fn value_descriptor_value<'ctx>(
             ),
             (
                 runtime_abi::value_layout::RELEASE_FLAGS,
-                ctx.i8_type().const_zero().into(),
+                ctx.i8_type()
+                    .const_int(u64::from(release_flags), false)
+                    .into(),
             ),
             (runtime_abi::value_layout::CLONE_FN, clone.into()),
             (runtime_abi::value_layout::DROP_FN, drop.into()),

@@ -56,6 +56,9 @@ What to check:
   because GCC's `cc` cannot take a target triple.
 - Use `hew check <file.hew>` first to separate frontend failures from
   link/toolchain failures.
+- For `E_FILE_ACCESS` on build output, give `-o` a filename in a writable
+  directory. Hew creates missing directories, but a file blocking part of
+  the path prevents it from doing so.
 - Hew forwards raw linker output. Fix missing libraries, bad `--link-lib`
   flags, or target mismatches before chasing compiler internals.
 
@@ -347,9 +350,9 @@ What to check:
   errors so all modules appear in the output.
 - Parse **warnings** are also printed to stderr, but they do not block
   generation or force a non-zero exit on their own.
-- If no output is written and there are no parse errors, confirm that the input
-  path exists and contains `.hew` files. `hew doc` does not fall back to the
-  current directory — pass at least one file or directory explicitly.
+- With no input paths, `hew doc` looks for `hew.toml` in the current directory
+  and its parents. If you see `E_NO_MANIFEST`, pass a file or directory
+  explicitly, such as `hew doc .` to document the current tree.
 - To browse the stdlib, point `hew doc` at the shipped stdlib tree itself
   (`hew doc std/` from a repo checkout or install tree root).
 - `--site-config` is optional. If supplied, its TOML must use the documented

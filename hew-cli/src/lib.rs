@@ -6,6 +6,8 @@
 //! hew debug file.hew [-- args...]  # Build a native program and launch a debugger
 //! hew check [file.hew|DIR]          # Type-check a package or explicit file
 //! hew build [file.hew|DIR]          # Build a package or explicit file
+//! hew clean [DIR]                   # Remove build outputs and caches
+//! hew doc [file.hew|DIR]...         # Document the package or the given paths
 //! hew check --watch [file|DIR]   # Re-check on every save
 //! hew fix [file.hew|DIR]           # Apply the machine-checked fixes
 //! hew eval                         # Interactive eval with the native compiler
@@ -876,8 +878,13 @@ fn link_program_native(
     debug: bool,
     opt_level: hew_codegen_rs::OptLevel,
 ) -> Result<native_link::NativeLink, DiagChannel> {
-    native_link::link(inputs, target, debug, opt_level)
-        .map_err(|error| failure::report_native(&error))
+    let result = native_link::link(inputs, target, debug, opt_level);
+    // Cargo may exit before the watcher polls. Unwind the build directories
+    // without reporting a link failure or starting another tool.
+    if process::build_interrupts_watched() && process::pending_build_interrupt().is_some() {
+        return Err(DiagChannel::User);
+    }
+    result.map_err(|error| failure::report_native(&error))
 }
 
 /// Refuse a wasm build of a program that compiles a `[native]` package.
@@ -1094,15 +1101,7 @@ fn link_wasm_module_for_target(
             )
         })?;
         if linked != output_path {
-            std::fs::rename(linked, output_path).map_err(|error| {
-                failure::report_channel(&Failure::new(
-                    Kind::File,
-                    format!(
-                        "cannot move the WASM module to {}: {error}",
-                        output_path.display()
-                    ),
-                ))
-            })?;
+            publish_artefact(linked, output_path)?;
         }
         return Ok(());
     }
@@ -1260,32 +1259,49 @@ impl Drop for Intermediates {
     }
 }
 
+fn output_error(output: &Path, reason: impl std::fmt::Display) -> DiagChannel {
+    failure::report_channel(
+        &Failure::new(
+            Kind::File,
+            format!("cannot write {}: {reason}", output.display()),
+        )
+        .file(output.display())
+        .help("use `-o` to name a file in a writable directory"),
+    )
+}
+
 pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChannel> {
+    // A linker may report only that it failed, or unlink a read-only file
+    // before writing. Diagnose these destinations while they are still intact.
+    if let Ok(meta) = output.metadata() {
+        if meta.is_dir() {
+            return Err(output_error(output, "the output path is a directory"));
+        }
+        if meta.is_file() && meta.permissions().readonly() {
+            return Err(output_error(output, "the file is read-only"));
+        }
+    }
     let parent = match output.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
-    };
-    let cannot = |action: &str, error: std::io::Error| {
-        failure::report_channel(&Failure::new(
-            Kind::File,
-            format!(
-                "cannot {action} a build directory in {}: {error}",
-                parent.display()
-            ),
-        ))
     };
     let created = parent
         .ancestors()
         .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
         .map(Path::to_path_buf)
         .collect::<Vec<_>>();
-    std::fs::create_dir_all(parent).map_err(|error| cannot("prepare", error))?;
+    std::fs::create_dir_all(parent).map_err(|error| {
+        output_error(
+            output,
+            format_args!("cannot create directory {}: {error}", parent.display()),
+        )
+    })?;
     // A build inside a watched directory, as `hew run` makes, goes with it.
     let armed = (!process::build_interrupts_watched()).then(process::BuildInterrupts::arm);
     let dir = tempfile::Builder::new()
         .prefix(".hew-build-")
         .tempdir_in(parent)
-        .map_err(|error| cannot("create", error))?;
+        .map_err(|error| output_error(output, error))?;
     let interrupts = armed.map(|armed| armed.watch(dir.path()));
     Ok(Intermediates {
         dir: Some(dir),
@@ -1297,12 +1313,7 @@ pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChann
 /// Move an artefact the build was asked for from its intermediate directory
 /// to `destination`.
 pub(crate) fn publish_artefact(produced: &Path, destination: &Path) -> Result<(), DiagChannel> {
-    std::fs::rename(produced, destination).map_err(|error| {
-        failure::report_channel(&Failure::new(
-            Kind::File,
-            format!("cannot write {}: {error}", destination.display()),
-        ))
-    })
+    std::fs::rename(produced, destination).map_err(|error| output_error(destination, error))
 }
 
 /// Publish the `--emit-llvm` text beside `output`, named after it.
@@ -3087,11 +3098,7 @@ fn cmd_fmt(a: &args::FmtArgs) {
         return;
     }
 
-    let inputs = if a.files.is_empty() {
-        vec![enclosing_package_path()]
-    } else {
-        a.files.clone()
-    };
+    let inputs = paths_or_package(&a.files);
     let files = match format_input_files(&inputs) {
         Ok(files) => files,
         Err(error) => {
@@ -3257,14 +3264,17 @@ fn format_files_parallel(files: &[PathBuf]) -> Vec<FormatFileOutcome<'_>> {
         .collect()
 }
 
-/// The package around the current directory, relative to it where it can be, so
-/// messages name files the way the user would.
-fn enclosing_package_path() -> PathBuf {
+/// With no explicit paths, format or document the enclosing package. Keep
+/// paths relative at its root so messages name files the way the user would.
+fn paths_or_package(paths: &[PathBuf]) -> Vec<PathBuf> {
+    if !paths.is_empty() {
+        return paths.to_vec();
+    }
     let root = hew_pkg::cli::package_root_or_exit();
-    match std::env::current_dir() {
+    vec![match std::env::current_dir() {
         Ok(cwd) if cwd == root => PathBuf::from("."),
         _ => root,
-    }
+    }]
 }
 
 /// Expand explicit formatter inputs into a stable source list.

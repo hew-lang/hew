@@ -1,0 +1,17 @@
+trait Shape {
+    fn area(self) -> i64;
+}
+
+type Square {
+    side: i64;
+}
+
+impl Shape for Square {
+    fn size(self) -> i64 {
+        self.side * self.side
+    }
+}
+
+fn main() {
+    println(Square { side: 2 }.area());
+}

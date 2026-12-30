@@ -647,6 +647,28 @@ impl Checker {
         })
     }
 
+    /// Remember what the scope about to close declared, so a later use in the
+    /// same body can point back to it.
+    pub(super) fn note_closed_bindings(&mut self) {
+        if self.is_stdlib_source {
+            return;
+        }
+        let Some(body) = &self.effect_graph.current_body else {
+            return;
+        };
+        for (name, id) in self.env.current_scope_bindings() {
+            if let Some(span) = self
+                .env
+                .binding_by_id(id)
+                .and_then(|binding| binding.shadow_span.as_ref())
+            {
+                self.diagnostic_sites
+                    .closed_bindings
+                    .insert((body.clone(), name), span.clone());
+            }
+        }
+    }
+
     /// Pop the current scope and emit warnings for unused/unmutated bindings.
     pub(super) fn emit_scope_warnings(&mut self) {
         use crate::env::ScopeWarningKind;
@@ -655,7 +677,7 @@ impl Checker {
         // intentionally carried across inputs, so one unused (or never-yet
         // reassigned) within a single accumulated fragment is expected, not a
         // defect. Suppress the per-binding lints for eval fragments.
-        self.record_scope_cleanup_effects();
+        self.prepare_scope_close();
         let scope_warnings = self.env.pop_scope_with_warnings();
         self.report_refused_lent_uses();
         if self.repl_fragment || self.is_stdlib_source {

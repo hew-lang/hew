@@ -48,6 +48,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  NEXTEST_SKIP_PORTABLE: "1"
 
 defaults:
   run:
@@ -104,12 +105,10 @@ jobs:
         with:
           cache-shared-key: native-tests
           cache-dependencies: "true"
-      # Linux x86-64 owns the portable syntax suite. The formatter tests
-      # below keep each platform's filesystem and line endings covered.
+      # The formatter tests below keep each platform's filesystem and line
+      # endings covered.
       - name: Build workspace tests
-        run: >-
-          make SHELL=bash nextest-archive NEXTEST_ARCHIVE=nextest.tar.zst
-          NEXTEST_WORKSPACE_EXCLUDE="hew-lexer hew-parser"
+        run: make SHELL=bash nextest-archive NEXTEST_ARCHIVE=nextest.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-${{ inputs.runner }}

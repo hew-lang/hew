@@ -7,7 +7,7 @@ hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:9: no
 hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:17: note: right branch binds `x` as `string`
  4 |         .A(x) | .B(x) => 1,
    |                 ^^^^^
-hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:2:1: warning: function `f` is never called
+hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:2:1: warning[dead_code]: function `f` is never called
  2 | fn f(e: E) -> i64 {
    | ^^^^^^^^^^^^^^^^^^^
   = help: if this is intentional, prefix with underscore: `_f`

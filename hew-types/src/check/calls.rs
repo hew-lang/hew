@@ -3334,6 +3334,25 @@ impl Checker {
         }) {
             return Ty::Error;
         }
+        // Generic calls can reach the ordinary call path with a dotted
+        // callee. Look for the leaf among that module's exports, exactly
+        // as for a dot call without explicit type arguments.
+        if let Some((Expr::FieldAccess { object, field }, _)) = callee.expr() {
+            if let Expr::Ident(module) = &object.0 {
+                if self.module_binding_in_current_file(*module) {
+                    let method = field.0.name.as_str();
+                    let similar = self.similar_module_members(module.name.as_str(), method);
+                    self.report_error_with_suggestions_at(
+                        TypeErrorKind::PathMemberNotFound,
+                        span,
+                        Some(&field.1),
+                        format!("no function `{method}` in module `{module}`"),
+                        similar,
+                    );
+                    return Ty::Error;
+                }
+            }
+        }
         // An import binding published into ANOTHER file's namespace is a key
         // this file cannot write, so it is never a fix. Its declaration is
         // still offered, which is what names the module to import.

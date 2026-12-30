@@ -42,6 +42,11 @@ pub(crate) enum Point {
     /// A set member's `init` returned; its start is about to ask for
     /// publication.
     MemberBuilt,
+    /// A set member's start was refused publication and has not yet stopped
+    /// the member it built.
+    StartRefused,
+    /// This supervisor's turn took its held stop and has not yet begun it.
+    HeldStopTaken,
     /// This supervisor's teardown took a nested role's slot and has not yet
     /// claimed the nested supervisor's teardown.
     NestedSlotTaken,

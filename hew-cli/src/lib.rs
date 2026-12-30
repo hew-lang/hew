@@ -1583,6 +1583,12 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
         ));
     }
 
+    if a.split_debug && !target.is_wasm() {
+        if let Err(error) = link::validate_split_debug(&target) {
+            return failure::report(&error);
+        }
+    }
+
     let output_path = resolve_output(
         Artifact::Binary,
         input,
@@ -2742,6 +2748,7 @@ fn check_source(
     });
     if repairable > 0 {
         let fixes = if repairable == 1 { "fix" } else { "fixes" };
+        let input = hew_pkg::cli::shell_word(&input);
         hew_compile::errln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
     }
     if exit_code != 0 {
@@ -3481,7 +3488,14 @@ fn cmd_version(args: args::VersionArgs) {
 fn cmd_env(args: args::EnvArgs) {
     if args.link_args {
         match link::host_link_args() {
-            Ok(link_args) => println!("{}", link_args.join(" ")),
+            Ok(link_args) => println!(
+                "{}",
+                link_args
+                    .iter()
+                    .map(|arg| hew_pkg::cli::shell_word(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
             Err(error) => {
                 eprintln!("hew: {error}");
                 std::process::exit(1);

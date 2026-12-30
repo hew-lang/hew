@@ -962,8 +962,10 @@ impl Parser<'_> {
     /// marker of an extern signature, which the extern block reads (and
     /// refuses in its retired `..` spelling).
     fn at_param_list_end(&self, context: TypeParseContext) -> bool {
+        // A body cannot start a parameter. Let the caller diagnose the
+        // missing closing parenthesis without first requesting a name.
         self.at_end()
-            || self.peek() == Some(&Token::RightParen)
+            || matches!(self.peek(), Some(Token::RightParen | Token::LeftBrace))
             || (context == TypeParseContext::ExternSignature && self.peek() == Some(&Token::DotDot))
     }
 

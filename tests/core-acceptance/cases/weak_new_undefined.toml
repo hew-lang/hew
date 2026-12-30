@@ -9,4 +9,4 @@ kind = "check"
 [[case.expected.diagnostics]]
 code = "E_UNDEFINED_FUNCTION"
 line = 2
-column = 13
+column = 18

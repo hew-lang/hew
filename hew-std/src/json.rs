@@ -11,16 +11,19 @@ mod checked;
 
 use base64::Engine as _;
 use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
+use hew_codec::json_value::{
+    parse as parse_json, to_string as stringify_json, JsonArray, JsonObject, JsonStr, JsonValue,
+};
 use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
 
-/// Opaque wrapper around a [`serde_json::Value`].
+/// Opaque wrapper around a copy-on-write [`JsonValue`].
 ///
 /// Returned by [`hew_json_parse`], [`hew_json_get_field`],
 /// [`hew_json_array_get`], and [`hew_json_object_keys`].
 /// Must be freed with [`hew_json_free`].
 #[derive(Debug)]
 pub struct HewJsonValue {
-    inner: serde_json::Value,
+    inner: JsonValue,
 }
 
 /// Visit the canonical payload of a JSON value without copying or mutating it.
@@ -40,7 +43,9 @@ pub unsafe extern "C" fn hew_managed_visit_json(
     // SAFETY: the borrowed tree and visitor remain live throughout traversal.
     unsafe {
         crate::managed_tree::tree(visitor, core::ptr::from_ref(value).cast(), false, |copy| {
-            hew_codec::managed_tree::json_payload_bytes(&value.inner, copy)
+            value
+                .inner
+                .payload_bytes(copy)
                 .ok_or(hew_cabi::managed::HEAP_EXCEEDED)
         })
     }
@@ -54,11 +59,10 @@ mod managed_tests {
 
     #[test]
     fn managed_json_capacity_and_copy_plan_match_actual_clone() {
-        let mut text = String::with_capacity(64);
-        text.push_str("hew");
         let mut values = Vec::with_capacity(8);
-        values.push(serde_json::Value::String(text));
-        let value = boxed_value(serde_json::Value::Array(values));
+        values.push(JsonValue::String(JsonStr::new("hew")));
+        let array = JsonArray::from_vec(values, 8);
+        let value = boxed_value(JsonValue::Array(array));
         // SAFETY: both handle slots and all visitors remain live until free.
         unsafe {
             let mut retained = Capture::default();
@@ -69,7 +73,7 @@ mod managed_tests {
                 ),
                 0
             );
-            assert_eq!(retained.entries, vec![(value as usize, 12 + 8 * 12 + 64)]);
+            assert_eq!(retained.entries, vec![(value as usize, 12 + 8 * 12 + 3)]);
 
             let mut plan = Capture::default();
             assert_eq!(
@@ -103,7 +107,7 @@ mod managed_tests {
                 ),
                 HEAP_EXCEEDED
             );
-            assert_eq!((*value).inner, serde_json::json!(["hew"]));
+            assert_eq!((*value).inner.as_array().unwrap()[0].as_str(), Some("hew"));
             hew_json_free(copy);
             hew_json_free(value);
         }
@@ -112,14 +116,14 @@ mod managed_tests {
 
 #[cfg(test)]
 std::thread_local! {
-    /// Test-only oracle for live outer `HewJsonValue` boxes. Nested serde
+    /// Test-only oracle for live outer `HewJsonValue` boxes. Nested JSON
     /// values move into their parent tree and therefore carry no second outer
     /// wrapper allocation.
     static LIVE_JSON_VALUE_BOXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Wrap a [`serde_json::Value`] into a heap-allocated [`HewJsonValue`].
-fn boxed_value(v: serde_json::Value) -> *mut HewJsonValue {
+/// Wrap a [`JsonValue`] into a heap-allocated [`HewJsonValue`].
+fn boxed_value(v: JsonValue) -> *mut HewJsonValue {
     #[cfg(test)]
     LIVE_JSON_VALUE_BOXES.with(|live| live.set(live.get() + 1));
     Box::into_raw(Box::new(HewJsonValue { inner: v }))
@@ -190,7 +194,7 @@ pub unsafe extern "C" fn hew_json_clone(val: *const HewJsonValue) -> *mut HewJso
     let Some(value) = (unsafe { val.as_ref() }) else {
         return std::ptr::null_mut();
     };
-    boxed_value(value.inner.clone())
+    boxed_value(value.inner.compact_share())
 }
 
 /// Compare JSON values by serde's format-specific value equality.
@@ -224,7 +228,7 @@ pub unsafe extern "C" fn hew_json_eq(lhs: *const HewJsonValue, rhs: *const HewJs
 pub unsafe extern "C" fn hew_json_parse(json_str: *const HewString) -> *mut HewJsonValue {
     // SAFETY: the caller borrows a live managed string or canonical empty handle.
     let s = unsafe { string_as_str(json_str) };
-    match serde_json::from_str::<serde_json::Value>(s) {
+    match parse_json(s) {
         Ok(val) => {
             clear_parse_last_error();
             boxed_value(val)
@@ -267,7 +271,7 @@ pub unsafe extern "C" fn hew_json_stringify(val: *const HewJsonValue) -> *mut He
     }
     // SAFETY: val is a valid HewJsonValue pointer per caller contract.
     let v = unsafe { &*val };
-    stringify_result_to_string(serde_json::to_string(&v.inner))
+    stringify_result_to_string(stringify_json(&v.inner))
 }
 
 /// Return the type tag of a [`HewJsonValue`].
@@ -286,18 +290,18 @@ pub unsafe extern "C" fn hew_json_type(val: *const HewJsonValue) -> i32 {
     // SAFETY: val is a valid HewJsonValue pointer per caller contract.
     let v = unsafe { &*val };
     match &v.inner {
-        serde_json::Value::Null => 0,
-        serde_json::Value::Bool(_) => 1,
-        serde_json::Value::Number(n) => {
+        JsonValue::Null => 0,
+        JsonValue::Bool(_) => 1,
+        JsonValue::Number(n) => {
             if n.is_i64() || n.is_u64() {
                 2
             } else {
                 3
             }
         }
-        serde_json::Value::String(_) => 4,
-        serde_json::Value::Array(_) => 5,
-        serde_json::Value::Object(_) => 6,
+        JsonValue::String(_) => 4,
+        JsonValue::Array(_) => 5,
+        JsonValue::Object(_) => 6,
     }
 }
 
@@ -372,8 +376,8 @@ pub unsafe extern "C" fn hew_json_int_status(val: *const HewJsonValue) -> i32 {
     // SAFETY: val is a valid HewJsonValue pointer per caller contract.
     let v = unsafe { &*val };
     match &v.inner {
-        serde_json::Value::Number(n) if n.is_i64() => 1,
-        serde_json::Value::Number(n) if n.is_u64() => 0,
+        JsonValue::Number(n) if n.is_i64() => 1,
+        JsonValue::Number(n) if n.is_u64() => 0,
         _ => -1,
     }
 }
@@ -400,16 +404,17 @@ pub unsafe extern "C" fn hew_json_unrepresentable_int_count(val: *const HewJsonV
     count_unrepresentable_ints(&v.inner)
 }
 
-fn count_unrepresentable_ints(value: &serde_json::Value) -> i64 {
+fn count_unrepresentable_ints(value: &JsonValue) -> i64 {
     match value {
-        serde_json::Value::Number(n) => i64::from(!n.is_i64() && n.is_u64()),
-        serde_json::Value::Array(items) => items
+        JsonValue::Number(n) => i64::from(!n.is_i64() && n.is_u64()),
+        JsonValue::Array(items) => items
+            .as_slice()
             .iter()
             .map(count_unrepresentable_ints)
             .fold(0i64, i64::saturating_add),
-        serde_json::Value::Object(fields) => fields
-            .values()
-            .map(count_unrepresentable_ints)
+        JsonValue::Object(fields) => fields
+            .iter()
+            .map(|(_, value)| count_unrepresentable_ints(value))
             .fold(0i64, i64::saturating_add),
         _ => 0,
     }
@@ -535,7 +540,7 @@ pub unsafe extern "C" fn hew_json_get_field(
     // SAFETY: val is a valid HewJsonValue pointer per caller contract.
     let v = unsafe { &*val };
     match v.inner.get(key_str) {
-        Some(field) => boxed_value(field.clone()),
+        Some(field) => boxed_value(field.compact_share()),
         None => std::ptr::null_mut(),
     }
 }
@@ -589,7 +594,7 @@ pub unsafe extern "C" fn hew_json_array_get(
         reason = "C ABI: negative values checked before cast"
     )]
     match v.inner.as_array().and_then(|arr| arr.get(index as usize)) {
-        Some(elem) => boxed_value(elem.clone()),
+        Some(elem) => boxed_value(elem.compact_share()),
         None => std::ptr::null_mut(),
     }
 }
@@ -612,11 +617,10 @@ pub unsafe extern "C" fn hew_json_object_keys(val: *const HewJsonValue) -> *mut 
     let v = unsafe { &*val };
     match v.inner.as_object() {
         Some(obj) => {
-            let keys: Vec<serde_json::Value> = obj
-                .keys()
-                .map(|k| serde_json::Value::String(k.clone()))
-                .collect();
-            boxed_value(serde_json::Value::Array(keys))
+            let mut keys = Vec::new();
+            keys.reserve_exact(obj.len());
+            keys.extend(obj.iter().map(|(k, _)| JsonValue::String(k.clone())));
+            boxed_value(JsonValue::Array(JsonArray::from_compact_vec(keys)))
         }
         None => std::ptr::null_mut(),
     }
@@ -662,7 +666,7 @@ pub unsafe extern "C" fn hew_json_string_free(s: *mut HewString) {
 /// Must be freed with [`hew_json_free`].
 #[must_use]
 pub extern "C" fn hew_json_object_new() -> *mut HewJsonValue {
-    boxed_value(serde_json::Value::Object(serde_json::Map::new()))
+    boxed_value(JsonValue::Object(JsonObject::empty()))
 }
 
 /// Set a boolean field on a JSON object.
@@ -889,7 +893,7 @@ pub unsafe extern "C" fn hew_json_object_set(
 /// Must be freed with [`hew_json_free`].
 #[must_use]
 pub extern "C" fn hew_json_array_new() -> *mut HewJsonValue {
-    boxed_value(serde_json::Value::Array(Vec::new()))
+    boxed_value(JsonValue::Array(JsonArray::empty()))
 }
 
 /// Push a boolean onto a JSON array.
@@ -1020,19 +1024,19 @@ pub unsafe extern "C" fn hew_json_array_push(arr: *mut HewJsonValue, val: *mut H
 /// `val` is interpreted as C boolean: 0 = false, non-zero = true.
 #[must_use]
 pub extern "C" fn hew_json_from_bool(val: i32) -> *mut HewJsonValue {
-    boxed_value(serde_json::Value::Bool(val != 0))
+    boxed_value(JsonValue::Bool(val != 0))
 }
 
 /// Create a [`HewJsonValue`] containing an integer.
 #[must_use]
 pub extern "C" fn hew_json_from_int(val: i64) -> *mut HewJsonValue {
-    boxed_value(serde_json::Value::Number(serde_json::Number::from(val)))
+    boxed_value(JsonValue::Number(serde_json::Number::from(val)))
 }
 
 /// Create a [`HewJsonValue`] containing an exact unsigned integer.
 #[must_use]
 pub extern "C" fn hew_json_from_u64(val: u64) -> *mut HewJsonValue {
-    boxed_value(serde_json::Value::Number(serde_json::Number::from(val)))
+    boxed_value(JsonValue::Number(serde_json::Number::from(val)))
 }
 
 /// Create a [`HewJsonValue`] containing a float.
@@ -1041,7 +1045,7 @@ pub extern "C" fn hew_json_from_u64(val: u64) -> *mut HewJsonValue {
 #[must_use]
 pub extern "C" fn hew_json_from_float(val: f64) -> *mut HewJsonValue {
     match serde_json::Number::from_f64(val) {
-        Some(n) => boxed_value(serde_json::Value::Number(n)),
+        Some(n) => boxed_value(JsonValue::Number(n)),
         None => std::ptr::null_mut(),
     }
 }
@@ -1056,14 +1060,14 @@ pub extern "C" fn hew_json_from_float(val: f64) -> *mut HewJsonValue {
 #[must_use]
 pub unsafe extern "C" fn hew_json_from_string(val: *const HewString) -> *mut HewJsonValue {
     // SAFETY: val is a live managed string handle (null means empty) per caller contract.
-    let s = unsafe { string_as_str(val) }.to_owned();
-    boxed_value(serde_json::Value::String(s))
+    let s = JsonStr::new(unsafe { string_as_str(val) });
+    boxed_value(JsonValue::String(s))
 }
 
 /// Create a [`HewJsonValue`] containing null.
 #[must_use]
 pub extern "C" fn hew_json_from_null() -> *mut HewJsonValue {
-    boxed_value(serde_json::Value::Null)
+    boxed_value(JsonValue::Null)
 }
 
 #[cfg(test)]
@@ -2504,31 +2508,33 @@ pub(crate) mod tests {
         // SAFETY: every handle below is allocated by boxed_value and freed once
         // by hew_json_free in the same scope.
         unsafe {
-            let null_val = boxed_value(serde_json::Value::Null);
+            let null_val = boxed_value(JsonValue::Null);
             assert_eq!(hew_json_type(null_val), 0);
             hew_json_free(null_val);
 
-            let bool_val = boxed_value(serde_json::Value::Bool(true));
+            let bool_val = boxed_value(JsonValue::Bool(true));
             assert_eq!(hew_json_type(bool_val), 1);
             hew_json_free(bool_val);
 
-            let int_val = boxed_value(serde_json::json!(42));
+            let int_val = boxed_value(JsonValue::from(42i64));
             assert_eq!(hew_json_type(int_val), 2);
             hew_json_free(int_val);
 
-            let float_val = boxed_value(serde_json::json!(3.25));
+            let float_val = boxed_value(JsonValue::Number(
+                serde_json::Number::from_f64(3.25).expect("finite float"),
+            ));
             assert_eq!(hew_json_type(float_val), 3);
             hew_json_free(float_val);
 
-            let string_val = boxed_value(serde_json::Value::String("hew".to_owned()));
+            let string_val = boxed_value(JsonValue::String(JsonStr::new("hew")));
             assert_eq!(hew_json_type(string_val), 4);
             hew_json_free(string_val);
 
-            let array_val = boxed_value(serde_json::Value::Array(Vec::new()));
+            let array_val = boxed_value(JsonValue::Array(JsonArray::empty()));
             assert_eq!(hew_json_type(array_val), 5);
             hew_json_free(array_val);
 
-            let object_val = boxed_value(serde_json::Value::Object(serde_json::Map::new()));
+            let object_val = boxed_value(JsonValue::Object(JsonObject::empty()));
             assert_eq!(hew_json_type(object_val), 6);
             hew_json_free(object_val);
         }

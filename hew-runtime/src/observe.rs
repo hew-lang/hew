@@ -723,13 +723,17 @@ pub fn scheduler_unparks_total() -> u64 {
     SCHEDULER_UNPARKS_TOTAL.load(Ordering::Relaxed)
 }
 
+pub(crate) fn coroutine_suspends() -> u64 {
+    COROUTINES_SUSPENDS_TOTAL.load(Ordering::Relaxed)
+}
+
 #[must_use]
 pub fn coroutine_snapshot() -> CoroutineSnapshot {
     CoroutineSnapshot {
         live: COROUTINES_LIVE.load(Ordering::Relaxed),
         suspended: COROUTINES_SUSPENDED.load(Ordering::Relaxed),
         resumes_total: COROUTINES_RESUMES_TOTAL.load(Ordering::Relaxed),
-        suspends_total: COROUTINES_SUSPENDS_TOTAL.load(Ordering::Relaxed),
+        suspends_total: coroutine_suspends(),
         frame_bytes_live: COROUTINES_FRAME_BYTES_LIVE.load(Ordering::Relaxed),
     }
 }

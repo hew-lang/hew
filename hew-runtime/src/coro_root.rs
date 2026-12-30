@@ -267,6 +267,7 @@ unsafe fn drive_root(
     let main = unsafe { crate::program_end::MainRoot::enter(token, readiness) };
     // The root body runs on a pooled stack, as scheduler turns do.
     let mut frame = root_segment(state, main, readiness, || {
+        let _turn_code = crate::turn_poll::TurnCode::open(None);
         // SAFETY: caller supplies the generated adapter and correctly typed slots.
         unsafe { start(arguments, result_out, fault_out, state) }
     });
@@ -320,7 +321,7 @@ fn root_segment<R>(
     let yields = crate::driver::active();
     let mut result = None;
     let mut turn = if yields {
-        crate::fiber::run_turn(|| result = Some(body()))
+        crate::fiber::run_turn(|_| result = Some(body()))
     } else {
         crate::fiber::run_waiting_turn(|| result = Some(body()))
     };

@@ -623,11 +623,8 @@ fn start<'a, F: FnOnce() + 'a>(body: F, yields: bool) -> Turn<'a> {
     drive(stack, unsafe { &raw mut (*run).header }, Some(start))
 }
 
-/// Run a scheduler turn on a pooled stack. A poll inside it may [`park`]
-/// the turn, which returns it here to be resumed later on this thread.
-///
-/// A panic in `body` unwinds out of whichever call drove the run last.
-pub(crate) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+/// The switch behind [`super::run_turn`].
+pub(super) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
     start(body, true)
 }
 

@@ -144,11 +144,13 @@ impl ValueMethods for Value {
         let text = unsafe {
             hew_json_stringify(self)
         };
-        // Read immediately: the runtime clears this slot on successful encoding.
-        let reason = unsafe {
-            hew_json_last_error()
-        };
-        if !reason.is_empty() { .Err(EncodeError.Invalid(reason)) } else { .Ok(text) }
+        if text.is_empty() {
+            .Err(EncodeError.Invalid(unsafe {
+                hew_json_last_error()
+            }))
+        } else {
+            .Ok(text)
+        }
     }
     fn get_bool(self) -> bool fails AccessError {
         require_kind(self.type_of(), Kind.Bool)?;
@@ -259,13 +261,12 @@ pub fn parse(text: string) -> Result<Value, ParseError> {
     let value = unsafe {
         hew_json_parse(text)
     };
-    let reason = unsafe {
-        hew_json_last_error()
-    };
     if unsafe {
         hew_json_type(value)
     } < 0 {
-        .Err(ParseError.Invalid(reason))
+        .Err(ParseError.Invalid(unsafe {
+            hew_json_last_error()
+        }))
     } else {
         .Ok(value)
     }

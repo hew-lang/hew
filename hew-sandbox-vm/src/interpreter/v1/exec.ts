@@ -1613,8 +1613,8 @@ class ExecutorV1 {
     if (value.kind === "generator") this.generatorFor(value).managedType = type;
     if (value.kind === "encoding") {
       value.prepareMutation = budget
-        ? (replacement, detached) =>
-            budget.checkMutation(value, replacement, detached)
+        ? (replacement, detached, consumed) =>
+            budget.checkMutation(value, replacement, detached, consumed)
         : undefined;
     } else if (value.kind === "string") {
       value.prepareGrowth = budget

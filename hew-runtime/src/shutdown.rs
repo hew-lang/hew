@@ -358,6 +358,11 @@ fn child_exit_awaited() -> bool {
 /// turn, so a scan that found nothing holds only if none of that happened
 /// while it looked.
 pub(crate) fn can_progress() -> bool {
+    // A source found needs no count. Adding the counts up is most of a scan's
+    // cost, and a program with an actor at work asks each time `main` waits.
+    if has_wake_source() {
+        return true;
+    }
     let opening = turns_moved();
     // The sources are read after the opening count.
     fence(Ordering::Acquire);
@@ -378,7 +383,7 @@ pub(crate) fn turns_moved() -> u64 {
     scheduler::TASKS_SPAWNED
         .load(Ordering::Relaxed)
         .wrapping_add(crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Acquire))
-        .wrapping_add(crate::observe::coroutine_snapshot().suspends_total)
+        .wrapping_add(crate::observe::coroutine_suspends())
         .wrapping_add(crate::program_end::WAITER_MOVES.load(Ordering::Acquire))
 }
 

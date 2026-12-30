@@ -1110,6 +1110,14 @@ pub unsafe extern "C" fn hew_string_repeat(s: *const HewString, count: i64) -> *
         .unwrap_or_else(|| std::process::abort())
 }
 
+/// Whether the running code's account has room for `len` bytes of new text.
+/// Text of one byte is one ASCII character, which is shared and free.
+fn new_text_fits(len: usize) -> bool {
+    len <= 1
+        || crate::owned_value_budget::current_owner()
+            .is_none_or(|owner| owner.reserve_new(len as u64).is_ok())
+}
+
 /// Compiler-facing `string.repeat`. A length that does not fit in memory, or
 /// in a bounded actor's budget, sets `out_status` to `HEAP_EXCEEDED` and
 /// returns null before anything is allocated, so the caller faults instead of
@@ -1133,10 +1141,8 @@ pub unsafe extern "C" fn hew_string_repeat_checked(
     // A count past the address space, as on wasm32, cannot fit either.
     let count = usize::try_from(count).unwrap_or(usize::MAX);
     // SAFETY: `s` is null or a live managed handle.
-    let admitted = unsafe { hew_cabi::string::string_repeat_len(s, count) }.is_some_and(|len| {
-        crate::owned_value_budget::current_owner()
-            .is_none_or(|owner| owner.reserve_new(len as u64).is_ok())
-    });
+    let admitted =
+        unsafe { hew_cabi::string::string_repeat_len(s, count) }.is_some_and(new_text_fits);
     let repeated = if admitted {
         // SAFETY: `s` is null or a live managed handle.
         unsafe { hew_cabi::string::string_try_repeat(s, count) }
@@ -1181,10 +1187,8 @@ pub unsafe extern "C" fn hew_string_pad_checked(
         return unsafe { share_string(s) };
     }
     // SAFETY: `s` is null or a live managed handle.
-    let admitted = unsafe { hew_cabi::string::string_pad_len(s, width, pad) }.is_some_and(|len| {
-        crate::owned_value_budget::current_owner()
-            .is_none_or(|owner| owner.reserve_new(len as u64).is_ok())
-    });
+    let admitted =
+        unsafe { hew_cabi::string::string_pad_len(s, width, pad) }.is_some_and(new_text_fits);
     let padded = if admitted {
         // SAFETY: `s` is null or a live managed handle narrower than `width`.
         unsafe { hew_cabi::string::string_try_pad(s, width, pad, left) }

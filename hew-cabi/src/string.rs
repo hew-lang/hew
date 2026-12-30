@@ -596,6 +596,11 @@ pub unsafe fn string_try_repeat(value: *const HewString, count: usize) -> Option
     if len == 0 {
         return Some(core::ptr::null_mut());
     }
+    if len == bytes.len() {
+        if let Some(shared) = string_shared(bytes) {
+            return Some(shared);
+        }
+    }
     // SAFETY: the caller retains the live handle.
     let scalar_len = unsafe { string_scalar_len(value) }.checked_mul(count)?;
     let indexed = scalar_len != len;
@@ -670,6 +675,11 @@ pub unsafe fn string_try_pad(
     let mut unit = [0u8; 4];
     let unit = pad.encode_utf8(&mut unit).as_bytes();
     let padding = len - bytes.len();
+    if bytes.is_empty() && width == 1 {
+        if let Some(shared) = string_shared(unit) {
+            return Some(shared);
+        }
+    }
     let indexed = width != len;
     let allocation =
         crate::mem::buf_try_alloc(try_allocation_size(len, indexed)?).cast::<HewStringHeader>();

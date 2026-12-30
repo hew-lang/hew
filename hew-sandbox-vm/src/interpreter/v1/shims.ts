@@ -83,6 +83,16 @@ const MAX_STRING_LENGTH = 2 ** 29 - 24;
 const NATIVE_MAX_BYTES = (1n << 63n) - 1n;
 
 /**
+ * Fault an actor whose budget cannot take `bytes` of new text. Text of one
+ * byte is one ASCII character, which is shared and free.
+ */
+function requireRoom(host: ShimHost, bytes: bigint): void {
+  const room = host.actorHeadroom?.();
+  if (room !== undefined && bytes > 1n && bytes > room)
+    throw new HeapExceeded();
+}
+
+/**
  * Repeat text. A length native always refuses faults the actor with
  * `HeapExceeded`, as does one a `#[max_heap]` actor cannot hold when its
  * budget is the smaller limit. The run's allocation budget is a browser
@@ -99,8 +109,7 @@ function repeated(
   if (bytes > NATIVE_MAX_BYTES) throw new HeapExceeded();
   // An actor that cannot hold the result faults alone, as natively; only a
   // result it can hold is charged against the run's budget.
-  const room = host.actorHeadroom?.();
-  if (room !== undefined && bytes > room) throw new HeapExceeded();
+  requireRoom(host, bytes);
   const length = source.value.length * Number(count);
   chargeAllocation(length);
   if (length > MAX_STRING_LENGTH) chargeAllocation(Number.POSITIVE_INFINITY);
@@ -119,8 +128,7 @@ function padded(host: ShimHost, args: VmValue[], left: boolean): VmValue {
   const unit = indexed(args, 2);
   const bytes = BigInt(unit.byteLength) * missing + BigInt(source.byteLength);
   if (bytes > NATIVE_MAX_BYTES) throw new HeapExceeded();
-  const room = host.actorHeadroom?.();
-  if (room !== undefined && bytes > room) throw new HeapExceeded();
+  requireRoom(host, bytes);
   const length = unit.value.length * Number(missing) + source.value.length;
   chargeAllocation(length);
   if (length > MAX_STRING_LENGTH) chargeAllocation(Number.POSITIVE_INFINITY);

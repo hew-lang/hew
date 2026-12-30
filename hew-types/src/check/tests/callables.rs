@@ -1359,7 +1359,7 @@ fn inferred_identity_refusals_name_the_concrete_value_type() {
         ));
         assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
         assert!(
-            output.errors[0].message.contains("E_IS_VALUE_TYPE")
+            output.errors[0].kind == TypeErrorKind::IsValueType
                 && output.errors[0].message.contains(name),
             "{:?}",
             output.errors
@@ -1519,10 +1519,10 @@ fn intrinsic_function_values_preserve_bounds_parameter_modes_and_effects() {
 fn extern_function_values_require_the_same_unsafe_authority_as_calls() {
     let output = check_source("extern \"C\" { fn foreign_number() -> i64; } fn main() { let read: fn() -> i64 = foreign_number; }");
     assert!(
-        output.errors.iter().any(
-            |error| matches!(error.kind, TypeErrorKind::InvalidOperation)
-                && error.message.contains("requires `unsafe")
-        ),
+        output.errors.iter().any(|error| matches!(
+            error.kind,
+            TypeErrorKind::UnsafeOperationRequiresBlock { .. }
+        )),
         "{:#?}",
         output.errors
     );

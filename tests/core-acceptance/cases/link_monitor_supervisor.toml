@@ -7,32 +7,32 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 28
 column = 25
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 29
 column = 22
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 30
 column = 16
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 32
 column = 21
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 35
 column = 17
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 39
 column = 17
 

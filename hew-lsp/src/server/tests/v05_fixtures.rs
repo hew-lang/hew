@@ -405,13 +405,13 @@ fn v05_is_operator_rhs_type_pattern_lsp_surfaces_are_correct() {
     assert!(
         errors
             .iter()
-            .all(|error| error.message.contains("E_IS_VALUE_TYPE")),
+            .all(|error| error.kind == hew_types::error::TypeErrorKind::IsValueType),
         "the `is` RHS source should carry only the value-type rejection; got {errors:?}"
     );
     assert!(
         errors
             .iter()
-            .any(|error| error.message.contains("E_IS_VALUE_TYPE")),
+            .any(|error| error.kind == hew_types::error::TypeErrorKind::IsValueType),
         "`value is Payload` must be rejected: an enum has no identity to compare"
     );
 

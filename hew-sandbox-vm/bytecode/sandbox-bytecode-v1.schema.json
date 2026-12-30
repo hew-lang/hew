@@ -5576,6 +5576,26 @@
               "type": "null"
             },
             "family": {
+              "const": "StringSliceRangeStartsWith"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "StringSliceRangeEquals"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
               "const": "StringAppend"
             }
           }

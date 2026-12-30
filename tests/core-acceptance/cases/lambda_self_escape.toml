@@ -1,12 +1,12 @@
 [[case]]
 id = "lambda_self_escape"
-intent = "Reject fixture: E_LAMBDA_SELF_ESCAPE An actor lambda body must not return an actor handle (actor handle escape)."
+intent = "A lambda actor cannot return an actor handle, even one created in its body."
 source = "../vertical-slice/reject/lambda_self_escape.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "E_CLOSURE_MOVE_REQUIRED"
-line = 14
-column = 9
+code = "E_LAMBDA_SELF_ESCAPE"
+line = 3
+column = 18

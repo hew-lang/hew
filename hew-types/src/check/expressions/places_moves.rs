@@ -44,10 +44,10 @@ impl Checker {
         let blocker = blocker.concrete_text();
         let resolved = self.subst.resolve(elem_ty).materialize_literal_defaults();
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::ElementNoCopy,
             span,
             format!(
-                "E_ELEMENT_NO_COPY: spreading a `Vec<{elem}>` copies each element into the \
+                "spreading a `Vec<{elem}>` copies each element into the \
                  new vector, but {blocker} has no copy operation; use an owning removal such \
                  as `pop()` to move the elements out instead",
                 elem = resolved.user_facing()
@@ -205,7 +205,7 @@ impl Checker {
         let Some((root, path)) = self.expr_place(expr) else {
             return;
         };
-        if self.reject_prepared_input_change(root, &path, span, TypeErrorKind::OwnMutateBorrowed)
+        if self.reject_prepared_input_change(root, &path, span)
             || !self.tracks_place_transfer(root, &path)
             || !self.tracks_partial_transfer(root, &path)
         {
@@ -394,7 +394,7 @@ impl Checker {
                                 )
                             })
                     {
-                        self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, &parent.1,
+                        self.report_error_with_suggestions(TypeErrorKind::MutabilityError, &parent.1,
                             "range bounds are read-only; replace the whole range to change its bounds".into(),
                             vec!["construct a new range with `start..end` or `start..=end`".into()]);
                         return;
@@ -619,13 +619,7 @@ impl Checker {
         span: &Span,
     ) {
         if self.place_base_depth == 0 {
-            self.reject_prepared_input_access(
-                root,
-                path,
-                span,
-                TypeErrorKind::InvalidOperation,
-                true,
-            );
+            self.reject_prepared_input_access(root, path, span, true);
         }
         self.env
             .note_place_use(root, path, span, self.place_base_depth > 0);

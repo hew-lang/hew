@@ -1837,11 +1837,11 @@ impl Checker {
             );
             if let Err(unidentified) = pushed {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     span,
                     format!(
                         "trait method `{unidentified}` has no declaration identity, so \
-                         `{}` cannot dispatch it",
+                         `{}` cannot dispatch it. Report this compiler bug",
                         Ty::TraitObject {
                             traits: traits.to_vec()
                         }
@@ -1851,8 +1851,8 @@ impl Checker {
                 return None;
             }
         }
-        if let Err(message) = self.record_trait_object_layout(traits, closure, &layout) {
-            self.report_error(TypeErrorKind::InvalidOperation, span, message);
+        if let Err((kind, message)) = self.record_trait_object_layout(traits, closure, &layout) {
+            self.report_error(kind, span, message);
             return None;
         }
         Some(layout)
@@ -2164,11 +2164,9 @@ impl Checker {
     /// supported; the parameter lets widening extend without re-threading
     /// callers).
     ///
-    /// Not yet wired into machine instantiation resolution; tests call it.
-    #[allow(
-        dead_code,
-        reason = "not yet wired into machine instantiation; exercised by tests"
-    )]
+    /// No source instantiation reaches this helper yet. Revisit the internal
+    /// diagnostics when the checker starts accepting machine const arguments.
+    #[allow(dead_code, reason = "not yet wired into machine instantiation")]
     pub(super) fn validate_const_param_arg(
         &mut self,
         arg: &Spanned<Expr>,
@@ -2192,10 +2190,10 @@ impl Checker {
                 | super::const_eval::ConstEvalError::OutOfRange,
             ) => {
                 self.errors.push(crate::error::TypeError::new(
-                    crate::error::TypeErrorKind::InvalidOperation,
+                    crate::error::TypeErrorKind::CheckerInvariant,
                     arg.1.clone(),
                     format!(
-                        "const argument for `{}` overflows usize or uses a negative value",
+                        "const argument for `{}` overflows usize or uses a negative value. Report this compiler bug",
                         decl_param.name
                     ),
                 ));
@@ -2214,10 +2212,10 @@ impl Checker {
             }
             Err(super::const_eval::ConstEvalError::NotConstant) => {
                 self.errors.push(crate::error::TypeError::new(
-                    crate::error::TypeErrorKind::InvalidOperation,
+                    crate::error::TypeErrorKind::CheckerInvariant,
                     arg.1.clone(),
                     format!(
-                        "const argument for `{}` must be a compile-time integer expression",
+                        "const argument for `{}` must be a compile-time integer expression. Report this compiler bug",
                         decl_param.name
                     ),
                 ));

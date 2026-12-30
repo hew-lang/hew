@@ -2909,15 +2909,15 @@ mod tests {
         // SAFETY: FFI calls use a valid string HewVec and header-aware strings.
         unsafe {
             let mut v = hew_vec_new_str();
-            let a = hew_string("a");
-            let b = hew_string("b");
+            let a = hew_string("first");
+            let b = hew_string("second");
             hew_vec_push_str(&raw mut v, a);
             hew_vec_push_str(&raw mut v, b);
             release_string_element(a);
             release_string_element(b);
 
             let elem_b = vec_str_slot(v, 1);
-            assert_eq!(element_refcount(elem_b), 1, "sole owner of 'b' before pop");
+            assert_eq!(element_refcount(elem_b), 1, "sole owner before pop");
 
             let popped = hew_vec_pop_str(&raw mut v); // ownership transferred to caller
             assert_eq!(popped, elem_b, "pop hands back the vec's buffer");
@@ -2927,11 +2927,11 @@ mod tests {
                 1,
                 "pop transfers the owner without a retain or release: rc stays 1",
             );
-            assert_eq!(string_as_str(popped), "b");
+            assert_eq!(string_as_str(popped), "second");
             assert_eq!(hew_vec_len(v), 1);
             // Releasing the popped owner frees it; the vec no longer references it.
             release_string_element(popped.cast_mut());
-            // Freeing the vec releases the remaining element "a" exactly once.
+            // Freeing the vec releases the remaining element exactly once.
             hew_vec_free(v);
         }
     }

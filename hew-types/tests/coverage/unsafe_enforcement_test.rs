@@ -17,8 +17,10 @@ fn main() {
     let output = typecheck(source);
     assert!(
         output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
-                && error.message == "calling extern function `abs` requires `unsafe { ... }`"
+            matches!(
+                error.kind,
+                TypeErrorKind::UnsafeOperationRequiresBlock { .. }
+            ) && error.message.contains("`abs`")
         }),
         "expected explicit unsafe-call diagnostic, got: {:?}",
         output.errors

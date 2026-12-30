@@ -161,9 +161,9 @@ impl Checker {
         let Some(defers) = self.env.loop_edge_defers(label) else {
             self.errors.push(
                 TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     span.clone(),
-                    "cannot determine deferred move-state for this loop exit",
+                    "cannot determine deferred move-state for this loop exit. Report this compiler bug",
                 )
                 .with_suggestion(
                     "check that the loop label names an active enclosing loop".to_string(),
@@ -788,9 +788,10 @@ impl Checker {
                     args,
                 } if args.is_empty() => {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CheckerInvariant,
                         &iterable.1,
-                        "`for` over a Vec requires a resolved element type".to_string(),
+                        "`for` reached a Vec without an element type; report this compiler bug"
+                            .to_string(),
                     );
                     return Some(Ty::Error);
                 }
@@ -880,9 +881,9 @@ impl Checker {
         self.mark_body_suspends("stream iteration", &iterable.1);
         let Some(inner) = args.first() else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::InferenceFailed,
                 &iterable.1,
-                "`for` over a stream requires a resolved element type".to_string(),
+                "`for` over a stream requires a resolved element type; specify the type yielded by the stream".to_string(),
             );
             return Ty::Error;
         };
@@ -901,9 +902,9 @@ impl Checker {
             let resolved_inner = self.subst.resolve(inner);
             if resolved_inner.has_inference_var() {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::InferenceFailed,
                     &iterable.1,
-                    "`for` over a generator receive fn requires a resolved element type"
+                    "`for` over a generator receive fn requires a resolved element type; declare the yielded type"
                         .to_string(),
                 );
                 return Ty::Error;
@@ -1720,11 +1721,11 @@ impl Checker {
                     if resolved.as_option().is_none() && !matches!(resolved, Ty::Var(_) | Ty::Error)
                     {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::Mismatch { expected: "Option".into(), actual: resolved.user_facing().to_string() },
                             &pattern.1,
                             format!(
                                 "a required binding with `else` requires Option, found \
-                                 `{}`; handle Result errors explicitly",
+                                 `{}`; remove `else` for a plain value or match a Result explicitly",
                                 resolved.user_facing()
                             ),
                         );
@@ -2133,9 +2134,8 @@ impl Checker {
                                 .env
                                 .lookup_ref(*name)
                                 .is_some_and(crate::env::Binding::deferred_init);
-                            self.report_error(if actor_field { TypeErrorKind::InvalidOperation } else { TypeErrorKind::LocalConditionalInit }, span,
-                                format!("{}: `{name}` cannot receive its first value inside a loop or deferred body; initialize it before entering the body",
-                                    if actor_field { "E_ACTOR_FIELD_CONDITIONAL_INIT" } else { "E_LOCAL_CONDITIONAL_INIT" }));
+                            self.report_error(if actor_field { TypeErrorKind::ActorFieldConditionalInit } else { TypeErrorKind::LocalConditionalInit }, span,
+                                format!("`{name}` cannot receive its first value inside a loop or deferred body. Initialize it before entering the body"));
                         }
                     }
                 }
@@ -2166,9 +2166,9 @@ impl Checker {
                     Expr::Index { .. } => Some(AssignTargetKind::Index),
                     _ => {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::MutabilityError,
                             span,
-                            "invalid assignment target; expected identifier, field access, or \
+                            "invalid assignment target. Assign to a mutable identifier, field access or \
                              index"
                                 .to_string(),
                         );
@@ -2227,13 +2227,12 @@ impl Checker {
                                 .is_some_and(|td| td.kind == TypeDefKind::Record)
                         {
                             self.report_error(
-                                TypeErrorKind::InvalidOperation,
+                                TypeErrorKind::MutabilityError,
                                 span,
                                 format!(
                                     "cannot assign to field `{field}` of record `{name}` through \
-                                    an immutable binding; declare the binding mutable or use \
-                                    functional update syntax `{name} {{ {field}: <value>, ..old }}` \
-                                    instead",
+                                    an immutable binding; declare it with `var`, or build a new \
+                                    value with `{name} {{ {field}: <value>, ..old }}`",
                                     field = field.0
                                 ),
                             );
@@ -2295,12 +2294,7 @@ impl Checker {
                 };
                 if let Some((root, path)) = self.expr_place(&target.0) {
                     if path.is_empty() {
-                        self.reject_prepared_input_change(
-                            root,
-                            &path,
-                            span,
-                            TypeErrorKind::OwnMutateBorrowed,
-                        );
+                        self.reject_prepared_input_change(root, &path, span);
                     }
                 }
                 if let Some(name) = root_binding_name {
@@ -2704,9 +2698,9 @@ impl Checker {
                 if !self.env.register_defer(action) {
                     self.errors.push(
                         TypeError::new(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CheckerInvariant,
                             span.clone(),
-                            "cannot register defer without an active lexical scope",
+                            "cannot register defer without an active lexical scope. Report this compiler bug",
                         )
                         .with_suggestion(
                             "place the defer inside a function or block scope".to_string(),

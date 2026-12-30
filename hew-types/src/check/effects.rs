@@ -646,7 +646,7 @@ impl Checker {
         });
         let Some(ty) = ty else {
             self.report_error(
-                crate::error::TypeErrorKind::InvalidOperation,
+                crate::error::TypeErrorKind::CheckerInvariant,
                 span,
                 "select call input lacks its checked type".into(),
             );
@@ -676,13 +676,7 @@ impl Checker {
         let Some((root, path)) = self.expr_place(expr) else {
             return;
         };
-        self.reject_prepared_input_access(
-            root,
-            &path,
-            span,
-            crate::error::TypeErrorKind::InvalidOperation,
-            !exclusive,
-        );
+        self.reject_prepared_input_access(root, &path, span, !exclusive);
         let Some(binding) = self.env.lookup_ref(root) else {
             return;
         };
@@ -2141,12 +2135,11 @@ impl Checker {
                     "{subject} suspends via `{witness}`; `{slot}` never suspends, write `fn[suspends]`"
                 ),
                 ObligationSlot::Dyn { generator_next: true, target, .. } => format!(
-                    "E_DYN_SLOT_SUSPENDS: the generator can wait, so it cannot fill `Iterator::next` in `{target}`"
+                    "the generator can wait, so it cannot fill `Iterator::next` in `{target}`. Move the wait outside the generator or use it directly"
                 ),
                 ObligationSlot::Dyn { method, target, .. } => format!(
-                    "E_DYN_SLOT_SUSPENDS: {subject} suspends via `{witness}`, so it cannot fill \
-                     `{method}` in `{target}`; that trait method never suspends unless it is \
-                     declared `fn[suspends]`"
+                    "{subject} suspends via `{witness}`, so it cannot fill \
+                     `{method}` in `{target}`. Move the wait outside the method or declare the trait method `fn[suspends]`"
                 ),
             };
             for (key, source_module, witness) in failures {
@@ -2177,7 +2170,7 @@ impl Checker {
                         | ObligationSlot::Callable(_) => {
                             crate::error::TypeErrorKind::NowaitSuspends
                         }
-                        ObligationSlot::Dyn { .. } => crate::error::TypeErrorKind::InvalidOperation,
+                        ObligationSlot::Dyn { .. } => crate::error::TypeErrorKind::DynSlotSuspends,
                     },
                     key.start..key.end,
                     message.clone(),

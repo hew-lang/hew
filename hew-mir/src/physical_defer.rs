@@ -1,7 +1,7 @@
 //! Verify physical defer boundaries and fault park carriers.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use super::{
     apply_edge, storage, BlockId, CallableId, DeferId, DeferScopeId, FaultParkId, FaultState,
@@ -239,16 +239,16 @@ pub(super) fn edges(term: &PhysicalTerminator) -> Vec<&PhysicalEdge> {
 /// checked during physical module verification.
 pub(crate) struct ModuleCallContext<'a> {
     module: &'a PhysicalModule,
-    functions: OnceCell<BTreeMap<CallableId, &'a PhysicalFunction>>,
-    release_graph: OnceCell<IndexedReleaseGraph<'a>>,
+    functions: OnceLock<BTreeMap<CallableId, &'a PhysicalFunction>>,
+    release_graph: OnceLock<IndexedReleaseGraph<'a>>,
 }
 
 impl<'a> ModuleCallContext<'a> {
     pub(super) fn new(module: &'a PhysicalModule) -> Self {
         Self {
             module,
-            functions: OnceCell::new(),
-            release_graph: OnceCell::new(),
+            functions: OnceLock::new(),
+            release_graph: OnceLock::new(),
         }
     }
 

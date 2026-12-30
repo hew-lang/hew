@@ -189,7 +189,7 @@ fn trait_defaults_keep_their_body_effect_at_dynamic_and_static_calls() {
     let errors = check_source(source).errors;
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].message.contains("E_DYN_SLOT_SUSPENDS"),
+        errors[0].kind == crate::error::TypeErrorKind::DynSlotSuspends,
         "{errors:?}"
     );
     for valid in [
@@ -269,7 +269,7 @@ fn trait_default_resolves_sibling_calls_on_the_selected_receiver() {
     let errors = check_source(source).errors;
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].message.contains("E_DYN_SLOT_SUSPENDS"),
+        errors[0].kind == crate::error::TypeErrorKind::DynSlotSuspends,
         "{errors:?}"
     );
     assert_eq!(&source[errors[0].span.clone()], "Slow {}");

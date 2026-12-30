@@ -600,12 +600,10 @@ fn positional_record_payloads_cannot_hide_a_scoped_task() {
     )
     .expect("source refusal is a diagnostic");
     assert!(rejected.bytecode.is_none());
-    assert!(rejected.diagnostics.iter().any(|diagnostic| {
-        diagnostic.kind == "InvalidOperation"
-            && diagnostic
-                .message
-                .contains("a task handle cannot outlive its scope")
-    }));
+    assert!(rejected
+        .diagnostics
+        .iter()
+        .any(|diagnostic| { diagnostic.kind == "E_TASK_ESCAPE" }));
 }
 
 #[test]

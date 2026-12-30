@@ -1,0 +1,16 @@
+[[case]]
+id = "supervisor-restart-init-self-start-nested-terminate"
+intent = "A terminate of the root, after a stop of the root that waits with a nested supervisor's restart, cancels the replacement init waiting on a member start of that nested supervisor; every actor is released once and the unrecovered crash exits 1."
+source = "cases/supervisor-restart-init-self-start-nested-terminate.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "boss: 2\nroot stop asked\nterminate ended the root\n"
+exit = 1
+reports = ""

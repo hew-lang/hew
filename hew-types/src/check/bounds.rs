@@ -170,10 +170,10 @@ impl Checker {
             return;
         }
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::WhereSubject,
             span,
             format!(
-                "where-clause subject `{}` must name a type parameter or an associated-type projection of one",
+                "invalid where-clause subject `{}`. Put the bound on a type parameter or one of its associated types",
                 subject.user_facing(),
             ),
         );

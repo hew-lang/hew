@@ -20757,6 +20757,36 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_string_slice_range_equals( *const HewString, i64, i64, bool, bool, *const HewString, ) -> i32",
+        "wasm32-wasip1": "fn hew_string_slice_range_equals( *const HewString, i64, i64, bool, bool, *const HewString, ) -> i32"
+      },
+      "symbol": "hew_string_slice_range_equals"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_string_slice_range_starts_with( *const HewString, i64, i64, bool, bool, *const HewString, ) -> i32",
+        "wasm32-wasip1": "fn hew_string_slice_range_starts_with( *const HewString, i64, i64, bool, bool, *const HewString, ) -> i32"
+      },
+      "symbol": "hew_string_slice_range_starts_with"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
       "ownership": {
         "discharge_depth": "deep",
         "params": [

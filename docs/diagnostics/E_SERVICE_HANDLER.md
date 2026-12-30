@@ -5,6 +5,10 @@ An actor lacks a matching receive function for a service interface.
 Every operation in the interface needs an implementation on the actor.
 An ordinary private method cannot receive a service request.
 
+A library can also deliver to an actor that you pass it, as
+`std.net.websocket` does. That actor declares the receive functions named
+in the message, and they return nothing.
+
 ## Example
 
 ```hew,compile_fail

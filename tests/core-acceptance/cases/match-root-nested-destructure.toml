@@ -7,21 +7,21 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DESTRUCTURE_PATTERN"
 line = 10
 column = 13
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DESTRUCTURE_PATTERN"
 line = 16
 column = 27
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DESTRUCTURE_PATTERN"
 line = 21
 column = 16
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DESTRUCTURE_PATTERN"
 line = 25
 column = 13

@@ -525,7 +525,7 @@ fn select_sources_outside_the_sealed_set_are_rejected() {
             checked
                 .errors
                 .iter()
-                .any(|error| { error.kind == hew_types::error::TypeErrorKind::InvalidOperation }),
+                .any(|error| { error.kind == hew_types::error::TypeErrorKind::SelectArm }),
             "{source}: {:?}",
             checked.errors
         );

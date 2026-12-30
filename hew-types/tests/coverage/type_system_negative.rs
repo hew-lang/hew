@@ -732,7 +732,7 @@ fn shadowing_inner_scope_shadows_outer_binding() {
     );
 }
 
-// ── 8. InvalidOperation — binary op on incompatible types ───────────
+// ── 8. BinaryOperandTypes — binary op on incompatible types ───────────
 
 #[test]
 fn invalid_operation_string_plus_int() {
@@ -1786,7 +1786,7 @@ fn main() {}
     );
 }
 
-// ── 22. InvalidOperation — `?` in non-Option/Result function ────────
+// ── 22. OptionPropagation — `?` in non-Option/Result function ────────
 
 #[test]
 fn postfix_try_in_non_option_result_function() {
@@ -1807,9 +1807,9 @@ fn postfix_try_in_non_option_result_function() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
+            .any(|e| e.kind == TypeErrorKind::OptionPropagation
                 && source.get(e.span.clone()) == Some("maybe(x)?")),
-        "Expected InvalidOperation for `?` in non-Option/Result function, got errors: {:?}",
+        "Expected OptionPropagation for `?` in non-Option/Result function, got errors: {:?}",
         output.errors
     );
 }
@@ -1884,9 +1884,9 @@ fn postfix_try_in_plain_lambda_inside_option_fn_is_invalid() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
+            .any(|e| e.kind == TypeErrorKind::OptionPropagation
                 && source.get(e.span.clone()) == Some("maybe(v)?")),
-        "Expected InvalidOperation for `?` in i32-returning lambda, got: {:?}",
+        "Expected OptionPropagation for `?` in i32-returning lambda, got: {:?}",
         output.errors
     );
 }
@@ -2013,14 +2013,6 @@ fn main() {
 
 // ── 23. Vec layout-element accepted/fail-closed boundary ─────────────
 //
-// BitCopy Plain layout Vec push/get/set/pop are now backed by runtime + codegen
-// for Copy record and tuple elements; the checker accepts those calls and
-// records a `_layout`-suffix rewrite. Every other layout-backed Vec method
-// (contains, remove, clear, clone, append, extend) still has no runtime
-// backing and must fail closed with `InvalidOperation` at the call site
-// naming the would-be runtime symbol — rather than cascading as
-// `UnresolvedSymbol` from HIR/MIR.
-
 #[test]
 fn vec_push_copy_record_element_is_accepted() {
     let output = typecheck(
@@ -2131,7 +2123,7 @@ fn vec_push_nested_tuple_with_function_stays_rejected() {
         output
             .errors
             .iter()
-            .any(|e| { e.kind == TypeErrorKind::InvalidOperation }),
+            .any(|e| e.kind == TypeErrorKind::CollectionElement),
         "nested tuple with function field must stay rejected, got errors: {:?}",
         output.errors
     );
@@ -2246,7 +2238,7 @@ fn has_packet(v: Vec<Packet>, needle: Packet) -> bool {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation),
+            .any(|e| e.kind == TypeErrorKind::ElementEquality),
         "Expected layout-managed equality eligibility diagnostic, got: {:?}",
         output.errors
     );
@@ -2448,7 +2440,7 @@ fn main() {
         refused
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation),
+            .any(|e| e.kind == TypeErrorKind::ElementNoCopy),
         "Expected the shared-copy refusal for Vec<fn>::append, got: {:?}",
         refused.errors
     );

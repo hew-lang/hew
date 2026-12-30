@@ -23,6 +23,26 @@ fn assert_one_borrow_outside_extern(errors: &[TypeError], span: Span) {
 }
 
 #[test]
+fn receiver_without_a_symbol_substitution_reports_the_template() {
+    let output = check_source(
+        r#"type Meter {}
+           impl Meter {
+               #[extern_symbol("read_{T}")]
+               fn read(self) -> i64 { 0 }
+           }
+           fn sample(m: Meter) -> i64 { m.read() }"#,
+    );
+    assert!(
+        output.errors.iter().any(|error| matches!(
+            error.kind,
+            TypeErrorKind::InvalidExternSymbolTemplate { .. }
+        ) && error.message.contains("read_{T}")),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
 fn extern_borrow_signature_registers_exact_types() {
     let output = check_source(
         r#"
@@ -1304,10 +1324,10 @@ fn report(count: i64) {{
         output.errors
     );
     assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.message.contains("requires `unsafe")),
+        output.errors.iter().any(|error| matches!(
+            error.kind,
+            crate::error::TypeErrorKind::UnsafeOperationRequiresBlock { .. }
+        )),
         "a variadic extern call still requires unsafe: {:#?}",
         output.errors
     );

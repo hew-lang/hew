@@ -61,12 +61,12 @@ impl TemplateNames<'_> {
         matches!(self.template.origin(span), Some(Origin::Caller { .. }))
     }
 
-    fn fail(&self, message: String, span: &Span) -> Box<TypeError> {
+    fn fail(&self, kind: TypeErrorKind, message: String, span: &Span) -> Box<TypeError> {
         let original = match self.template.origin(span) {
             Some(Origin::Template { span, .. } | Origin::Caller { span, .. }) => span.clone(),
             None => span.clone(),
         };
-        let mut error = TypeError::new(TypeErrorKind::InvalidOperation, original, message);
+        let mut error = TypeError::new(kind, original, message);
         error.source_module = Some(self.template.source.to_string_lossy().into_owned());
         Box::new(error)
     }
@@ -97,13 +97,32 @@ impl TemplateNames<'_> {
                 .resolve_prefix(&self.env, self.site, namespace, &path.segments);
         let (resolved, remaining) = match resolved {
             Ok(value) => value,
-            Err(_) if matches!(namespace, Namespace::Value) && self.checker.defs.lookup_builtin_callable(name.name).is_some() => return Ok(()),
-            Err(_) => return Err(self.fail(format!("E_MACRO_UNBOUND_NAME: `{name}` is not defined in this macro's module or template"), span)),
+            Err(_)
+                if matches!(namespace, Namespace::Value)
+                    && self
+                        .checker
+                        .defs
+                        .lookup_builtin_callable(name.name)
+                        .is_some() =>
+            {
+                return Ok(())
+            }
+            Err(_) => {
+                return Err(self.fail(
+                    TypeErrorKind::MacroUnboundName,
+                    format!(
+                        "`{name}` is not defined in this macro's module or template. \
+                         Define or import it there, or pass it as a capture"
+                    ),
+                    span,
+                ))
+            }
         };
         if let Resolution::Module(_) = resolved {
             if let Some((name, span)) = remaining.first() {
                 return Err(self.fail(
-                    format!("E_MACRO_UNBOUND_NAME: module has no item `{name}`"),
+                    TypeErrorKind::MacroUnboundName,
+                    format!("module has no item `{name}`. Name an item defined in that module"),
                     span,
                 ));
             }
@@ -117,7 +136,15 @@ impl TemplateNames<'_> {
             let mut current = declaration;
             while let Some(id) = current {
                 if self.checker.defs.visibility(id) != Visibility::Pub {
-                    return Err(self.fail(format!("E_MACRO_PRIVATE_REFERENCE: a public macro cannot reference private item `{}`", self.checker.defs.display(id)), span));
+                    return Err(self.fail(
+                        TypeErrorKind::MacroPrivateReference,
+                        format!(
+                            "a public macro cannot reference private item `{}`. \
+                             Make the macro private or publish the item",
+                            self.checker.defs.display(id)
+                        ),
+                        span,
+                    ));
                 }
                 current = self.checker.defs.owner(id);
             }

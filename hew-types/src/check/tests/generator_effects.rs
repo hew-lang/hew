@@ -74,7 +74,7 @@ fn generator_wait_rejection_identifies_the_waiting_caller() {
     let errors = check_source(source).errors;
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
-        errors[0].message.contains("E_DYN_SLOT_SUSPENDS"),
+        errors[0].kind == crate::error::TypeErrorKind::DynSlotSuspends,
         "{errors:?}"
     );
     assert_eq!(&source[errors[0].span.clone()], "erase(waiting())");
@@ -147,7 +147,7 @@ fn generator_vector_operations_keep_all_possible_producers() {
         errors
             .iter()
             .any(|error| &source[error.span.clone()] == "work.remove(0)"
-                && error.message.contains("E_DYN_SLOT_SUSPENDS")),
+                && error.kind == crate::error::TypeErrorKind::DynSlotSuspends),
         "{errors:?}"
     );
 }

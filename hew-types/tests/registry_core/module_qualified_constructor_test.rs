@@ -461,10 +461,10 @@ fn public_record_projections_preserve_private_siblings_across_an_import() {
     let wrong = root.replace("e: records.Entry<i64>", "e: records.Entry<string>");
     let output = typecheck_with_module(&wrong, PRIVATE_FIELD_MODULE);
     assert!(
-        output.errors.iter().any(|diagnostic| matches!(
-            diagnostic.kind,
-            TypeErrorKind::Mismatch { .. } | TypeErrorKind::InvalidOperation
-        )),
+        output
+            .errors
+            .iter()
+            .any(|diagnostic| matches!(diagnostic.kind, TypeErrorKind::Mismatch { .. })),
         "{:?}",
         output.errors
     );

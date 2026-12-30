@@ -137,7 +137,7 @@ fn main() {
 ",
     );
     let rejected = output.errors.iter().any(|e| {
-        e.kind == hew_types::error::TypeErrorKind::InvalidOperation
+        e.kind == hew_types::error::TypeErrorKind::ActorRequired
             && e.message.contains("`restarted` expects an actor value")
     });
     assert!(
@@ -186,7 +186,7 @@ fn restarted_on_scalar_operand_rejected() {
         ",
     );
     let rejected = output.errors.iter().any(|e| {
-        e.kind == hew_types::error::TypeErrorKind::InvalidOperation
+        e.kind == hew_types::error::TypeErrorKind::ActorRequired
             && e.message.contains("`restarted` expects an actor value")
     });
     assert!(

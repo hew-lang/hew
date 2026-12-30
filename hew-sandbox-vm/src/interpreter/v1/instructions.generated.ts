@@ -956,6 +956,8 @@ export type RuntimeCallFamily =
   | "StringGet"
   | "StringGetRange"
   | "StringSliceRange"
+  | "StringSliceRangeStartsWith"
+  | "StringSliceRangeEquals"
   | "StringAppend"
   | "StringPush"
   | "StringClear"

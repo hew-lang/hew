@@ -1,0 +1,74 @@
+// Member starts that overlap without a gap, one always in init, do not
+// starve a crashed sibling's restart. Each round starts the next member
+// before releasing the current one, then crashes and awaits the sibling.
+import std.stream;
+
+actor Gate {
+    let signal: Sink<i64>;
+    let wait: Stream<i64>;
+    receive fn block() {
+        signal.send(1).expect("announce");
+        let _ = wait.recv();
+    }
+}
+
+actor W {
+    init(gate: Option<Gate>) {
+        if let .Some(g) = gate {
+            let _ = g.block();
+        }
+    }
+    receive fn hi() -> i64 { 1 }
+    receive fn boom() { panic("w"); }
+}
+
+supervisor S {
+    strategy: one_for_one;
+    intensity: 20 within 60s;
+    child named: W { gate: Option.None };
+    children m: W;
+}
+
+actor Starter {
+    receive fn start(s: S, gate: Gate) -> bool {
+        match spawn s.m { gate: Option.Some(gate) } {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+    }
+}
+
+// Start round `k`'s member, let the previous one leave init only once this
+// one is in it, crash and await the sibling, then run the remaining rounds
+// before collecting this round's start.
+fn round(s: S, k: i64, previous: Option<Sink<i64>>) -> i64 {
+    if k == 0 {
+        if let .Some(release) = previous {
+            release.send(1).expect("release");
+        }
+        return 0;
+    }
+    let (signal, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    let (release, wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let gate = spawn Gate { signal, wait };
+    let starter = spawn Starter;
+    let start = fork starter.start(s, gate);
+    ready.recv().expect("member entered init");
+    if let .Some(earlier) = previous {
+        earlier.send(1).expect("release");
+    }
+    let _ = s.named.boom();
+    restarted(s.named);
+    assert(s.named.hi().expect("named") == 1);
+    let later = round(s, k - 1, Option.Some(release));
+    let mine = if (await start).expect("starter") { 1 } else { 0 };
+    later + mine
+}
+
+fn main() {
+    let s = spawn S;
+    let started = round(s, 8, Option.None);
+    println(f"restarts=8 started={started} members={s.m.len()}");
+    stop(s);
+    stopped(s);
+}

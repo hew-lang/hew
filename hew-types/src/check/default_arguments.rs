@@ -35,7 +35,7 @@ impl Checker {
                 let declaration = declaration.or_else(|| self.named_item_declaration(*name));
                 let Some(declaration) = declaration else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CheckerInvariant,
                         &param.name_span,
                         "default argument has no declaration-owned provider".to_string(),
                     );
@@ -141,7 +141,7 @@ impl Checker {
             let Some(provider) = provider else { continue };
             let Some(signature) = self.fn_sigs.get(&provider.declaration).cloned() else {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     span,
                     "default provider has no checked signature".to_string(),
                 );
@@ -165,11 +165,13 @@ impl Checker {
             if let Some(expected) = params.get(slot) {
                 let actual = self.project_assoc_types(&result);
                 if !self.try_unify_with_owner_identity(expected, &actual) {
-                    self.report_error(
-                        TypeErrorKind::InvalidOperation,
-                        span,
-                        format!("default argument has type `{actual}`, expected `{expected}`"),
+                    let actual = actual.user_facing().to_string();
+                    let expected = expected.user_facing().to_string();
+                    let message = format!(
+                        "default argument has type `{actual}`, expected `{expected}`. \
+                         Supply a matching argument or correct the default"
                     );
+                    self.report_error(TypeErrorKind::Mismatch { expected, actual }, span, message);
                 }
             }
             self.enforce_signature_bounds(&signature, &arguments, span);

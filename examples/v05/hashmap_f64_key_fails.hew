@@ -1,8 +1,7 @@
 //! Status: stable
 //! Description: `HashMap<f64, _>` must be rejected by the type checker with a
 //! structured `BoundsNotSatisfied` diagnostic attributing the missing `Hash`
-//! bound to the witness type `f64`, NOT a stringly-typed `InvalidOperation`
-//! and NOT a `MethodCallNoRewrite` boundary violation at HIR lowering time.
+//! bound to the witness type `f64`, NOT a `MethodCallNoRewrite` boundary violation at HIR lowering time.
 //!
 //! Authority: the resolver-bound `Map for HashMap<K, V> where K: Hash + Eq`
 //! plus the admissibility predicate fail closed on `f64` because the marker

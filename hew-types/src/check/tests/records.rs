@@ -399,7 +399,7 @@ fn main() {
         let has_rejection = output
             .errors
             .iter()
-            .any(|e| e.message.contains("record") || e.message.contains("immutable"));
+            .any(|e| e.kind == TypeErrorKind::MutabilityError);
         assert!(
             has_rejection,
             "field assignment on a record must be rejected; got: {:#?}",
@@ -562,7 +562,7 @@ fn f(other: Color) -> Point {
             let has_error = output
                 .errors
                 .iter()
-                .any(|e| e.message.contains("functional-update base"));
+                .any(|e| matches!(&e.kind, TypeErrorKind::Mismatch { expected, actual } if expected == "Point" && actual == "Color"));
             assert!(
                 has_error,
                 "functional update with wrong base type must produce a type error; got: {:#?}",
@@ -615,7 +615,7 @@ fn f(other: Color) {
             let has_error = output
                 .errors
                 .iter()
-                .any(|e| e.message.contains("functional-update base"));
+                .any(|e| matches!(&e.kind, TypeErrorKind::Mismatch { expected, actual } if expected == "Point" && actual == "Color"));
             assert!(
                 has_error,
                 "wrong base type must be caught even with type annotation on let; got: {:#?}",

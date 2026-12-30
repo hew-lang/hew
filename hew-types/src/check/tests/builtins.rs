@@ -626,7 +626,7 @@ fn direct_main_observations_require_actor_context() {
             output
                 .errors
                 .iter()
-                .any(|error| error.message.contains("E_ACTOR_CONTEXT_REQUIRED")),
+                .any(|error| error.kind == TypeErrorKind::ActorContextRequired),
             "{:?}",
             output.errors
         );
@@ -653,7 +653,7 @@ fn actor_context_refusal_follows_the_callee_and_the_entry_function() {
             !output
                 .errors
                 .iter()
-                .any(|error| error.message.contains("E_ACTOR_CONTEXT_REQUIRED")),
+                .any(|error| error.kind == TypeErrorKind::ActorContextRequired),
             "{source}: {:?}",
             output.errors
         );
@@ -993,7 +993,7 @@ fn shutdown_takes_no_type_arguments() {
     let [refusal] = output.errors.as_slice() else {
         panic!("{:?}", output.errors);
     };
-    assert_eq!(refusal.kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(refusal.kind, TypeErrorKind::ShutdownArgument);
 }
 
 #[test]
@@ -1058,7 +1058,7 @@ fn shutdown_is_not_a_function_value() {
     let [refusal] = output.errors.as_slice() else {
         panic!("{:?}", output.errors);
     };
-    assert_eq!(refusal.kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(refusal.kind, TypeErrorKind::DirectCallRequired);
     let start = source.find("shutdown").expect("the value use");
     assert_eq!(refusal.span, start..start + "shutdown".len());
     let wrapped = check_source("fn main() { let request = || shutdown(within: 5s); request(); }");
@@ -1133,6 +1133,7 @@ fn link_takes_a_written_partition_choice() {
         let [refusal] = output.errors.as_slice() else {
             panic!("{call}: one refusal: {:?}", output.errors);
         };
+        assert_eq!(refusal.kind, TypeErrorKind::LinkPartition);
         assert!(
             refusal.message.contains("on_partition:"),
             "{call}: {}",
@@ -1149,4 +1150,31 @@ fn link_takes_a_written_partition_choice() {
         !output.errors.is_empty(),
         "a non-LinkPartition choice is refused"
     );
+}
+
+#[test]
+fn retired_actor_operations_name_their_replacements() {
+    for (call, replacement) in [
+        ("close(bell)", "stop("),
+        ("closed(bell)", "stopped("),
+        ("supervisor_stop(tree)", "stop("),
+        ("supervisor_child(tree)", "supervisor.worker"),
+    ] {
+        let source = format!(
+            "actor Bell {{}} supervisor Tree {{ child worker: Bell; }}
+            fn main() {{ let tree = spawn Tree; let bell = tree.worker; {call}; }}"
+        );
+        let output = check_source(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{call}: {:?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::RetiredActorBuiltin);
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains(replacement)),
+            "{error:?}"
+        );
+    }
 }

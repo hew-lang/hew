@@ -272,7 +272,7 @@ fn identity_w2g_impl_drop_refused_with_resource_help() {
          got success:\n{combined}"
     );
     assert!(
-        combined.contains("not supported") && combined.contains("#[resource]"),
+        combined.contains("E_DROP_IMPL") && combined.contains("#[resource]"),
         "expected the Drop-unsupported diagnostic naming #[resource]; got:\n{combined}"
     );
 }

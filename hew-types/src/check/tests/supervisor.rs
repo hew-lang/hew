@@ -695,7 +695,7 @@ actor Late {{ let db: Db; init(source: Db) {{ self.db = source; }} }}
         ("supervisor App { child db: Db; child store: Store wired_to: { source: db }; }", &mismatch),
         ("supervisor App { child db: Db; children stores: Store wired_to: { source: db }; }", &mismatch),
         ("supervisor App(d: Db) { child db: Db; child store: Store { db: d } wired_to: { db }; }", &TypeErrorKind::SpawnArgDuplicate),
-        ("supervisor App { child db: Db; child late: Late wired_to: { db, source: db }; }", &TypeErrorKind::InvalidOperation),
+        ("supervisor App { child db: Db; child late: Late wired_to: { db, source: db }; }", &TypeErrorKind::ActorFieldDeferred),
     ] {
         let output = check(refused);
         assert!(

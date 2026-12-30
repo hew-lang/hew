@@ -52,6 +52,13 @@ function newStorage(bytes: Uint8Array, capacity = bytes.length): StringStorage {
   return storage;
 }
 
+function immutableStorage(bytes: Uint8Array): StringStorage {
+  if (bytes.length === 1 && bytes[0]! < 0x80) {
+    return IMMORTAL_ASCII[bytes[0]!]!;
+  }
+  return newStorage(bytes);
+}
+
 export class IndexedString {
   readonly kind = "string";
   storageChanged?: () => void;
@@ -63,6 +70,10 @@ export class IndexedString {
   }
 
   static fromText(text: string): IndexedString {
+    if (text.length === 1) {
+      const code = text.charCodeAt(0);
+      if (code < 0x80) return new IndexedString(IMMORTAL_ASCII[code]!);
+    }
     return new IndexedString(newStorage(ENCODER.encode(text)));
   }
 
@@ -180,7 +191,27 @@ export class IndexedString {
     const from = this.scalarOffset(start);
     const to = this.scalarOffset(end);
     if (from === undefined || to === undefined || from > to) return undefined;
-    return new IndexedString(newStorage(this.live().bytes.subarray(from, to)));
+    return new IndexedString(
+      immutableStorage(this.live().bytes.subarray(from, to)),
+    );
+  }
+
+  /** Whether the text from `start` to `end` starts with `other`, or equals it
+   * when `whole`, without copying. Undefined for a range outside the text. */
+  sliceMatches(
+    start: number,
+    end: number,
+    other: IndexedString,
+    whole: boolean,
+  ): boolean | undefined {
+    const from = this.scalarOffset(start);
+    const to = this.scalarOffset(end);
+    if (from === undefined || to === undefined || from > to) return undefined;
+    const target = other.encoded();
+    const length = to - from;
+    if (whole ? target.length !== length : target.length > length) return false;
+    const bytes = this.live().bytes;
+    return target.every((byte, at) => bytes[from + at] === byte);
   }
 
   private scalarIndex(byte: number): number {
@@ -276,6 +307,11 @@ export class IndexedString {
     const oldLength = storage.byteLength;
     const oldScalars = storage.scalarLength;
     const newLength = oldLength + bytes.length;
+    if (oldLength === 0 && bytes.length === 1 && bytes[0]! < 0x80) {
+      if (!storage.immortal) storage.owners--;
+      this.storage = IMMORTAL_ASCII[bytes[0]!]!;
+      return this;
+    }
     // An empty receiver has no allocation. Native append starts it at
     // the suffix length and grows geometrically on subsequent appends.
     const capacity =
@@ -325,6 +361,15 @@ const IMMORTAL_FALSE: StringStorage = (() => {
   storage.owners = 2;
   return storage;
 })();
+
+const IMMORTAL_ASCII: StringStorage[] = Array.from({ length: 128 }, (_, b) => ({
+  bytes: Uint8Array.of(b),
+  byteLength: 1,
+  scalarLength: 1,
+  offsets: null,
+  owners: 2,
+  immortal: true,
+}));
 
 export function stringValue(value: string): IndexedString {
   return IndexedString.fromText(value);

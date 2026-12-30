@@ -7,7 +7,7 @@ kind = "reject"
 timeout_seconds = 15
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_TASK_ESCAPE"
 severity = "error"
 line = 14
 column = 5

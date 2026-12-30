@@ -12,6 +12,6 @@ line = 11
 column = 27
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DESTRUCTURE_PATTERN"
 line = 13
 column = 9

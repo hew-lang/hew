@@ -113,12 +113,12 @@ test("managed aliases charge backing once per retaining incarnation", () => {
 
 test("managed recipient acquisition rolls back the complete typed graph", () => {
   const layouts = new ManagedLayouts(rows);
-  const recipient = new ManagedBudget(layouts, 18n);
+  const recipient = new ManagedBudget(layouts, 19n);
   const live = recipient.retain({ value: stringValue("ok"), type: 1 });
   assert.throws(
     () =>
       recipient.retainMany([
-        { value: stringValue("a"), type: 1 },
+        { value: stringValue("aa"), type: 1 },
         { value: byteVectorValue([integer(1)]), type: 2 },
       ]),
     HeapExceeded,
@@ -219,7 +219,7 @@ test("managed stream admission faults the recipient without consuming refused in
   const pair = pipes.create("quota", 3);
   const sink = pipes.extract(pair, "sink");
   const stream = pipes.extract(pair, "stream");
-  const budget = new ManagedBudget(new ManagedLayouts(rows), 18n);
+  const budget = new ManagedBudget(new ManagedLayouts(rows), 20n);
   let faults = 0;
   pipes.bind(stream, {
     owner: budget,
@@ -237,19 +237,19 @@ test("managed stream admission faults the recipient without consuming refused in
     },
   });
   const statuses = [];
-  const accepted = stringValue("a");
-  const second = stringValue("b");
-  const refused = stringValue("c");
+  const accepted = stringValue("aa");
+  const second = stringValue("bb");
+  const refused = stringValue("cc");
   pipes.send(sink, accepted, false, (status) => statuses.push(status));
   pipes.send(sink, second, false, (status) => statuses.push(status));
   pipes.send(sink, refused, false, (status) => statuses.push(status));
   assert.deepEqual(statuses, [0, 0, 1]);
   assert.equal(faults, 1);
-  assert.equal(refused.value, "c");
-  assert.equal(budget.liveBytes, 18n);
+  assert.equal(refused.value, "cc");
+  assert.equal(budget.liveBytes, 20n);
   assert.deepEqual(pipes.close(stream), [accepted, second]);
   // Payloads stay owned until their actual asynchronous drain completes.
-  assert.equal(budget.liveBytes, 18n);
+  assert.equal(budget.liveBytes, 20n);
   pipes.finishClose(stream);
   assert.equal(budget.liveBytes, 0n);
 });
@@ -259,7 +259,7 @@ test("managed stream waiting admission keeps producer ownership until a slot ope
   const pair = pipes.create("waiting", 1);
   const sink = pipes.extract(pair, "sink");
   const stream = pipes.extract(pair, "stream");
-  const budget = new ManagedBudget(new ManagedLayouts(rows), 18n);
+  const budget = new ManagedBudget(new ManagedLayouts(rows), 20n);
   let acquisitions = 0;
   pipes.bind(stream, {
     owner: budget,
@@ -276,22 +276,22 @@ test("managed stream waiting admission keeps producer ownership until a slot ope
     refused: () => assert.fail("admitted values fit the receiver"),
   });
   const statuses = [];
-  pipes.send(sink, stringValue("a"), true, (status) => statuses.push(status));
-  pipes.send(sink, stringValue("b"), true, (status) => statuses.push(status));
+  pipes.send(sink, stringValue("aa"), true, (status) => statuses.push(status));
+  pipes.send(sink, stringValue("bb"), true, (status) => statuses.push(status));
   assert.deepEqual(statuses, [0]);
   assert.equal(acquisitions, 1);
-  assert.equal(budget.liveBytes, 9n);
+  assert.equal(budget.liveBytes, 10n);
   let release;
   pipes.receive(stream, false, (value, fault, released) => {
-    assert.equal(value.value, "a");
+    assert.equal(value.value, "aa");
     assert.equal(fault, null);
     release = released;
   });
   assert.deepEqual(statuses, [0, 0]);
   assert.equal(acquisitions, 2);
-  assert.equal(budget.liveBytes, 18n);
+  assert.equal(budget.liveBytes, 20n);
   release();
-  assert.equal(budget.liveBytes, 9n);
+  assert.equal(budget.liveBytes, 10n);
   pipes.close(stream);
   pipes.finishClose(stream);
   assert.equal(budget.liveBytes, 0n);
@@ -344,9 +344,12 @@ test("a deep shared payload has the same size in a gauge and an actor budget", (
   const lease = budget.retain(root);
   assert.equal(budget.liveBytes, bytes);
   assert.throws(
-    () => budget.retain({ value: stringValue("x"), type: 1 }),
+    () => budget.retain({ value: stringValue("xx"), type: 1 }),
     HeapExceeded,
   );
+  const ascii = budget.retain({ value: stringValue("x"), type: 1 });
+  assert.equal(budget.liveBytes, bytes);
+  ascii.release();
   lease.release();
   assert.equal(budget.liveBytes, 0n);
 });
@@ -396,14 +399,14 @@ for (const n of [32, 128]) {
     const value = {
       kind: "vector",
       elementType: "",
-      items: Array.from({ length: n }, () => stringValue("a")),
+      items: Array.from({ length: n }, () => stringValue("aa")),
     };
-    const budget = new ManagedBudget(layouts, BigInt(n * 9));
+    const budget = new ManagedBudget(layouts, BigInt(n * 10));
     const first = budget.retain({ value, type: 4 });
     budget.check([{ value: layouts.copy(value, 4), type: 4 }]);
     const copy = cloneValue(value);
     const second = budget.retain({ value: copy, type: 4 });
-    assert.equal(budget.liveBytes, BigInt(n * 9));
+    assert.equal(budget.liveBytes, BigInt(n * 10));
     assert.throws(
       () =>
         budget.checkMutation(
@@ -414,7 +417,7 @@ for (const n of [32, 128]) {
       HeapExceeded,
     );
     first.release();
-    assert.equal(budget.liveBytes, BigInt(n * 9));
+    assert.equal(budget.liveBytes, BigInt(n * 10));
     second.release();
     assert.equal(budget.liveBytes, 0n);
   });
@@ -428,7 +431,7 @@ for (const n of [32, 128]) {
     ]);
     let reads = 0;
     const items = new Proxy(
-      Array.from({ length: n }, () => stringValue("x")),
+      Array.from({ length: n }, () => stringValue("xx")),
       {
         get(array, property, receiver) {
           if (typeof property === "string" && /^\d+$/.test(property)) reads++;
@@ -439,7 +442,7 @@ for (const n of [32, 128]) {
     const source = { kind: "vector", elementType: "", items };
     const copy = cloneValue(source);
     const root = { value: copy, type: 4 };
-    const bytes = BigInt(n * 9);
+    const bytes = BigInt(n * 10);
     const recipient = new ManagedBudget(layouts, bytes);
     recipient.check([root]);
     const lease = recipient.retain(root);
@@ -449,7 +452,7 @@ for (const n of [32, 128]) {
     releaseVector(copy);
     const slots = mutableVector(source).items;
     slots[0].release();
-    slots[0] = stringValue("xx");
+    slots[0] = stringValue("xxx");
     const after = cloneValue(source);
     assert.throws(
       () => recipient.retain({ value: after, type: 4 }),
@@ -471,12 +474,12 @@ for (const n of [32, 128]) {
       entries: new Map(
         Array.from({ length: n }, (_, i) => [
           i,
-          { key: integer(i), value: stringValue("x") },
+          { key: integer(i), value: stringValue("xx") },
         ]),
       ),
     };
     const source = { kind: "map", storage };
-    const bytes = BigInt(capacity * 16 + n);
+    const bytes = BigInt(capacity * 16 + n * 2);
     const budget = new ManagedBudget(layouts, bytes);
     const first = budget.retain({ value: source, type: 4 });
     const copy = cloneValue(source);

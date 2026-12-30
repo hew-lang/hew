@@ -79,7 +79,6 @@ fn diagnostic_data_all_error_kinds() {
         TypeErrorKind::UndefinedField,
         TypeErrorKind::UndefinedMethod,
         TypeErrorKind::InvalidSend,
-        TypeErrorKind::InvalidOperation,
         TypeErrorKind::ArityMismatch,
         TypeErrorKind::BoundsNotSatisfied,
         TypeErrorKind::InferenceFailed,

@@ -1170,13 +1170,55 @@ pub enum TypeErrorKind {
     PathKindMismatch,
     /// Value cannot be sent to another actor
     InvalidSend,
-    /// Operation not supported for this type
-    InvalidOperation,
     /// A type checker invariant failed.
     CheckerInvariant,
+    /// A collection operation needs a copy of an element that cannot be copied.
+    ElementNoCopy,
+    /// A collection operation would release a linear element implicitly.
+    LinearElementRelease,
+    /// An identity comparison requires handles.
+    IsValueType,
+    /// A collection or stream cannot hold the specified element type.
+    CollectionElement,
+    /// A vector membership test cannot compare the element type.
+    ElementEquality,
+    /// A reference-counted value needs a concrete payload that can be released.
+    RcPayload,
+    /// A numeric literal or constant does not fit the required type.
+    LiteralOutOfRange,
+    /// A spread appears in a byte buffer or fixed-size array literal.
+    LiteralSpread,
+    /// A range with a missing bound appears outside a slice.
+    OpenRange,
+    /// A match uses a nested destructure or record shorthand.
+    DestructurePattern,
+    /// Code tried to read or construct the private fields of a timestamp.
+    TimestampFields,
+    /// A `where` clause constrains something other than a type parameter or its associated type.
+    WhereSubject,
+    /// A trait object has invalid or conflicting bounds.
+    DynBound,
+    /// A type alias or associated type depends on its own definition.
+    RecursiveAlias,
+    /// A handwritten `Drop` implementation cannot run during cleanup.
+    DropImpl,
+    /// A foreign declaration uses an unsupported ABI or a type with no C representation.
+    ExternAbi,
+    /// A function cannot be exported to C as requested.
+    HostExport,
+    /// An offloaded extern function needs independently copyable arguments and results.
+    OffloadSignature,
+    /// A blocking extern function must borrow one opaque resource.
+    BlockingOnSignature,
+    /// A name in a macro template is undefined where the macro is declared.
+    MacroUnboundName,
+    /// A public macro refers to a private item.
+    MacroPrivateReference,
+    /// The package manifest is unreadable or invalid.
+    PackageManifest,
     /// An attribute has invalid arguments or conflicts with another attribute.
     AttributeArgument,
-    /// A delivery view or peer service requires an actor handle or interface.
+    /// This operation requires an actor handle or a supported actor view or interface.
     ActorRequired,
     /// A delivery view needs a positional target and named options.
     DeliveryArguments,
@@ -1208,7 +1250,7 @@ pub enum TypeErrorKind {
     ActorFieldConditionalInit,
     /// A peer service lacks the required wire handlers.
     ServiceWire,
-    /// An actor must name a single service interface with positional type arguments.
+    /// An interface declaration or its use by an actor is invalid.
     ServiceInterface,
     /// An actor lacks a matching receive handler for its service interface.
     ServiceHandler,
@@ -1218,6 +1260,62 @@ pub enum TypeErrorKind {
     SerialSkip,
     /// Two fields or variants share a serialization key.
     SerialKeyCollision,
+    /// This operation must be called directly or through a closure.
+    DirectCallRequired,
+    /// Explicit type arguments must select a function declaration.
+    CallableTypeArguments,
+    /// Propagating absence requires an Option return type.
+    OptionPropagation,
+    /// An inferred failing closure would wrap its result in another Result with the same error.
+    NestedResult,
+    /// A method or generator can wait where a dynamic trait method cannot.
+    DynSlotSuspends,
+    /// An optional chain calls a method that mutates its receiver.
+    OptionalChainMutates,
+    /// An optional chain starts with a Result.
+    OptionalChainResult,
+    /// An optional chain needs an Option receiver.
+    OptionalChainNotOption,
+    /// A built-in macro has the wrong arguments.
+    MacroArguments,
+    /// A macro name does not resolve to a declaration.
+    UnknownMacro,
+    /// The compiler cannot locate a macro invocation in its source file.
+    SourceLocation,
+    /// A compile-time input could not be read.
+    IncludeNotFound,
+    /// A compile-time input path leaves the package.
+    IncludeOutsidePackage,
+    /// An included text file contains invalid UTF-8.
+    IncludeNotUtf8,
+    /// An embedded value needs a concrete type.
+    EmbedNeedsType,
+    /// The requested type cannot be decoded as data at compile time.
+    EmbedType,
+    /// An embedded key needs an equality operation unavailable at compile time.
+    EmbedKey,
+    /// An embedded file has an unsupported extension.
+    EmbedFormat,
+    /// An embedded file cannot be decoded as the requested type.
+    EmbedDecode,
+    /// An obsolete actor operation has a replacement.
+    RetiredActorBuiltin,
+    /// A link's partition policy must be a labelled `LinkPartition` variant.
+    LinkPartition,
+    /// A spawn expression must name an actor, supervisor or declared set of children.
+    SpawnTarget,
+    /// A spawn argument sets a field initialized by the actor.
+    ActorFieldDeferred,
+    /// A lambda actor cannot return an actor handle.
+    LambdaSelfEscape,
+    /// A fork needs a call, a batch of calls or a block.
+    ForkOperand,
+    /// A task handle would leave its scope.
+    TaskEscape,
+    /// A select needs a source or timer arm and waits for its sources itself.
+    SelectArm,
+    /// A select source conflicts with a borrow held by another source.
+    SelectBorrow,
     /// A mailbox declaration has a bound outside its allowed range.
     MailboxBound,
     /// This operation requires an actor context.
@@ -1623,16 +1721,14 @@ pub enum TypeErrorKind {
         /// User-facing representation of the actual scrutinee type.
         actual_ty: String,
     },
-    /// A `#[extern_symbol("…")]` attribute's template payload failed the
-    /// Stage-2 grammar check defined in
-    /// `crate::extern_symbol::ExternSymbolTemplate::parse`.
+    /// A `#[extern_symbol("…")]` template is malformed or cannot expand
+    /// for the receiver's representation.
     ///
     /// The grammar is deliberately narrow (literal runs of
     /// `[A-Za-z0-9_]` interleaved with `{T}` placeholders); see the
     /// `extern_symbol` module for the full spec. `reason` is the
     /// short, deterministic string from
-    /// `TemplateError::reason()` — Stage-5 diagnostic-precision tests
-    /// pin against these exact spellings.
+    /// `TemplateError::reason()` or the receiver-specific expansion failure.
     ///
     /// Envelope code: `E_EXTERN_SYMBOL_TEMPLATE`.
     InvalidExternSymbolTemplate {
@@ -1934,8 +2030,29 @@ impl TypeErrorKind {
             Self::AssocItemAmbiguous => "E_ASSOC_ITEM_AMBIGUOUS",
             Self::PathKindMismatch => "E_PATH_KIND_MISMATCH",
             Self::InvalidSend => "E_NOT_SEND",
-            Self::InvalidOperation => "InvalidOperation",
             Self::CheckerInvariant => "CheckerInvariant",
+            Self::ElementNoCopy => "E_ELEMENT_NO_COPY",
+            Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
+            Self::IsValueType => "E_IS_VALUE_TYPE",
+            Self::CollectionElement => "E_COLLECTION_ELEMENT",
+            Self::ElementEquality => "E_ELEMENT_EQUALITY",
+            Self::RcPayload => "E_RC_PAYLOAD",
+            Self::LiteralOutOfRange => "E_LITERAL_OUT_OF_RANGE",
+            Self::LiteralSpread => "E_LITERAL_SPREAD",
+            Self::OpenRange => "E_OPEN_RANGE",
+            Self::DestructurePattern => "E_DESTRUCTURE_PATTERN",
+            Self::TimestampFields => "E_TIMESTAMP_FIELDS",
+            Self::WhereSubject => "E_WHERE_SUBJECT",
+            Self::DynBound => "E_DYN_BOUND",
+            Self::RecursiveAlias => "E_RECURSIVE_ALIAS",
+            Self::DropImpl => "E_DROP_IMPL",
+            Self::ExternAbi => "E_EXTERN_ABI",
+            Self::HostExport => "E_HOST_EXPORT",
+            Self::OffloadSignature => "E_OFFLOAD_SIGNATURE",
+            Self::BlockingOnSignature => "E_BLOCKING_ON_SIGNATURE",
+            Self::MacroUnboundName => "E_MACRO_UNBOUND_NAME",
+            Self::MacroPrivateReference => "E_MACRO_PRIVATE_REFERENCE",
+            Self::PackageManifest => "E_PACKAGE_MANIFEST",
             Self::AttributeArgument => "E_ATTRIBUTE_ARGUMENT",
             Self::ActorRequired => "E_ACTOR_REQUIRED",
             Self::DeliveryArguments => "E_DELIVERY_ARGUMENTS",
@@ -1958,6 +2075,34 @@ impl TypeErrorKind {
             Self::WireVariantTag => "E_WIRE_VARIANT_TAG",
             Self::SerialSkip => "E_SERIAL_SKIP",
             Self::SerialKeyCollision => "E_SERIAL_KEY_COLLISION",
+            Self::DirectCallRequired => "E_DIRECT_CALL_REQUIRED",
+            Self::CallableTypeArguments => "E_CALLABLE_TYPE_ARGUMENTS",
+            Self::OptionPropagation => "E_OPTION_PROPAGATION",
+            Self::NestedResult => "E_NESTED_RESULT",
+            Self::DynSlotSuspends => "E_DYN_SLOT_SUSPENDS",
+            Self::OptionalChainMutates => "E_OPTIONAL_CHAIN_MUTATES",
+            Self::OptionalChainResult => "E_OPTIONAL_CHAIN_RESULT",
+            Self::OptionalChainNotOption => "E_OPTIONAL_CHAIN_NOT_OPTION",
+            Self::MacroArguments => "E_MACRO_ARGUMENTS",
+            Self::UnknownMacro => "E_UNKNOWN_MACRO",
+            Self::SourceLocation => "E_SOURCE_LOCATION",
+            Self::IncludeNotFound => "E_INCLUDE_NOT_FOUND",
+            Self::IncludeOutsidePackage => "E_INCLUDE_OUTSIDE_PACKAGE",
+            Self::IncludeNotUtf8 => "E_INCLUDE_NOT_UTF8",
+            Self::EmbedNeedsType => "E_EMBED_NEEDS_TYPE",
+            Self::EmbedType => "E_EMBED_TYPE",
+            Self::EmbedKey => "E_EMBED_KEY",
+            Self::EmbedFormat => "E_EMBED_FORMAT",
+            Self::EmbedDecode => "E_EMBED_DECODE",
+            Self::RetiredActorBuiltin => "E_RETIRED_ACTOR_BUILTIN",
+            Self::LinkPartition => "E_LINK_PARTITION",
+            Self::SpawnTarget => "E_SPAWN_TARGET",
+            Self::ActorFieldDeferred => "E_ACTOR_FIELD_DEFERRED",
+            Self::LambdaSelfEscape => "E_LAMBDA_SELF_ESCAPE",
+            Self::ForkOperand => "E_FORK_OPERAND",
+            Self::TaskEscape => "E_TASK_ESCAPE",
+            Self::SelectArm => "E_SELECT_ARM",
+            Self::SelectBorrow => "E_SELECT_BORROW",
             Self::TimerTarget => "E_TIMER_TARGET",
             Self::MailboxBound => "E_MAILBOX_BOUND",
             Self::ActorContextRequired => "E_ACTOR_CONTEXT_REQUIRED",
@@ -2182,10 +2327,31 @@ impl TypeErrorKind {
             Self::InvalidSend => {
                 "Non-`Send` value cannot cross an actor, task, or generator transfer boundary."
             }
-            Self::InvalidOperation => "Operation or construct is not supported for this type.",
             Self::CheckerInvariant => "A type checker invariant failed.",
+            Self::ElementNoCopy => "A collection operation needs a copy of an element that cannot be copied.",
+            Self::LinearElementRelease => "A collection operation would release a linear element implicitly.",
+            Self::IsValueType => "An identity comparison requires handles.",
+            Self::CollectionElement => "A collection or stream cannot hold the specified element type.",
+            Self::ElementEquality => "A vector membership test cannot compare the element type.",
+            Self::RcPayload => "A reference-counted value needs a concrete payload that can be released.",
+            Self::LiteralOutOfRange => "A numeric literal or constant does not fit the required type.",
+            Self::LiteralSpread => "A spread appears in a byte buffer or fixed-size array literal.",
+            Self::OpenRange => "A range with a missing bound appears outside a slice.",
+            Self::DestructurePattern => "A match uses a nested destructure or record shorthand.",
+            Self::TimestampFields => "Code tried to read or construct the private fields of a timestamp.",
+            Self::WhereSubject => "A `where` clause constrains something other than a type parameter or its associated type.",
+            Self::DynBound => "A trait object has invalid or conflicting bounds.",
+            Self::RecursiveAlias => "A type alias or associated type depends on its own definition.",
+            Self::DropImpl => "A handwritten `Drop` implementation cannot run during cleanup.",
+            Self::ExternAbi => "A foreign declaration uses an unsupported ABI or a type with no C representation.",
+            Self::HostExport => "A function cannot be exported to C as requested.",
+            Self::OffloadSignature => "An offloaded extern function needs independently copyable arguments and results.",
+            Self::BlockingOnSignature => "A blocking extern function must borrow one opaque resource.",
+            Self::MacroUnboundName => "A name in a macro template is undefined where the macro is declared.",
+            Self::MacroPrivateReference => "A public macro refers to a private item.",
+            Self::PackageManifest => "The package manifest is unreadable or invalid.",
             Self::AttributeArgument => "An attribute has invalid arguments or conflicts with another attribute.",
-            Self::ActorRequired => "A delivery view or peer service requires an actor handle or interface.",
+            Self::ActorRequired => "This operation requires an actor handle or a supported actor view or interface.",
             Self::DeliveryArguments => "A delivery view needs a positional target and named options.",
             Self::DeliveryFields => "Actor messages and delivery views hide their fields.",
             Self::MessageRecovery => "A returned message or request supports only retry and redirection.",
@@ -2201,11 +2367,39 @@ impl TypeErrorKind {
             Self::ActorFieldUninitialized => "Actor initialization can finish or call a method before a field has a value.",
             Self::ActorFieldConditionalInit => "Actor initialization assigns a field on only some paths.",
             Self::ServiceWire => "A peer service lacks the required wire handlers.",
-            Self::ServiceInterface => "An actor must name a single service interface with positional type arguments.",
+            Self::ServiceInterface => "An interface declaration or its use by an actor is invalid.",
             Self::ServiceHandler => "An actor lacks a matching receive handler for its service interface.",
             Self::WireVariantTag => "An enum variant has a numeric tag outside a wire schema.",
             Self::SerialSkip => "A skipped field must have an optional type.",
             Self::SerialKeyCollision => "Two fields or variants share a serialization key.",
+            Self::DirectCallRequired => "This operation must be called directly or through a closure.",
+            Self::CallableTypeArguments => "Explicit type arguments must select a function declaration.",
+            Self::OptionPropagation => "Propagating absence requires an Option return type.",
+            Self::NestedResult => "An inferred failing closure would wrap its result in another Result with the same error.",
+            Self::DynSlotSuspends => "A method or generator can wait where a dynamic trait method cannot.",
+            Self::OptionalChainMutates => "An optional chain calls a method that mutates its receiver.",
+            Self::OptionalChainResult => "An optional chain starts with a Result.",
+            Self::OptionalChainNotOption => "An optional chain needs an Option receiver.",
+            Self::MacroArguments => "A built-in macro has the wrong arguments.",
+            Self::UnknownMacro => "A macro name does not resolve to a declaration.",
+            Self::SourceLocation => "The compiler cannot locate a macro invocation in its source file.",
+            Self::IncludeNotFound => "A compile-time input could not be read.",
+            Self::IncludeOutsidePackage => "A compile-time input path leaves the package.",
+            Self::IncludeNotUtf8 => "An included text file contains invalid UTF-8.",
+            Self::EmbedNeedsType => "An embedded value needs a concrete type.",
+            Self::EmbedType => "The requested type cannot be decoded as data at compile time.",
+            Self::EmbedKey => "An embedded key needs an equality operation unavailable at compile time.",
+            Self::EmbedFormat => "An embedded file has an unsupported extension.",
+            Self::EmbedDecode => "An embedded file cannot be decoded as the requested type.",
+            Self::RetiredActorBuiltin => "An obsolete actor operation has a replacement.",
+            Self::LinkPartition => "A link's partition policy must be a labelled `LinkPartition` variant.",
+            Self::SpawnTarget => "A spawn expression must name an actor, supervisor or declared set of children.",
+            Self::ActorFieldDeferred => "A spawn argument sets a field initialized by the actor.",
+            Self::LambdaSelfEscape => "A lambda actor cannot return an actor handle.",
+            Self::ForkOperand => "A fork needs a call, a batch of calls or a block.",
+            Self::TaskEscape => "A task handle would leave its scope.",
+            Self::SelectArm => "A select needs a source or timer arm and waits for its sources itself.",
+            Self::SelectBorrow => "A select source conflicts with a borrow held by another source.",
             Self::TimerTarget => "One-shot timer can target only the current actor.",
             Self::MailboxBound => "A mailbox declaration has a bound outside its allowed range.",
             Self::ActorContextRequired => "This operation requires an actor context.",
@@ -2537,8 +2731,29 @@ impl TypeErrorKind {
             Self::AssocItemAmbiguous,
             Self::PathKindMismatch,
             Self::InvalidSend,
-            Self::InvalidOperation,
             Self::CheckerInvariant,
+            Self::ElementNoCopy,
+            Self::LinearElementRelease,
+            Self::IsValueType,
+            Self::CollectionElement,
+            Self::ElementEquality,
+            Self::RcPayload,
+            Self::LiteralOutOfRange,
+            Self::LiteralSpread,
+            Self::OpenRange,
+            Self::DestructurePattern,
+            Self::TimestampFields,
+            Self::WhereSubject,
+            Self::DynBound,
+            Self::RecursiveAlias,
+            Self::DropImpl,
+            Self::ExternAbi,
+            Self::HostExport,
+            Self::OffloadSignature,
+            Self::BlockingOnSignature,
+            Self::MacroUnboundName,
+            Self::MacroPrivateReference,
+            Self::PackageManifest,
             Self::AttributeArgument,
             Self::ActorRequired,
             Self::DeliveryArguments,
@@ -2561,6 +2776,34 @@ impl TypeErrorKind {
             Self::WireVariantTag,
             Self::SerialSkip,
             Self::SerialKeyCollision,
+            Self::DirectCallRequired,
+            Self::CallableTypeArguments,
+            Self::OptionPropagation,
+            Self::NestedResult,
+            Self::DynSlotSuspends,
+            Self::OptionalChainMutates,
+            Self::OptionalChainResult,
+            Self::OptionalChainNotOption,
+            Self::MacroArguments,
+            Self::UnknownMacro,
+            Self::SourceLocation,
+            Self::IncludeNotFound,
+            Self::IncludeOutsidePackage,
+            Self::IncludeNotUtf8,
+            Self::EmbedNeedsType,
+            Self::EmbedType,
+            Self::EmbedKey,
+            Self::EmbedFormat,
+            Self::EmbedDecode,
+            Self::RetiredActorBuiltin,
+            Self::LinkPartition,
+            Self::SpawnTarget,
+            Self::ActorFieldDeferred,
+            Self::LambdaSelfEscape,
+            Self::ForkOperand,
+            Self::TaskEscape,
+            Self::SelectArm,
+            Self::SelectBorrow,
             Self::TimerTarget,
             Self::MailboxBound,
             Self::ActorContextRequired,
@@ -3236,16 +3479,10 @@ mod tests {
             "supervisor subkind kind strings must be pairwise distinct"
         );
 
-        // The wrapped-in-TypeErrorKind path must agree with the subkind path
-        // and must never collapse to the generic InvalidOperation string.
+        // The wrapped-in-TypeErrorKind path must agree with the subkind path.
         for &subkind in all {
             let wrapped = TypeErrorKind::SupervisorError { subkind };
             assert_eq!(wrapped.as_kind_str(), subkind.as_kind_str());
-            assert_ne!(
-                wrapped.as_kind_str(),
-                TypeErrorKind::InvalidOperation.as_kind_str(),
-                "supervisor kind must not collapse to InvalidOperation"
-            );
             assert!(
                 wrapped.as_kind_str().starts_with("E_SUPERVISOR_"),
                 "supervisor kind string should be E_SUPERVISOR_-prefixed: {}",

@@ -1,0 +1,55 @@
+// A declared child's replacement init starts a member of its own
+// supervisor directly. The member cannot join its set until the restart
+// that runs this init ends, so neither finishes; the supervisor waits
+// without using the processor. Once main returns, nothing can move: the
+// program reports the pending restart and exits 1.
+import std.stream;
+
+actor Job {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Helper {
+    let entered: Sink<i64>;
+    var office: Option<Office> = Option.None;
+    receive fn attach(o: Office) {
+        office = Option.Some(o);
+    }
+    receive fn office_for_hire() -> Option<Office> {
+        match office {
+            .Some(o) => {
+                entered.send(1).expect("announce");
+                Option.Some(o)
+            }
+            .None => Option.None,
+        }
+    }
+}
+
+actor Boss {
+    init(hr: Helper) {
+        if let .Some(o) = hr.office_for_hire().expect("office") {
+            let _ = spawn o.jobs {};
+        }
+    }
+    receive fn hi() -> i64 { 2 }
+    receive fn boom() { panic("boss"); }
+}
+
+supervisor Office(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child boss: Boss { hr: helper };
+    children jobs: Job;
+}
+
+fn main() {
+    let (entered, hiring): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let helper = spawn Helper { entered };
+    let office = spawn Office { helper };
+    helper.attach(office).expect("attach");
+    println(f"boss: {office.boss.hi().expect("boss")}");
+    let _ = office.boss.boom();
+    hiring.recv().expect("the replacement's init is hiring");
+    println("main returns during the replacement's init");
+}

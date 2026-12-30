@@ -825,9 +825,10 @@ impl Checker {
         });
         if !recorded {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::InferenceFailed,
                 span,
-                "Rc/Weak operations require a concrete payload type".to_string(),
+                "Rc/Weak operations require a concrete payload type; specify it on the handle"
+                    .to_string(),
             );
         }
     }

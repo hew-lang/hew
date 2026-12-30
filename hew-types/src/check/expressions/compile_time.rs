@@ -1,6 +1,18 @@
 use super::super::{Checker, Expr, Literal, ResolvedTy, Span, SpanKey, Spanned, Ty, TypeErrorKind};
-use crate::compile_time::{ConstantValue, InputFile, InputProvider, TypedConstant};
+use crate::compile_time::{ConstantValue, InputError, InputFile, InputProvider, TypedConstant};
 use std::sync::Arc;
+
+fn include_error(error: InputError) -> (TypeErrorKind, String) {
+    let mut message = error.message;
+    let kind = if error.code == TypeErrorKind::IncludeOutsidePackage.as_kind_str() {
+        message.push_str(". Use a relative path inside the package");
+        TypeErrorKind::IncludeOutsidePackage
+    } else {
+        message.push_str(". Check the path relative to the source file and the file permissions");
+        TypeErrorKind::IncludeNotFound
+    };
+    (kind, message)
+}
 
 impl Checker {
     pub fn set_input_provider(&mut self, provider: Arc<dyn InputProvider>) {
@@ -18,15 +30,18 @@ impl Checker {
         let result = (|| {
             if name == "location" {
                 if !args.is_empty() {
-                    return Err(("E_MACRO_ARGUMENTS", "location! expects no arguments".into()));
+                    return Err((
+                        TypeErrorKind::MacroArguments,
+                        "remove the arguments to `location!`".into(),
+                    ));
                 }
                 return self.source_location_constant(span);
             }
             if name == "stringify" {
                 let [arg] = args else {
                     return Err((
-                        "E_MACRO_ARGUMENTS",
-                        "stringify! expects one expression".into(),
+                        TypeErrorKind::MacroArguments,
+                        "pass one expression to `stringify!`".into(),
                     ));
                 };
                 return Ok((
@@ -36,13 +51,16 @@ impl Checker {
             }
             if name == "embed" {
                 return Err((
-                    "E_EMBED_NEEDS_TYPE",
-                    "embed! needs a concrete expected type; annotate the binding or constant"
+                    TypeErrorKind::EmbedNeedsType,
+                    "embed! needs a concrete expected type. Annotate the binding or constant"
                         .into(),
                 ));
             }
             if !matches!(name, "include_str" | "include_bytes") {
-                return Err(("E_UNKNOWN_MACRO", format!("unknown macro `{name}!`")));
+                return Err((
+                    TypeErrorKind::UnknownMacro,
+                    format!("unknown macro `{name}!`. Check its spelling or declare the macro"),
+                ));
             }
             let file = self.compile_time_input(name, args)?;
             if name == "include_bytes" {
@@ -50,9 +68,9 @@ impl Checker {
             }
             let text = String::from_utf8(file.bytes).map_err(|error| {
                 (
-                    "E_INCLUDE_NOT_UTF8",
+                    TypeErrorKind::IncludeNotUtf8,
                     format!(
-                        "{} is not UTF-8 at byte {}",
+                        "{} is not UTF-8 at byte {}. Save it as UTF-8 or use `include_bytes!`",
                         file.display_path,
                         error.utf8_error().valid_up_to()
                     ),
@@ -66,12 +84,8 @@ impl Checker {
                     .insert(SpanKey::in_module(span, self.current_module_idx), value);
                 ty
             }
-            Err((code, message)) => {
-                self.report_error(
-                    TypeErrorKind::InvalidOperation,
-                    span,
-                    format!("{code}: {message}"),
-                );
+            Err((kind, message)) => {
+                self.report_error(kind, span, message);
                 Ty::Error
             }
         }
@@ -81,26 +95,24 @@ impl Checker {
         &mut self,
         name: &str,
         args: &[Spanned<Expr>],
-    ) -> Result<InputFile, (&'static str, String)> {
+    ) -> Result<InputFile, (TypeErrorKind, String)> {
         let [(Expr::Literal(Literal::String(path)), _)] = args else {
             return Err((
-                "E_MACRO_ARGUMENTS",
-                format!("{name}! expects one string literal path"),
+                TypeErrorKind::MacroArguments,
+                format!("pass one string literal path to `{name}!`"),
             ));
         };
         let provider = self.input_provider.as_ref().ok_or_else(|| {
             (
-                "E_INCLUDE_NOT_FOUND",
-                "compilation inputs are unavailable".into(),
+                TypeErrorKind::IncludeNotFound,
+                "compilation inputs are unavailable. Compile from a source file with its inputs available".into(),
             )
         })?;
         let source = self
             .current_item_source
             .as_deref()
             .unwrap_or_else(|| provider.root_source());
-        let file = provider
-            .include(source, path)
-            .map_err(|error| (error.code, error.message))?;
+        let file = provider.include(source, path).map_err(include_error)?;
         self.input_references.insert(
             SpanKey::in_module(&args[0].1, self.current_module_idx),
             crate::compile_time::InputReference {
@@ -117,18 +129,22 @@ impl Checker {
         let result = (|| {
             let ty = ResolvedTy::from_ty(expected).map_err(|_| {
                 (
-                    "E_EMBED_NEEDS_TYPE",
-                    "embed! needs a concrete expected type".into(),
+                    TypeErrorKind::EmbedNeedsType,
+                    "embed! needs a concrete expected type. Annotate the binding or constant"
+                        .into(),
                 )
             })?;
             let mut facts = crate::TypeFactService::new(
                 self.type_fact_context_with_selection(),
                 std::collections::BTreeMap::new(),
             );
-            let plans = facts
-                .data_plans(&ty, false)
-                .map_err(|reason| ("E_EMBED_TYPE", reason))?;
-            check_embed_keys(&mut facts, &plans).map_err(|reason| ("E_EMBED_KEY", reason))?;
+            let plans = facts.data_plans(&ty, false).map_err(|reason| {
+                (
+                    TypeErrorKind::EmbedType,
+                    format!("{reason}. Choose a plain data type for `embed!`"),
+                )
+            })?;
+            check_embed_keys(&mut facts, &plans)?;
             let shape = crate::data_plan::property_shape(
                 &ty,
                 &plans.plans,
@@ -136,7 +152,12 @@ impl Checker {
                 |()| None,
                 |()| None,
             )
-            .map_err(|reason| ("E_EMBED_TYPE", reason))?;
+            .map_err(|reason| {
+                (
+                    TypeErrorKind::EmbedType,
+                    format!("{reason}. Choose a plain data type for `embed!`"),
+                )
+            })?;
             let file = self.compile_time_input("embed", args)?;
             let format = match file
                 .path
@@ -148,8 +169,8 @@ impl Checker {
                 Some("toml") => hew_codec::Format::Toml,
                 _ => {
                     return Err((
-                        "E_EMBED_FORMAT",
-                        "embed! expects a .json, .yaml, .yml or .toml file".into(),
+                        TypeErrorKind::EmbedFormat,
+                        "give `embed!` a .json, .yaml, .yml or .toml file".into(),
                     ))
                 }
             };
@@ -174,9 +195,9 @@ impl Checker {
                     };
                     self.errors.push(
                         crate::error::TypeError::new(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::EmbedDecode,
                             offset..offset,
-                            format!("E_EMBED_DECODE: cannot embed {}: {error}", ty.user_facing()),
+                            format!("cannot embed {}: {error}. Correct the file to match the declared type", ty.user_facing()),
                         )
                         .with_source_input(&file.path),
                     );
@@ -184,12 +205,8 @@ impl Checker {
                 }
             }
         })();
-        if let Err((code, message)) = result {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                span,
-                format!("{code}: {message}"),
-            );
+        if let Err((kind, message)) = result {
+            self.report_error(kind, span, message);
             return Ty::Error;
         }
         if self.errors.len() == errors_before {
@@ -202,11 +219,11 @@ impl Checker {
     fn source_location_constant(
         &self,
         span: &Span,
-    ) -> Result<(ConstantValue, Ty), (&'static str, String)> {
+    ) -> Result<(ConstantValue, Ty), (TypeErrorKind, String)> {
         let provider = self.input_provider.as_ref().ok_or_else(|| {
             (
-                "E_INCLUDE_NOT_FOUND",
-                "compilation inputs are unavailable".into(),
+                TypeErrorKind::IncludeNotFound,
+                "compilation inputs are unavailable. Compile from a source file with its inputs available".into(),
             )
         })?;
         let source = self
@@ -226,18 +243,20 @@ impl Checker {
             .and_then(|name| name.to_str())
             .ok_or_else(|| {
                 (
-                    "E_SOURCE_LOCATION",
-                    "source file has no usable filename".into(),
+                    TypeErrorKind::SourceLocation,
+                    "source file has no usable filename. Save the source in a named file".into(),
                 )
             })?;
-        let file = provider
-            .include(source, filename)
-            .map_err(|error| (error.code, error.message))?;
-        let text = std::str::from_utf8(&file.bytes)
-            .map_err(|_| ("E_SOURCE_LOCATION", "source file is not UTF-8".into()))?;
+        let file = provider.include(source, filename).map_err(include_error)?;
+        let text = std::str::from_utf8(&file.bytes).map_err(|_| {
+            (
+                TypeErrorKind::SourceLocation,
+                "source file is not UTF-8. Save the source as UTF-8".into(),
+            )
+        })?;
         let prefix = text.get(..span.start).ok_or_else(|| {
             (
-                "E_SOURCE_LOCATION",
+                TypeErrorKind::CheckerInvariant,
                 "invocation position is outside the source file".into(),
             )
         })?;
@@ -285,7 +304,7 @@ impl Checker {
 fn check_embed_keys(
     facts: &mut crate::TypeFactService,
     plans: &crate::data_plan::DataPlans,
-) -> Result<(), String> {
+) -> Result<(), (TypeErrorKind, String)> {
     use crate::data_plan::DataKind;
     let mut work = plans
         .plans
@@ -303,17 +322,19 @@ fn check_embed_keys(
         }
         let selection = facts
             .capability_plan(&ty, crate::ValueCapability::Eq)
-            .map_err(|error| format!("cannot select equality for {ty}: {error:?}"))?;
+            .map_err(|error| (TypeErrorKind::EmbedKey, format!("cannot select equality for {ty}: {error:?}. Decode this collection at runtime")))?;
         if matches!(
             selection.as_ref().map(crate::ValueMethodSelection::plan),
             Some(crate::ValueMethodPlan::User { .. })
         ) {
-            return Err(format!("embed! cannot execute user-defined equality for key `{ty}`; decode this collection at runtime"));
+            return Err((TypeErrorKind::EmbedKey, format!("embed! cannot execute user-defined equality for key `{ty}`. Decode this collection at runtime")));
         }
-        let plan = plans
-            .plans
-            .get(&ty)
-            .ok_or_else(|| format!("missing checked key plan for `{ty}`"))?;
+        let plan = plans.plans.get(&ty).ok_or_else(|| {
+            (
+                TypeErrorKind::CheckerInvariant,
+                format!("missing checked key plan for `{ty}`"),
+            )
+        })?;
         work.extend(plan.children().into_iter().cloned());
     }
     Ok(())

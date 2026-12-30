@@ -829,9 +829,9 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
             && declaration.is_some_and(|declaration| self.extern_table.requires_unsafe(declaration))
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::UnsafeOperationRequiresBlock { operation: "extern fn call".to_string() },
                 span,
-                format!("calling extern function `{name}` requires `unsafe {{ ... }}`"),
+                format!("using extern function `{name}` requires an `unsafe` block. Check its safety requirements and wrap the use in `unsafe`"),
             );
         }
     }
@@ -1104,9 +1104,10 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
         } else if lhs_ok && rhs_ok {
             if !matches!(lhs.0, Expr::Ident(_)) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     &lhs.1,
-                    "`is` type patterns currently require an identifier operand".to_string(),
+                    "`is` type pattern reached a non-identifier operand; report this compiler bug"
+                        .to_string(),
                 );
                 return Ty::Bool;
             }

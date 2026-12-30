@@ -40,7 +40,7 @@ fn node_publish_rejects_integer_literal() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
+            .any(|e| e.kind == TypeErrorKind::ActorRequired
                 && e.message.contains("expects an actor handle")),
         "Node::publish with an integer should be refused as a non-handle operand; got: {:#?}",
         output.errors
@@ -58,11 +58,11 @@ fn node_publish_rejects_location() {
     );
     assert!(
         output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
+            error.kind == TypeErrorKind::ActorRequired
                 && error
                     .message
                     .contains("`Node.publish` expects an actor handle")
-                && error.message.contains("`Location` is not one")
+                && error.message.contains("`Location`")
         }),
         "Node::publish must reject discovery metadata: {:#?}",
         output.errors
@@ -126,7 +126,7 @@ fn lookup_rejects_a_non_actor_type() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation
+            .any(|e| e.kind == TypeErrorKind::ActorRequired
                 && e.message.contains("`Node.lookup` expects an actor handle")),
         "Node.lookup<i64> should be refused; got: {:#?}",
         output.errors

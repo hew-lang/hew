@@ -215,42 +215,46 @@ fn ambient() { let file = fs.open_read("orders.csv").expect("open"); }
 #[test]
 fn raw_c_exports_require_explicit_representations_and_unique_symbols() {
     let directory = tempdir();
-    for (name, source, message) in [
+    for (name, source, code) in [
         (
             "generic",
             "#[export] fn id<T>(value: T) -> T { value }",
-            "monomorphic",
+            "E_HOST_EXPORT",
         ),
         (
             "duplicate",
             "#[export(\"read_value\")] fn a() {} #[export(\"read_value\")] fn b() {}",
-            "already declared",
+            "E_DUPLICATE_DEFINITION",
         ),
         (
             "import",
             "extern \"C\" { fn read_value(); } #[export(\"read_value\")] fn a() {}",
-            "already declared",
+            "E_DUPLICATE_DEFINITION",
         ),
-        ("reserved", "#[export(\"main\")] fn a() {}", "non-reserved"),
+        (
+            "reserved",
+            "#[export(\"main\")] fn a() {}",
+            "E_ATTRIBUTE_ARGUMENT",
+        ),
         (
             "managed",
             "#[export] fn echo(value: string) -> string { value }",
-            "cannot represent",
+            "E_HOST_EXPORT",
         ),
         (
             "record",
             "type Value { n: i64; } #[export] fn echo(value: Value) -> Value { value }",
-            "cannot represent",
+            "E_HOST_EXPORT",
         ),
         (
             "field",
             "#[repr(C)] type Bad { text: string; }",
-            "has no explicit C representation",
+            "E_EXTERN_ABI",
         ),
         (
             "nested",
             "type Inner { n: i64; } #[repr(C)] type Bad { inner: Inner; }",
-            "has no explicit C representation",
+            "E_EXTERN_ABI",
         ),
         (
             "packed",
@@ -269,7 +273,7 @@ fn raw_c_exports_require_explicit_representations_and_unique_symbols() {
         command.arg("check").arg(&input);
         let output = run_bounded_command(command, name);
         assert!(
-            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(message),
+            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(code),
             "{name}: {}",
             describe_output(&output)
         );

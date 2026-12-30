@@ -26,7 +26,7 @@ If the library can interrupt a query safely from another thread, name a
 plain C function that borrows the same handle and returns unit. Otherwise
 omit `interrupt: cancel_query`.
 
-```hew,ignore
+```hew
 #[opaque]
 #[resource]
 type Conn {}
@@ -43,4 +43,6 @@ impl Conn {
         unsafe { disconnect(self); }
     }
 }
+
+fn main() {}
 ```

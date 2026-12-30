@@ -61,7 +61,7 @@ fn num_literal_binding_fits_every_instance() {
         let [error] = output.errors.as_slice() else {
             panic!("{source}: {:?}", output.errors)
         };
-        assert_eq!(error.kind, TypeErrorKind::InvalidOperation, "{source}");
+        assert_eq!(error.kind, TypeErrorKind::LiteralOutOfRange, "{source}");
         assert_eq!(error.span, start..start + value.len(), "{source}");
     }
     let source = "fn cost<T: Num>() -> T { let fee = 4; let fixed: i32 = fee; fee }";
@@ -94,7 +94,7 @@ fn numeric_binders_stay_with_their_declaring_function() {
     let [error] = monomorphic.errors.as_slice() else {
         panic!("{:?}", monomorphic.errors)
     };
-    assert_eq!(error.kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(error.kind, TypeErrorKind::InferenceFailed);
     assert_eq!(error.span, start..start + 1);
 }
 

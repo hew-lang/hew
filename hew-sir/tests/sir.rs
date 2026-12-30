@@ -189,6 +189,32 @@ fn unit_function(
     }
 }
 
+#[test]
+fn reports_faulty_bodies_in_module_order() {
+    let mut functions = Vec::new();
+    for id in 0..96 {
+        let name = format!("body_{id}");
+        let mut function = unit_function(id, &name, &name, FunctionSourceOrigin::RootUnit, vec![]);
+        function.callable = CallableId(id);
+        function.entry = BlockId(id + 1);
+        functions.push(function);
+    }
+    functions.reverse();
+    let diagnostics = verify_module(&module(functions));
+    let missing: Vec<_> = diagnostics
+        .iter()
+        .filter_map(|diagnostic| match diagnostic.kind {
+            SirDiagnosticKind::MissingEntry(block) => Some((diagnostic.callable, block)),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<_> = (0..96)
+        .rev()
+        .map(|id| (Some(CallableId(id)), BlockId(id + 1)))
+        .collect();
+    assert_eq!(missing, expected);
+}
+
 fn choice_ty() -> ResolvedTy {
     ResolvedTy::named_for_test("Choice", Vec::new())
 }

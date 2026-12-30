@@ -389,6 +389,10 @@ pub(crate) struct SupervisorControl {
     /// Cancellation of the declared-child invocation the supervisor is
     /// running, which teardown requests without touching the suspended frame.
     construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
+    /// Cancellations of the set-member starts whose `init` is running beside
+    /// the serialized invocation, by start number.
+    member_starts: Mutex<Vec<(u64, crate::coro_state::RetainedCancellation)>>,
+    next_member_start: std::sync::atomic::AtomicU64,
     /// A crash restart's construction is under way: a shutdown request or a
     /// signal cancels its invocation (spec 5.3).
     rebuilding: AtomicBool,
@@ -425,6 +429,8 @@ impl SupervisorControl {
             group_stop: std::sync::OnceLock::new(),
             completion: Arc::default(),
             construction: Mutex::new(None),
+            member_starts: Mutex::new(Vec::new()),
+            next_member_start: std::sync::atomic::AtomicU64::new(0),
             rebuilding: AtomicBool::new(false),
             parent_stop_notification: Mutex::new(None),
             drain_mutex: Mutex::new(()),
@@ -534,14 +540,62 @@ impl SupervisorControl {
     /// under way: a shutdown request or a signal arrived (spec 5.3).
     pub(crate) fn cancel_reconstruction(&self) {
         if self.rebuilding.load(Ordering::SeqCst) {
-            self.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
+            self.cancel_serialized(crate::fault::HEW_FAULT_CANCELLED);
         }
     }
 
-    pub(crate) fn cancel_construction(&self, reason: i32) {
+    /// Cancel the serialized invocation: initial construction's or a
+    /// restart's.
+    pub(crate) fn cancel_serialized(&self, reason: i32) {
         if let Some(construction) = self.construction().as_ref() {
             construction.cancel(reason);
         }
+    }
+
+    /// Cancel every invocation the supervisor runs: the serialized one and
+    /// each member start's.
+    pub(crate) fn cancel_construction(&self, reason: i32) {
+        self.cancel_serialized(reason);
+        for (_, start) in self.member_starts.lock_or_recover().iter() {
+            start.cancel(reason);
+        }
+    }
+
+    /// How many member starts still have their `init` under way.
+    #[cfg(test)]
+    pub(crate) fn member_starts_len(&self) -> usize {
+        self.member_starts.lock_or_recover().len()
+    }
+
+    /// Register a member start's cancellation and return its number.
+    pub(crate) fn register_member_start(
+        &self,
+        cancellation: crate::coro_state::RetainedCancellation,
+    ) -> u64 {
+        let id = self.next_member_start.fetch_add(1, Ordering::Relaxed);
+        self.member_starts
+            .lock_or_recover()
+            .push((id, cancellation));
+        id
+    }
+
+    /// Cancel one member start, if its `init` is still running.
+    pub(crate) fn cancel_member_start(&self, id: u64, reason: i32) {
+        if let Some((_, start)) = self
+            .member_starts
+            .lock_or_recover()
+            .iter()
+            .find(|(start, _)| *start == id)
+        {
+            start.cancel(reason);
+        }
+    }
+
+    /// A member start's `init` has returned.
+    pub(crate) fn finish_member_start(&self, id: u64) {
+        self.member_starts
+            .lock_or_recover()
+            .retain(|(start, _)| *start != id);
     }
 
     pub(crate) fn notify_parent_on_stop(&self, parent: HewLocalPidId, slot: u32) {

@@ -1792,12 +1792,7 @@ fn deferred_field_errors(output: &TypeCheckOutput, code: &str) -> Vec<String> {
     output
         .errors
         .iter()
-        .filter(|e| {
-            crate::error::reported_code(e.kind.as_kind_str(), &e.message)
-                .0
-                .as_deref()
-                == Some(code)
-        })
+        .filter(|e| e.kind.as_kind_str() == code)
         .map(|e| e.message.clone())
         .collect()
 }

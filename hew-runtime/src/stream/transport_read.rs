@@ -8,7 +8,7 @@ use std::task::Poll;
 use super::HewStream;
 use crate::async_io::IoFailure;
 use crate::fault::HewFault;
-use crate::owned_value_budget::{current_owner, ManagedStorage};
+use crate::owned_value_budget::current_owner;
 use crate::stream_error as kind;
 
 /// Read-take ABI. Values 0..=3 retain their ordinary stream meanings.
@@ -41,22 +41,11 @@ pub(super) unsafe fn publish_read_error(
         kind::IO_ERROR_KIND_UNSUPPORTED => TransportPayload::Unsupported,
         kind::IO_ERROR_KIND_CANCELLED => TransportPayload::Cancelled,
         _ => {
-            let bytes = error.message.len() as u64;
-            let Ok(reservation) = current_owner()
-                .map(|owner| owner.reserve_new(bytes))
-                .transpose()
-            else {
+            let Some(message) = crate::owned_value_budget::charged_string(&error.message) else {
                 *fault =
                     crate::fault::hew_fault_new(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
                 return 3;
             };
-            let message = hew_cabi::string::string_from_str(&error.message);
-            if let Some(reservation) = reservation {
-                reservation.commit(&[ManagedStorage {
-                    identity: message as usize,
-                    bytes,
-                }]);
-            }
             // SAFETY: the caller lends the unpublished string slot.
             unsafe {
                 out.cast::<*mut hew_cabi::string::HewString>()

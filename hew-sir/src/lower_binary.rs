@@ -289,18 +289,60 @@ impl Builder<'_, '_> {
                     .ok_or_else(|| SirLoweringError::from("string append must produce a value"))
                 }
                 BinaryOp::Equal | BinaryOp::NotEqual => {
-                    let equals = self
-                        .lower_binary_runtime(
+                    // Borrowed-slice equality: `s[a..b] == p` and `p == s[a..b]`
+                    // (and `!=`) avoid copying the slice when `p` is pure.
+                    // Evaluation order stays strictly left-to-right and bounds
+                    // faults report the slice expression's site.
+                    let slice_equals = if let StepLeft::Expr(left_expr) = left {
+                        if let Some([text, start, end, inclusive, open_end]) =
+                            Self::string_slice_range_args(left_expr)
+                                .filter(|_| Self::is_pure_string_operand(right))
+                        {
+                            let mut slice_test = left_expr.clone();
+                            slice_test.ty = ResolvedTy::Bool;
+                            Some(self.lower_runtime_operation_with_temporaries(
+                                &slice_test,
+                                hew_types::RuntimeCallFamily::StringSliceRangeEquals,
+                                (&[text, start, end, inclusive, open_end, right], &[]),
+                                true,
+                                &[],
+                                &[],
+                            )?)
+                        } else if let Some([text, start, end, inclusive, open_end]) =
+                            Self::string_slice_range_args(right)
+                                .filter(|_| Self::is_pure_string_operand(left_expr))
+                        {
+                            let mut slice_test = right.clone();
+                            slice_test.ty = ResolvedTy::Bool;
+                            Some(self.lower_runtime_operation_with_temporaries(
+                                &slice_test,
+                                hew_types::RuntimeCallFamily::StringSliceRangeEquals,
+                                (
+                                    &[text, start, end, inclusive, open_end, left_expr],
+                                    &[5, 0, 1, 2, 3, 4],
+                                ),
+                                true,
+                                &[],
+                                &[],
+                            )?)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let equals = match slice_equals {
+                        Some(value) => value,
+                        None => self.lower_binary_runtime(
                             whole,
                             hew_types::RuntimeCallFamily::StringEquals,
                             left,
                             right,
-                        )?
-                        .ok_or_else(|| {
-                            SirLoweringError::from(
-                                "string comparison must produce a value".to_string(),
-                            )
-                        })?;
+                        )?,
+                    }
+                    .ok_or_else(|| {
+                        SirLoweringError::from("string comparison must produce a value".to_string())
+                    })?;
                     if op == BinaryOp::NotEqual {
                         self.emit(
                             whole,

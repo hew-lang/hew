@@ -3,8 +3,7 @@
 /// Build identity shared by the compiler driver and its frontend consumers.
 pub const VERSION: &str = env!("HEW_VERSION");
 
-/// Stack budget for native threads running the recursive compiler pipeline.
-pub const COMPILER_STACK_SIZE: usize = 64 * 1024 * 1024;
+pub use hew_sir::COMPILER_STACK_SIZE;
 
 mod compile_time;
 pub mod cost;

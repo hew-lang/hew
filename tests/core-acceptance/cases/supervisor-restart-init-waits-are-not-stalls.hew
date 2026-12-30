@@ -1,0 +1,108 @@
+// A replacement's init that waits inside its supervisor's restart, on work
+// that does arrive, is not a stall: a sleep, a call to an actor that is
+// itself waiting, and a member start on another supervisor that is busy
+// rebuilding. Each restart finishes, both while main waits for it and after
+// main has returned.
+
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 {
+        attempts = attempts + 1;
+        attempts
+    }
+}
+
+actor Napper {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            sleep(30ms);
+        }
+    }
+    receive fn fail() { panic("napper failed"); }
+}
+
+actor Slow {
+    receive fn work() -> i64 {
+        sleep(30ms);
+        1
+    }
+}
+
+actor Asker {
+    init(gate: Gate, slow: Slow) {
+        if gate.attempt().expect("attempt") > 1 {
+            if slow.work().expect("work") != 1 { panic("bad work"); }
+        }
+    }
+    receive fn fail() { panic("asker failed"); }
+}
+
+actor Job {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Sleeper {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            sleep(30ms);
+        }
+    }
+    receive fn fail() { panic("sleeper failed"); }
+}
+
+supervisor Other(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child sleeper: Sleeper { gate: gate };
+    children jobs: Job;
+}
+
+actor Hirer {
+    init(gate: Gate, other: Other) {
+        if gate.attempt().expect("attempt") > 1 {
+            match spawn other.jobs {} {
+                .Ok(job) => if job.hi().expect("job") != 1 { panic("bad job"); },
+                .Err(_) => panic("member start refused"),
+            }
+        }
+    }
+    receive fn fail() { panic("hirer failed"); }
+}
+
+supervisor App(naps: Gate, asks: Gate, slow: Slow, hires: Gate, other: Other) {
+    strategy: one_for_one;
+    intensity: 20 within 60s;
+    child napper: Napper { gate: naps };
+    child asker: Asker { gate: asks, slow: slow };
+    child hirer: Hirer { gate: hires, other: other };
+}
+
+fn tree() -> (App, Other) {
+    let other = spawn Other { gate: spawn Gate };
+    let app = spawn App {
+        naps: spawn Gate,
+        asks: spawn Gate,
+        slow: spawn Slow,
+        hires: spawn Gate,
+        other: other,
+    };
+    (app, other)
+}
+
+fn main() {
+    let (app, other) = tree();
+    let _ = other.sleeper.fail();
+    let _ = app.napper.fail();
+    let _ = app.asker.fail();
+    let _ = app.hirer.fail();
+    restarted(app.napper);
+    restarted(app.asker);
+    restarted(app.hirer);
+    println("every restart finished while main waited");
+    let (late, late_other) = tree();
+    let _ = late_other.sleeper.fail();
+    let _ = late.napper.fail();
+    let _ = late.asker.fail();
+    let _ = late.hirer.fail();
+    println("main returns during the restarts");
+}

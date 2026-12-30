@@ -45,14 +45,14 @@ impl Checker {
                 let ty = &definition.fields[name];
                 (!self.c_value_type(ty)).then(|| {
                     format!(
-                        "field `{name}: {}` has no explicit C representation",
+                        "field `{name}: {}` has no explicit C representation. Use a C scalar, raw pointer or `#[repr(C)]` record",
                         ty.user_facing()
                     )
                 })
             })
             .collect();
         for message in invalid {
-            self.report_error(TypeErrorKind::InvalidOperation, span, message);
+            self.report_error(TypeErrorKind::ExternAbi, span, message);
         }
     }
 
@@ -67,13 +67,20 @@ impl Checker {
             .first()
             .map_or(function.name.name.as_str(), |arg| arg.as_str());
         let failure = if attrs.next().is_some() {
-            Some("use one #[export] attribute per function".into())
+            Some((
+                TypeErrorKind::AttributeArgument,
+                "use one `#[export]` attribute per function".into(),
+            ))
         } else if !crate::c_abi::is_c_export_identifier(symbol) {
-            Some(format!(
-                "C export `{symbol}` requires a non-reserved ASCII C identifier"
+            Some((
+                TypeErrorKind::AttributeArgument,
+                format!("invalid C export `{symbol}`. Choose a non-reserved ASCII C identifier"),
             ))
         } else if function.type_params.is_some() || function.is_generator {
-            Some("C exports require a monomorphic ordinary function".into())
+            Some((
+                TypeErrorKind::HostExport,
+                "C exports require a monomorphic ordinary function. Export a non-generic wrapper instead".into(),
+            ))
         } else if self
             .c_abi
             .exports
@@ -84,19 +91,32 @@ impl Checker {
                 .iter()
                 .any(|row| row.symbol == symbol)
         {
-            Some(format!("C export symbol `{symbol}` is already declared"))
+            Some((
+                TypeErrorKind::DuplicateDefinition,
+                format!("C export symbol `{symbol}` is already declared. Choose a different export name"),
+            ))
         } else {
             let Some(sig) = self.fn_sigs.get(&declaration) else {
                 return;
             };
-            sig.params.iter().map(|p| &p.ty).chain(
-                (sig.return_type != Ty::Unit).then_some(&sig.return_type)
-            ).find(|ty| !self.c_value_type(ty)).map(|ty| format!(
-                "C export `{symbol}` cannot represent `{}`; use a C scalar, raw pointer or #[repr(C)] record", ty.user_facing()
-            ))
+            sig.params
+                .iter()
+                .map(|p| &p.ty)
+                .chain((sig.return_type != Ty::Unit).then_some(&sig.return_type))
+                .find(|ty| !self.c_value_type(ty))
+                .map(|ty| {
+                    (
+                        TypeErrorKind::HostExport,
+                        format!(
+                    "C export `{symbol}` cannot represent `{}`. Use a C scalar, raw pointer or \
+                     `#[repr(C)]` record",
+                    ty.user_facing()
+                ),
+                    )
+                })
         };
-        if let Some(message) = failure {
-            self.report_error(TypeErrorKind::InvalidOperation, &attr.span, message);
+        if let Some((kind, message)) = failure {
+            self.report_error(kind, &attr.span, message);
         } else {
             self.c_abi.exports.insert(declaration, symbol.to_owned());
         }

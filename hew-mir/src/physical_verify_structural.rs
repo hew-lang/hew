@@ -287,15 +287,20 @@ pub(crate) fn verify_physical_module(module: &PhysicalModule) -> Result<(), Phys
     }
     let defer_context = super::defer::ModuleCallContext::new(module);
     let mut function_ids = BTreeSet::new();
-    for function in &module.functions {
+    // Claim identities in module order before dispatching the independent checks.
+    let bodies = module.functions.iter().map(|function| {
         if !function_ids.insert(function.callable) {
             return Err(PhysicalError::new(format!(
                 "physical callable {} has more than one body",
                 function.callable.0
             )));
         }
-        verify_physical_function(module, function, &defer_context)?;
-    }
+        Ok(function)
+    });
+    hew_sir::map_functions(bodies, |body| {
+        verify_physical_function(module, body?, &defer_context)
+    })
+    .collect::<Result<(), _>>()?;
     if module
         .test_entries
         .iter()

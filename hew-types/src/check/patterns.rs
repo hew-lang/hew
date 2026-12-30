@@ -562,7 +562,7 @@ impl Checker {
             Some(VariantPayloadShape::Struct(_)) => false,
             Some(VariantPayloadShape::Unit) => {
                 self.report_error_with_suggestions(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::PathKindMismatch,
                     span,
                     format!("variant `{variant}` of `{scrutinee}` has no fields to match"),
                     vec![format!("write `.{variant}` without braces")],
@@ -572,7 +572,7 @@ impl Checker {
             Some(VariantPayloadShape::Tuple(values)) => {
                 let blanks = vec!["_"; values.len()].join(", ");
                 self.report_error_with_suggestions(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::PathKindMismatch,
                     span,
                     format!(
                         "variant `{variant}` of `{scrutinee}` carries positional values, \
@@ -914,7 +914,7 @@ impl Checker {
         }
         let scrutinee = ty.user_facing().to_string();
         self.report_error_with_suggestions(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::PathKindMismatch,
             span,
             format!(
                 "variant `{variant}` of `{scrutinee}` has named fields, not positional \
@@ -1296,10 +1296,10 @@ impl Checker {
                         self.pattern_place = None;
                     } else {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CheckerInvariant,
                             span,
                             format!(
-                                "internal pattern plan for field `{}` has no source subpattern",
+                                "internal pattern plan for field `{}` has no source subpattern; report this compiler bug",
                                 field.name
                             ),
                         );
@@ -1569,9 +1569,9 @@ impl Checker {
                         self.bind_record_pattern_plan(pattern, &plan, is_mutable, span);
                     } else {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CheckerInvariant,
                             span,
-                            format!("nominal record pattern `{path}` has no field plan"),
+                            format!("nominal record pattern `{path}` has no field plan; report this compiler bug"),
                         );
                         self.bind_struct_field_placeholders(fields, &Ty::Error, is_mutable, span);
                     }
@@ -1655,10 +1655,10 @@ impl Checker {
                         self.bind_record_pattern_plan(pattern, &plan, is_mutable, span);
                     } else {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CheckerInvariant,
                             span,
                             format!(
-                                "contextual record pattern `.{}` has no field plan",
+                                "contextual record pattern `.{}` has no field plan; report this compiler bug",
                                 context.name
                             ),
                         );
@@ -2553,10 +2553,10 @@ impl Checker {
                     }
                     if let Some(label) = unsupported_project_subpattern_label(self, sub_pat) {
                         self.report_error_with_note(
-                            crate::error::TypeErrorKind::InvalidOperation,
+                            crate::error::TypeErrorKind::DestructurePattern,
                             sub_span,
                             format!(
-                                "field subpattern `{label}` in `{name} {{ {} }}` is unsupported",
+                                "field subpattern `{label}` in `{name} {{ {} }}` is unsupported; bind the field to a name and match it separately",
                                 pf.name
                             ),
                             pattern_span,
@@ -2613,10 +2613,10 @@ impl Checker {
             // `let … else` refuse it here.
             Pattern::RecordShorthand { .. } => {
                 self.report_error(
-                    crate::error::TypeErrorKind::InvalidOperation,
+                    crate::error::TypeErrorKind::DestructurePattern,
                     pattern_span,
                     "record shorthand pattern `{ .. }` stands only in a `let` or `for` \
-                     binding; name the type here, as in `TypeName { .. }`"
+                     binding; write the record type before the braces"
                         .to_string(),
                 );
                 return;
@@ -2653,10 +2653,10 @@ impl Checker {
                     }
                     if let Some(label) = unsupported_project_subpattern_label(self, sub_pat) {
                         self.report_error_with_note(
-                            crate::error::TypeErrorKind::InvalidOperation,
+                            crate::error::TypeErrorKind::DestructurePattern,
                             sub_span,
                             format!(
-                                "tuple subpattern `{label}` in match destructure is unsupported"
+                                "tuple subpattern `{label}` in match destructure is unsupported; bind the element to a name and match it separately"
                             ),
                             pattern_span,
                             "tuple match destructure supports element bindings (`x`), wildcards (`_`), \

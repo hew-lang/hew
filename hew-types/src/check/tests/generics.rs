@@ -1149,9 +1149,9 @@ fn typecheck_stopped_actor_handle_waits_for_termination() {
 }
 
 /// `await` joins a task; an actor handle is not one, and the diagnostic names
-/// `closed(actor)` as the wait that replaces the old `await actor` spelling.
+/// `stopped(actor)` as the wait that replaces the old `await actor` spelling.
 #[test]
-fn await_on_an_actor_handle_names_closed() {
+fn await_on_an_actor_handle_names_stopped() {
     let output = check_source(
         r"
         actor Greeter {
@@ -1173,7 +1173,7 @@ fn await_on_an_actor_handle_names_closed() {
                 && error
                     .suggestions
                     .iter()
-                    .any(|hint| hint.contains("closed(actor)"))),
+                    .any(|hint| hint.contains("stopped(actor)"))),
         "expected the actor-handle await diagnostic, got: {:?}",
         output.errors
     );
@@ -2814,10 +2814,7 @@ fn main() {
 ";
     let tco = check_source(source);
     assert!(
-        tco.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
-                && e.message.contains("cannot include explicit type arguments")
-        }),
+        tco.errors.iter().any(|e| e.kind == TypeErrorKind::PathKindMismatch),
         "explicit type args on enum variant struct form in check_against should produce an error, got: {:?}",
         tco.errors
     );
@@ -4870,7 +4867,7 @@ fn contextual_generic_results_check_literal_arguments_at_the_selected_width() {
             output
                 .errors
                 .iter()
-                .any(|error| error.kind == TypeErrorKind::InvalidOperation),
+                .any(|error| error.kind == TypeErrorKind::LiteralOutOfRange),
             "{:?}",
             output.errors
         );

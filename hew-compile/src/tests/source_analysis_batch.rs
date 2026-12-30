@@ -111,7 +111,7 @@ fn source_epoch_keeps_binary_inputs_until_the_next_request() {
     };
     let diagnostic = type_diagnostic_to_frontend(
         hew_types::TypeError::new(
-            hew_types::error::TypeErrorKind::InvalidOperation,
+            hew_types::error::TypeErrorKind::EmbedDecode,
             0..1,
             "invalid embedded data",
         )
@@ -961,9 +961,7 @@ fn macro_definitions_and_invocations_match_fresh_check_in_batch() {
             .diagnostics
             .iter()
             .filter_map(|diagnostic| match &diagnostic.kind {
-                FrontendDiagnosticKind::Type(error) => {
-                    hew_types::error::reported_code(error.kind.as_kind_str(), &error.message).0
-                }
+                FrontendDiagnosticKind::Type(error) => Some(error.kind.as_kind_str().to_string()),
                 FrontendDiagnosticKind::Parse(error) => {
                     hew_types::error::reported_code(error.kind.as_kind_str(), &error.message).0
                 }

@@ -1,0 +1,111 @@
+// A member whose init returned waits to join its set behind a group restart
+// that is still stopping a sibling. A stop of the supervisor, or the
+// cancellation of the code waiting for the start, then answers the start;
+// the built member stops and its seat closes once.
+import std.stream;
+
+#[resource]
+type Seat { number: i64; }
+impl Seat { fn close(consume self) { println(f"close seat {self.number}"); } }
+
+actor Gate {
+    let signal: Sink<i64>;
+    let wait: Stream<i64>;
+    receive fn block() {
+        signal.send(1).expect("announce");
+        let _ = wait.recv();
+    }
+}
+
+actor Named {
+    receive fn fail() { panic("named failed"); }
+}
+
+actor Slow {
+    let entered: Sink<i64>;
+    let wait: Stream<i64>;
+    #[on(stop)]
+    fn stopping() {
+        entered.send(1).expect("announce stop");
+        let _ = wait.recv();
+    }
+}
+
+actor Job {
+    let seat: Seat;
+    init(s: Seat, gate: Gate, built: Sink<i64>) {
+        seat = s;
+        let _ = gate.block();
+        // Nothing after this announcement suspends, so the init returns.
+        built.send(1).expect("announce built");
+    }
+}
+
+supervisor Farm {
+    strategy: one_for_all;
+    intensity: 3 within 60s;
+    child named: Named;
+    children slows: Slow;
+    children jobs: Job;
+}
+
+fn start_job(farm: Farm, number: i64, gate: Gate, consume built: Sink<i64>) -> string {
+    match spawn farm.jobs { s: Seat { number }, gate, built } {
+        .Ok(_) => "started",
+        .Err(.Stopping(.None)) => "stopping",
+        .Err(_) => "other",
+    }
+}
+
+fn check(cancel: bool, number: i64) {
+    let (stop_entered, stop_seen): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (stop_release, stop_wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (init_entered, init_seen): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (init_release, init_wait): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (built, built_seen): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let farm = spawn Farm;
+    match spawn farm.slows { entered: stop_entered, wait: stop_wait } {
+        .Ok(_) => {}
+        .Err(_) => panic("slow sibling"),
+    }
+    let gate = spawn Gate { signal: init_entered, wait: init_wait };
+    if cancel {
+        let outcome = scope {
+            let pending = fork start_job(farm, number, gate, built);
+            fork {
+                init_seen.recv().expect("in init");
+                let _ = farm.named.fail();
+                stop_seen.recv().expect("group stopping");
+                init_release.send(1).expect("release init");
+                built_seen.recv().expect("init returns");
+                panic("cancel the start");
+            };
+            await pending
+        } handle failure { "cancelled" };
+        stop_release.send(1).expect("release stop");
+        stop(farm);
+        stopped(farm);
+        assert(outcome == "cancelled");
+        println(outcome);
+    } else {
+        let pending = fork start_job(farm, number, gate, built);
+        init_seen.recv().expect("in init");
+        let _ = farm.named.fail();
+        stop_seen.recv().expect("group stopping");
+        init_release.send(1).expect("release init");
+        built_seen.recv().expect("init returns");
+        stop(farm);
+        stop_release.send(1).expect("release stop");
+        stopped(farm);
+        let answer = await pending;
+        assert(answer == "stopping");
+        println(answer);
+    }
+    stop(gate);
+    stopped(gate);
+}
+
+fn main() {
+    check(false, 1);
+    check(true, 2);
+}

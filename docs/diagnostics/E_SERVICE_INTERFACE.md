@@ -1,6 +1,11 @@
 # E_SERVICE_INTERFACE
 
-An actor names an invalid service interface in its header.
+An interface declaration or its use by an actor is invalid.
+
+An interface can inherit several parents. Keep inheritance free of
+cycles and give each inherited operation one signature. Omit attributes
+and default arguments from interface operations. Use concrete types
+or the interface's own type parameters for inherited signatures.
 
 An actor can publish one interface. A record cannot serve as an
 interface, and an interface takes positional type arguments without

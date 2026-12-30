@@ -96,8 +96,8 @@ impl Checker {
             let mut error = match supervisor {
                 Some(ty) => super::calls::supervisor_observation_error(ty, name, key.start..key.end),
                 None if valid => continue,
-                None => TypeError::new(TypeErrorKind::InvalidOperation, key.start..key.end,
-                    format!("`{name}` as a function value requires a concrete actor operand; select an actor parameter type or wrap a direct call in a closure")),
+                None => TypeError::new(TypeErrorKind::ActorRequired, key.start..key.end,
+                    format!("`{name}` as a function value requires a concrete actor operand. Select an actor parameter type or wrap a direct call in a closure")),
             };
             if let Some(module) = self.expr_type_source_modules.get(key).cloned().flatten() {
                 error = error.with_source_module(module);
@@ -126,13 +126,13 @@ impl Checker {
         ) {
             (
                 "`shutdown` takes labelled arguments and cannot be used as a value".to_string(),
-                "wrap the call in a closure: `|| shutdown(within: 5s)`",
+                "wrap the call in a closure such as `|| shutdown(within: 5s)`",
             )
         } else {
             return false;
         };
         self.report_error_with_suggestions(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::DirectCallRequired,
             span,
             message,
             vec![suggestion.to_string()],
@@ -144,7 +144,7 @@ impl Checker {
     /// only a direct call can pass and promote variadic arguments.
     fn refuse_variadic_function_value(&mut self, name: &str, span: &Span) {
         self.report_error_with_suggestions(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::DirectCallRequired,
             span,
             format!("variadic extern function `{name}` cannot be used as a value"),
             vec![
@@ -223,10 +223,13 @@ impl Checker {
         }
         if sig.consumes_receiver {
             self.report_error_with_suggestions(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DirectCallRequired,
                 span,
                 "a consuming receiver method requires an explicit receiver invocation".to_string(),
-                vec!["wrap the receiver invocation in a consuming closure".to_string()],
+                vec![
+                    "call the method on its receiver or wrap the call in a consuming closure"
+                        .to_string(),
+                ],
             );
             return Ty::Error;
         }
@@ -310,9 +313,9 @@ impl Checker {
                         args,
                     ) else {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::CallableTypeArguments,
                             span,
-                            format!("the supplied type arguments do not select `{signature_key}`"),
+                            format!("the supplied type arguments do not select `{signature_key}`. Use the receiver types declared by the impl"),
                         );
                         return None;
                     };
@@ -1031,7 +1034,7 @@ impl Checker {
         let success = success.user_facing();
         let error = error.user_facing();
         self.report_error_with_suggestions(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::NestedResult,
             span,
             format!(
                 "this closure fails with `{error}`, so its `{success}` result would be \
@@ -1039,7 +1042,7 @@ impl Checker {
             ),
             vec![
                 "propagate it with `?` on the result".to_string(),
-                format!("or keep it as data: annotate the closure `-> {success} fails {error}`"),
+                format!("or keep it as data by annotating the closure with `-> {success} fails {error}`"),
             ],
         );
     }
@@ -1048,13 +1051,12 @@ impl Checker {
     /// has no `Option` return to leave through.
     pub(super) fn report_option_try_on_failing_closure(&mut self, span: &Span) {
         self.report_error_with_suggestions(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::OptionPropagation,
             span,
             "`?` cannot propagate absence here: this closure fails through a failure \
              edge inferred from its `?` on a `Result` or `return error`"
                 .to_string(),
-            vec!["handle the absence here (`??`, `match`), or convert it: \
-                 `.ok_or(<error>)?`"
+            vec!["handle the absence here with `??` or `match`, or use `ok_or` with the closure's error type before `?`"
                 .to_string()],
         );
     }
@@ -1330,7 +1332,7 @@ impl Checker {
         path: &[String],
         span: &Span,
     ) {
-        if self.reject_prepared_input_change(root, path, span, TypeErrorKind::OwnMutateBorrowed) {
+        if self.reject_prepared_input_change(root, path, span) {
             return;
         }
         if self.is_current_closure_capture(root) {
@@ -1832,9 +1834,8 @@ impl Checker {
         root: hew_parser::ast::Ident,
         path: &[String],
         span: &Span,
-        kind: TypeErrorKind,
     ) -> bool {
-        self.reject_prepared_input_access(root, path, span, kind, false)
+        self.reject_prepared_input_access(root, path, span, false)
     }
 
     pub(super) fn reject_prepared_input_access(
@@ -1842,7 +1843,6 @@ impl Checker {
         root: hew_parser::ast::Ident,
         path: &[String],
         span: &Span,
-        kind: TypeErrorKind,
         read: bool,
     ) -> bool {
         let Some(binding) = self.env.lookup_ref(root) else {
@@ -1882,21 +1882,24 @@ impl Checker {
             return true;
         }
         self.report_error_with_note(
-            kind,
+            match access {
+                PreparedAccess::Shared | PreparedAccess::Exclusive => TypeErrorKind::SelectBorrow,
+                _ => TypeErrorKind::OwnMutateBorrowed,
+            },
             span,
             if access == PreparedAccess::Argument {
                 format!(
-                    "cannot move or change `{}` while an earlier argument borrows it",
+                    "cannot move or change `{}` while an earlier argument borrows it. Finish the change before the call",
                     Self::render_place(root, path)
                 )
             } else if access == PreparedAccess::Task {
                 format!(
-                    "cannot change prepared task `{}` while other selection sources are evaluated",
+                    "cannot change prepared task `{}` while other selection sources are evaluated. Wait until the selection finishes",
                     Self::render_place(root, path)
                 )
             } else {
                 format!(
-                    "cannot access `{}` while a prepared call holds an {} loan",
+                    "cannot access `{}` while a prepared call holds an {} loan. Finish this access before the `select` or use an independent value",
                     Self::render_place(root, path),
                     if access == PreparedAccess::Exclusive {
                         "exclusive"

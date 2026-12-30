@@ -596,11 +596,7 @@ impl VerifiedModule {
     /// # Errors
     /// Returns semantic diagnostics if a rewritten body fails verification.
     pub fn optimize(mut self) -> Result<Self, Vec<SirDiagnostic>> {
-        crate::canonicalize_module_constant_cfg(&mut self.lowered.module)?;
-        crate::element_loans::lend_module_elements(&mut self.lowered.module);
-        crate::transfer_module_dead_local_reads(&mut self.lowered.module);
-        crate::optimize::transfer_module_matched_locals(&mut self.lowered.module);
-        crate::optimize::transfer_module_dead_field_reads(&mut self.lowered.module);
+        crate::optimize::optimize_functions(&mut self.lowered.module)?;
         self.functions = check_module_impl(
             &self.lowered.module,
             &self.lowered.module.release_effects,
@@ -1026,10 +1022,29 @@ fn check_module_impl<'a>(
             }
         }
     }
+    let checks = crate::map_functions(module.functions.iter(), |function| {
+        let mut required = Vec::new();
+        verify_required_value_capabilities(module, function, &mut required);
+        let mut body = Vec::new();
+        verify_constant_references(module, function, &mut body);
+        let (function_diagnostics, analysis) = check_function_with_context(
+            &module.defs,
+            function,
+            Some(&callables),
+            &module.type_facts,
+            &module.aggregate_shapes,
+            &module.variant_shapes,
+            &module.resources,
+        );
+        body.extend(at_user_source(module, function, function_diagnostics));
+        (required, body, analysis)
+    });
+    // Duplicate declarations depend on preceding bodies. Keep their diagnostics
+    // between the capability and body checks for each function.
     let mut names = HashSet::new();
     let mut declarations = HashSet::new();
-    for function in &module.functions {
-        verify_required_value_capabilities(module, function, &mut diagnostics);
+    for (function, (required, body, analysis)) in module.functions.iter().zip(checks) {
+        diagnostics.extend(required);
         if !names.insert(function.name.clone()) {
             diagnostics.push(diag(
                 function,
@@ -1048,17 +1063,7 @@ fn check_module_impl<'a>(
                 )),
             ));
         }
-        verify_constant_references(module, function, &mut diagnostics);
-        let (function_diagnostics, analysis) = check_function_with_context(
-            &module.defs,
-            function,
-            Some(&callables),
-            &module.type_facts,
-            &module.aggregate_shapes,
-            &module.variant_shapes,
-            &module.resources,
-        );
-        diagnostics.extend(at_user_source(module, function, function_diagnostics));
+        diagnostics.extend(body);
         if let Some(analysis) = analysis {
             functions.insert(function.callable, analysis);
         }

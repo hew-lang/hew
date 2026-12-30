@@ -36,7 +36,10 @@ impl Checker {
                 self.defs.set_module_package(module, package);
                 continue;
             };
-            match provider.package_anchor(&source) {
+            match self
+                .module_registry
+                .package_anchor(&source, provider.as_ref())
+            {
                 Ok(anchor) => {
                     let package = match anchor {
                         ModuleAnchor::Std { .. } => PackageOrigin::StandardLibrary,

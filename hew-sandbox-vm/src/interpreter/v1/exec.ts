@@ -9730,7 +9730,8 @@ class ExecutorV1 {
   }
 
   /// `owner` ends: what the roles in and below it still hold waits for its
-  /// replacement. A set's member has no place there.
+  /// replacement. A set's member has no place there, and a role gone for good
+  /// drops what waited for it.
   private passRequestsOn(owner: SupervisorInstance): void {
     const place = owner.supervisor ?? owner.madeFor;
     const above = place?.owner.book[place.child];
@@ -9741,7 +9742,11 @@ class ExecutorV1 {
       const { held, passed } = state;
       state.held = null;
       if (above && above.ruling !== "Gone") {
-        if (held && !state.declaration.spec.set_limit)
+        if (
+          held &&
+          state.ruling !== "Gone" &&
+          !state.declaration.spec.set_limit
+        )
           holdRequest(above.passed, [at], held);
         for (const [path, request] of passed)
           holdRequest(above.passed, [at, path], request);

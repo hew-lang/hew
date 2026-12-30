@@ -26,6 +26,22 @@ impl ResolvedDottedTypeHead {
     }
 }
 
+/// The payload a built-in variant takes when its enum's arguments are `args`.
+fn builtin_variant_form(
+    variant: &crate::builtin_type::BuiltinEnumVariant,
+    args: &[Ty],
+) -> VariantDef {
+    if variant.payload_type_args.is_empty() {
+        return VariantDef::Unit;
+    }
+    let payload = variant.payload_type_args.iter();
+    VariantDef::Tuple(
+        payload
+            .map(|index| args.get(*index).cloned().unwrap_or(Ty::Error))
+            .collect(),
+    )
+}
+
 pub(super) enum DottedTypeMemberUse<'a> {
     Reference {
         span: &'a Span,
@@ -69,7 +85,7 @@ impl Checker {
                 head @ crate::TypeHead::Builtin(
                     builtin @ (crate::BuiltinType::Option | crate::BuiltinType::Result),
                 ),
-            ..
+            args: expected_args,
         } = self.subst.resolve(expected)
         else {
             return None;
@@ -89,16 +105,11 @@ impl Checker {
             );
             return Some(Ty::Error);
         };
+        self.record_context_variant_resolution(expected, context.name.name, &context.name_span);
         let call = matches!(usage, DottedTypeMemberUse::Call { .. });
         if context.record.is_some() || call == variant.payload_type_args.is_empty() {
-            self.report_error(
-                TypeErrorKind::PathKindMismatch,
-                span,
-                format!(
-                    "E_PATH_KIND_MISMATCH: variant `{name}.{}` does not use this constructor form",
-                    context.name
-                ),
-            );
+            let form = builtin_variant_form(variant, &expected_args);
+            self.report_variant_form(name, context.name.name.as_str(), &form, span);
             return Some(Ty::Error);
         }
         let head = ResolvedDottedTypeHead {
@@ -412,13 +423,18 @@ impl Checker {
                 let message = format!(
                     "record variant `{type_name}.{member}` is built with braces: \
                      `{type_name}.{member} {{ {shape} }}`",
-                    type_name = head.canonical_type
+                    type_name = crate::error::source_path(&head.canonical_type)
                 );
                 for arg in *args {
                     let (expr, arg_span) = arg.expr();
                     self.synthesize(expr, arg_span);
                 }
                 self.report_error(TypeErrorKind::PathKindMismatch, span, message);
+                Some(Ty::Error)
+            }
+            DottedTypeMemberUse::Reference { span, .. } if type_def.kind == TypeDefKind::Enum => {
+                let variant = variant.clone();
+                self.report_variant_form(&head.canonical_type, member, &variant, span);
                 Some(Ty::Error)
             }
             DottedTypeMemberUse::Reference { .. } => None,
@@ -465,7 +481,9 @@ impl Checker {
                 }
             }
             DottedTypeMemberUse::Reference { span, .. } => {
-                self.synthesize_identifier(Ident::new(constructor), span)
+                let form = builtin_variant_form(variant, &[]);
+                self.report_variant_form(&head.canonical_type, constructor, &form, span);
+                return Some(Ty::Error);
             }
             DottedTypeMemberUse::Call {
                 args,

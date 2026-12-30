@@ -206,6 +206,17 @@ pub fn double(n: i64) -> i64 { n * 2 }
 pub fn idle() -> i64 { 0 }
 ";
 
+#[test]
+fn references_to_a_trait_method_include_what_implements_it() {
+    let project = Project::new();
+    project.write("counter.hew", COUNTER);
+    let answer = project.json(&["query", "refs", &project.at("counter.hew", "show", 0)]);
+    // The third match is the start of `shown`.
+    let every = [0, 1, 3].map(|nth| project.at("counter.hew", "show", nth));
+    assert_eq!(places(&answer["references"]), every, "{answer}");
+    assert_eq!(answer["unresolved"], json!([]), "{answer}");
+}
+
 const COUNTER_USES: &str = "\
 import app.counter;
 
@@ -672,17 +683,17 @@ fn compiler_method_documentation_follows_the_checked_receiver() {
         .unwrap();
     assert!(!description.is_empty());
     for signature in [
-        "downgrade() -> Weak<T>",
-        "upgrade() -> Option<Rc<T>>",
-        "step_by(step: T) -> Range<T>",
-        "try_to_i32() -> Option<i32>",
-        "wrapping_as_i8() -> i8",
-        "saturating_as_i8() -> i8",
+        "downgrade(self) -> Weak<T>",
+        "upgrade(self) -> Option<Rc<T>>",
+        "step_by(self, step: T) -> Range<T>",
+        "try_to_i32(self) -> Option<i32>",
+        "wrapping_as_i8(self) -> i8",
+        "saturating_as_i8(self) -> i8",
     ] {
         assert!(reference.contains(signature), "{signature}");
     }
     for text in [page, hover, reference] {
-        assert!(text.contains("is_empty() -> bool"));
+        assert!(text.contains("is_empty(self) -> bool"));
         assert!(text.contains(&description));
     }
 }

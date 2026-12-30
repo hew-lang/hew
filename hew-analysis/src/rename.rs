@@ -465,7 +465,7 @@ pub fn plan_rename_with_output(
     }
     let mut spans = crate::identity::reference_spans(output, 0, resolution);
     if let Some(target) = target {
-        if target.occurrence.module() == output.defs.root_module() {
+        if target.occurrence.module() == output.viewed_source() {
             if let Some(span) =
                 crate::identity::declaration_name_span(source, parse_result, &target)
             {

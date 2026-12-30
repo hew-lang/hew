@@ -195,6 +195,27 @@ fn semantic_token_legend_matches_hew_analysis_indices_and_modifiers() {
             hew_analysis::token_types::COMMENT,
             SemanticTokenType::COMMENT,
         ),
+        (
+            hew_analysis::token_types::NAMESPACE,
+            SemanticTokenType::NAMESPACE,
+        ),
+        (
+            hew_analysis::token_types::PROPERTY,
+            SemanticTokenType::PROPERTY,
+        ),
+        (
+            hew_analysis::token_types::ENUM_MEMBER,
+            SemanticTokenType::ENUM_MEMBER,
+        ),
+        (hew_analysis::token_types::METHOD, SemanticTokenType::METHOD),
+        (
+            hew_analysis::token_types::PARAMETER,
+            SemanticTokenType::PARAMETER,
+        ),
+        (
+            hew_analysis::token_types::TYPE_PARAMETER,
+            SemanticTokenType::TYPE_PARAMETER,
+        ),
     ];
     assert_eq!(
         legend.token_types.len(),
@@ -275,7 +296,7 @@ fn main() {
     assert!(kinds
         .iter()
         .filter(|(text, _)| *text == "T")
-        .all(|(_, kind)| *kind == type_kind));
+        .all(|(_, kind)| *kind == hew_analysis::token_types::TYPE_PARAMETER));
     assert_eq!(
         kinds
             .iter()

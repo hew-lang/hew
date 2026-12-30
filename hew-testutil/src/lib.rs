@@ -4,6 +4,7 @@ pub mod exit;
 pub mod port;
 pub mod push_plan;
 pub mod schedule;
+pub mod slots;
 pub mod test_plan;
 
 use std::ffi::{OsStr, OsString};
@@ -902,6 +903,7 @@ pub fn test_run_no_build() -> bool {
 /// Returns `Err` if a test run finds the binary absent, or if an allowed
 /// standalone build fails.
 pub fn ensure_hew_bin_built() -> Result<PathBuf, String> {
+    slots::hold_for_process();
     let spec = shared_artifact_spec("hew-bin", SharedArtifactKind::HostBin)?;
     let repo_root = workspace_root()?;
     let (target_dir, profile) = target_dir_and_profile(&repo_root);

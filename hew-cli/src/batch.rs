@@ -246,6 +246,10 @@ fn claim_streams() -> std::io::Result<(std::fs::File, std::fs::File)> {
 }
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Unix version can fail, and both have one caller"
+)]
 fn claim_streams() -> std::io::Result<(std::io::Stdin, std::io::Stdout)> {
     Ok((std::io::stdin(), std::io::stdout()))
 }

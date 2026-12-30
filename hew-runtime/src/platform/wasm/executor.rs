@@ -283,6 +283,11 @@ pub(crate) fn running_turns() -> Vec<crate::program_end::RunningTurn> {
     Vec::new()
 }
 
+/// One thread runs every turn, so a cut never finds one inside an action.
+pub(crate) fn turns_in_deferred_actions() -> Vec<u64> {
+    Vec::new()
+}
+
 pub(crate) const STACK_SOFT_RESERVE: usize = 64 * 1024;
 pub(crate) const STACK_HARD_RESERVE: usize = 16 * 1024;
 

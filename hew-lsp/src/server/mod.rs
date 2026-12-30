@@ -100,7 +100,7 @@ pub struct TestsParams {
 
 // ── Document state ───────────────────────────────────────────────────
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DocumentState {
     expanded_program: Option<Box<hew_parser::ast::Program>>,
     source: String,
@@ -194,15 +194,15 @@ pub struct HewLanguageServer {
     analysis_contexts: RwLock<context::AnalysisContexts>,
     rename_document_changes: RwLock<bool>,
     watched_files_supported: RwLock<bool>,
-    diagnostic_refresh_supported: RwLock<bool>,
     inlay_hint_refresh_supported: RwLock<bool>,
     cost_inlay_hints: std::sync::atomic::AtomicBool,
     workspace_roots: RwLock<Vec<PathBuf>>,
     /// Cached, incrementally updated workspace index backing cross-file
     /// navigation, workspace-wide references, and unopened-importer rename checks.
     workspace_index: workspace_index::WorkspaceIndex,
-    /// One CPU-heavy rename job per server, including cancelled requests whose
-    /// blocking computation is still running.
+    /// One job that checks the files of the project per server, a rename or a
+    /// search for uses, including cancelled requests whose blocking computation
+    /// is still running.
     rename_jobs: Arc<tokio::sync::Semaphore>,
     progress: progress::Progress,
     analysis_versions: AnalysisVersions,
@@ -241,7 +241,6 @@ impl HewLanguageServer {
             analysis_contexts: RwLock::new(HashMap::new()),
             rename_document_changes: RwLock::new(false),
             watched_files_supported: RwLock::new(false),
-            diagnostic_refresh_supported: RwLock::new(false),
             inlay_hint_refresh_supported: RwLock::new(false),
             cost_inlay_hints: std::sync::atomic::AtomicBool::new(false),
             workspace_roots: RwLock::new(Vec::new()),
@@ -356,16 +355,6 @@ impl HewLanguageServer {
         self.inlay_hint_refresh_supported
             .read()
             .is_ok_and(|supported| *supported)
-    }
-
-    async fn refresh_pull_diagnostics(&self) {
-        let supported = self
-            .diagnostic_refresh_supported
-            .read()
-            .is_ok_and(|supported| *supported);
-        if supported {
-            let _ = self.client.workspace_diagnostic_refresh().await;
-        }
     }
 }
 
@@ -570,8 +559,7 @@ impl LanguageServer for HewLanguageServer {
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
-        let _analysis = self.all_checked(Need::Now).await;
-        Ok(handlers::navigation::references(self, &params))
+        Ok(handlers::navigation::project_references(self, params).await)
     }
 
     async fn prepare_rename(

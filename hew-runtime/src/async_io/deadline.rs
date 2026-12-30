@@ -10,7 +10,6 @@ use super::{HewAsyncIo, IoFailure};
 use crate::timer_wheel::{
     hew_timer_wheel_remove, timer_wheel_schedule_precise_handle, HewTimerHandle, HewTimerWheel,
 };
-use crate::util::MutexExt;
 
 pub(super) struct Deadline {
     wheel: *mut HewTimerWheel,
@@ -73,7 +72,7 @@ impl HewAsyncIo {
         let action_guard = self.native.net.as_ref().map(super::net::NetOp::lock_action);
         // A callback can already be off the wheel when progress replaces it.
         // Serialize with both the syscall and timer replacement through publication.
-        let deadline = self.native.deadline.lock_or_recover();
+        let deadline = self.native.deadline.lock();
         if generation.is_some_and(|id| {
             self.native
                 .deadline_generation
@@ -104,7 +103,7 @@ impl HewAsyncIo {
         let wheel = crate::timer_periodic::global_wheel();
         if let Some(timeout) = socket_timeout {
             if let Some(socket_abs) = crate::timer_deadline::after(now, timeout) {
-                let mut saved = self.native.socket_deadline_ns.lock_or_recover();
+                let mut saved = self.native.socket_deadline_ns.lock();
                 if saved.is_none() {
                     *saved = Some(socket_abs.saturated_nanos());
                 }
@@ -137,9 +136,9 @@ impl HewAsyncIo {
         let req_raw = crate::request_deadline::RequestDeadline::io_cap().raw();
         let now = crate::clock::runtime_now_ns();
         let wheel = crate::timer_periodic::global_wheel();
-        let socket_abs = *self.native.socket_deadline_ns.lock_or_recover();
+        let socket_abs = *self.native.socket_deadline_ns.lock();
         let current = {
-            let guard = self.native.deadline.lock_or_recover();
+            let guard = self.native.deadline.lock();
             guard.as_ref().map(|d| (d.absolute_ns, d.from_reader))
         };
         if let Ok(expiry) = u64::try_from(req_raw) {
@@ -189,7 +188,7 @@ impl HewAsyncIo {
         // SAFETY: the process monotonic clock has no preconditions.
         let now_ns = u64::try_from(unsafe { crate::clock::hew_instant_now() }).unwrap_or(0);
         if let Some(abs) = crate::timer_deadline::after(now_ns, duration) {
-            *self.native.socket_deadline_ns.lock_or_recover() = Some(abs.saturated_nanos());
+            *self.native.socket_deadline_ns.lock() = Some(abs.saturated_nanos());
         }
         self.set_deadline_on_wheel(duration, failure, now_ns, wheel, false);
     }
@@ -215,9 +214,9 @@ impl HewAsyncIo {
         }
         // Hold registration through publication: an immediate callback may
         // complete the operation but cannot remove an unpublished handle.
-        let mut deadline = self.native.deadline.lock_or_recover();
+        let mut deadline = self.native.deadline.lock();
         let generation = {
-            let state = self.state.lock_or_recover();
+            let state = self.state.lock();
             if !matches!(*state, super::State::Pending(_)) {
                 return;
             }
@@ -280,11 +279,11 @@ impl HewAsyncIo {
     }
 
     pub(super) fn has_deadline(&self) -> bool {
-        self.native.deadline.lock_or_recover().is_some()
+        self.native.deadline.lock().is_some()
     }
 
     pub(super) fn clear_deadline(&self) {
-        let mut guard = self.native.deadline.lock_or_recover();
+        let mut guard = self.native.deadline.lock();
         self.native
             .deadline_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -336,7 +335,7 @@ mod tests {
                 wheel,
                 crate::timer_deadline::Deadline::from_nanos(cap),
             );
-            let status = operation.state.lock_or_recover().status();
+            let status = operation.state.lock().status();
             drop(operation);
             hew_timer_wheel_free(wheel);
             assert_eq!(status, AsyncIoStatus::Error);
@@ -372,13 +371,13 @@ mod tests {
                     wheel,
                     crate::timer_deadline::Deadline::from_nanos(expiry - 1),
                 );
-                let early_status = operation.state.lock_or_recover().status();
+                let early_status = operation.state.lock().status();
                 let early_wake = ready.take_ready();
                 crate::timer_wheel::timer_wheel_tick_at(
                     wheel,
                     crate::timer_deadline::Deadline::from_nanos(expiry),
                 );
-                let final_status = operation.state.lock_or_recover().status();
+                let final_status = operation.state.lock().status();
                 drop(operation);
                 hew_timer_wheel_free(wheel);
                 assert_eq!(early_status, AsyncIoStatus::Pending);
@@ -403,17 +402,11 @@ mod tests {
             operation.set_deadline_on_wheel(Duration::from_millis(3), timeout, now, wheel, false);
             for tick in [base + 2, base + 3] {
                 timer_wheel_tick_to(wheel, tick);
-                assert_eq!(
-                    operation.state.lock_or_recover().status(),
-                    AsyncIoStatus::Pending
-                );
+                assert_eq!(operation.state.lock().status(), AsyncIoStatus::Pending);
                 assert!(!ready.take_ready());
             }
             timer_wheel_tick_to(wheel, base + 4);
-            assert_eq!(
-                operation.state.lock_or_recover().status(),
-                AsyncIoStatus::Error
-            );
+            assert_eq!(operation.state.lock().status(), AsyncIoStatus::Error);
             assert!(ready.take_ready());
             assert!(!operation.has_deadline());
             drop(operation);
@@ -444,10 +437,7 @@ mod tests {
                 wheel,
                 false,
             );
-            assert_eq!(
-                operation.state.lock_or_recover().status(),
-                AsyncIoStatus::Error
-            );
+            assert_eq!(operation.state.lock().status(), AsyncIoStatus::Error);
             assert!(ready.take_ready());
             assert!(!operation.has_deadline());
             timer_wheel_tick_to(wheel, base + 2);
@@ -467,7 +457,7 @@ mod tests {
             let operation = HewAsyncIo::new(waker.descriptor());
             operation.set_deadline_on_wheel(Duration::MAX, timeout, 0, wheel, false);
             assert!(
-                matches!(&*operation.state.lock_or_recover(), super::super::State::Ready(Err(error)) if error.message.contains("exceeds timer range"))
+                matches!(&*operation.state.lock(), super::super::State::Ready(Err(error)) if error.message.contains("exceeds timer range"))
             );
             assert!(ready.take_ready());
             assert!(!operation.has_deadline());

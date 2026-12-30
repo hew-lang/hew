@@ -31,13 +31,13 @@ struct InlayHintIndex<'tc> {
 
 impl<'tc> InlayHintIndex<'tc> {
     fn new(tc: &'tc TypeCheckOutput) -> Self {
-        let root_module = tc.defs.root_module();
+        let viewed = tc.viewed_source();
         let mut decl_sigs = HashMap::new();
         for (id, sig) in &tc.fn_sigs {
             let Some(site) = tc.defs.site(*id) else {
                 continue;
             };
-            if site.module() == root_module {
+            if site.module() == viewed {
                 let span = site.span();
                 decl_sigs
                     .entry((span.start, span.end, tc.defs.name(*id).as_str()))

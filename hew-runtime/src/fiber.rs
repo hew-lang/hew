@@ -23,7 +23,21 @@
 mod imp;
 
 #[cfg(hew_stack_switch)]
-pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};
+pub(crate) use imp::{can_park, can_yield, park, run_waiting_turn, ParkedTurn, Turn};
+
+/// Passed to the body of a turn, which runs at the base of its stack with only
+/// the runtime's own frames beneath it. A function that takes one was called
+/// from there without any generated code between: hand it only to functions
+/// called directly, never to a callback.
+pub(crate) struct TurnBase(());
+
+/// Run a scheduler turn on a pooled stack. A poll inside it may [`park`]
+/// the turn, which returns it here to be resumed later on this thread.
+///
+/// A panic in `body` unwinds out of whichever call drove the run last.
+pub(crate) fn run_turn<'a, F: FnOnce(&TurnBase) + 'a>(body: F) -> Turn<'a> {
+    imp::run_turn(move || body(&TurnBase(())))
+}
 
 #[cfg(not(hew_stack_switch))]
 mod imp {
@@ -52,7 +66,7 @@ mod imp {
     }
 
     /// Run a turn on the current stack.
-    pub(crate) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+    pub(super) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
         body();
         Turn::Finished
     }
@@ -77,4 +91,4 @@ mod imp {
 }
 
 #[cfg(not(hew_stack_switch))]
-pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};
+pub(crate) use imp::{can_park, can_yield, park, run_waiting_turn, ParkedTurn, Turn};

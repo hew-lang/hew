@@ -1859,9 +1859,9 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
                 taking_work(&mut pick.watch);
                 // Hew code runs on a pooled stack, the substrate a turn
                 // needs to park without returning through its callers.
-                parked.settle(crate::fiber::run_turn(move || match work {
+                parked.settle(crate::fiber::run_turn(move |base| match work {
                     Work::Task(task) => task.poll(),
-                    Work::Actor(actor) => activate_queued_actor(actor),
+                    Work::Actor(actor) => activate_queued_actor(actor, Some(base)),
                 }));
                 parked.resume_next = !parked.turns.is_empty();
                 continue;
@@ -2997,7 +2997,7 @@ impl NoWorkerSchedulerForTest {
         let Some(actor) = self.take_global_queue_entry() else {
             return false;
         };
-        activate_queued_actor(actor);
+        activate_queued_actor(actor, None);
         true
     }
 }
@@ -3521,7 +3521,7 @@ mod tests {
         let wait_signal = Arc::clone(&signal);
         let completed = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&completed);
-        let turn = crate::fiber::run_turn(move || {
+        let turn = crate::fiber::run_turn(move |_| {
             assert!(crate::turn_poll::test_park_on_wait(&wait_signal));
             done.store(true, Ordering::SeqCst);
         });
@@ -3549,7 +3549,7 @@ mod tests {
         // ticket when the turn lands in `waiting`, and take_woken drains it cleanly.
         let completed_raced = Arc::new(AtomicBool::new(false));
         let done_raced = Arc::clone(&completed_raced);
-        let crate::fiber::Turn::Parked(raced_turn) = crate::fiber::run_turn(move || {
+        let crate::fiber::Turn::Parked(raced_turn) = crate::fiber::run_turn(move |_| {
             assert!(crate::fiber::park());
             done_raced.store(true, Ordering::SeqCst);
         }) else {
@@ -3573,7 +3573,7 @@ mod tests {
         let pre_wait = Arc::clone(&pre_signal);
         let pre_done = Arc::new(AtomicBool::new(false));
         let pre_flag = Arc::clone(&pre_done);
-        let pre_turn = crate::fiber::run_turn(move || {
+        let pre_turn = crate::fiber::run_turn(move |_| {
             assert!(!crate::turn_poll::test_park_on_wait(&pre_wait));
             pre_flag.store(true, Ordering::SeqCst);
         });
@@ -3588,7 +3588,7 @@ mod tests {
         let mid_wait = Arc::clone(&mid_signal);
         let mid_done = Arc::new(AtomicBool::new(false));
         let mid_flag = Arc::clone(&mid_done);
-        let mid_turn = crate::fiber::run_turn(move || {
+        let mid_turn = crate::fiber::run_turn(move |_| {
             assert!(crate::turn_poll::test_park_on_wait(&mid_wait));
             mid_flag.store(true, Ordering::SeqCst);
         });
@@ -7904,7 +7904,7 @@ mod tests {
             SchedulerQueueHandoffHookGuard::install_activate_claim_busy(actor.id);
         let queued_addr = queued as usize;
         let consumer =
-            std::thread::spawn(move || activate_queued_actor(queued_addr as *mut HewActor));
+            std::thread::spawn(move || activate_queued_actor(queued_addr as *mut HewActor, None));
         busy_entered.wait();
 
         // Let the old activation release ownership, then let the dequeuer

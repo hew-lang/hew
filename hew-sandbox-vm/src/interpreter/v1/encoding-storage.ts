@@ -15,7 +15,11 @@ export interface EncodingOwner {
   value: EncodingNode | null;
   storage?: EncodingStorage;
   bridge?: (request: string) => string;
-  prepareMutation?: (replacement: EncodingOwner, detached: boolean) => void;
+  prepareMutation?: (
+    replacement: EncodingOwner,
+    detached: boolean,
+    consumed: EncodingOwner,
+  ) => void;
 }
 
 interface ManagedTree {
@@ -174,6 +178,7 @@ export function mutateEncoding(
   value.prepareMutation?.(
     replacement,
     !!retained.sharedCopy && retained.owners > 1,
+    child,
   );
   retained.owners--;
   value.value = replacement.value;

@@ -360,55 +360,75 @@ pub unsafe extern "C" fn hew_json_from_null_checked(
 }
 
 use hew_cabi::managed::HEAP_EXCEEDED;
+use hew_codec::json_value::{PushPlan, SetPlan};
 use hew_runtime::owned_value_budget::{current_owner, ManagedStorage};
-use serde_json::Value;
 
-fn payload(value: &Value) -> Option<u64> {
-    hew_codec::managed_tree::json_payload_bytes(value, false)
+fn payload(value: &JsonValue) -> Option<u64> {
+    value.payload_bytes(false)
 }
 
 // A child supplied by a checked primitive setter is private construction;
 // an explicit Value argument keeps its existing ownership until admission.
 enum Child {
-    Private(Value),
+    Private(JsonValue),
     Owned(*mut HewJsonValue),
 }
 
-fn plan(
-    value: &Value,
-    key: Option<&str>,
-    old_bytes: Option<u64>,
-    child_bytes: Option<u64>,
-) -> Option<(u64, Option<Vec<Value>>)> {
-    let mut growth = None;
-    let planned = (|| {
-        let old_bytes = old_bytes?;
-        let child_bytes = child_bytes?;
-        match (value, key) {
-            (Value::Object(values), Some(key)) => match values.get(key) {
-                Some(old) => old_bytes
-                    .checked_sub(payload(old)?)?
-                    .checked_add(child_bytes),
-                None => old_bytes
-                    .checked_add(8)?
-                    .checked_add(u64::try_from(key.len()).ok()?)?
-                    .checked_add(child_bytes),
-            },
-            (Value::Array(values), None) => {
-                growth = crate::managed_tree::array_growth(values).ok()?;
-                let capacity = growth.as_ref().map_or(values.capacity(), Vec::capacity);
-                old_bytes
-                    .checked_add(
-                        u64::try_from(capacity.checked_sub(values.capacity())?)
-                            .ok()?
-                            .checked_mul(12)?,
-                    )?
-                    .checked_add(child_bytes.checked_sub(12)?)
-            }
-            _ => unreachable!(),
+enum EditPlan {
+    Object(SetPlan),
+    Array(PushPlan),
+}
+
+impl EditPlan {
+    fn planned_payload(&self) -> Option<u64> {
+        match self {
+            Self::Object(plan) => plan.planned_payload(),
+            Self::Array(plan) => plan.planned_payload(),
         }
-    })();
-    Some((planned?, growth))
+    }
+}
+
+fn plan_edit(destination: &JsonValue, key: Option<&str>, child: &JsonValue) -> Option<EditPlan> {
+    match (destination, key) {
+        (JsonValue::Object(values), Some(key)) => {
+            Some(EditPlan::Object(values.plan_set(key, child)))
+        }
+        (JsonValue::Array(values), None) => values.plan_push(child).map(EditPlan::Array),
+        _ => unreachable!(),
+    }
+}
+
+fn admit_edit(
+    owner: &hew_runtime::owned_value_budget::ValueOwner,
+    destination: usize,
+    destination_value: &JsonValue,
+    child_pointer: usize,
+    child_value: &JsonValue,
+    edit_plan: &EditPlan,
+) -> Result<Option<hew_runtime::owned_value_budget::BackingChange>, i32> {
+    let old_bytes = payload(destination_value).ok_or(HEAP_EXCEEDED)?;
+    let child_bytes = payload(child_value).ok_or(HEAP_EXCEEDED)?;
+    let planned = edit_plan.planned_payload().ok_or(HEAP_EXCEEDED)?;
+    let mut retired = [(
+        ManagedStorage {
+            identity: destination,
+            bytes: old_bytes,
+        },
+        true,
+    ); 2];
+    let retired_len = if child_pointer == 0 {
+        1
+    } else {
+        retired[1] = (
+            ManagedStorage {
+                identity: child_pointer,
+                bytes: child_bytes,
+            },
+            true,
+        );
+        2
+    };
+    crate::managed_tree::replacement(Some(owner), &retired[..retired_len], Some(planned))
 }
 
 unsafe fn edit(destination: *mut HewJsonValue, key: Option<&str>, child: Child, status: *mut i32) {
@@ -432,7 +452,7 @@ unsafe fn edit(destination: *mut HewJsonValue, key: Option<&str>, child: Child, 
     let valid = destination_value.is_some_and(|value| {
         matches!(
             (&value.inner, key),
-            (Value::Object(_), Some(_)) | (Value::Array(_), None)
+            (JsonValue::Object(_), Some(_)) | (JsonValue::Array(_), None)
         )
     });
     if !valid {
@@ -449,37 +469,29 @@ unsafe fn edit(destination: *mut HewJsonValue, key: Option<&str>, child: Child, 
         return;
     }
     let destination_value = destination_value.expect("validated receiver");
-    let old_bytes = payload(&destination_value.inner);
-    let child_bytes = payload(child_value);
-    let Some((planned, growth)) = plan(&destination_value.inner, key, old_bytes, child_bytes)
-    else {
-        // SAFETY: no live value changes when capacity cannot be represented.
+    let Some(edit_plan) = plan_edit(&destination_value.inner, key, child_value) else {
+        // SAFETY: no live value changes when capacity overflows usize.
         unsafe { status.write(HEAP_EXCEEDED) };
         return;
     };
-    let mut retired = vec![(
-        ManagedStorage {
-            identity: destination as usize,
-            bytes: old_bytes.unwrap_or(0),
-        },
-        true,
-    )];
-    if !child_pointer.is_null() {
-        retired.push((
-            ManagedStorage {
-                identity: child_pointer as usize,
-                bytes: child_bytes.unwrap_or(0),
-            },
-            true,
-        ));
-    }
-    let permit = match crate::managed_tree::replacement(owner.as_ref(), &retired, Some(planned)) {
-        Ok(permit) => permit,
-        Err(failure) => {
-            // SAFETY: refusal leaves both the receiver and owned child intact.
-            unsafe { status.write(failure) };
-            return;
+    let permit = if let Some(owner) = owner.as_ref() {
+        match admit_edit(
+            owner,
+            destination as usize,
+            &destination_value.inner,
+            child_pointer as usize,
+            child_value,
+            &edit_plan,
+        ) {
+            Ok(permit) => permit,
+            Err(failure) => {
+                // SAFETY: refusal leaves both the receiver and owned child intact.
+                unsafe { status.write(failure) };
+                return;
+            }
         }
+    } else {
+        None
     };
     let child_value = match child {
         Child::Private(value) => value,
@@ -492,11 +504,13 @@ unsafe fn edit(destination: *mut HewJsonValue, key: Option<&str>, child: Child, 
         }
     };
     // SAFETY: checked source calls hold exclusive mutable receiver access.
-    match (&mut unsafe { &mut *destination }.inner, key) {
-        (Value::Object(values), Some(key)) => {
-            values.insert(key.to_owned(), child_value);
+    match (&mut unsafe { &mut *destination }.inner, key, edit_plan) {
+        (JsonValue::Object(values), Some(key), EditPlan::Object(plan)) => {
+            values.apply_set(plan, key, child_value);
         }
-        (Value::Array(values), None) => crate::managed_tree::push(values, growth, child_value),
+        (JsonValue::Array(values), None, EditPlan::Array(plan)) => {
+            values.apply_push(plan, child_value);
+        }
         _ => unreachable!(),
     }
     if let Some(permit) = permit {
@@ -546,7 +560,7 @@ pub(super) unsafe fn hew_json_object_set_bool_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::Bool(val != 0);
+    let child = JsonValue::Bool(val != 0);
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(obj, Some(string_as_str(key)), Child::Private(child), status) };
 }
@@ -562,7 +576,7 @@ pub(super) unsafe fn hew_json_object_set_int_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::from(val);
+    let child = JsonValue::from(val);
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(obj, Some(string_as_str(key)), Child::Private(child), status) };
 }
@@ -579,7 +593,7 @@ pub(super) unsafe fn hew_json_object_set_float_checked(
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
     let child = if let Some(number) = serde_json::Number::from_f64(val) {
-        Value::Number(number)
+        JsonValue::Number(number)
     } else {
         // SAFETY: the checked ABI provides a writable status slot.
         unsafe { status.write(0) };
@@ -600,7 +614,7 @@ pub(super) unsafe fn hew_json_object_set_string_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::String(unsafe { string_as_str(val) }.to_owned());
+    let child = JsonValue::String(JsonStr::new(unsafe { string_as_str(val) }));
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(obj, Some(string_as_str(key)), Child::Private(child), status) };
 }
@@ -615,7 +629,7 @@ pub(super) unsafe fn hew_json_object_set_null_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::Null;
+    let child = JsonValue::Null;
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(obj, Some(string_as_str(key)), Child::Private(child), status) };
 }
@@ -631,7 +645,7 @@ pub(super) unsafe fn hew_json_object_set_char_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::from(val);
+    let child = JsonValue::from(val);
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(obj, Some(string_as_str(key)), Child::Private(child), status) };
 }
@@ -647,7 +661,7 @@ pub(super) unsafe fn hew_json_object_set_duration_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::from(val);
+    let child = JsonValue::from(val);
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(obj, Some(string_as_str(key)), Child::Private(child), status) };
 }
@@ -662,7 +676,7 @@ pub(super) unsafe fn hew_json_array_push_bool_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::Bool(val != 0);
+    let child = JsonValue::Bool(val != 0);
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(arr, None, Child::Private(child), status) };
 }
@@ -677,7 +691,7 @@ pub(super) unsafe fn hew_json_array_push_int_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::from(val);
+    let child = JsonValue::from(val);
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(arr, None, Child::Private(child), status) };
 }
@@ -693,7 +707,7 @@ pub(super) unsafe fn hew_json_array_push_float_checked(
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
     let child = if let Some(number) = serde_json::Number::from_f64(val) {
-        Value::Number(number)
+        JsonValue::Number(number)
     } else {
         // SAFETY: the checked ABI provides a writable status slot.
         unsafe { status.write(0) };
@@ -713,7 +727,7 @@ pub(super) unsafe fn hew_json_array_push_string_checked(
     status: *mut i32,
 ) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::String(unsafe { string_as_str(val) }.to_owned());
+    let child = JsonValue::String(JsonStr::new(unsafe { string_as_str(val) }));
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(arr, None, Child::Private(child), status) };
 }
@@ -724,7 +738,7 @@ pub(super) unsafe fn hew_json_array_push_string_checked(
 /// Inputs meet [`hew_json_array_push_null`]'s contract; `status` is writable.
 pub(super) unsafe fn hew_json_array_push_null_checked(arr: *mut HewJsonValue, status: *mut i32) {
     // SAFETY: the checked ABI retains all borrowed inputs and status.
-    let child = Value::Null;
+    let child = JsonValue::Null;
     // SAFETY: all borrowed inputs and the writable status slot remain live.
     unsafe { edit(arr, None, Child::Private(child), status) };
 }

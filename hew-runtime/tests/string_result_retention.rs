@@ -207,7 +207,7 @@ fn string_updates_consume_one_owner_and_ranges_copy_their_input() {
     // borrowed, and the test releases every remaining owner exactly once.
     unsafe {
         let source = string_from_str("café");
-        let suffix = string_from_str("s");
+        let suffix = string_from_str("st");
         let updated = hew_string_append(hew_string_clone(source), suffix);
         assert_eq!(string_as_str(source), "café");
         assert_eq!(string_owner_count(source), 1);
@@ -216,7 +216,7 @@ fn string_updates_consume_one_owner_and_ranges_copy_their_input() {
         assert_eq!(string_owner_count(updated), 1);
         let pushed = hew_string_push(updated, u32::from('!'));
         assert_eq!(string_owner_count(pushed), 1);
-        assert_eq!(string_as_str(pushed), "cafés!");
+        assert_eq!(string_as_str(pushed), "cafést!");
         assert_eq!(hew_string_get(pushed, 3), i32::from(b'\xe9'));
         for range in [hew_string_get_range, hew_string_slice_range] {
             let first = range(pushed, 2, 4, false, false);
@@ -227,7 +227,7 @@ fn string_updates_consume_one_owner_and_ranges_copy_their_input() {
                 assert_eq!(string_as_str(result), "fé");
                 hew_string_drop(result);
             }
-            assert_eq!(string_as_str(pushed), "cafés!");
+            assert_eq!(string_as_str(pushed), "cafést!");
         }
         let empty = hew_string_clear(hew_string_clone(pushed));
         assert!(empty.is_null());

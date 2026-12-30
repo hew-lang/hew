@@ -1,59 +1,15 @@
-//! Actor crash recording and per-actor crash statistics.
+//! Actor crash recording.
 //!
 //! An actor crash is recorded from its [`FailureRecord`]: the record raised
 //! where the actor failed, completed with the actor's identity. The record is
 //! printed once, kept in a ring of the 64 most recent crashes (`/api/crashes`)
 //! and counted in the labelled crash metric.
-//!
-//! [`CrashStats`] is the supervisor's per-child sliding window, exchanged with
-//! generated code through the C ABI below.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::failure_record::{copy_name, FailureRecord};
 use crate::lifetime::PoisonSafe;
-
-// ── Per-actor crash statistics ─────────────────────────────────────────
-
-/// Per-actor crash statistics with sliding window tracking.
-///
-/// Maintains a count of total crashes and a circular buffer of recent
-/// crash timestamps for rate limiting and supervision decisions.
-#[repr(C)]
-#[derive(Debug)]
-pub struct CrashStats {
-    /// Total number of crashes for this actor over its lifetime.
-    pub total_crashes: u32,
-    /// Circular buffer of recent crash timestamps (monotonic nanoseconds).
-    pub recent_timestamps: [u64; 8],
-    /// Head index into the circular buffer (next write position).
-    pub recent_head: u32,
-    /// Signal number from the most recent crash.
-    pub last_signal: i32,
-}
-
-impl CrashStats {
-    /// Create new crash statistics with all fields zeroed.
-    const fn new() -> Self {
-        Self {
-            total_crashes: 0,
-            recent_timestamps: [0; 8],
-            recent_head: 0,
-            last_signal: 0,
-        }
-    }
-
-    /// Record a new crash, updating statistics.
-    fn record_crash(&mut self, signal: i32, timestamp_ns: u64) {
-        self.total_crashes = self.total_crashes.saturating_add(1);
-        self.last_signal = signal;
-
-        let idx = (self.recent_head as usize) % 8;
-        self.recent_timestamps[idx] = timestamp_ns;
-        self.recent_head = self.recent_head.wrapping_add(1);
-    }
-}
 
 // ── Crash ring ──────────────────────────────────────────────────────────
 
@@ -352,55 +308,6 @@ pub fn recent_crashes() -> Vec<StoredCrash> {
 
 // ── C ABI functions ─────────────────────────────────────────────────────
 
-/// Allocate a new crash statistics structure.
-///
-/// Returns a pointer to a heap-allocated [`CrashStats`] initialized to zero.
-/// The caller must free it with [`hew_crash_stats_free`].
-///
-/// # Safety
-///
-/// No preconditions.
-#[must_use]
-pub unsafe extern "C" fn hew_crash_stats_new() -> *mut CrashStats {
-    let stats = Box::new(CrashStats::new());
-    Box::into_raw(stats) // ALLOCATOR-PAIRING: GlobalAlloc
-}
-
-/// Record a crash in the statistics, updating counters and timestamps.
-///
-/// # Safety
-///
-/// `stats` must be a valid pointer returned by [`hew_crash_stats_new`]
-/// and must not be used concurrently from multiple threads.
-pub unsafe extern "C" fn hew_crash_stats_record(
-    stats: *mut CrashStats,
-    signal: i32,
-    timestamp_ns: u64,
-) {
-    if stats.is_null() {
-        return;
-    }
-
-    // SAFETY: Caller guarantees stats is valid and non-null.
-    let stats_ref = unsafe { &mut *stats };
-    stats_ref.record_crash(signal, timestamp_ns);
-}
-
-/// Free a crash statistics structure.
-///
-/// # Safety
-///
-/// `stats` must be a valid pointer returned by [`hew_crash_stats_new`]
-/// and must not be used after this call.
-pub unsafe extern "C" fn hew_crash_stats_free(stats: *mut CrashStats) {
-    if stats.is_null() {
-        return;
-    }
-
-    // SAFETY: Caller guarantees stats was created by hew_crash_stats_new.
-    drop(unsafe { Box::from_raw(stats) }); // ALLOCATOR-PAIRING: GlobalAlloc
-}
-
 /// The number of crashes in the ring.
 ///
 /// # Safety
@@ -455,59 +362,6 @@ pub fn snapshot_crashes_json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crash_stats_new_initializes_zero() {
-        // SAFETY: No preconditions for this test.
-        let stats = unsafe { hew_crash_stats_new() };
-        assert!(!stats.is_null());
-
-        // SAFETY: stats was just created and is valid.
-        unsafe {
-            assert_eq!((*stats).total_crashes, 0);
-            assert_eq!((*stats).recent_head, 0);
-            assert_eq!((*stats).last_signal, 0);
-            hew_crash_stats_free(stats);
-        }
-    }
-
-    #[test]
-    fn crash_stats_record_updates_counters() {
-        // SAFETY: No preconditions for this test.
-        let stats = unsafe { hew_crash_stats_new() };
-
-        // SAFETY: stats is valid and we're single-threaded in test.
-        unsafe {
-            hew_crash_stats_record(stats, 11, 1000);
-
-            assert_eq!((*stats).total_crashes, 1);
-            assert_eq!((*stats).last_signal, 11);
-            assert_eq!((*stats).recent_timestamps[0], 1000);
-            assert_eq!((*stats).recent_head, 1);
-
-            hew_crash_stats_free(stats);
-        }
-    }
-
-    #[test]
-    fn crash_stats_circular_buffer_wraps() {
-        // SAFETY: No preconditions for this test.
-        let stats = unsafe { hew_crash_stats_new() };
-
-        // SAFETY: stats is valid and we're single-threaded in test.
-        unsafe {
-            for i in 0..10 {
-                hew_crash_stats_record(stats, 11, 1000 + i);
-            }
-
-            assert_eq!((*stats).total_crashes, 10);
-            assert_eq!((*stats).recent_head, 10);
-            assert_eq!((*stats).recent_timestamps[0], 1008);
-            assert_eq!((*stats).recent_timestamps[1], 1009);
-
-            hew_crash_stats_free(stats);
-        }
-    }
 
     fn crash(id: u64, code: i32) -> FailureRecord {
         let mut record = FailureRecord::new(code);

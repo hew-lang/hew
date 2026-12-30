@@ -36,10 +36,6 @@ use std::time::{Duration, Instant};
 
 use hew_runtime::actor::hew_actor_send;
 use hew_runtime::deterministic::hew_deterministic_reset;
-use hew_runtime::supervisor::{
-    hew_supervisor_add_child_spec, hew_supervisor_get_child_wait, test_wait_for_restart,
-    HewChildSpec,
-};
 use testkit::ensure_scheduler;
 
 /// Global lock — shares global state (fault injection table, crash log) with
@@ -92,27 +88,13 @@ impl DispatchSignal {
 static DISPATCH_COUNT: AtomicI32 = AtomicI32::new(0);
 static DISPATCH_SIGNAL: DispatchSignal = DispatchSignal::new();
 
-/// Normal dispatch: counts and signals.
-unsafe extern "C-unwind" fn counting_dispatch(
-    _ctx: *mut hew_runtime::execution_context::HewExecutionContext,
-    _state: *mut c_void,
-    _msg_type: i32,
-    _data: *mut c_void,
-    _data_size: usize,
-    _borrow_mode: i32,
-) -> *mut c_void {
-    DISPATCH_COUNT.fetch_add(1, Ordering::SeqCst);
-    DISPATCH_SIGNAL.record();
-    std::ptr::null_mut()
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 /// Core assertion: a real hardware trap terminates its subprocess through the
 /// async-signal-safe fatal boundary.
 ///
 /// Steps:
-/// 1. Supervisor spawns a child actor.
+/// 1. The process spawns an actor.
 /// 2. A normal message is delivered to confirm the actor is live.
 /// 3. A trap message triggers `trapping_dispatch` — the actor executes a
 ///    real hardware trap; the handler reports it and re-raises the signal.
@@ -127,9 +109,6 @@ unsafe extern "C-unwind" fn counting_dispatch(
 )]
 fn overflow_hardware_trap_is_process_fatal_under_unwind_safe_raii() {
     const CHILD_MARKER: &str = "HEW_OVERFLOW_HARDWARE_TRAP_CHILD";
-    const STRATEGY_ONE_FOR_ONE: i32 = 0;
-    const RESTART_PERMANENT: i32 = 0;
-    const OVERFLOW_DROP_NEW: i32 = 1;
     const MSG_NORMAL: i32 = 1;
     const MSG_TRAP: i32 = 2;
 
@@ -223,41 +202,10 @@ fn overflow_hardware_trap_is_process_fatal_under_unwind_safe_raii() {
     DISPATCH_COUNT.store(0, Ordering::SeqCst);
     DISPATCH_SIGNAL.reset();
 
-    let sup = testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
-    // SAFETY: sup wraps a live supervisor; all child-management FFI takes the
-    // raw pointer directly. Pointers remain valid for the duration of this block.
+    let actor = testkit::TestActor::spawn(selectable_dispatch);
+    let child = actor.as_ptr();
+    // SAFETY: the wrapper keeps the actor live for this block.
     unsafe {
-        let mut state: i32 = 0;
-        let name = std::ffi::CString::new("trap-child").unwrap();
-        let spec = HewChildSpec {
-            name: name.as_ptr(),
-            init_state: (&raw mut state).cast(),
-            init_state_size: std::mem::size_of::<i32>(),
-            dispatch: Some(selectable_dispatch),
-            restart_policy: RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: OVERFLOW_DROP_NEW,
-            coalesce_match_fn: None,
-            coalesce_fallback: OVERFLOW_DROP_NEW,
-            message_drop_fn: None,
-            sys_dispatch: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: std::ptr::null_mut(),
-            config_size: 0,
-        };
-        assert_eq!(
-            hew_supervisor_add_child_spec(sup.as_ptr(), &raw const spec),
-            0,
-            "add_child_spec must succeed"
-        );
-        assert_eq!(sup.start(), 0, "supervisor must start");
-
-        // Step 1: wait for the child to be spawned.
-        let child = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
-        assert!(!child.is_null(), "child actor must be spawned within 5s");
-
         // Step 2: send a normal message — confirms the actor is live and
         // dispatch is wired before we exercise the trap path.
         hew_actor_send(child, MSG_NORMAL, std::ptr::null_mut(), 0);
@@ -273,96 +221,6 @@ fn overflow_hardware_trap_is_process_fatal_under_unwind_safe_raii() {
         // well past that rather than racing it.
         hew_actor_send(child, MSG_TRAP, std::ptr::null_mut(), 0);
         std::thread::sleep(Duration::from_mins(1));
-    }
-
-    hew_deterministic_reset();
-}
-
-/// Regression guard: the existing fault-injection path is NOT broken by the
-/// addition of SIGTRAP to the registered crash signals.
-///
-/// This mirrors `supervised_actor_crash_and_restart` from `supervision_lifecycle.rs`
-/// but runs here to confirm there is no interaction between SIGTRAP registration
-/// and the existing caught-unwind fault injection.
-#[test]
-fn fault_inject_crash_still_works_after_sigtrap_registration() {
-    const STRATEGY_ONE_FOR_ONE: i32 = 0;
-    const RESTART_PERMANENT: i32 = 0;
-    const OVERFLOW_DROP_NEW: i32 = 1;
-
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    ensure_scheduler();
-    hew_deterministic_reset();
-    DISPATCH_COUNT.store(0, Ordering::SeqCst);
-    DISPATCH_SIGNAL.reset();
-
-    let sup = testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
-    // SAFETY: sup and child actor pointers are valid for the duration of
-    // this block; all FFI calls follow the runtime's ownership contract.
-    unsafe {
-        let mut state: i32 = 0;
-        let name = std::ffi::CString::new("fault-inject-child").unwrap();
-        let spec = HewChildSpec {
-            name: name.as_ptr(),
-            init_state: (&raw mut state).cast(),
-            init_state_size: std::mem::size_of::<i32>(),
-            dispatch: Some(counting_dispatch),
-            restart_policy: RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: OVERFLOW_DROP_NEW,
-            coalesce_match_fn: None,
-            coalesce_fallback: OVERFLOW_DROP_NEW,
-            message_drop_fn: None,
-            sys_dispatch: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: std::ptr::null_mut(),
-            config_size: 0,
-        };
-        assert_eq!(
-            hew_supervisor_add_child_spec(sup.as_ptr(), &raw const spec),
-            0
-        );
-        assert_eq!(sup.start(), 0);
-
-        let child = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
-        assert!(!child.is_null(), "child must be spawned");
-        let original_id = (*child).id;
-
-        // Normal message to confirm dispatch works.
-        hew_actor_send(child, 1, std::ptr::null_mut(), 0);
-        assert!(
-            DISPATCH_SIGNAL.wait_for(1, Duration::from_secs(5)),
-            "initial dispatch must fire"
-        );
-
-        // Fault injection — exercises the language-unwind path, not the signal path.
-        hew_runtime::deterministic::hew_fault_inject_crash(original_id, 1);
-        hew_actor_send(child, 1, std::ptr::null_mut(), 0);
-
-        let restart_count = test_wait_for_restart(sup.as_ptr(), 1, 5_000);
-        assert!(
-            restart_count >= 1,
-            "supervisor must restart after fault-injected crash"
-        );
-
-        let restarted = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
-        assert!(!restarted.is_null(), "restarted child must be available");
-        assert_ne!(
-            (*restarted).id,
-            original_id,
-            "restarted child must have a new identity"
-        );
-
-        let pre = DISPATCH_COUNT.load(Ordering::SeqCst);
-        hew_actor_send(restarted, 1, std::ptr::null_mut(), 0);
-        assert!(
-            DISPATCH_SIGNAL.wait_for(pre + 1, Duration::from_secs(5)),
-            "restarted actor must process messages after fault-inject path (pre={pre})"
-        );
     }
 
     hew_deterministic_reset();

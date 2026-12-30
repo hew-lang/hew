@@ -7,10 +7,6 @@ use std::ffi::c_void;
 use std::ptr;
 
 use hew_runtime::actor::{hew_actor_free, hew_actor_spawn_opts, HewActorOpts};
-use hew_runtime::supervisor::{
-    hew_supervisor_add_child_spec, hew_supervisor_new, hew_supervisor_start, hew_supervisor_stop,
-    HewChildSpec, RESTART_PERMANENT, STRATEGY_ONE_FOR_ONE,
-};
 
 unsafe extern "C-unwind" fn noop_dispatch(
     _ctx: *mut hew_runtime::execution_context::HewExecutionContext,
@@ -23,7 +19,7 @@ unsafe extern "C-unwind" fn noop_dispatch(
     std::ptr::null_mut()
 }
 
-/// Spawning an actor (or a supervisor child) records it in the runtime-owned
+/// Spawning an actor records it in the runtime-owned
 /// live-actor registry, which resolves through `rt_current()` and fails closed
 /// when no runtime is installed. `hew_sched_init` installs the process-wide
 /// default runtime and is idempotent (a second call is a no-op), so each test
@@ -64,38 +60,4 @@ fn spawn_opts_accepts_zero_cycle_capable_default() {
     let actor = spawn_with_cycle_flag(0);
     assert!(!actor.is_null(), "non-cycle spawn opts should succeed");
     assert_eq!(unsafe { hew_actor_free(actor) }, 0);
-}
-
-#[test]
-fn supervisor_child_spec_accepts_cycle_capable_bit() {
-    ensure_runtime();
-    let sup = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 1, 1) };
-    assert!(!sup.is_null(), "supervisor allocation should succeed");
-
-    let spec = HewChildSpec {
-        name: ptr::null(),
-        init_state: ptr::null_mut(),
-        init_state_size: 0,
-        dispatch: Some(noop_dispatch),
-        restart_policy: RESTART_PERMANENT,
-        mailbox_capacity: -1,
-        overflow: 1,
-        coalesce_match_fn: None,
-        coalesce_fallback: 1,
-        message_drop_fn: None,
-        sys_dispatch: None,
-        cycle_capable: 1,
-        lifecycle_fn: None,
-        init_fn: None,
-        config: ptr::null_mut(),
-        config_size: 0,
-    };
-
-    assert_eq!(
-        unsafe { hew_supervisor_add_child_spec(sup, &raw const spec) },
-        0
-    );
-    assert_eq!(unsafe { hew_supervisor_start(sup) }, 0);
-
-    unsafe { hew_supervisor_stop(sup) };
 }

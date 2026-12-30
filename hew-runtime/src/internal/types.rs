@@ -74,9 +74,7 @@ pub type HewSysDispatchFn = unsafe extern "C-unwind" fn(
 ///
 /// Codegen emits one `__hew_lifecycle_<Actor>(*mut HewActor)` per child actor
 /// type that declares an `init` or a `#[on(start)]` hook. The supervisor calls
-/// it on the newly spawned child inside `restart_child_from_spec` — the single
-/// firing site that covers BOTH the initial supervised spawn and every
-/// supervisor-triggered restart — so a supervised actor runs its `init()` /
+/// it on every newly constructed child, first or replacement, so a supervised actor runs its `init()` /
 /// `#[on(start)]` exactly once per incarnation, identically to a directly
 /// spawned actor.
 ///
@@ -313,8 +311,8 @@ pub enum AskError {
     /// The complete encoded request or reply exceeds the selected route capacity.
     /// A request is refused before writes; a reply may follow handler execution.
     MessageTooLarge = 24,
-    /// The supervised destination role is restarting (including backoff delay
-    /// or circuit-breaker cooldown). Nothing was admitted; callers may await
+    /// The supervised destination role is restarting (including a backoff
+    /// delay). Nothing was admitted; callers may await
     /// `restarted(role)` and retry.
     ActorRestarting = 25,
 }

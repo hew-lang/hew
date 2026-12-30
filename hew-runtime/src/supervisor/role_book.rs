@@ -243,7 +243,7 @@ impl RoleState {
 pub(crate) enum Outcome {
     /// The role comes back now.
     Restart,
-    /// The role comes back after a delay (`BackoffDelay` or `CircuitOpen`).
+    /// The role comes back after a delay.
     Delay(ChildSlotReason),
     /// The role does not come back.
     Declined,
@@ -450,7 +450,7 @@ fn requested(state: &mut RoleState, cause: EndCause, budget: bool, effects: &mut
             let cause = state.end_cause(cause);
             effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
         }
-        Ruling::Returning(ChildSlotReason::BackoffDelay | ChildSlotReason::CircuitOpen) => {
+        Ruling::Returning(ChildSlotReason::BackoffDelay) => {
             effects.cancel_restart = settle_at_delay(state, cause);
         }
         Ruling::Live | Ruling::Returning(_) => {
@@ -607,7 +607,7 @@ impl Roles {
 
     /// Whether a crash's restart is still settling for any role: a role
     /// holds a mark and returns now. One gone, or waiting out a backoff delay
-    /// or an open circuit, does not, as a role request finds it (`requested`).
+    /// does not, as a role request finds it (`requested`).
     pub(crate) fn restarting(&self) -> bool {
         self.actors.iter().chain(&self.nested).any(|state| {
             !state.pending.is_empty()
@@ -646,10 +646,6 @@ impl TreeEnd {
         self.ancestors()
             .filter(|tree| tree.ruling.get().is_some())
             .last()
-    }
-
-    pub(super) fn can_adopt(&self, child: &Self) -> bool {
-        child.parent.get().is_none() && !self.inside(child)
     }
 
     pub(crate) fn inside(&self, owner: &Self) -> bool {
@@ -736,15 +732,6 @@ impl RoleBook {
             crate::lifetime::local_handles::retire_current_member_role(token, ended);
         }
         roles.actors[index] = state;
-    }
-
-    /// Remove actor role `index`, moving the last role into its place, as the
-    /// roster does.
-    pub(crate) fn swap_remove_actor(&self, index: u32) {
-        let mut roles = self.roles.lock_or_recover();
-        if (index as usize) < roles.actors.len() {
-            roles.actors.swap_remove(index as usize);
-        }
     }
 
     /// Write `event` to `slot`, then wake the book's observers once.
@@ -1096,7 +1083,7 @@ mod tests {
         let mut state = installed(true);
         rule(
             &mut state,
-            Event::Ruled(Outcome::Delay(ChildSlotReason::CircuitOpen)),
+            Event::Ruled(Outcome::Delay(ChildSlotReason::BackoffDelay)),
         );
         let effects = rule(
             &mut state,

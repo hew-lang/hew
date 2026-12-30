@@ -7923,8 +7923,7 @@ of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
 own bound (§5.5). A restart whose replacement's `init` waits on a member start
 of the same supervisor does not settle; §5.1 says which ends meet it. A
-restart waiting out a backoff delay or an open circuit
-does not hold it. `terminate` is never held: it cuts the restart, the
+restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
 unrecovered. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
@@ -8014,9 +8013,6 @@ intensity budget, which stays one per supervisor and counts each restart when
 it is applied. Stopping a supervisor cancels pending delays and waits for their
 cleanup. A child with no effective `backoff` restarts immediately; the
 intensity budget alone bounds its crash loop.
-
-Circuit-breaker configuration remains outside the source restart contract;
-runtime support alone does not imply a source API.
 
 ### 5.5 Nested Supervisors
 
@@ -8182,7 +8178,7 @@ fn main() {
 
 A supervised actor reference names a stable role and resolves its current incarnation for
 each call or submission. While the role is restarting — including during a backoff
-delay, a circuit-breaker cooldown, or an `#[on(crash)]` hook that has yet to answer
+delay or an `#[on(crash)]` hook that has yet to answer
 for a child its policy and restart budget would bring back — calls and submissions
 fail fast instead of silently parking the caller:
 
@@ -8446,7 +8442,7 @@ authority left:
   decision; a top-level supervisor actor crashing is this case, since it has no
   supervisor of its own;
 - a supervisor rules that it cannot recover the fault: the restart budget is
-  exhausted (§5.4), a circuit breaker has tripped, the restart itself produces
+  exhausted (§5.4), the restart itself produces
   no child, or an `#[on(crash)]` hook answers `Escalate` at a supervisor with
   no parent. The last two that reach a top-level supervisor also stop the
   program (§5.9.2);
@@ -8605,7 +8601,7 @@ restarts children to answer a crash waits for that restart to settle (§5.3),
 so the crash counts as recovered and the program's status follows it. A
 `terminate`, or a stop that a shutdown request or a signal applies before the
 restart settles, cuts the restart, as does a stop that cancels a restart waiting out
-a backoff delay or an open circuit: the crash stays unrecovered, but the tree
+a backoff delay: the crash stays unrecovered, but the tree
 does not request shutdown, since the request ended it, not a failed
 recovery. To keep a part's failure local, give it
 a parent supervisor that restarts it.
@@ -9264,7 +9260,7 @@ in §5.10.3 reads it:
 | Ruling | When |
 |---|---|
 | `Live` | The role holds a `Running` incarnation and no fault that restarts it is unsettled. |
-| `Returning` | The occupant is ending, or the slot is vacant, and the restart kind, the budget and the crash hook, once it has answered, bring the role back. This includes a backoff delay, an open circuit breaker, a crash hook that has yet to answer, and a group restart that takes the role. |
+| `Returning` | The occupant is ending, or the slot is vacant, and the restart kind, the budget and the crash hook, once it has answered, bring the role back. This includes a backoff delay, a crash hook that has yet to answer, and a group restart that takes the role. |
 | `Gone` | The budget is spent, the restart kind declines, a requested stop or termination of the role is one its restart kind does not bring back, the crash hook answered `GiveUp`, or the supervisor or any supervisor above it is ending. |
 
 An unsupervised actor reads as `Gone` once it has begun to end.
@@ -9348,7 +9344,7 @@ Five rules make every answer independent of scheduling:
      hook yet to answer, a group restart): the request is held and applied to
      the incarnation the return installs, which runs its `#[on(start)]` and
      then its stop. A later `terminate` escalates a held stop.
-   - `Returning` through a restart delay (a backoff, an open circuit breaker):
+   - `Returning` through a restart delay (a backoff):
      the request settles at once. A transient or temporary role becomes
      `Gone`, its armed restart is cancelled and the crash that armed it is
      unrecovered; a permanent role keeps its delayed return.
@@ -10257,8 +10253,8 @@ consuming it. The crashing incarnation's cleanup releases only the fields that
 are still initialized.
 
 The crash hook returns a `CrashAction`. `Restart` requests the supervisor's
-ordinary restart handling, including the child's restart policy, restart
-budget and circuit breaker; it does not restart a `temporary` child. `GiveUp`
+ordinary restart handling, including the child's restart policy and
+restart budget; it does not restart a `temporary` child. `GiveUp`
 permanently spends the child's role: the child stays down as the hook chose,
 also when a group restart took its slot while the hook ran (§5.3), and the
 crash does not fail the run (§5.8). `Escalate` gives the failure up as

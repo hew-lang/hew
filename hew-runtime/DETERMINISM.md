@@ -36,7 +36,7 @@ the race is intermittent.
    checks. Observing a monitor `DOWN` signal does NOT imply the crash log was
    pushed — the push runs on the crashing worker thread _after_ the trap that
    delivers `DOWN`, on a different and unordered path. Likewise a `DOWN` does not
-   imply the supervisor's circuit-breaker state transitioned. Wait on the count /
+   imply the supervisor has ruled on the crash. Wait on the count /
    state you are about to assert (to its target value, with a hang ceiling),
    never on a sibling signal you _hope_ is ordered before it.
 
@@ -89,9 +89,7 @@ the race is intermittent.
   not shorten them. Simtime is also a per-process global; a child process has its own, which
   the deterministic driver above controls.
 - **Condvar wait-for-count** — the `wait_for(n, MAX)` / `wait_for_down_count` /
-  `wait_for_total_dispatches` pattern (`supervision_lifecycle.rs`,
-  `ffi_boundary.rs`) and the Rust-only `test_wait_for_restart`
-  (`hew-runtime/src/supervisor/role.rs`). Block on a logical count; fail fast only
+  `wait_for_total_dispatches` pattern (`crash_observers.rs`). Block on a logical count; fail fast only
   on a true hang.
 - **Seeded scheduler PRNG** — `hew_deterministic_set_seed` makes work-stealing
   victim selection reproducible. It must be set **before** `hew_sched_init`; once

@@ -76,18 +76,6 @@ leak:hew_duplex_recv_half
 # that does so), remove this suppression.
 leak:hew_sched_init
 
-# ── Supervisor heap-state test helper (test-only, one-shot) ─────────────
-# WHY: supervisor tests (heap_state_clone, hew_supervisor_set_child_state_clone_back_fills,
-# make_heap_template) use a HeapState helper with a libc::malloc'd payload
-# to test the clone-fn registration path independently of the drop-fn path.
-# When state_drop_fn is intentionally omitted (to isolate clone registration),
-# the runtime has no way to free the cloned payload on supervisor stop.
-# These are 8-byte one-shot test-harness allocations, not production leaks.
-# WHEN obsolete: if the tests are extended to always pair clone-fn with
-# drop-fn, remove this suppression.
-leak:hew_runtime::supervisor::tests::heap_state_clone
-leak:hew_runtime::supervisor::tests::make_heap_template
-
 # ── Loom construction-publication model threads (test-only) ───────────────
 # Loom 0.7.2 drives modelled threads with generator 0.8.11 coroutines.
 # Resuming a coroutine initializes generator's thread-local root context via

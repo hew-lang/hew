@@ -600,11 +600,20 @@ fn awaited_ask_select_machine_heap_payload_stays_clean_under_scribble() {
     let path = dir.path().join("awaited_ask_select_machine.hew");
     std::fs::write(&path, SOURCE).unwrap();
 
+    let binary = hew_testutil::compiled_binary_path(dir.path(), "awaited_ask_select_machine");
+    let mut build = Command::new(hew_binary());
+    build
+        .arg("build")
+        .arg(&path)
+        .arg("-o")
+        .arg(&binary)
+        .current_dir(dir.path());
+    let output = support::run_bounded_command(build, "build awaited ask");
+    support::assert_success(&output, "build awaited ask");
+
     for iteration in 0..24 {
-        let mut command = Command::new(hew_binary());
+        let mut command = Command::new(&binary);
         command
-            .arg("run")
-            .arg(&path)
             .current_dir(dir.path())
             .env("MallocScribble", "1")
             .env("MallocPreScribble", "1");

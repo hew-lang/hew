@@ -22,6 +22,7 @@ struct DependencyKey {
     program: Program,
     next_default_span: usize,
     sources: Vec<(String, std::sync::Arc<str>, String)>,
+    embedded_std_files: std::collections::HashSet<PathBuf>,
     registry: Vec<PathBuf>,
     lint_levels: Vec<LintLevel>,
 }
@@ -34,15 +35,15 @@ struct DependencySeed {
     lookup_footprint: std::collections::HashSet<String>,
 }
 
-/// Request-local semantic dependency reuse. Own one cache per immutable source
-/// snapshot; never update its source epoch or share it across requests.
+/// Semantic dependency reuse. Forks share only immutable dependency seeds.
+/// Each lookup must use the freshly resolved graph and admitted sources.
 ///
 /// Distinct dependency closures (including physical paths and resolver-selected
 /// provenance) have distinct keys. At most four sealed checkers are retained;
 /// eviction affects performance only. No root analysis is retained here.
 #[derive(Debug, Default)]
 pub struct DependencyAnalysisCache {
-    seeds: Vec<DependencySeed>,
+    seeds: Vec<std::sync::Arc<DependencySeed>>,
     reused_roots: usize,
     bootstraps: usize,
     cache_hits: usize,
@@ -51,6 +52,15 @@ pub struct DependencyAnalysisCache {
 }
 
 impl DependencyAnalysisCache {
+    /// Start an independent check with only the sealed dependencies retained.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        Self {
+            seeds: self.seeds.clone(),
+            ..Self::default()
+        }
+    }
+
     /// Number of roots checked from a dependency checkpoint in this batch.
     #[must_use]
     pub fn reused_roots(&self) -> usize {
@@ -93,7 +103,8 @@ impl DependencyAnalysisCache {
         normalized_program: Option<std::sync::Arc<machine_normalize::NormalizedProgram>>,
     ) {
         let mut recorder = dependency_checker.fork_input_state();
-        recorder.settle_literal_constraints();
+        recorder
+            .settle_body_constraints(normalized_program.as_ref().map_or(program, |n| &n.program));
         if recorder.revised_actor_callback_inputs().is_some() {
             return;
         }
@@ -122,9 +133,10 @@ impl DependencyAnalysisCache {
         program: &Program,
         mut sources: Vec<(String, std::sync::Arc<str>, String)>,
     ) -> TypeCheckOutput {
-        if dependency_program(program, &checker.module_registry).is_none() {
+        let Some(original_dependencies) = dependency_program(program, &checker.module_registry)
+        else {
             return checker.check_program(program);
-        }
+        };
         let Some(registry) = checker.module_registry.dependency_analysis_context() else {
             return checker.check_program(program);
         };
@@ -146,8 +158,13 @@ impl DependencyAnalysisCache {
         let program = normalized_program
             .as_ref()
             .map_or(program, |normalized| &normalized.program);
-        let Some(dependencies) = dependency_program(program, &checker.module_registry) else {
-            return checker.check_program(source_program);
+        let dependencies = if normalized_program.is_some() {
+            let Some(dependencies) = dependency_program(program, &checker.module_registry) else {
+                return checker.check_program(source_program);
+            };
+            dependencies
+        } else {
+            original_dependencies
         };
         sources.sort();
         let key = DependencyKey {
@@ -157,6 +174,7 @@ impl DependencyAnalysisCache {
                 |normalized| normalized.next_free_span(),
             ),
             sources,
+            embedded_std_files: checker.embedded_std_files.clone(),
             registry,
             lint_levels: LintId::ALL
                 .iter()
@@ -168,6 +186,13 @@ impl DependencyAnalysisCache {
             index
         } else {
             let mut dependency_checker = checker.fork_input_state();
+            let inputs = || {
+                checker
+                    .input_provider
+                    .as_ref()
+                    .map(|provider| provider.inputs())
+            };
+            let admitted = inputs();
             // The root is explicitly empty and source-less. This bootstrap is
             // never published, and is not direct shipped-stdlib compilation.
             self.bootstraps += 1;
@@ -191,6 +216,7 @@ impl DependencyAnalysisCache {
                 });
             dependency_checker.check_dependency_bodies(prepared);
             dependency_checker.check_embedded_builtin_impl_bodies(prepared);
+            dependency_checker.check_requested_bodies(prepared);
             if dependency_checker.errors.is_empty() {
                 self.record_finalization(
                     &mut dependency_checker,
@@ -198,10 +224,15 @@ impl DependencyAnalysisCache {
                     normalized_program.clone(),
                 );
             }
+            // A compile-time file read outside the resolved source graph
+            // is absent from the key. Never freeze it into another proof.
+            if inputs() != admitted {
+                return checker.check_program(source_program);
+            }
             if self.seeds.len() == MAX_CHECKPOINTS {
                 self.seeds.remove(0);
             }
-            self.seeds.push(DependencySeed {
+            self.seeds.push(std::sync::Arc::new(DependencySeed {
                 lookup_footprint: dependency_lookup_footprint(&key),
                 normalized_program,
                 key,
@@ -212,7 +243,7 @@ impl DependencyAnalysisCache {
                     .errors
                     .is_empty()
                     .then_some(dependency_checker),
-            });
+            }));
             self.seeds.len() - 1
         };
         let seed = &self.seeds[index];
@@ -290,7 +321,7 @@ impl DependencyAnalysisCache {
         fork.current_module = None;
         fork.current_module_idx = 0;
         fork.check_root_bodies(program);
-        fork.settle_literal_constraints();
+        fork.settle_body_constraints(program);
         if fork.revised_actor_callback_inputs().is_some() {
             return checker.check_program(source_program);
         }
@@ -319,6 +350,26 @@ fn ordinary_function_or_import(item: &Item) -> bool {
     }
 }
 
+// A plain, concrete struct introduces only a type name. It cannot add a
+// method, a generic binder or generated providers to dependency checking.
+// As for a function, reject any overlap with dependency lookups below.
+fn ordinary_root_item(item: &Item) -> bool {
+    if let Item::TypeDecl(decl) = item {
+        return decl.kind == hew_parser::ast::TypeDeclKind::Struct
+            && decl.type_params.is_none()
+            && decl.where_clause.is_none()
+            && decl.wire.is_none()
+            && decl.resource_marker.is_none()
+            && !decl.is_opaque
+            && !decl.repr_c
+            && decl.lang_item.is_none()
+            && decl.serial_case.is_none()
+            && decl.body.iter().all(|item| matches!(item, TypeBodyItem::Field {attributes, ..} if attributes.is_empty()))
+            && !item_has_inferred_declaration(item);
+    }
+    ordinary_function_or_import(item)
+}
+
 fn dependency_program(
     program: &Program,
     registry: &crate::module_registry::ModuleRegistry,
@@ -337,7 +388,7 @@ fn dependency_program(
         || !program
             .items
             .iter()
-            .all(|(item, _)| ordinary_function_or_import(item))
+            .all(|(item, _)| ordinary_root_item(item))
     {
         return None;
     }
@@ -436,15 +487,28 @@ fn automatic_prelude_closure(graph: &ModuleGraph) -> std::collections::HashSet<M
 }
 
 fn root_registration_program(program: &Program) -> Program {
-    let mut root = program.clone();
-    if let Some(graph) = root.module_graph.as_mut() {
-        graph.modules.retain(|id, _| *id == graph.root);
-        graph.topo_order.retain(|id| *id == graph.root);
-        graph
-            .item_sources
-            .retain(|owner, _| *owner == graph.root.dotted());
+    let graph = program
+        .module_graph
+        .as_ref()
+        .expect("a dependency seed requires a graph");
+    let id = &graph.root;
+    let owner = id.dotted();
+    Program {
+        items: program.items.clone(),
+        module_doc: program.module_doc.clone(),
+        expansions: program.expansions.clone(),
+        module_graph: Some(ModuleGraph {
+            modules: [(id.clone(), graph.modules[id].clone())].into(),
+            root: id.clone(),
+            topo_order: vec![id.clone()],
+            item_sources: graph
+                .item_sources
+                .get(&owner)
+                .map(|sources| (owner, sources.clone()))
+                .into_iter()
+                .collect(),
+        }),
     }
-    root
 }
 
 fn root_registration_is_independent(
@@ -455,6 +519,7 @@ fn root_registration_is_independent(
     let mut bindings = Vec::new();
     for (item, span) in &program.items {
         match item {
+            Item::TypeDecl(decl) => bindings.push(decl.name.to_string()),
             Item::Function(function) => {
                 bindings.push(function.name.to_string());
                 // This intentionally global checker guard is populated before
@@ -563,7 +628,7 @@ fn collect_interpolated_identifiers(text: &str, names: &mut std::collections::Ha
     }
 }
 
-fn signature_has_infer(function: &FnDecl) -> bool {
+pub(super) fn signature_has_infer(function: &FnDecl) -> bool {
     callable_signature_has_infer(
         &function.params,
         function.return_type.as_ref(),

@@ -1,0 +1,43 @@
+// A nested supervisor with no restart budget leaves the return of its child
+// to its parent, also while the child's sibling is still starting and the
+// parent has not recorded the subtree yet. The sibling is told that the child
+// is restarting, not that it is gone for good.
+actor Brief {
+    init() {
+        mailbox(self).end().expect("queue own stop");
+    }
+    receive fn end() {
+        stop(self);
+    }
+    receive fn here() {}
+}
+
+actor Sibling {
+    init(brief: Brief) {
+        loop {
+            match brief.here() {
+                .Ok(_) => {}
+                .Err(refusal) => {
+                    println(f"{refusal}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+supervisor Inner {
+    intensity: 0 within 60s;
+    child brief: Brief;
+    child sibling: Sibling wired_to: { brief: brief };
+}
+
+supervisor Outer {
+    intensity: 0 within 60s;
+    child inner: Inner;
+}
+
+fn main() {
+    stopped(spawn Outer);
+    println("the parent gave up");
+}

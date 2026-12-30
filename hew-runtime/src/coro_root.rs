@@ -29,6 +29,24 @@ pub(crate) fn current_context_is_process_root() -> bool {
     !context.is_null() && ROOT_CONTEXT.with(Cell::get) == context
 }
 
+/// Whether the running code belongs to a process root and not to an actor's
+/// turn: the root's body, a task, or what either one drives in a context of
+/// its own, such as a generator. The caller has ruled out accepted work.
+pub(crate) fn current_work_is_process_roots() -> bool {
+    let root = ROOT_CONTEXT.with(Cell::get);
+    let mut current = current_context();
+    while !current.is_null() {
+        // SAFETY: the installed context, and each one it replaced, is live
+        // until its matching restore.
+        let context = unsafe { &*current };
+        if current == root || !context.task_scope.is_null() {
+            return true;
+        }
+        current = context.prev_context;
+    }
+    false
+}
+
 /// Run `body` as the body of a process root task on this thread.
 #[cfg(test)]
 pub(crate) fn as_process_root_for_test<R>(body: impl FnOnce() -> R) -> R {

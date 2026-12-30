@@ -12,6 +12,12 @@ use std::time::{Duration, Instant};
 
 /// Type `input` at a prompt in `directory`; returns its output and errors.
 fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
+    let (_, stdout, stderr) = prompt_status(directory, args, input);
+    (stdout, stderr)
+}
+
+/// As `prompt`, with the exit status, which is 1 when a line failed.
+fn prompt_status(directory: &Path, args: &[&str], input: &str) -> (i32, String, String) {
     let mut process = Command::new(env!("CARGO_BIN_EXE_hew"))
         .arg("eval")
         .args(args)
@@ -29,8 +35,24 @@ fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
         .unwrap();
     let output = process.wait_with_output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{stderr}");
-    (String::from_utf8(output.stdout).unwrap(), stderr)
+    let status = output.status.code().expect("the prompt exits by itself");
+    assert!(status <= 1, "{stderr}");
+    (status, String::from_utf8(output.stdout).unwrap(), stderr)
+}
+
+#[test]
+fn piped_input_exits_1_when_a_line_failed() {
+    let project = tempfile::tempdir().unwrap();
+    let run = |input| prompt_status(project.path(), &[], input);
+    assert_eq!(run("let x = 20\nx + 1\n").0, 0);
+    for failing in [
+        "x + 1\n40 + 2\n",
+        "panic(\"stop\")\n40 + 2\n",
+        ":nope\n40 + 2\n",
+    ] {
+        let (status, stdout, stderr) = run(failing);
+        assert_eq!((status, stdout.as_str()), (1, "42\n"), "{stderr}");
+    }
 }
 
 #[test]
@@ -96,17 +118,15 @@ issue(circuit, 1)
 fn issue(circuit: breaker.CircuitBreaker, id: i64) -> i64 { circuit.request(id).expect("breaker").expect("backend") + 1 }
 issue(circuit, 2)
 fn issue(circuit: breaker.CircuitBreaker, id: i64) -> i64 { "invalid replacement" }
-issue(circuit, 3)
-circuit.accepted_count().expect("count")
+(issue(circuit, 3), circuit.accepted_count().expect("count"))
 service.backend.set_healthy(false).expect("backend");
 circuit.request(4).expect("breaker").is_err()
 service.backend.set_healthy(true).expect("backend");
-issue(circuit, 5)
-circuit.accepted_count().expect("count")
+(issue(circuit, 5), circuit.accepted_count().expect("count"))
 stop(circuit); stopped(circuit); stop(service); stopped(service);
 "#,
     );
-    assert_eq!(stdout, "10\n21\n31\n3\ntrue\n51\n4\n", "{stderr}");
+    assert_eq!(stdout, "10\n21\n(31, 3)\ntrue\n(51, 4)\n", "{stderr}");
 }
 
 #[test]
@@ -124,11 +144,7 @@ based!(from_separate_input)
 fn saved() -> i64 { base() + 2 }
 let previous = || base();
 fn base() -> i64 { 100 }
-saved()
-previous()
-base()
-from_same_input()
-from_separate_input()
+(saved(), previous(), base(), from_same_input(), from_separate_input())
 based!(after_shadow)
 after_shadow()
 type Number { value: i64; }
@@ -143,7 +159,7 @@ for value in alias { println(value); }
 ",
     );
     assert!(stderr.is_empty(), "{stderr}");
-    assert_eq!(stdout, "42\n42\n40\n100\n42\n42\n42\n7\n42\n");
+    assert_eq!(stdout, "42\n(42, 40, 100, 42, 42)\n42\n7\n42\n");
 }
 
 #[test]

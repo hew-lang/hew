@@ -115,13 +115,14 @@ jobs:
           cache: npm
           cache-dependency-path: hew-sandbox-vm/package-lock.json
 
-      - name: Install mold
+      - name: Install mold and MinGW
         timeout-minutes: 5
-        run: .github/scripts/install-ubuntu-packages.sh mold
+        run: .github/scripts/install-ubuntu-packages.sh mold gcc-mingw-w64-x86-64
 
       - uses: ./.github/actions/setup-rust-build
         with:
           components: "clippy, rustfmt"
+          targets: x86_64-pc-windows-gnu
           cache-shared-key: lint
           cache-dependencies: "true"
 
@@ -144,6 +145,10 @@ jobs:
       - name: Rust lint and formatting
         if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
         run: make lint-rust
+
+      - name: Runtime lint for Windows
+        if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
+        run: make lint-runtime-windows
 
       - name: Build the compiler and xtask
         id: lint-build

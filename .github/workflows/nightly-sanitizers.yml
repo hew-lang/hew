@@ -93,17 +93,17 @@ jobs:
         run: make tsan SANITIZER_RUST_TARGET=x86_64-unknown-linux-gnu TSAN_TEST_ARGS="--tests --no-fail-fast --features full"
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Generated-code and runtime ownership cases share the instrumented build.
-  # The explicit safety integrations below exercise the C and host-client edges.
+  # The safety jobs below run one build of the compiler, the case runner and
+  # the instrumented runtime. Its cache is the only one they keep: one for each
+  # job filled the repository's cache storage and evicted the release builds'.
   # ─────────────────────────────────────────────────────────────────────────
-  core-safety:
-    name: Core safety (generated code and runtime, ${{ matrix.shard }}/3)
+  safety-build:
+    name: Build the instrumented runtime
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2]
+    env:
+      CARGO_INCREMENTAL: "0"
+      SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/llvm-version
@@ -115,7 +115,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
+      - name: Install LLVM and Clang ${{ env.LLVM_MAJOR }}
         # Refreshes only apt.llvm.org: a third-party source on the image
         # must not fail the install.
         run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
@@ -133,15 +133,112 @@ jobs:
           key: core-safety-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: core-safety-${{ runner.os }}-
 
+      - name: Build
+        run: |
+          make core-safety-build
+          tar -cf - "target/core-safety/$SANITIZER_RUST_TARGET/debug/libhew_native.a" \
+            target/core-safety/debug/hew target/core-safety/debug/xtask |
+            zstd -T0 -3 -q -o safety.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: safety-build
+          path: safety.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  core-safety:
+    name: Core safety (generated code and runtime, ${{ matrix.shard }}/3)
+    needs: safety-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/llvm-version
+
+      - uses: ./.github/actions/setup-ubuntu-dns
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install LLVM and Clang ${{ env.LLVM_MAJOR }}
+        # Refreshes only apt.llvm.org: a third-party source on the image
+        # must not fail the install.
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: safety-build
+          merge-multiple: true
+
       - name: Run native ownership safety cases
         env:
           SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
-        run: make core-safety CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/3"
+        run: |
+          zstd -dc safety.tar.zst | tar -xf -
+          make -o core-safety-build core-safety CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/3"
 
-  runtime-stress:
-    name: Runtime race stress (${{ matrix.shard }}/4)
+  # ─────────────────────────────────────────────────────────────────────────
+  # Every compiled program on worker threads under TSan, with random pauses
+  # before each lock and atomic write. Each program also writes down the order
+  # in which it takes its locks; the last job looks for a circle across all programs.
+  # ─────────────────────────────────────────────────────────────────────────
+  races-build:
+    name: Build the race-checked runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/llvm-version
+
+      - uses: ./.github/actions/setup-ubuntu-dns
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install LLVM and Clang ${{ env.LLVM_MAJOR }}
+        # Refreshes only apt.llvm.org: a third-party source on the image
+        # must not fail the install.
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
+        with:
+          toolchain: nightly-2026-12-28
+          # The build instruments std from a patched copy of its source.
+          components: rust-src
+
+      - name: Build
+        run: |
+          make core-races-build xtask-tool
+          tar -cf - "target/core-races/$SANITIZER_RUST_TARGET/debug/libhew_native.a" \
+            "target/core-races/$SANITIZER_RUST_TARGET/debug/hew" target/xtask/debug/xtask |
+            zstd -T0 -3 -q -o races.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: races-build
+          path: races.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  races:
+    name: Races in compiled programs (${{ matrix.shard }}/4)
+    needs: races-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -157,45 +254,67 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
+      - name: Install LLVM and Clang ${{ env.LLVM_MAJOR }}
         # Refreshes only apt.llvm.org: a third-party source on the image
         # must not fail the install.
         run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: nightly-2026-12-28
+          name: races-build
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/
-            ~/.cargo/git/
-            target/core-safety/
-          key: core-safety-stress-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: core-safety-stress-${{ runner.os }}-
-
-      # Supervisor, actor, link and monitor cases, each run 40 times with
-      # twice as many jobs as cores: a restart or shutdown race that hangs
-      # one run in fifty shows up here before it shows up in a single pass.
-      # This runtime alone is built with the stall dump, so a run that stalls
-      # shows what each supervisor held.
-      - name: Repeat runtime cases under ASan/LSan
+      - name: Run compiled programs under TSan
         env:
           SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
-        run: make core-safety-stress STRESS_REPEAT=40 HOST_BUILD_ARGS="--features hew-runtime/stall-dump" CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
+        run: |
+          zstd -dc races.tar.zst | tar -xf -
+          # Each night pauses at other places. A failure prints its seed.
+          make -o core-races-build -o xtask-tool core-races \
+            CORE_RACES_SEED=${{ github.run_number }} \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4 --lock-order lock-order"
 
-      - name: Check the stall dump
-        if: matrix.shard == 0
-        run: make test-stall-dump
+      - name: Pack the lock orders
+        if: ${{ !cancelled() }}
+        run: tar -cf - lock-order | zstd -T0 -3 -q -o lock-order-${{ matrix.shard }}.tar.zst
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: lock-order-${{ matrix.shard }}
+          path: lock-order-${{ matrix.shard }}.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  lock-order:
+    name: Lock order across all programs
+    needs: races
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{races-build,lock-order-*}"
+          merge-multiple: true
+
+      - name: Look for locks taken in a circle
+        run: |
+          for part in races lock-order-0 lock-order-1 lock-order-2 lock-order-3; do
+            zstd -dc "$part.tar.zst" | tar -xf -
+          done
+          target/xtask/debug/xtask lock-order lock-order
 
   # ─────────────────────────────────────────────────────────────────────────
   # C extern byte ownership and compiled Hew host-client ownership are
   # independent safety gates. Every matrix leg blocks the nightly result.
   safety-integrations:
     name: Safety integration (${{ matrix.target }})
+    needs: safety-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -205,28 +324,28 @@ jobs:
       - uses: ./.github/actions/llvm-version
 
       - uses: ./.github/actions/setup-ubuntu-dns
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
       - name: Install LLVM and Clang ${{ env.LLVM_MAJOR }}
         # Refreshes only apt.llvm.org: a third-party source on the image
         # must not fail the install.
-        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev libssl-dev pkg-config
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          toolchain: nightly-2026-12-28
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/
-            ~/.cargo/git/
-            target/core-safety/
-          key: safety-${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: safety-${{ matrix.target }}-${{ runner.os }}-
+          pattern: safety-build
+          merge-multiple: true
+
       - name: Run instrumented integration
         env:
           SANITIZER_RUST_TARGET: x86_64-unknown-linux-gnu
-        run: make ${{ matrix.target }}
+        run: |
+          zstd -dc safety.tar.zst | tar -xf -
+          make -o core-safety-build ${{ matrix.target }}
 
   # Bounded parser fuzzing remains an independent blocking job.
   parser-fuzz-smoke:

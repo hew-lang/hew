@@ -4,6 +4,7 @@ intent = "One SIGINT or SIGTERM ends a program that only waits for standard inpu
 source = "cases/program-end-signal-at-prompt.hew"
 platforms = ["linux", "macos", "freebsd"]
 suites = ["acceptance"]
+not_races = "ThreadSanitizer keeps a signal until the thread that took it makes a call it intercepts, and a waiting thread makes none."
 timeout_seconds = 30
 
 [case.expected]

@@ -154,7 +154,10 @@ unsafe fn hew_cancel_token_release_impl(mut token: *mut HewCancellationToken) {
         if unsafe { (*token).refs.fetch_sub(1, Ordering::Release) } != 1 {
             return;
         }
-        std::sync::atomic::fence(Ordering::Acquire);
+        // Every other owner's use happens before the free. This is a load and
+        // not a fence, which ThreadSanitizer does not model.
+        // SAFETY: the last reference is still held here.
+        unsafe { (*token).refs.load(Ordering::Acquire) };
         // SAFETY: the last reference keeps its parent link readable.
         let parent = unsafe { (*token).parent };
         // SAFETY: no reference is left and the parent is still held.

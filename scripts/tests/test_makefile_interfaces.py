@@ -152,7 +152,7 @@ def test_spaced_cargo_target_dir_stays_one_word() -> None:
     env["CARGO_TARGET_DIR"] = "target/two qzwords"
     env.setdefault("HOST_TRIPLE", "x86_64-unknown-linux-gnu")
     env.pop("XTASK_BIN", None)
-    targets = ["test-artifacts", "core-acceptance", "core-safety", "asan"]
+    targets = ["test-artifacts", "core-acceptance", "core-safety", "core-races", "asan"]
     result = subprocess.run(
         [gnu_make(), "--no-print-directory", "-n", *targets],
         cwd=ROOT,

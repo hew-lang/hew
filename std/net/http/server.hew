@@ -210,6 +210,11 @@ pub trait RequestMethods {
     ///
     /// Text is decoded as UTF-8. An empty encoding selects UTF-8; other
     /// encodings and invalid UTF-8 bytes return errors.
+    ///
+    /// The server answers a request whose body it cannot take, and this call
+    /// then returns an error: 413 over the size limit (at once when the
+    /// declared length is over it), 408 past the deadline, and 400 for a body
+    /// that is malformed or ends early.
     fn body(self, encoding: string) -> string fails net.NetError;
 
     /// Consume this request and send a full HTTP response.

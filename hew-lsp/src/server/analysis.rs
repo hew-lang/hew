@@ -172,16 +172,32 @@ pub(super) fn analyze_document(
     analyze_document_with_batch(uri, source, documents, extra_pkg_paths, None)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one document pass retains checked source provenance through diagnostic publication"
-)]
 pub(super) fn analyze_document_with_batch(
     uri: &Url,
     source: &str,
     documents: &DashMap<Url, DocumentState>,
     extra_pkg_paths: &[std::path::PathBuf],
     batch: Option<&mut hew_compile::SourceAnalysisBatch>,
+) -> DocumentState {
+    analyze_buffer(uri, source, documents, extra_pkg_paths, batch, None)
+}
+
+type RenameCapture<'a> = (
+    &'a std::sync::Mutex<Option<super::project_rename::EditorCheck>>,
+    u64,
+);
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one document pass retains checked source provenance through diagnostic publication"
+)]
+fn analyze_buffer(
+    uri: &Url,
+    source: &str,
+    documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[std::path::PathBuf],
+    batch: Option<&mut hew_compile::SourceAnalysisBatch>,
+    capture: Option<RenameCapture<'_>>,
 ) -> DocumentState {
     let line_offsets = compute_line_offsets(source);
     // An untitled buffer has no file to anchor module resolution, so it is
@@ -198,7 +214,16 @@ pub(super) fn analyze_document_with_batch(
         batch.run_source_frontend(source, &label)
     } else {
         let options = frontend_options(&root_path, source, documents, extra_pkg_paths);
-        hew_compile::run_source_frontend(source, &label, &options)
+        if let Some((slot, generation)) = capture {
+            let mut batch = hew_compile::SourceAnalysisBatch::new(options);
+            let state = batch.run_source_frontend(source, &label);
+            if let Ok(mut cached) = slot.lock() {
+                *cached = super::project_rename::EditorCheck::capture(&state, batch, generation);
+            }
+            state
+        } else {
+            hew_compile::run_source_frontend(source, &label, &options)
+        }
     };
     let parse_result = state
         .parse_result
@@ -438,12 +463,22 @@ pub(super) fn refresh_document_and_dependents(
     documents: &DashMap<Url, DocumentState>,
     extra_pkg_paths: &[std::path::PathBuf],
 ) -> Vec<(Url, Vec<Diagnostic>)> {
+    refresh_with_rename(uri, source, documents, extra_pkg_paths, None)
+}
+
+pub(super) fn refresh_with_rename(
+    uri: &Url,
+    source: &str,
+    documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[std::path::PathBuf],
+    capture: Option<RenameCapture<'_>>,
+) -> Vec<(Url, Vec<Diagnostic>)> {
     let mut publish_uris = HashSet::from([uri.clone()]);
     if let Some(previous) = documents.get(uri) {
         publish_uris.extend(previous.diagnostics_by_uri.keys().cloned());
     }
 
-    let document = analyze_document(uri, source, documents, extra_pkg_paths);
+    let document = analyze_buffer(uri, source, documents, extra_pkg_paths, None, capture);
     documents.insert(uri.clone(), document);
 
     refresh_open_importers(uri, documents, &mut publish_uris, extra_pkg_paths);

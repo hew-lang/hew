@@ -1014,6 +1014,7 @@ pub struct ExplainArgs {
 #[derive(Debug, Args)]
 pub struct DocArgs {
     /// Files or directory trees. Omit to document the enclosing package.
+    /// A tree's test files (`*_test.hew`) are left out.
     pub input: Vec<PathBuf>,
     /// Output directory.
     #[arg(long, short = 'o', default_value = "./doc", value_name = "DIR")]

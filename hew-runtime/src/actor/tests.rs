@@ -1424,10 +1424,9 @@ fn make_stop_test_actor_with_id(
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
-            state_drop_borrowed: AtomicBool::new(false),
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
-            pending_external_trap_code: AtomicI32::new(0),
+            external_trap: crate::actor::ExternalTrap::new(),
             native: None,
             parse_errors: crate::parse_error_slot::ActorParseErrors::new(),
             state_lock: ActorStateLock::new(),
@@ -2410,6 +2409,49 @@ fn crash_trap_retires_asks_queued_behind_inflight_ask() {
     }
 }
 
+/// Cleanup that finds an idle actor with a crash on its way, and no worker
+/// left to publish it, still counts the crash and answers its callers.
+#[test]
+fn an_idle_actor_with_a_waiting_crash_ends_as_a_fault_without_workers() {
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+    crate::exit_status::reset_process_exit_status();
+    let (actor, mailbox) = make_stop_test_actor(HewActorState::Idle);
+    // SAFETY: the helper hands over sole ownership. The refused reply gets a
+    // sender reference of its own.
+    unsafe {
+        (*actor).native = Some(crate::actor_native::NativeActor::default());
+        let a = &*actor;
+        let reply = crate::reply_channel::hew_reply_channel_new();
+        crate::reply_channel::hew_reply_channel_retain(reply);
+        assert_eq!(a.external_trap.request(200), TrapRequest::Accepted);
+        a.native.as_ref().unwrap().answer_refused(reply);
+        assert!(!crate::reply_channel::hew_reply_channel_is_ready_for_test(
+            reply
+        ));
+
+        assert!(matches!(
+            decide_finalize_by_latch(a),
+            FinalizeDecision::Finalize(state) if state == HewActorState::Crashed as i32
+        ));
+        assert!(crate::reply_channel::hew_reply_channel_is_ready_for_test(
+            reply
+        ));
+        assert_eq!(a.error_code.load(Ordering::Acquire), 200);
+        let completion = &a.native.as_ref().unwrap().completion;
+        assert!(completion.is_finished());
+        assert_eq!(
+            completion.cause(),
+            Some(crate::actor_native::EndCause::Crash)
+        );
+        assert_eq!(crate::exit_status::final_exit_code(0), 1);
+        crate::reply_channel::hew_reply_channel_free(reply);
+        drop(Box::from_raw(actor));
+        mailbox::hew_mailbox_free(mailbox);
+    }
+    crate::exit_status::reset_process_exit_status();
+}
+
 /// An actor parked at a suspend point is not quiescent, so the shutdown
 /// sweep can only leak it. `abandon_parked_activation`, which
 /// `retire_parked_activations` runs at the head of `hew_runtime_cleanup`,
@@ -2849,15 +2891,18 @@ fn injected_drop_fault_reports_loss_not_delivery() {
 
 static WAKE_SAW_RECORDED_FAULT: AtomicBool = AtomicBool::new(false);
 static WAKE_HOOK_FIRED: AtomicBool = AtomicBool::new(false);
+static WAKE_ACTOR: AtomicPtr<HewActor> = AtomicPtr::new(ptr::null_mut());
+static WAKE_SAW_ERROR: AtomicI32 = AtomicI32::new(0);
 
-fn record_fault_visibility_at_first_wake(event: c_int) {
-    if event == HEW_ACTOR_CRASH_TEARDOWN_BEFORE_FIRST_WAKE {
-        WAKE_HOOK_FIRED.store(true, Ordering::SeqCst);
-        WAKE_SAW_RECORDED_FAULT.store(
-            crate::exit_status::unrecovered_actor_fault(),
-            Ordering::SeqCst,
-        );
-    }
+fn record_fault_visibility_at_first_wake() {
+    WAKE_HOOK_FIRED.store(true, Ordering::SeqCst);
+    WAKE_SAW_RECORDED_FAULT.store(
+        crate::exit_status::unrecovered_actor_fault(),
+        Ordering::SeqCst,
+    );
+    // SAFETY: the test keeps this actor live until its teardown has returned.
+    let error = unsafe { hew_actor_get_error(WAKE_ACTOR.load(Ordering::SeqCst)) };
+    WAKE_SAW_ERROR.store(error, Ordering::SeqCst);
 }
 
 /// THE CRASH IS ACCOUNTED FOR BEFORE ANYONE CAN SEE IT.
@@ -2884,11 +2929,15 @@ fn an_unsupervised_crash_is_recorded_before_the_teardown_wakes_anyone() {
     let actor = unsafe { hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch)) };
     assert!(!actor.is_null());
 
-    hew_actor_set_crash_teardown_order_hook(Some(record_fault_visibility_at_first_wake));
+    WAKE_ACTOR.store(actor, Ordering::SeqCst);
+    WAKE_SAW_ERROR.store(0, Ordering::SeqCst);
+    set_first_wake_hook(Some(record_fault_visibility_at_first_wake));
     // SAFETY: the actor is live and owned by this test.
     unsafe { hew_actor_trap(actor, 99) };
-    hew_actor_set_crash_teardown_order_hook(None);
+    set_first_wake_hook(None);
 
+    // A link or a late monitor reads the crash code once the state is terminal.
+    assert_eq!(WAKE_SAW_ERROR.load(Ordering::SeqCst), 99);
     assert!(
         WAKE_HOOK_FIRED.load(Ordering::SeqCst),
         "the crash teardown must reach its first wake point"
@@ -5925,70 +5974,6 @@ fn free_current_actor_from_dispatch_hands_it_to_its_end() {
     }
 }
 
-#[test]
-fn released_raw_actor_that_crashes_is_freed_by_its_crash() {
-    let _guard = crate::runtime_test_guard();
-    let _scheduler = NativeSchedulerGuard::new();
-    // SAFETY: this test fully owns the spawned actor until it hands it back.
-    unsafe {
-        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
-        let actor_id = actor_id_of(actor);
-        assert!(!actor.is_null());
-        // Handed back while its stop runs; the stop ends in a crash instead.
-        crate::actor::release_after_end(actor);
-        assert!(live_actors::is_actor_live_with_id(actor_id, actor));
-        hew_actor_trap(actor, 9);
-        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
-    }
-}
-
-/// A raw actor handed back while its end runs on another thread stays
-/// allocated until the hand-back has finished reading it, even when that end
-/// retires it and releases the last other reference in between.
-#[test]
-fn an_end_that_retires_a_handed_back_actor_waits_for_the_hand_back() {
-    use crate::util::{test_allocator, MutexExt};
-    let _guard = crate::runtime_test_guard();
-    let _scheduler = NativeSchedulerGuard::new();
-    let _watch = test_allocator::WATCH.lock_or_recover();
-    // SAFETY: this test owns the spawned actor until it hands it back, then
-    // plays the activation that runs its end.
-    unsafe {
-        let actor = hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch));
-        assert!(!actor.is_null());
-        let actor_id = actor_id_of(actor);
-        (*actor)
-            .actor_state
-            .store(HewActorState::Stopping as i32, Ordering::Release);
-        // The end's activation holds its own reference while it runs.
-        live_actors::retain_lifetime_ref(actor);
-        test_allocator::watch_release(actor.cast());
-        let address = actor as usize;
-        crate::actor::free::RELEASE_AFTER_END_HOOK.with(|hook| {
-            hook.set(Some(Box::new(move || {
-                let actor = address as *mut HewActor;
-                // The end publishes, retires the now runtime-owned actor, and
-                // its activation lets go.
-                (*actor)
-                    .actor_state
-                    .store(HewActorState::Stopped as i32, Ordering::Release);
-                crate::actor::call_terminate_fn(actor);
-                if live_actors::release_lifetime_ref(actor) {
-                    crate::actor::free::reclaim_retired_actor(actor);
-                }
-                assert!(
-                    test_allocator::watched_release().is_none(),
-                    "the actor was freed while its hand-back still read it"
-                );
-            })));
-        });
-        crate::actor::release_after_end(actor);
-        assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
-        // The hand-back's reference was the last; a worker frees the actor.
-        wait_until(|| test_allocator::watched_release().is_some());
-    }
-}
-
 /// A supervised incarnation that its supervisor's stop releases while the
 /// turn that published its end is still running stays allocated until the
 /// release has claimed or ceded its retirement, even when that turn retires
@@ -6781,44 +6766,6 @@ fn free_path_destroys_parked_continuation_c1() {
     assert!(
         frame.heap_guard.load(Ordering::Acquire).is_null(),
         "the frame-owned heap value was freed by the destroy outline (no leak)"
-    );
-}
-
-#[test]
-fn borrowed_shallow_state_has_no_final_drop_authority() {
-    // A legacy supervisor byte-copy incarnation explicitly records that
-    // its embedded owners are borrowed from the persistent spec. The same
-    // common free entry point used by fresh actors must therefore skip its
-    // typed drop without relying on restart context or lifecycle state.
-    let _guard = crate::runtime_test_guard();
-    STATE_DROP_AUTHORITY_COUNT.store(0, Ordering::SeqCst);
-
-    // SAFETY: malloc returns a valid 8-byte allocation or null.
-    let src = crate::mem::buf_try_alloc(8);
-    assert!(!src.is_null());
-    // SAFETY: spawn deep-copies the bytes; src is freed below.
-    let actor = unsafe { hew_actor_spawn(src, 8, Some(noop_dispatch)) };
-    assert!(!actor.is_null());
-    // SAFETY: spawn copied the bytes; release the source allocation.
-    unsafe { crate::mem::buf_free(src) };
-
-    // SAFETY: actor is valid and not being dispatched.
-    unsafe {
-        hew_actor_set_state_drop(actor, authority_state_drop_callback);
-        let a = &*actor;
-        assert!(!a.state.is_null(), "spawn must produce a non-null state");
-        mark_state_drop_borrowed(actor);
-        a.actor_state
-            .store(HewActorState::Stopped as i32, Ordering::Release);
-
-        let rc = hew_actor_free(actor);
-        assert_eq!(rc, 0);
-    }
-
-    assert_eq!(
-        STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst),
-        0,
-        "borrowed shallow state must not claim typed-drop authority"
     );
 }
 
@@ -8148,6 +8095,12 @@ fn cleanup_wakes_a_held_pointer_sender_blocked_for_capacity() {
 /// itself never reads freed memory.
 #[test]
 fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
+    use crate::supervisor::test_tree::{child_constructor, role, spawn_tree};
+    use crate::supervisor::{RESTART_PERMANENT, ROLE_KIND_ACTOR, STRATEGY_ONE_FOR_ONE};
+    child_constructor!(
+        spawn_crash_send_gated,
+        hew_actor_spawn(ptr::null_mut(), 0, Some(crash_send_gated_dispatch))
+    );
     let _guard = crate::runtime_test_guard();
     let _scheduler = scheduler::RealSchedulerForTest::install_with_workers(1);
     crate::deterministic::hew_deterministic_reset();
@@ -8164,33 +8117,17 @@ fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
     // SAFETY: the test owns the supervisor; the child pointer is used only
     // while the supervisor keeps it, and by the sender before its free.
     unsafe {
-        let sup =
-            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 5, 60);
-        assert!(!sup.is_null());
-        let spec = crate::supervisor::HewChildSpec {
-            name: ptr::null(),
-            init_state: ptr::null_mut(),
-            init_state_size: 0,
-            dispatch: Some(crash_send_gated_dispatch),
-            sys_dispatch: None,
-            restart_policy: crate::supervisor::RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: 1,
-            coalesce_match_fn: None,
-            coalesce_fallback: 1,
-            message_drop_fn: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: ptr::null_mut(),
-            config_size: 0,
-        };
-        assert_eq!(
-            crate::supervisor::hew_supervisor_add_child_spec(sup, &raw const spec),
-            0
+        let sup = spawn_tree(
+            STRATEGY_ONE_FOR_ONE,
+            5,
+            &[role(
+                ROLE_KIND_ACTOR,
+                RESTART_PERMANENT,
+                0,
+                spawn_crash_send_gated,
+            )],
         );
-        assert_eq!(crate::supervisor::hew_supervisor_start(sup), 0);
-        let child = crate::supervisor::hew_supervisor_get_child_wait(sup, 0, 5_000);
+        let child = crate::supervisor::hew_supervisor_child_get(sup, 0).handle;
         assert!(!child.is_null(), "the child must start");
         let child_id = (*child).id;
 
@@ -8237,10 +8174,14 @@ fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
             Ok(FreeProgress::Finalizing),
             "the free must finish once the sender has returned"
         );
-        assert!(
-            crate::supervisor::test_wait_for_restart(sup, 1, 5_000) >= 1,
-            "the supervisor must restart the child"
-        );
+        // The replacement fills the role the crashed child left.
+        loop {
+            let now = crate::supervisor::hew_supervisor_child_get(sup, 0);
+            if !now.handle.is_null() && now.handle != child {
+                break;
+            }
+            std::thread::yield_now();
+        }
         drop(free_hook);
         drop(send_hook);
         crate::supervisor::hew_supervisor_stop(sup);

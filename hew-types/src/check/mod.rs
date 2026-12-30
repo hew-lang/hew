@@ -28,6 +28,7 @@ mod actor_intercept;
 pub(crate) mod admissibility;
 mod advice;
 pub(crate) mod assertion;
+mod body_demand;
 mod bounds;
 mod branch_join;
 mod callables;
@@ -1126,6 +1127,8 @@ impl Checker {
             let Some(module) = module_graph.modules.get(mod_id) else {
                 continue;
             };
+            self.module_registry
+                .admit_module_sources(&module.source_paths);
             let canonical = self
                 .module_registry
                 .source_module_identity(mod_id, &module.source_paths);
@@ -3027,7 +3030,10 @@ impl Checker {
             self.reset_for_program();
             self.has_checked_program = false;
         }
-        self.seed_defs = Some((*seed.definitions).clone());
+        let mut defs = (*seed.definitions).clone();
+        // A session retains identities, not the previous request's body selection.
+        defs.std_bodies.clear();
+        self.seed_defs = Some(defs);
         self.session_type_seed = Some(seed);
     }
 
@@ -3042,7 +3048,6 @@ impl Checker {
         let mut previous = Vec::new();
         loop {
             let normalized = self.check_program_bodies(program);
-            self.settle_literal_constraints();
             let Some(inputs) = self.revised_actor_callback_inputs() else {
                 return self.finish_program(program, normalized);
             };
@@ -3090,6 +3095,7 @@ impl Checker {
         self.check_dependency_bodies(program);
         self.check_embedded_builtin_impl_bodies(program);
         self.check_root_bodies(program);
+        self.settle_body_constraints(program);
         normalized_program
     }
 
@@ -3182,7 +3188,7 @@ impl Checker {
                 });
                 if !implementation.methods.is_empty() {
                     self.current_item_ordinal = ordinal;
-                    self.check_impl(&implementation, span);
+                    self.check_impl(&implementation, span, None);
                 }
             }
         }
@@ -3234,6 +3240,7 @@ impl Checker {
             extern_method_signatures: self.extern_method_signatures.clone(),
             registration_origin_module: self.registration_origin_module.clone(),
             canonical_std_module_sources: self.canonical_std_module_sources.clone(),
+            embedded_std_files: self.embedded_std_files.clone(),
             canonical_std_graph_modules: self.canonical_std_graph_modules.clone(),
             current_module_is_canonical_std: self.current_module_is_canonical_std,
             module_source_paths: self.module_source_paths.clone(),
@@ -3747,7 +3754,8 @@ impl Checker {
                     continue;
                 }
                 if let Some(module) = mg.modules.get(mod_id) {
-                    self.check_dependency_module_bodies(mod_id, module, &span_indices);
+                    self.plan_std_bodies(module);
+                    self.check_dependency_module_bodies(mod_id, module, &span_indices, None);
                 }
             }
             self.current_module = None;
@@ -3762,6 +3770,7 @@ impl Checker {
         mod_id: &hew_parser::module::ModulePath,
         module: &hew_parser::module::Module,
         span_indices: &hew_parser::module::FileSpanIndices,
+        requests: Option<&body_demand::Requests>,
     ) {
         let module_name = mod_id.dotted();
         self.current_module = Some(module_name.clone());
@@ -3835,7 +3844,7 @@ impl Checker {
                 .unwrap_or_else(|| module_name.clone());
             let err_before = checker.errors.len();
             let warn_before = checker.warnings.len();
-            checker.check_item(item, span);
+            checker.check_dependency_item_body(item, span, item_idx, requests);
 
             // An assembled peer retains file-relative spans, so
             // tag each item's diagnostics before advancing to the
@@ -3861,20 +3870,26 @@ impl Checker {
                 }
             }
         };
-        // Evaluate module constants in dependency order before any
-        // supervisor or function body reads them.
-        self.check_module_constants(mod_id, module, span_indices);
-        // Resolve declared supervisor child types before any
-        // module body projects a child role, matching
-        // `check_root_bodies`.
-        for (item_idx, (item, _)) in module.items.iter().enumerate() {
-            if matches!(item, Item::Supervisor(_)) {
+        if let Some(items) = requests {
+            for &item_idx in items.keys() {
                 check_dependency_item(self, item_idx);
             }
-        }
-        for item_idx in return_inference::body_order(&module.items) {
-            if !matches!(module.items[item_idx].0, Item::Supervisor(_)) {
-                check_dependency_item(self, item_idx);
+        } else {
+            // Evaluate module constants in dependency order before any
+            // supervisor or function body reads them.
+            self.check_module_constants(mod_id, module, span_indices);
+            // Resolve declared supervisor child types before any
+            // module body projects a child role, matching
+            // `check_root_bodies`.
+            for (item_idx, (item, _)) in module.items.iter().enumerate() {
+                if matches!(item, Item::Supervisor(_)) {
+                    check_dependency_item(self, item_idx);
+                }
+            }
+            for item_idx in return_inference::body_order(&module.items) {
+                if !matches!(module.items[item_idx].0, Item::Supervisor(_)) {
+                    check_dependency_item(self, item_idx);
+                }
             }
         }
         self.current_item_source = None;
@@ -4828,8 +4843,8 @@ impl Checker {
     /// default to `Escapes` unless positively proven `Local` or
     /// `Forked`.
     fn classify_closure_escapes(&mut self, program: &Program) {
-        for (item, _) in &program.items {
-            self.classify_escapes_in_item(item);
+        for (item, span) in &program.items {
+            self.classify_escapes_in_item(item, span, None);
         }
         // Use the same per-file span indices as body checking so actor
         // callback validation and host admission can locate each literal.
@@ -4851,12 +4866,16 @@ impl Checker {
                 .as_ref()
                 .and_then(|mg| mg.modules.get(mod_id))
             {
-                for (item_idx, (item, _)) in module.items.iter().enumerate() {
+                let owner = module
+                    .source_paths
+                    .first()
+                    .and_then(|path| self.defs.module_for_source(path));
+                for (item_idx, (item, span)) in module.items.iter().enumerate() {
                     self.current_module_idx = span_indices
                         .as_ref()
                         .and_then(|indices| indices.item_index(mod_id, item_idx))
                         .unwrap_or_default();
-                    self.classify_escapes_in_item(item);
+                    self.classify_escapes_in_item(item, span, owner);
                 }
             }
         }
@@ -5085,14 +5104,40 @@ impl Checker {
         }
     }
 
-    fn classify_escapes_in_item(&mut self, item: &Item) {
+    fn classify_escapes_in_item(
+        &mut self,
+        item: &Item,
+        span: &Span,
+        owner: Option<crate::ModuleId>,
+    ) {
+        let deferred = |checker: &Self, span: &Span, kind| {
+            owner
+                .and_then(|owner| {
+                    checker.defs.declaration(crate::DeclarationOccurrence::new(
+                        Some(owner),
+                        span,
+                        kind,
+                        0,
+                    ))
+                })
+                .is_some_and(|id| {
+                    matches!(
+                        checker.defs.std_body(id),
+                        Some(crate::def_table::StdBody::Deferred { .. })
+                    )
+                })
+        };
         match item {
             Item::Function(fn_decl) => {
-                self.classify_escapes_in_block(&fn_decl.body, false);
+                if !deferred(self, span, crate::DeclarationKind::Function) {
+                    self.classify_escapes_in_block(&fn_decl.body, false);
+                }
             }
             Item::Impl(impl_decl) => {
                 for method in &impl_decl.methods {
-                    self.classify_escapes_in_block(&method.body, false);
+                    if !deferred(self, &method.fn_span, crate::DeclarationKind::ImplMethod) {
+                        self.classify_escapes_in_block(&method.body, false);
+                    }
                 }
             }
             Item::Actor(actor) => {

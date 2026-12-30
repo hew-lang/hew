@@ -433,6 +433,14 @@ endif
 # nextest invocation through `test-strict`, but require an all-pass exit.
 NEXTEST_WORKSPACE_FILTER ?=
 NEXTEST_WORKSPACE_EXCLUDE ?=
+# Tests of the compiler's own logic give the same answer on every host, so
+# Linux x86-64 runs them for all platforms and the others set
+# NEXTEST_SKIP_PORTABLE. The type checker's file lookups stay on every platform.
+NEXTEST_PORTABLE_CRATES := hew-lexer hew-parser hew-hir hew-sir hew-mir
+NEXTEST_PORTABLE := binary(diagnostic_determinism) | (package(hew-types) - test(/^(module_registry|def_table)::/))
+ifdef NEXTEST_SKIP_PORTABLE
+NEXTEST_WORKSPACE_EXCLUDE += $(NEXTEST_PORTABLE_CRATES)
+endif
 NEXTEST_WORKSPACE_SELECTION_ARGS := --workspace --exclude hew-cabi $(foreach package,$(NEXTEST_WORKSPACE_EXCLUDE),--exclude $(package)) --profile ci
 # CI builds the test executables once, in an archive that each shard unpacks
 # over the repository root before it installs the shared compiler and SDK.
@@ -966,13 +974,15 @@ sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM
 # Release dependency tools: cargo-deny 0.19.6 and cargo-about 0.9.0.
 # Duplicate crate versions are not a release defect. Enforce only actionable
 # licence, advisory and source policy, with no non-blocking warning backlog.
+# Resolve every feature: the release archive ships optional ones, such as
+# hew-live's component host in hew-live-node.
 dependency-policy:
-	cargo deny --locked check licenses advisories sources --deny warnings
+	cargo deny --all-features --locked check licenses advisories sources --deny warnings
 
 # Keep the committed notice intact if licence generation fails.
 licenses:
 	@notice=$$(mktemp ./THIRD-PARTY-LICENSES.XXXXXX); trap 'rm -f "$$notice"' EXIT; \
-	cargo about generate about.hbs --workspace --locked --fail > "$$notice" && \
+	cargo about generate about.hbs --workspace --all-features --locked --fail > "$$notice" && \
 	chmod 644 "$$notice" && \
 	mv "$$notice" THIRD-PARTY-LICENSES
 
@@ -1448,16 +1458,12 @@ nextest-archive:
 # The tests a change needs, as a nextest filterset. The test-plan program in
 # hew-testutil chooses it; the default is every test.
 NEXTEST_PLAN ?= all()
-# A shard normally runs the shared archive's tests over installed test
-# artefacts. NEXTEST_SHARD_BUILD=1 makes the shard build both itself, for
-# hosts whose test run outweighs their build (the macOS and Windows nightly).
-ifdef NEXTEST_SHARD_BUILD
-NEXTEST_PLAN_SELECTION = $(NEXTEST_WORKSPACE_SELECTION_ARGS)
-NEXTEST_SHARD_TEST_ARGS =
-else
+ifdef NEXTEST_SKIP_PORTABLE
+NEXTEST_PLAN := ($(NEXTEST_PLAN)) - ($(NEXTEST_PORTABLE))
+endif
+# A shard runs the shared archive's tests over installed test artefacts.
 NEXTEST_PLAN_SELECTION = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
 NEXTEST_SHARD_TEST_ARGS = -o test-artifacts NEXTEST_USE_BINARIES=1
-endif
 # CI sets NEXTEST_LIST_RUNNER to a command that explains a listing that hangs.
 NEXTEST_LIST_RUNNER ?=
 nextest-plan-inventory:
@@ -1650,23 +1656,44 @@ core-safety: core-safety-build ## Test: run native ownership cases with generate
 	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(CORE_SAFETY_XTASK)" core-acceptance --suite safety \
 		--hew-bin "$(CORE_SAFETY_HEW)" $(CORE_ACCEPTANCE_ARGS)
 
-# Race stress: run each matching case many times under ASan/LSan, with twice
-# as many jobs as cores so the runtime meets busy, varied schedules. It stays on
-# worker threads: no seed of the single-thread driver reaches a race inside one
-# turn. A row that fails on any run fails the case, and the report names the
-# failing runs and how many failed. STRESS_MATCH holds case-id substrings,
-# space-separated.
-STRESS_MATCH ?= supervisor actor link monitor
-STRESS_REPEAT ?= 50
-STRESS_JOBS ?= $(shell echo $$(( $$(nproc) * 2 )))
-.PHONY: core-safety-stress
-core-safety-stress: core-safety-build ## Test: repeat runtime cases under ASan/LSan to catch races
-	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(CORE_SAFETY_XTASK)" core-acceptance --suite safety --kind run \
-		--hew-bin "$(CORE_SAFETY_HEW)" \
-		$(foreach part,$(STRESS_MATCH),--match $(part)) --repeat $(STRESS_REPEAT) \
-		--jobs $(STRESS_JOBS) $(CORE_ACCEPTANCE_ARGS)
+# Compiled programs under TSan, over a runtime and std instrumented with it,
+# where one access of a race can be generated code. That std pauses at random
+# before each lock and atomic write, as CORE_RACES_SEED picks, and records the
+# order of locks (tools/race-std/std.patch). The compiler is the ordinary
+# one, placed beside the archive so that it finds it.
+CORE_RACES_TARGET_DIR ?= $(CARGO_TARGET_ROOT)/core-races
+CORE_RACES_DIR = $(call _abspath,$(CORE_RACES_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug
+CORE_RACES_REPEAT ?= 1
+CORE_RACES_SEED ?= 1
+.PHONY: core-races core-races-build core-races-std
+# The copy is named for its toolchain and patch, so a change to either makes
+# another.
+CORE_RACES_STD = $(call _abspath,$(CORE_RACES_TARGET_DIR))/std-$(RUST_NIGHTLY)-$(firstword $(shell cksum tools/race-std/std.patch))
+core-races-std:
+	mkdir -p "$(CORE_RACES_TARGET_DIR)"
+	test -d "$(CORE_RACES_STD)" || { \
+	copy="$(CORE_RACES_STD).$$$$" && mkdir "$$copy" && \
+	cp -Rp "$$(rustc +$(RUST_NIGHTLY) --print sysroot)/lib/rustlib/src/rust/library" "$$copy/library" && \
+	patch --fuzz=0 -p1 -d "$$copy/library" < tools/race-std/std.patch && \
+	mv "$$copy" "$(CORE_RACES_STD)"; }
 
-# The stress run builds its runtime with the stall dump: a restart that never
+core-races-build: hew-native core-races-std
+	@test "$$(uname -s)" = Linux || { echo "core-races requires Linux" >&2; exit 1; }
+	__CARGO_TESTS_ONLY_SRC_ROOT="$(CORE_RACES_STD)/library" \
+	CARGO_TARGET_DIR="$(call _abspath,$(CORE_RACES_TARGET_DIR))" \
+	RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes" \
+	cargo +$(RUST_NIGHTLY) build --locked --target $(SANITIZER_RUST_TARGET) \
+		-Zbuild-std=std,panic_unwind -Zbuild-std-features=backtrace,panic-unwind \
+		-p hew-lib --features hew-runtime/std-locks,hew-runtime/stall-dump
+	install -m 755 "$(DEBUG_HEW)" "$(CORE_RACES_DIR)/hew"
+
+core-races: core-races-build $(XTASK_PREREQ) ## Test: compiled programs on worker threads under TSan, with random pauses
+	HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite races --opt-level 0 \
+		--hew-bin "$(CORE_RACES_DIR)/hew" --repeat $(CORE_RACES_REPEAT) --seed $(CORE_RACES_SEED) \
+		--timeout-seconds 240 \
+		$(CORE_ACCEPTANCE_ARGS)
+
+# The race run builds its runtime with the stall dump: a restart that never
 # finishes then shows the supervisors' state after its report.
 .PHONY: test-stall-dump
 test-stall-dump: ## Test: a forced stall writes the stall dump after its report
@@ -1803,8 +1830,8 @@ o2-differential-selftest:
 
 # Every stdlib source must stay clean in isolation, and every module must stay
 # silent when checked and built through a temporary user package.
-stdlib-user-build-clean: hew-native
-	HEW_BIN="$(DEBUG_DIR)/hew" scripts/stdlib-user-build-clean.py
+stdlib-user-build-clean: hew-native $(XTASK_PREREQ)
+	HEW_BIN="$(DEBUG_DIR)/hew" scripts/stdlib-user-build-clean.py --xtask "$(XTASK)"
 
 # Every example with a paired `.expected` file is an `example-*`
 # core-acceptance case whose `expected.stdout_file` points at that file, which
@@ -1941,6 +1968,12 @@ lint-rust: ## Check: check Rust formatting, run Clippy and compile the proof hos
 	cargo clippy $(CLIPPY_ARGS) --tests --message-format=json -- -D warnings
 	python3 proofs/check_hosts.py
 
+# The runtime's Windows code is compiled nowhere else before the nightly. The
+# GNU target needs only a MinGW compiler, so any Linux host can check it.
+.PHONY: lint-runtime-windows
+lint-runtime-windows: ## Check: run Clippy on the runtime's Windows code (needs gcc-mingw-w64-x86-64)
+	cargo clippy -p hew-runtime --target x86_64-pc-windows-gnu --tests -- -D warnings
+
 # Self-provisioning: the pinned toolchain install is a prerequisite of every
 # structural-lint entry point, not a separate manual step. The install path
 # (scripts/ast-grep-lint.sh --bootstrap --install-only, via
@@ -2002,6 +2035,7 @@ test-build-harness:
 .PHONY: test-release-channels
 test-release-channels: ## Test: verify release delivery identity and completion
 	$(PYTHON) scripts/tests/test_release_channels.py
+	$(PYTHON) scripts/tests/test_nightly_reports.py
 	$(PYTHON) scripts/tests/test_release_assets.py
 
 # A dependency-free Rust fixture exercises the actual version producer; it does not

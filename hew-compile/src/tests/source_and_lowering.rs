@@ -959,3 +959,64 @@ fn main() {
         "coercing non-Send Rc concrete into dyn (Show + Send) must be rejected"
     );
 }
+
+#[test]
+fn imported_fork_symbols_are_stable_when_a_std_buffer_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = write_source(
+        dir.path(),
+        "main.hew",
+        "import std.concurrency;
+         fn main() {
+             let empty: Vec<fn[send, suspends]() -> Result<string, string>> = [];
+             let _ = concurrency.first_ok(empty);
+         }",
+    );
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut options = FrontendOptions {
+        module_search_paths: Some(vec![repo.to_owned()]),
+        ..Default::default()
+    };
+    let symbols = |options: &FrontendOptions| {
+        let state = run_file_frontend_to_typecheck(&input, options).unwrap();
+        let output = Session::from_frontend_options(options)
+            .lower_program(&state.program, state.typecheck_result.tco.as_ref().unwrap())
+            .unwrap();
+        output
+            .semantics()
+            .module
+            .callables
+            .iter()
+            .filter(|c| c.kind == hew_sir::SemCallableKind::HewClosure)
+            .map(|c| c.symbol.clone())
+            .collect::<Vec<_>>()
+    };
+    let closed = symbols(&options);
+    assert!(!closed.is_empty());
+    let path = repo.join("std/stream.hew");
+    options
+        .documents
+        .insert(&path, fs::read_to_string(&path).unwrap());
+    assert_eq!(symbols(&options), closed);
+}
+
+#[test]
+fn unused_import_warnings_require_a_complete_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = write_source(
+        dir.path(),
+        "main.hew",
+        r#"import std.process;
+           import std.iter;
+           fn main() { let _ = process.command("example", []); }"#,
+    );
+    let state = run_file_frontend_to_typecheck(&input, &FrontendOptions::default()).unwrap();
+    let output = state.typecheck_result.tco.unwrap();
+    let unused: Vec<_> = output
+        .warnings
+        .iter()
+        .filter(|warning| warning.kind == hew_types::error::TypeErrorKind::UnusedImport)
+        .collect();
+    assert_eq!(unused.len(), 1, "{unused:?}");
+    assert!(unused[0].message.contains("iter"));
+}

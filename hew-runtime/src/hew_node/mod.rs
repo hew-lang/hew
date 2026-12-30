@@ -1433,6 +1433,8 @@ pub struct HewNode {
     /// retain ownership even when their node occupies the runtime's active slot.
     api_owned: bool,
     bind_addr_owned: *mut c_char,
+    /// Held by a stop until the node has stopped, and taken by nothing else.
+    stop: Mutex<()>,
     accept_stop: Arc<AtomicBool>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
     /// Dials running on their callers' threads, which stop does not join.
@@ -1583,8 +1585,7 @@ unsafe fn unregister_local_names_for_node(node: &HewNode) {
 }
 
 /// Retire the current node's exact actor location before terminal completion.
-/// This path never takes `KNOWN_NODES`, whose teardown owner may be draining the
-/// same actor. Shutdown's `CURRENT_NODE` barrier owns any remaining local names.
+/// Shutdown's `CURRENT_NODE` barrier owns any remaining local names.
 pub(crate) fn retire_current_actor_names(actor_id: u64) {
     if let Some(actor) =
         crate::lifetime::live_actors::identity_of_serial(crate::pid::hew_pid_serial(actor_id))
@@ -1914,6 +1915,7 @@ pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char)
         state: AtomicU8::new(NODE_STATE_STOPPED),
         api_owned: false,
         bind_addr_owned: bind_copy,
+        stop: Mutex::new(()),
         accept_stop: Arc::new(AtomicBool::new(false)),
         accept_thread: Mutex::new(None),
         dials: DialGate::default(),
@@ -2312,145 +2314,144 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
         return -1;
     }
     let node_ptr = node;
-    // Hold the node registry list across teardown so actor-free cleanup cannot
-    // race with cluster deallocation. The `.access()` closure spans the
-    // entire teardown body; `unregister_actor_names` (called from actor-free
-    // paths) also acquires KNOWN_NODES and will block here until teardown
-    // completes.
-    with_known_nodes(|_known_nodes| {
+    // A second stop waits for the first.
+    // SAFETY: caller guarantees `node_ptr` is valid; only this field is borrowed.
+    let _stop = unsafe { &(*node_ptr).stop }.lock_or_recover();
+    {
+        // SAFETY: caller guarantees `node_ptr` is valid; worker threads are
+        // still running until the joins below complete, so borrow shared only.
+        let node = unsafe { &*node_ptr };
+        if node.state.load(Ordering::Acquire) == NODE_STATE_STOPPED {
+            return 0;
+        }
+
+        // Whoever finds the node in the known list uses its manager and
+        // cluster only under the list's lock and only while the node runs,
+        // so none does from here on. Do not keep the lock: the waits below
+        // are for work, such as a peer's link setup, that takes it.
+        with_known_nodes(|_| node.state.store(NODE_STATE_STOPPING, Ordering::Release));
+        if let Some(rt) = crate::runtime::rt_current_opt() {
+            rt.monitors.drain_remote_observations_for_shutdown();
+        }
+
+        // Close admission before draining completed replies. Pending calls retain
+        // their observations until completion or the existing drain ceiling.
+        let inbound_active_arc = if node.conn_mgr.is_null() {
+            None
+        } else {
+            // SAFETY: node owns this connection manager until teardown completes.
+            unsafe { connection::hew_connmgr_close_inbound_spawn(node.conn_mgr) };
+            // SAFETY: conn_mgr is valid here and remains live until after the drain.
+            unsafe { connection::hew_connmgr_inbound_ask_active(node.conn_mgr) }
+        };
+        #[cfg(test)]
+        inbound::NODE_STOP_INBOUND_DRAIN_HOOK.hit();
+        drain_inbound_requests(inbound_active_arc.as_ref());
+        if !node.conn_mgr.is_null() {
+            // SAFETY: the node still owns its manager. Admission is closed, and
+            // cancellation drops pending request/reply owners without a worker.
+            unsafe { (*node.conn_mgr).inbound_asks.cancel_all() };
+        }
+        // The drain let accepted requests finish, and the calls they waited
+        // on take their answers. A peer that learns of the leave refuses
+        // what it has not yet served, so settle this node's pending calls
+        // first: whatever a peer answers from here, the caller sees the
+        // dropped connection. Calls start only while the node runs and
+        // register under the current-node lock, so none registers after the sweep.
+        sweep_pending_calls(node_ptr, |_| {});
+        // Replies are flushed; tell peers this node is leaving while their
+        // connections still carry frames, so they record LEFT, not a crash.
+        let leave = announce_leave(node);
+        #[cfg(test)]
+        inbound::NODE_STOP_AFTER_LEAVE_HOOK.hit();
+
         {
-            // SAFETY: caller guarantees `node_ptr` is valid; worker threads are
-            // still running until the joins below complete, so borrow shared only.
-            let node = unsafe { &*node_ptr };
-            if node.state.load(Ordering::Acquire) == NODE_STATE_STOPPED {
-                return 0;
-            }
-
-            node.state.store(NODE_STATE_STOPPING, Ordering::Release);
-            if let Some(rt) = crate::runtime::rt_current_opt() {
-                rt.monitors.drain_remote_observations_for_shutdown();
-            }
-
-            // Close admission before draining completed replies. Pending calls retain
-            // their observations until completion or the existing drain ceiling.
-            let inbound_active_arc = if node.conn_mgr.is_null() {
-                None
-            } else {
-                // SAFETY: node owns this connection manager until teardown completes.
-                unsafe { connection::hew_connmgr_close_inbound_spawn(node.conn_mgr) };
-                // SAFETY: conn_mgr is valid here and remains live until after the drain.
-                unsafe { connection::hew_connmgr_inbound_ask_active(node.conn_mgr) }
-            };
-            #[cfg(test)]
-            inbound::NODE_STOP_INBOUND_DRAIN_HOOK.hit();
-            drain_inbound_requests(inbound_active_arc.as_ref());
-            if !node.conn_mgr.is_null() {
-                // SAFETY: the node still owns its manager. Admission is closed, and
-                // cancellation drops pending request/reply owners without a worker.
-                unsafe { (*node.conn_mgr).inbound_asks.cancel_all() };
-            }
-            // The drain let accepted requests finish, and the calls they waited
-            // on take their answers. A peer that learns of the leave refuses
-            // what it has not yet served, so settle this node's pending calls
-            // first: whatever a peer answers from here, the caller sees the
-            // dropped connection. Calls start only while the node runs and
-            // register under the current-node lock, so none registers after the sweep.
-            sweep_pending_calls(node_ptr, |_| {});
-            // Replies are flushed; tell peers this node is leaving while their
-            // connections still carry frames, so they record LEFT, not a crash.
-            let leave = announce_leave(node);
-            #[cfg(test)]
-            inbound::NODE_STOP_AFTER_LEAVE_HOOK.hit();
-
-            {
-                // A router still preparing a rejection may outlive the drain
-                // ceiling. This barrier finishes publication before freeing its
-                // manager; later replies observe shutdown without dereferencing it.
-                // Setups that a reconnect resumes or an accepted link request
-                // opens do not wait for the node to run; fail any that
-                // registered since the sweep above.
-                sweep_pending_calls(node_ptr, |guard| {
-                    if !node.conn_mgr.is_null() {
-                        // SAFETY: node owns this connection manager until teardown completes.
-                        unsafe { connection::hew_connmgr_mark_stopping(node.conn_mgr) };
-                    }
-                    if *guard == node_ptr as usize {
-                        *guard = 0;
-                    }
-                });
-            }
-            // Admission is closed: wake every thread still blocked on a peer (the
-            // accept thread mid-handshake, a seed dial, a caller's dial, a probe
-            // send) so the waits below wait only on local work.
-            #[cfg(test)]
-            inbound::NODE_STOP_BEFORE_CANCEL_HOOK.hit();
-            node.dials.close();
-            // SAFETY: the node still owns its manager; it is freed below.
-            unsafe { connection::hew_connmgr_cancel_io(node.conn_mgr) };
-            #[cfg(test)]
-            inbound::NODE_STOP_AFTER_CANCEL_HOOK.hit();
-            // A caller's dial uses the transport and manager until it returns.
-            node.dials.wait_for_idle();
-            if let Some(leave) = leave {
-                crate::util::report_join_panic("hew node leave announcement", leave.join());
-            }
-            stop_node_accept_thread(node);
-
-            // Stop and JOIN the SWIM ticker before freeing the cluster / conn_mgr
-            // it dereferences each period. The join is the lifetime barrier: once
-            // it returns, the ticker thread has fully exited and cannot race the
-            // teardown of node resources below.
-            crate::swim_driver::stop_swim_driver(node_ptr);
-
-            // Remove this node's published names from the local registry before the
-            // cluster state is torn down. Remote nodes drop cached names when the
-            // membership callback observes this node leaving or dying.
-            // SAFETY: `node` is valid for the duration of hew_node_stop, and KNOWN_NODES
-            // serialization above prevents concurrent actor cleanup from racing this teardown.
-            unsafe { unregister_local_names_for_node(node) };
-        }
-
-        // All worker threads (leave announcer, accept thread, SWIM ticker) have joined.
-        // SAFETY: `node_ptr` is valid, worker threads have joined, and no `&HewNode` borrow lives here.
-        unsafe {
-            if !(*node_ptr).conn_mgr.is_null() {
-                #[cfg(test)]
-                NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.hit();
-                connection::hew_connmgr_free((*node_ptr).conn_mgr);
-                (*node_ptr).conn_mgr = ptr::null_mut();
-            }
-
-            if !(*node_ptr).routing_table.is_null() {
-                routing::hew_routing_table_free((*node_ptr).routing_table);
-                (*node_ptr).routing_table = ptr::null_mut();
-            }
-
-            if !(*node_ptr).cluster.is_null() {
-                cluster::hew_cluster_free((*node_ptr).cluster);
-                (*node_ptr).cluster = ptr::null_mut();
-            }
-
-            if !(*node_ptr).transport.is_null() {
-                let transport = &*(*node_ptr).transport;
-                if let Some(ops) = transport.ops.as_ref() {
-                    if let Some(destroy_fn) = ops.destroy {
-                        destroy_fn(transport.r#impl);
-                    }
+            // A router still preparing a rejection may outlive the drain
+            // ceiling. This barrier finishes publication before freeing its
+            // manager; later replies observe shutdown without dereferencing it.
+            // Setups that a reconnect resumes or an accepted link request
+            // opens do not wait for the node to run; fail any that
+            // registered since the sweep above.
+            sweep_pending_calls(node_ptr, |guard| {
+                if !node.conn_mgr.is_null() {
+                    // SAFETY: node owns this connection manager until teardown completes.
+                    unsafe { connection::hew_connmgr_mark_stopping(node.conn_mgr) };
                 }
-                let _ = Box::from_raw((*node_ptr).transport);
-                (*node_ptr).transport = ptr::null_mut();
-                (*node_ptr).transport_ops = ptr::null();
-            }
-
-            (*node_ptr)
-                .state
-                .store(NODE_STATE_STOPPED, Ordering::Release);
-            if !(*node_ptr).registry.is_null() {
-                (&*(*node_ptr).registry).observer().finish();
-            }
+                if *guard == node_ptr as usize {
+                    *guard = 0;
+                }
+            });
         }
-        0
-    }) // KNOWN_NODES.access
+        // Admission is closed: wake every thread still blocked on a peer (the
+        // accept thread mid-handshake, a seed dial, a caller's dial, a probe
+        // send) so the waits below wait only on local work.
+        #[cfg(test)]
+        inbound::NODE_STOP_BEFORE_CANCEL_HOOK.hit();
+        node.dials.close();
+        // SAFETY: the node still owns its manager; it is freed below.
+        unsafe { connection::hew_connmgr_cancel_io(node.conn_mgr) };
+        #[cfg(test)]
+        inbound::NODE_STOP_AFTER_CANCEL_HOOK.hit();
+        // A caller's dial uses the transport and manager until it returns.
+        node.dials.wait_for_idle();
+        if let Some(leave) = leave {
+            crate::util::report_join_panic("hew node leave announcement", leave.join());
+        }
+        stop_node_accept_thread(node);
+
+        // Stop and JOIN the SWIM ticker before freeing the cluster / conn_mgr
+        // it dereferences each period. The join is the lifetime barrier: once
+        // it returns, the ticker thread has fully exited and cannot race the
+        // teardown of node resources below.
+        crate::swim_driver::stop_swim_driver(node_ptr);
+
+        // Remove this node's published names from the local registry before the
+        // cluster state is torn down. Remote nodes drop cached names when the
+        // membership callback observes this node leaving or dying.
+        // SAFETY: `node` and its registry are valid for the duration of hew_node_stop.
+        unsafe { unregister_local_names_for_node(node) };
+    }
+
+    // All worker threads (leave announcer, accept thread, SWIM ticker) have joined.
+    // SAFETY: `node_ptr` is valid, worker threads have joined, and no `&HewNode` borrow lives here.
+    unsafe {
+        if !(*node_ptr).conn_mgr.is_null() {
+            #[cfg(test)]
+            NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.hit();
+            connection::hew_connmgr_free((*node_ptr).conn_mgr);
+            (*node_ptr).conn_mgr = ptr::null_mut();
+        }
+
+        if !(*node_ptr).routing_table.is_null() {
+            routing::hew_routing_table_free((*node_ptr).routing_table);
+            (*node_ptr).routing_table = ptr::null_mut();
+        }
+
+        if !(*node_ptr).cluster.is_null() {
+            cluster::hew_cluster_free((*node_ptr).cluster);
+            (*node_ptr).cluster = ptr::null_mut();
+        }
+
+        if !(*node_ptr).transport.is_null() {
+            let transport = &*(*node_ptr).transport;
+            if let Some(ops) = transport.ops.as_ref() {
+                if let Some(destroy_fn) = ops.destroy {
+                    destroy_fn(transport.r#impl);
+                }
+            }
+            let _ = Box::from_raw((*node_ptr).transport);
+            (*node_ptr).transport = ptr::null_mut();
+            (*node_ptr).transport_ops = ptr::null();
+        }
+
+        (*node_ptr)
+            .state
+            .store(NODE_STATE_STOPPED, Ordering::Release);
+        if !(*node_ptr).registry.is_null() {
+            (&*(*node_ptr).registry).observer().finish();
+        }
+    }
+    0
 }
 
 /// Free a node runtime and all owned resources.

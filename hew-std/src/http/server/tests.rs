@@ -694,6 +694,47 @@ fn a_body_over_the_limit_is_refused() {
 }
 
 #[test]
+fn a_declared_length_over_the_limit_is_refused_before_the_body() {
+    for length in ["10485761", "99999999999999"] {
+        let server = Server::new();
+        let mut client = server.connect();
+        let head = format!("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: {length}\r\n\r\n");
+        client.write_all(head.as_bytes()).unwrap();
+        // The client sends nothing more, so a read that waited would time out.
+        let request = server.accept();
+        assert_eq!(
+            request.body(),
+            Err("http.request.body: exceeds 10485760 bytes".to_owned())
+        );
+        let mut status = [0; 12];
+        client.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 413");
+        assert!(closed_within(&mut client, Duration::from_secs(5)));
+    }
+}
+
+#[test]
+fn a_body_that_ends_early_is_a_bad_request() {
+    for body in [
+        "Content-Length: 5\r\n\r\nab",
+        "Transfer-Encoding: chunked\r\n\r\n5\r\nab",
+        "Transfer-Encoding: chunked\r\n\r\nnot a size\r\n",
+    ] {
+        let server = Server::new();
+        let mut client = server.connect();
+        client
+            .write_all(format!("POST / HTTP/1.1\r\nHost: test\r\n{body}").as_bytes())
+            .unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        server.accept().body().unwrap_err();
+        let mut status = [0; 12];
+        client.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 400", "{body:?}");
+        assert!(closed_within(&mut client, Duration::from_secs(5)));
+    }
+}
+
+#[test]
 fn a_stalled_body_times_out() {
     let server = Server::new();
     // SAFETY: the server is live.

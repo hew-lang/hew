@@ -243,6 +243,9 @@ interface FrameContext {
   copiedFor?: Activation;
   /// Constructs a replacement for a child whose supervisor already runs.
   restart?: boolean;
+  /// The supervisor whose nested role this context's body constructs, and the
+  /// latest supervisor the body made, which it returns.
+  nestedRole?: { owner: SupervisorInstance; made?: SupervisorInstance };
   /// The exact initial member whose evaluated keys this constructor saves.
   initialMember?: RoleState;
   pendingCancellation?: Fault;
@@ -534,6 +537,9 @@ interface SupervisorInstance {
   /// the crash of giving up.
   endReason?: "Stopped" | "Terminated" | "Crashed";
   supervisor?: { owner: SupervisorInstance; child: number };
+  /// The context that spawned it, which can be a nested role's body whose
+  /// supervisor is still to adopt it.
+  spawnedBy: FrameContext;
   closed: Array<() => void>;
   /// The parent's group restart this supervisor's stop belongs to.
   groupStop?: GroupStop;
@@ -557,9 +563,9 @@ interface RoleSlot {
 }
 
 /// How a role stands (spec 5.10.1): it holds a running incarnation, it is on
-/// its way back (restarting now, after a backoff delay or once its circuit
-/// closes), or it does not come back.
-type Ruling = "Live" | "Restarting" | "BackoffDelay" | "CircuitOpen" | "Gone";
+/// its way back (restarting now or after a backoff delay), or it does not
+/// come back.
+type Ruling = "Live" | "Restarting" | "BackoffDelay" | "Gone";
 
 /// Why an incarnation's end began: a graceful stop, or one of the cuts.
 type EndCause = "stop" | "terminate" | "bound" | "ownStop" | "stall";
@@ -602,7 +608,7 @@ type RoleEvent =
   | { kind: "settled"; debt: number }
   | {
       kind: "ruled";
-      outcome: "restart" | "BackoffDelay" | "CircuitOpen" | "declined";
+      outcome: "restart" | "BackoffDelay" | "declined";
     }
   | { kind: "requested"; cause: "stop" | "terminate"; budget: boolean }
   | { kind: "vacated"; target: VmValue }
@@ -993,6 +999,10 @@ class ExecutorV1 {
   private ended = false;
   private shutdownDeadline: { at: number; within: bigint } | null = null;
   private readonly shutdownObservers = new Map<FrameContext, () => void>();
+  /// `main` learns of a shutdown request by itself: it has waited for one or
+  /// made it. Its new calls are then admitted until it returns. Any other
+  /// `main` ends at the first call the request refuses.
+  private mainTakesPart = false;
   /// A cut or a stall cancelled `main`.
   private mainCancelled = false;
   /// The first non-zero `shutdown(code:)`.
@@ -3308,6 +3318,7 @@ class ExecutorV1 {
               (code && code.kind !== "i64")
             )
               throw new Error("shutdown lost its checked arguments");
+            this.noteMainTakesPart(act.context);
             this.requestShutdown(
               within?.kind === "i64"
                 ? within.value < 0n
@@ -5631,6 +5642,7 @@ class ExecutorV1 {
           return;
         }
         if (term.detail.operation === "WaitForShutdown") {
+          this.noteMainTakesPart(act.context);
           const wake = this.park(act, term, () => {
             this.shutdownObservers.delete(act.context);
           });
@@ -8002,6 +8014,7 @@ class ExecutorV1 {
         const admit = () => {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
+            if (this.refusalEndsMain()) return;
             discard("actor stream admission is closed", "NodeNotRunning");
             return;
           }
@@ -8226,10 +8239,25 @@ class ExecutorV1 {
           if (wake) wake(() => this.completeShim(act, term, value));
           else this.completeShim(act, term, value);
         };
+        const park = () => {
+          wake ??= this.parkCall(act, term, (done) => {
+            withdrawn = true;
+            removeWait();
+            removeTimer?.();
+            this.closeValueAsync(
+              payload,
+              this.pipeFault(act),
+              done,
+              act.context.actor,
+              act.rcOwner,
+            );
+          });
+        };
         const submit = () => {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
-            finish(rejected("LocalShutdown"));
+            if (this.refusalEndsMain()) park();
+            else finish(rejected("LocalShutdown"));
             return;
           }
           if (deadline !== undefined && deadline <= this.trace.virtualTimeMs) {
@@ -8279,18 +8307,7 @@ class ExecutorV1 {
             removeWait = withdraw;
             if (deadline !== undefined)
               removeTimer ??= this.scheduler.at(deadline, submit);
-            wake ??= this.parkCall(act, term, (done) => {
-              withdrawn = true;
-              removeWait();
-              removeTimer?.();
-              this.closeValueAsync(
-                payload,
-                this.pipeFault(act),
-                done,
-                act.context.actor,
-                act.rcOwner,
-              );
-            });
+            park();
             if (act.context.parked)
               this.parkInTurn(
                 act,
@@ -8438,6 +8455,7 @@ class ExecutorV1 {
           ending: null,
           restarting: [],
           constructor: null,
+          spawnedBy: act.context,
           memberStarts: new Set(),
           startsUnderway: 0,
           pendingRestarts: [],
@@ -8457,6 +8475,12 @@ class ExecutorV1 {
           closed: [],
         };
         this.supervisors.set(owner.id, owner);
+        const nested = act.context.nestedRole;
+        if (nested) {
+          const argument = nested.made;
+          nested.made = owner;
+          if (argument) this.resumeConstruction(argument);
+        }
         this.trace.allocateId("supervisor", owner.id, act.context.id);
         this.trace.snapshot("supervisor.spawn", { supervisor_id: owner.id });
         this.running = false;
@@ -8874,6 +8898,7 @@ class ExecutorV1 {
       if (settled || closing) return;
       // A refused root call holds no request unless it chose `.Reject`.
       if (this.refusesRootCall(sender.context, target)) {
+        if (this.refusalEndsMain()) return;
         if (protocol.policy === "reject")
           rejectSealed("SendErrorLocalShutdown");
         else reject("NodeNotRunning");
@@ -9532,8 +9557,25 @@ class ExecutorV1 {
     });
   }
 
+  /// `context` does what tells it of a shutdown request.
+  private noteMainTakesPart(context: FrameContext): void {
+    if (!context.actor) this.mainTakesPart = true;
+  }
+
+  /// The request refused a call of `main` that nothing told of it. End `main`
+  /// there as an expired scope ends, with no report: the caller leaves its
+  /// call waiting for the cancellation to withdraw.
+  private refusalEndsMain(): boolean {
+    if (this.phase !== "requested" || this.ended || this.rootComplete)
+      return false;
+    this.scheduler.after(0n, () => this.cancelMain());
+    return true;
+  }
+
   private refusesRootCall(context: FrameContext, target: VmValue): boolean {
     if (context.actor || this.phase === "running") return false;
+    if (this.mainTakesPart && this.phase === "requested" && !this.ended)
+      return false;
     // A call to an actor or role that has ended answers `Dead` whether or
     // not shutdown was requested, as natively.
     if (
@@ -10231,7 +10273,9 @@ class ExecutorV1 {
   private resumeConstruction(owner: SupervisorInstance): void {
     if (owner.constructor || owner.restarting || !owner.alive) return;
     while (owner.alive && !owner.restarting) {
-      const pending = owner.pendingRestarts.shift();
+      const pending = this.awaitsAdoption(owner)
+        ? undefined
+        : owner.pendingRestarts.shift();
       if (pending) this.restartChild(owner, pending.child, pending.debts);
       else {
         const next = owner.pendingStarts.values().next();
@@ -10511,6 +10555,8 @@ class ExecutorV1 {
         if (stopped) this.settleSupervisorStop(owner);
       },
     );
+    if ("supervisor" in declaration.spec.role)
+      owner.constructor.nestedRole = { owner };
     if (declaration.spec.set_limit && !declaration.members.has(child))
       owner.constructor.initialMember = owner.book[child];
   }
@@ -10536,6 +10582,8 @@ class ExecutorV1 {
     } else if (value.kind === "supervisor")
       this.supervisorFor(value).supervisor = { owner, child };
     this.rule(owner, child, { kind: "installed", occupant: value });
+    if (value.kind === "supervisor")
+      this.resumeConstruction(this.supervisorFor(value));
   }
 
   /// The supervisor incarnation whose slot `role` names: the root it was
@@ -10604,13 +10652,25 @@ class ExecutorV1 {
   }
 
   /// Whether `owner`'s restart budget lets role `child` return now: a
-  /// backoff or a parent takes an exhausted budget over (matching native).
+  /// backoff or a parent, also one still to adopt it, takes an exhausted
+  /// budget over (matching native).
   private budgetAllows(owner: SupervisorInstance, child: number): boolean {
     const backoff = owner.book[child]!.declaration.backoff;
     if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
+    if (this.awaitsAdoption(owner)) return true;
     // A crash of a role a group restart has taken joins it uncharged.
     if (owner.joinRestart && owner.groupRoles?.has(child)) return true;
     return this.recentRestarts(owner).length < owner.maxRestarts;
+  }
+
+  /// Whether the body that made `owner` is still to return it to the parent
+  /// whose nested role it fills. Until then it rules on no crash, because it
+  /// would rule as a root (matching native).
+  private awaitsAdoption(owner: SupervisorInstance): boolean {
+    const nested = owner.spawnedBy.nestedRole;
+    return (
+      nested?.made === owner && nested.owner.constructor === owner.spawnedBy
+    );
   }
 
   /// The cause a request ends the occupant of `child` with: `stop: 0s` ends
@@ -10745,7 +10805,7 @@ class ExecutorV1 {
             ? requestRuling(state, event.cause)
             : "Gone";
           end = [state.occupant, this.endCause(owner, child, event.cause)];
-        } else if (own === "BackoffDelay" || own === "CircuitOpen") {
+        } else if (own === "BackoffDelay") {
           cancelRestart = settleAtDelay(event.cause);
         } else {
           state.held =
@@ -11553,7 +11613,7 @@ class ExecutorV1 {
       owner.joinRestart(child, debts);
       return;
     }
-    if (owner.restarting && !delayed) {
+    if ((owner.restarting || this.awaitsAdoption(owner)) && !delayed) {
       // A crash while a group restart still stops its siblings joins it; a
       // later one waits for it. A crash under a restart delay waits out its
       // delay first and is ruled on when it fires (matching native).
@@ -11986,7 +12046,7 @@ class ExecutorV1 {
 
   /// Whether a crash's restart is still settling for one of `owner`'s
   /// roles: a role holds a mark and returns now. One gone, or waiting out a
-  /// backoff delay or an open circuit, does not.
+  /// backoff delay, does not.
   private restartingRoles(owner: SupervisorInstance): boolean {
     return Object.values(owner.book).some(
       (state) =>

@@ -288,6 +288,21 @@ fn run_sys_count_publication_hook(mailbox: &HewMailbox) {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Runs once on the receiving thread after it found no system message and
+    /// before it takes a user message.
+    static RECV_PAST_SYS_HOOK: std::cell::Cell<Option<fn(&HewMailbox)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn run_recv_past_sys_hook(mailbox: &HewMailbox) {
+    if let Some(hook) = RECV_PAST_SYS_HOOK.take() {
+        hook(mailbox);
+    }
+}
+
+#[cfg(test)]
 pub(crate) struct UserCountPublicationHookGuard;
 
 #[cfg(test)]
@@ -1433,6 +1448,21 @@ impl MpscQueue {
         }
 
         TryDequeueResult::Inconsistent
+    }
+
+    /// Whether the node that the next dequeue returns is linked. False may
+    /// also mean that its producer is still linking it.
+    ///
+    /// # Safety
+    ///
+    /// Only one thread may call this at a time (single-consumer invariant).
+    unsafe fn has_front(&self) -> bool {
+        // SAFETY: the single consumer has exclusive access to `tail`, which is
+        // the stub or a live queued node.
+        unsafe {
+            let tail = *self.tail.get();
+            tail != self.stub_ptr() || !(*tail).next.load(Ordering::Acquire).is_null()
+        }
     }
 
     /// Try to dequeue a node. **Single-consumer only.**
@@ -4169,6 +4199,56 @@ pub(crate) struct RecvNode {
     pub origin: Origin,
 }
 
+/// Take the next system message, or `None` when no such message stands before
+/// the user messages the caller has already seen.
+///
+/// # Safety
+///
+/// Single-consumer only, as [`mailbox_try_recv_with_origin`].
+unsafe fn try_recv_sys(mb: &HewMailbox) -> Option<RecvNode> {
+    let refused = RecvNode {
+        node: ptr::null_mut(),
+        origin: Origin::User,
+    };
+    // `enqueue_sys_node_inner` publishes `sys_count` before `sys_queue.enqueue`,
+    // so an Acquire load of 0 guarantees no system node is reachable, and
+    // `sys_queue` need not be touched.
+    if mb.sys_count.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    // SAFETY: single-consumer invariant satisfied by caller.
+    match unsafe { mb.sys_queue.try_dequeue() } {
+        TryDequeueResult::Node(sys_node) => {
+            mb.sys_count.fetch_sub(1, Ordering::AcqRel);
+            MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `sys_node` is the non-null node just dequeued and is owned here.
+            let raw = unsafe { (*sys_node).msg_type };
+            let Some(kind) = HewSysMsg::from_raw(raw) else {
+                // Fail-closed: a system-queue node whose kind does not decode is
+                // NOT downgraded to a user message (that would hand it to the
+                // application trampoline). Every runtime producer goes through the
+                // typed `mailbox_send_sys*`, and the C entry point validates, so
+                // reaching here means memory corruption. Drop it and report.
+                eprintln!(
+                    "[mailbox] refusing system-queue node with undecodable kind {raw} \
+                     (mailbox {mb:p}); dropping"
+                );
+                // SAFETY: `sys_node` is exclusively owned here and not published.
+                unsafe { hew_msg_node_free(sys_node) };
+                return Some(refused);
+            };
+            Some(RecvNode {
+                node: sys_node,
+                origin: Origin::Sys(kind),
+            })
+        }
+        // A system signal is mid-link; do not bypass it with a user message.
+        TryDequeueResult::Inconsistent => Some(refused),
+        // Its sender has only counted it so far, so nothing can follow from it.
+        TryDequeueResult::Empty => None,
+    }
+}
+
 /// Single-consumer receive that preserves system-vs-user provenance.
 ///
 /// System messages keep priority (dequeued first), exactly as
@@ -4188,54 +4268,20 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
     // SAFETY: Caller guarantees `mb` is valid and single-consumer.
     let mb = unsafe { &*mb };
 
-    // System messages have priority (lock-free dequeue). Skip touching
-    // `sys_queue` entirely on the common path when `sys_count == 0`.
-    // `enqueue_sys_node_inner` publishes `sys_count` before `sys_queue.enqueue`,
-    // so an Acquire load of 0 guarantees no system node is reachable.
-    if mb.sys_count.load(Ordering::Acquire) != 0 {
-        // SAFETY: single-consumer invariant satisfied by caller.
-        match unsafe { mb.sys_queue.try_dequeue() } {
-            TryDequeueResult::Node(sys_node) => {
-                mb.sys_count.fetch_sub(1, Ordering::AcqRel);
-                MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
-                // SAFETY: `sys_node` is the non-null node just dequeued and is owned here.
-                let raw = unsafe { (*sys_node).msg_type };
-                let Some(kind) = HewSysMsg::from_raw(raw) else {
-                    // Fail-closed: a system-queue node whose kind does not decode is
-                    // NOT downgraded to a user message (that would hand it to the
-                    // application trampoline). Every runtime producer goes through the
-                    // typed `mailbox_send_sys*`, and the C entry point validates, so
-                    // reaching here means memory corruption. Drop it and report.
-                    eprintln!(
-                        "[mailbox] refusing system-queue node with undecodable kind {raw} \
-                         (mailbox {mb:p}); dropping"
-                    );
-                    // SAFETY: `sys_node` is exclusively owned here and not published.
-                    unsafe { hew_msg_node_free(sys_node) };
-                    return RecvNode {
-                        node: ptr::null_mut(),
-                        origin: Origin::User,
-                    };
-                };
-                return RecvNode {
-                    node: sys_node,
-                    origin: Origin::Sys(kind),
-                };
-            }
-            TryDequeueResult::Inconsistent => {
-                // A system signal is mid-link; do not bypass it with a user message.
-                return RecvNode {
-                    node: ptr::null_mut(),
-                    origin: Origin::User,
-                };
-            }
-            TryDequeueResult::Empty => {}
-        }
-    }
-
-    // User messages: slow path uses mutex, fast path uses lock-free queue.
+    // System messages go first, and a system message goes before every user
+    // message sent because of it, such as a call made on hearing of the end a
+    // `Down` reports. So a user message is found before the system queue is
+    // looked at: one that arrives only after that look may follow a system
+    // message that the look missed.
     if mb.use_slow_path {
+        // No user message arrives while the lock is held.
         let mut q = mb.slow_path.lock();
+        // SAFETY: single-consumer invariant satisfied by caller.
+        if let Some(received) = unsafe { try_recv_sys(mb) } {
+            return received;
+        }
+        #[cfg(test)]
+        run_recv_past_sys_hook(mb);
         if q.user_queue
             .front()
             .is_some_and(|node| q.reserved.contains(node))
@@ -4258,6 +4304,20 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
             };
         }
     } else {
+        // SAFETY: single-consumer invariant satisfied by caller.
+        let user_waits = unsafe { mb.user_fast.has_front() };
+        // SAFETY: as above.
+        if let Some(received) = unsafe { try_recv_sys(mb) } {
+            return received;
+        }
+        #[cfg(test)]
+        run_recv_past_sys_hook(mb);
+        if !user_waits {
+            return RecvNode {
+                node: ptr::null_mut(),
+                origin: Origin::User,
+            };
+        }
         // SAFETY: single-consumer invariant satisfied by caller.
         if let TryDequeueResult::Node(node) = unsafe { mb.user_fast.try_dequeue() } {
             mb.count.fetch_sub(1, Ordering::AcqRel);
@@ -6115,6 +6175,48 @@ mod tests {
             assert_eq!(hew_mailbox_has_messages(mb), 1);
 
             hew_mailbox_free(mb);
+        }
+    }
+
+    /// A user message that arrives after the receiver found the system queue
+    /// empty may have been sent because of a system message that arrived in
+    /// between. It must not overtake that message.
+    #[test]
+    fn a_user_message_never_overtakes_the_system_message_before_it() {
+        fn both_arrive(mb: &HewMailbox) {
+            if mb.use_slow_path && mb.slow_path.try_lock().is_none() {
+                // The receiver keeps user senders out here.
+                return;
+            }
+            let mb = ptr::from_ref(mb).cast_mut();
+            // SAFETY: the receiver keeps the mailbox live.
+            unsafe {
+                hew_mailbox_send_sys(mb, HewSysMsg::Down as i32, ptr::null_mut(), 0);
+                assert_eq!(
+                    hew_mailbox_send(mb, 7, ptr::null_mut(), 0),
+                    HewError::Ok as i32
+                );
+            }
+        }
+        // SAFETY: the test owns both mailboxes and is their only consumer.
+        unsafe {
+            for mb in [
+                hew_mailbox_new(),
+                hew_mailbox_new_with_policy(4, HewOverflowPolicy::DropOld),
+            ] {
+                RECV_PAST_SYS_HOOK.set(Some(both_arrive));
+                let first = mailbox_try_recv_with_origin(mb);
+                assert!(first.node.is_null(), "the call overtook the notice");
+                if !(*mb).use_slow_path {
+                    let notice = mailbox_try_recv_with_origin(mb);
+                    assert!(matches!(notice.origin, Origin::Sys(HewSysMsg::Down)));
+                    hew_msg_node_free(notice.node);
+                    let call = mailbox_try_recv_with_origin(mb);
+                    assert_eq!((*call.node).msg_type, 7);
+                    hew_msg_node_free(call.node);
+                }
+                hew_mailbox_free(mb);
+            }
         }
     }
 

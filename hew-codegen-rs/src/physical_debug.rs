@@ -105,6 +105,7 @@ pub(super) struct DebugEmitter<'ctx> {
     names: BTreeMap<CallableId, DisplayName>,
     /// The module is compiled with optimization, so locations may be partial.
     optimized: bool,
+    codeview: bool,
     target_scalars: TargetScalars,
     _unit: DICompileUnit<'ctx>,
 }
@@ -250,6 +251,7 @@ impl<'ctx> DebugEmitter<'ctx> {
             composites: Cell::new(0),
             names: debug.names.clone(),
             optimized,
+            codeview,
             target_scalars: super::target_scalars_from_data(
                 ctx,
                 &super::runtime_abi::module_target_data(llvm),
@@ -428,6 +430,11 @@ impl<'ctx> DebugEmitter<'ctx> {
             function.scope_for(site.scope),
             None,
         )
+    }
+
+    /// Whether the module's debug information becomes a Windows PDB.
+    pub(super) fn codeview(&self) -> bool {
+        self.codeview
     }
 
     /// Whether the unit describes optimized code.

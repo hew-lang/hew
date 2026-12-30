@@ -13,6 +13,7 @@
 #include "llvm-c/Types.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
@@ -135,6 +136,45 @@ extern "C" void hewLLVMStabilizeDebugFrameLocations(LLVMModuleRef module) {
           ->createMarker(instruction)
           ->absorbDebugValues(suffix, false);
     }
+  }
+}
+
+// A local whose slot holds its address needs two loads, which LLVM 23 writes
+// to CodeView as S_DEFRANGE_REGISTER_REL_INDIR. Windows debuggers up to at
+// least 10.0.26100 don't know that record and call the value unavailable.
+// Describe the local as a C++ reference in the slot instead, which every
+// version reads.
+extern "C" void hewLLVMReferToHomedLocals(LLVMModuleRef module) {
+  auto *ir = reinterpret_cast<Module *>(module);
+  if (!ir->getModuleFlag("CodeView"))
+    return;
+  const uint64_t homed[] = {dwarf::DW_OP_deref, dwarf::DW_OP_deref};
+  MapVector<DILocalVariable *, SmallVector<DbgVariableRecord *, 4>> records;
+  SmallPtrSet<DILocalVariable *, 8> direct;
+  for (auto &function : *ir)
+    for (auto &block : function)
+      for (auto &instruction : block)
+        for (auto &record : instruction.getDbgRecordRange())
+          if (auto *variable = dyn_cast<DbgVariableRecord>(&record)) {
+            if (variable->isKillLocation())
+              continue;
+            if (variable->getExpression()->getElements() == ArrayRef(homed))
+              records[variable->getVariable()].push_back(variable);
+            else
+              direct.insert(variable->getVariable());
+          }
+  for (auto &[variable, uses] : records) {
+    // Its one type can't describe a value and an address.
+    if (direct.contains(variable) || !variable->getType())
+      continue;
+    auto *reference = DIDerivedType::get(
+        ir->getContext(), dwarf::DW_TAG_reference_type, "", nullptr, 0, nullptr,
+        variable->getType(), ir->getDataLayout().getPointerSizeInBits(), 0, 0,
+        std::nullopt, std::nullopt, DINode::FlagZero);
+    variable->replaceOperandWith(3, reference);
+    for (auto *use : uses)
+      use->setExpression(
+          DIExpression::get(ir->getContext(), {dwarf::DW_OP_deref}));
   }
 }
 

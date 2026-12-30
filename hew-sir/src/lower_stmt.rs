@@ -3,11 +3,11 @@
 use crate::SirLoweringError;
 
 use super::{
-    lower_initial_unit_return, lower_initial_value_transfer, require_initial_scalar_read, tasks,
-    AggregateSelection, BindingId, BindingLoans, BindingPlace, BindingTarget, Builder, CallTarget,
-    Edge, HirBlock, HirExpr, HirExprKind, HirStmtKind, IntentKind, Operand, OwnKind,
-    OwnedBindingUse, PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, ScalarAggregateParent,
-    SemOpKind, SemTerminator, TypeInstanceKey, ValueId,
+    lower_initial_value_transfer, require_initial_scalar_read, tasks, AggregateSelection,
+    BindingId, BindingLoans, BindingPlace, BindingTarget, Builder, CallTarget, Edge, HirBlock,
+    HirExpr, HirExprKind, HirStmtKind, IntentKind, Operand, OwnKind, OwnedBindingUse, PlaceOrigin,
+    Provenance, ResolvedRef, ResolvedTy, ScalarAggregateParent, SemOpKind, SemTerminator,
+    TypeInstanceKey, ValueId,
 };
 
 impl Builder<'_, '_> {
@@ -961,7 +961,10 @@ impl Builder<'_, '_> {
         }
         let mut value = match value {
             Some(expr) if self.ty(&expr.ty) == ResolvedTy::Unit => {
-                lower_initial_unit_return(self, expr)?;
+                self.lower_discarded_expr(expr)?;
+                if !self.is_open() {
+                    return Ok(());
+                }
                 None
             }
             Some(expr) => Some(crate::BoundaryOperand {

@@ -1,0 +1,17 @@
+[[case]]
+id = "unit-branch-value"
+intent = "An if or match whose type is () yields that value where one is needed, as in a generic body instantiated with ()."
+source = "cases/unit-branch-value.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """6
+6
+5656
+first
+second
+2
+"""
+exit = 0

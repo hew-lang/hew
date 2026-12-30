@@ -1,0 +1,61 @@
+// A generic body instantiated with `()` uses `if` and `match` results as values.
+fn collect<T: Clone>(x: T, y: T) -> i64 {
+    var items: Vec<T> = [];
+    for i in 0..3 {
+        items.push(if i % 2 == 0 { x } else { y });
+    }
+    for i in 0..3 {
+        items.push(match i {
+            0 => x,
+            _ => y,
+        });
+    }
+    items.len()
+}
+
+fn choose<T: Clone>(first: bool, x: T, y: T) -> T {
+    let picked = if first {
+        x
+    } else {
+        return y;
+    };
+    picked
+}
+
+fn early<T: Clone>(pair: (T, T), n: i64) -> T {
+    if n == 0 {
+        return pair.0;
+    }
+    if n == 1 {
+        return if pair_is_first(n) { pair.0 } else { pair.1 };
+    }
+    return match n {
+        2 => pair.0,
+        _ => pair.1,
+    };
+}
+
+fn pair_is_first(n: i64) -> bool {
+    n > 1
+}
+
+fn say(text: string) {
+    println(text);
+}
+
+fn main() {
+    println(collect(1, 2));
+    println(collect((), ()));
+    choose(true, (), ());
+    choose(false, (), ());
+    for n in 0..4 {
+        early(((), ()), n);
+        print(early((5, 6), n));
+    }
+    println("");
+    var done: Vec<()> = [];
+    for i in 0..2 {
+        done.push(if i == 0 { say("first") } else { say("second") });
+    }
+    println(done.len());
+}

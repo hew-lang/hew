@@ -664,20 +664,24 @@ impl Builder<'_, '_> {
             HirExprKind::If {
                 condition,
                 then_expr,
-                else_expr: Some(else_expr),
-            } => self.lower_if(expr, condition, then_expr, else_expr),
-            HirExprKind::Match { scrutinee, arms } => self.lower_match(expr, scrutinee, arms),
+                else_expr,
+            } if self.ty(&expr.ty) == ResolvedTy::Unit => {
+                self.lower_unit_if(condition, then_expr, else_expr.as_deref())?;
+                self.open_unit(expr, "if")
+            }
             HirExprKind::If {
                 condition,
                 then_expr,
-                else_expr: None,
-            } => {
-                if self.ty(&expr.ty) != ResolvedTy::Unit {
-                    return Err("an if without an else must have the checked unit type".into());
-                }
-                self.lower_unit_if(condition, then_expr, None)?;
-                self.emit(expr, SemOpKind::ConstUnit)
+                else_expr: Some(else_expr),
+            } => self.lower_if(expr, condition, then_expr, else_expr),
+            HirExprKind::If {
+                else_expr: None, ..
+            } => Err("an if without an else must have the checked unit type".into()),
+            HirExprKind::Match { scrutinee, arms } if self.ty(&expr.ty) == ResolvedTy::Unit => {
+                self.lower_match_control(expr, scrutinee, arms)?;
+                self.open_unit(expr, "match")
             }
+            HirExprKind::Match { scrutinee, arms } => self.lower_match(expr, scrutinee, arms),
             HirExprKind::While { .. }
             | HirExprKind::ForRange { .. }
             | HirExprKind::Loop { .. }
@@ -705,6 +709,16 @@ impl Builder<'_, '_> {
                 Err("collection normalization left a non-clone resolved impl call".into())
             }
         }
+    }
+
+    /// The unit value of a control expression some path of which completed.
+    fn open_unit(&mut self, expr: &HirExpr, what: &str) -> Result<ValueId, SirLoweringError> {
+        if self.is_open() {
+            return self.emit(expr, SemOpKind::ConstUnit);
+        }
+        Err(SirLoweringError::from(format!(
+            "a divergent {what} cannot produce a SIR value"
+        )))
     }
 
     pub(super) fn lower_literal(

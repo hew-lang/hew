@@ -1912,12 +1912,19 @@ impl TypeCheckOutput {
         self.focused_file.or_else(|| self.defs.root_module())
     }
 
+    /// What a dotted name denotes in the viewed source file: an item it
+    /// declares or imports, a module, or a member of one.
+    #[must_use]
+    pub fn visible_name(&self, path: &str) -> Option<super::scope::Resolution> {
+        let segments: Vec<_> = path.split('.').collect();
+        self.scopes
+            .lookup_type_path(self.viewed_source()?, &segments)
+    }
+
     /// Resolve a type name in the viewed source file.
     #[must_use]
     pub fn visible_type_head(&self, path: &str) -> Option<crate::TypeHead> {
-        let file = self.viewed_source()?;
-        let segments: Vec<_> = path.split('.').collect();
-        match self.scopes.lookup_type_path(file, &segments)? {
+        match self.visible_name(path)? {
             super::scope::Resolution::Nominal(id) => {
                 Some(crate::TypeHead::of_declaration(&self.defs, id))
             }
@@ -4504,6 +4511,10 @@ pub struct Checker {
     /// Conformance answers for types without inference variables, by receiver
     /// and bound. A type can repeat a member many times.
     pub(super) conformance: HashMap<(Ty, TraitRef), ConformanceAnswer>,
+    /// Closed types that have value equality or hashing. Proving one copies
+    /// every declaration, and each call on a map or set asks again. Kept once
+    /// every impl is registered, because an impl can change an answer.
+    pub(super) proven_capabilities: std::sync::Mutex<HashSet<(ResolvedTy, crate::ValueCapability)>>,
     /// How many proofs have answered with a provisional default, for a cycle
     /// or the query budget. An answer computed while this changed is not kept.
     pub(super) provisional_trait_proofs: usize,
@@ -5418,6 +5429,7 @@ impl Checker {
             trait_method_selections: None,
             active_trait_proofs: Vec::new(),
             conformance: HashMap::new(),
+            proven_capabilities: std::sync::Mutex::default(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
             assumed_facts: None,

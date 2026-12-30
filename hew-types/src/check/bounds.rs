@@ -1938,13 +1938,8 @@ impl Checker {
             Some(MarkerTrait::Send) => return self.type_is_send(ty),
             Some(MarkerTrait::Eq) if !ty.has_type_parameters() => {
                 let ty = self.normalize_for_use(ty).materialize_literal_defaults();
-                return Self::selected_eq_available(
-                    &mut TypeFactService::new(
-                        self.type_fact_context_with_selection(),
-                        BTreeMap::new(),
-                    ),
-                    &ty,
-                );
+                return ResolvedTy::from_ty(&ty)
+                    .is_ok_and(|ty| self.has_value_capability(&ty, crate::ValueCapability::Eq));
             }
             _ => {}
         }

@@ -966,13 +966,15 @@ sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM
 # Release dependency tools: cargo-deny 0.19.6 and cargo-about 0.9.0.
 # Duplicate crate versions are not a release defect. Enforce only actionable
 # licence, advisory and source policy, with no non-blocking warning backlog.
+# Resolve every feature: the release archive ships optional ones, such as
+# hew-live's component host in hew-live-node.
 dependency-policy:
-	cargo deny --locked check licenses advisories sources --deny warnings
+	cargo deny --all-features --locked check licenses advisories sources --deny warnings
 
 # Keep the committed notice intact if licence generation fails.
 licenses:
 	@notice=$$(mktemp ./THIRD-PARTY-LICENSES.XXXXXX); trap 'rm -f "$$notice"' EXIT; \
-	cargo about generate about.hbs --workspace --locked --fail > "$$notice" && \
+	cargo about generate about.hbs --workspace --all-features --locked --fail > "$$notice" && \
 	chmod 644 "$$notice" && \
 	mv "$$notice" THIRD-PARTY-LICENSES
 

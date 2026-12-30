@@ -67,6 +67,12 @@ fn enum_constructor_mistakes_are_structured_user_errors() {
             .find(|error| error.kind == kind)
             .unwrap_or_else(|| panic!("{expression}: {:?}", checked.errors));
         assert!(diagnostic.message.contains(detail), "{diagnostic:?}");
-        assert_eq!(source[diagnostic.span.clone()].trim(), expression);
+        // An unknown field is reported on its name, the rest on the constructor.
+        let place = if kind == TypeErrorKind::UndefinedField {
+            detail
+        } else {
+            expression
+        };
+        assert_eq!(source[diagnostic.span.clone()].trim(), place);
     }
 }

@@ -921,8 +921,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_timer_new( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, ) -> *const OneShot",
-        "wasm32-wasip1": "fn hew_actor_timer_new( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, ) -> *const OneShot"
+        "native": "fn hew_actor_timer_new( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, *mut i32, ) -> *const OneShot",
+        "wasm32-wasip1": "fn hew_actor_timer_new( HewLocalPidId, i32, *mut c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, *mut i32, ) -> *const OneShot"
       },
       "symbol": "hew_actor_timer_new"
     },
@@ -936,8 +936,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_timer_new_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, ) -> *const OneShot",
-        "wasm32-wasip1": "fn hew_actor_timer_new_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, ) -> *const OneShot"
+        "native": "fn hew_actor_timer_new_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, *mut i32, ) -> *const OneShot",
+        "wasm32-wasip1": "fn hew_actor_timer_new_inline( HewLocalPidId, i32, *const c_void, usize, HewMsgEnvelopeDropFn, Option<hew_cabi::value::HewValueReleaseStart>, i64, i64, bool, bool, *const HewCoroState, *const hew_cabi::value::HewValueLayout, *const BytesTriple, *mut i32, ) -> *const OneShot"
       },
       "symbol": "hew_actor_timer_new_inline"
     },
@@ -5800,10 +5800,10 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_deque_push_back( *mut HewDeque, i64)",
-        "wasm32-wasip1": "fn hew_deque_push_back( *mut HewDeque, i64)"
+        "native": "fn hew_deque_push_back_checked( *mut HewDeque, i64) -> i32",
+        "wasm32-wasip1": "fn hew_deque_push_back_checked( *mut HewDeque, i64) -> i32"
       },
-      "symbol": "hew_deque_push_back"
+      "symbol": "hew_deque_push_back_checked"
     },
     {
       "availability": [
@@ -5823,10 +5823,10 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_deque_push_front( *mut HewDeque, i64)",
-        "wasm32-wasip1": "fn hew_deque_push_front( *mut HewDeque, i64)"
+        "native": "fn hew_deque_push_front_checked( *mut HewDeque, i64) -> i32",
+        "wasm32-wasip1": "fn hew_deque_push_front_checked( *mut HewDeque, i64) -> i32"
       },
-      "symbol": "hew_deque_push_front"
+      "symbol": "hew_deque_push_front_checked"
     },
     {
       "availability": [
@@ -13100,21 +13100,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_managed_visit_opaque( *const c_void, *const HewManagedStorageVisitor, ) -> i32",
-        "wasm32-wasip1": "fn hew_managed_visit_opaque( *const c_void, *const HewManagedStorageVisitor, ) -> i32"
-      },
-      "symbol": "hew_managed_visit_opaque"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_managed_visit_release_driver_slot( *const c_void, *const hew_cabi::managed::HewManagedStorageVisitor, ) -> i32",
         "wasm32-wasip1": "fn hew_managed_visit_release_driver_slot( *const c_void, *const hew_cabi::managed::HewManagedStorageVisitor, ) -> i32"
       },
@@ -15350,10 +15335,10 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_proto_msg_set_string( *mut HewProtoMsg, u32, *const HewString, )",
-        "wasm32-wasip1": "fn hew_proto_msg_set_string( *mut HewProtoMsg, u32, *const HewString, )"
+        "native": "fn hew_proto_msg_set_string_checked( *mut HewProtoMsg, u32, *const HewString, ) -> i32",
+        "wasm32-wasip1": "fn hew_proto_msg_set_string_checked( *mut HewProtoMsg, u32, *const HewString, ) -> i32"
       },
-      "symbol": "hew_proto_msg_set_string"
+      "symbol": "hew_proto_msg_set_string_checked"
     },
     {
       "availability": [
@@ -15374,10 +15359,10 @@
         "result": "none"
       },
       "signature": {
-        "native": "fn hew_proto_msg_set_varint( *mut HewProtoMsg, u32, u64, )",
-        "wasm32-wasip1": "fn hew_proto_msg_set_varint( *mut HewProtoMsg, u32, u64, )"
+        "native": "fn hew_proto_msg_set_varint_checked( *mut HewProtoMsg, u32, u64, ) -> i32",
+        "wasm32-wasip1": "fn hew_proto_msg_set_varint_checked( *mut HewProtoMsg, u32, u64, ) -> i32"
       },
-      "symbol": "hew_proto_msg_set_varint"
+      "symbol": "hew_proto_msg_set_varint_checked"
     },
     {
       "availability": [
@@ -20600,6 +20585,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_string_pad_checked( *const HewString, i64, u32, bool, *mut i32, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_string_pad_checked( *const HewString, i64, u32, bool, *mut i32, ) -> *mut HewString"
+      },
+      "symbol": "hew_string_pad_checked"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -20679,6 +20679,21 @@
         "wasm32-wasip1": "fn hew_string_repeat( *const HewString, i64) -> *mut HewString"
       },
       "symbol": "hew_string_repeat"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "length-or-count",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_string_repeat_checked( *const HewString, i64, *mut i32, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_string_repeat_checked( *const HewString, i64, *mut i32, ) -> *mut HewString"
+      },
+      "symbol": "hew_string_repeat_checked"
     },
     {
       "availability": [
@@ -21159,8 +21174,8 @@
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_supervisor_native_spawn_new( c_int, i64, i64, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction",
-        "wasm32-wasip1": "fn hew_supervisor_native_spawn_new( c_int, i64, i64, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut HewSupervisorConstruction"
+        "native": "fn hew_supervisor_native_spawn_new( c_int, i64, i64, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, c_int, ) -> *mut HewSupervisorConstruction",
+        "wasm32-wasip1": "fn hew_supervisor_native_spawn_new( c_int, i64, i64, *mut c_void, Option<unsafe extern \"C\" fn(*mut c_void)>, *const HewNativeChildSpec, usize, *const HewWaker, *const hew_cabi::code::HewCodeLeaseSlot, *const c_char, c_int, ) -> *mut HewSupervisorConstruction"
       },
       "symbol": "hew_supervisor_native_spawn_new"
     },
@@ -21249,8 +21264,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_supervisor_terminate_native( HewLocalPidId, )",
-        "wasm32-wasip1": "fn hew_supervisor_terminate_native( HewLocalPidId, )"
+        "native": "fn hew_supervisor_terminate_native( HewLocalPidId)",
+        "wasm32-wasip1": "fn hew_supervisor_terminate_native( HewLocalPidId)"
       },
       "symbol": "hew_supervisor_terminate_native"
     },

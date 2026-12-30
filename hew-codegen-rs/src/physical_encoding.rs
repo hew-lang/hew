@@ -249,7 +249,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     /// Realize one declared C-ABI call as a direct call to its linker symbol.
     ///
     /// Consume the target-classified result ABI. Moved arguments discharge
-    /// their obligation at the call.
+    /// their obligation at the call. A result that owns string, bytes or
+    /// collection storage carries a `failure` edge: C built that storage
+    /// outside the ledger, so a bounded actor charges it here.
     pub(super) fn emit_extern_call(
         &self,
         symbol: &str,
@@ -257,6 +259,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         result: Option<StorageId>,
         (result_abi, c_variadic): (&PhysicalExternResultAbi, Option<usize>),
         normal: &PhysicalEdge,
+        failure: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
         let transfers: &[ArgumentTransfer] = arguments;
         let values = transfers
@@ -269,6 +272,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             })
             .collect::<CodegenResult<Vec<_>>>()?;
         self.emit_c_call(symbol, &values, transfers, result, result_abi, c_variadic)?;
+        if let Some(failure) = failure {
+            let result = result.ok_or_else(|| {
+                CodegenError::FailClosed("extern budget cleanup has no result to charge".into())
+            })?;
+            self.publish_managed_result(result, failure)?;
+        }
         self.emit_result_edge(result, normal)
     }
 

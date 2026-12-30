@@ -15,11 +15,11 @@ use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use hew_runtime::wake::HewWaker;
 
 use super::{
-    bytes_slice_from_triple, clear_constructor_last_error, empty_bytes_triple, event_ptr,
-    get_constructor_last_error, get_last_error_errno, get_last_error_kind,
+    bytes_slice_from_triple, caller_read_limit, clear_constructor_last_error, empty_bytes_triple,
+    event_ptr, get_constructor_last_error, get_last_error_errno, get_last_error_kind,
     hew_quic_conn_accept_stream, hew_quic_conn_on_event, hew_quic_conn_open_stream,
     hew_quic_endpoint_accept, hew_quic_endpoint_connect, hew_quic_endpoint_on_event,
-    hew_quic_stream_last_recv_status, hew_quic_stream_recv_timeout_hew, send_within,
+    hew_quic_stream_last_recv_status, recv_hew_up_to, send_within,
     set_constructor_last_error_typed, set_last_error_meta, set_last_wait_status, BytesTriple,
     HewQuicConn, HewQuicEndpoint, HewQuicEvent, HewQuicStream, EVENT_ERROR,
     HEW_QUIC_ERR_ABSENT_HANDLE, HEW_QUIC_ERR_CANCELLED, QUIC_ERR_KIND_CANCELLED,
@@ -333,12 +333,14 @@ pub unsafe extern "C" fn hew_async_quic_recv(
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     let stream = Lent(stream);
+    // The receive runs on a pool thread; size it for the reader here.
+    let limit = caller_read_limit();
     // SAFETY: the caller lends the descriptor, and the handle to quiescence.
     unsafe {
         submit_socket_job(waker, move |cancellation| {
             let stream = stream;
             answer(cancellation, || {
-                hew_quic_stream_recv_timeout_hew(stream.0, deadline_ms)
+                recv_hew_up_to(stream.0, deadline_ms, limit)
             })
         })
     }

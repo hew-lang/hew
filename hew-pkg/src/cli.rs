@@ -20,6 +20,24 @@ use crate::{
     registry, resolver, signing, tarball,
 };
 
+/// Render one argument for a command the user can paste into a shell.
+#[must_use]
+pub fn shell_word(word: &str) -> String {
+    // zsh expands a leading `=` to the path of a command.
+    if !word.is_empty()
+        && !word.starts_with('=')
+        && word
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._-:+,=@".contains(c))
+    {
+        word.to_owned()
+    } else if cfg!(windows) {
+        format!("\"{word}\"")
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 /// The everyday dependency commands, flattened into the `hew` CLI's top
 /// level: `hew add`, `hew remove`, `hew update` and `hew tree`.
 #[derive(Debug, Subcommand)]
@@ -943,7 +961,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 let member_path = resolver::workspace_lock_path(&directory, &member.dir);
                 failure.help(format!(
                     "`hew add --path {}` adds {}",
-                    hew_compile::portable_path(&path.join(member_path)),
+                    shell_word(&hew_compile::portable_path(&path.join(member_path))),
                     member.name()
                 ))
             }));

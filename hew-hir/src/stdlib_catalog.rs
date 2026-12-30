@@ -760,10 +760,9 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
             symbol: "hew_string_repeat",
         },
     ),
-    // `string.get(i) -> Option<char>` — sentinel->Option (D46), the
-    // byte-indexed sibling of the codepoint-indexed `string.get`. Codegen
-    // intercepts the callee, calls the unchanged runtime `hew_string_get`
-    // (i32 byte, `-1` OOB), and wraps the sentinel as `None`.
+    // `string.get(i) -> Option<char>`, by codepoint. Codegen intercepts the
+    // callee, checks the bounds and reads ASCII text itself, and calls the
+    // runtime `hew_string_get` for text with multi-byte characters.
     direct(
         "hew_string_get",
         BuiltinClass::ClassA,

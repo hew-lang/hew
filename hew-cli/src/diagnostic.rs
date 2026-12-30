@@ -612,7 +612,17 @@ fn render_type_diagnostic_on_channel(
         hew_types::error::Severity::Error => "error",
     };
     let message = format_channel_message(channel, &error.message);
-    let (level, message) = coded_level(level, error.kind.as_kind_str(), &message);
+    let (level, message) = match error.kind {
+        hew_types::error::TypeErrorKind::Lint(id) => {
+            let name = id.as_str();
+            let text = message
+                .strip_prefix(name)
+                .and_then(|s| s.strip_prefix(": "))
+                .unwrap_or(&message);
+            (format!("{level}[{name}]"), text.to_string())
+        }
+        _ => coded_level(level, error.kind.as_kind_str(), &message),
+    };
     let Some((source, filename)) = source_context else {
         emit_plain_diagnostic_line(&format!("{level}: {message}"));
         return;

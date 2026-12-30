@@ -165,7 +165,123 @@ pub enum RuntimeValueKind {
     CodecItem,
 }
 
+/// Where a runtime value's managed storage is charged in a bounded actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetStorage {
+    /// The value owns no storage the budget counts.
+    None,
+    /// The value reaches string, bytes or collection storage the runtime
+    /// built without the ledger; its owner charges it through the value's
+    /// descriptor.
+    Ledger,
+    /// A collection, shared-handle or stream carrier whose runtime entry takes
+    /// the value's descriptor and charges, or retains, its storage itself.
+    Carrier,
+}
+
+/// How a runtime result enters a bounded actor's budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultBudget {
+    Unmanaged,
+    ChargedByRuntime,
+    PublishedByCaller,
+}
+
+impl BudgetStorage {
+    const fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Carrier, _) | (_, Self::Carrier) => Self::Carrier,
+            (Self::Ledger, _) | (_, Self::Ledger) => Self::Ledger,
+            (Self::None, Self::None) => Self::None,
+        }
+    }
+
+    const fn of_all(kinds: &[RuntimeValueKind]) -> Self {
+        let mut storage = Self::None;
+        let mut index = 0;
+        while index < kinds.len() {
+            storage = storage.join(kinds[index].budget_storage());
+            index += 1;
+        }
+        storage
+    }
+}
+
 impl RuntimeValueKind {
+    /// Classify where this kind's storage is charged. Every kind is named, so
+    /// a new kind cannot compile until it is classified.
+    #[must_use]
+    pub const fn budget_storage(self) -> BudgetStorage {
+        match self {
+            // A prelude nominal or builtin enum can carry text; publishing one
+            // that holds none acquires nothing. `Node.peer` builds `NodeError`
+            // text from the node's last error; its caller charges that error
+            // and never the opaque session.
+            Self::String
+            | Self::Bytes
+            | Self::Named(_)
+            | Self::NominalArgument(_)
+            | Self::MonomorphicBuiltin(_)
+            | Self::ServiceResult(super::ServiceOp::Peer) => BudgetStorage::Ledger,
+            Self::Applied(BuiltinType::Vec | BuiltinType::HashMap | BuiltinType::HashSet, args) => {
+                // A concrete collection built by the runtime is charged by its
+                // caller; one over a type argument is built by the collection
+                // runtime from the element descriptor, which charges it.
+                match BudgetStorage::of_all(args) {
+                    BudgetStorage::Carrier => BudgetStorage::Carrier,
+                    BudgetStorage::Ledger | BudgetStorage::None => BudgetStorage::Ledger,
+                }
+            }
+            Self::Applied(
+                BuiltinType::Rc | BuiltinType::Weak | BuiltinType::Stream | BuiltinType::Sink,
+                _,
+            )
+            | Self::Receiver(_)
+            | Self::TypeArgument(_)
+            | Self::SharedPayload
+            | Self::FixedArray
+            | Self::ArrayElement
+            | Self::PipeHalf(_)
+            | Self::PipeHalfResult(_)
+            | Self::PipePairResult
+            | Self::StreamPair
+            | Self::CodecGenerator
+            | Self::CodecEncoder
+            | Self::CodecItem
+            | Self::StructuralOperand => BudgetStorage::Carrier,
+            Self::Applied(_, args) | Self::Tuple(args) => BudgetStorage::of_all(args),
+            // Every other service result is an opaque handle or a unit error.
+            Self::ServiceResult(_)
+            | Self::FileReadHandle(_)
+            | Self::IoHandle(_)
+            | Self::ServiceHandle(_)
+            | Self::ActorRequestOwner
+            | Self::ActorRequestAdmission
+            | Self::ActorHandle
+            | Self::ConstBytePointer
+            | Self::MutableUnitPointer
+            | Self::NamedOpaque(_)
+            | Self::BuiltinNominal(_)
+            | Self::BuiltinArgument(_)
+            | Self::Unit
+            | Self::Bool
+            | Self::I8
+            | Self::I16
+            | Self::U8
+            | Self::U16
+            | Self::U32
+            | Self::I32
+            | Self::I64
+            | Self::U64
+            | Self::Isize
+            | Self::Usize
+            | Self::F64
+            | Self::Char
+            | Self::Duration
+            | Self::Instant => BudgetStorage::None,
+        }
+    }
+
     #[must_use]
     pub const fn matches(self, ty: &ResolvedTy) -> bool {
         matches!(
@@ -553,20 +669,39 @@ pub struct RuntimeSemanticContract {
 }
 
 impl RuntimeSemanticContract {
-    /// These ordinary runtime constructors return private managed leaf storage,
-    /// directly or inside a closed builtin result carrier.
-    /// Their exact typed payload is acquired before the result becomes visible.
+    /// How this operation's result enters a bounded actor's budget.
+    ///
+    /// A runtime entry that builds its result outside the ledger hands the
+    /// caller storage it must charge before the value becomes visible; the
+    /// caller publishes it through the value's own descriptor. The one rule
+    /// is the result kind's [`RuntimeValueKind::budget_storage`].
     #[must_use]
-    pub const fn publishes_managed_leaf(self) -> bool {
-        matches!(
-            self.result,
-            RuntimeResultEffect::FreshOwned(RuntimeValueKind::String | RuntimeValueKind::Bytes)
-                | RuntimeResultEffect::FreshOwnedVariant(RuntimeVariantResultKind::Utf8Decode)
-                | RuntimeResultEffect::IndependentValue(RuntimeValueKind::Applied(
-                    BuiltinType::Option,
-                    &[RuntimeValueKind::String]
-                ))
-        )
+    pub const fn result_budget(self) -> ResultBudget {
+        let storage = match self.result {
+            RuntimeResultEffect::FreshOwned(kind) | RuntimeResultEffect::IndependentValue(kind) => {
+                kind.budget_storage()
+            }
+            RuntimeResultEffect::FreshOwnedVariant(RuntimeVariantResultKind::Utf8Decode) => {
+                BudgetStorage::Ledger
+            }
+            RuntimeResultEffect::Unit
+            | RuntimeResultEffect::Never
+            | RuntimeResultEffect::BitCopy(_)
+            | RuntimeResultEffect::Borrowed(_)
+            | RuntimeResultEffect::UpdatedReceiver(_)
+            | RuntimeResultEffect::UpdatedReceiverAndValue(_) => BudgetStorage::Carrier,
+        };
+        match storage {
+            BudgetStorage::None => ResultBudget::Unmanaged,
+            BudgetStorage::Carrier => ResultBudget::ChargedByRuntime,
+            BudgetStorage::Ledger => ResultBudget::PublishedByCaller,
+        }
+    }
+
+    /// Whether the caller charges this operation's result to its budget.
+    #[must_use]
+    pub const fn publishes_managed_result(self) -> bool {
+        matches!(self.result_budget(), ResultBudget::PublishedByCaller)
     }
 
     /// Add the checked publication edge without changing existing failures.
@@ -575,12 +710,11 @@ impl RuntimeSemanticContract {
     /// Panics for a failure combination without an explicit checked cleanup contract.
     #[must_use]
     pub const fn with_managed_publication(mut self) -> Self {
-        if !self.publishes_managed_leaf() {
+        if !self.publishes_managed_result() {
             return self;
         }
         self.failures = match self.failures {
             [] => &[RuntimeLogicalFailure::HeapExceeded],
-            [RuntimeLogicalFailure::HeapExceeded] => self.failures,
             [RuntimeLogicalFailure::IndexOutOfBounds] => &[
                 RuntimeLogicalFailure::IndexOutOfBounds,
                 RuntimeLogicalFailure::HeapExceeded,
@@ -589,7 +723,11 @@ impl RuntimeSemanticContract {
                 RuntimeLogicalFailure::CallbackFault,
                 RuntimeLogicalFailure::HeapExceeded,
             ],
-            _ => panic!("managed leaf publication needs an explicit combined failure contract"),
+            // A checked row already has its quota edge and keeps it. Its
+            // lowering may refuse before allocating and still fall through to
+            // the common publication, which charges the result on that edge.
+            [RuntimeLogicalFailure::HeapExceeded] => self.failures,
+            _ => panic!("managed result publication needs an explicit combined failure contract"),
         };
         self
     }

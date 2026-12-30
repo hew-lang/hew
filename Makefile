@@ -1830,8 +1830,8 @@ o2-differential-selftest:
 
 # Every stdlib source must stay clean in isolation, and every module must stay
 # silent when checked and built through a temporary user package.
-stdlib-user-build-clean: hew-native
-	HEW_BIN="$(DEBUG_DIR)/hew" scripts/stdlib-user-build-clean.py
+stdlib-user-build-clean: hew-native $(XTASK_PREREQ)
+	HEW_BIN="$(DEBUG_DIR)/hew" scripts/stdlib-user-build-clean.py --xtask "$(XTASK)"
 
 # Every example with a paired `.expected` file is an `example-*`
 # core-acceptance case whose `expected.stdout_file` points at that file, which

@@ -1,0 +1,22 @@
+[[case]]
+id = "string-inline-index"
+intent = "Reading a character by position gives the same value, fault or None for empty, ASCII and multi-byte text, while the text changes in a loop, and under a heap limit."
+source = "cases/string-inline-index.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """ascii=H!
+utf8=a:é:🌍:z
+loop=abcdé?
+budget=abcd|h:é:🌍:!
+empty_0=Fault:string index 0 out of bounds for length 0
+empty_neg=Fault:string index -1 out of bounds for length 0
+ascii_past=Fault:string index 3 out of bounds for length 3
+ascii_neg=Fault:string index -1 out of bounds for length 3
+ascii_far=Fault:string index 4294967296 out of bounds for length 3
+utf8_past=Fault:string index 4 out of bounds for length 4
+utf8_neg=Fault:string index -1 out of bounds for length 4
+"""
+exit = 1

@@ -18,12 +18,24 @@ const PROCESS_TIMEOUT: Duration = Duration::from_secs(45);
 const LOW_ITERATIONS: usize = 3;
 const HIGH_ITERATIONS: usize = 50;
 
+/// Ends the child's whole process group, even once the child has exited:
+/// `leaks` that cannot inspect its program quits and leaves it suspended.
 struct ChildGuard(Child);
+
+impl ChildGuard {
+    fn spawn(command: &mut Command, label: &str) -> Self {
+        hew_testutil::own_process_group(command);
+        Self(
+            command
+                .spawn()
+                .unwrap_or_else(|error| panic!("spawn {label}: {error}")),
+        )
+    }
+}
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = hew_testutil::terminate_process_group(&mut self.0, "identity monitor process");
     }
 }
 
@@ -61,16 +73,15 @@ fn compile_fixture(dir: &Path) -> PathBuf {
 }
 
 fn spawn_server(binary: &Path, port: u16, scenario: &str, kx_dir: &Path) -> ChildGuard {
-    ChildGuard(
+    ChildGuard::spawn(
         Command::new(binary)
             .env("HEW_DIST_ROLE", "server")
             .env("HEW_DIST_PORT", port.to_string())
             .env("HEW_DIST_SCENARIO", scenario)
             .env("HEW_DIST_KX_DIR", kx_dir)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn identity monitor leak server"),
+            .stderr(Stdio::piped()),
+        "identity monitor leak server",
     )
 }
 
@@ -102,7 +113,7 @@ fn spawn_client_under_leaks(binary: &Path, port: u16, scenario: &str, kx_dir: &P
     let stdout = File::create(&stdout_path).expect("create identity monitor client stdout capture");
     let stderr = File::create(&stderr_path).expect("create identity monitor client stderr capture");
     LeakClient {
-        child: ChildGuard(
+        child: ChildGuard::spawn(
             Command::new("leaks")
                 .arg("--atExit")
                 .arg("--")
@@ -116,9 +127,8 @@ fn spawn_client_under_leaks(binary: &Path, port: u16, scenario: &str, kx_dir: &P
                 .env("HEW_DIST_SCENARIO", scenario)
                 .env("HEW_DIST_KX_DIR", kx_dir)
                 .stdout(Stdio::from(stdout))
-                .stderr(Stdio::from(stderr))
-                .spawn()
-                .expect("run identity monitor leak client under leaks"),
+                .stderr(Stdio::from(stderr)),
+            "identity monitor leak client under leaks",
         ),
         stdout_path,
         stderr_path,

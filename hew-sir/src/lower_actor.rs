@@ -1770,7 +1770,7 @@ impl Builder<'_, '_> {
             id: self.function.id,
             node: self.function.node,
             declaration: self.function.declaration,
-            name: format!("{}::construction{}", self.function.name, expression.node.0),
+            name: format!("{}::construction", self.function.name),
             type_params: Vec::new(),
             params: parameters.to_vec(),
             var_self_receiver: None,

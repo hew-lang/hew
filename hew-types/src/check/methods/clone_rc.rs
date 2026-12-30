@@ -693,129 +693,51 @@ impl Checker {
         self.abstract_type_carries_marker(ty, MarkerTrait::Clone)
     }
 
-    pub(in crate::check) fn check_rc_method(
+    pub(super) fn check_reference_method(
         &mut self,
+        owner: BuiltinType,
         type_args: &[Ty],
         method: &str,
         args: &[CallArg],
         span: &Span,
     ) -> Ty {
-        let inner_ty = type_args
+        let inner = type_args
             .first()
             .cloned()
             .unwrap_or(Ty::Var(TypeVar::fresh()));
-        let record = |checker: &mut Self, op| {
-            checker.record_rc_intrinsic(span, op, &inner_ty);
+        let name = owner.canonical_name();
+        let Some(&entry) = catalogue::reference_methods(owner)
+            .iter()
+            .find(|row| row.0 == method)
+        else {
+            for arg in args {
+                let (expr, arg_span) = arg.expr();
+                self.synthesize(expr, arg_span);
+            }
+            self.report_error(
+                TypeErrorKind::UndefinedMethod,
+                span,
+                format!("no method `{method}` on `{name}<{}>`", inner.user_facing()),
+            );
+            return Ty::Error;
         };
-        match method {
-            // rc.clone() increments the reference count and returns a new Rc<T>
-            "clone" => {
-                self.check_arity(args, 0, "`Rc.clone`", span);
-                record(self, RcIntrinsicOp::Clone);
-                Ty::rc(inner_ty)
-            }
-            // rc.get() copies the inner value out of the Rc.
-            // `LoadOp` performs a bitwise copy, which is only sound for `Copy`
-            // types (no ownership to duplicate).  For non-Copy `T`, callers
-            // share access via `rc.clone()` instead.
-            "get" => {
-                self.check_arity(args, 0, "`Rc.get`", span);
-                if !self.type_has_marker(&inner_ty, MarkerTrait::Copy) {
-                    self.report_error(
-                        TypeErrorKind::BoundsNotSatisfied,
-                        span,
-                        format!(
-                            "`Rc.get` requires `T: Copy`; `{}` is not `Copy` — \
-                             use `rc.clone()` to share the reference instead",
-                            inner_ty.user_facing()
-                        ),
-                    );
-                    return Ty::Error;
-                }
-                record(self, RcIntrinsicOp::GetCopy);
-                inner_ty
-            }
-            "set" => {
-                self.check_arity(args, 1, "`Rc.set`", span);
-                if let Some(arg) = args.first() {
-                    let (expr, arg_span) = arg.expr();
-                    let arg_ty = self.synthesize(expr, arg_span);
-                    self.expect_type(&inner_ty, &arg_ty, arg_span);
-                }
-                record(self, RcIntrinsicOp::Set);
-                Ty::Unit
-            }
-            "downgrade" => {
-                self.check_arity(args, 0, "`Rc.downgrade`", span);
-                record(self, RcIntrinsicOp::Downgrade);
-                Ty::weak(inner_ty)
-            }
-            // rc.strong_count() returns the current reference count as i64
-            "strong_count" => {
-                self.check_arity(args, 0, "`Rc.strong_count`", span);
-                record(self, RcIntrinsicOp::StrongCount);
-                Ty::I64
-            }
-            "weak_count" => {
-                self.check_arity(args, 0, "`Rc.weak_count`", span);
-                record(self, RcIntrinsicOp::WeakCount);
-                Ty::I64
-            }
-            "is_unique" => {
-                self.check_arity(args, 0, "`Rc.is_unique`", span);
-                record(self, RcIntrinsicOp::IsUnique);
-                Ty::Bool
-            }
-            _ => {
-                for arg in args {
-                    let (expr, sp) = arg.expr();
-                    self.synthesize(expr, sp);
-                }
-                self.report_error(
-                    TypeErrorKind::UndefinedMethod,
-                    span,
-                    format!("no method `{method}` on `Rc<{}>`", inner_ty.user_facing()),
-                );
-                Ty::Error
+        let sig = catalogue::reference_signature(entry, &inner);
+        self.check_arity(args, sig.params.len(), &format!("`{name}.{method}`"), span);
+        let op = entry.1;
+        if op == RcIntrinsicOp::GetCopy && !self.type_has_marker(&inner, MarkerTrait::Copy) {
+            self.report_error(TypeErrorKind::BoundsNotSatisfied, span,
+                format!("`Rc.get` requires `T: Copy`; `{}` is not `Copy` — use `rc.clone()` to share the reference instead", inner.user_facing()));
+            return Ty::Error;
+        }
+        if op == RcIntrinsicOp::Set {
+            if let Some(arg) = args.first() {
+                let (expr, arg_span) = arg.expr();
+                let arg_ty = self.synthesize(expr, arg_span);
+                self.expect_type(&inner, &arg_ty, arg_span);
             }
         }
-    }
-
-    pub(in crate::check) fn check_weak_method(
-        &mut self,
-        type_args: &[Ty],
-        method: &str,
-        args: &[CallArg],
-        span: &Span,
-    ) -> Ty {
-        let inner_ty = type_args
-            .first()
-            .cloned()
-            .unwrap_or(Ty::Var(TypeVar::fresh()));
-        match method {
-            "clone" => {
-                self.check_arity(args, 0, "`Weak.clone`", span);
-                self.record_rc_intrinsic(span, RcIntrinsicOp::WeakClone, &inner_ty);
-                Ty::weak(inner_ty)
-            }
-            "upgrade" => {
-                self.check_arity(args, 0, "`Weak.upgrade`", span);
-                self.record_rc_intrinsic(span, RcIntrinsicOp::WeakUpgrade, &inner_ty);
-                Ty::option(Ty::rc(inner_ty))
-            }
-            _ => {
-                for arg in args {
-                    let (expr, arg_span) = arg.expr();
-                    self.synthesize(expr, arg_span);
-                }
-                self.report_error(
-                    TypeErrorKind::UndefinedMethod,
-                    span,
-                    format!("no method `{method}` on `Weak<{}>`", inner_ty.user_facing()),
-                );
-                Ty::Error
-            }
-        }
+        self.record_rc_intrinsic(span, op, &inner);
+        sig.return_type
     }
 
     pub(super) fn record_rc_intrinsic(&mut self, span: &Span, op: RcIntrinsicOp, payload_ty: &Ty) {

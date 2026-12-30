@@ -60,7 +60,7 @@ pub use source_paths::{
     display_source_path, register_source_path, source_path_policy, table_source_path,
     SourcePathPolicy, SourcePathScope,
 };
-pub use source_set::SourceSet;
+pub use source_set::{source_fingerprint, SourceSet};
 
 pub use diagnostics::{display_path, portable_path};
 pub(crate) use module_loader::anchor_for;

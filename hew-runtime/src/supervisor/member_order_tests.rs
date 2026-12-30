@@ -795,6 +795,41 @@ fn a_cancelled_caller_answers_a_start_parked_behind_a_group_restart() {
     a_start_parked_behind_a_group_restart(ParkedEnd::Cancel);
 }
 
+/// A stop held behind a group restart refuses a start that waits behind the
+/// same restart: the member never joins a set whose supervisor is stopping.
+#[test]
+fn a_held_stop_refuses_the_start_parked_behind_the_same_restart() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let published = tree.start(spawn_quick);
+    published.finish();
+    let (outcome, sibling_token) = published.take();
+    assert_eq!(outcome, 0);
+    order::hold(
+        Point::ActorEnd,
+        usize::try_from(actor_id(sibling_token)).expect("an actor id fits"),
+    );
+    let parked = tree.start(spawn_gated);
+    assert!(!parked.poll(), "the gated init waits");
+    fail(latest(NAMED));
+    order::wait_held(Point::ActorEnd);
+    OPEN.store(true, Ordering::Release);
+    assert!(!parked.poll(), "publication waits for the group restart");
+
+    hew_supervisor_stop_native(tree.owner);
+    order::release(Point::ActorEnd);
+    parked.finish();
+    let (outcome, token) = parked.take();
+    assert_eq!(outcome, 5, "the start reports Stopping(None)");
+    assert_eq!(token, HewLocalPidId::INVALID);
+    local_handles::hew_actor_handle_release(sibling_token);
+    tree.stop();
+    wait_all_released();
+    crate::exit_status::reset_process_exit_status();
+}
+
 /// The member start a replacement `named`'s `init` waits on, and how many
 /// times that `init` found it still waiting.
 static SELF_START: Mutex<Option<Start>> = Mutex::new(None);

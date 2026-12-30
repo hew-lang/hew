@@ -1,0 +1,87 @@
+// A bounded actor pays for the storage its deque and protobuf message grow.
+// Each holder keeps what it is given until its budget refuses the next
+// growth; it traps alone, and a handler-local deque is charged the same way.
+import std.deque;
+import std.encoding.protobuf;
+
+#[max_heap(16384)]
+actor Queue {
+    var dq: deque.Deque;
+
+    receive fn add(value: i64) -> i64 {
+        if value % 2 == 0 {
+            dq.push_back(value);
+        } else {
+            dq.push_front(value);
+        }
+        dq.len()
+    }
+
+    receive fn local(count: i64) -> i64 {
+        let scratch = deque.new();
+        for value in 0..count {
+            scratch.push_back(value);
+        }
+        scratch.pop_front() + scratch.pop_back()
+    }
+}
+
+#[max_heap(16384)]
+actor Record {
+    var msg: protobuf.Message;
+
+    receive fn add(field: i64) -> i64 {
+        msg.set_string(field, "y".repeat(100));
+        msg.set_varint(field + 100000, field);
+        msg.get_varint(field + 100000, -1)
+    }
+}
+
+fn fill_queue() -> i64 {
+    let q = spawn Queue { dq: deque.new() };
+    println(q.local(100).expect("a small local deque fits"));
+    var held = 0;
+    for value in 0..100000 {
+        match q.add(value) {
+            .Ok(n) => {
+                held = n;
+            }
+            .Err(_) => break,
+        }
+    }
+    stop(q);
+    stopped(q);
+    let fresh = spawn Queue { dq: deque.new() };
+    match fresh.local(100000) {
+        .Err(.Trapped(info)) => println(f"local deque trapped: {info.kind:?}"),
+        _ => println("local deque fit"),
+    }
+    stop(fresh);
+    stopped(fresh);
+    held
+}
+
+fn fill_record() -> i64 {
+    let r = spawn Record { msg: protobuf.new() };
+    var held = 0;
+    for field in 1..100000 {
+        match r.add(field) {
+            .Ok(_) => {
+                held = field;
+            }
+            .Err(.Trapped(info)) => {
+                println(f"record trapped: {info.kind:?}");
+                break;
+            }
+            .Err(_) => break,
+        }
+    }
+    stop(r);
+    stopped(r);
+    held
+}
+
+fn main() {
+    println(f"queue held {fill_queue()}");
+    println(f"record held {fill_record()}");
+}

@@ -1352,6 +1352,18 @@ mod tests {
             expected
         }
 
+        /// A stale mark would only cost time, so no deadline shows it.
+        fn assert_marks_match_lists(wheel: &WheelInner) {
+            let held = |slots: &[*mut HewTimerEntry]| {
+                (0..slots.len())
+                    .filter(|&slot| !slots[slot].is_null())
+                    .collect::<Vec<_>>()
+            };
+            let near: Vec<_> = wheel.l0_occupied.slots_from(0).collect();
+            let far: Vec<_> = wheel.l1_occupied.slots_from(0).collect();
+            assert_eq!((near, far), (held(&wheel.l0), held(&wheel.l1)));
+        }
+
         fn run_sequence(start_ms: u64, operations: &[Op]) {
             let counters: Vec<_> = operations.iter().map(|_| AtomicI32::new(0)).collect();
             let mut clock_ms = start_ms;
@@ -1420,6 +1432,7 @@ mod tests {
                             assert_eq!(fired, expected, "tick at {cursor} ns");
                         }
                     }
+                    assert_marks_match_lists(&(*wheel.0).inner.lock().unwrap());
                     let next = earliest(&timers);
                     assert_eq!(
                         timer_wheel_next_deadline(wheel.0).map(Deadline::saturated_nanos),
@@ -1447,50 +1460,6 @@ mod tests {
                     )
                     .is_null());
                 }
-            }
-        }
-
-        #[test]
-        fn earliest_skips_cancelled_slots_across_word_and_level_wrap() {
-            // SAFETY: all handles belong to this isolated wheel.
-            unsafe {
-                let wheel = hew_timer_wheel_new();
-                let mut count = AtomicI32::new(0);
-                let data = std::ptr::from_ref(&count).cast_mut().cast();
-                // Move cursor near the end of word 2 (slot 190) so L0 scans wrap
-                // across words 2 -> 3 -> 0 -> 1 -> 2 and L1 wraps across 63 -> 0.
-                let base_ms = timer_wheel_cursor_ms(wheel);
-                let start_ms = ((base_ms / 16_384) + 1) * 16_384 + 63 * 256 + 190;
-                timer_wheel_tick_to(wheel, start_ms);
-
-                // Earlier L0 slot (word 3) cancelled in place, live L0 wraps into word 1.
-                let c_l0 = timer_wheel_schedule_at_handle(wheel, start_ms + 20, test_cb, data);
-                let live_l0 = timer_wheel_schedule_at_handle(wheel, start_ms + 180, test_cb, data);
-                hew_timer_wheel_cancel(wheel, c_l0.entry, c_l0.generation);
-                assert_eq!(
-                    timer_wheel_next_deadline(wheel),
-                    Some(Deadline::from_millis(start_ms + 180))
-                );
-
-                // Removing the live L0 entry falls through to a live L1 entry past a
-                // cancelled earlier L1 slot wrapping across L1 slot 63 -> 0 -> 2.
-                let c_l1 = timer_wheel_schedule_at_handle(wheel, start_ms + 400, test_cb, data);
-                let live_l1 = timer_wheel_schedule_at_handle(wheel, start_ms + 900, test_cb, data);
-                hew_timer_wheel_cancel(wheel, c_l1.entry, c_l1.generation);
-                assert!(
-                    !hew_timer_wheel_remove(wheel, live_l0.entry, live_l0.generation).is_null()
-                );
-                assert_eq!(
-                    timer_wheel_next_deadline(wheel),
-                    Some(Deadline::from_millis(start_ms + 900))
-                );
-
-                assert!(
-                    !hew_timer_wheel_remove(wheel, live_l1.entry, live_l1.generation).is_null()
-                );
-                assert_eq!(timer_wheel_next_deadline(wheel), None);
-                hew_timer_wheel_free(wheel);
-                let _ = count.get_mut();
             }
         }
 

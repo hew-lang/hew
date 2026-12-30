@@ -64,12 +64,25 @@ fn line_of(text: &str) -> usize {
 /// contains `stop`. `WHERE` in `commands` prints the innermost frame, `LOCALS`
 /// its variables, and `NEXT` steps over a line.
 fn session(stop: &str, commands: &[&str]) -> String {
+    let line = line_of(stop);
+    let stop = if DEBUGGER == "gdb" {
+        format!("break ledger.hew:{line}")
+    } else {
+        format!("breakpoint set --file ledger.hew --line {line}")
+    };
+    session_with(&["-g"], &stop, commands)
+}
+
+/// As [`session`], for a program built with `flags`, stopped by a debugger
+/// command of its own.
+fn session_with(flags: &[&str], stop: &str, commands: &[&str]) -> String {
     let dir = tempdir();
     let source = dir.path().join("ledger.hew");
     std::fs::write(&source, PROGRAM).expect("write the program");
     let program = hew_testutil::compiled_binary_path(dir.path(), "ledger");
     let build = Command::new(hew_binary())
-        .args(["build", "-g"])
+        .arg("build")
+        .args(flags)
         .arg(&source)
         .arg("-o")
         .arg(&program)
@@ -91,12 +104,7 @@ fn session(stop: &str, commands: &[&str]) -> String {
     let mut run = |command: &str| {
         debugger.args([if gdb { "-ex" } else { "-o" }, command]);
     };
-    let line = line_of(stop);
-    if gdb {
-        run(&format!("break ledger.hew:{line}"));
-    } else {
-        run(&format!("breakpoint set --file ledger.hew --line {line}"));
-    }
+    run(stop);
     run("run");
     for command in commands {
         run(match (*command, gdb) {
@@ -171,4 +179,21 @@ fn a_closure_shows_what_it_captured() {
     for local in ["moved = 105", "base = 100"] {
         assert!(transcript.contains(local), "no `{local}` in:\n{transcript}");
     }
+}
+
+/// An optimized program inlines a handler into the code that starts its turn.
+#[test]
+fn an_optimized_handler_breaks_by_name_with_its_line() {
+    let stop = if DEBUGGER == "gdb" {
+        "break Ledger.record"
+    } else {
+        "breakpoint set --name Ledger.record"
+    };
+    let transcript = session_with(&["-g", "--opt-level", "2"], stop, &["WHERE"]);
+    let lines = lines_reported(&transcript);
+    let handler = line_of("receive fn record")..=line_of("settled + before") + 1;
+    assert!(
+        lines.len() == 1 && handler.contains(&lines[0]) && transcript.contains("amount=3"),
+        "{transcript}"
+    );
 }

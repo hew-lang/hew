@@ -9,8 +9,11 @@ for inspecting actor state. Load manually with:
 Or automatically via `hew debug <file.hew>`.
 """
 
-import gdb  # type: ignore[import-untyped]
 import json
+import re
+
+import gdb  # type: ignore[import-untyped]
+import gdb.FrameDecorator  # type: ignore[import-untyped]
 
 
 # ---------------------------------------------------------------------------
@@ -88,24 +91,165 @@ class HewVecPrinter:
         return "array"
 
 
+class HewEnumPrinter:
+    """Show the variant an enum holds and that variant's fields."""
+
+    def __init__(self, val):
+        self.val = val
+        self.variant = str(val["tag"])
+        self.fields = []
+        try:
+            payload = val["payload"][self.variant]
+            self.fields = [
+                (field.name, payload[field]) for field in payload.type.fields()
+            ]
+        except gdb.error:
+            pass
+        self.positional = all(re.fullmatch(r"_\d+", name) for name, _ in self.fields)
+
+    def to_string(self):
+        return self.variant
+
+    def children(self):
+        return iter(self.fields)
+
+    def display_hint(self):
+        return "array" if self.fields and self.positional else None
+
+
+class HewMapPrinter:
+    """Show a map or set as its length and entries, in slot order."""
+
+    def __init__(self, val, name):
+        self.val = val
+        self.name = name
+
+    def to_string(self):
+        try:
+            length = int(self.val["len"]) if int(self.val) else 0
+        except gdb.error:
+            return f"<unavailable Hew {self.name}>"
+        return f"{self.name}({length})"
+
+    def children(self):
+        try:
+            slots = int(self.val["cap"]) if int(self.val) else 0
+            left = int(self.val["len"]) if slots else 0
+            entries = self.val["entries"]
+        except gdb.error:
+            return
+        for slot in range(slots):
+            if not left:
+                return
+            entry = entries[slot]
+            if str(entry["state"]) != "OCCUPIED":
+                continue
+            left -= 1
+            yield f"{slot}.key", entry["key"]
+            if self.name == "HashMap":
+                yield f"{slot}.value", entry["value"]
+
+    def display_hint(self):
+        return "map" if self.name == "HashMap" else "array"
+
+
+class HewFunctionValuePrinter:
+    """Show a function value as its type and the captures it holds."""
+
+    def __init__(self, val):
+        self.val = val
+
+    def to_string(self):
+        name = self.val.type.strip_typedefs().tag
+        try:
+            environment = int(self.val["env"])
+        except gdb.error:
+            return "<unavailable Hew function>"
+        return f"{name} @ {environment:#x}" if environment else name
+
+
+class HewScalarPrinter:
+    """Show a scalar that C has no literal for in its Hew spelling."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def to_string(self):
+        return self.text
+
+
+NANOSECONDS = {"h": 3_600_000_000_000, "m": 60_000_000_000, "s": 1_000_000_000}
+NANOSECONDS |= {"ms": 1_000_000, "us": 1_000, "ns": 1}
+
+# The Hew names of the types that an integer holds. Any other name over an
+# integer is an actor's, whose handle it is.
+INTEGERS = {
+    *(f"{sign}{width}" for sign in "iu" for width in (8, 16, 32, 64, "size")),
+    *("duration", "instant", "bool", "char"),
+}
+
+
+def duration_text(nanoseconds):
+    """The value in the largest unit that needs no more than three decimals."""
+    size = abs(nanoseconds)
+    for unit, scale in NANOSECONDS.items():
+        if size >= scale and size * 1000 % scale == 0:
+            return f"{nanoseconds / scale:.3f}".rstrip("0").rstrip(".") + unit
+    return f"{nanoseconds}ns"
+
+
+def char_text(value):
+    text = json.dumps(chr(value), ensure_ascii=False)[1:-1]
+    return "'" + text.replace('\\"', '"').replace("'", "\\'") + "'"
+
+
+def is_hew(value_type):
+    """Whether the type is one that the Hew compiler described."""
+    names = [field.name for field in value_type.fields()]
+    return names == ["tag", "payload"] and str(value_type.fields()[0].type).endswith(
+        ".Tag"
+    )
+
+
 def hew_lookup_function(val):
     """GDB pretty-printer lookup for Hew types."""
+    name = val.type.unqualified().name
     value_type = val.type.strip_typedefs()
 
     if value_type.code == gdb.TYPE_CODE_PTR:
-        tag = value_type.target().strip_typedefs().tag or ""
+        target = value_type.target().strip_typedefs()
+        tag = target.tag or ""
         if tag == "hew_string":
             return HewStringPrinter(val)
-        if tag.startswith("Vec<") and tag.endswith(".Header"):
-            return HewVecPrinter(val)
-    if value_type.tag == "bytes":
-        return HewBytesPrinter(val)
+        if tag.endswith(".Header"):
+            if tag.startswith("Vec<"):
+                return HewVecPrinter(val)
+            for table in ("HashMap", "HashSet"):
+                if tag.startswith(f"{table}<"):
+                    return HewMapPrinter(val, table)
+        if target.code == gdb.TYPE_CODE_STRUCT and is_hew(target) and int(val):
+            return HewEnumPrinter(val.dereference())
+    elif value_type.code == gdb.TYPE_CODE_STRUCT:
+        tag = value_type.tag or ""
+        if tag == "bytes":
+            return HewBytesPrinter(val)
+        if tag.startswith("fn("):
+            return HewFunctionValuePrinter(val)
+        if is_hew(value_type):
+            return HewEnumPrinter(val)
+    elif val.type.code == gdb.TYPE_CODE_TYPEDEF and name:
+        if name == "duration":
+            return HewScalarPrinter(duration_text(int(val)))
+        if name == "char" and value_type.sizeof == 4:
+            return HewScalarPrinter(char_text(int(val)))
+        if (
+            str(value_type) == "uint64_t"
+            and name not in INTEGERS
+            and is_hew_frame(gdb.selected_frame())
+        ):
+            return HewScalarPrinter(f"{name} {int(val):#x}")
 
     return None
-
-
-# Register pretty-printers
-gdb.pretty_printers.append(hew_lookup_function)
 
 
 # ---------------------------------------------------------------------------
@@ -113,41 +257,186 @@ gdb.pretty_printers.append(hew_lookup_function)
 # ---------------------------------------------------------------------------
 
 
+def source_of(frame):
+    symtab = frame.find_sal().symtab
+    return symtab.filename if symtab else ""
+
+
+def is_hew_frame(frame):
+    """Whether the frame is Hew source, not code the compiler made for it."""
+    name = frame.name() or ""
+    return source_of(frame).endswith(".hew") and not name.startswith("__hew_")
+
+
+RUNTIME_SYMBOL = re.compile(
+    r"_*(hew_|rust_|libc_start_call_main|libc_start_main|clone|start_thread$)|_start$"
+)
+
+
+def is_runtime_frame(frame):
+    """Whether the frame belongs to the runtime rather than to the program."""
+    if is_hew_frame(frame):
+        return False
+    return source_of(frame).endswith(".rs") or bool(
+        RUNTIME_SYMBOL.match(frame.name() or "_start")
+    )
+
+
+class HewFrame(gdb.FrameDecorator.FrameDecorator):
+    """Name both halves of a function that waits after the function."""
+
+    def function(self):
+        name = super().function()
+        if isinstance(name, str):
+            return name.removesuffix(".resume")
+        return name
+
+
+class HewFrameFilter:
+    """Leave the runtime's frames out of a stack that has Hew frames.
+
+    `bt -no-filters` shows every frame.
+    """
+
+    def __init__(self):
+        self.name = "hew"
+        self.enabled = True
+        self.priority = 100
+        gdb.frame_filters[self.name] = self
+
+    def filter(self, frames):
+        frames = list(frames)
+        if not any(is_hew_frame(entry.inferior_frame()) for entry in frames):
+            return iter(frames)
+        # The selected point of execution stays, whatever it belongs to.
+        shown, resumed = [], None
+        for level, entry in enumerate(frames):
+            frame = entry.inferior_frame()
+            name = frame.name() or ""
+            if level and (is_runtime_frame(frame) or name == resumed):
+                continue
+            shown.append(entry)
+            # The first half of a function that waited calls the other.
+            resumed = name.removesuffix(".resume") if ".resume" in name else None
+        return (HewFrame(entry) for entry in shown)
+
+
+def show_failing_line(event):
+    """Select the Hew line that failed when a stop is in the raise itself."""
+    if not isinstance(event, gdb.BreakpointEvent):
+        return
+    frame = gdb.newest_frame()
+    if frame.name() != "hew_fault_raise":
+        return
+    while frame is not None and not is_hew_frame(frame):
+        frame = frame.older()
+    if frame is not None:
+        frame.select()
+        gdb.execute("frame")
+
+
+def table(rows):
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    for row in rows:
+        print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+
+
+def live_actors():
+    """The runtime's own list of actors. Reading it runs code in the program."""
+    try:
+        text = gdb.parse_and_eval(
+            "((unsigned char *(*)(void)) &hew_debug_dump_actors)()"
+        )
+    except gdb.error as error:
+        raise gdb.GdbError(f"cannot read the actors: {error}")
+    if not int(text):
+        raise gdb.GdbError("cannot read the actors: the runtime is listing them")
+    return json.loads(text.string("utf-8"))
+
+
 class HewActorsCommand(gdb.Command):
-    """List active Hew actors.
+    """List the program's actors: state, handler, wait and mailbox.
 
     Usage: hew-actors
-
-    Searches the runtime's actor registry (if debug symbols are available)
-    and lists actor IDs, types, and mailbox sizes.
     """
 
     def __init__(self):
         super().__init__("hew-actors", gdb.COMMAND_DATA, gdb.COMPLETE_NONE)
 
     def invoke(self, arg, from_tty):
-        # Try to find the runtime's global actor count
-        try:
-            count_sym = gdb.parse_and_eval("hew_runtime_actor_count")
-            print(f"Active actors: {count_sym}")
-        except gdb.error:
-            print("Actor introspection requires runtime debug symbols.")
-            print("The runtime was likely built in release mode.")
-            print()
-            print("Tip: You can still debug your Hew program:")
-            print("  - Set breakpoints on your functions: (gdb) break main")
-            print("  - Break on actor dispatch: (gdb) break hew_actor_send")
-            print("  - Break on actor creation: (gdb) break hew_actor_spawn")
+        rows = [("ID", "ACTOR", "STATE", "HANDLER", "WAITING ON", "MAILBOX", "HANDLED")]
+        for actor in live_actors():
+            activity = actor.get("activity") or {}
+            capacity = actor.get("mailbox", {}).get("capacity")
+            depth = actor.get("mbox_depth", "0")
+            waits = [str(wait) for wait in activity.get("waiting_for") or []]
+            rows.append(
+                (
+                    actor["id"],
+                    actor.get("actor_type") or "-",
+                    actor.get("state") or "-",
+                    activity.get("handler") or "-",
+                    ", ".join(filter(None, [activity.get("wait"), *waits])) or "-",
+                    f"{depth}/{capacity}" if capacity else depth,
+                    actor.get("msgs", "-"),
+                )
+            )
+        table(rows)
+
+
+def hew_functions(pattern):
+    """The (file, line, name) of each Hew function whose name has `pattern`."""
+    listing = gdb.execute(f"info functions -q -n {pattern}", to_string=True)
+    found, file = [], ""
+    for line in listing.splitlines():
+        if line.startswith("File "):
+            file = line[len("File ") :].rstrip(":")
+        elif file.endswith(".hew"):
+            match = re.match(r"(\d+):\s+(?:static )?void (.+?)\(.*\);$", line)
+            if match:
+                found.append((file, match[1], match[2]))
+    return found
+
+
+def break_on(functions, wanted):
+    if not functions:
+        raise gdb.GdbError(f"no Hew function matches `{wanted}`")
+    # gdb can't look up a name with type arguments. All the forms of a generic
+    # function share its declaration line, so that line stands for them.
+    places = [
+        f"{file}:{line}" if "<" in name else f"-source {file} -function {name}"
+        for file, line, name in functions
+        if not name.endswith(".resume")
+    ]
+    for place in dict.fromkeys(places):
+        gdb.execute(f"break {place}")
+
+
+class HewBreakCommand(gdb.Command):
+    """Break on a Hew function, in every form the compiler made of it.
+
+    Usage: hew-break NAME
+
+    NAME is a function (`area`), a method or handler (`Ledger.record`), or
+    its last part (`record`).
+    """
+
+    def __init__(self):
+        super().__init__("hew-break", gdb.COMMAND_BREAKPOINTS, gdb.COMPLETE_SYMBOL)
+
+    def invoke(self, arg, from_tty):
+        name = arg.strip()
+        if not name:
+            raise gdb.GdbError("usage: hew-break NAME")
+        whole = re.compile(rf"(.+\.)?{re.escape(name)}(<.*>)?")
+        found = hew_functions(re.escape(name.split("<")[0]))
+        break_on([entry for entry in found if whole.fullmatch(entry[2])], name)
 
 
 class HewBreakReceiveCommand(gdb.Command):
-    """Set a breakpoint on a Hew receive handler.
+    """Break on one of an actor's functions, or on all of them.
 
-    Usage: hew-break-receive <actor_name> <method_name>
-
-    Sets a breakpoint on the generated dispatch function for the given
-    actor and receive method. The function name follows the pattern:
-    <actor_name>_dispatch or <actor_name>_receive_<method_name>.
+    Usage: hew-break-receive ACTOR [HANDLER]
     """
 
     def __init__(self):
@@ -156,77 +445,38 @@ class HewBreakReceiveCommand(gdb.Command):
         )
 
     def invoke(self, arg, from_tty):
-        args = arg.split()
-        if len(args) < 1:
-            print("Usage: hew-break-receive <actor_name> [method_name]")
-            return
-
-        actor = args[0]
-        if len(args) >= 2:
-            method = args[1]
-            # Try the generated function name pattern
-            patterns = [
-                f"{actor}_receive_{method}",
-                f"{actor}_{method}",
-                f"{actor}_dispatch",
-            ]
-        else:
-            patterns = [f"{actor}_dispatch"]
-
-        for pattern in patterns:
-            try:
-                gdb.execute(f"break {pattern}", to_string=True)
-                print(f"Breakpoint set on {pattern}")
-                return
-            except gdb.error:
-                continue
-
-        print(f"Could not find dispatch function for actor '{actor}'.")
-        print("Try: (gdb) info functions .*dispatch.*")
+        parts = arg.replace(".", " ").split()
+        if len(parts) not in (1, 2):
+            raise gdb.GdbError("usage: hew-break-receive ACTOR [HANDLER]")
+        actor = re.escape(parts[0])
+        handler = re.escape(parts[1]) if len(parts) == 2 else r"\w+"
+        whole = re.compile(rf"(.+\.)?{actor}(<.*>)?\.{handler}(<.*>)?")
+        found = hew_functions(actor)
+        break_on(
+            [entry for entry in found if whole.fullmatch(entry[2])], ".".join(parts)
+        )
 
 
 class HewBacktraceCommand(gdb.Command):
-    """Show a Hew-focused backtrace, filtering out runtime internals.
+    """Show the Hew frames of the current stack with their variables.
 
-    Usage: hew-bt
+    Usage: hew-bt [LIMIT]
     """
 
     def __init__(self):
         super().__init__("hew-bt", gdb.COMMAND_STACK, gdb.COMPLETE_NONE)
 
     def invoke(self, arg, from_tty):
-        frame = gdb.newest_frame()
-        idx = 0
-        while frame is not None:
-            name = frame.name() or "<unknown>"
-            # Skip runtime internals and system frames
-            if not any(
-                skip in name
-                for skip in [
-                    "hew_runtime_",
-                    "__pthread",
-                    "_start",
-                    "__libc",
-                    "std::rt",
-                    "std::sys",
-                    "core::ops",
-                ]
-            ):
-                sal = frame.find_sal()
-                loc = ""
-                if sal.symtab:
-                    loc = f" at {sal.symtab.filename}:{sal.line}"
-                print(f"  #{idx} {name}{loc}")
-                idx += 1
-            frame = frame.older()
-
-        if idx == 0:
-            print("  (no user frames found — try 'bt' for full backtrace)")
+        gdb.execute(f"backtrace -full {arg}")
 
 
-# Register commands
-HewActorsCommand()
-HewBreakReceiveCommand()
-HewBacktraceCommand()
-
-print("Hew GDB extensions loaded. Commands: hew-actors, hew-break-receive, hew-bt")
+# A program built with `-g` names this file, so gdb may load it twice.
+if "hew" not in gdb.frame_filters:
+    gdb.pretty_printers.append(hew_lookup_function)
+    gdb.events.stop.connect(show_failing_line)
+    HewFrameFilter()
+    HewActorsCommand()
+    HewBreakCommand()
+    HewBreakReceiveCommand()
+    HewBacktraceCommand()
+    print("Hew: hew-actors, hew-break, hew-break-receive, hew-bt")

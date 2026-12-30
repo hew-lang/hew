@@ -392,6 +392,17 @@ to display managed strings and bytes, including values retained across suspensio
 hew debug myapp.hew -- arg1 arg2   # debug myapp, passing args to the program
 ```
 
+In gdb the helper shows Hew values in their own shape, leaves the runtime's
+frames out of `bt` (`bt -no-filters` shows them all), stops a failure on the Hew
+line that failed, and adds these commands:
+
+| Command                             | What it does                                                       |
+| ----------------------------------- | ------------------------------------------------------------------ |
+| `hew-break NAME`                    | Break on a function, method or handler, and every generic form     |
+| `hew-break-receive ACTOR [HANDLER]` | Break on one of an actor's functions, or on all of them            |
+| `hew-actors`                        | List the actors: state, handler, what each waits on, mailbox depth |
+| `hew-bt`                            | Show the Hew frames of the current stack with their variables      |
+
 ## Profiling and observability
 
 `hew run --profile` enables the built-in runtime profiler on the compiled

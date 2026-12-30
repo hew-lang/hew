@@ -298,7 +298,7 @@ fn retire(matches: impl Fn(HewLocalPidId) -> bool) {
     index.displaced.retain(|entry| {
         let retired = matches(entry.handle);
         if retired {
-            entry.authority.revoke();
+            entry.authority.end();
             revoked = true;
         }
         !retired
@@ -306,7 +306,7 @@ fn retire(matches: impl Fn(HewLocalPidId) -> bool) {
     index.entries.retain(|_, leases| {
         if leases.last().is_some_and(|entry| matches(entry.handle)) {
             for entry in leases {
-                entry.authority.revoke();
+                entry.authority.end();
             }
             revoked = true;
             false

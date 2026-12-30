@@ -16,6 +16,9 @@
   connections, until it returns, so it can save something at the end.
 - After a `shutdown()` in a handler, any other `main` ends quietly at the next
   new work it starts, where that work used to fail with an error.
+- A monitor or link on a named actor of another node keeps the grant it was
+  made under while it lasts, also after the handle is gone. It counts toward
+  `HEW_NODE_GRANT_LIMIT`.
 
 ### Fixed
 
@@ -72,6 +75,13 @@
   0.15.0-rc1 a loop that built and released a short `Rc` chain each turn ran
   about three times slower. Long chains still release without using native
   stack for each cell, in the same order.
+- When a connection between nodes drops and comes back, a monitor reports how
+  its target really ended. Before, it could report `MonitorLost` if the program
+  no longer held the target's handle, or if a named target had ended while the
+  connection was down.
+- An actor linked to one on another node no longer crashes when the connection
+  returns if the other actor stopped cleanly or unlinked in the meantime. If
+  the other actor crashed, the link reports that crash and not a partition.
 
 ### Removed
 

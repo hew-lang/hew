@@ -1304,10 +1304,10 @@ fn report(count: i64) {{
         output.errors
     );
     assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.message.contains("requires `unsafe")),
+        output.errors.iter().any(|error| matches!(
+            error.kind,
+            crate::error::TypeErrorKind::UnsafeOperationRequiresBlock { .. }
+        )),
         "a variadic extern call still requires unsafe: {:#?}",
         output.errors
     );

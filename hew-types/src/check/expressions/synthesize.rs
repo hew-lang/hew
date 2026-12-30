@@ -304,9 +304,10 @@ impl Checker {
                 }
                 _ => {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::CallableTypeArguments,
                         span,
-                        "explicit type arguments require a function declaration".to_string(),
+                        "remove the type arguments or apply them to a function declaration"
+                            .to_string(),
                     );
                     Ty::Error
                 }
@@ -643,11 +644,11 @@ impl Checker {
                             .as_ref()
                             .map_or(Ty::Unit, |ret| self.subst.resolve(ret));
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::OptionPropagation,
                             span,
                             format!(
                                 "`?` cannot be used in a function returning `{ret}` to propagate \
-                                 `{ty}`; absence requires an Option return"
+                                 `{ty}`. Propagating absence requires an Option return. Return an Option or handle the absence with `??` or `match`"
                             ),
                         );
                         Ty::Error
@@ -1129,12 +1130,22 @@ impl Checker {
         let container = self.subst.resolve(&container);
         let Some(payload) = container.as_option().cloned() else {
             if container != Ty::Error {
-                self.report_error(TypeErrorKind::InvalidOperation, &receiver.1,
-                    if container.as_result().is_some() {
-                        "E_OPTIONAL_CHAIN_RESULT: `?.` requires Option; propagate with `(value?).member` or recover with `handle`".to_string()
-                    } else {
-                        format!("E_OPTIONAL_CHAIN_NOT_OPTION: `?.` requires Option, found `{container}`; use `.`")
-                    });
+                let (kind, advice) = if container.as_result().is_some() {
+                    (TypeErrorKind::OptionalChainResult, "Propagate the error with `?` in a failing function or recover with `handle` before accessing the member")
+                } else {
+                    (
+                        TypeErrorKind::OptionalChainNotOption,
+                        "Use `.` for ordinary member access",
+                    )
+                };
+                self.report_error(
+                    kind,
+                    &receiver.1,
+                    format!(
+                        "`?.` requires Option, found `{}`. {advice}",
+                        container.user_facing()
+                    ),
+                );
             }
             return Ty::Error;
         };
@@ -1553,23 +1564,15 @@ impl Checker {
         module: Option<String>,
     ) -> TypeError {
         let deferred_field = binding.deferred_init();
-        let (kind, code, subject) = if deferred_field {
-            (
-                TypeErrorKind::InvalidOperation,
-                "E_ACTOR_FIELD_UNINITIALIZED",
-                "state field",
-            )
+        let (kind, subject) = if deferred_field {
+            (TypeErrorKind::ActorFieldUninitialized, "state field")
         } else {
-            (
-                TypeErrorKind::LocalUninitialized,
-                "E_LOCAL_UNINITIALIZED",
-                "local",
-            )
+            (TypeErrorKind::LocalUninitialized, "local")
         };
         let mut error = TypeError::new(
             kind,
             span.clone(),
-            format!("{code}: {subject} `{name}` is read before initialization; assign it first"),
+            format!("{subject} `{name}` is read before initialization. Assign it first"),
         );
         error.source_module = module;
         if !deferred_field {
@@ -1639,9 +1642,9 @@ impl Checker {
         let name = ident.name.as_str();
         if type_args.is_some() && self.env.lookup_ref(ident).is_some() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CallableTypeArguments,
                 span,
-                "explicit type arguments require a function declaration, not a value binding"
+                "remove the type arguments from this value binding. Only a function declaration accepts them"
                     .to_string(),
             );
             return Ty::Error;
@@ -1727,7 +1730,7 @@ impl Checker {
             ty
         } else if self.enclosing_actor_method(ident).is_some() {
             self.report_error_with_suggestions(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DirectCallRequired,
                 span,
                 format!("actor method `{name}` cannot be used as a value"),
                 vec!["call it by name from the actor's own body".to_string()],
@@ -1937,7 +1940,7 @@ impl Checker {
             self.report_error(
                 TypeErrorKind::NotIndexable,
                 span,
-                "a children set has no index; spawn a member and keep its handle".into(),
+                "a children set has no index. Use `spawn` on the set to start a member and get its handle".into(),
             );
             return Ty::Error;
         }

@@ -58,13 +58,13 @@ impl Builder {
             Item::Impl(implementation) => {
                 let mut associated = Vec::new();
                 for method in &mut implementation.methods {
-                    if implementation.trait_bound.is_some() {
+                    if let Some(bound) = &implementation.trait_bound {
                         for param in &method.params {
                             if let Some(default) = &param.default {
                                 errors.push(TypeError::new(
-                                    TypeErrorKind::InvalidOperation,
+                                    TypeErrorKind::TraitImplSignatureMismatch { trait_name: bound.path.to_string(), method_name: method.name.to_string(), detail: "default argument" },
                                     default.1.clone(),
-                                    "trait impls inherit default arguments from the trait declaration; remove this default".to_string(),
+                                    "trait impls inherit default arguments from the trait declaration. Remove this default".to_string(),
                                 ));
                             }
                         }

@@ -81,9 +81,9 @@ impl Checker {
             && matches!(&object.0, Expr::Ident(name) if self.env.lookup_ref(*name).is_some())
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::CallableTypeArguments,
                 span,
-                "explicit type arguments require a function declaration, not a value field"
+                "remove the type arguments from this value field. Only a function declaration accepts them"
                     .to_string(),
             );
             return Ty::Error;
@@ -748,10 +748,9 @@ impl Checker {
     ) -> Ty {
         if arms.is_empty() && timeout.is_none() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::SelectArm,
                 span,
-                "a `select` needs at least one arm: a source arm \
-                 (`name from source => body`), or an `after` timer arm"
+                "add at least one source arm or an `after` timer arm to the empty `select`"
                     .to_string(),
             );
             return Ty::Error;
@@ -2134,11 +2133,11 @@ impl Checker {
                 })
             {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::ActorFieldDeferred,
                     &key_span,
                     format!(
-                        "E_ACTOR_FIELD_DEFERRED: state field `{field_name}` of actor \
-                         `{actor_name}` is initialized by `init`; remove it from the spawn \
+                        "state field `{field_name}` of actor \
+                         `{actor_name}` is initialized by `init`. Remove it from the spawn \
                          arguments"
                     ),
                 );
@@ -2488,10 +2487,10 @@ impl Checker {
                         if self.nominal_in_scope(*name).is_some() =>
                     {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::SpawnTarget,
                             &target.1,
                             format!(
-                                "`{name}` is not an actor; `spawn` starts an actor or a supervisor"
+                                "`{name}` is not an actor. Use `spawn` with an actor or supervisor declaration"
                             ),
                         );
                         return Err(());
@@ -2605,7 +2604,7 @@ impl Checker {
             }
             if empty_keys {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::SpawnTarget,
                     span,
                     "omit empty braces when spawning a module's actor or supervisor".into(),
                 );
@@ -2641,9 +2640,9 @@ impl Checker {
             .filter(|slot| slot.kind == ChildKind::Set)
         else {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::SpawnTarget,
                 &target.1,
-                "a value-qualified spawn requires a supervisor's `children` declaration".into(),
+                "to spawn a member, name a supervisor's `children` declaration".into(),
             );
             return Ty::Error;
         };
@@ -2694,9 +2693,9 @@ impl Checker {
         self.supervisor_wiring.insert(site(span), wiring);
         if !type_args.is_empty() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::SpawnTarget,
                 &target.1,
-                "a member's type arguments are fixed by the `children` declaration".into(),
+                "remove the member's type arguments. The `children` declaration fixes them".into(),
             );
         }
         let Some(definition) = self.type_defs.get(&head.id) else {
@@ -2735,7 +2734,7 @@ impl Checker {
                 .get(&name)
                 .is_some_and(|d| d.is_interface)
             {
-                self.report_error(TypeErrorKind::InvalidOperation, span, format!("cannot spawn interface `{name}`; receive it from a peer or spawn a concrete actor"));
+                self.report_error(TypeErrorKind::SpawnTarget, span, format!("cannot spawn interface `{name}`. Receive it from a peer or spawn a concrete actor"));
                 return Ty::Error;
             }
             let (kind, type_params) = match self.type_defs.get(&actor) {

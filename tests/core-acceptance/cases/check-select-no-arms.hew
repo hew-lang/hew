@@ -3,7 +3,7 @@
 // registered source.
 //
 // Harness verb: hew check (must fail)
-// Expected diagnostic substring: "needs at least one arm: a source arm"
+// Expected code is E_SELECT_ARM.
 actor Driver {
     #[on(start)]
     fn start() {

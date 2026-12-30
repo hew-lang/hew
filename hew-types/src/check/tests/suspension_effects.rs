@@ -1454,7 +1454,7 @@ fn dyn_filler_keeps_suspending_cleanup_in_a_generic_erasure() {
         let output = check_source(&source);
         assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
         let error = &output.errors[0];
-        assert!(error.message.contains("E_DYN_SLOT_SUSPENDS"), "{error:?}");
+        assert!(error.kind == crate::error::TypeErrorKind::DynSlotSuspends, "{error:?}");
         let rejected = &source[error.span.clone()];
         assert!(rejected.contains("Ticket { output: .None }"), "{rejected}: {error:?}");
     }
@@ -1509,19 +1509,14 @@ fn a_suspending_impl_cannot_fill_a_plain_dyn_slot() {
     );
     let output = check_source(&suspending_impl);
     let start = suspending_impl.rfind("Clock { n: 1 }").unwrap();
-    assert_eq!(
-        output
-            .errors
-            .iter()
-            .map(|error| (error.span.clone(), error.message.as_str()))
-            .collect::<Vec<_>>(),
-        vec![(
-            start..start + "Clock { n: 1 }".len(),
-            "E_DYN_SLOT_SUSPENDS: function `Clock::tick` suspends via \
-             `sleep(...)`, so it cannot fill `Ticker::tick` in `dyn Ticker`; that trait method \
-             never suspends unless it is declared `fn[suspends]`"
-        )]
-    );
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(error.kind, crate::error::TypeErrorKind::DynSlotSuspends);
+    assert_eq!(error.span, start..start + "Clock { n: 1 }".len());
+    for detail in ["Clock::tick", "sleep", "Ticker::tick", "fn[suspends]"] {
+        assert!(error.message.contains(detail), "{error:?}");
+    }
 
     // Declared `fn[suspends]`, the slot admits the impl; only the deferred
     // dispatch is refused.
@@ -2028,7 +2023,10 @@ fn dyn_iterator_observes_the_actual_generator() {
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     let error = &output.errors[0];
     assert_eq!(&source[error.span.clone()], "values(waits)");
-    assert!(error.message.contains("E_DYN_SLOT_SUSPENDS"), "{error:?}");
+    assert!(
+        error.kind == crate::error::TypeErrorKind::DynSlotSuspends,
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -2092,6 +2090,15 @@ fn publication_filter_requires_a_sendable_synchronous_predicate() {
 }
 
 #[test]
+fn lookup_requires_an_explicit_actor_type() {
+    let output = check_source(r#"fn main() { let _ = Node.lookup("x"); }"#);
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(error.kind, crate::error::TypeErrorKind::ActorRequired);
+}
+
+#[test]
 fn retired_naming_calls_use_ordinary_name_resolution() {
     for (call, diagnostic) in [
         (
@@ -2103,7 +2110,6 @@ fn retired_naming_calls_use_ordinary_name_resolution() {
             "no associated function `unregister`",
         ),
         (r#"whereis<Worker>("x")"#, "undefined function"),
-        (r#"Node.lookup("x")"#, "Node.lookup<A>"),
     ] {
         let source = format!("actor Worker {{ receive fn ping() {{}} }} fn main() {{ let w = spawn Worker; let _ = {call}; }}");
         let output = check_source(&source);
@@ -2162,7 +2168,7 @@ fn trait_default_suspension_witness_names_waiting_call() {
     let output = check_source(direct_sleep);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert!(
-        output.errors[0].message.contains("E_DYN_SLOT_SUSPENDS")
+        output.errors[0].kind == crate::error::TypeErrorKind::DynSlotSuspends
             && output.errors[0].message.contains("sleep")
             && !output.errors[0].message.contains("the trait default"),
         "{:?}",
@@ -2183,13 +2189,11 @@ fn trait_default_suspension_witness_names_waiting_call() {
     ";
     let output = check_source(via_slot_method);
     assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.message.contains("E_DYN_SLOT_SUSPENDS")
-                && error.message.contains("scaled")
-                && error.message.contains("area")
-                && !error.message.contains("the trait default")),
+        output.errors.iter().any(|error| error.kind
+            == crate::error::TypeErrorKind::DynSlotSuspends
+            && error.message.contains("scaled")
+            && error.message.contains("area")
+            && !error.message.contains("the trait default")),
         "{:?}",
         output.errors
     );

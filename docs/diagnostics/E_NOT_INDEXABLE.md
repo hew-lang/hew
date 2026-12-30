@@ -4,7 +4,8 @@
 
 Indexing works on arrays, `Vec`, tuples (with a constant index) and types
 that implement `Index`. Maps are read with `.get(key)` because a key may be
-missing.
+missing. A supervisor's `children` set has no index. Start a member
+with `spawn` on the set and keep the handle that it returns.
 
 ## Example
 

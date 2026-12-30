@@ -13,21 +13,21 @@ line = 17
 column = 12
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 33
 column = 9
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 34
 column = 17
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 40
 column = 21
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_ACTOR_REQUIRED"
 line = 51
 column = 20

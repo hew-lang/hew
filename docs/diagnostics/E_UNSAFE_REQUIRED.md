@@ -7,6 +7,10 @@ Reading through a raw pointer such as `*mut u8` can touch freed or invalid
 memory. Hew allows it only inside `unsafe { ... }`, where the program takes
 responsibility for the pointer being valid.
 
+Using an external function can also require an `unsafe` block, even when
+taking its value. Check the foreign function's requirements before
+wrapping the use in `unsafe`.
+
 ## Example
 
 ```hew,compile_fail

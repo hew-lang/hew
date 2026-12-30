@@ -1,6 +1,14 @@
 # E_ACTOR_REQUIRED
 
-A delivery view or peer service needs an actor.
+This operation needs an actor.
+
+Pass the handle of a concrete actor to `link`, `unlink`, `monitor` or
+`Node.publish`. To observe an actor in a supervision tree, pass the
+actor's child role. To wait for the tree to stop, use `stopped`. Supply
+the actor type in angle brackets when calling `Node.lookup`.
+
+When storing an actor operation as a function value, choose a concrete
+actor parameter type or wrap the call in a closure.
 
 The target of `mailbox` or `policy` must address an actor. For a peer
 service, export an actor handle or request an actor or interface type

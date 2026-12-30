@@ -11,9 +11,11 @@ use crate::error::ActorMethodRefusal;
 pub fn retired_builtin_call(name: &str) -> Option<&'static str> {
     match name {
         "supervisor_stop" => {
-            Some("use `stop(supervisor)`; call `stopped(supervisor)` when release must be awaited")
+            Some("use `stop(supervisor)`. Call `stopped(supervisor)` when release must be awaited")
         }
-        "close" => Some("use `stop(actor)` for actor shutdown, or `value.close()` for a resource"),
+        "close" => {
+            Some("use `stop(actor)` for actor shutdown, or call the resource's close method")
+        }
         "closed" => Some("use `stopped(actor)` to await actor release"),
         "supervisor_child" => Some("access the declared child role, such as `supervisor.worker`"),
         _ => None,
@@ -110,7 +112,7 @@ pub(super) struct VariantConstructor {
 /// report.
 pub(super) fn supervisor_observation_error(ty: &Ty, callee: &str, span: Span) -> TypeError {
     let mut error = TypeError::new(
-        TypeErrorKind::InvalidOperation,
+        TypeErrorKind::ActorRequired,
         span,
         format!(
             "`{callee}` takes an actor, and `{}` is a supervisor",
@@ -619,9 +621,9 @@ impl Checker {
         if let Some(type_args) = type_args {
             let at = type_args.first().map_or(span, |arg| &arg.1);
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ShutdownArgument,
                 at,
-                "`shutdown` takes no type arguments".to_string(),
+                "`shutdown` takes no type arguments. Remove the type arguments".to_string(),
             );
             refused = true;
         }
@@ -748,7 +750,7 @@ impl Checker {
             return;
         }
         self.report_error_with_suggestions(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::LinkPartition,
             arg_span,
             "`link` takes its partition choice as `on_partition:` naming a `LinkPartition` \
              variant"
@@ -1910,7 +1912,7 @@ impl Checker {
             .and_then(|name| retired_builtin_call(name).map(|replacement| (name, replacement)))
         {
             self.report_error_with_suggestions(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::RetiredActorBuiltin,
                 span,
                 format!("`{name}` was replaced by declared actor lifecycle and child operations"),
                 vec![replacement.to_string()],
@@ -1925,8 +1927,8 @@ impl Checker {
         ) && self.checking_declaration.is_some()
             && self.checking_declaration == self.entry_function()
         {
-            self.report_error(TypeErrorKind::InvalidOperation, span,
-                "E_ACTOR_CONTEXT_REQUIRED: actor observation requires an actor context; main cannot receive actor notifications".to_string());
+            self.report_error(TypeErrorKind::ActorContextRequired, span,
+                "actor observation requires an actor context. Move the observation into an actor handler because `main` cannot receive notifications".to_string());
             return;
         }
         if let CallTarget::User(declaration) | CallTarget::ImplMethod(declaration) = target {
@@ -2761,9 +2763,9 @@ impl Checker {
             && self.checking_declaration == self.entry_function()
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ActorContextRequired,
                 span,
-                format!("E_ACTOR_CONTEXT_REQUIRED: `{func_name}` requires an actor context; main cannot receive actor notifications"),
+                format!("`{func_name}` requires an actor context. Move the observation into an actor handler because `main` cannot receive notifications"),
             );
             // The arguments are still ordinary uses of their bindings.
             for arg in args {
@@ -3142,10 +3144,12 @@ impl Checker {
             ) {
                 if type_args.is_none() {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::ActorRequired,
                         span,
-                        "Node.lookup requires an actor type. Use Node.lookup<A>(name)".to_string(),
+                        "`Node.lookup` requires an actor type. Supply the actor type in angle brackets after `lookup`".to_string(),
                     );
+                    // No actor type can be inferred for the binding of this failed call.
+                    return Ty::Error;
                 }
                 self.check_lookup_type(&applied_sig.return_type, span);
             }
@@ -3514,10 +3518,10 @@ impl Checker {
         if operand.allows_view {
             return (!ty.addresses_local_actor()).then(|| {
                 TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::ActorRequired,
                     span,
                     format!(
-                        "`{}` expects an actor value, found `{}`",
+                        "`{}` expects an actor value, found `{}`. Pass an actor handle or a delivery view",
                         operand.callee,
                         ty.user_facing()
                     ),
@@ -3526,23 +3530,29 @@ impl Checker {
         }
         if ty.as_local_actor_ref().is_none() {
             return Some(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ActorRequired,
                 span,
                 format!(
-                    "`{}` expects an actor handle; `{}` is not one",
+                    "`{}` expects an actor handle, found `{}`. {}",
                     operand.callee,
-                    ty.user_facing()
+                    ty.user_facing(),
+                    if operand.callee == "Node.lookup" {
+                        "Supply an actor type as the type argument"
+                    } else {
+                        "Pass the handle of a concrete actor"
+                    }
                 ),
             ));
         }
         if matches!(operand.callee, "Node.publish" | "Node.lookup") && self.is_supervisor_handle(ty)
         {
             return Some(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ActorRequired,
                 span,
                 format!(
-                    "`{}` expects an actor handle, found a supervisor",
-                    operand.callee
+                    "`{}` expects an actor handle, found supervisor `{}`. Use a concrete actor",
+                    operand.callee,
+                    ty.user_facing()
                 ),
             ));
         }
@@ -3821,10 +3831,10 @@ impl Checker {
         // its caller cannot be called through one.
         if !matches!(self.subst.resolve(&reply_ty), Ty::Unit) {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::MailboxReply,
                 span,
                 "this lambda actor returns a value, so it cannot be called through a \
-                 mailbox view, which only submits; call the handle to wait for the reply, \
+                 mailbox view, which only submits. Call the handle to wait for the reply, \
                  or `fork` the call to run it concurrently"
                     .to_string(),
             );
@@ -3880,11 +3890,9 @@ impl Checker {
         let (operand, operand_span) = match expr {
             Expr::Await(inner) => {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::SelectArm,
                     span,
-                    "a select arm source never writes `await` - the `select` is \
-                     what waits; delete `await`"
-                        .to_string(),
+                    "remove `await` from the arm source. The `select` waits for it".to_string(),
                 );
                 (&inner.0, &inner.1)
             }
@@ -3894,8 +3902,16 @@ impl Checker {
         self.suspension_operands.insert(key.clone());
         // Synthesize the operand without executing the ordinary await's
         // ownership transition. Select prepares every handle before choosing.
+        let errors_before = self.errors.len();
         let ty = self.synthesize(operand, operand_span);
+        // A receiver or argument already refused during evaluation cannot
+        // be borrowed again when preparing this call for selection.
         if ty == Ty::Error
+            || self
+                .errors
+                .iter()
+                .skip(errors_before)
+                .any(|error| error.kind == TypeErrorKind::SelectBorrow)
             || self.refuse_concurrent_actor_method(operand_span, ActorMethodRefusal::Select)
         {
             return (Ty::Error, None);
@@ -4081,11 +4097,9 @@ impl Checker {
             return (ty, Some(CheckedSelectSource::Call { call: key }));
         }
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::SelectArm,
             span,
-            "a select arm source is a task, an actor call, or a stream \
-             receive: `name from source => body`"
-                .to_string(),
+            format!("a `select` arm cannot wait on this `{}` expression. Use a task, a function or actor call, or a stream receive", ty.user_facing()),
         );
         (Ty::Error, None)
     }

@@ -1204,9 +1204,9 @@ fn register() {
             check_native("fn monitor_discovery(location: Location) { let _ = monitor(location); }");
         assert!(
             output.errors.iter().any(|error| {
-                error.kind == TypeErrorKind::InvalidOperation
+                error.kind == TypeErrorKind::ActorRequired
                     && error.message.contains("`monitor` expects an actor handle")
-                    && error.message.contains("`Location` is not one")
+                    && error.message.contains("`Location`")
             }),
             "discovery metadata must not grant actor lifecycle authority: {:?}",
             output.errors

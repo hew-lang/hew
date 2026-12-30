@@ -17,11 +17,11 @@ line = 21
 column = 13
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_OPTION_PROPAGATION"
 line = 29
 column = 13
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NESTED_RESULT"
 line = 35
 column = 9

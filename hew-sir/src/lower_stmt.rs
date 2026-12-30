@@ -871,7 +871,9 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         // A field of a temporary leaves its owner, which is released here.
-        let value = if names_field {
+        let value = if names_field && self.ty(&expr.ty) == ResolvedTy::Unit {
+            self.lower_owned_transfer(expr, OwnedBindingUse::Copy)?
+        } else if names_field {
             lower_initial_value_transfer(self, expr, "discarded projection", OwnedBindingUse::Copy)?
         } else {
             self.lower_expr(expr)?

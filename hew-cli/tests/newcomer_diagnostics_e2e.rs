@@ -11,6 +11,7 @@
 
 mod support;
 
+use hew_compile::{FrontendOptions, SourceAnalysisBatch};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -19,40 +20,56 @@ use support::{hew_binary, repo_root, strip_ansi};
 
 const FIXTURES: &str = "hew-cli/tests/fixtures/newcomer_diagnostics";
 
-fn rendered_check(relative: &Path) -> String {
-    rendered_check_with_status(relative, 1)
-}
-
-fn rendered_check_with_status(relative: &Path, status: i32) -> String {
-    let output = Command::new(hew_binary())
-        .args(["check", relative.to_str().expect("fixture path is UTF-8")])
-        .env("NO_COLOR", "1")
-        .current_dir(repo_root())
-        .output()
-        .expect("hew check must run");
-    assert_eq!(
-        output.status.code(),
-        Some(status),
-        "unexpected check status for {}:\n{}",
-        relative.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    // Diagnostics name the file as it was written on the command line; the
-    // snapshot spells it with `/` separators on every host.
-    let written = relative.display().to_string();
-    strip_ansi(&String::from_utf8_lossy(&output.stderr))
-        .replace(&written, &written.replace('\\', "/"))
+fn checker() -> impl FnMut(&str, &str, i32) -> String {
+    let mut batch = SourceAnalysisBatch::new(FrontendOptions {
+        module_search_paths: Some(vec![repo_root().to_owned()]),
+        ..FrontendOptions::default()
+    });
+    move |source, label, status| {
+        let checked = hew_cli::check_source_for_diagnostics(&mut batch, source, label);
+        assert_eq!(checked.exit_code, status, "{label}: {}", checked.text);
+        strip_ansi(&checked.text)
+    }
 }
 
 /// Compare one fixture with its snapshot, or rewrite the snapshot.
-fn snapshot_mismatch(source: &Path, bless: bool) -> Option<String> {
+fn snapshot_mismatch(
+    check: &mut impl FnMut(&str, &str, i32) -> String,
+    source: &Path,
+    bless: bool,
+) -> Option<String> {
     let relative = source
         .strip_prefix(repo_root())
         .expect("fixture lies under the repository");
     let warning = relative
         .parent()
         .is_some_and(|parent| parent.ends_with("warn"));
-    let actual = rendered_check_with_status(relative, i32::from(!warning));
+    // The success line and the repair count belong to the command. Parse
+    // errors and the missing spawn have repairs against the physical file.
+    // Record new snapshots from the command as well.
+    let parse_error = relative.parent().is_some_and(|dir| dir.ends_with("reject"));
+    let actual = if bless || warning || parse_error || relative.ends_with("actor_without_spawn.hew")
+    {
+        let output = Command::new(hew_binary())
+            .arg("check")
+            .arg(relative)
+            .env("NO_COLOR", "1")
+            .current_dir(repo_root())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!warning)),
+            "{}",
+            support::describe_output(&output)
+        );
+        let label = relative.to_str().unwrap();
+        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+            .replace(label, &label.replace('\\', "/"))
+    } else {
+        let label = relative.to_str().unwrap().replace('\\', "/");
+        check(&fs::read_to_string(source).unwrap(), &label, 1)
+    };
     let snapshot = source.with_extension("stderr");
     if bless {
         fs::write(&snapshot, &actual).expect("write snapshot");
@@ -86,24 +103,18 @@ fn newcomer_diagnostics_match_their_snapshots() {
     sources.sort();
     assert!(!sources.is_empty(), "no fixtures in {FIXTURES}");
 
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let mismatches: Vec<String> = std::thread::scope(|scope| {
-        let running: Vec<_> = sources
-            .chunks(sources.len().div_ceil(workers))
-            .map(|sources| {
-                scope.spawn(move || {
-                    sources
-                        .iter()
-                        .filter_map(|source| snapshot_mismatch(source, bless))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        running
-            .into_iter()
-            .flat_map(|worker| worker.join().expect("snapshot worker"))
-            .collect()
-    });
+    let mismatches = std::thread::Builder::new()
+        .stack_size(hew_compile::COMPILER_STACK_SIZE)
+        .spawn(move || {
+            let mut check = checker();
+            sources
+                .iter()
+                .filter_map(|source| snapshot_mismatch(&mut check, source, bless))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+        .join()
+        .unwrap();
     assert!(
         mismatches.is_empty(),
         "diagnostic snapshots differ (rerun with HEW_BLESS_DIAGNOSTICS=1 to accept):\n\n{}",
@@ -116,17 +127,16 @@ fn newcomer_diagnostics_match_their_snapshots() {
 /// Named lookup is a prelude operation and leaves that import unused.
 #[test]
 fn runtime_bound_method_call_uses_its_import() {
-    let dir = support::tempdir();
-    let source = dir.path().join("reader.hew");
+    let mut check = checker();
+    let label = "reader.hew";
     for (call, unused) in [
         ("let _reader = peer.receive_service<Reader>();", false),
         ("peer.close();", false),
         (r#"let _reader = Node.lookup<Reader>("reader");"#, true),
         ("", true),
     ] {
-        fs::write(
-            &source,
-            format!(
+        let stderr = check(
+            &format!(
                 r#"import std.net as transport;
                  interface Reader {{ receive fn read() -> i64; }}
                  fn main() {{
@@ -135,35 +145,26 @@ fn runtime_bound_method_call_uses_its_import() {
                      {call}
                  }}"#
             ),
-        )
-        .unwrap();
-        let output = Command::new(hew_binary())
-            .arg("check")
-            .arg(&source)
-            .env("NO_COLOR", "1")
-            .current_dir(repo_root())
-            .output()
-            .expect("hew check must run");
-        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-        assert!(output.status.success(), "{stderr}");
+            label,
+            0,
+        );
         assert_eq!(stderr.contains("unused import"), unused, "{call}: {stderr}");
     }
 }
 
 #[test]
 fn service_acquire_is_an_unknown_function() {
-    let dir = support::tempdir();
-    let source = dir.path().join("reader.hew");
-    fs::write(
-        &source,
+    let mut check = checker();
+    let label = "reader.hew";
+    let diagnostic = check(
         r#"import std.net.service;
            interface Reader { receive fn read() -> i64; }
            fn main() {
                let _reader = service.acquire<Reader>("reader");
            }"#,
-    )
-    .unwrap();
-    let diagnostic = rendered_check(&source);
+        label,
+        1,
+    );
     assert!(
         diagnostic.contains("acquire")
             && (diagnostic.contains("undefined function") || diagnostic.contains("no function")),
@@ -173,10 +174,9 @@ fn service_acquire_is_an_unknown_function() {
 
 #[test]
 fn literal_braces_and_corrected_calls_check_cleanly() {
-    let dir = support::tempdir();
-    let source = dir.path().join("print.hew");
-    fs::write(
-        &source,
+    let mut check = checker();
+    let label = "print.hew";
+    let diagnostic = check(
         r#"import std.math;
         fn answer() -> i64 { 42 }
         fn show(value: i64) { println(value); }
@@ -192,16 +192,16 @@ fn literal_braces_and_corrected_calls_check_cleanly() {
             let callback: fn() -> i64 = answer;
             println(callback());
         }"#,
-    )
-    .unwrap();
-    let diagnostic = rendered_check_with_status(&source, 0);
+        label,
+        0,
+    );
     assert!(!diagnostic.contains("warning"), "{diagnostic}");
 }
 
 #[test]
 fn print_help_covers_all_slots_and_the_suggested_call_checks() {
-    let dir = support::tempdir();
-    let source = dir.path().join("print.hew");
+    let mut check = checker();
+    let label = "print.hew";
     for (bindings, call, correction, status, hints) in [
         (
             r#"let s = "a"; let n = 3;"#,
@@ -226,25 +226,22 @@ fn print_help_covers_all_slots_and_the_suggested_call_checks() {
         ),
     ] {
         let program = |line: &str| format!("fn main() {{ {bindings} {line}; }}");
-        fs::write(&source, program(call)).unwrap();
-        let diagnostic = rendered_check_with_status(&source, status);
+        let diagnostic = check(&program(call), label, status);
         assert_eq!(
             diagnostic.matches(correction).count(),
             hints,
             "{diagnostic}"
         );
-        fs::write(&source, program(correction)).unwrap();
-        let corrected = rendered_check_with_status(&source, 0);
+        let corrected = check(&program(correction), label, 0);
         assert!(!corrected.contains("warning"), "{corrected}");
     }
 }
 
 #[test]
 fn print_help_needs_a_valid_interpolation_or_call() {
-    let dir = support::tempdir();
-    let source = dir.path().join("print.hew");
-    fs::write(
-        &source,
+    let mut check = checker();
+    let label = "print.hew";
+    let diagnostic = check(
         r#"fn number() -> i64 { 3 }
         fn twice(x: i64) -> i64 { x * 2 }
         fn main() {
@@ -266,9 +263,9 @@ fn print_help_needs_a_valid_interpolation_or_call() {
             let _text: string = twice;
             let _wrong: bool = number;
         }"#,
-    )
-    .unwrap();
-    let diagnostic = rendered_check(&source);
+        label,
+        1,
+    );
     assert!(!diagnostic.contains("println(f\""), "{diagnostic}");
     assert!(!diagnostic.contains("twice()"), "{diagnostic}");
     assert!(
@@ -285,8 +282,8 @@ fn print_help_needs_a_valid_interpolation_or_call() {
 
 #[test]
 fn independent_errors_on_one_line_survive() {
-    let dir = support::tempdir();
-    let source = dir.path().join("separate.hew");
+    let mut check = checker();
+    let label = "separate.hew";
     for (body, first, second) in [
         (
             "yield 1; let _n: i64 = false;",
@@ -304,12 +301,11 @@ fn independent_errors_on_one_line_survive() {
             "E_TYPE_ANNOTATION_NEEDED",
         ),
     ] {
-        fs::write(
-            &source,
-            format!("fn takes_number(x: i64) -> i64 {{ x }} fn main() {{ {body} }}"),
-        )
-        .unwrap();
-        let diagnostic = rendered_check(&source);
+        let diagnostic = check(
+            &format!("fn takes_number(x: i64) -> i64 {{ x }} fn main() {{ {body} }}"),
+            label,
+            1,
+        );
         assert_eq!(diagnostic.matches("error[").count(), 2, "{diagnostic}");
         assert!(
             diagnostic.contains(first) && diagnostic.contains(second),
@@ -320,18 +316,17 @@ fn independent_errors_on_one_line_survive() {
 
 #[test]
 fn uncalled_function_help_follows_the_operand() {
-    let dir = support::tempdir();
-    let source = dir.path().join("operand.hew");
-    fs::write(
-        &source,
+    let mut check = checker();
+    let label = "operand.hew";
+    let diagnostic = check(
         r#"fn count() -> i64 { 2 }
         fn main() {
             println(f"count = {count}");
             println(2 + count);
         }"#,
-    )
-    .unwrap();
-    let diagnostic = rendered_check(&source);
+        label,
+        1,
+    );
     assert_eq!(diagnostic.matches("error[").count(), 2, "{diagnostic}");
     assert_eq!(
         diagnostic

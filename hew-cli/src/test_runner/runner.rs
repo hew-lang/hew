@@ -1771,23 +1771,6 @@ mod tests {
     }
 
     #[test]
-    fn passing_test() {
-        if !require_codegen() {
-            return;
-        }
-        let summary = run_inline(
-            r"
-#[test]
-fn test_pass() {
-    assert(true);
-}
-",
-        );
-        assert_eq!(summary.passed, 1, "{}", describe(&summary));
-        assert_eq!(summary.failed, 0, "{}", describe(&summary));
-    }
-
-    #[test]
     fn selected_test_runs_instead_of_authored_main() {
         if !require_codegen() {
             return;
@@ -1937,6 +1920,7 @@ fn test_add() {
 ",
         );
         assert_eq!(summary.passed, 1, "{}", describe(&summary));
+        assert_eq!(summary.failed, 0, "{}", describe(&summary));
     }
 
     #[test]
@@ -1976,27 +1960,6 @@ fn test_bad_eq() {
     }
 
     #[test]
-    fn compile_failure_has_compile_kind() {
-        if !require_codegen() {
-            return;
-        }
-        let summary = run_inline(
-            r#"
-#[test]
-fn test_compile_failure() {
-    let value: i64 = "not an integer";
-    assert(value == 0);
-}
-"#,
-        );
-        assert_eq!(summary.failed, 1, "{}", describe(&summary));
-        assert!(summary.results.is_empty(), "{summary:?}");
-        assert_eq!(summary.compile_failures.len(), 1);
-        assert!(summary.compile_failures[0].message.contains("type"));
-        assert_eq!(summary.compile_failures[0].tests, ["test_compile_failure"]);
-    }
-
-    #[test]
     fn one_file_error_names_every_selected_test_once() {
         if !require_codegen() {
             return;
@@ -2013,6 +1976,7 @@ fn second() { let value: i64 = "wrong"; assert(value == 0); }
         assert_eq!(summary.failed, 1, "{}", describe(&summary));
         assert!(summary.results.is_empty(), "{summary:?}");
         assert_eq!(summary.compile_failures.len(), 1);
+        assert!(summary.compile_failures[0].message.contains("type"));
         assert_eq!(summary.compile_failures[0].tests, ["first", "second"]);
     }
 

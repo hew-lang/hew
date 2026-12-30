@@ -271,6 +271,8 @@ const RULES: &[Rule] = &[
     rule("licenses/", &[], Tests::None),
     rule("installers/", &[], Tests::None),
     rule("tools/downstream/", &[], Tests::None),
+    // The nightly race run builds from these.
+    rule("tools/race-std/", &[], Tests::None),
     rule(".devcontainer/", &[], Tests::None),
     rule(".dockerignore", &[], Tests::None),
     rule(".gitattributes", &[], Tests::None),

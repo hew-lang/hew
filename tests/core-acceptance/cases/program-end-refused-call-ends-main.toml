@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-refused-call-ends-main"
+intent = "A shutdown request ends a main that keeps calling its actors, quietly."
+source = "cases/program-end-refused-call-ends-main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "1\n2\n3\nmain cleaned up\nupload finished\ncounter stopped at 3\n"
+exit = 0
+reports = ""

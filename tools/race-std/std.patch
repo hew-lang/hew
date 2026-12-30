@@ -1,0 +1,552 @@
+--- a/core/src/sync/atomic.rs
++++ b/core/src/sync/atomic.rs
+@@ -4305,10 +4305,32 @@
+     }
+ }
+ 
++/// What Hew's race run does before each atomic write: perhaps let other threads
++/// run. `std` sets it before the program starts.
++#[unstable(feature = "core_intrinsics", issue = "none")]
++#[doc(hidden)]
++pub static mut HEW_BEFORE_WRITE: Option<fn()> = None;
++
++#[inline(always)]
++#[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
++const fn hew_before_write() {
++    crate::intrinsics::const_eval_select!(
++        @capture {} -> ():
++        if const {
++        } else {
++            // SAFETY: nothing writes it once a second thread can run.
++            if let Some(pause) = unsafe { HEW_BEFORE_WRITE } {
++                pause();
++            }
++        }
++    )
++}
++
+ #[inline]
+ #[cfg_attr(miri, track_caller)] // even without panics, this helps for Miri backtraces
+ #[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
+ const unsafe fn atomic_store<T: Copy, const VOLATILE: bool>(dst: *mut T, val: T, order: Ordering) {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_store`.
+     unsafe {
+         match order {
+@@ -4342,6 +4364,7 @@
+ #[cfg_attr(miri, track_caller)] // even without panics, this helps for Miri backtraces
+ #[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
+ const unsafe fn atomic_swap<T: Copy>(dst: *mut T, val: T, order: Ordering) -> T {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_swap`.
+     unsafe {
+         match order {
+@@ -4360,6 +4383,7 @@
+ #[cfg_attr(miri, track_caller)] // even without panics, this helps for Miri backtraces
+ #[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
+ const unsafe fn atomic_add<T: Copy, U: Copy>(dst: *mut T, val: U, order: Ordering) -> T {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_add`.
+     unsafe {
+         match order {
+@@ -4378,6 +4402,7 @@
+ #[cfg_attr(miri, track_caller)] // even without panics, this helps for Miri backtraces
+ #[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
+ const unsafe fn atomic_sub<T: Copy, U: Copy>(dst: *mut T, val: U, order: Ordering) -> T {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_sub`.
+     unsafe {
+         match order {
+@@ -4404,6 +4429,7 @@
+     success: Ordering,
+     failure: Ordering,
+ ) -> Result<T, T> {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_compare_exchange`.
+     let (val, ok) = unsafe {
+         match (success, failure) {
+@@ -4470,6 +4496,7 @@
+     success: Ordering,
+     failure: Ordering,
+ ) -> Result<T, T> {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_compare_exchange_weak`.
+     let (val, ok) = unsafe {
+         match (success, failure) {
+@@ -4530,6 +4557,7 @@
+ #[cfg_attr(miri, track_caller)] // even without panics, this helps for Miri backtraces
+ #[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
+ const unsafe fn atomic_and<T: Copy, U: Copy>(dst: *mut T, val: U, order: Ordering) -> T {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_and`
+     unsafe {
+         match order {
+@@ -4564,6 +4592,7 @@
+ #[cfg_attr(miri, track_caller)] // even without panics, this helps for Miri backtraces
+ #[rustc_const_unstable(feature = "const_atomic", issue = "160078")]
+ const unsafe fn atomic_or<T: Copy, U: Copy>(dst: *mut T, val: U, order: Ordering) -> T {
++    hew_before_write();
+     // SAFETY: the caller must uphold the safety contract for `atomic_or`
+     unsafe {
+         match order {
+--- a/std/src/sync/lock_order.rs
++++ b/std/src/sync/lock_order.rs
+@@ -0,0 +1,188 @@
++//! Hew's lock order recorder: which locks a thread holds as it asks for another.
++//!
++//! Quiet unless `HEW_LOCK_ORDER` names a file. Each new fact adds one line to
++//! it, and `cargo xtask` reads them for locks taken in both orders.
++
++use crate::any::type_name;
++use crate::cell::UnsafeCell;
++use crate::panic::Location;
++use crate::sync::atomic::{AtomicI32, AtomicU64, Ordering};
++
++type Site = &'static Location<'static>;
++
++#[derive(Clone, Copy)]
++struct Held {
++    address: usize,
++    kind: &'static str,
++    site: Option<Site>,
++}
++
++struct Thread {
++    /// Set while a line is written, which may take locks of its own.
++    recording: bool,
++    len: usize,
++    held: [Held; 48],
++}
++
++#[thread_local]
++static THREAD: UnsafeCell<Thread> = UnsafeCell::new(Thread {
++    recording: false,
++    len: 0,
++    held: [Held { address: 0, kind: "", site: None }; 48],
++});
++
++/// The facts already written, by hash. A full table only repeats lines.
++static WRITTEN: [AtomicU64; 65536] = [const { AtomicU64::new(0) }; 65536];
++
++const UNOPENED: i32 = -2;
++const QUIET: i32 = -1;
++static FILE: AtomicI32 = AtomicI32::new(UNOPENED);
++
++fn file() -> i32 {
++    let file = FILE.load(Ordering::Relaxed);
++    if file != UNOPENED {
++        return file;
++    }
++    // SAFETY: both calls take NUL-terminated paths.
++    let file = unsafe {
++        let path = libc::getenv(c"HEW_LOCK_ORDER".as_ptr());
++        if path.is_null() {
++            QUIET
++        } else {
++            libc::open(path, libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC, 0o600)
++                .max(QUIET)
++        }
++    };
++    FILE.store(file, Ordering::Relaxed);
++    file
++}
++
++fn is_new(fact: u8, parts: &[usize]) -> bool {
++    let mut key = u64::from(fact);
++    for &part in parts {
++        key = (key ^ part as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
++        key ^= key >> 32;
++    }
++    let key = key | 1;
++    let mut slot = (key >> 48) as usize;
++    for _ in 0..64 {
++        match WRITTEN[slot].compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed) {
++            Ok(_) => return true,
++            Err(present) if present == key => return false,
++            Err(_) => slot = (slot + 1) % WRITTEN.len(),
++        }
++    }
++    true
++}
++
++fn write(line: &str) {
++    // The raw call: a sanitizer takes `write` for an exchange between threads,
++    // which would hide a race.
++    // SAFETY: the line lives through the call.
++    unsafe {
++        libc::syscall(libc::SYS_write, file(), line.as_ptr(), line.len());
++    }
++}
++
++/// Where `address` lies in the program's own data, for a lock in a `static`.
++fn in_image(address: usize) -> Option<usize> {
++    unsafe extern "C" {
++        static __executable_start: u8;
++        static _end: u8;
++    }
++    let start = &raw const __executable_start as usize;
++    (start..&raw const _end as usize).contains(&address).then(|| address - start)
++}
++
++fn record(work: impl FnOnce(&mut Thread)) {
++    if file() == QUIET {
++        return;
++    }
++    // SAFETY: only this thread reaches its record, and `recording` keeps a
++    // nested call out while `work` borrows it.
++    unsafe {
++        let thread = THREAD.get();
++        if !(*thread).recording {
++            (*thread).recording = true;
++            work(&mut *thread);
++            (*thread).recording = false;
++        }
++    }
++}
++
++fn pair(fact: u8, held: Held, kind: &str, site: Site) {
++    let Some(from) = held.site else { return };
++    // One place can lock several types, through a generic function.
++    let kinds = [held.kind.as_ptr() as usize, held.kind.len(), kind.as_ptr() as usize, kind.len()];
++    let sites = [from as *const _ as usize, site as *const _ as usize];
++    if is_new(fact, &[kinds[0], kinds[1], kinds[2], kinds[3], sites[0], sites[1]]) {
++        write(&crate::format!(
++            "{}\t{}\t{}:{}\t{kind}\t{}:{}\n",
++            fact as char,
++            held.kind,
++            from.file(),
++            from.line(),
++            site.file(),
++            site.line(),
++        ));
++    }
++}
++
++/// The caller asks for `lock` and may have to wait for it.
++#[track_caller]
++pub(crate) fn asks<T: ?Sized>(lock: *const impl Sized, shared: bool) {
++    crate::sync::schedule_noise::before_lock();
++    let site = Location::caller();
++    record(|thread| {
++        for held in &thread.held[..thread.len] {
++            if held.address != lock as usize {
++                pair(b'O', *held, type_name::<T>(), site);
++            } else if shared {
++                // A writer that waits between the two stops the second read.
++                pair(b'R', *held, type_name::<T>(), site);
++            }
++        }
++    });
++}
++
++#[track_caller]
++pub(crate) fn holds<T: ?Sized>(lock: *const impl Sized) {
++    let site = Location::caller();
++    record(|thread| {
++        let address = lock as usize;
++        if let Some(offset) = in_image(address)
++            && is_new(b'S', &[address, site as *const _ as usize])
++        {
++            let (file, line) = (site.file(), site.line());
++            write(&crate::format!("S\t{offset:x}\t{}\t{file}:{line}\n", type_name::<T>()));
++        }
++        if let Some(slot) = thread.held.get_mut(thread.len) {
++            *slot = Held { address, kind: type_name::<T>(), site: Some(site) };
++            thread.len += 1;
++        }
++    });
++}
++
++pub(crate) fn releases(lock: *const impl Sized) {
++    record(|thread| {
++        let held = &mut thread.held[..thread.len];
++        if let Some(at) = held.iter().rposition(|held| held.address == lock as usize) {
++            held.copy_within(at + 1.., at);
++            thread.len -= 1;
++        }
++    });
++}
++
++/// The caller gives up `lock` until a condition variable wakes it, and keeps
++/// every other lock it holds.
++#[track_caller]
++pub(crate) fn waits<T: ?Sized>(lock: *const impl Sized) {
++    let site = Location::caller();
++    record(|thread| {
++        for held in &thread.held[..thread.len] {
++            if held.address != lock as usize {
++                pair(b'W', *held, type_name::<T>(), site);
++            }
++        }
++    });
++}
+--- a/std/src/sync/mod.rs
++++ b/std/src/sync/mod.rs
+@@ -205,6 +205,8 @@
+ #[expect(deprecated)]
+ pub use self::once::ONCE_INIT;
+ 
++pub(crate) mod lock_order;
++pub(crate) mod schedule_noise;
+ mod barrier;
+ mod lazy_lock;
+ mod once_lock;
+--- a/std/src/sync/poison/condvar.rs
++++ b/std/src/sync/poison/condvar.rs
+@@ -122,9 +122,11 @@
+     /// ```
+     #[stable(feature = "rust1", since = "1.0.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> LockResult<MutexGuard<'a, T>> {
+         let poisoned = unsafe {
+             let lock = mutex::guard_lock(&guard);
++            crate::sync::lock_order::waits::<T>(lock);
+             self.inner.wait(lock);
+             mutex::guard_poison(&guard).get()
+         };
+@@ -179,6 +181,7 @@
+     /// ```
+     #[stable(feature = "wait_until", since = "1.42.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn wait_while<'a, T, F>(
+         &self,
+         mut guard: MutexGuard<'a, T>,
+@@ -320,6 +323,7 @@
+     /// ```
+     #[stable(feature = "wait_timeout", since = "1.5.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn wait_timeout<'a, T>(
+         &self,
+         guard: MutexGuard<'a, T>,
+@@ -327,6 +331,7 @@
+     ) -> LockResult<(MutexGuard<'a, T>, WaitTimeoutResult)> {
+         let (poisoned, result) = unsafe {
+             let lock = mutex::guard_lock(&guard);
++            crate::sync::lock_order::waits::<T>(lock);
+             let success = self.inner.wait_timeout(lock, dur);
+             (mutex::guard_poison(&guard).get(), WaitTimeoutResult(!success))
+         };
+@@ -387,6 +392,7 @@
+     /// ```
+     #[stable(feature = "wait_timeout_until", since = "1.42.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn wait_timeout_while<'a, T, F>(
+         &self,
+         mut guard: MutexGuard<'a, T>,
+--- a/std/src/sync/poison/mutex.rs
++++ b/std/src/sync/poison/mutex.rs
+@@ -512,9 +512,12 @@
+     /// ```
+     #[stable(feature = "rust1", since = "1.0.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
+         unsafe {
++            crate::sync::lock_order::asks::<T>(&self.inner, false);
+             self.inner.lock();
++            crate::sync::lock_order::holds::<T>(&self.inner);
+             MutexGuard::new(self)
+         }
+     }
+@@ -561,9 +564,11 @@
+     /// ```
+     #[stable(feature = "rust1", since = "1.0.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
+         unsafe {
+             if self.inner.try_lock() {
++                crate::sync::lock_order::holds::<T>(&self.inner);
+                 Ok(MutexGuard::new(self)?)
+             } else {
+                 Err(TryLockError::WouldBlock)
+@@ -743,6 +748,7 @@
+     fn drop(&mut self) {
+         unsafe {
+             self.lock.poison.done(&self.poison);
++            crate::sync::lock_order::releases(&self.lock.inner);
+             self.lock.inner.unlock();
+         }
+     }
+--- a/std/src/sync/poison/rwlock.rs
++++ b/std/src/sync/poison/rwlock.rs
+@@ -417,9 +417,12 @@
+     #[inline]
+     #[stable(feature = "rust1", since = "1.0.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn read(&self) -> LockResult<RwLockReadGuard<'_, T>> {
+         unsafe {
++            crate::sync::lock_order::asks::<T>(&self.inner, true);
+             self.inner.read();
++            crate::sync::lock_order::holds::<T>(&self.inner);
+             RwLockReadGuard::new(self)
+         }
+     }
+@@ -467,6 +470,7 @@
+     pub fn try_read(&self) -> TryLockResult<RwLockReadGuard<'_, T>> {
+         unsafe {
+             if self.inner.try_read() {
++                crate::sync::lock_order::holds::<T>(&self.inner);
+                 Ok(RwLockReadGuard::new(self)?)
+             } else {
+                 Err(TryLockError::WouldBlock)
+@@ -510,9 +514,12 @@
+     #[inline]
+     #[stable(feature = "rust1", since = "1.0.0")]
+     #[lint::should_not_be_called_on_const_items]
++    #[track_caller]
+     pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, T>> {
+         unsafe {
++            crate::sync::lock_order::asks::<T>(&self.inner, false);
+             self.inner.write();
++            crate::sync::lock_order::holds::<T>(&self.inner);
+             RwLockWriteGuard::new(self)
+         }
+     }
+@@ -561,6 +568,7 @@
+     pub fn try_write(&self) -> TryLockResult<RwLockWriteGuard<'_, T>> {
+         unsafe {
+             if self.inner.try_write() {
++                crate::sync::lock_order::holds::<T>(&self.inner);
+                 Ok(RwLockWriteGuard::new(self)?)
+             } else {
+                 Err(TryLockError::WouldBlock)
+@@ -1131,6 +1139,7 @@
+     fn drop(&mut self) {
+         // SAFETY: the conditions of `RwLockReadGuard::new` were satisfied when created.
+         unsafe {
++            crate::sync::lock_order::releases(self.inner_lock);
+             self.inner_lock.read_unlock();
+         }
+     }
+@@ -1142,6 +1151,7 @@
+         self.lock.poison.done(&self.poison);
+         // SAFETY: the conditions of `RwLockWriteGuard::new` were satisfied when created.
+         unsafe {
++            crate::sync::lock_order::releases(&self.lock.inner);
+             self.lock.inner.write_unlock();
+         }
+     }
+--- a/std/src/sync/schedule_noise.rs
++++ b/std/src/sync/schedule_noise.rs
+@@ -0,0 +1,115 @@
++//! Hew's random pauses before a lock or an atomic write, so that thread orders
++//! an idle host almost never produces become common.
++//!
++//! Quiet unless `HEW_SCHEDULE_NOISE` holds a seed; the race run sets it to the
++//! number of the run. A seed repeats each thread's sequence of pauses. The
++//! operating system still orders the threads, so it makes a failure likely
++//! again rather than certain.
++//!
++//! A fact that two locks or two atomics guard between them is wrong only for
++//! the moment between them. Pausing before the second holds that moment open.
++
++use crate::cell::Cell;
++use crate::sync::atomic::{AtomicU64, Ordering};
++
++/// How often one kind of step pauses.
++struct Rate {
++    /// One step in this many yields the processor first.
++    yields: u64,
++    /// One step in this many sleeps first.
++    sleeps: u64,
++    /// Where the thread counts its sleeps of this kind.
++    counter: usize,
++}
++
++const LOCK: Rate = Rate { yields: 8, sleeps: 32, counter: 0 };
++/// Most atomic writes are reference counts, and there are many more of them.
++const WRITE: Rate = Rate { yields: 64, sleeps: 256, counter: 1 };
++
++const LONGEST_SLEEP_NANOS: u64 = 200_000;
++/// Sleeps of one kind that a thread may take. A program that takes millions of
++/// steps would otherwise run into its time limit.
++const SLEEPS_PER_THREAD: u32 = 4096;
++
++const QUIET: u64 = u64::MAX;
++/// Set once, before the program starts.
++static SEED: AtomicU64 = AtomicU64::new(QUIET);
++static THREADS: AtomicU64 = AtomicU64::new(0);
++
++/// The thread is choosing its next pause, or taking it.
++#[thread_local]
++static PAUSING: Cell<bool> = Cell::new(false);
++/// Zero until the thread first pauses.
++#[thread_local]
++static STATE: Cell<u64> = Cell::new(0);
++#[thread_local]
++static SLEEPS: Cell<[u32; 2]> = Cell::new([0; 2]);
++
++extern "C" fn read_seed() {
++    // SAFETY: the name and the value both end in NUL, and only this thread
++    // runs before the program's constructors have returned.
++    unsafe {
++        let value = libc::getenv(c"HEW_SCHEDULE_NOISE".as_ptr());
++        if !value.is_null() {
++            SEED.store(libc::atoi(value).unsigned_abs().into(), Ordering::Relaxed);
++            crate::sync::atomic::HEW_BEFORE_WRITE = Some(before_write);
++        }
++    }
++}
++
++#[used]
++#[unsafe(link_section = ".init_array")]
++static READ_SEED: extern "C" fn() = read_seed;
++
++/// The state a thread's sequence starts in: never zero, which `next` keeps.
++fn start(seed: u64, thread: u64) -> u64 {
++    let mut mixed = seed ^ thread.wrapping_mul(0x9E37_79B9_7F4A_7C15);
++    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
++    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
++    (mixed ^ (mixed >> 31)) | 1
++}
++
++fn next(mut state: u64) -> u64 {
++    state ^= state << 13;
++    state ^= state >> 7;
++    state ^ (state << 17)
++}
++
++fn pause(rate: &Rate) {
++    let seed = SEED.load(Ordering::Relaxed);
++    if seed == QUIET || PAUSING.replace(true) {
++        return;
++    }
++    let previous = match STATE.get() {
++        0 => start(seed, THREADS.fetch_add(1, Ordering::Relaxed)),
++        state => state,
++    };
++    let state = next(previous);
++    STATE.set(state);
++    // The low bits of this generator are its weakest.
++    let draw = state >> 32;
++    let mut sleeps = SLEEPS.get();
++    let slept = &mut sleeps[rate.counter];
++    if draw.is_multiple_of(rate.sleeps) && *slept < SLEEPS_PER_THREAD {
++        *slept += 1;
++        SLEEPS.set(sleeps);
++        let tv_nsec = (1 + state % LONGEST_SLEEP_NANOS) as _;
++        // SAFETY: the time lives through the call, and no remainder is asked for.
++        unsafe { libc::nanosleep(&libc::timespec { tv_sec: 0, tv_nsec }, crate::ptr::null_mut()) };
++    } else if draw.is_multiple_of(rate.yields) {
++        // SAFETY: yielding has no preconditions.
++        unsafe { libc::sched_yield() };
++    }
++    PAUSING.set(false);
++}
++
++/// Perhaps let other threads run before the caller takes a lock.
++#[inline(never)]
++pub(crate) fn before_lock() {
++    pause(&LOCK);
++}
++
++#[inline(never)]
++fn before_write() {
++    pause(&WRITE);
++}

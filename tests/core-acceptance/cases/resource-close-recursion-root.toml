@@ -3,6 +3,7 @@ id = "resource-close-recursion-root"
 intent = "A resource close that releases a fresh value of its own type recurses without bound and fails main with StackOverflow and exit 1, never a signal."
 source = "cases/resource-close-recursion-root.hew"
 suites = ["acceptance", "safety"]
+not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 

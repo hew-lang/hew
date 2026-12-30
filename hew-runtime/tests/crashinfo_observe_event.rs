@@ -24,7 +24,7 @@
 #![cfg(all(not(target_arch = "wasm32"), feature = "profiler"))]
 #![allow(
     clippy::undocumented_unsafe_blocks,
-    reason = "Integration test — supervisor and dispatch FFI are inherently raw"
+    reason = "Integration test — dispatch FFI is inherently raw"
 )]
 
 #[path = "common/testkit.rs"]
@@ -38,10 +38,7 @@ use hew_observe_protocol::CrashEntry as ObserveCrashEntry;
 use hew_runtime::actor::hew_actor_send;
 use hew_runtime::crash::{hew_crash_log_count, last_crash, snapshot_crashes_json};
 use hew_runtime::deterministic::hew_deterministic_reset;
-use hew_runtime::supervisor::{
-    hew_supervisor_add_child_spec, hew_supervisor_get_child_wait, hew_trap_with_code,
-    test_wait_for_restart, HewChildSpec, HEW_TRAP_DIVIDE_BY_ZERO,
-};
+use hew_runtime::supervisor::{hew_trap_with_code, HEW_TRAP_DIVIDE_BY_ZERO};
 use testkit::ensure_scheduler;
 
 /// Process-global lock — `RECENT_CRASHES`, fault-injection table, and the
@@ -70,9 +67,7 @@ unsafe extern "C-unwind" fn divide_by_zero_dispatch(
 }
 
 /// Wait for the global crash log to grow past `log_before`, then return the
-/// newest report's `(actor_id, signal)`. `RECENT_CRASHES` is populated by
-/// `handle_crash_recovery_impl` before the supervisor restart cycle runs, so
-/// the report is visible long before restart bookkeeping completes.
+/// newest report's `(actor_id, signal)`.
 unsafe fn wait_for_new_crash(log_before: i32, timeout: Duration) -> Option<(u64, i32)> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -94,7 +89,7 @@ unsafe fn wait_for_new_crash(log_before: i32, timeout: Duration) -> Option<(u64,
 /// deserializes that field at the value level.
 ///
 /// Steps:
-/// 1. Supervised actor spawns with `divide_by_zero_dispatch`.
+/// 1. An actor spawns with `divide_by_zero_dispatch`.
 /// 2. The actor is sent `MSG_DIV_BY_ZERO`, which calls
 ///    `hew_trap_with_code(HEW_TRAP_DIVIDE_BY_ZERO)`.
 /// 3. The caught-unwind seam recovers, pushes a `FailureRecord` with
@@ -108,47 +103,15 @@ unsafe fn wait_for_new_crash(log_before: i32, timeout: Duration) -> Option<(u64,
 ///    and `signal == 202`.
 #[test]
 fn divide_by_zero_trap_surfaces_trap_kind_on_observe_event_surface() {
-    const STRATEGY_ONE_FOR_ONE: i32 = 0;
-    const RESTART_PERMANENT: i32 = 0;
-    const OVERFLOW_DROP_NEW: i32 = 1;
-
     let _guard = TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     ensure_scheduler();
     hew_deterministic_reset();
 
-    let sup = testkit::TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 5, 60);
+    let actor = testkit::TestActor::spawn(divide_by_zero_dispatch);
+    let child = actor.as_ptr();
     unsafe {
-        let mut state: i32 = 0;
-        let name = std::ffi::CString::new("divz-child").unwrap();
-        let spec = HewChildSpec {
-            name: name.as_ptr(),
-            init_state: (&raw mut state).cast(),
-            init_state_size: std::mem::size_of::<i32>(),
-            dispatch: Some(divide_by_zero_dispatch),
-            restart_policy: RESTART_PERMANENT,
-            mailbox_capacity: -1,
-            overflow: OVERFLOW_DROP_NEW,
-            coalesce_match_fn: None,
-            coalesce_fallback: OVERFLOW_DROP_NEW,
-            message_drop_fn: None,
-            sys_dispatch: None,
-            cycle_capable: 0,
-            lifecycle_fn: None,
-            init_fn: None,
-            config: std::ptr::null_mut(),
-            config_size: 0,
-        };
-        assert_eq!(
-            hew_supervisor_add_child_spec(sup.as_ptr(), &raw const spec),
-            0,
-            "add_child_spec must succeed"
-        );
-        assert_eq!(sup.start(), 0, "supervisor must start");
-
-        let child = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
-        assert!(!child.is_null(), "child actor must be spawned within 5s");
         let original_id = (*child).id;
 
         #[allow(
@@ -170,11 +133,6 @@ fn divide_by_zero_trap_surfaces_trap_kind_on_observe_event_surface() {
             crash_signal, HEW_TRAP_DIVIDE_BY_ZERO,
             "the crash record code must carry the canonical divide-by-zero trap code"
         );
-
-        // Wait for the supervisor to drain the crash so RECENT_CRASHES has a
-        // stable head when we snapshot. The restart cycle is a side-effect; we
-        // do not assert on it here.
-        let _ = test_wait_for_restart(sup.as_ptr(), 1, 5_000);
 
         // ── Observe event surface assertion ─────────────────────────────────
         // The profiler's /api/crashes endpoint returns exactly this body.

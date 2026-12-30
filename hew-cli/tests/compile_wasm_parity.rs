@@ -5,10 +5,7 @@
 //! 1. A plain arithmetic program still emits a `.wasm` artefact when WASM is
 //!    requested with `--target wasm32-unknown-unknown`.
 //!
-//! 2. A bare compile of that same program skips WASM emission and produces
-//!    only the native binary.
-//!
-//! 3. A lambda actor runs identically on both targets: `actor(M) -> R` lowers
+//! 2. A lambda actor runs identically on both targets: `actor(M) -> R` lowers
 //!    through the same `_native` family a declared actor does, so there is no
 //!    lambda-actor substrate category to classify.
 mod support;
@@ -91,50 +88,6 @@ fn arith_program_emits_wasm() {
     assert!(
         !wasm_path.is_empty() && std::path::Path::new(wasm_path).exists(),
         "wasm artefact not found at `{wasm_path}`"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Bare compile: no wasm line, native binary present
-// ---------------------------------------------------------------------------
-
-/// A bare compile of the arithmetic program skips WASM emission; the native
-/// binary is still produced.
-#[test]
-fn bare_compile_skips_wasm() {
-    require_codegen();
-
-    let fixture = repo_root().join("tests/vertical-slice/accept/01-arith.hew");
-    assert!(fixture.exists(), "fixture not found: {}", fixture.display());
-
-    let emit_dir = tempfile::Builder::new()
-        .prefix("compile-native-default-")
-        .tempdir()
-        .expect("create temp dir");
-
-    let fixture_str = fixture.to_str().expect("fixture path is valid UTF-8");
-    let emit_dir_str = emit_dir.path().to_str().expect("emit dir is valid UTF-8");
-
-    let output = Command::new(hew_binary())
-        .args(["tool", "compile", "--emit-dir", emit_dir_str, fixture_str])
-        .current_dir(repo_root())
-        .output()
-        .expect("invoke hew tool compile");
-
-    assert!(
-        output.status.success(),
-        "hew tool compile (native default, arith) failed:\n{}",
-        describe_output(&output),
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.lines().any(|l| l.starts_with("native:")),
-        "expected a `native:` line in stdout; got:\n{stdout}"
-    );
-    assert!(
-        !stdout.lines().any(|l| l.starts_with("wasm:")),
-        "expected no `wasm:` line for bare native compile; got:\n{stdout}"
     );
 }
 

@@ -89,7 +89,7 @@ fn emit_source(dir: &Path, program: &str, opt_level: OptLevel, debug: bool) -> P
             target_triple: None,
             opt_level,
             emit_llvm: false,
-            address_sanitizer: false,
+            sanitizer: None,
             debug_source: debug.then_some(DebugSource {
                 path: &source,
                 text: program,

@@ -128,6 +128,7 @@ workflow or documented developer workflow calls it.
 | Strict Rust       | `make test-strict`            | Selected Rust tests with no known-failure allowance                                              | medium |
 | Native acceptance | `make core-acceptance`        | Retained source/ABI cases with their specified outcomes at O0 and O2                             | medium |
 | Native safety     | `make core-safety`            | Instrumented ownership and lifecycle cases                                                       | medium |
+| Races             | `make core-races`             | Acceptance programs on worker threads: TSan, random pauses, and one lock order for all of them   | long   |
 | Compiler pipeline | `make test-compiler-pipeline` | Lexer through CLI and package consumers                                                          | medium |
 | Runtime (no-net)  | `make test-runtime-unit`      | `hew-runtime` unit + integration tests, without QUIC/TLS/profiler stack (~3× faster compile)     | fast   |
 | Hew test files    | `make test-hew-ratchet`       | `tests/hew/` via `hew test`, ratcheted against `tests/expected-failures.tsv` (suite `hew-suite`) | medium |

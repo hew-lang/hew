@@ -881,9 +881,12 @@ impl Checker {
             span,
             receiver_transfer_recorded,
         );
-        let missing = self.errors[errors..]
-            .iter()
-            .any(|error| error.kind == TypeErrorKind::UndefinedMethod && error.span == *span);
+        // A missing method is reported on its name.
+        let site = method_span.unwrap_or(span);
+        let missing = self.errors[errors..].iter().any(|error| {
+            error.kind == TypeErrorKind::UndefinedMethod
+                && (error.span == *site || error.span == *span)
+        });
         if !missing {
             return result;
         }

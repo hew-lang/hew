@@ -990,31 +990,35 @@ impl Checker {
         receiver_ty: &Ty,
         method_name: &str,
     ) -> Vec<String> {
-        if let Ty::Named {
+        let names: Vec<String> = if let Ty::Named {
             head: crate::TypeHead::Param(parameter),
             ..
         } = receiver_ty
         {
-            let bounds = self.active_bounds_of(parameter.id);
-            let names = bounds
+            self.active_bounds_of(parameter.id)
                 .iter()
                 .filter_map(|bound| self.trait_info(bound.trait_id))
-                .flat_map(|info| info.methods.iter().map(|method| method.name.name.as_str()));
-            return crate::error::find_similar(method_name, names);
-        }
-        let methods =
-            collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty);
-        let names = || methods.iter().map(|(name, _)| name.as_str());
-        let similar = crate::error::find_similar(method_name, names());
-        if !similar.is_empty() {
-            return similar;
-        }
-        foreign_method_aliases(method_name)
+                .flat_map(|info| {
+                    info.methods
+                        .iter()
+                        .map(|method| method.name.name.to_string())
+                })
+                .collect()
+        } else {
+            collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        // A name from another language says what was meant. Its spelling can
+        // sit close to an unrelated method, as `set` does to `get`.
+        if let Some(alias) = foreign_method_aliases(method_name)
             .iter()
-            .find(|alias| names().any(|name| name == **alias))
-            .map(|alias| (*alias).to_string())
-            .into_iter()
-            .collect()
+            .find(|alias| names.iter().any(|name| name == **alias))
+        {
+            return vec![(*alias).to_string()];
+        }
+        crate::error::find_similar(method_name, names.iter().map(String::as_str))
     }
 
     pub(in crate::check) fn ty_to_dispatch_pattern(&self, ty: &Ty) -> TyPattern {

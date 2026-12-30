@@ -1169,6 +1169,8 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_string_slice_codepoints", Some(Abi::Scalar("pllp", "u")), Some(Abi::Scalar("pllp", "u"))),
     ("hew_string_slice_codepoints_from", Some(Abi::Scalar("plp", "u")), Some(Abi::Scalar("plp", "u"))),
     ("hew_string_slice_range", Some(Abi::Scalar("pllbbp", "")), Some(Abi::Scalar("pllbbp", ""))),
+    ("hew_string_slice_range_equals", Some(Abi::Scalar("pllbbpi", "")), Some(Abi::Scalar("pllbbpi", ""))),
+    ("hew_string_slice_range_starts_with", Some(Abi::Scalar("pllbbpi", "")), Some(Abi::Scalar("pllbbpi", ""))),
     ("hew_string_split", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),
     ("hew_string_starts_with", Some(Abi::Scalar("ppb", "r")), Some(Abi::Scalar("ppb", "r"))),
     ("hew_string_to_bytes", Some(Abi::RecordResult("p", "", &c_records::bytes_triple::RECORD)), Some(Abi::RecordResult("p", "", &c_records::bytes_triple::RECORD))),

@@ -3095,3 +3095,17 @@ fn main() {
 "#,
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn borrowed_string_slice_tests_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    assert_case(
+        &ParityCase {
+            test_name: "borrowed_string_slice_tests",
+            source_rel: "tests/core-acceptance/cases/borrowed-string-slice-tests.hew",
+        },
+        "",
+    );
+}

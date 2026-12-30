@@ -1,0 +1,55 @@
+[[case]]
+id = "borrowed-string-slice-tests"
+intent = "Direct starts_with, ==, and != tests on temporary string slices borrow without copying when the other operand is pure, preserving bounds faults, evaluation order, and tight max_heap parity."
+source = "cases/borrowed-string-slice-tests.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+ascii_sw true
+ascii_from true
+ascii_to true
+ascii_full true
+ascii_inc true
+ascii_miss false
+utf8_const true
+utf8_local true
+utf8_local_rev true
+utf8_field true
+utf8_field_rev true
+utf8_inc true
+utf8_ne true
+utf8_ne_rev true
+utf8_ne_false false
+utf8_ne_rev_false false
+cyr_tuple true
+cyr_tuple_rev true
+cyr_from true
+empty_sw true
+empty_eq true
+empty_eq_rev true
+empty_ne false
+tail_empty_sw true
+tail_nonempty_sw false
+mid_empty_eq true
+mid_empty_eq_rev true
+temp_eq true
+temp_eq_rev true
+temp_sw true
+oob_sw_same true true
+oob_eq_same true true
+oob_rev_same true true
+oob_neg_same true true
+mut_sw true
+mut_eq true
+mut_rev false
+mut_bound_p true
+actor_borrowed true,true,true
+tight_len 1600
+tight_hits 61
+tight_copy HeapExceeded
+gen_hits 2
+"""
+exit = 1

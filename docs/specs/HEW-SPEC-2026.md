@@ -1182,7 +1182,10 @@ the error's text (§2.1.1).
 
 Actors may declare `#[max_heap(N)]` to limit their owned managed payload to
 `N` bytes. The budget covers actor state, collection storage, temporary owned
-values and typed values retained by tasks, generators and streams. Collection
+values and typed values retained by tasks, generators and streams. A
+`starts_with`, `==`, or `!=` test on a temporary string slice whose other
+operand is a literal, constant, or plain read of a local, parameter, or field
+borrows the slice without allocating a temporary string. Collection
 storage is charged by retained capacity, using compiler-defined payload sizes
 that are the same on native and browser execution. Primitive stack locals and
 runtime, allocator and foreign-resource bookkeeping are outside this budget.

@@ -6366,6 +6366,82 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::StringSliceRangeStartsWith => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_string_slice_range_starts_with",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::String,
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::Bool,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::Bool,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::String,
+                            effect: E::Borrow,
+                        },
+                    ],
+                    result: R::BitCopy(K::Bool),
+                    failures: &[RuntimeLogicalFailure::BoundsFault],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::StringSliceRangeEquals => RuntimeOpRow {
+                authority: RuntimeAuthority::Value,
+                symbol: "hew_string_slice_range_equals",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[
+                        A {
+                            ty: K::String,
+                            effect: E::Borrow,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::I64,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::Bool,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::Bool,
+                            effect: E::Copy,
+                        },
+                        A {
+                            ty: K::String,
+                            effect: E::Borrow,
+                        },
+                    ],
+                    result: R::BitCopy(K::Bool),
+                    failures: &[RuntimeLogicalFailure::BoundsFault],
+                }),
+                staging: RuntimeStaging::Declared,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::StringGet => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "hew_string_get",

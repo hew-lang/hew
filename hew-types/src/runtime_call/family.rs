@@ -324,6 +324,8 @@ pub enum RuntimeCallFamily {
     StringGet,
     StringGetRange,
     StringSliceRange,
+    StringSliceRangeStartsWith,
+    StringSliceRangeEquals,
     StringAppend,
     StringPush,
     StringClear,
@@ -1280,6 +1282,8 @@ impl RuntimeCallFamily {
             | Self::StringGet
             | Self::StringGetRange
             | Self::StringSliceRange
+            | Self::StringSliceRangeStartsWith
+            | Self::StringSliceRangeEquals
             | Self::StringAppend
             | Self::StringPush
             | Self::StringClear

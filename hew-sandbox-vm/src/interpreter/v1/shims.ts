@@ -24,6 +24,7 @@ import {
   stringTrim,
 } from "../unicode.js";
 import type { Pipes } from "./pipes.js";
+import type { IndexedString } from "../strings.js";
 import type { ProtoMessage, WasmOwners } from "./wasm-owners.js";
 import type { CompiledRegex, WasmBridgeOptions } from "../types.js";
 /// Runtime implementations and their host execution registration. Admission and
@@ -946,6 +947,26 @@ const UNIT_FAMILIES = {
     if (value === undefined)
       throw new ShimFault("vector_bounds", "string range out of bounds");
     return value;
+  },
+  StringSliceRangeStartsWith: (_host, args) => {
+    const bounds = stringRangeBounds(args);
+    if (bounds === undefined)
+      throw new ShimFault("vector_bounds", "string range out of bounds");
+    const [value, start, end] = bounds;
+    const matched = value.sliceStartsWith(start, end, indexed(args, 5));
+    if (matched === undefined)
+      throw new ShimFault("vector_bounds", "string range out of bounds");
+    return bool(matched);
+  },
+  StringSliceRangeEquals: (_host, args) => {
+    const bounds = stringRangeBounds(args);
+    if (bounds === undefined)
+      throw new ShimFault("vector_bounds", "string range out of bounds");
+    const [value, start, end] = bounds;
+    const matched = value.sliceEquals(start, end, indexed(args, 5));
+    if (matched === undefined)
+      throw new ShimFault("vector_bounds", "string range out of bounds");
+    return bool(matched);
   },
   StringSliceCodepoints: (_host, args) => {
     const value = indexed(args, 0);
@@ -2595,7 +2616,9 @@ function checkedChar(
       ]);
 }
 
-function stringRange(args: VmValue[]): VmValue | undefined {
+function stringRangeBounds(
+  args: VmValue[],
+): [IndexedString, number, number] | undefined {
   const value = indexed(args, 0);
   const inclusive = arg(args, 3);
   const openEnd = arg(args, 4);
@@ -2607,5 +2630,12 @@ function stringRange(args: VmValue[]): VmValue | undefined {
     : integer(args, 2) + (inclusive.value ? 1n : 0n);
   if (start < 0n || end < start || end > BigInt(value.scalarLength))
     return undefined;
-  return value.slice(Number(start), Number(end));
+  return [value, Number(start), Number(end)];
+}
+
+function stringRange(args: VmValue[]): VmValue | undefined {
+  const bounds = stringRangeBounds(args);
+  if (bounds === undefined) return undefined;
+  const [value, start, end] = bounds;
+  return value.slice(start, end);
 }

@@ -183,6 +183,40 @@ export class IndexedString {
     return new IndexedString(newStorage(this.live().bytes.subarray(from, to)));
   }
 
+  sliceStartsWith(
+    start: number,
+    end: number,
+    prefix: IndexedString,
+  ): boolean | undefined {
+    const from = this.scalarOffset(start);
+    const to = this.scalarOffset(end);
+    if (from === undefined || to === undefined || from > to) return undefined;
+    const target = prefix.encoded();
+    if (target.length > to - from) return false;
+    const bytes = this.live().bytes;
+    for (let i = 0; i < target.length; i++) {
+      if (bytes[from + i] !== target[i]) return false;
+    }
+    return true;
+  }
+
+  sliceEquals(
+    start: number,
+    end: number,
+    other: IndexedString,
+  ): boolean | undefined {
+    const from = this.scalarOffset(start);
+    const to = this.scalarOffset(end);
+    if (from === undefined || to === undefined || from > to) return undefined;
+    const target = other.encoded();
+    if (target.length !== to - from) return false;
+    const bytes = this.live().bytes;
+    for (let i = 0; i < target.length; i++) {
+      if (bytes[from + i] !== target[i]) return false;
+    }
+    return true;
+  }
+
   private scalarIndex(byte: number): number {
     const storage = this.live();
     if (!storage.offsets) return byte;

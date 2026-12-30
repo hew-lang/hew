@@ -103,7 +103,7 @@ fn lint_warning_renders_by_default() {
         "a lint warning must not fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("warning:") && stderr.contains(LINT_MESSAGE),
+        stderr.contains("warning[needless_range_loop]:") && stderr.contains(LINT_MESSAGE),
         "expected the needless_range_loop warning to render:\n{stderr}"
     );
 }
@@ -180,7 +180,7 @@ fn warn_flag_keeps_lint_as_warning() {
         "a warning must not fail:\n{stderr}"
     );
     assert!(
-        stderr.contains("warning:") && stderr.contains(LINT_MESSAGE),
+        stderr.contains("warning[needless_range_loop]:") && stderr.contains(LINT_MESSAGE),
         "--warn must keep the lint at warning severity:\n{stderr}"
     );
 }
@@ -194,7 +194,7 @@ fn deny_flag_promotes_lint_to_error() {
         "--deny must fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("error:") && stderr.contains(LINT_MESSAGE),
+        stderr.contains("error[needless_range_loop]:") && stderr.contains(LINT_MESSAGE),
         "--deny must render the lint as an error:\n{stderr}"
     );
 }
@@ -267,7 +267,7 @@ fn len_zero_comparison_renders_by_default() {
         "a lint warning must not fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("warning:") && stderr.contains(LEN_ZERO_MESSAGE),
+        stderr.contains("warning[len_zero_comparison]:") && stderr.contains(LEN_ZERO_MESSAGE),
         "expected the len_zero_comparison warning to render:\n{stderr}"
     );
 }
@@ -281,7 +281,7 @@ fn len_zero_comparison_deny_promotes_to_error() {
         "-D must fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("error:") && stderr.contains(LEN_ZERO_MESSAGE),
+        stderr.contains("error[len_zero_comparison]:") && stderr.contains(LEN_ZERO_MESSAGE),
         "-D must render the lint as an error:\n{stderr}"
     );
 }
@@ -314,7 +314,7 @@ fn sleep_loop_blocks_mailbox_renders_by_default() {
         "a lint warning must not fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("warning:")
+        stderr.contains("warning[sleep_loop_blocks_mailbox]:")
             && stderr.contains(SLEEP_LOOP_BLOCKS_MAILBOX_MESSAGE)
             && stderr.contains("#[every"),
         "expected the sleep_loop_blocks_mailbox warning and suggestion:\n{stderr}"
@@ -333,7 +333,8 @@ fn sleep_loop_blocks_mailbox_deny_promotes_to_error() {
         "--deny must fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("error:") && stderr.contains(SLEEP_LOOP_BLOCKS_MAILBOX_MESSAGE),
+        stderr.contains("error[sleep_loop_blocks_mailbox]:")
+            && stderr.contains(SLEEP_LOOP_BLOCKS_MAILBOX_MESSAGE),
         "--deny must render the lint as an error:\n{stderr}"
     );
 }
@@ -379,7 +380,8 @@ fn dead_code_warns_by_default_but_is_allowable() {
     let default = run_check(DEAD_CODE, &[]);
     let default_stderr = stderr_of(&default);
     assert!(
-        default_stderr.contains("warning:") && default_stderr.contains(DEAD_CODE_MESSAGE),
+        default_stderr.contains("warning[dead_code]:")
+            && default_stderr.contains(DEAD_CODE_MESSAGE),
         "dead_code must still warn by default:\n{default_stderr}"
     );
 
@@ -400,7 +402,7 @@ fn dead_code_deny_promotes_to_error() {
         "-D dead_code must fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("error:") && stderr.contains(DEAD_CODE_MESSAGE),
+        stderr.contains("error[dead_code]:") && stderr.contains(DEAD_CODE_MESSAGE),
         "-D must render the migrated lint as an error:\n{stderr}"
     );
 }
@@ -456,7 +458,8 @@ fn comment_text_direction_denies_by_default() {
         "the deny-default text-direction lint must fail the build:\n{stderr}"
     );
     assert!(
-        stderr.contains("error:") && stderr.contains(TEXT_DIRECTION_LINT),
+        stderr.contains("error[text_direction_codepoint_in_comment]:")
+            && stderr.contains(TEXT_DIRECTION_LINT),
         "expected the text-direction lint to render as an error:\n{stderr}"
     );
 }
@@ -481,7 +484,8 @@ fn comment_text_direction_warn_flag_downgrades_to_warning() {
         "--warn must downgrade the deny-default lint:\n{stderr}"
     );
     assert!(
-        stderr.contains("warning:") && stderr.contains(TEXT_DIRECTION_LINT),
+        stderr.contains("warning[text_direction_codepoint_in_comment]:")
+            && stderr.contains(TEXT_DIRECTION_LINT),
         "--warn must render the text-direction lint as a warning:\n{stderr}"
     );
 }
@@ -506,7 +510,8 @@ fn comment_invisible_warns_by_default_and_deny_promotes() {
         "the invisible-codepoint lint is warning-tier by default:\n{default_stderr}"
     );
     assert!(
-        default_stderr.contains("warning:") && default_stderr.contains(INVISIBLE_LINT),
+        default_stderr.contains("warning[invisible_codepoint_in_comment]:")
+            && default_stderr.contains(INVISIBLE_LINT),
         "expected the invisible-codepoint lint warning:\n{default_stderr}"
     );
 
@@ -517,7 +522,8 @@ fn comment_invisible_warns_by_default_and_deny_promotes() {
         "--deny must promote the invisible-codepoint lint:\n{denied_stderr}"
     );
     assert!(
-        denied_stderr.contains("error:") && denied_stderr.contains(INVISIBLE_LINT),
+        denied_stderr.contains("error[invisible_codepoint_in_comment]:")
+            && denied_stderr.contains(INVISIBLE_LINT),
         "--deny must render the invisible-codepoint lint as an error:\n{denied_stderr}"
     );
 }
@@ -710,4 +716,47 @@ fn main() {
             .collect::<Vec<_>>(),
         ["true"; 5]
     );
+}
+
+#[test]
+fn mechanical_lint_fixes_keep_evaluation_order_and_scope() {
+    support::require_codegen();
+    let dir = tempdir();
+    let file = dir.path().join("main.hew");
+    std::fs::write(
+        &file,
+        r"fn grouped(x: i64) -> i64 {
+    (if x == 0 { return 4; } else { x })
+}
+fn check_value(n: i64) -> bool {
+    println(n);
+    n > 1
+}
+fn process(n: i64, part: Option<i64>) -> bool {
+    println((n + 1).clone());
+    match part { .Some(x) => { println(x); }, .None => {} }
+    if n == 0 { return false; } else { println(n); }
+    !(if (check_value(n) && n < 4) { false } else { true })
+}
+fn main() {
+    let xs: Vec<i64> = [4, 7];
+    if check_value(3) { true } else { false };
+    println(grouped(0) + grouped(1));
+    for i in 0..xs.len() { println(xs[i] + xs[i]); }
+    println(xs.len());
+    println(process(2, .Some(42)));
+    println(process(0, .None));
+}
+",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = support::run_hew_in(dir.path(), args);
+        support::assert_success(&output, "mechanical fixes");
+        output.stdout
+    };
+    let before = run(&["run", "main.hew"]);
+    run(&["fix", "main.hew"]);
+    let after = run(&["run", "-D", "all", "main.hew"]);
+    assert_eq!(before, after);
 }

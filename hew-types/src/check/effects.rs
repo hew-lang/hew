@@ -414,7 +414,7 @@ impl Checker {
         }
     }
 
-    fn effect_call_target(&self, site: &EffectCallSite) -> Option<&CallTarget> {
+    pub(super) fn effect_call_target(&self, site: &EffectCallSite) -> Option<&CallTarget> {
         site.authored_span()
             .and_then(|key| self.call_target(key))
             .or_else(|| self.effect_for_method(site).map(|method| &method.target))

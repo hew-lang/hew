@@ -1117,3 +1117,91 @@ fn rename_in_a_struct_consumer_keeps_fresh_root_identities() {
     assert_equivalent(&renamed, label, &options, &mut edited);
     assert_eq!(edited.dependency_cache_hits(), 1);
 }
+
+#[test]
+fn std_body_demand_follows_private_helpers_per_root() {
+    use hew_types::{check::effects::EffectBody, def_table::StdBody};
+    let dir = tempfile::tempdir().unwrap();
+    let options = test_options();
+    let mut batch = SourceAnalysisBatch::new(options.clone());
+    for (file, source, parses_float) in [
+        ("consumer_a.hew", "fn main() { println(1); }", false),
+        (
+            "consumer_b.hew",
+            r#"fn main() { println("1.25".to_float().expect("decimal")); }"#,
+            true,
+        ),
+        ("consumer_c.hew", "fn main() { println(3); }", false),
+    ] {
+        let label = dir.path().join(file);
+        let state = assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
+        assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
+        let output = state.typecheck_result.unwrap().tco.unwrap();
+        for name in ["is_valid_float_literal", "float_parse_start"] {
+            let id = output
+                .defs
+                .ids()
+                .find(|&id| output.defs.name(id).as_str() == name)
+                .unwrap();
+            let state = output.defs.std_body(id).expect("embedded string helper");
+            assert_eq!(matches!(state, StdBody::Checked), parses_float);
+            assert_eq!(
+                output
+                    .suspension_effects
+                    .bodies
+                    .contains_key(&EffectBody::Declaration(id)),
+                parses_float
+            );
+        }
+    }
+    assert_eq!(batch.dependency_bootstraps(), 1);
+    assert_eq!(batch.reused_roots(), 3);
+}
+
+#[test]
+fn editing_a_root_changes_demand_without_mutating_the_shared_seed() {
+    use hew_types::def_table::StdBody;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("consumer.hew");
+    let label = file.to_str().unwrap();
+    let idle = "fn main() { println(1); }";
+    let active = r#"fn main() { println("2.5".to_float().expect("decimal")); }"#;
+    let mut options = test_options();
+    options.documents.insert(&file, idle);
+    let mut batch = SourceAnalysisBatch::new(options.clone());
+    let check = |source, options: &FrontendOptions, batch: &mut SourceAnalysisBatch| {
+        let state = assert_equivalent(source, label, options, batch);
+        assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
+        let output = state.typecheck_result.unwrap().tco.unwrap();
+        let helper = output
+            .defs
+            .lookup_path("std.string.float_parse_start")
+            .unwrap();
+        output.defs.std_body(helper).cloned()
+    };
+    assert!(matches!(
+        check(idle, &options, &mut batch),
+        Some(StdBody::Deferred { .. })
+    ));
+    options.documents.insert(&file, active);
+    let mut edited = batch.for_edits(options.documents.clone());
+    assert_eq!(check(active, &options, &mut edited), Some(StdBody::Checked));
+    assert_eq!(edited.dependency_cache_hits(), 1);
+
+    options.documents.insert(&file, idle);
+    let mut reverted = edited.for_edits(options.documents.clone());
+    assert!(matches!(
+        check(idle, &options, &mut reverted),
+        Some(StdBody::Deferred { .. })
+    ));
+    assert_eq!(reverted.dependency_cache_hits(), 1);
+    // The same bytes in a std editor buffer no longer prove disk provenance.
+    let path = options.module_search_paths.as_ref().unwrap()[0].join("std/string.hew");
+    options
+        .documents
+        .insert(&path, fs::read_to_string(&path).unwrap());
+    let mut opened = batch.for_edits(options.documents.clone());
+    assert_eq!(check(idle, &options, &mut opened), None);
+    assert_eq!(opened.dependency_cache_hits(), 0);
+}

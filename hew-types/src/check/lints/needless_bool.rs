@@ -28,9 +28,9 @@ use super::{LintCtx, LintId, LintLevels, NodeVisitor};
 
 /// Entry point: walk `body` and flag every literal-returning `if`/`else`.
 pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut Vec<TypeError>) {
-    let mut visitor = NeedlessBool { hits: Vec::new() };
+    let mut visitor = NeedlessBool::default();
     super::walk_body(body, &mut visitor);
-    for (span, positive) in visitor.hits {
+    for (span, condition, positive, statement) in visitor.hits {
         let (message, suggestion) = if positive {
             (
                 "this `if`/`else` just yields its condition".to_string(),
@@ -42,42 +42,62 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
                 "replace the whole `if` with the negated condition (`!…`)".to_string(),
             )
         };
-        ctx.warn(
+        let fix = ctx.source.and_then(|source| {
+            // An else-if must remain an if or a block. A statement must
+            // still discard its value even as the last item of a block.
+            if visitor.chained.contains(&span.start) {
+                return None;
+            }
+            let (prefix, suffix) = match (statement, positive) {
+                (false, true) => ("(", ")"),
+                (false, false) => ("(!(", "))"),
+                (true, true) => ("let _ = (", ");"),
+                (true, false) => ("let _ = !(", ");"),
+            };
+            let suffix = if statement && source.get(span.end..)?.trim_start().starts_with(';') {
+                ")"
+            } else {
+                suffix
+            };
+            super::edits::around(
+                source,
+                &span,
+                &condition,
+                "if",
+                prefix,
+                suffix,
+                "Simplify the Boolean expression",
+            )
+        });
+        ctx.emit(
             levels,
             LintId::NeedlessBool,
             &span,
             message,
             suggestion,
+            fix,
             out,
         );
     }
 }
 
+#[derive(Default)]
 struct NeedlessBool {
-    /// `(span, positive)` where `positive` is `true` when the then-branch is
-    /// `true` (rewrite → `cond`) and `false` when it is `false` (→ `!cond`).
-    hits: Vec<(Span, bool)>,
-}
-
-impl NeedlessBool {
-    fn record(&mut self, span: &Span, then_value: bool, else_value: bool) {
-        // Opposite polarities only: equal branches are a constant, not this lint.
-        if then_value != else_value {
-            self.hits.push((span.clone(), then_value));
-        }
-    }
+    hits: Vec<(Span, Span, bool, bool)>,
+    chained: std::collections::HashSet<usize>,
 }
 
 impl NodeVisitor for NeedlessBool {
     fn visit_stmt(&mut self, stmt: &Stmt, span: &Span) {
         if let Stmt::If {
+            condition,
             then_block,
             else_block: Some(else_block),
-            ..
         } = stmt
         {
             // Plain `else { … }` only — an `else if` carries an `if_stmt`.
-            if else_block.if_stmt.is_some() {
+            if let Some(nested) = &else_block.if_stmt {
+                self.chained.insert(nested.1.start);
                 return;
             }
             let Some(else_block) = &else_block.block else {
@@ -86,22 +106,31 @@ impl NodeVisitor for NeedlessBool {
             if let (Some(then_value), Some(else_value)) =
                 (block_bool(then_block), block_bool(else_block))
             {
-                self.record(span, then_value, else_value);
+                if then_value != else_value {
+                    self.hits
+                        .push((span.clone(), condition.1.clone(), then_value, true));
+                }
             }
         }
     }
 
     fn visit_expr(&mut self, expr: &Expr, span: &Span) {
         if let Expr::If {
+            condition,
             then_block,
             else_block: Some(else_expr),
-            ..
         } = expr
         {
+            if matches!(else_expr.0, Expr::If { .. }) {
+                self.chained.insert(else_expr.1.start);
+            }
             if let (Some(then_value), Some(else_value)) =
                 (branch_bool(&then_block.0), branch_bool(&else_expr.0))
             {
-                self.record(span, then_value, else_value);
+                if then_value != else_value {
+                    self.hits
+                        .push((span.clone(), condition.1.clone(), then_value, false));
+                }
             }
         }
     }

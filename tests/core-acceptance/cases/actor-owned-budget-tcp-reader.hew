@@ -1,0 +1,94 @@
+// A bounded actor holds a TCP connection and drains it. Each read is sized to
+// what the reader can hold, so a reader that keeps only one chunk live at a
+// time runs to completion on a budget far smaller than the stream. A reader
+// that keeps every chunk exceeds its budget and traps alone: the caller sees
+// the trap as a value and the program goes on.
+
+import std.net;
+
+#[max_heap(16384)]
+actor Reader {
+    let connection: net.Connection;
+
+    receive fn drain() -> i64 {
+        var total = 0;
+        loop {
+            match connection.recv() {
+                .Ok(.Some(chunk)) => {
+                    total = total + chunk.len();
+                }
+                .Ok(.None) => break,
+                .Err(e) => panic(f"read failed: {e}"),
+            }
+        }
+        total
+    }
+
+    receive fn hoard() -> i64 {
+        var kept: Vec<bytes> = [];
+        loop {
+            match connection.recv() {
+                .Ok(.Some(chunk)) => kept.push(chunk),
+                .Ok(.None) => break,
+                .Err(e) => panic(f"read failed: {e}"),
+            }
+        }
+        kept.len()
+    }
+}
+
+fn pair(listener: net.Listener) -> (net.Connection, net.Connection) {
+    let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+    let server = listener.accept().expect("accept");
+    (client, server)
+}
+
+// Send `chunks` KiB, or until the reader is gone. Half-close only after a
+// complete send, as the end of stream a draining reader waits for.
+fn pump(server: net.Connection, chunks: i64, finish: bool) {
+    var chunk = bytes.new();
+    for _ in 0..1024 {
+        chunk.push(97);
+    }
+    for _ in 0..chunks {
+        if server.send(chunk).is_err() {
+            return;
+        }
+    }
+    if finish {
+        server.finish();
+    }
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+
+    let (client, server) = pair(listener);
+    let reader = spawn Reader { connection: client };
+    let total = scope {
+        let read = fork reader.drain();
+        pump(server, 4096, true);
+        await read
+    };
+    println(total.expect("a bounded reader drains the stream"));
+    server.close();
+    stop(reader);
+    stopped(reader);
+
+    let (other, sender) = pair(listener);
+    let hoarder = spawn Reader { connection: other };
+    let kept = scope {
+        let read = fork hoarder.hoard();
+        pump(sender, 4096, false);
+        await read
+    };
+    match kept {
+        .Err(.Trapped(info)) => println(f"hoarder trapped: {info.kind:?}"),
+        .Ok(n) => println(f"hoarder kept {n} chunks"),
+        .Err(_) => println("hoarder failed otherwise"),
+    }
+    sender.close();
+    stopped(hoarder);
+    listener.close();
+    println("main continues");
+}

@@ -1,6 +1,6 @@
 [[case]]
 id = "program-end-shutdown-code-status"
-intent = "shutdown(code:) from a handler closes root admission, so main's next call is rejected with LocalShutdown, and the requested code becomes the exit status when main returns unit."
+intent = "shutdown(code:) from a handler closes root admission, which ends main at its next call, and the requested code becomes the exit status."
 source = "cases/program-end-shutdown-code-status.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
@@ -8,6 +8,6 @@ engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]
-stdout = "call rejected: LocalShutdown\nmain done\n"
+stdout = "main ended\n"
 exit = 3
 reports = ""

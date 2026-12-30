@@ -345,7 +345,6 @@ impl<'m> Walker<'m> {
                                     "unexpected encoding provider {other:?}"
                                 )))
                             }
-                            P::Opaque => ManagedProvider::Opaque,
                         },
                         children: children(&payloads)?,
                     },

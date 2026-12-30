@@ -230,7 +230,8 @@ fn process_entry_admission(deterministic: bool) -> hew_compile::HostAdmission {
 pub struct EnvArgs {
     /// Print only the linker arguments that a C program needs beside an
     /// object from `hew build --emit-obj`: the runtime library and the system
-    /// libraries it uses. For example, `cc main.c lib.o $(hew env --link-args)`.
+    /// libraries it uses. Paste the output after `cc main.c lib.o`. In a Make
+    /// recipe use `cc main.c lib.o $(shell hew env --link-args)`.
     #[arg(long)]
     pub link_args: bool,
 }
@@ -456,7 +457,8 @@ pub struct CommonBuildArgs {
     /// Print at most N errors and N warnings; 0 prints them all.
     #[arg(long, value_name = "N", default_value_t = crate::diagnostic::DEFAULT_ERROR_LIMIT)]
     pub error_limit: usize,
-    /// Skip type-checking phase.
+    /// Skip type checking for a syntax and import check. Commands that
+    /// compile a program require type checking.
     #[arg(long)]
     pub no_typecheck: bool,
     /// Override package search directory (default: .hew/packages/). With it,

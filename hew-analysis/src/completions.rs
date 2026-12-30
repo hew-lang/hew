@@ -35,7 +35,7 @@ pub fn complete(
         }
     }
 
-    if let Some(items) = try_struct_init_completions(source, type_output, offset) {
+    if let Some(items) = try_struct_init_completions(source, parse_result, type_output, offset) {
         return items;
     }
 
@@ -288,10 +288,82 @@ fn written_recovery_call<'a>(
     })
 }
 
+/// The innermost literal or match containing the cursor. A recovered match
+/// can have a gap where the user has typed just the dot of a new arm.
+struct CursorContext<'a> {
+    offset: usize,
+    literal: Option<&'a Expr>,
+    scrutinee: Option<&'a Span>,
+}
+
+impl<'a> CursorContext<'a> {
+    fn at(parsed: &'a hew_parser::ParseResult, offset: usize) -> Self {
+        let mut context = Self {
+            offset,
+            literal: None,
+            scrutinee: None,
+        };
+        crate::ast_visit::walk_parse_result(None, parsed, &mut context);
+        context
+    }
+
+    fn visit_match(&mut self, span: &Span, value: &'a Span, arms: &[hew_parser::ast::MatchArm]) {
+        if span.contains(&self.offset) && value.end <= self.offset {
+            self.scrutinee = (!arms
+                .iter()
+                .any(|arm| arm.pattern.1.start < self.offset && self.offset < arm.body.1.end))
+            .then_some(value);
+        }
+    }
+}
+
+impl<'a> crate::ast_visit::AstVisitor<'a> for CursorContext<'a> {
+    fn visit_expr(
+        &mut self,
+        expr: &'a Expr,
+        span: &'a Span,
+        _: crate::ast_visit::VisitContext<'a>,
+    ) {
+        match expr {
+            Expr::StructInit { .. } if span.contains(&self.offset) => self.literal = Some(expr),
+            Expr::Match { scrutinee, arms } => self.visit_match(span, &scrutinee.1, arms),
+            _ => {}
+        }
+    }
+
+    fn visit_stmt(
+        &mut self,
+        stmt: &'a Stmt,
+        span: &'a Span,
+        _: crate::ast_visit::VisitContext<'a>,
+    ) {
+        if let Stmt::Match { scrutinee, arms } = stmt {
+            self.visit_match(span, &scrutinee.1, arms);
+        }
+    }
+}
+
+/// At an arm's leading dot the receiver is the matched expression.
+fn match_arm_variants(
+    source: &str,
+    parsed: &hew_parser::ParseResult,
+    tc: &TypeCheckOutput,
+    dot: usize,
+) -> Option<Vec<CompletionItem>> {
+    if !source[..dot].trim_end().ends_with(['{', ',', '}']) {
+        return None;
+    }
+    let span = CursorContext::at(parsed, dot).scrutinee?;
+    let ty = tc
+        .expr_types
+        .get(&hew_types::check::SpanKey::in_module(span, 0))?;
+    enum_variants(&lookup_type_def_for_receiver(tc, ty)?)
+}
+
 /// If the cursor is right after a `.`, find the receiver type and offer its methods/fields.
 fn try_dot_completions(
     source: &str,
-    _parse_result: &hew_parser::ParseResult,
+    parse_result: &hew_parser::ParseResult,
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
 ) -> Option<Vec<CompletionItem>> {
@@ -305,6 +377,9 @@ fn try_dot_completions(
     }
     let receiver_end = dot_pos - 1;
     let tc = type_output?;
+    if let Some(variants) = match_arm_variants(source, parse_result, tc, receiver_end) {
+        return Some(variants);
+    }
     let receiver =
         find_receiver(tc, receiver_end).filter(|(_, ty)| !matches!(ty, hew_types::Ty::Error));
     let Some((receiver, receiver_ty)) = receiver else {
@@ -582,23 +657,11 @@ fn type_member_completions(
             sort_text: None,
         });
     }
-    if let Some(definition) = nominal.and_then(|id| tc.type_defs.get(&id)) {
-        if definition.kind == TypeDefKind::Enum {
-            items.extend(
-                definition
-                    .variants
-                    .iter()
-                    .map(|(name, variant)| CompletionItem {
-                        label: name.clone(),
-                        kind: CompletionKind::Constant,
-                        detail: variant_completion_detail(variant),
-                        documentation: None,
-                        insert_text: None,
-                        insert_text_is_snippet: false,
-                        sort_text: None,
-                    }),
-            );
-        }
+    if let Some(variants) = nominal
+        .and_then(|id| tc.type_defs.get(&id))
+        .and_then(enum_variants)
+    {
+        items.extend(variants);
     }
     items.extend(
         methods
@@ -686,6 +749,7 @@ fn trailing_identifier(text: &str) -> Option<&str> {
 
 fn try_struct_init_completions(
     source: &str,
+    parsed: &hew_parser::ParseResult,
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
 ) -> Option<Vec<CompletionItem>> {
@@ -731,9 +795,29 @@ fn try_struct_init_completions(
         return None;
     }
 
+    // Use parsed labels, so nested literals, strings and comments cannot
+    // supply a field of this record. Keep the label being edited available.
+    let mut supplied = HashSet::new();
+    if let Some(Expr::StructInit {
+        fields,
+        field_labels,
+        ..
+    }) = CursorContext::at(parsed, brace_pos).literal
+    {
+        for ((name, (_, value)), label) in fields.iter().zip(field_labels) {
+            if label.span.start <= offset && offset <= label.span.end {
+                continue;
+            }
+            if label.span.end < offset && offset <= value.end {
+                return None;
+            }
+            supplied.insert(name.name.as_str());
+        }
+    }
     let mut items: Vec<_> = type_def
         .fields
         .iter()
+        .filter(|(name, _)| !supplied.contains(name.as_str()))
         .filter(|(name, _)| {
             nominal.is_none_or(|id| {
                 tc.defs
@@ -787,6 +871,10 @@ fn try_enum_variant_completions(
     let tc = type_output?;
     let head = tc.visible_type_head(type_name)?;
     let type_def = method_resolution::lookup_type_def(&tc.defs, &tc.type_defs, head)?;
+    enum_variants(&type_def)
+}
+
+fn enum_variants(type_def: &hew_types::check::TypeDef) -> Option<Vec<CompletionItem>> {
     if type_def.kind != TypeDefKind::Enum {
         return None;
     }

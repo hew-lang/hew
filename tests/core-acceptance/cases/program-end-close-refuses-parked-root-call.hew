@@ -1,11 +1,11 @@
-// Close refuses a root call parked on a full mailbox, as it refuses a new
-// root call, while a call an accepted turn parked the same way waits for its
-// slot and delivers. main's third call is refused at 10ms, when Close runs,
-// not when the first message finishes at 1 000 ms; the relay's turn, accepted
-// before Close, delivers all three.
+// Close ends `main` at a call parked on a full mailbox, as it does at a new
+// call, while a call an accepted turn parked the same way waits for its slot
+// and delivers. main ends at 10ms, when Close runs, not when the first message
+// finishes at 1 000 ms; the relay's turn, accepted before Close, delivers all
+// three.
 //
-// Negative control: a Close that leaves parked root calls waiting refuses the
-// third call at 1000ms.
+// Negative control: a Close that leaves parked root calls waiting ends main at
+// 1000ms.
 actor Slow {
     mailbox 1;
     let name: string;
@@ -56,17 +56,12 @@ fn main() {
     let _ = mailbox(relay).forward();
     let _ = mailbox(stopper).stop_soon();
     var sent = 0;
-    var refused = 0;
-    for _ in 0..5 {
-        match mailbox(direct).work() {
-            .Ok(_) => {
-                sent += 1;
-            }
-            .Err(_) => {
-                refused += 1;
-            }
-        }
+    defer {
+        let at = instant.now().duration_since(started).millis();
+        println(f"main sent {sent}, ended at {at}ms");
     }
-    let at = instant.now().duration_since(started).millis();
-    println(f"main sent {sent}, refused {refused} at {at}ms");
+    for _ in 0..5 {
+        mailbox(direct).work().expect("sent");
+        sent += 1;
+    }
 }

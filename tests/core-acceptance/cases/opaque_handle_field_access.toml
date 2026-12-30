@@ -9,4 +9,4 @@ kind = "reject"
 [[case.expected.diagnostics]]
 code = "E_UNDEFINED_FIELD"
 line = 12
-column = 5
+column = 7

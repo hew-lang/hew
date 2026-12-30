@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-stream-shutdown"
-intent = "An actor stream reports closed root admission once and then ends."
+intent = "A main that requested shutdown can still open an actor stream and read it to its end."
 source = "cases/actor-stream-shutdown.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["threads", "driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "closed\n"
+stdout = "1\n"
 exit = 0

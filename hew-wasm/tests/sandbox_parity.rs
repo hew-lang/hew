@@ -3095,3 +3095,40 @@ fn main() {
 "#,
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn package_library_tests_run_from_their_own_source_on_both_engines() {
+    ensure_native_toolchain();
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("port rates");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(
+        package.join("hew.toml"),
+        "[package]\nname = \"rates\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    std::fs::write(package.join("rates.hew"), "pub fn toll(n: i64) -> i64 { n * 5 }\n#[test]\nfn crossing() { assert(toll(2) == 10); }\n#[test]\nfn empty() { assert(toll(0) == 0); }\n").unwrap();
+    for engine in ["native", "vm"] {
+        let run = hew_testutil::run_command_bounded(
+            Command::new(hew_binary()).current_dir(dir.path()).args([
+                "test",
+                "port rates/rates.hew",
+                "--engine",
+                engine,
+            ]),
+            format!("test library on {engine}"),
+            std::time::Duration::from_mins(2),
+        )
+        .unwrap();
+        assert!(run.status.success(), "{}", describe_output(&run));
+        let text = String::from_utf8_lossy(&run.stdout);
+        for name in ["crossing", "empty"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.starts_with("ok ") && line.contains(&format!("::{name}"))),
+                "{text}"
+            );
+        }
+    }
+}

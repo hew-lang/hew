@@ -413,3 +413,63 @@ fn failure_site_column_counts_unicode_characters() {
         "{stderr}"
     );
 }
+
+#[test]
+fn full_panic_trace_resolves_the_call_inside_the_named_frame() {
+    require_codegen();
+    let dir = tempdir();
+    let source = dir.path().join("dock fee.hew");
+    let binary = dir.path().join("dock fee");
+    std::fs::write(&source, "fn charge() {\n    println(1);\n    panic(\"negative fee\");\n}\nfn main() { charge(); }\n").unwrap();
+    let built = Command::new(hew_binary())
+        .args(["build", "-g"])
+        .arg(source)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        support::describe_output(&built)
+    );
+    let run = Command::new(&binary)
+        .env("HEW_BACKTRACE", "full")
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+    let trace = String::from_utf8(run.stderr).unwrap();
+    assert!(trace.contains("dock fee.hew:3:"), "{trace}");
+    let frame = trace
+        .lines()
+        .find(|line| line.contains("at charge ("))
+        .unwrap_or_else(|| panic!("{trace}"));
+    assert!(
+        frame.contains("declared at") && frame.contains("dock fee.hew:1)"),
+        "{trace}"
+    );
+    let pc = frame.split_whitespace().last().unwrap();
+    let base = trace
+        .lines()
+        .find_map(|line| line.split_once(" base "))
+        .unwrap()
+        .1;
+    let output = symbolize(
+        &binary,
+        &[
+            pc.into(),
+            format!("--base={base}"),
+            "--return-addresses".into(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let location = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        location.contains("charge at ") && location.contains("dock fee.hew:3"),
+        "{location}"
+    );
+}

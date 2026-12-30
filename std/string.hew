@@ -234,11 +234,9 @@ fn is_valid_float_exponent(s: string, start: i64, end: i64) -> bool {
 /// ```
 impl string {
     pub fn pad_left(self, width: i64, pad: char) -> string {
-        let slen = self.len();
-        if slen >= width {
-            return self;
+        unsafe {
+            hew_string_pad_left(self, width, pad)
         }
-        f"{pad}".repeat(width - slen) + self
     }
 }
 
@@ -257,11 +255,9 @@ impl string {
 /// ```
 impl string {
     pub fn pad_right(self, width: i64, pad: char) -> string {
-        let slen = self.len();
-        if slen >= width {
-            return self;
+        unsafe {
+            hew_string_pad_right(self, width, pad)
         }
-        self + f"{pad}".repeat(width - slen)
     }
 }
 
@@ -500,4 +496,8 @@ pub trait ToString {
 extern "C" {
     // Text that `is_valid_float_literal` accepted, as the nearest `f64`.
     fn hew_string_parse_float(text: string) -> f64;
+    // `text` padded with `pad` to `width` scalars in one write; a bounded
+    // actor that cannot hold the result faults with `HeapExceeded`.
+    fn hew_string_pad_left(text: string, width: i64, pad: char) -> string;
+    fn hew_string_pad_right(text: string, width: i64, pad: char) -> string;
 }

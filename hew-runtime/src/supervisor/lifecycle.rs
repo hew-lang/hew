@@ -419,6 +419,8 @@ unsafe fn apply_held_stop(sup: *mut HewSupervisor) {
     };
     // SAFETY: as above.
     unsafe { &(*sup).book }.release_stop();
+    #[cfg(test)]
+    super::order_hooks::hit(super::order_hooks::Point::HeldStopTaken, sup as usize);
     let _ = stop_local_supervisor(token);
 }
 

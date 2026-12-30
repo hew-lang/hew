@@ -363,13 +363,23 @@ pub fn collect_method_sigs_for_receiver(
         }
     }
 
-    names
+    let mut methods: Vec<_> = names
         .into_iter()
         .filter_map(|name| {
             let sig = lookup_method_sig(defs, type_defs, fn_sigs, receiver_ty, name.as_str())?;
             Some((name.to_string(), sig))
         })
-        .collect()
+        .collect();
+    for (name, sig) in crate::check::provided_methods(receiver_ty) {
+        if let Some((_, existing)) = methods.iter_mut().find(|(method, _)| *method == name) {
+            if existing.doc_comment.is_none() {
+                existing.doc_comment = sig.doc_comment;
+            }
+        } else {
+            methods.push((name, sig));
+        }
+    }
+    methods
 }
 
 #[cfg(test)]

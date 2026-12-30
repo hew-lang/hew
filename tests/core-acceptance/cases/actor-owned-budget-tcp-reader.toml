@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-owned-budget-tcp-reader"
+intent = "A 16 KiB bounded actor holding a TCP connection drains a 4 MiB stream one chunk at a time, and one that keeps every chunk traps alone while main goes on."
+source = "cases/actor-owned-budget-tcp-reader.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads"]
+timeout_seconds = 60
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "4194304\nhoarder trapped: HeapExceeded\nmain continues\n"
+exit = 1

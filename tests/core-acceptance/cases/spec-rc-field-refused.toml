@@ -10,4 +10,4 @@ timeout_seconds = 30
 severity = "error"
 code = "E_UNDEFINED_FIELD"
 line = 12
-column = 13
+column = 20

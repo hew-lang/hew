@@ -20,7 +20,7 @@ fn main() {
 
 Read the elements you need one at a time.
 
-```hew
+```hew,no_run
 fn main() {
     let steps = [|x: i64| x + 1];
     let first = steps[0];

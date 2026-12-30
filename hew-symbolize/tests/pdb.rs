@@ -69,3 +69,16 @@ fn program_database_from_another_build_is_refused() {
         Err(Error::BuildIdMismatch { .. })
     ));
 }
+
+#[test]
+fn debugger_needs_the_database_named_by_the_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renamed.exe");
+    std::fs::copy(fixture("tiny.pe"), &path).unwrap();
+    let info = hew_symbolize::DebuggerInfo::inspect(&path).unwrap();
+    assert!(!info.has_debug_info);
+    std::fs::copy(fixture("tiny.pdb"), dir.path().join("tiny.pdb")).unwrap();
+    let info = hew_symbolize::DebuggerInfo::inspect(&path).unwrap();
+    assert!(info.has_debug_info);
+    assert!(!info.has_fault_raise);
+}

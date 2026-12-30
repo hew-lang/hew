@@ -1719,3 +1719,164 @@ int main(void) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// Capture what Hew tells the user and hands to each debugger, without
+/// requiring permission to trace the target or parsing debugger output.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+fn recording_debugger(dir: &Path, name: &str) -> Command {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = dir.join(name);
+    std::fs::create_dir_all(&tools).unwrap();
+    let script = tools.join(name);
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf 'debugger argv: %s\\n' \"$@\" >&2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(hew_binary());
+    command.env("PATH", tools);
+    command
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+fn attach_transcript(dir: &Path, binary: &Path, debugger: &str) -> String {
+    let mut child = Command::new(binary)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start target waiting on stdin");
+    let pid = child.id();
+    let result = recording_debugger(dir, debugger)
+        .args(["debug", "attach", &pid.to_string()])
+        .output();
+    let _ = child.kill();
+    child.wait().expect("reap attach target");
+    let output = result.expect("run hew debug attach");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let attach = if debugger == "gdb" {
+        format!("attach {pid}")
+    } else {
+        format!("process attach --pid {pid}")
+    };
+    assert!(
+        output.status.success() && stderr.contains(&format!("debugger argv: {attach}")),
+        "{stderr}"
+    );
+    stderr
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn attach_explains_missing_debug_info_and_keeps_resolvable_breakpoints() {
+    require_codegen();
+    let dir = workspace();
+    let source = dir.path().join("listen.hew");
+    std::fs::write(&source, "import std.io;\nfn main() { let _ = io.read_line().expect(\"stdin\"); panic(\"boom\"); }\n").unwrap();
+    for (name, options, debug, breakpoint) in [
+        ("release", &[][..], false, cfg!(target_os = "macos")),
+        ("debug", &["-g"][..], true, true),
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_env = "gnu"))]
+        ("shared", &["--link=dynamic"][..], false, true),
+    ] {
+        let binary = dir.path().join(name);
+        let output = Command::new(hew_binary())
+            .arg("build")
+            .args(options)
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for debugger in ["gdb", "lldb"] {
+            let stderr = attach_transcript(dir.path(), &binary, debugger);
+            let (before, args) = stderr.split_once("debugger argv:").unwrap();
+            assert_eq!(before.contains("no debug information"), !debug, "{stderr}");
+            assert_eq!(args.contains("hew_fault_raise"), breakpoint, "{stderr}");
+            if debug {
+                assert!(!before.contains("hew build -g"), "{stderr}");
+            } else {
+                assert!(
+                    before.contains("hew build -g")
+                        && before.contains("listen.hew")
+                        && before
+                            .contains(&format!(" -o {}", binary.canonicalize().unwrap().display()))
+                        && before.contains("registers"),
+                    "{stderr}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn attach_follows_macho_debug_map_while_the_object_exists() {
+    let dir = workspace();
+    let source = dir.path().join("target.c");
+    let object = dir.path().join("target.o");
+    let binary = dir.path().join("app");
+    std::fs::write(
+        &source,
+        "#include <stdio.h>\nint main(void) { return getchar(); }\n",
+    )
+    .unwrap();
+    assert!(Command::new("cc")
+        .args(["-g", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("cc")
+        .arg(&object)
+        .arg("-o")
+        .arg(&binary)
+        .status()
+        .unwrap()
+        .success());
+    let stderr = attach_transcript(dir.path(), &binary, "lldb");
+    assert!(
+        !stderr.contains("no debug information") && !stderr.contains("hew_fault_raise"),
+        "{stderr}"
+    );
+    std::fs::remove_file(object).unwrap();
+    let stderr = attach_transcript(dir.path(), &binary, "lldb");
+    assert!(
+        stderr.contains("no debug information") && !stderr.contains("hew_fault_raise"),
+        "{stderr}"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn debug_launch_builds_with_symbols_and_passes_program_arguments() {
+    require_codegen();
+    let dir = workspace();
+    let source = dir.path().join("launch.hew");
+    std::fs::write(&source, "fn main() { panic(\"boom\"); }\n").unwrap();
+    // Keep the compiler and linker on PATH behind the recording debugger.
+    let path = std::env::var_os("PATH").unwrap();
+    let tools = std::iter::once(dir.path().join("gdb")).chain(std::env::split_paths(&path));
+    let output = recording_debugger(dir.path(), "gdb")
+        .env("PATH", std::env::join_paths(tools).unwrap())
+        .arg("debug")
+        .arg(&source)
+        .args(["--", "two words"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("no debug information"), "{stderr}");
+    assert!(
+        stderr.contains("debugger argv: break hew_fault_raise"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("debugger argv: two words"), "{stderr}");
+}

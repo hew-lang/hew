@@ -92,14 +92,28 @@ Run a program under the available native debugger:
 hew debug main.hew -- arg1 arg2
 ```
 
-To attach to a running process, use `hew debug attach PID`; your operating
-system's usual debugger-attach permissions apply.
+`hew debug` builds with debug information. To attach to a running program,
+use `hew debug attach PID`. Your operating system's usual permissions apply.
 
-The debugger stops at `hew_fault_raise` when a Hew failure is raised, before
-its stack unwinds. Use `hew build -g main.hew -o app` to keep an executable
-for a later session. `-g` turns optimization off, because optimized code can
-inline functions and remove local variables; add `--opt-level 2` to debug or
-profile the optimized program.
+If Hew reports **no debug information**, it still starts the debugger. You can
+inspect registers and disassemble instructions. When the executable or shared
+runtime still names `hew_fault_raise`, the debugger can also stop on a Hew
+failure before the stack unwinds. Hew skips that breakpoint if the symbol is
+missing.
+
+For source lines and local variables, stop the program and rebuild it from
+the source directory. For example, to rebuild `app` from `main.hew`, run
+
+```sh
+hew build -g main.hew -o app
+```
+
+Restart the rebuilt program and attach to its new PID. Keep any matching
+`.debug` file, macOS `.dSYM` bundle or Windows `.pdb` beside the executable.
+If macOS still refers to the original object files, keep them in place.
+
+`-g` turns optimization off because optimized code can inline functions and
+remove local variables. Add `--opt-level 2` to debug or profile optimized code.
 
 In CDB, one source line can map to several instructions. If a source-line
 breakpoint reports an ambiguous symbol, enable resolution for that debugger

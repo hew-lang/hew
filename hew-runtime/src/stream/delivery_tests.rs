@@ -17,6 +17,7 @@ static I64: HewValueLayout = HewValueLayout {
     size: 8,
     align: 8,
     ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: None,
     release_start: None,

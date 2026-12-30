@@ -1244,6 +1244,7 @@ mod tests {
             } else {
                 HewTypeOwnershipKind::Plain
             },
+            release_flags: 0,
             clone_fn: None,
             drop_fn: string.then_some(drop_string),
         }
@@ -1386,6 +1387,7 @@ mod tests {
             size: 8,
             align: 8,
             ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
             release_start: None,
@@ -1522,6 +1524,7 @@ mod tests {
             size: size_of::<crate::bytes::BytesTriple>(),
             align: align_of::<crate::bytes::BytesTriple>(),
             ownership_kind: HewTypeOwnershipKind::Bytes,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: Some(drop_bytes),
         };

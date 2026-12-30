@@ -16,10 +16,10 @@ code = "E_TYPE_MISMATCH"
 severity = "error"
 line = 6
 column = 5
-code = "InvalidOperation"
+code = "E_NOT_MUTABLE"
 
 [[case.expected.diagnostics]]
 severity = "error"
 line = 10
 column = 5
-code = "InvalidOperation"
+code = "E_NOT_MUTABLE"

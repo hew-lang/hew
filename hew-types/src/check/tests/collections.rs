@@ -1404,6 +1404,40 @@ fn main() {
 }
 
 #[test]
+fn stream_elements_must_be_value_types() {
+    for element in ["Iterator", "ActorState", "MachineState"] {
+        let source = format!("fn read(s: Stream<{element}>) {{ for _ in s {{}} }}");
+        let output = check_source_with_stdlib(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::CollectionElement);
+        assert!(error.message.contains(element), "{error:?}");
+    }
+}
+
+#[test]
+fn unknown_stream_element_has_only_the_type_lookup_error() {
+    let output = check_source("fn read(s: Stream<Missing>) { for x in s { println(x); } }");
+    let [error] = output.errors.as_slice() else {
+        panic!("{:?}", output.errors)
+    };
+    assert_eq!(error.kind, TypeErrorKind::UndefinedType);
+}
+
+#[test]
+fn byte_and_array_literals_require_explicit_elements() {
+    for target in ["bytes", "[u8; 2]"] {
+        let source = format!("fn build(xs: Vec<u8>) -> {target} {{ [..xs] }}");
+        let output = check_source(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("{source}: {:?}", output.errors)
+        };
+        assert_eq!(error.kind, TypeErrorKind::LiteralSpread);
+    }
+}
+
+#[test]
 fn vec_contains_layout_managed_record_rejected_with_eq_eligibility_diagnostic() {
     let output = check_source(
         r"type Packet {
@@ -1418,9 +1452,7 @@ fn has_packet(values: Vec<Packet>, needle: Packet) -> bool {
 
     assert!(
         output.errors.iter().any(|error| {
-            error.message.contains("`Vec.contains`")
-                && error.message.contains("layout-managed/non-Copy")
-                && error.message.contains("bytes")
+            error.kind == TypeErrorKind::ElementEquality && error.message.contains("bytes")
         }),
         "layout-managed Vec::contains should cite managed ineligibility: {:#?}",
         output.errors
@@ -2380,7 +2412,7 @@ fn only_direct_callable_iteration_can_borrow_the_vector() {
         ",
     );
     assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
-    assert!(output.errors[0].message.contains("E_ELEMENT_NO_COPY"));
+    assert_eq!(output.errors[0].kind, TypeErrorKind::ElementNoCopy);
     assert!(output.for_loop_plans.values().any(|plan| matches!(
         plan.kind,
         crate::CheckedForLoopKind::Sequence {
@@ -3680,7 +3712,7 @@ fn a_list_literal_joined_to_bytes_is_a_bytes_literal() {
         "#,
     );
     assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
-    assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::LiteralOutOfRange);
     assert!(
         output.errors[0].message.contains("256") && output.errors[0].message.contains("u8"),
         "{:#?}",

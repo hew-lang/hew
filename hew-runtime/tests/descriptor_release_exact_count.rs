@@ -145,6 +145,7 @@ fn layout<T>(drop_fn: unsafe extern "C-unwind" fn(*mut c_void)) -> HewValueLayou
         size: size_of::<T>(),
         align: align_of::<T>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: Some(drop_fn),
     }
@@ -256,6 +257,7 @@ fn assert_map_value_releases() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -269,6 +271,7 @@ fn assert_map_value_releases() {
         size: size_of::<*mut HewVec>(),
         align: align_of::<*mut HewVec>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         drop_fn: Some(drop_map_vec_value),
         clone_fn: None,
     };
@@ -370,6 +373,7 @@ fn suppressed_release_fails_exact_count_for_each_issue_2553_shape() {
             size: size_of::<i64>(),
             align: align_of::<i64>(),
             ownership_kind: HewTypeOwnershipKind::Plain,
+            release_flags: 0,
             clone_fn: None,
             drop_fn: None,
         },
@@ -383,6 +387,7 @@ fn suppressed_release_fails_exact_count_for_each_issue_2553_shape() {
         size: size_of::<*mut HewVec>(),
         align: align_of::<*mut HewVec>(),
         ownership_kind: HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         drop_fn: None,
         clone_fn: None,
     };
@@ -493,6 +498,7 @@ fn injected_extra_release_helper() {
                     size: size_of::<i64>(),
                     align: align_of::<i64>(),
                     ownership_kind: HewTypeOwnershipKind::Plain,
+                    release_flags: 0,
                     clone_fn: None,
                     drop_fn: None,
                 },
@@ -506,6 +512,7 @@ fn injected_extra_release_helper() {
                 size: size_of::<*mut HewVec>(),
                 align: align_of::<*mut HewVec>(),
                 ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+                release_flags: 0,
                 drop_fn: Some(drop_map_vec_value),
                 clone_fn: None,
             };

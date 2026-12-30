@@ -97,6 +97,7 @@ fn new_core(capacity: usize) -> ChannelCore {
         size: size_of::<Token>(),
         align: align_of::<Token>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: Some(discard),
         release_start: None,

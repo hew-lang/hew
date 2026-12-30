@@ -4026,11 +4026,7 @@ fn struct_variant_rejects_record_update_and_duplicate_fields_on_named_and_contex
     ] {
         let output = check_source(source);
         assert!(
-            output.errors.iter().any(|e| {
-                e.kind == TypeErrorKind::InvalidOperation
-                    && e.message
-                        .contains("enum variant constructors do not support record update syntax")
-            }),
+            output.errors.iter().any(|e| e.kind == TypeErrorKind::PathKindMismatch),
             "expected record-update refusal for `{source}`; got: {:#?}",
             output.errors
         );

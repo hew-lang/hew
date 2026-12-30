@@ -66,6 +66,6 @@ fn affine_map_compound_borrows_only_its_target() {
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     let error = &output.errors[0];
-    assert!(error.message.contains("E_ELEMENT_NO_COPY"), "{error:?}");
+    assert_eq!(error.kind, TypeErrorKind::ElementNoCopy);
     assert_eq!(&source[error.span.clone()], "entries[1]");
 }

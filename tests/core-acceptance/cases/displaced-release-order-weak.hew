@@ -1,0 +1,204 @@
+// Verify that HashMap.insert overwrites always drop the displaced old value
+// FIRST and the incoming duplicate key SECOND across every combination of
+// DIRECT_DROP (`RcKey`/`RcVal`) and `#[resource]` `Close` (`TicketKey`/`TicketVal`),
+// including when a resource `close` observes a `Weak` to an `Rc` partner.
+
+type RcKey {
+    id: i64;
+    handle: Rc<i64>;
+}
+
+impl Hash for RcKey {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+impl Eq for RcKey {
+    fn eq(self, other: RcKey) -> bool {
+        self.id == other.id
+    }
+}
+
+#[resource]
+type TicketVal {
+    id: i64;
+    peer_weak: Weak<i64>;
+    expect_peer_live: bool;
+}
+
+impl TicketVal {
+    fn close(consume self) {
+        let live = match self.peer_weak.upgrade() {
+            .Some(_) => true,
+            .None => false,
+        };
+        assert(live == self.expect_peer_live);
+        println(f"val-close {self.id} peer_live={live}");
+    }
+}
+
+#[resource]
+type TicketKey {
+    id: i64;
+    tag: i64;
+    peer_weak: Weak<i64>;
+    expect_peer_live: bool;
+}
+
+impl TicketKey {
+    fn close(consume self) {
+        let live = match self.peer_weak.upgrade() {
+            .Some(_) => true,
+            .None => false,
+        };
+        assert(live == self.expect_peer_live);
+        println(f"key-close {self.tag} peer_live={live}");
+    }
+}
+
+impl Hash for TicketKey {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+impl Eq for TicketKey {
+    fn eq(self, other: TicketKey) -> bool {
+        self.id == other.id
+    }
+}
+
+fn is_live(w: Weak<i64>) -> bool {
+    match w.upgrade() {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+fn make_key(id: i64, val: i64) -> (RcKey, Weak<i64>) {
+    let h = Rc.new(val);
+    let w = h.downgrade();
+    (RcKey { id: id, handle: h }, w)
+}
+
+fn make_rc(val: i64) -> (Rc<i64>, Weak<i64>) {
+    let h = Rc.new(val);
+    let w = h.downgrade();
+    (h, w)
+}
+
+actor Worker {
+    receive fn run() {
+        // 1. Direct key + Direct value: both drop directly on overwrite.
+        {
+            var m: HashMap<RcKey, Rc<i64>> = HashMap.new();
+            let (wk1, wv1) = {
+                let (k1, wk1) = make_key(1, 10);
+                let (v1, wv1) = make_rc(100);
+                m.insert(k1, v1);
+                (wk1, wv1)
+            };
+            let (wk2, wv2) = {
+                let (k2, wk2) = make_key(1, 20);
+                let (v2, wv2) = make_rc(200);
+                m.insert(k2, v2);
+                (wk2, wv2)
+            };
+
+            assert(is_live(wk1));
+            assert(!is_live(wk2));
+            assert(!is_live(wv1));
+            assert(is_live(wv2));
+            println("direct+direct ok");
+        };
+
+        // 2. Direct key (RcKey) + Close value (TicketVal):
+        //    Old TicketVal MUST close FIRST while the duplicate RcKey is STILL LIVE,
+        //    and the duplicate RcKey MUST be dropped immediately after.
+        {
+            let dummy = Rc.new(99);
+            let wd = dummy.downgrade();
+            var m: HashMap<RcKey, TicketVal> = HashMap.new();
+            let (k1, _wk1) = make_key(7, 1);
+            let (k2, wk2) = make_key(7, 2);
+            m.insert(
+                k1,
+                TicketVal { id: 1, peer_weak: wk2, expect_peer_live: true },
+            );
+            m.insert(
+                k2,
+                TicketVal { id: 2, peer_weak: wd, expect_peer_live: true },
+            );
+            assert(!is_live(wk2));
+            println("direct-key+close-val ok");
+        };
+
+        // 3. Close key (TicketKey) + Direct value (Rc<i64>):
+        //    Old Rc<i64> value drops FIRST, so duplicate TicketKey.close() observes
+        //    old value already dropped (peer_live == false).
+        {
+            let dummy = Rc.new(88);
+            let wd = dummy.downgrade();
+            var m: HashMap<TicketKey, Rc<i64>> = HashMap.new();
+            let wv1 = {
+                let (v1, wv1) = make_rc(11);
+                m.insert(
+                    TicketKey { id: 5, tag: 10, peer_weak: wd, expect_peer_live: true },
+                    v1,
+                );
+                wv1
+            };
+            let wv2 = {
+                let (v2, wv2) = make_rc(22);
+                m.insert(
+                    TicketKey { id: 5, tag: 11, peer_weak: wv1, expect_peer_live: false },
+                    v2,
+                );
+                wv2
+            };
+            assert(!is_live(wv1));
+            assert(is_live(wv2));
+            println("close-key+direct-val ok");
+        };
+
+        // 4. Close key (TicketKey) + Close value (TicketVal):
+        //    Old TicketVal (30) closes BEFORE duplicate TicketKey (21).
+        {
+            let alive = Rc.new(1);
+            let wa = alive.downgrade();
+            var m: HashMap<TicketKey, TicketVal> = HashMap.new();
+            m.insert(
+                TicketKey { id: 9, tag: 20, peer_weak: wa, expect_peer_live: true },
+                TicketVal { id: 30, peer_weak: wa, expect_peer_live: true },
+            );
+            m.insert(
+                TicketKey { id: 9, tag: 21, peer_weak: wa, expect_peer_live: true },
+                TicketVal { id: 31, peer_weak: wa, expect_peer_live: true },
+            );
+            println("close+close ok");
+        };
+
+        // 5. HashSet.insert/remove with direct RcKey.
+        {
+            var s: HashSet<RcKey> = HashSet.new();
+            let (a, wa) = make_key(3, 1);
+            let (b, wb) = make_key(3, 2);
+            assert(s.insert(a));
+            assert(!s.insert(b));
+            assert(is_live(wa));
+            assert(!is_live(wb));
+            let (probe, _wp) = make_key(3, 3);
+            assert(s.remove(probe));
+            assert(!is_live(wa));
+            println("hashset direct ok");
+        };
+    }
+}
+
+fn main() {
+    let w = spawn Worker;
+    w.run().expect("order check");
+    stop(w);
+    stopped(w);
+}

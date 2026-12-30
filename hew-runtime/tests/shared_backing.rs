@@ -227,6 +227,7 @@ fn cost(n: i64) -> CopyCost {
         size: size_of::<*mut u8>(),
         align: align_of::<*mut u8>(),
         ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
         clone_fn: Some(retain_rc),
         drop_fn: Some(release_rc),
         ..hew_layout_val_i64

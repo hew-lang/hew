@@ -50,7 +50,7 @@ fn assert_has_e_is_value_type(src: &str) {
         output
             .errors
             .iter()
-            .any(|e| e.message.contains("E_IS_VALUE_TYPE")),
+            .any(|e| e.kind == TypeErrorKind::IsValueType),
         "expected at least one `E_IS_VALUE_TYPE` error, got: {:#?}",
         output.errors
     );
@@ -324,7 +324,7 @@ fn main() {
     let named = output
         .errors
         .iter()
-        .filter(|e| e.message.contains("E_IS_VALUE_TYPE"))
+        .filter(|e| e.kind == TypeErrorKind::IsValueType)
         .filter(|e| e.message.contains("Colour") && e.message.contains("`==`"))
         .count();
     assert!(
@@ -377,7 +377,7 @@ fn main() {
     let count = output
         .errors
         .iter()
-        .filter(|e| e.message.contains("E_IS_VALUE_TYPE"))
+        .filter(|e| e.kind == TypeErrorKind::IsValueType)
         .count();
     assert_eq!(
         count, 1,
@@ -403,7 +403,7 @@ fn distinct_value_type_operands_are_each_reported() {
     let count = output
         .errors
         .iter()
-        .filter(|e| e.message.contains("E_IS_VALUE_TYPE"))
+        .filter(|e| e.kind == TypeErrorKind::IsValueType)
         .count();
     assert_eq!(
         count, 2,
@@ -431,7 +431,7 @@ fn main() {
     let named = output
         .errors
         .iter()
-        .filter(|e| e.message.contains("E_IS_VALUE_TYPE"))
+        .filter(|e| e.kind == TypeErrorKind::IsValueType)
         .filter(|e| e.message.contains("Point") && e.message.contains("`==`"))
         .count();
     assert!(

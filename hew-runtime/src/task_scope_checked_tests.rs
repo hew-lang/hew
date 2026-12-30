@@ -108,6 +108,7 @@ static ENVIRONMENT: HewValueLayout = HewValueLayout {
     size: size_of::<Environment>(),
     align: align_of::<Environment>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: Some(drop_environment),
 };
@@ -118,6 +119,7 @@ static RESULT: HewValueLayout = HewValueLayout {
     size: size_of::<i64>(),
     align: align_of::<i64>(),
     ownership_kind: HewTypeOwnershipKind::Plain,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: None,
 };
@@ -136,6 +138,7 @@ static OWNED_RESULT: HewValueLayout = HewValueLayout {
     size: size_of::<*mut c_void>(),
     align: align_of::<*mut c_void>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: Some(drop_result),
 };
@@ -236,6 +239,7 @@ static CLOSE_RESULT: HewValueLayout = HewValueLayout {
     size: size_of::<*mut c_void>(),
     align: align_of::<*mut c_void>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: None,
     drop_fn: None,
 

@@ -790,7 +790,7 @@ impl Checker {
                 inclusive: _,
             } => {
                 if start.is_none() || end.is_none() {
-                    self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, span,
+                    self.report_error_with_suggestions(TypeErrorKind::OpenRange, span,
                         "an open range requires an indexed receiver; standalone unbounded iteration is unavailable".to_string(),
                         vec!["use `values[..end]` for slicing, provide both bounds for a range value, or write an explicit `loop`".to_string()]);
                 }
@@ -1103,10 +1103,10 @@ impl Checker {
             let blocker = blocker.concrete_text();
             let resolved_elem = self.subst.resolve(&elem_ty);
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ElementNoCopy,
                 span,
                 format!(
-                    "E_ELEMENT_NO_COPY: `[{elem}; N]` array repeat copies the element into \
+                    "`[{elem}; N]` array repeat copies the element into \
                      every slot, but {blocker} has no copy operation; use an explicit loop \
                      that builds each element, or a Copy element type",
                     elem = resolved_elem.user_facing()
@@ -1919,11 +1919,11 @@ impl Checker {
                 Ty::Error => Ty::Error,
                 _ => {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!(
-                            "cannot range-slice `{}`; range-slice syntax `xs[a..b]` is \
-                             supported only for `Vec<T>`, `string`, and `bytes` receivers",
+                            "cannot range-slice `{}`; use range-slice syntax `xs[a..b]` only \
+                             with a `Vec<T>`, `string` or `bytes` receiver",
                             obj_ty.user_facing()
                         ),
                     );
@@ -1935,9 +1935,9 @@ impl Checker {
         let resolved_obj = self.normalize_for_use(&obj_ty);
         if resolved_obj.named_builtin() == Some(BuiltinType::Children) {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::NotIndexable,
                 span,
-                "a children set has no index; start a member with `spawn supervisor.name { ... }` to get its handle".into(),
+                "a children set has no index; spawn a member and keep its handle".into(),
             );
             return Ty::Error;
         }
@@ -1958,9 +1958,9 @@ impl Checker {
                     self.check_against(&index.0, &index.1, &signature.params[0].ty);
                     if matches!(signature.return_type, Ty::AssocType { .. }) {
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::MissingAssocTypeBinding { trait_name: "Index".into(), missing: vec!["Output".into()] },
                             span,
-                            "`[]` over `dyn Index` requires an `Output` associated-type binding"
+                            "`[]` over `dyn Index` requires an `Output` associated-type binding; specify the result type alongside the key type"
                                 .into(),
                         );
                         return Ty::Error;
@@ -2169,9 +2169,9 @@ impl Checker {
 
     fn report_trait_index_assignment(&mut self, span: &Span) {
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::MutabilityError,
             span,
-            "`Index.at` returns a value and does not support indexed assignment".into(),
+            "`Index.at` returns a value and does not support indexed assignment; use a method that updates the collection".into(),
         );
     }
 

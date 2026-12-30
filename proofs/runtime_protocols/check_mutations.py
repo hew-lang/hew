@@ -1958,6 +1958,30 @@ MUTATIONS = [
         "let displaced = HewReleaseCursor::detached(scratch.cast(), layout);",
         "vector_owned_self_overwrite",
     ),
+    (
+        "vector_direct_drop_double",
+        "vector",
+        "vec.rs",
+        "            // All borrows of `v` have ended; drop the stashed element directly.\n            let _ = release_or_detach(displaced_buf.as_mut_ptr().cast(), layout);",
+        "            // Deliberately drop the displaced element twice.\n            let _ = release_or_detach(displaced_buf.as_mut_ptr().cast(), layout);\n            let _ = release_or_detach(displaced_buf.as_mut_ptr().cast(), layout);",
+        "vector_owned_self_overwrite",
+    ),
+    (
+        "vector_direct_drop_leak",
+        "vector",
+        "vec.rs",
+        "            // All borrows of `v` have ended; drop the stashed element directly.\n            let _ = release_or_detach(displaced_buf.as_mut_ptr().cast(), layout);",
+        "            // Deliberately omit dropping the displaced element.",
+        "vector_owned_self_overwrite",
+    ),
+    (
+        "vector_direct_drop_staged_after_commit",
+        "vector",
+        "vec.rs",
+        "            scratch_guard.live = false;\n            drop(scratch_guard);\n            drop(scratch_buf);",
+        "            // Deliberately drop the staged replacement after installing it.\n            drop(scratch_guard);\n            drop(scratch_buf);",
+        "vector_owned_self_overwrite",
+    ),
 ]
 # Truncation copies only the surviving prefix. Other mutations detach
 # the complete live range through the ordinary owner-slot operation.

@@ -147,6 +147,7 @@ static VALUE: HewValueLayout = HewValueLayout {
     size: size_of::<Owned>(),
     align: align_of::<Owned>(),
     ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+    release_flags: 0,
     clone_fn: Some(clone_owned),
     drop_fn: Some(drop_owned),
 };

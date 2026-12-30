@@ -374,9 +374,9 @@ impl Checker {
                     && !self.checking_canonical_stdlib_source("std.builtins")
                 {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::TimestampFields,
                         span,
-                        "timestamp fields are private; use unix_parts() or an explicit Unix-unit conversion".to_string(),
+                        "timestamp fields are private; use `.unix_parts()` or an explicit Unix-unit conversion".to_string(),
                     );
                     return Ty::Error;
                 }
@@ -1720,9 +1720,9 @@ impl Checker {
             && !self.checking_canonical_stdlib_source("std.builtins")
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::TimestampFields,
                 span,
-                "timestamp construction requires an explicit Unix-unit or Unix-parts constructor"
+                "use a Unix-unit or Unix-parts constructor such as `timestamp.from_unix_secs(0)` to build a timestamp"
                     .to_string(),
             );
             return Ty::Error;
@@ -1861,9 +1861,9 @@ impl Checker {
                 let expected = Ty::named_head(head, args);
                 if crate::unify::unify(&mut self.subst, &expected, &base_ty).is_err() {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::Mismatch { expected: expected.user_facing().to_string(), actual: base_ty.user_facing().to_string() },
                         base_span,
-                        format!("functional-update base must be of type `{expected}`, found `{base_ty}`"),
+                        format!("functional-update base must be of type `{expected}`, found `{base_ty}`; use a base of the same record type or supply all fields directly"),
                     );
                 }
                 for (field, declared) in &td.fields {
@@ -1925,7 +1925,7 @@ impl Checker {
             _ => None,
         } {
             if let Some(base) = base {
-                self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, &base.1,
+                self.report_error_with_suggestions(TypeErrorKind::PathKindMismatch, &base.1,
                     "enum variant constructors do not support record update syntax".to_string(),
                     vec!["match the enum to name its payload, then construct the required variant with explicit fields".to_string()]);
             }

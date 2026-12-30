@@ -1338,6 +1338,7 @@ mod tests {
         size: size_of::<*const AtomicUsize>(),
         align: align_of::<*const AtomicUsize>(),
         ownership_kind: hew_cabi::value::HewTypeOwnershipKind::Plain,
+        release_flags: 0,
         clone_fn: None,
         drop_fn: Some(drop_counted_reply),
         release_start: None,

@@ -407,12 +407,7 @@ mod iflet_whilelet_pattern_contract {
     #[test]
     fn iflet_stmt_literal_pattern_is_accepted() {
         let errors = check_iflet_whilelet(r"fn foo(x: i64) { if let 1 = x { 0 } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "literal if-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -430,23 +425,13 @@ fn foo(p: Point) {
 }
 ",
         );
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "struct if-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn iflet_stmt_tuple_pattern_is_accepted() {
         let errors = check_iflet_whilelet(r"fn foo(x: (i64, i64)) { if let (a, b) = x { a + b } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "tuple if-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -464,45 +449,25 @@ fn foo(x: E) {
 }
 ",
         );
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "or if-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn iflet_stmt_wildcard_pattern_is_accepted() {
         let errors = check_iflet_whilelet(r"fn foo(x: i64) { if let _ = x { 0 } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "wildcard if-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn iflet_stmt_identifier_pattern_is_accepted() {
         let errors = check_iflet_whilelet(r"fn foo(x: i64) { if let y = x { 0 } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "identifier if-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn whilelet_stmt_literal_pattern_is_accepted() {
         let errors = check_iflet_whilelet(r"fn foo(x: i64) { while let 1 = x { break; } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "literal while-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -520,24 +485,14 @@ fn foo(x: Msg) {
 }
 ",
         );
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "struct while-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn whilelet_stmt_tuple_pattern_is_accepted() {
         let errors =
             check_iflet_whilelet(r"fn foo(x: (i64, i64)) { while let (a, b) = x { break; } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "tuple while-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -555,34 +510,19 @@ fn foo(x: E) {
 }
 ",
         );
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "or while-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn whilelet_stmt_wildcard_pattern_is_accepted() {
         let errors = check_iflet_whilelet(r"fn foo(x: i64) { while let _ = x { break; } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "wildcard while-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn whilelet_stmt_identifier_pattern_is_accepted() {
         let errors = check_iflet_whilelet(r"fn foo(x: i64) { while let y = x { break; } }");
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "identifier while-let pattern must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
@@ -733,9 +673,9 @@ mod for_loop_iterable_fail_closed {
         });
         assert!(
             errors.iter().any(|e| {
-                e.kind == TypeErrorKind::InvalidOperation && e.message.contains("Vec")
+                e.kind == TypeErrorKind::CheckerInvariant && e.message.contains("Vec")
             }),
-            "expected InvalidOperation for Vec with no type args; got: {errors:?}",
+            "expected CheckerInvariant for Vec with no type args; got: {errors:?}",
         );
     }
 
@@ -747,8 +687,8 @@ mod for_loop_iterable_fail_closed {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "expected InvalidOperation for Stream with no type args; got: {errors:?}",
+                .any(|e| e.kind == TypeErrorKind::InferenceFailed),
+            "expected InferenceFailed for Stream with no type args; got: {errors:?}",
         );
     }
 
@@ -1398,24 +1338,14 @@ fn main() {
     fn error_typed_iterable_does_not_emit_extra_not_iterable_diagnostic() {
         // Ty::Error propagates silently; no spurious `E_NOT_ITERABLE`.
         let errors = check_for_over(Ty::Error);
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "Ty::Error iterable must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn never_typed_iterable_does_not_emit_not_iterable_diagnostic() {
         // Ty::Never is divergent; no spurious `E_NOT_ITERABLE`.
         let errors = check_for_over(Ty::Never);
-        assert!(
-            !errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "Ty::Never iterable must not emit InvalidOperation; got: {errors:?}",
-        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 }
 

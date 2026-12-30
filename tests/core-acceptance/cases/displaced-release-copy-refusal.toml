@@ -1,0 +1,13 @@
+[[case]]
+id = "displaced-release-copy-refusal"
+intent = "A max_heap refusal or authored Clone panic during copying Vec.set, shared Vec.set detach, or HashMap.insert leaves the original element intact in place."
+source = "cases/displaced-release-copy-refusal.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+
+[case.env]
+HEW_WORKERS = "1"
+
+[case.expected]
+stdout = "vec copy refusal ok\nmap copy refusal ok\nshared vec detach refusal ok\nauthored clone panic ok\n"
+exit = 0

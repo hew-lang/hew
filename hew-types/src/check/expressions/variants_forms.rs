@@ -1104,9 +1104,10 @@ scalars, strings, tuples, fixed arrays, records, enums, `Vec` and `HashMap`; {re
         } else if lhs_ok && rhs_ok {
             if !matches!(lhs.0, Expr::Ident(_)) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::CheckerInvariant,
                     &lhs.1,
-                    "`is` type patterns currently require an identifier operand".to_string(),
+                    "`is` type pattern reached a non-identifier operand; report this compiler bug"
+                        .to_string(),
                 );
                 return Ty::Bool;
             }

@@ -416,12 +416,7 @@ fn typecheck_float_literal_pattern_is_accepted() {
         "    }\n",
         "}\n",
     ));
-    assert!(
-        !errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::InvalidOperation)),
-        "float literal pattern must not emit InvalidOperation, got: {errors:?}"
-    );
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]

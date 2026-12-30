@@ -489,6 +489,7 @@ pub mod coro_sleep;
 mod timer_deadline;
 
 pub mod coro_root;
+pub(crate) mod direct_drop;
 pub mod generator_checked;
 pub mod hashmap;
 pub mod hashset;

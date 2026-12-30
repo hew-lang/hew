@@ -17,7 +17,7 @@ line = 28
 column = 8
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_LITERAL_SPREAD"
 line = 32
 column = 8
 

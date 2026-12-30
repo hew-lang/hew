@@ -31,7 +31,7 @@ fn program_with_module(mod_path: &[&str], module_source: &str) -> hew_parser::as
 
     let module = Module {
         id: mod_id.clone(),
-        items: module_result.program.items,
+        items: module_result.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,
@@ -143,7 +143,7 @@ fn user_code_unused_variable_still_warns_with_stdlib_present() {
     let mod_id = ModulePath::new(["std", "iter"]);
     let stdlib_module = Module {
         id: mod_id.clone(),
-        items: stdlib_parsed.program.items,
+        items: stdlib_parsed.program.items.into(),
         imports: vec![],
         source_paths: vec![],
         doc: None,

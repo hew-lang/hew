@@ -147,7 +147,7 @@ fn canonical_io_lazy_registration_completes_impl_identities() {
     graph
         .add_module(Module {
             id: module_id.clone(),
-            items: common::parse_program(source).items,
+            items: common::parse_program(source).items.into(),
             imports: vec![],
             source_paths: vec![common::repo_root().join("std/io.hew")],
             doc: None,
@@ -346,7 +346,7 @@ fn module_program(root_source: &str, sources: &[(&str, &str)]) -> Program {
         graph
             .add_module(Module {
                 id: id.clone(),
-                items: program.items,
+                items: program.items.into(),
                 imports: vec![],
                 source_paths: vec![path],
                 doc: None,
@@ -357,7 +357,7 @@ fn module_program(root_source: &str, sources: &[(&str, &str)]) -> Program {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -532,7 +532,7 @@ fn shifted_canonical_stdlib_receiver_modules_do_not_conflict_with_embedded_seeds
         graph
             .add_module(Module {
                 id: module_id.clone(),
-                items: parsed.items.clone(),
+                items: parsed.items.clone().into(),
                 imports: vec![],
                 source_paths: vec![common::repo_root().join(rel_path)],
                 doc: None,
@@ -556,7 +556,7 @@ fn shifted_canonical_stdlib_receiver_modules_do_not_conflict_with_embedded_seeds
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root_parsed.items.clone(),
+            items: root_parsed.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -589,7 +589,7 @@ fn emptied_canonical_stdlib_receiver_module_does_not_resurrect_embedded_impls() 
     graph
         .add_module(Module {
             id: option_id.clone(),
-            items: vec![],
+            items: vec![].into(),
             imports: vec![],
             source_paths: vec![common::repo_root().join("std/option.hew")],
             doc: None,
@@ -599,7 +599,7 @@ fn emptied_canonical_stdlib_receiver_module_does_not_resurrect_embedded_impls() 
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root_parsed.items.clone(),
+            items: root_parsed.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,
@@ -665,7 +665,7 @@ fn directory_canonical_stdlib_receiver_module_preserves_peer_identities() {
     graph
         .add_module(Module {
             id: option_id.clone(),
-            items: peer_parsed.items.clone(),
+            items: peer_parsed.items.clone().into(),
             imports: vec![],
             source_paths: vec![entry_path.clone(), peer_path.clone()],
             doc: None,
@@ -675,7 +675,7 @@ fn directory_canonical_stdlib_receiver_module_preserves_peer_identities() {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root_parsed.items.clone(),
+            items: root_parsed.items.clone().into(),
             imports: vec![],
             source_paths: vec![],
             doc: None,

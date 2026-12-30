@@ -40,7 +40,7 @@ fn std_iter_output(root_body: &str) -> (TypeCheckOutput, hew_hir::LowerOutput) {
     graph
         .add_module(Module {
             id: iter_id.clone(),
-            items: iter_items,
+            items: iter_items.into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,
@@ -49,7 +49,7 @@ fn std_iter_output(root_body: &str) -> (TypeCheckOutput, hew_hir::LowerOutput) {
     graph
         .add_module(Module {
             id: root_id.clone(),
-            items: root.program.items.clone(),
+            items: root.program.items.clone().into(),
             imports: Vec::new(),
             source_paths: Vec::new(),
             doc: None,

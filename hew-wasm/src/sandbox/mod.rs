@@ -77,19 +77,7 @@ pub fn embedded_standard_library_paths() -> Vec<&'static str> {
 }
 
 pub(crate) fn add_embedded_standard_library(options: &mut hew_compile::FrontendOptions) {
-    if options.documents.uses_filesystem() {
-        return;
-    }
-    let roots = options.std_roots();
-    for (path, text) in embedded_standard_library() {
-        let relative = path.strip_prefix("./").unwrap_or(path);
-        for root in &roots {
-            let path = root.join(relative);
-            if !options.documents.is_file(&path) {
-                options.documents.insert(path, *text);
-            }
-        }
-    }
+    options.embed_std(embedded_standard_library());
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

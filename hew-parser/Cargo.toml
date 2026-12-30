@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 regex-syntax = "0.8"
 hew-lexer = { path = "../hew-lexer" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 finl_unicode.workspace = true
 stacker.workspace = true
 

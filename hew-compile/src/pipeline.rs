@@ -139,6 +139,9 @@ fn typecheck_program_with_dependency_cache(
     }
 
     let mut checker = hew_types::Checker::new(module_registry);
+    if let Some(standard) = &options.documents.standard {
+        checker.set_embedded_prelude(Arc::clone(&standard.prelude));
+    }
     if let Some(seed) = &options.session_type_seed {
         checker.set_session_type_seed(seed.clone());
     }
@@ -169,16 +172,7 @@ fn typecheck_program_with_dependency_cache(
         checker.set_entry_selection(entry_selection);
     }
     checker.set_lint_levels(options.lint_levels.clone());
-    // Install source text so the lint sweep can resolve in-source
-    // `// hew:allow(...)` directives. The root source owns the entry file's
-    // spans; each non-root module owns its own (built from the same source map
-    // the diagnostic renderer uses below).
-    let mut lint_sources = hew_types::LintSources::new();
-    lint_sources.set_root(Arc::clone(&module_source_map.root_source));
-    for (module, (module_source, _filename)) in module_source_map.modules() {
-        lint_sources.set_module(module.clone(), Arc::clone(module_source));
-    }
-    checker.set_lint_sources(lint_sources);
+    checker.set_lint_sources(module_source_map.lint_sources());
     if matches!(request, DependencyRequest::Program(_)) {
         record_disk_sources(&mut checker, program, &module_source_map);
     }
@@ -239,7 +233,7 @@ pub fn typecheck_program(
 ) -> Result<TypeCheckResult, FrontendFailure> {
     let mut options = options.clone();
     options.documents.insert(input, source);
-    options.documents = options.documents.for_frontend();
+    options.admit();
     let _ = options.documents.read_bytes(Path::new(input));
     let options = &options;
     require_host_typecheck(options)?;
@@ -291,7 +285,7 @@ pub fn check_program(
 ) -> Result<CheckOutput, FrontendFailure> {
     let mut options = options.clone();
     options.documents.insert(source_label, source);
-    options.documents = options.documents.for_frontend();
+    options.admit();
     let _ = options.documents.read_bytes(Path::new(source_label));
     let options = &options;
     require_host_typecheck(options)?;
@@ -394,7 +388,7 @@ fn run_directory_module_frontend(
             )));
         }
     };
-    state.parse_result = Some(hew_parser::parse(&source));
+    state.parse_result = Some(options.documents.parse_document(Path::new(input), &source));
     state.source = source;
     let project = match load_project_context(&label, Some(options), Some("")) {
         Ok(project) => project,
@@ -606,7 +600,12 @@ impl SourceAnalysisBatch {
     /// dependencies already checked. A dependency is reused when its exact text
     /// is resolved again.
     #[must_use]
-    pub fn for_documents(&self, documents: crate::SourceSet) -> Self {
+    pub fn for_documents(&self, mut documents: crate::SourceSet) -> Self {
+        // The next check still selects by key, so a library that the new
+        // documents edit is replaced then.
+        documents
+            .retained_std
+            .clone_from(&self.options.documents.retained_std);
         Self {
             options: FrontendOptions {
                 documents,
@@ -617,8 +616,11 @@ impl SourceAnalysisBatch {
     }
 
     /// Keep the dependencies that `other`, a batch derived from this one,
-    /// checked.
+    /// checked, and the library it used.
     pub fn retain_dependencies(&mut self, other: &Self) {
+        if let Some(library) = &other.options.documents.retained_std {
+            self.options.documents.retained_std = Some(Arc::clone(library));
+        }
         self.dependencies.retain(&other.dependencies);
     }
 
@@ -629,11 +631,25 @@ impl SourceAnalysisBatch {
     pub fn for_edits(&self, documents: crate::SourceSet) -> Self {
         let mut options = self.options.clone();
         options.documents = documents;
+        options.use_std(|key| self.standard_library(key));
         options.check_recovered_parse = false;
         Self {
             options,
             dependencies: self.dependencies.fork(),
         }
+    }
+
+    /// Reuse the batch's immutable library in another request, including
+    /// a strict rename proof. The new request supplies its own disk snapshot.
+    #[must_use]
+    pub fn standard_library(&self, key: &crate::StdKey) -> Arc<crate::CheckedStd> {
+        self.options
+            .documents
+            .retained_std
+            .as_ref()
+            .filter(|value| value.key() == key)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(crate::CheckedStd::build(key)))
     }
 
     /// The immutable frontend options governing this batch.
@@ -645,6 +661,10 @@ impl SourceAnalysisBatch {
     /// Admit fresh disk inputs and check them against this batch's frozen overlays.
     #[must_use]
     pub fn run_source_frontend(&mut self, source: &str, label: &str) -> DocumentFrontendState {
+        // An editor batch freezes its buffers, but a file on disk can change
+        // between roots. Select again before reusing either layer of analysis.
+        let key = self.options.std_key();
+        self.options.documents.retained_std = Some(self.standard_library(&key));
         run_document_frontend_with_dependency_cache(
             label,
             Some(source),
@@ -721,7 +741,7 @@ fn run_document_frontend_with_dependency_cache(
     if let Some(source) = source_override {
         admitted_options.documents.insert(input, source);
     }
-    admitted_options.documents = admitted_options.documents.for_frontend();
+    admitted_options.admit();
     let options = &admitted_options;
     let mut state = run_admitted_document_frontend(input, source_override, options, roots, cache);
     if let Some(failure) = &mut state.stopped {
@@ -953,7 +973,7 @@ pub fn run_program_frontend(
 ) -> DocumentFrontendState {
     let mut admitted_options = options.clone();
     admitted_options.documents.insert(source_label, source);
-    admitted_options.documents = admitted_options.documents.for_frontend();
+    admitted_options.admit();
     let options = &admitted_options;
     let project = match project_context_for_program(source, options) {
         Ok(project) => project,

@@ -509,6 +509,25 @@ impl SourceSnapshot {
         &self.modules
     }
 
+    /// Lint directives use the same file and module aliases as diagnostics.
+    pub(crate) fn lint_sources(&self) -> hew_types::LintSources {
+        let mut sources = hew_types::LintSources::new();
+        sources.set_root(Arc::clone(&self.root_source));
+        let root = self
+            .documents
+            .input_identity(Path::new(&self.root_filename));
+        if let Some(file) = self.documents.std_file(&root) {
+            sources.set_scans(None, Arc::clone(&file.scans));
+        }
+        for (module, (text, filename)) in &self.modules {
+            sources.set_module(module.clone(), Arc::clone(text));
+            if let Some(file) = self.documents.std_file(Path::new(filename)) {
+                sources.set_scans(Some(module), Arc::clone(&file.scans));
+            }
+        }
+        sources
+    }
+
     /// The admitted text and file name of the unit that declares a function,
     /// when it is known.
     #[must_use]
@@ -606,6 +625,16 @@ pub(crate) fn build_module_source_map(
         return snapshot;
     };
 
+    let source_entry = |path: &Path| {
+        let text = documents
+            .admitted_text(path)
+            .or_else(|| read_source(documents, path).ok())?;
+        let label = documents.std_file(path).map_or_else(
+            || display_path(path),
+            |file| file.display.get_or_init(|| display_path(path)).clone(),
+        );
+        Some((text, label))
+    };
     let map = &mut snapshot.modules;
     for mod_id in &module_graph.topo_order {
         if *mod_id == module_graph.root {
@@ -630,8 +659,8 @@ pub(crate) fn build_module_source_map(
             }
             continue;
         };
-        if let Ok(text) = read_source(documents, path) {
-            map.insert(mod_id.dotted(), (text, display_path(path)));
+        if let Some(entry) = source_entry(path) {
+            map.insert(mod_id.dotted(), entry);
         }
         // Per-file routing entries: a directory module's
         // item spans are file-relative offsets, so the checker routes a
@@ -644,8 +673,8 @@ pub(crate) fn build_module_source_map(
             if map.contains_key(&key) {
                 continue;
             }
-            if let Ok(text) = read_source(documents, path) {
-                map.insert(key, (text, display_path(path)));
+            if let Some(entry) = source_entry(path) {
+                map.insert(key, entry);
             }
         }
     }

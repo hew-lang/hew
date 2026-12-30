@@ -521,10 +521,12 @@ pub struct TypeCheckOutput {
     /// File discriminators for the exact normalized graph admitted by this check.
     /// Every span-key producer and checked consumer shares this allocation.
     pub file_span_indices: std::sync::Arc<hew_parser::module::FileSpanIndices>,
+    /// Embedded declarations available to lowering without another parse.
+    pub embedded_prelude: std::sync::Arc<super::EmbeddedPrelude>,
     /// Full canonical builtin source selected for this compilation. Registration,
     /// effect checking and HIR must share its exact declaration occurrences.
     /// Present after program preparation; absent only in unprepared fixtures.
-    pub selected_builtin_program: Option<std::sync::Arc<hew_parser::ast::Program>>,
+    pub selected_builtin_items: Option<std::sync::Arc<Vec<Spanned<hew_parser::ast::Item>>>>,
     /// Module-graph modules whose resolved source is the canonical std below
     /// the std roots this compilation was given. Lowering consumes this
     /// instead of judging source provenance itself.
@@ -4995,7 +4997,8 @@ pub struct Checker {
     /// `Display`, `Option`, `Result`) in the root module.
     pub(crate) allow_prelude_redeclaration: bool,
     /// The compilation's one builtin AST, including nested builtin checking.
-    pub(super) selected_builtin_program: Option<std::sync::Arc<hew_parser::ast::Program>>,
+    pub(super) embedded_prelude: std::sync::Arc<super::EmbeddedPrelude>,
+    pub(super) selected_builtin_items: Option<std::sync::Arc<Vec<Spanned<hew_parser::ast::Item>>>>,
     /// Canonical receiver stdlib modules (`std.string`, `std.io`, `std.option`,
     /// `std.result`) selected from the program's module graph so on-disk `HEW_STD`
     /// edits share exact declaration spans and ordinals with `collect_declarations`.
@@ -5525,7 +5528,8 @@ impl Checker {
             is_stdlib_source: false,
             in_stdlib_registration: false,
             allow_prelude_redeclaration: false,
-            selected_builtin_program: None,
+            embedded_prelude: std::sync::Arc::default(),
+            selected_builtin_items: None,
             selected_receiver_modules: HashMap::new(),
             must_use_types: HashSet::new(),
             has_checked_program: false,

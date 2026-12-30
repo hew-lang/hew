@@ -1916,11 +1916,6 @@ impl<'a> InstanceService<'a> {
             u32::try_from(self.table.callables.len())
                 .map_err(|_| SirLoweringError::from("callable count exceeds u32".to_string()))?,
         );
-        let suffix = specialization.map_or_else(String::new, |id| format!("$entry${}", id.0));
-        let symbol = format!(
-            "{}$closure${}{}",
-            parent.symbol, environment.instance.literal.0, suffix
-        );
         self.closures[closure.0 as usize]
             .entries
             .push(crate::SemClosureEntry {
@@ -1930,7 +1925,9 @@ impl<'a> InstanceService<'a> {
         self.table.callables.push(SemCallable {
             id: body,
             instance: CallableInstance::Closure(closure),
-            symbol,
+            // The enclosing body can still discover earlier source literals.
+            // Linkage is assigned together when the callable table closes.
+            symbol: String::new(),
             signature,
             kind: SemCallableKind::HewClosure,
             ..parent
@@ -2363,6 +2360,7 @@ impl<'a> InstanceService<'a> {
             defs: std::sync::Arc::clone(&module.defs),
             offloads: self.offloads,
         };
+        semantic.name_lifted_entries();
         semantic.release_effects = semantic.derive_release_effects();
         semantic
     }

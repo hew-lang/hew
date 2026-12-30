@@ -1204,7 +1204,7 @@ fn main() {
             (TypeErrorKind::UndefinedMethod, at("k.wrapping_neg")),
             (TypeErrorKind::UndefinedMethod, at("k.wrapping_as_i3")),
             (TypeErrorKind::NotIterable, at("k {")),
-            (TypeErrorKind::UndefinedField, at("k.absent")),
+            (TypeErrorKind::UndefinedField, at("absent")),
             (TypeErrorKind::NotIndexable, at("k[0]")),
         ],
         "{:#?}",

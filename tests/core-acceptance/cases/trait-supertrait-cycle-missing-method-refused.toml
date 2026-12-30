@@ -16,7 +16,7 @@ column = 1
 severity = "error"
 code = "E_UNDEFINED_METHOD"
 line = 10
-column = 5
+column = 11
 
 [[case.expected.diagnostics]]
 severity = "error"

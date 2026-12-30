@@ -365,6 +365,82 @@ mod tests {
         assert_eq!(owner.live_bytes(), 0);
     }
 
+    /// A growing vector frees its old buffer before it commits. Another
+    /// thread can take that address for a value it moves into this account.
+    #[test]
+    fn freed_storage_can_come_back_as_another_value_before_the_commit() {
+        for bytes in [16, 24] {
+            let owner = ValueOwner::new(Some(80));
+            let (old, reused) = (storage(1, 16), storage(1, bytes));
+            owner.acquire(&[old]).unwrap().commit();
+            let growth = owner.prepare_backing_change(Some(old), 32, true).unwrap();
+            owner.acquire(&[reused]).unwrap().commit();
+            growth.commit(2);
+            assert_eq!(owner.live_bytes(), 32 + bytes);
+            owner.release(&[storage(2, 32), reused]);
+            assert_eq!(owner.live_bytes(), 0);
+        }
+    }
+
+    /// The account already pays for the shared text it is copying, also when
+    /// another actor sends the same text before the copy commits.
+    #[test]
+    fn an_alias_of_storage_being_replaced_costs_nothing_more() {
+        let owner = ValueOwner::new(Some(80));
+        let shared = storage(1, 40);
+        owner.acquire(&[shared]).unwrap().commit();
+        let copy = owner
+            .prepare_backing_change(Some(shared), 40, false)
+            .unwrap();
+        owner.acquire(&[shared]).unwrap().commit();
+        assert!(owner.reserve_new(1).is_err());
+        copy.commit(2);
+        assert_eq!(owner.live_bytes(), 80);
+        owner.release(&[storage(2, 40)]);
+
+        let abandoned = owner
+            .prepare_backing_change(Some(shared), 40, false)
+            .unwrap();
+        owner.acquire(&[shared]).unwrap().commit();
+        owner.release(&[shared]);
+        drop(abandoned);
+        assert_eq!(owner.live_bytes(), 40);
+        owner.reserve_new(40).unwrap();
+        owner.release(&[shared]);
+        assert_eq!(owner.live_bytes(), 0);
+    }
+
+    #[test]
+    fn an_abandoned_change_restores_what_it_retired() {
+        let owner = ValueOwner::new(Some(64));
+        let old = storage(1, 32);
+        owner.acquire(&[old, old]).unwrap().commit();
+        let change = owner
+            .prepare_backing_replacement(&[(old, true), (old, true)], 64)
+            .unwrap();
+        assert!(owner.reserve_new(1).is_err());
+        drop(change);
+        assert_eq!(owner.live_bytes(), 32);
+        owner.reserve_new(32).unwrap();
+        owner.release(&[old, old]);
+        assert_eq!(owner.live_bytes(), 0);
+    }
+
+    #[test]
+    fn a_change_in_place_keeps_its_storage_charged_while_it_waits() {
+        let owner = ValueOwner::new(Some(64));
+        let old = storage(1, 32);
+        owner.acquire(&[old]).unwrap().commit();
+        let change = owner.prepare_in_place_change(old, 48).unwrap();
+        owner.acquire(&[old]).unwrap().commit();
+        assert_eq!(owner.live_bytes(), 32);
+        owner.release(&[old]);
+        change.commit(1);
+        assert_eq!(owner.live_bytes(), 48);
+        owner.release(&[storage(1, 48)]);
+        assert_eq!(owner.live_bytes(), 0);
+    }
+
     #[test]
     fn backing_merge_keeps_surviving_aliases_charged() {
         let owner = ValueOwner::new(Some(80));

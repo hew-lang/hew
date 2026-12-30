@@ -77,7 +77,7 @@ fn main() {
     };
     assert(failed_factory == -1);
     assert(!counts.contains_key("tea"));
-    assert(counts.len() == 0);
+    assert(counts.is_empty());
     var stock: HashMap<StockKey, StockValue> = HashMap.new();
     let label = "beans".to_upper();
     var snapshot = stock.get_or_insert_with(StockKey { aisle: "pantry", shelf: 2 }, || StockValue { label: label, quantity: 3 });

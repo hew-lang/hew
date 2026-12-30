@@ -251,8 +251,10 @@ fn run_prompt(args: &crate::args::EvalArgs, timeout: Option<Duration>) {
         ));
     }
     let context = Context::new(Path::new("."), None);
-    if let Err(error) = prompt::run(context, Path::new("."), timeout, args.quiet) {
-        crate::failure::exit(crate::failure::Kind::Command, error);
+    match prompt::run(context, Path::new("."), timeout, args.quiet) {
+        Ok(false) => {}
+        Ok(true) => std::process::exit(1),
+        Err(error) => crate::failure::exit(crate::failure::Kind::Command, error),
     }
 }
 

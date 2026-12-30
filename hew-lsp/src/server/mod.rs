@@ -22,7 +22,9 @@ mod workspace;
 mod workspace_index;
 
 // Items used by the LanguageServer impl handlers and sibling submodules.
-use self::analysis::{close_document_and_dependents, refresh_document_and_dependents};
+use self::analysis::close_document_and_dependents;
+#[cfg(test)]
+use self::analysis::refresh_document_and_dependents;
 use self::capabilities::{
     build_server_capabilities, modifier_bit, GENERATE_COMMAND, REMOVE_UNUSED_IMPORTS_KIND,
     RUN_TEST_COMMAND,
@@ -188,6 +190,7 @@ pub struct HewLanguageServer {
     /// Document states shared with spawned analysis tasks via `Arc`.
     documents: Arc<DashMap<Url, DocumentState>>,
     open_documents: Arc<RwLock<HashMap<Url, OpenDocument>>>,
+    rename_analysis: Arc<std::sync::Mutex<Option<project_rename::EditorCheck>>>,
     /// Advanced under the `open_documents` write lock on every editor change,
     /// so a running rename can recheck its snapshot only after an edit.
     open_generation: Arc<std::sync::atomic::AtomicU64>,
@@ -234,6 +237,7 @@ impl HewLanguageServer {
             client,
             documents: Arc::new(DashMap::new()),
             open_documents: Arc::new(RwLock::new(HashMap::new())),
+            rename_analysis: Arc::default(),
             open_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             analysis_contexts: RwLock::new(HashMap::new()),
             rename_document_changes: RwLock::new(false),
@@ -377,6 +381,10 @@ impl HewLanguageServer {
         let documents = Arc::clone(&self.documents);
         let test_diagnostics = Arc::clone(&self.test_diagnostics);
         let versions = Arc::clone(&self.analysis_versions);
+        let rename_analysis = Arc::clone(&self.rename_analysis);
+        let generation = self
+            .open_generation
+            .load(std::sync::atomic::Ordering::Acquire);
         let pending = self.pending_analysis.clone();
         pending.send_if_modified(|documents| documents.insert(uri.clone()));
         let analysis_jobs = Arc::clone(&self.analysis_jobs);
@@ -398,8 +406,13 @@ impl HewLanguageServer {
                 return;
             }
 
-            let published =
-                refresh_document_and_dependents(&uri, &source, &documents, &extra_pkg_paths);
+            let published = analysis::refresh_with_rename(
+                &uri,
+                &source,
+                &documents,
+                &extra_pkg_paths,
+                Some((&rename_analysis, generation)),
+            );
             // Clients already update the edited document. Other open buffers
             // have no text change to trigger a new hint request.
             let refresh_hints = inlay_refresh

@@ -197,6 +197,10 @@ The optional `deferrals` dispatch input accepts JSON notes, for example:
 }
 ```
 
+For a final X.Y.0, `scripts/check-release-qualification.py` refuses unless the
+gate's macOS, Windows and FreeBSD jobs all passed; for candidates and patch
+releases it prints their results for this assessment.
+
 Notes are informational and do not change product requirements. Use qualification
 evidence to assess impact; a generic packaging failure does not establish a major
 compiler/runtime regression. Known major build/run regressions still block a
@@ -276,7 +280,7 @@ exact candidate commit. Preserve a completed check's evidence while its inputs r
       selected or required job has executed and passed (see [Known gaps](#known-gaps-tracked))
 - [ ] The Miri gap has been assessed where changed unsafe contracts need that
       evidence; retain applicable prior decisions otherwise
-- [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
+- [ ] The latest weekly FreeBSD run is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
 - [ ] `make changes` has moved every entry out of `changes/`
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
@@ -342,8 +346,8 @@ minor and the release finishes on its own branch.
 
    Don't run those two on the release commit. They would compete with the gate
    for GitHub's five macOS machines, and the gate repeats their suites there.
-   Only Clippy on macOS and Windows, the lexer and parser unit tests, and the
-   macOS leak checks run in the nightly alone. Run the others, which need only
+   Only Clippy on macOS and Windows and the macOS leak checks run in the
+   nightly alone. Run the others, which need only
    Linux machines, on the release commit:
 
    ```bash
@@ -497,10 +501,20 @@ checks the release identity and `make release-checks`, then runs:
 Linux aarch64, macOS and Windows run `native-suites.yml`: one job builds the
 compiler, another the test programs, and every partition runs those files.
 FreeBSD x86-64 runs the partitions of `freebsd-suites.yml`, the same ones the
-nightly FreeBSD workflow runs, each in its own guest. Every partition of a
+weekly FreeBSD workflow runs, each in its own guest. Every partition of a
 platform must pass. The suites use the compiler that `ci.yml` uses, optimized
 with its debug assertions and overflow checks kept
 (`.github/ci-compiler.toml`); the dry run's tests use the compiler that ships.
+
+Every WebAssembly acceptance case runs in `ci.yml`, which the qualification
+requires. The other platforms run the cases that read host files and a sample
+of the rest, since a module's behaviour does not depend on the host that built
+it.
+
+The lexer, parser, HIR, SIR and MIR tests, the type checker's tests except its
+file lookups, and the diagnostic determinism check also run only in `ci.yml`
+(`NEXTEST_SKIP_PORTABLE` in the Makefile): that code does not touch the host.
+The other platforms still run it, in every program they compile.
 
 Ordinary toolchains carry `hew`, with language-server and Observe entry points at
 `hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
@@ -725,8 +739,9 @@ git merge-base --is-ancestor "$release_sha" "origin/$release_base"
    dependencies, an executed ASan step and assembled release assets. For
    Linux x86-64 it requires a complete CI run: a push of that commit with
    every job successful, none skipped, and no Linux row in
-   `tests/expected-failures.tsv`. It prints the secondary platform results
-   for the assessment in step 1. Its last line is `qualified`, or
+   `tests/expected-failures.tsv`. For a final X.Y.0 it also requires
+   every other platform; otherwise it prints their results for the
+   assessment in step 1. Its last line is `qualified`, or
    `not qualified:` and what is missing, whatever the other platforms are
    still running.
 
@@ -856,7 +871,7 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Full release DAG dry run              | release.yml on `release/**` pushes                                      | Yes for release branches                                  |
 | macOS build + tests                   | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
 | Windows build + tests                 | release-gate.yml + nightly-macos-windows.yml                            | Platform policy                                           |
-| FreeBSD x86_64 build + tests          | release-gate.yml, freebsd.yml (nightly)                                 | Platform policy                                           |
+| FreeBSD x86_64 build + tests          | release-gate.yml, freebsd.yml (weekly)                                  | Platform policy                                           |
 | FreeBSD aarch64 compiler + smoke      | release-gate.yml                                                        | Platform policy                                           |
 | Rust runtime ASan (`make asan`)       | release-gate.yml (`gate-sanitizers`) + nightly-sanitizers.yml           | Select for affected contracts; an executed gate must pass |
 | Generated-code/runtime ASan/LSan      | nightly-sanitizers.yml (`core-safety`, three partitions)                | Blocks nightly result; review when relevant               |
@@ -887,7 +902,8 @@ The current [nightly sanitizer workflow](../.github/workflows/nightly-sanitizers
 executes `make asan`, `make tsan` over the runtime's unit and integration
 tests with every feature, the partitions of `make core-safety`, the
 `make test-host-safety` and `make test-extern-bytes-safety` integrations, and
-`make fuzz-smoke`. Every job blocks the nightly result. When that evidence is
+`make fuzz-smoke`. One job builds the compiler and the instrumented runtime for
+the compiled-program suites, which run those files. Every job blocks the nightly result. When that evidence is
 relevant, record the reviewed run's revision and job outcomes; a successful
 run is evidence only for that revision and scope.
 

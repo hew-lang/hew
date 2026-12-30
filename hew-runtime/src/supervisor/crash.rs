@@ -42,7 +42,7 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
     publish_supervisor_cancellation(sup);
     // SAFETY: every pin drained above; canonical cleanup now has exclusive
     // access to the supervisor allocation.
-    let self_actor = unsafe { (*sup).self_actor };
+    let self_actor = unsafe { (*sup).self_actor() };
     if !self_actor.is_null() {
         // Null out state so cleanup_all_actors won't buf_free it
         // (state points to the supervisor Box, not a sized-block allocation).
@@ -61,7 +61,7 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
         if !child_sup.is_null() {
             // SAFETY: child_sup is non-null (checked above), workers are joined,
             // and the parent still owns the child supervisor allocation.
-            unsafe { (*child_sup).parent = ptr::null_mut() };
+            unsafe { (*child_sup).set_parent(ptr::null_mut()) };
             // SAFETY: ownership was detached above; the child either frees now
             // or re-registers itself as an independent retained root.
             complete &= unsafe { free_supervisor_resources(child_sup) };

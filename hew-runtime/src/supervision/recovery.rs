@@ -362,7 +362,8 @@ impl Forest {
     /// as no construction is under way.
     fn judge(&mut self, id: RecoveryId, at: u64, now: u64) {
         let node = self.recoveries[&id].node;
-        let granted = self.charge(node, at, now);
+        let role = self.recoveries[&id].failed.iter().next().copied();
+        let granted = self.charge(node, role, at, now);
         if let Some(recovery) = self.recoveries.get_mut(&id) {
             recovery.phase = Phase::Waiting { granted };
         }
@@ -387,8 +388,20 @@ impl Forest {
             .count() as u64
     }
 
-    fn charge(&mut self, node: NodeId, at: u64, now: u64) -> bool {
-        let room = self.spent(node, at) < self.nodes[&node].intensity;
+    fn charge(&mut self, node: NodeId, role: Option<RoleIx>, at: u64, now: u64) -> bool {
+        let restarts = self.spent(node, at);
+        let room = restarts < self.nodes[&node].intensity;
+        self.commands.extend(role.map(|role| {
+            if room {
+                Command::Restarting { node, role }
+            } else {
+                Command::Exhausted {
+                    node,
+                    role,
+                    restarts,
+                }
+            }
+        }));
         let Some(node) = self.nodes.get_mut(&node) else {
             return false;
         };
@@ -613,7 +626,7 @@ impl Forest {
         let refused = self.recoveries.values().any(|recovery| {
             recovery.node == node && recovery.phase == Phase::Waiting { granted: false }
         });
-        if refused || !self.charge(node, now, now) {
+        if refused || !self.charge(node, Some(role), now, now) {
             self.give_up(node, None, now);
             return;
         }
@@ -682,7 +695,10 @@ impl Forest {
             }
         }
         match taker {
-            Some((id, role)) => self.route(id, role, true, now),
+            Some((id, role)) => {
+                self.commands.push(Command::Escalated { node });
+                self.route(id, role, true, now);
+            }
             None if parent.is_none() => self.commands.push(Command::FailProgram),
             None => {}
         }

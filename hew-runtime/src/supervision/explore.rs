@@ -40,15 +40,16 @@ struct Child {
 
 impl Child {
     fn declared(&self, role: RoleIx) -> Declared {
+        let place = u32::try_from(role.0).expect("a small tree");
         Declared {
             returns: Returns {
                 stopped: self.kind == Permanent,
                 terminated: self.kind == Permanent || (self.kind == Transient && !self.set),
                 crashed: self.kind != Temporary,
             },
-            declaration: role.0,
+            declaration: place,
             set: self.set,
-            start: role.0,
+            start: place,
             backoff: self.delayed.then(|| Backoff::new(1, 1)),
         }
     }
@@ -215,7 +216,11 @@ type Step = (String, bool, World);
 type Take<'a> = dyn FnMut(bool, String, &dyn Fn(&mut World)) + 'a;
 
 fn ix(role: usize) -> RoleIx {
-    RoleIx(u32::try_from(role).unwrap())
+    RoleIx(role as u64)
+}
+
+fn at(role: RoleIx) -> usize {
+    usize::try_from(role.0).expect("a small tree")
 }
 
 impl Case {
@@ -226,7 +231,7 @@ impl Case {
     }
 
     fn child(&self, world: &World, node: NodeId, role: RoleIx) -> &Child {
-        &self.shape_at(&world.sups[&node].path).children[role.0 as usize]
+        &self.shape_at(&world.sups[&node].path).children[at(role)]
     }
 }
 
@@ -378,6 +383,7 @@ impl World {
             }
             Command::Settle { fault, outcome } => self.settled(case, fault, outcome),
             Command::FailProgram => self.failed_program = true,
+            Command::Restarting { .. } | Command::Exhausted { .. } | Command::Escalated { .. } => {}
         }
     }
 
@@ -705,7 +711,7 @@ impl World {
             let declared = self
                 .sups
                 .get(&node)
-                .map(|sup| case.shape_at(&sup.path).children[role.0 as usize].declared(role));
+                .map(|sup| case.shape_at(&sup.path).children[at(role)].declared(role));
             // A supervisor that has ended answers without looking further.
             let declared = declared.unwrap_or_else(|| actor(Temporary).declared(role));
             let mut asked = self.clone();
@@ -760,6 +766,33 @@ impl World {
         }
     }
 
+    /// Actor `id` is asked to end by its own handle or its own code.
+    fn own_end_steps(&self, case: &Case, step: &mut Take<'_>, id: u64, state: &Actor) {
+        let (node, role, occupant) = (state.node, state.role, Occupant::Actor(id));
+        for (at, request) in self.left.role_requests.iter().enumerate() {
+            let request = *request;
+            step(
+                false,
+                format!("actor {id} ends itself, {request:?}"),
+                &|w| {
+                    w.left.role_requests.remove(at);
+                    w.disturbed |= request == Request::Terminate;
+                    w.asked_roles.insert((node, role, request));
+                    w.actors.get_mut(&id).unwrap().asked = Some(request);
+                    w.event(
+                        case,
+                        Event::EndBegun {
+                            node,
+                            role,
+                            occupant,
+                            request,
+                        },
+                    );
+                },
+            );
+        }
+    }
+
     fn actor_steps(&self, case: &Case, step: &mut Take<'_>) {
         for (id, state) in &self.actors {
             let (id, node, role) = (*id, state.node, state.role);
@@ -805,6 +838,9 @@ impl World {
                         },
                     );
                 });
+            }
+            if !ending && state.reported {
+                self.own_end_steps(case, step, id, state);
             }
             for in_hook in [false, true] {
                 let allowed = if in_hook {
@@ -927,7 +963,7 @@ impl World {
                 &|w| {
                     let child = NodeId(w.id());
                     let mut path = w.sups[&node].path.clone();
-                    path.push(role.0 as usize);
+                    path.push(at(role));
                     if let Some(build) = w
                         .builds
                         .iter_mut()

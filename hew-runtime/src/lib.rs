@@ -673,6 +673,7 @@ pub mod timer_wheel;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hew_node;
 #[cfg(test)]
+#[expect(dead_code, reason = "the runtime does not ask these questions yet")]
 mod supervision;
 pub mod supervisor;
 #[cfg(not(target_arch = "wasm32"))]

@@ -28,9 +28,9 @@ pub(crate) use view::Ruling;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct NodeId(pub(crate) u64);
 
-/// A role's position in its supervisor.
+/// A role of one supervisor, never given to another role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RoleIx(pub(crate) u32);
+pub(crate) struct RoleIx(pub(crate) u64);
 
 /// One armed delay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -308,6 +308,14 @@ pub(crate) enum Event {
         role: RoleIx,
         request: Request,
     },
+    /// The occupant of a role was asked to end by its own handle or its own
+    /// code, which ends it already.
+    EndBegun {
+        node: NodeId,
+        role: RoleIx,
+        occupant: Occupant,
+        request: Request,
+    },
     RequestNode {
         node: NodeId,
         request: Request,
@@ -360,6 +368,22 @@ pub(crate) enum Command {
     Settle {
         fault: FaultId,
         outcome: Outcome,
+    },
+    /// A restart for `role` was charged. This one and the next two are for
+    /// traces and reports.
+    Restarting {
+        node: NodeId,
+        role: RoleIx,
+    },
+    /// The failure of `role` is one more than the restarts allowed.
+    Exhausted {
+        node: NodeId,
+        role: RoleIx,
+        restarts: u64,
+    },
+    /// `node` gave up, and its parent answers for it.
+    Escalated {
+        node: NodeId,
     },
     /// A top-level supervisor failed, which fails the program (spec 5.9.2).
     FailProgram,
@@ -459,6 +483,19 @@ impl Forest {
                 role,
                 request,
             } => self.request_role(node, role, Held::new(request), now),
+            Event::EndBegun {
+                node,
+                role,
+                occupant,
+                request,
+            } => {
+                if let Some(slot) = self.role_mut(node, role) {
+                    if slot.occupant == Some(occupant) && slot.state == State::Up {
+                        slot.state = State::Requested(request);
+                        slot.failed_at = Some(now);
+                    }
+                }
+            }
             Event::RequestNode { node, request } => self.request_node(node, request, now),
             Event::ProgramEnd => self.program_end(now),
             Event::Cut => {
@@ -983,6 +1020,13 @@ impl Forest {
             .collect();
         for node in held {
             self.release_stop(node);
+        }
+    }
+
+    /// Forget a set member's role, whose slot another member can use now.
+    pub(crate) fn retire(&mut self, node: NodeId, role: RoleIx) {
+        if let Some(node) = self.nodes.get_mut(&node) {
+            node.roles.remove(&role);
         }
     }
 

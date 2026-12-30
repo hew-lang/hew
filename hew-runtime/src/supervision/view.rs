@@ -1,6 +1,6 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
-use super::{Forest, NodeId, Phase, RoleIx, State};
+use super::{FaultId, Forest, NodeId, Occupant, Phase, RoleIx, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ruling {
@@ -37,11 +37,59 @@ impl Forest {
         }
     }
 
+    /// The outermost supervisor at or above `node` that has begun to end.
+    pub(crate) fn outermost_ending(&self, node: NodeId) -> Option<NodeId> {
+        self.upward(node)
+            .filter(|at| self.nodes.get(at).is_some_and(|node| node.end.is_some()))
+            .last()
+    }
+
+    /// The roles that wait out a restart delay.
+    pub(crate) fn delayed(&self) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
+        self.recoveries
+            .values()
+            .filter_map(|recovery| match recovery.phase {
+                Phase::Delayed { role, .. } => Some((recovery.node, role)),
+                _ => None,
+            })
+    }
+
+    /// The crashes nothing has answered yet.
+    pub(crate) fn open_faults(&self) -> impl Iterator<Item = FaultId> + '_ {
+        self.faults.keys().copied()
+    }
+
+    /// Whether the occupant of `waiter`, or a supervisor above it, is being
+    /// stopped by a restart that also takes `target`, or a role above it:
+    /// `target` returns only once `waiter` has ended.
+    pub(crate) fn waits_on_own_stop(
+        &self,
+        waiter: (NodeId, RoleIx),
+        target: (NodeId, RoleIx),
+    ) -> bool {
+        self.recoveries.values().any(|recovery| {
+            let taken = |role: &(NodeId, RoleIx)| {
+                role.0 == recovery.node && recovery.taken.contains(&role.1)
+            };
+            self.path(waiter).any(|at| {
+                taken(&at)
+                    && self
+                        .role(at.0, at.1)
+                        .is_some_and(|slot| slot.state == State::Taken)
+            }) && self.path(target).any(|at| taken(&at))
+        })
+    }
+
+    /// `role`, and the role of each supervisor above it.
+    fn path(&self, role: (NodeId, RoleIx)) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
+        std::iter::successors(Some(role), |at| self.nodes.get(&at.0)?.parent)
+    }
+
     /// Whether `role` still stands for `child`, or waits for its replacement.
     fn replaces(&self, parent: NodeId, role: RoleIx, child: NodeId) -> bool {
         self.role(parent, role).is_some_and(|slot| {
             slot.occupant
-                .is_none_or(|held| held == super::Occupant::Supervisor(child))
+                .is_none_or(|held| held == Occupant::Supervisor(child))
         })
     }
 

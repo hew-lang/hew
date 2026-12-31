@@ -5,6 +5,7 @@
   "type": "module",
   "files": [
     "*.js",
+    "snippets/",
     "*.wasm",
     "*.d.ts",
     "WASI-LIBC-LICENSES"

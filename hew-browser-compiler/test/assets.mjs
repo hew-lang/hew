@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { globSync } from "node:fs";
 import { resolve } from "node:path";
 export const host = new URL("../../hew-wasm-host/", import.meta.url);
 export const { chromium } = createRequire(host)("playwright");
@@ -15,5 +16,7 @@ export function browserAssets(runtimePath) {
     "hew_browser_compiler_bg.wasm",
   ])
     assets.set("/" + name, resolve(pkg, name));
+  for (const path of globSync("snippets/**/*.js", { cwd: pkg }))
+    assets.set("/" + path.replaceAll("\\", "/"), resolve(pkg, path));
   return assets;
 }

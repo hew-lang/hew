@@ -1261,6 +1261,7 @@ dependencies = [
  "hew-runtime",
  "hew-sir",
  "hew-symbolize",
+ "hew-test-runner",
  "hew-types",
  "hew-wasm",
  "hyper-util",
@@ -1271,7 +1272,6 @@ dependencies = [
  "mio",
  "notify",
  "object 0.40.0",
- "proptest",
  "pulldown-cmark",
  "quinn",
  "rustc-hash",
@@ -1593,6 +1593,23 @@ dependencies = [
  "object 0.40.0",
  "pdb",
  "rustc-demangle",
+]
+
+[[package]]
+name = "hew-test-runner"
+version = "0.15.0-rc1"
+dependencies = [
+ "getrandom 0.4.4",
+ "hew-analysis",
+ "hew-codec",
+ "hew-compile",
+ "hew-parser",
+ "hew-types",
+ "proptest",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "web-time",
 ]
 
 [[package]]

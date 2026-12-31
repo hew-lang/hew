@@ -104,6 +104,109 @@ Pass `{ module_or_path: compilerUrl }` to `init`, fetch `runtimeUrl`, and start
 the worker with `new HewWorker()`. The worker is an ES module, so set
 `worker: { format: "es" }` in the Vite configuration.
 
+## Run tests in a page
+
+Keep the compiler and the compiled suite in a module worker. A second worker
+runs the tests, each in a fresh WASI instance with its own copy of the
+submitted files. The compiler worker can stop a loop even if the guest never
+calls the runtime.
+
+Serve the compiler package at `/compiler/` and the host's `src/` at `/host/`.
+Save this as `tests.js`.
+
+```js
+import init, { Compiler } from "/compiler/hew_browser_compiler.js";
+import { runInWorker } from "/host/index.js";
+
+const ready = Promise.all([
+  fetch("/compiler/hew_runtime.wasm").then((r) => r.arrayBuffer()),
+  init(),
+]).then(async ([bytes]) => ({
+  compiler: new Compiler(new Uint8Array(bytes)),
+  runtime: await WebAssembly.compile(bytes),
+}));
+const createWorker = () => new Worker("/host/worker.js", { type: "module" });
+const onEvent = (event) => postMessage(event);
+let suite, controller;
+
+self.onmessage = async ({ data }) => {
+  if (data.stop) return controller?.abort();
+  if (controller) return;
+  const { compiler, runtime } = await ready;
+  if (data.files) {
+    suite?.free();
+    suite = undefined;
+    suite = compiler.compile_tests(
+      Object.keys(data.files),
+      Object.values(data.files),
+      { ...data.options, onEvent },
+    );
+    postMessage({ tests: suite.tests, diagnostics: suite.diagnostics });
+    return;
+  }
+  controller = new AbortController();
+  try {
+    const summary = await suite.run({
+      runtime,
+      createWorker,
+      runInWorker,
+      onEvent,
+      signal: controller.signal,
+      only: data.only,
+      seed: data.seed,
+    });
+    postMessage({ summary });
+  } finally {
+    controller = undefined;
+  }
+};
+```
+
+From the page, send the project once and run it when discovery completes.
+
+```js
+const worker = new Worker("/tests.js", { type: "module" });
+worker.onmessage = ({ data }) => {
+  if (data.tests?.length && data.diagnostics instanceof Array)
+    worker.postMessage({});
+  if (data.event === "test_finished") console.log(data.identity, data.outcome);
+  if (data.summary) console.log(data.summary.text);
+};
+worker.postMessage({
+  files: {
+    "lesson.hew": `fn twice(x: i64) -> i64 { x + x }
+#[test] fn doubles() { assert(twice(3) == 6); }
+#[test] fn zero() { assert(twice(0) == 0); }`,
+  },
+});
+```
+
+Send `{ only: "lesson.hew::doubles", seed: "42" }` to replay one test without
+compiling again. Use the string in `report.seed` to preserve all 64 bits.
+Send `{ stop: true }` to cancel. Completed events stand and the summary counts
+only finished tests. To interrupt compilation, terminate the compiler worker.
+
+Compilation emits `test_discovered` and `file_compiled`. Read compiler messages
+from `suite.diagnostics`. A file that fails to compile has no test verdicts.
+An empty project returns an empty list. A run emits `run_started`,
+`test_started`, `test_finished` and `run_finished`. Invalid requests such as
+an unknown identity emit `error` and reject the call. Identities and selectors
+use project-relative paths. Positions are UTF-8 byte ranges. Each result has
+`text` and the same JSON fields as `hew test`, including the captured output,
+assertion operands and schedule. The summary's `text` contains the whole run.
+
+Use `options.paths` to select files, directories or `file.hew::name`. The
+default selects all project sources. Imports alone do not select more tests.
+`filter` matches part of the identity. Other options include `partition`,
+`ignored`, `include_ignored`, `show_output`, `cases`, `schedule`, `schedules`,
+`seed`, `step_budget` and `timeout_ms`. A test's `#[timeout]` takes precedence.
+`#[real_time]` uses the host clock. Doc examples require `hew test --doc`.
+
+The checker checks a whole module before selecting reachable code. If one
+test calls `net.connect`, even selecting a sibling that only checks arithmetic
+produces the TCP diagnostic. Put tests that require native capabilities in
+their own module. Other modules still run.
+
 ## Deep recursion
 
 A browser sets the native stack size, often about 1 MB, and a page cannot
@@ -247,7 +350,7 @@ timeout -k 10 2400 make browser-compiler-cases
 ```
 
 The first target compares host Rust compilation and Node execution with
-`hew run`, then compiles and runs the examples in Chromium. The second target
+`hew run`, then runs the examples and compares test events in Chromium. The second target
 compiles each WASI acceptance case once in Chromium and checks validation,
 stdout and exit status. For the existing browser stack limit cases, the harness
 reports a browser trap separately and checks the same module in Node with the

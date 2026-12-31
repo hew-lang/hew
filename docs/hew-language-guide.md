@@ -7777,6 +7777,9 @@ A later turn can poll it with `try_wait()` or wait again.
 
 ## Testing — `hew test`
 
+[Run tests in a page](../hew-browser-compiler/README.md#run-tests-in-a-page)
+with the browser compiler to see results as each test finishes.
+
 ### Discovering tests: `#[test]` functions and file layout
 
 ```hew
@@ -7906,8 +7909,8 @@ fn divide_by_zero_traps() {
 
 A `#[should_panic]` test passes when the function body panics (including a
 runtime trap, like the integer division above) and fails when it completes
-normally. There is no message-matching form (no `#[should_panic(expected =
-"...")]`) — it only checks that a panic occurred.
+normally. With `#[should_panic("denied")]`, the fault kind or message must
+also contain `denied`.
 
 ### `#[ignore]` — skip by default
 

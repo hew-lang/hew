@@ -1198,6 +1198,7 @@ jobs:
           name: browser-compiler-${{ github.sha }}
           path: |
             target/browser-compiler/
+            target/test-events.json
             target/wasm32-wasip1/debug/hew_runtime.wasm
           retention-days: 1
           if-no-files-found: error
@@ -1267,6 +1268,7 @@ jobs:
       - name: Compile, validate and execute in the browser
         run: |
           if [[ "${{ strategy.job-index }}" == 0 ]]; then
+            timeout -k 10 120 node hew-browser-compiler/test/runner.mjs
             timeout -k 10 120 node hew-browser-compiler/test/browser.mjs target/wasm32-wasip1/debug/hew_runtime.wasm
           fi
           make -o browser-compiler -o wasm-runtime-debug browser-compiler-cases BROWSER_COMPILER_CASES_ARGS="--partition ${{ strategy.job-index }}/${{ strategy.job-total }}"

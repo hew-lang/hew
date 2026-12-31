@@ -619,6 +619,8 @@ pub mod shutdown_signal;
 pub mod stack_limit;
 mod test_report;
 pub mod turn_poll;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod turn_wake_handshake;
 // One authority for "what exit status must this program report": read on every
 // native shutdown path, not just the implicit actor-drain one.
 pub mod exit_status;

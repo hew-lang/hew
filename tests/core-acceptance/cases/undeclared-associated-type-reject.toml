@@ -1,0 +1,25 @@
+[[case]]
+id = "undeclared-associated-type-reject"
+intent = "An impl that names an associated type its trait does not declare, or that implements no trait, gets an ordinary error."
+source = "cases/undeclared-associated-type-reject.hew"
+suites = ["acceptance"]
+kind = "reject"
+timeout_seconds = 30
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_TYPE"
+line = 13
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_TYPE"
+line = 21
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_TYPE"
+line = 28
+column = 5

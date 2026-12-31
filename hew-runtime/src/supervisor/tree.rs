@@ -146,8 +146,8 @@ impl Tree {
             }
         }
         // Nothing that this event leads to has closed the supervisor yet.
-        let mut reports = commands.iter().filter_map(report_of).peekable();
-        if reports.peek().is_some() {
+        let reports: Vec<_> = commands.iter().filter_map(report_of).collect();
+        if !reports.is_empty() {
             self.reports.lock_or_recover().extend(reports);
         }
         drop(forest);
@@ -165,7 +165,8 @@ impl Tree {
     }
 
     /// Write every report that is due. On return the caller's own are written,
-    /// by this thread or another. No supervision lock is held.
+    /// by this thread or another. No supervision lock is held but a teardown's
+    /// own, which no other thread waits for.
     pub(super) fn write_reports(&self) {
         let mut written = Vec::new();
         let turn = self.reporting.lock_or_recover();
@@ -259,6 +260,22 @@ impl Tree {
         }
         drop(delays);
         self.report(Event::DelayElapsed { node, arming });
+    }
+
+    /// Whether a restart delay is on the wheel.
+    #[cfg(test)]
+    pub(super) fn has_armed(&self) -> bool {
+        !self.delays.lock_or_recover().is_empty()
+    }
+
+    /// End every restart delay on the wheel now, as if its time had come.
+    #[cfg(test)]
+    pub(super) fn end_delays(self: &Arc<Self>, node: NodeId) {
+        let armed: Vec<_> = self.delays.lock_or_recover().keys().copied().collect();
+        for arming in armed {
+            self.disarm(arming);
+            self.report(Event::DelayElapsed { node, arming });
+        }
     }
 
     /// Take a restart delay off the wheel. One that has fired, or was never

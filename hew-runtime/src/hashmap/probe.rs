@@ -152,11 +152,7 @@ impl ProbeOps for HewLayoutMapProbe {
         }
     }
 
-    #[expect(
-        clippy::inline_always,
-        reason = "keeps single-scan linear step inlined into resolve_probe under opt-level=s"
-    )]
-    #[inline(always)]
+    #[inline]
     fn next_slot(&mut self) {
         self.index = next_slot(self.index, self.cap);
         if self.index == self.start {
@@ -188,11 +184,7 @@ impl ProbeOps for HewLayoutMapProbe {
 
     /// Whether an entry in this empty slot would leave too many in a row.
     /// Looking both ways also finds keys that each took their own first slot.
-    #[expect(
-        clippy::inline_always,
-        reason = "keeps fast guard inlined while crowds_scan stays out of line"
-    )]
-    #[inline(always)]
+    #[inline]
     unsafe fn crowds(&self, slot: usize) -> bool {
         if !self.is_inserting() || self.cap <= CROWDED || self.hash_state != HASH_STATE {
             return false;
@@ -254,11 +246,7 @@ impl ProbeOps for HewLayoutMapProbe {
         self.phase = PHASE_REHASH;
     }
 
-    #[expect(
-        clippy::inline_always,
-        reason = "folds hash acceptance into resolve_probe under opt-level=s"
-    )]
-    #[inline(always)]
+    #[inline]
     unsafe fn accept_hash(&mut self, hash: u64) {
         assert!(self.phase == PHASE_HASH, "map probe did not request a hash");
         let index = home_slot(self.hash_state, hash, self.cap);

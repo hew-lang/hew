@@ -254,6 +254,117 @@ fn a_terminated_supervisor_still_reports_that_it_gave_up() {
     crate::exit_status::reset_process_exit_status();
 }
 
+/// An exit writes a give-up that was decided, though the thread that decided it
+/// has yet to report it.
+#[test]
+fn an_exit_writes_the_reports_that_are_due() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    crate::exit_status::reset_process_exit_status();
+    let before = crate::observe::supervisor_giveups();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let child = role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain);
+        let sup = spawn_tree(STRATEGY_ONE_FOR_ONE, 0, &[child]);
+        let end = Arc::clone(&(*sup).completion);
+        let token = (*sup).local_pid_id;
+        let child = (*sup).roster.lock_or_recover().children[0];
+        order::hold(Point::GiveUpDecided, token.as_usize());
+        actor::hew_actor_trap(child, 1);
+        order::wait_held(Point::GiveUpDecided);
+        write_reports();
+        let written = crate::observe::supervisor_giveups();
+        order::release(Point::GiveUpDecided);
+        wait_until(|| end.is_finished());
+        assert_eq!(written, before + 1, "the exit lost the report");
+    }
+    assert_eq!(
+        crate::observe::supervisor_giveups(),
+        before + 1,
+        "it is written once"
+    );
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// A nested supervisor with one child, whose first crash it gives up on.
+unsafe extern "C-unwind" fn spawn_fragile(
+    owner: HewLocalPidId,
+    _config: *const c_void,
+    result: *mut HewLocalPidId,
+    _fault: *mut *mut HewFault,
+    state: *mut HewCoroState,
+) -> *mut c_void {
+    // SAFETY: these are the constructor's own live arguments.
+    unsafe {
+        let child = role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain);
+        let token = spawn_under(true, STRATEGY_ONE_FOR_ONE, 0, &[child]);
+        finish_construction(owner, token, result, state)
+    }
+}
+
+/// A supervisor restarts the nested one that gave up, and then a crash of its
+/// other child is one too many. The thread that decided the restart is slower
+/// to report it than the thread that decided the give-up, and the trace still
+/// tells them in the order they were decided.
+#[test]
+fn a_restart_is_reported_before_the_give_up_decided_after_it() {
+    use crate::tracing::{SPAN_SUPERVISOR_MAX_RESTARTS, SPAN_SUPERVISOR_RESTART};
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(3);
+    let _hooks = order::Reset::install();
+    crate::exit_status::reset_process_exit_status();
+    crate::tracing::hew_trace_reset();
+    crate::tracing::hew_trace_enable(1);
+    let before = crate::observe::supervisor_giveups();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let sup = spawn_tree(
+            STRATEGY_ONE_FOR_ONE,
+            1,
+            &[
+                role(ROLE_KIND_SUPERVISOR, RESTART_PERMANENT, 0, spawn_fragile),
+                role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 1, spawn_plain),
+            ],
+        );
+        let end = Arc::clone(&(*sup).completion);
+        let token = (*sup).local_pid_id;
+        let (nested, sibling) = {
+            let roster = (*sup).roster.lock_or_recover();
+            (roster.nested[0].token, roster.children[0])
+        };
+        let child = {
+            let pin = local_handles::pin_current_supervisor(nested).expect("it runs");
+            let roster = (*pin.supervisor()).roster.lock_or_recover();
+            roster.children[0]
+        };
+        order::hold(Point::RestartDecided, token.as_usize());
+        actor::hew_actor_trap(child, 1);
+        order::wait_held(Point::RestartDecided);
+        actor::hew_actor_trap(sibling, 1);
+        wait_until(|| crate::observe::supervisor_giveups() == before + 2);
+        order::release(Point::RestartDecided);
+        wait_until(|| end.is_finished());
+    }
+    let decisions: Vec<_> = crate::tracing::drain_events(usize::MAX)
+        .iter()
+        .map(|event| event.event_type)
+        .filter(|kind| [SPAN_SUPERVISOR_RESTART, SPAN_SUPERVISOR_MAX_RESTARTS].contains(kind))
+        .collect();
+    crate::tracing::hew_trace_enable(0);
+    crate::tracing::hew_trace_reset();
+    crate::exit_status::reset_process_exit_status();
+    assert_eq!(
+        decisions,
+        [
+            SPAN_SUPERVISOR_MAX_RESTARTS,
+            SPAN_SUPERVISOR_RESTART,
+            SPAN_SUPERVISOR_MAX_RESTARTS
+        ],
+        "the nested give-up, its restart, then the give-up above"
+    );
+}
+
 child_constructor!(
     spawn_trapping,
     actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch))

@@ -12,7 +12,7 @@
 //! the calling thread.
 //!
 //! A writer that gets more than [`BACKLOG`] bytes ahead of the drainer waits
-//! for it. Terminal paths call [`flush`] before the process ends. A write to
+//! for it; only [`report`] never does. Terminal paths call [`flush`] before the process ends. A write to
 //! standard output whose reader has gone ends the program by SIGPIPE on Unix.
 
 use std::collections::VecDeque;
@@ -53,14 +53,20 @@ static PROGRESS: Condvar = Condvar::new();
 
 /// Queue a copy of `bytes` for `stream`, in order with every other write.
 pub(crate) fn write(stream: Stream, bytes: &[u8]) {
-    enqueue(stream, bytes, None);
+    enqueue(stream, bytes, None, true);
+}
+
+/// Queue a line for standard error without waiting for a slow reader, however
+/// far behind the drainer is: supervision goes on while its report waits.
+pub(crate) fn report(line: &str) {
+    enqueue(Stream::Err, line.as_bytes(), None, false);
 }
 
 /// Queue a write and wait for its result. Call from the offload pool so a
 /// slow stream does not occupy a scheduler worker.
 pub(crate) fn write_checked(stream: Stream, bytes: &[u8]) -> std::io::Result<()> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    enqueue(stream, bytes, Some(sender));
+    enqueue(stream, bytes, Some(sender), true);
     receiver.recv().unwrap_or_else(|_| {
         Err(std::io::Error::other(
             "output writer stopped before completing the write",
@@ -72,6 +78,7 @@ fn enqueue(
     stream: Stream,
     bytes: &[u8],
     completion: Option<std::sync::mpsc::SyncSender<std::io::Result<()>>>,
+    may_wait: bool,
 ) {
     if bytes.is_empty() {
         if let Some(sender) = completion {
@@ -80,7 +87,7 @@ fn enqueue(
         return;
     }
     let mut queue = QUEUE.lock_or_recover();
-    while queue.bytes >= BACKLOG {
+    while may_wait && queue.bytes >= BACKLOG {
         queue = PROGRESS.wait_or_recover(queue);
     }
     if !queue.draining && !drainer_running() {
@@ -227,6 +234,53 @@ mod tests {
         assert!(!queue.draining);
         assert!(queue.chunks.is_empty());
         assert_eq!(queue.bytes, 0);
+    }
+
+    /// The parent reads no standard error until the child has made its report.
+    #[cfg(all(not(miri), not(target_arch = "wasm32")))]
+    #[test]
+    fn a_report_does_not_wait_for_a_blocked_reader() {
+        use std::io::{BufRead, Read};
+        const CHILD: &str = "HEW_TEST_BLOCKED_READER";
+        const LINE: &str = "the report\n";
+        if std::env::var_os(CHILD).is_some() {
+            crate::scheduler::hew_sched_init();
+            write(Stream::Err, &vec![b'@'; 2 * BACKLOG]);
+            let (made, reported) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                report(LINE);
+                let _ = made.send(());
+            });
+            let in_time = reported.recv_timeout(std::time::Duration::from_secs(30));
+            println!(
+                "\nreport {}",
+                if in_time.is_ok() { "made" } else { "held up" }
+            );
+            crate::scheduler::hew_runtime_cleanup();
+            std::process::exit(0);
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "output::tests::a_report_does_not_wait_for_a_blocked_reader",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HEW_WORKERS", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let outcome = std::io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map(Result::unwrap)
+            .find(|line| line.starts_with("report "));
+        let mut errors = String::new();
+        let mut stderr = child.stderr.take().unwrap();
+        stderr.read_to_string(&mut errors).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(outcome.as_deref(), Some("report made"));
+        assert!(errors.ends_with(LINE), "the report is written in its turn");
     }
 
     // Exercise the real scheduler cleanup in an isolated process. A host can

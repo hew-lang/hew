@@ -174,6 +174,7 @@ fn hew_exit_impl(code: i64, terminate: impl FnOnce(i32)) {
     #[cfg(not(target_arch = "wasm32"))]
     crate::scheduler::quiesce_before_exit_status_read();
 
+    crate::supervisor::write_reports();
     let code = resolve_exit_code(code);
     let code = crate::exit_status::to_process_exit_byte(code);
 

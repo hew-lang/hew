@@ -13,7 +13,7 @@ let nodeMatches = 0;
 let nodeRuntime;
 
 // Give the same bytes the stack allowance of the stock Node host. Report
-// this separately so a browser stack trap never counts as a matching exit.
+// this separately so a host diagnostic never counts as a matching exit.
 async function checkNode(c, bytes) {
   const runtime = (nodeRuntime ??= await WebAssembly.compile(
     readFileSync(runtimePath),
@@ -38,6 +38,7 @@ async function checkNode(c, bytes) {
     const r = await result;
     return (
       r.status === "exited" &&
+      !r.error &&
       r.exitCode === c.exit &&
       Buffer.concat(output).toString() === c.stdout
     );
@@ -145,16 +146,17 @@ try {
           const r = await result;
           stdout += out.decode();
           stderr += err.decode();
-          if (r.status !== "exited") {
+          if (r.status !== "exited" || r.error) {
             worker.terminate();
             worker = null;
           }
           const exit = r.status === "exited" ? r.exitCode : r.status;
           const ok =
+            !r.error &&
             exit === c.exit &&
             stdout === c.stdout &&
             (c.id !== "overflow" || stderr.includes("IntegerOverflow (201)"));
-          if (exit === "trapped" && /call stack|recursion/i.test(r.error))
+          if (r.error === "StackOverflow (215)")
             window.stackBytes = bytes;
           return {
             id: c.id,
@@ -187,8 +189,9 @@ try {
     if (
       !r.ok &&
       limited.has(r.id) &&
-      r.exit === "trapped" &&
-      /call stack|recursion/i.test(r.error)
+      r.exit === 1 &&
+      r.error === "StackOverflow (215)" &&
+      r.stderr.endsWith("hew: failure: StackOverflow (215)\n")
     ) {
       r.nodeMatch = await checkNode(
         c,

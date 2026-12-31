@@ -1,9 +1,7 @@
-# Cases that recurse past a browser's native stack before the runtime's own
-# check of its 1 MiB linear-memory stack fires. Browsers give wasm about 1 MB
-# of native stack and offer no way to raise it; Node and wasmtime are given
-# enough that these pass there (bin/hew-wasm-run.mjs, hew-cli/src/wasmtime.rs).
-# In a browser each must end as a trap that names the exhausted stack, never
-# as wrong output or a hang.
+# Cases that can exhaust a browser worker’s native stack before Hew’s
+# linear-stack check fires. Accept either normal execution or the host’s
+# StackOverflow (215) report with exit 1. An engine trap is a failure.
+# The Node runner and Wasmtime have room to run the guest’s own cleanup.
 clone-authored-deep-recover
 clone-authored-deep-terminate
 dyn-clone-chain-long

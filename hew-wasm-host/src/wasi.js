@@ -846,6 +846,7 @@ export function createWasi(options = {}) {
 
   return {
     imports: wrapped,
+    writeStderr: (message) => emit(stderr, encoder.encode(message)),
     bind(mem) {
       memory = mem;
     },

@@ -1,8 +1,9 @@
 # Compile Hew in a browser
 
 **Experimental.** The interface can change in any release. The compiler
-does few optimizations: in four benchmarks, programs took 1.2 to 2.1 times as
-long as the module LLVM makes at `--opt-level 2`. Sockets, HTTP, processes, distributed nodes and C code are
+does a few optimizations, including keeping comparisons on the WebAssembly
+stack for branches. For compute-heavy loops, LLVM at `--opt-level 2` is
+still faster. Sockets, HTTP, processes, distributed nodes and C code are
 refused with a diagnostic.
 
 ## Run a program in a page
@@ -103,6 +104,17 @@ Pass `{ module_or_path: compilerUrl }` to `init`, fetch `runtimeUrl`, and start
 the worker with `new HewWorker()`. The worker is an ES module, so set
 `worker: { format: "es" }` in the Vite configuration.
 
+## Deep recursion
+
+A browser sets the native stack size, often about 1 MB, and a page cannot
+raise it. If the engine runs out of stack before Hew's own check fires,
+`@hew-lang/wasm-host` writes `hew: failure: StackOverflow (215)` to stderr
+and returns exit code 1. The guest stack is already gone, so deferred cleanup
+and supervisor recovery cannot run. The Node runner `hew-wasm-run` gives the
+same module a larger stack.
+[`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
+lists the 15 acceptance cases that reach the limit.
+
 ## One worker for the editor and compiler
 
 Import the default initializer and named editor functions from
@@ -184,14 +196,8 @@ of relative paths and source strings. Include the entry and its text at the same
 index. The compiler checks imports against the runtime and writes its build ID
 into the side module. The host checks the ID again before running the program.
 
-**Deep recursion.** Browsers give WebAssembly about 1 MB of native stack, and a
-page cannot raise it. A program that recurses past that ends with status
-`trapped` and the browser's own message, `Maximum call stack size exceeded` in
-Chromium. Hew's `StackOverflow` check does not get to run, so no supervisor
-restarts the failed actor. It never hangs or prints a wrong result. The same
-module runs normally in Node through `hew-wasm-run`, which gives it a larger
-stack. [`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
-lists the 15 acceptance cases that reach the limit.
+A program needs a `main`; a file with only tests or a library is refused with
+`E_NO_MAIN`.
 
 Use `hew_browser_compiler::Compiler` for a Rust host. The corresponding result
 holds `Option<Vec<u8>>` and a vector of diagnostics. The `compile` example

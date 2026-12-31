@@ -269,6 +269,23 @@ fn main() {
     let identity = supervisor.actor.as_ref().expect("its own actor");
     assert_eq!(identity.actor_type.as_deref(), Some("Shop"));
     assert_eq!(actor(&recording, "Shop").id, identity.actor_id);
+    let mut spawned: Vec<_> = recording
+        .traces
+        .iter()
+        .flat_map(|batch| &batch.events)
+        .filter(|event| event.event_type == "spawn")
+        .map(|event| {
+            event
+                .subject
+                .as_ref()?
+                .actor
+                .as_ref()?
+                .actor_type
+                .as_deref()
+        })
+        .collect();
+    spawned.sort_unstable();
+    assert_eq!(spawned, [Some("Counter"), Some("Shop")]);
 }
 
 /// Meets every supervisor decision, link, monitor and kind of end once.

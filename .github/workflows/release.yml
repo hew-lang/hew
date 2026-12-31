@@ -1177,7 +1177,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   build-npm-packages:
     needs: [validate, build-portable-release-libs]
-    if: ${{ !cancelled() && needs.validate.result == 'success' }}
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.build-portable-release-libs.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1221,8 +1221,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Load the release runtime for the browser compiler smoke test
-        if: needs.build-portable-release-libs.result == 'success'
+      - name: Load the release runtime that the browser compiler ships
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: portable-release-libs
@@ -1231,7 +1230,7 @@ jobs:
         run: make npm-packages
         env:
           NPM_WASM_PROFILE: release
-          HEW_TEST_RUNTIME: ${{ needs.build-portable-release-libs.result == 'success' && 'build/portable-release-libs/wasm32-wasip1/hew_runtime.wasm' || '' }}
+          HEW_NPM_RUNTIME: build/portable-release-libs/wasm32-wasip1/hew_runtime.wasm
 
       - name: Verify packaged source revision
         env:

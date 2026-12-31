@@ -20,8 +20,9 @@ validate ─► build ─────────────► package and pro
    (Linux x86_64/aarch64, macOS arm64 signed and notarized, Windows
    x86_64, FreeBSD x86_64), and the four npm tarballs
    (`@hew-lang/wasm` from `hew-wasm`, `@hew-lang/sandbox-vm`,
-   `@hew-lang/wasm-host` and `@hew-lang/browser-compiler`). The npm smoke test
-   compiles and runs an actor when the portable WASI runtime is available.
+   `@hew-lang/wasm-host` and `@hew-lang/browser-compiler`). The browser compiler
+   ships the `hew_runtime.wasm` from the portable WASI libraries, and the npm
+   smoke test compiles and runs an actor with it.
 3. **package and prove**: Linux distro packages with install smoke (final
    releases only; rpm and Arch versions cannot carry `-rcN`), the Docker image
    assembled from each Linux archive and proved by the clean-room installation

@@ -11,12 +11,6 @@ import { Worker } from "node:worker_threads";
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const stagingRoot = resolve(sourceRoot, process.argv[2] ?? process.env.HEW_NPM_STAGE_ROOT ?? "target/npm/@hew-lang");
 
-// A tag publishes these packages. The compiler works only with the runtime
-// from the same release, so that release must have built one to test it with.
-if (process.env.GITHUB_REF_TYPE === "tag") {
-  assert.ok(process.env.HEW_TEST_RUNTIME, "a tagged release needs HEW_TEST_RUNTIME; the portable release libraries job did not succeed");
-}
-
 async function loadPackage(name, wasm = false) {
   const root = join(stagingRoot, name);
   const metadata = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
@@ -90,45 +84,43 @@ assert.deepEqual(compiler.source, wasmHost.source, "compiler and wasm-host sourc
 assert.match(compiler.source?.commit ?? "", /^[a-f0-9]{40}$/, "package source revision is missing");
 assert.equal(typeof compiler.source.dirty, "boolean", "package source state is missing");
 
-if (process.env.HEW_TEST_RUNTIME) {
-  const runtime = await readFile(process.env.HEW_TEST_RUNTIME);
-  const producer = new browser.module.Compiler(runtime);
-  try {
-    for (const input of [
-      "fn main( {",
-      "fn main() { println(missing); }",
-      "fn main() { let xs: Vec<i64> = Vec.new(); for i in 0..xs.len() { let _ = xs[i]; } }",
-    ]) {
-      const checked = JSON.parse(analysis.module.type_check(input));
-      const compiled = producer.compile(input);
-      assert.deepEqual(compiled.diagnostics, checked.diagnostics);
-      assert.equal(compiled.bytes instanceof Uint8Array,
-        !checked.diagnostics.some((item) => item.severity === "error"));
-    }
-    // The editor indexes spans in UTF-8 bytes, including on an import refusal.
-    const unresolved = `extern "C" { fn unlinked() -> i64; }
-fn main() { println("café"); unsafe { println(unlinked()); } }`;
-    const refusal = producer.compile(unresolved);
-    assert.equal(refusal.bytes, undefined);
-    const site = refusal.diagnostics.find((item) => item.phase === "codegen");
-    assert.equal(site?.severity, "error");
-    assert.match(site.message, /unlinked/);
-    assert.equal(site.start_offset, Buffer.from(unresolved).lastIndexOf("unlinked"));
-
-    const { bytes, diagnostics } = producer.compile(counter);
-    assert.ok(bytes && WebAssembly.validate(bytes), JSON.stringify(diagnostics));
-    let stdout = "";
-    const result = await wasmHost.module.run({
-      runtime, program: bytes, timeLimitMs: 10000,
-      stdout: (chunk) => { stdout += new TextDecoder().decode(chunk); },
-    });
-    assert.equal(result.exitCode, 0, result.error);
-    assert.equal(stdout, "5\n8\n");
-  } finally {
-    producer.free();
+const runtime = await readFile(join(browser.root, "hew_runtime.wasm"));
+const producer = new browser.module.Compiler(runtime);
+try {
+  for (const input of [
+    "fn main( {",
+    "fn main() { println(missing); }",
+    "fn main() { let xs: Vec<i64> = Vec.new(); for i in 0..xs.len() { let _ = xs[i]; } }",
+  ]) {
+    const checked = JSON.parse(analysis.module.type_check(input));
+    const compiled = producer.compile(input);
+    assert.deepEqual(compiled.diagnostics, checked.diagnostics);
+    assert.equal(compiled.bytes instanceof Uint8Array,
+      !checked.diagnostics.some((item) => item.severity === "error"));
   }
-  console.log("PASS staged npm browser compiler and wasm-host");
+  // The editor indexes spans in UTF-8 bytes, including on an import refusal.
+  const unresolved = `extern "C" { fn unlinked() -> i64; }
+fn main() { println("café"); unsafe { println(unlinked()); } }`;
+  const refusal = producer.compile(unresolved);
+  assert.equal(refusal.bytes, undefined);
+  const site = refusal.diagnostics.find((item) => item.phase === "codegen");
+  assert.equal(site?.severity, "error");
+  assert.match(site.message, /unlinked/);
+  assert.equal(site.start_offset, Buffer.from(unresolved).lastIndexOf("unlinked"));
+
+  const { bytes, diagnostics } = producer.compile(counter);
+  assert.ok(bytes && WebAssembly.validate(bytes), JSON.stringify(diagnostics));
+  let stdout = "";
+  const result = await wasmHost.module.run({
+    runtime, program: bytes, timeLimitMs: 10000,
+    stdout: (chunk) => { stdout += new TextDecoder().decode(chunk); },
+  });
+  assert.equal(result.exitCode, 0, result.error);
+  assert.equal(stdout, "5\n8\n");
+} finally {
+  producer.free();
 }
+console.log("PASS staged npm browser compiler and wasm-host");
 
 const analyzed = JSON.parse(analysis.module.analyze(hello));
 assert.deepEqual(analyzed.diagnostics, [], "staged browser analysis rejected hello");

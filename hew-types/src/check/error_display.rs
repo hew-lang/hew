@@ -12,8 +12,10 @@
 //! resolved target; `Display` and `string` use an expansion context. Payload
 //! rendering uses the checked structural-formatting contract.
 
+use hew_parser::macro_syntax::FragmentInputs;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use hew_parser::ast::{
     Ident, ImplDecl, Item, Path, Program, Span, Spanned, SyntaxContext, TraitBound, TypeDecl,
@@ -103,6 +105,23 @@ fn types_overlap(left: &Ty, right: &Ty) -> bool {
     }
 }
 
+fn parse_rendering(source: &str, start: usize) -> Option<ImplDecl> {
+    let parsed =
+        hew_parser::parse_generated(source, start, Arc::default(), FragmentInputs::default());
+    debug_assert!(
+        parsed.errors.is_empty(),
+        "implied Display source must parse: {:?}",
+        parsed.errors
+    );
+    if !parsed.errors.is_empty() || parsed.program.items.len() != 1 {
+        return None;
+    }
+    let Item::Impl(rendering) = parsed.program.items.into_iter().next()?.0 else {
+        return None;
+    };
+    Some(rendering)
+}
+
 impl Checker {
     /// The expansion context of compiler-written names in implied impls:
     /// they resolve in the module that declares `Display`.
@@ -168,45 +187,38 @@ impl Checker {
         }
         let context = self.mint_implied_display_context()?;
 
-        // One parse for every rendering: the source is padded past the
-        // program's last span, and each impl reserves room after its text
-        // for the fresh spans of its copied header.
-        let mut source = " ".repeat(next_free_span(program).max(self.next_default_span));
-        let mut layouts = Vec::with_capacity(headers.len());
-        for (_, implementation, declaration, _) in &headers {
-            let start = source.len();
-            source.push_str(&display_impl_source(declaration));
-            let header_start = source.len() + 1;
-            let mut counter = SpanCursor { next: 0 };
-            copy_header(implementation, &mut counter);
-            source.push_str(&" ".repeat(counter.next + 2));
-            layouts.push((start, header_start, source.len()));
-            source.push('\n');
-        }
-        let parsed = hew_parser::parse(&source);
-        debug_assert!(
-            parsed.errors.is_empty(),
-            "implied Display source must parse: {:?}",
-            parsed.errors
-        );
-        if !parsed.errors.is_empty() || parsed.program.items.len() != headers.len() {
-            return None;
-        }
-
+        // Parse at the chosen offset directly. Padding by the largest
+        // generated span would allocate the unoccupied library slots.
+        let mut next = next_free_span(program).max(self.next_default_span);
+        let mut file_cursors = HashMap::new();
+        let files = &self.defs.library_files;
         let mut augmented = program.clone();
         let mut origins = Vec::with_capacity(headers.len());
         let mut appended: HashMap<Option<ModulePath>, Vec<(Spanned<Item>, usize)>> = HashMap::new();
-        for ((site, implementation, _, origin), ((generated, _), (start, header_start, end))) in
-            headers
-                .into_iter()
-                .zip(parsed.program.items.into_iter().zip(layouts))
-        {
-            let Item::Impl(mut rendering) = generated else {
-                return None;
+        for (site, implementation, declaration, origin) in headers {
+            let range = self
+                .defs
+                .module_source(site.file)
+                .and_then(|path| files.slot(path))
+                .map(|slot| super::machine_normalize::generated_range(files, slot, true));
+            let position = range.as_ref().map_or(&mut next, |range| {
+                file_cursors.entry(site.file).or_insert(range.start)
+            });
+            let start = *position;
+            let source = display_impl_source(declaration);
+            let mut rendering = parse_rendering(&source, start)?;
+            let mut cursor = SpanCursor {
+                next: start + source.len() + 1,
             };
-            let mut cursor = SpanCursor { next: header_start };
             let header = copy_header(&implementation, &mut cursor);
-            debug_assert!(cursor.next <= end, "the reserved header spans fit");
+            let end = cursor.next + 1;
+            *position = end + 1;
+            if let Some(range) = range {
+                assert!(
+                    *position <= range.end,
+                    "implied display span range exhausted"
+                );
+            }
             rendering.type_params = header.type_params;
             rendering.where_clause = header.where_clause;
             rendering.target_type = header.target_type;

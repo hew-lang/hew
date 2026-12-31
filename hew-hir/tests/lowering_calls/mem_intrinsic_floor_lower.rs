@@ -86,7 +86,7 @@ fn lower_with_checker(program: &Program) -> (hew_hir::LowerOutput, TypeCheckOutp
 fn function_by_name<'a>(output: &'a hew_hir::LowerOutput, name: &str) -> Option<&'a HirFn> {
     output.module.items.iter().find_map(|item| {
         if let HirItem::Function(f) = item {
-            (f.name == name).then_some(f)
+            (f.name == name).then_some(f.as_ref())
         } else {
             None
         }

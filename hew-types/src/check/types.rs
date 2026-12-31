@@ -165,15 +165,21 @@ pub(super) struct SourceExternDeclaration {
 /// Resource parameter and optional hook, before signature resolution.
 pub(super) type BlockingOnArgs = Result<(String, Option<String>), &'static str>;
 
+/// A selection by declaring trait, method, receiver and trait arguments, and
+/// by whether a library body asks, which keeps the library's own impls.
+pub(super) type TraitMethodQuery = (
+    crate::DefId,
+    crate::DefId,
+    ResolvedTy,
+    Vec<ResolvedTy>,
+    bool,
+);
+
 /// Answers a trait selection snapshot keeps. Only answers that no enclosing
 /// proof's provisional result decided are kept.
 #[derive(Debug, Clone, Default)]
 pub(super) struct TraitMethodSelections {
-    /// By declaring trait, method, receiver and trait arguments.
-    pub(super) methods: HashMap<
-        (crate::DefId, crate::DefId, ResolvedTy, Vec<ResolvedTy>),
-        Option<crate::type_facts::SelectedTraitMethod>,
-    >,
+    pub(super) methods: HashMap<TraitMethodQuery, Option<crate::type_facts::SelectedTraitMethod>>,
 }
 
 /// Whether a settled type satisfies a bound, and whether the answer
@@ -513,6 +519,8 @@ pub enum VecIterationMode {
 /// Result of type-checking a program.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCheckOutput {
+    /// Downstream products of the exact library revisions selected for this check.
+    pub library_lowering: HashMap<crate::ModuleId, std::sync::Arc<super::LoweringSlot>>,
     /// Language pointer width (`isize`/`usize`) used for this program's type
     /// checking and constant evaluation.
     pub pointer_width: crate::PointerWidth,
@@ -569,7 +577,7 @@ pub struct TypeCheckOutput {
     /// declarations and destructured components. Keys are the same identities
     /// carried by `Resolution::Local`; readers never infer a declaration's
     /// type from whichever use happens to be available.
-    pub resolved_binding_types: HashMap<TypeBindingId, ResolvedTy>,
+    pub resolved_binding_types: crate::LayeredMap<TypeBindingId, ResolvedTy>,
     /// Interpolation operands checked for `Display` rendering. The value
     /// preserves alias identity for HIR dispatch, and the sites carry implicit
     /// trait-slot demand into callable planning.
@@ -644,7 +652,7 @@ pub struct TypeCheckOutput {
     ///
     /// HIR lowering reads this map as its primary expression-type source; the
     /// `Ty`-typed `expr_types` map remains only for analysis and LSP readers.
-    pub resolved_expr_types: HashMap<SpanKey, ResolvedTy>,
+    pub resolved_expr_types: crate::LayeredMap<SpanKey, ResolvedTy>,
     /// Expressions whose flow-refined producer set crosses a declared
     /// Generator view, for example a factory return or a projected field.
     /// Lowering must retain the declared ABI of those slots.
@@ -653,7 +661,7 @@ pub struct TypeCheckOutput {
     pub declaration_type_parameters:
         HashMap<crate::DefId, (crate::ModuleId, Vec<Span>, Vec<crate::ParamHead>)>,
     pub associated_type_schemas: super::AssociatedTypeSchemas,
-    pub resolved_annotation_types: HashMap<SpanKey, ResolvedTy>,
+    pub resolved_annotation_types: crate::LayeredMap<SpanKey, ResolvedTy>,
     /// The one authority for a substituted type's ownership and capability
     /// facts, keyed structurally by
     /// [`TypeInstanceKey`].
@@ -793,7 +801,7 @@ pub struct TypeCheckOutput {
     ///
     /// Duplicates are harmless (the seed collector deduplicates).
     pub user_clone_record_seeds: Vec<String>,
-    pub type_defs: HashMap<crate::NominalId, TypeDef>,
+    pub type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
     /// Fully expanded alias targets keyed by their source declaration.
     pub resolved_type_aliases: HashMap<crate::DefId, TypeAliasDef>,
     /// The compile's declaration table: the single module and declaration
@@ -841,7 +849,7 @@ pub struct TypeCheckOutput {
     /// index (replaces the former `unsafe_functions` side registry).
     pub extern_contracts: crate::extern_table::ExternTable,
     /// Function signatures keyed by declaration identity.
-    pub fn_sigs: HashMap<crate::DefId, FnSig>,
+    pub fn_sigs: crate::LayeredMap<crate::DefId, FnSig>,
     /// Source-declared methods by receiver declaration and owner.
     pub dispatch: super::dispatch_table::DispatchTable,
     /// Checker-selected target for every ordinary direct or indirect call
@@ -851,7 +859,8 @@ pub struct TypeCheckOutput {
     /// Execution selected for each source free-function declaration. This
     /// distinguishes ordinary bodies from compiler-owned documentation stubs
     /// even when the declaration is used as a value rather than called.
-    pub source_function_targets: HashMap<crate::DefId, crate::check::dispatch::CallTarget>,
+    pub source_function_targets:
+        crate::LayeredMap<crate::DefId, crate::check::dispatch::CallTarget>,
     /// Checked impl bodies keyed by their declaration. Each signature is
     /// finalized by the checker, and callees retain selected declaration IDs.
     /// Imported-body lowering consumes this fact instead of scanning names.
@@ -3090,7 +3099,7 @@ pub(super) struct GenericCallEdge {
     pub(super) counted: bool,
 }
 
-/// The dependency prefix of a checkpoint's generic requirement discharge.
+/// The dependency prefix of the library’s generic requirement discharge.
 ///
 /// A root records its requirements and instantiation sites after the
 /// dependencies' own, and no dependency calls a root function, so the root
@@ -3169,7 +3178,7 @@ impl PendingLoweringFact {
 #[derive(Debug, Clone, Copy)]
 pub struct TypeDefView<'a> {
     pub defs: &'a crate::DefTable,
-    pub type_defs: &'a HashMap<crate::NominalId, TypeDef>,
+    pub type_defs: &'a crate::LayeredMap<crate::NominalId, TypeDef>,
     associated_types: &'a super::AssociatedTypeSchemas,
 }
 
@@ -3177,7 +3186,7 @@ impl<'a> TypeDefView<'a> {
     #[must_use]
     pub fn new(
         defs: &'a crate::DefTable,
-        type_defs: &'a HashMap<crate::NominalId, TypeDef>,
+        type_defs: &'a crate::LayeredMap<crate::NominalId, TypeDef>,
         associated_types: &'a super::AssociatedTypeSchemas,
     ) -> Self {
         Self {
@@ -3215,7 +3224,7 @@ impl<'a> TypeDefView<'a> {
     #[cfg(any(test, feature = "test"))]
     #[doc(hidden)]
     #[must_use]
-    pub fn for_test(type_defs: &'a HashMap<crate::NominalId, TypeDef>) -> Self {
+    pub fn for_test(type_defs: &'a crate::LayeredMap<crate::NominalId, TypeDef>) -> Self {
         static TABLE: std::sync::OnceLock<(crate::DefTable, super::AssociatedTypeSchemas)> =
             std::sync::OnceLock::new();
         let (defs, associated_types) = TABLE.get_or_init(Default::default);
@@ -3230,7 +3239,7 @@ impl<'a> TypeDefView<'a> {
 /// The function signatures of one compilation, read by declaration.
 #[derive(Debug, Clone, Copy)]
 pub struct FnSigView<'a> {
-    pub sigs: &'a HashMap<crate::DefId, FnSig>,
+    pub sigs: &'a crate::LayeredMap<crate::DefId, FnSig>,
     defs: &'a crate::DefTable,
     pub(crate) dispatch: &'a super::dispatch_table::DispatchTable,
 }
@@ -3239,7 +3248,7 @@ impl<'a> FnSigView<'a> {
     #[must_use]
     pub fn new(
         defs: &'a crate::DefTable,
-        sigs: &'a HashMap<crate::DefId, FnSig>,
+        sigs: &'a crate::LayeredMap<crate::DefId, FnSig>,
         dispatch: &'a super::dispatch_table::DispatchTable,
     ) -> Self {
         Self {
@@ -3338,7 +3347,7 @@ impl<Q: AsRef<str> + ?Sized> std::ops::Index<&Q> for FnSigView<'_> {
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct FnSigFixture {
-    sigs: HashMap<crate::DefId, FnSig>,
+    sigs: crate::LayeredMap<crate::DefId, FnSig>,
     defs: crate::DefTable,
 }
 
@@ -3367,7 +3376,7 @@ impl FnSigFixture {
     pub fn into_parts(
         self,
     ) -> (
-        HashMap<crate::DefId, FnSig>,
+        crate::LayeredMap<crate::DefId, FnSig>,
         std::sync::Arc<crate::DefTable>,
     ) {
         (self.sigs, std::sync::Arc::new(self.defs))
@@ -3991,13 +4000,31 @@ pub(super) enum BareActorResolution {
     Unknown,
 }
 
+/// Answers that hold for one set of impls. A copy of the checker goes on to
+/// register its own, so it starts with none.
+#[derive(Debug, Default)]
+pub(super) struct ProvenCapabilities(
+    pub(super) std::sync::Mutex<HashSet<(ResolvedTy, crate::ValueCapability)>>,
+);
+
+impl Clone for ProvenCapabilities {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// The main type checker.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "checker state flags are independent booleans"
 )]
 pub struct Checker {
+    pub(super) library_lowering: HashMap<crate::ModuleId, std::sync::Arc<super::LoweringSlot>>,
+    pub(super) library_unit: Option<std::sync::Arc<super::library::Unit>>,
+    pub(super) library_misses: Vec<super::visibility::MethodMiss>,
+    pub(super) library_request: Option<super::library::Request>,
+    pub(super) checked_library: HashSet<hew_parser::module::ModulePath>,
     /// The current admitted graph epoch; replaced only before graph registration.
     pub(super) file_span_indices: std::sync::Arc<hew_parser::module::FileSpanIndices>,
     pub(super) expansions: std::sync::Arc<hew_parser::macro_syntax::ExpansionMap>,
@@ -4215,9 +4242,9 @@ pub struct Checker {
     /// Surfaced through `TypeCheckOutput::stack_hints` and consumed by the CLI's
     /// `--show-stack-hints` printer. See [`StackHint`].
     pub(super) stack_hints: Vec<StackHint>,
-    pub(super) type_defs: HashMap<crate::NominalId, TypeDef>,
+    pub(super) type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
     /// Function signatures keyed by declaration identity.
-    pub(super) fn_sigs: HashMap<crate::DefId, FnSig>,
+    pub(super) fn_sigs: crate::LayeredMap<crate::DefId, FnSig>,
     /// Closed runtime call families published by compiler builtin
     /// registration.  This is deliberately distinct from `fn_sigs`: a
     /// signature name is an open-set source lookup key, whereas this table is
@@ -4293,7 +4320,7 @@ pub struct Checker {
     /// dispatch symbol. These are allocated while registering the source impl
     /// and selected at the call site; receiver monomorphizations must not mint
     /// new declaration identities.
-    pub(super) impl_method_declaration_ids: HashMap<String, crate::DefId>,
+    pub(super) impl_method_declaration_ids: crate::LayeredMap<String, crate::DefId>,
     pub(super) consuming_methods: HashSet<crate::DefId>,
     pub(super) root_value_bindings: HashSet<String>,
     pub(super) handle_bearing_structs: HashSet<crate::NominalId>,
@@ -4355,13 +4382,13 @@ pub struct Checker {
     /// (`{module}.{name}`, root included via the minted root identity), so
     /// declaration-authority probes never miss on key shape. The stored
     /// module (`None` = root) is only for diagnostics and display.
-    pub(super) fn_def_spans: HashMap<String, (Span, Option<String>)>,
+    pub(super) fn_def_spans: crate::LayeredMap<String, (Span, Option<String>)>,
     /// Declared visibility for each function, keyed by the same registry key used
     /// in `fn_def_spans`.
     /// Populated alongside `fn_def_spans` during `collect_function_item` and when
     /// cross-module functions are registered in the import-surface passes.
     /// Keyed like `fn_sigs` and `fn_def_spans`.
-    pub(super) fn_visibility: HashMap<String, Visibility>,
+    pub(super) fn_visibility: crate::LayeredMap<String, Visibility>,
     /// Root free functions declared `#[test]`. The test harness enters them
     /// directly, so they are dead-code roots exactly as `main` is.
     pub(super) test_fn_names: HashSet<String>,
@@ -4372,7 +4399,7 @@ pub struct Checker {
     /// bare for root).  Populated during both the own-module and cross-module
     /// registration passes so the enforcement check can answer "who declared this
     /// and with what visibility" at every reference site.
-    pub(super) type_visibility: HashMap<String, (Visibility, Option<String>)>,
+    pub(super) type_visibility: crate::LayeredMap<String, (Visibility, Option<String>)>,
     /// Per-module type-name uniqueness ledger. Keyed by `(defining-module, name)`
     /// so two different modules may each declare a `pub type` with the same bare
     /// name (e.g. `json.Value` and `toml.Value`) without colliding, while a
@@ -4380,7 +4407,8 @@ pub struct Checker {
     /// `duplicate_definition` error. `None` is the root/flat-file namespace (the
     /// user's own program and flat file imports share one module). Builtins are
     /// registered without going through this gate and stay globally visible.
-    pub(super) type_namespace_owners: HashMap<(Option<String>, hew_parser::ast::Ident), Span>,
+    pub(super) type_namespace_owners:
+        crate::LayeredMap<(Option<String>, hew_parser::ast::Ident), Span>,
     /// Tracks public top-level names introduced by prior flat file imports into
     /// one importing file, so a later flat import there rejects the collision
     /// instead of silently overwriting it.
@@ -4478,10 +4506,10 @@ pub struct Checker {
     /// The body each closure literal is written in.
     pub(super) enclosing_bodies: HashMap<crate::DefId, crate::DefId>,
     /// Trait declarations by declaration identity.
-    pub(super) trait_defs: HashMap<crate::DefId, TraitInfo>,
+    pub(super) trait_defs: crate::LayeredMap<crate::DefId, TraitInfo>,
     /// The direct super-traits of each trait, resolved where the trait
     /// declares them.
-    pub(super) trait_super: HashMap<crate::DefId, Vec<TraitRef>>,
+    pub(super) trait_super: crate::LayeredMap<crate::DefId, Vec<TraitRef>>,
     /// Declared trait impls: the receiver with its type arguments erased and
     /// the trait, to the trait arguments of each impl.
     pub(super) trait_impls: BTreeMap<(ResolvedTy, crate::DefId), Vec<TraitImplArgs>>,
@@ -4498,7 +4526,7 @@ pub struct Checker {
     /// Closed types that have value equality or hashing. Proving one copies
     /// every declaration, and each call on a map or set asks again. Kept once
     /// every impl is registered, because an impl can change an answer.
-    pub(super) proven_capabilities: std::sync::Mutex<HashSet<(ResolvedTy, crate::ValueCapability)>>,
+    pub(super) proven_capabilities: ProvenCapabilities,
     /// How many proofs have answered with a provisional default, for a cycle
     /// or the query budget. An answer computed while this changed is not kept.
     pub(super) provisional_trait_proofs: usize,
@@ -4511,19 +4539,21 @@ pub struct Checker {
     /// exhausts its budget is reported.
     pub(super) trait_proof_site: Option<Span>,
     pub(super) source_impl_declarations:
-        HashMap<(ResolvedTy, Option<crate::DefId>), Vec<SourceImplDeclaration>>,
+        crate::LayeredMap<(ResolvedTy, Option<crate::DefId>), Vec<SourceImplDeclaration>>,
     pub(super) rejected_impl_declarations: HashSet<crate::DefId>,
     /// Bound sites already reported with an invalid subject or trait shape.
     pub(super) reported_unknown_bounds: HashSet<SpanKey>,
     /// Method names provided by each trait impl block, keyed like
     /// `trait_impls`. This preserves provenance that is lost when impl
     /// methods are flattened onto the type's receiver-method table.
-    pub(super) trait_impl_method_names: HashMap<(ResolvedTy, crate::DefId), HashSet<Symbol>>,
+    pub(super) trait_impl_method_names:
+        crate::LayeredMap<(ResolvedTy, crate::DefId), HashSet<Symbol>>,
     /// Resolver-minted implementation method identities keyed by the exact
     /// implemented type, trait, and method selected during type checking.
-    pub(super) impl_method_binders: HashMap<crate::DefId, crate::type_facts::ImplMethodBinders>,
+    pub(super) impl_method_binders:
+        crate::LayeredMap<crate::DefId, crate::type_facts::ImplMethodBinders>,
     /// Bounds each impl block declares on its own type parameters.
-    pub(super) impl_bounds: HashMap<crate::DefId, ParamBounds>,
+    pub(super) impl_bounds: crate::LayeredMap<crate::DefId, ParamBounds>,
     /// Trait impls keyed by canonical receiver kind for primitives and
     /// compiler-builtin generics (e.g. `int`, `bool`, `String`, `Vec`,
     /// `HashMap`, `HashSet`, `Bytes`).  Method dispatch on these receivers
@@ -4533,7 +4563,7 @@ pub struct Checker {
     /// Outer key: (`canonical_primitive_or_builtin_name`, `trait_name`).
     /// Inner: method name → resolved `FnSig` (receiver already filtered).
     pub(super) primitive_trait_impls:
-        HashMap<(String, crate::DefId), HashMap<String, Vec<PrimitiveTraitMethod>>>,
+        crate::LayeredMap<(String, crate::DefId), HashMap<String, Vec<PrimitiveTraitMethod>>>,
     /// The one declaration table for child access, wiring and member starts.
     pub(super) supervisor_children: HashMap<String, Vec<SupervisorChild>>,
     /// Side-table populated during field-access type-checking for supervisor children.
@@ -4687,56 +4717,6 @@ pub struct Checker {
     /// capabilities, `HashSet` element capabilities) defer until this is `true`
     /// so forward-declared types and trait impls are complete before validating.
     pub(super) impls_registered: bool,
-    /// Every type-parameter name declared anywhere in the program — on type /
-    /// record / trait / impl / machine / actor declarations and on every
-    /// generic method or free function. The undefined-named-type guard treats
-    /// a name in this set as resolvable at SECONDARY re-resolution sites: the
-    /// resolver intentionally leaves a generic type parameter opaque
-    /// (`Ty::named`) and re-resolves it during signature rebuilds, receiver
-    /// probes and trait-conformance comparison without re-pushing its scope, so
-    /// a scope-local check alone false-positives there. This set is a uniform
-    /// fallback for those sites only — the PRIMARY resolution of an item's own
-    /// signature suppresses it (see `scope_local_type_params_only`)
-    /// so an out-of-scope generic name is still reported. Populated once, after
-    /// `collect_types`, before the guard is armed.
-    pub(super) declared_type_param_names: HashSet<String>,
-    /// When `true`, the undefined-named-type guard proves a type-parameter name
-    /// resolvable ONLY through the in-scope tables (`current_type_param_bounds`
-    /// and the current function's registered signature params), ignoring the
-    /// program-wide `declared_type_param_names` fallback. Set (via
-    /// `enter_primary_sig_scope` / `exit_primary_sig_scope`) around the PRIMARY
-    /// resolution of EVERY item signature — free functions, actor methods and
-    /// receive fns, impl methods, and trait method
-    /// signatures — where the item's own type-param scope is reliably
-    /// reconstructed (its bounds frame is pushed before the annotations resolve,
-    /// and the enclosing container's generics are pushed by the enter helper).
-    /// The program-wide set is too broad to prove a SOURCE annotation valid
-    /// there: `fn id<T>(x: T)` declares `T`, but `fn bad(x: T)` does not, and
-    /// `bad`'s `T` must be reported as unknown rather than silently exempted by
-    /// `id`'s unrelated `T` — the same leak otherwise reaches actor / trait /
-    /// type / impl method signatures, which would only abort downstream as
-    /// `E_MIR: unknown type` at the MIR boundary. Left `false` (the default) at
-    /// every secondary re-resolution site, which still relies on the
-    /// program-wide fallback.
-    pub(super) scope_local_type_params_only: bool,
-    /// Every NOMINAL type name declared anywhere in the program and its
-    /// `module_graph` — type / type-alias / record / trait / actor / supervisor /
-    /// machine declarations (plus the synthesized `<Machine>Event` companion).
-    /// The undefined-named-type guard treats a name in this set as resolvable.
-    ///
-    /// The guard runs after the root module's `collect_types`, but signatures of
-    /// imported `module_graph` modules are registered in a LATER pass where that
-    /// module's own traits/types are not in the active `trait_defs` / `known_types`
-    /// (those carry the root module's declarations) nor yet in the module-scoped
-    /// `local_*` sets. A bare `TlsHandler` actor-handle type inside an
-    /// imported `std::net` would therefore false-positive against the per-pass tables.
-    /// Consulting this program-wide set makes any declared nominal type resolve
-    /// uniformly regardless of which pass is running. A genuinely undefined type
-    /// (`Bogus`) is declared nowhere, so it is still caught; cross-module import
-    /// VISIBILITY (is the name imported into this scope) is a separate check that
-    /// this diagnostic does not own. Populated once, after `collect_types`,
-    /// before the guard is armed.
-    pub(super) declared_nominal_type_names: HashSet<String>,
     /// Maps (`owner_module`, `unqualified_name`) to the module short name the name
     /// was imported from.  Used to mark the owning import as used when an
     /// unqualified function/type is referenced.
@@ -4821,8 +4801,11 @@ pub struct Checker {
     /// The spelling boundary: every module, file and prelude scope.
     pub(super) scopes: super::scope::Scopes,
     /// The table the next `check_program` mints into instead of a fresh one;
-    /// used by incremental/session seeding and dependency checkpoints.
+    /// used by incremental/session seeding and shared libraries.
     pub(super) seed_defs: Option<crate::DefTable>,
+    pub(super) library_declarations:
+        HashMap<crate::ModuleId, std::sync::Arc<super::ModuleDeclarations>>,
+    pub(super) prelude_declarations: Option<std::sync::Arc<super::PreludeDeclarations>>,
     pub(super) session_type_seed: Option<std::sync::Arc<crate::session::SessionTypeSeed>>,
     /// The compile's single-owner extern contract table.
     /// The ONE authority for extern symbol identity and `unsafe` gating:
@@ -5004,8 +4987,8 @@ pub struct Checker {
     /// Caller-seeded configuration remains available to the first program;
     /// every later program starts from structurally fresh program-owned state.
     pub(super) has_checked_program: bool,
-    /// Dependency-only finalization shared by roots forked from one checkpoint.
-    pub(super) finalization_memo: super::dependency_analysis::FinalizationMemo,
+    /// Finalized facts from the active library revision.
+    pub(super) finalization_memo: super::library_facts::FinalizationMemo,
     /// Tracks (span, feature) pairs we've already rejected as errors for WASM.
     pub(super) wasm_reject_spans: HashSet<(SpanKey, WasmUnsupportedFeature)>,
     /// Tracks slice annotation spans we've already rejected so repeated
@@ -5202,8 +5185,11 @@ impl Checker {
     /// Allocate or return the file span index for a compiler-embedded or
     /// non-graph stdlib module so its spans never collide with the root file.
     pub(in crate::check) fn allocate_embedded_file_index(&mut self, dotted_module: &str) -> u32 {
-        std::sync::Arc::make_mut(&mut self.file_span_indices)
-            .allocate_embedded_module_index(dotted_module)
+        let indices = std::sync::Arc::make_mut(&mut self.file_span_indices);
+        if let Some(slot) = self.defs.embedded_slot(dotted_module) {
+            indices.use_embedded_slot(dotted_module, slot);
+        }
+        indices.allocate_embedded_module_index(dotted_module)
     }
 
     pub(super) fn allows_prelude_redeclaration(&self) -> bool {
@@ -5224,6 +5210,11 @@ impl Checker {
     )]
     pub fn new(module_registry: ModuleRegistry) -> Self {
         Self {
+            library_lowering: HashMap::new(),
+            library_unit: None,
+            library_misses: Vec::new(),
+            library_request: None,
+            checked_library: HashSet::new(),
             file_span_indices: std::sync::Arc::default(),
             expansions: std::sync::Arc::default(),
             input_provider: None,
@@ -5312,8 +5303,8 @@ impl Checker {
             assign_target_shapes: HashMap::new(),
             indexed_place_operations: HashMap::new(),
             stack_hints: Vec::new(),
-            type_defs: HashMap::new(),
-            fn_sigs: HashMap::new(),
+            type_defs: crate::LayeredMap::new(),
+            fn_sigs: crate::LayeredMap::new(),
             builtin_call_targets: HashMap::new(),
             import_fn_name_aliases: HashMap::new(),
             published_bare_function_owners: HashMap::new(),
@@ -5347,7 +5338,7 @@ impl Checker {
             callable_return_candidates: HashMap::new(),
             callable_receiver_outputs: HashMap::new(),
             trait_method_ids: HashMap::new(),
-            impl_method_declaration_ids: HashMap::new(),
+            impl_method_declaration_ids: crate::LayeredMap::new(),
             consuming_methods: HashSet::new(),
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: HashSet::new(),
@@ -5371,12 +5362,12 @@ impl Checker {
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
             reported_inference_vars: HashSet::new(),
-            fn_def_spans: HashMap::new(),
-            fn_visibility: HashMap::new(),
+            fn_def_spans: crate::LayeredMap::new(),
+            fn_visibility: crate::LayeredMap::new(),
             test_fn_names: HashSet::new(),
             type_def_spans: HashMap::new(),
-            type_visibility: HashMap::new(),
-            type_namespace_owners: HashMap::new(),
+            type_visibility: crate::LayeredMap::new(),
+            type_namespace_owners: crate::LayeredMap::new(),
             flat_file_import_pub_spans: HashMap::new(),
             registered_flat_file_import_sources: HashSet::new(),
             registered_stdlib_hew_sources: HashSet::new(),
@@ -5407,25 +5398,25 @@ impl Checker {
             dispatch: super::dispatch_table::DispatchTable::default(),
             checking_declaration: None,
             enclosing_bodies: HashMap::new(),
-            trait_defs: HashMap::new(),
-            trait_super: HashMap::new(),
+            trait_defs: crate::LayeredMap::new(),
+            trait_super: crate::LayeredMap::new(),
             trait_impls: BTreeMap::new(),
             trait_selection: None,
             trait_method_selections: None,
             active_trait_proofs: Vec::new(),
             conformance: HashMap::new(),
-            proven_capabilities: std::sync::Mutex::default(),
+            proven_capabilities: ProvenCapabilities::default(),
             provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
             assumed_facts: None,
             trait_proof_site: None,
-            source_impl_declarations: HashMap::new(),
+            source_impl_declarations: crate::LayeredMap::new(),
             rejected_impl_declarations: HashSet::new(),
             reported_unknown_bounds: HashSet::new(),
-            trait_impl_method_names: HashMap::new(),
-            impl_method_binders: HashMap::new(),
-            impl_bounds: HashMap::new(),
-            primitive_trait_impls: HashMap::new(),
+            trait_impl_method_names: crate::LayeredMap::new(),
+            impl_method_binders: crate::LayeredMap::new(),
+            impl_bounds: crate::LayeredMap::new(),
+            primitive_trait_impls: crate::LayeredMap::new(),
             supervisor_children: HashMap::new(),
             supervisor_child_slots: HashMap::new(),
             children_sites: HashMap::new(),
@@ -5469,9 +5460,6 @@ impl Checker {
             reported_borrow_types_outside_extern: HashSet::new(),
             reported_gen_return_spellings: HashSet::new(),
             impls_registered: false,
-            declared_type_param_names: HashSet::new(),
-            scope_local_type_params_only: false,
-            declared_nominal_type_names: HashSet::new(),
             unqualified_to_module: HashMap::new(),
             published_bare_type_owners: HashMap::new(),
             call_graph: HashMap::new(),
@@ -5489,6 +5477,8 @@ impl Checker {
             defs: crate::DefTable::new(),
             scopes: super::scope::Scopes::new(),
             seed_defs: None,
+            prelude_declarations: None,
+            library_declarations: HashMap::new(),
             session_type_seed: None,
             extern_table: crate::extern_table::ExternTable::new(),
             contractless_extern_occurrences: std::collections::HashMap::new(),
@@ -5531,7 +5521,7 @@ impl Checker {
             selected_receiver_modules: HashMap::new(),
             must_use_types: HashSet::new(),
             has_checked_program: false,
-            finalization_memo: super::dependency_analysis::FinalizationMemo::default(),
+            finalization_memo: super::library_facts::FinalizationMemo::default(),
             wasm_reject_spans: HashSet::new(),
             open_rewrites: Vec::new(),
             literal_inference: super::literals::LiteralInference::default(),

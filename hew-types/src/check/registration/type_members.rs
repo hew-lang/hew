@@ -86,35 +86,6 @@ impl Checker {
         types.iter().map(|ty| self.normalize_for_use(ty)).collect()
     }
 
-    /// Record the nominal type name a top-level item declares (if any) into
-    /// `declared_nominal_type_names`. Mirrors the type-name registration in
-    /// `collect_types`, but is a program-wide harvest the undefined-named-type
-    /// guard consults so an imported module's own types/traits resolve even in
-    /// the pass that registers that module's signatures.
-    pub(super) fn collect_item_nominal_type_name(&mut self, item: &Item) {
-        match item {
-            Item::TypeDecl(td) => {
-                self.declared_nominal_type_names.insert(td.name.to_string());
-            }
-            Item::TypeAlias(ta) => {
-                self.declared_nominal_type_names.insert(ta.name.to_string());
-            }
-            Item::Trait(tr) => {
-                self.declared_nominal_type_names.insert(tr.name.to_string());
-            }
-            Item::Actor(ad) => {
-                self.declared_nominal_type_names.insert(ad.name.to_string());
-            }
-            Item::Supervisor(sd) => {
-                self.declared_nominal_type_names.insert(sd.name.to_string());
-            }
-            Item::Record(rd) => {
-                self.declared_nominal_type_names.insert(rd.name.to_string());
-            }
-            _ => {}
-        }
-    }
-
     fn report_substrate_attribute_outside_std(&mut self, name: &str, span: Span) {
         self.errors.push(
             TypeError::new(
@@ -212,7 +183,7 @@ impl Checker {
         if let Some(ref mg) = program.module_graph {
             let span_indices = std::sync::Arc::clone(&self.file_span_indices);
             for mod_id in &mg.topo_order {
-                if *mod_id == mg.root {
+                if *mod_id == mg.root || self.checked_library.contains(mod_id) {
                     continue;
                 }
                 let Some(module) = mg.modules.get(mod_id) else {
@@ -549,14 +520,13 @@ impl Checker {
         self.current_module_direct_import_bindings.clear();
 
         if self.lookup_declaration("std.text.regex.Pattern").is_none()
-            && super::super::lints::program_contains_regex_literal(program)
+            && super::super::lints::program_contains_regex_literal(program, &self.checked_library)
         {
             self.register_embedded_regex_module();
         }
 
         self.report_recursive_alias_declarations();
         self.report_supertrait_cycles();
-        self.collect_declared_type_param_names(program);
         self.impls_registered = true;
     }
 
@@ -670,7 +640,7 @@ impl Checker {
     pub(in crate::check) fn validate_wire_optional_field_admission(&mut self, program: &Program) {
         if let Some(module_graph) = &program.module_graph {
             for module_id in &module_graph.topo_order {
-                if *module_id == module_graph.root {
+                if *module_id == module_graph.root || self.checked_library.contains(module_id) {
                     continue;
                 }
                 let Some(module) = module_graph.modules.get(module_id) else {

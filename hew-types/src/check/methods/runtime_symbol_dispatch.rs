@@ -149,7 +149,7 @@ impl Checker {
                 crate::check::dispatch_table::MethodOwner::Inherent,
                 _,
                 _,
-            )
+            ) | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_)
         ) {
             if let Some(ret_ty) = self.try_resolve_source_method(receiver_ty, method, args, span) {
                 return ret_ty;

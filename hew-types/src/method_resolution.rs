@@ -1,8 +1,4 @@
 //! Shared builtin and named method resolution helpers.
-#![expect(
-    clippy::implicit_hasher,
-    reason = "helpers mirror the concrete HashMap types stored in TypeCheckOutput and Checker"
-)]
 
 use std::collections::{HashMap, HashSet};
 
@@ -192,7 +188,7 @@ fn lookup_collection_clone_method_sig(receiver_ty: &Ty, method: &str) -> Option<
 #[must_use]
 pub fn lookup_named_method_sig(
     defs: &DefTable,
-    type_defs: &HashMap<NominalId, TypeDef>,
+    type_defs: &crate::LayeredMap<NominalId, TypeDef>,
     fn_sigs: FnSigView<'_>,
     head: TypeHead,
     type_args: &[Ty],
@@ -275,7 +271,7 @@ pub fn lookup_builtin_method_sig(receiver_ty: &Ty, method: &str) -> Option<FnSig
 #[must_use]
 pub fn lookup_method_sig(
     defs: &DefTable,
-    type_defs: &HashMap<NominalId, TypeDef>,
+    type_defs: &crate::LayeredMap<NominalId, TypeDef>,
     fn_sigs: FnSigView<'_>,
     receiver_ty: &Ty,
     method: &str,
@@ -290,7 +286,7 @@ pub fn lookup_method_sig(
 #[must_use]
 pub fn lookup_type_def(
     defs: &DefTable,
-    type_defs: &HashMap<NominalId, TypeDef>,
+    type_defs: &crate::LayeredMap<NominalId, TypeDef>,
     head: TypeHead,
 ) -> Option<TypeDef> {
     type_def_with_builtin(
@@ -320,7 +316,7 @@ fn type_def_with_builtin(user: Option<&TypeDef>, builtin: Option<BuiltinType>) -
 #[must_use]
 pub fn lookup_type_def_for_receiver(
     defs: &DefTable,
-    type_defs: &HashMap<NominalId, TypeDef>,
+    type_defs: &crate::LayeredMap<NominalId, TypeDef>,
     receiver_ty: &Ty,
 ) -> Option<TypeDef> {
     // Actor handles have no public fields accessible via the handle.
@@ -339,7 +335,7 @@ pub fn lookup_type_def_for_receiver(
 #[must_use]
 pub fn collect_method_sigs_for_receiver(
     defs: &DefTable,
-    type_defs: &HashMap<NominalId, TypeDef>,
+    type_defs: &crate::LayeredMap<NominalId, TypeDef>,
     fn_sigs: FnSigView<'_>,
     receiver_ty: &Ty,
 ) -> Vec<(String, FnSig)> {
@@ -395,7 +391,7 @@ mod tests {
 
     #[test]
     fn named_method_lookup_builtin_stream_merges_methods_into_type_defs() {
-        let mut type_defs = HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         type_defs.insert(
             crate::NominalId::for_test("Stream"),
             TypeDef {
@@ -447,7 +443,7 @@ mod tests {
     #[test]
     fn collect_method_sigs_fallback_instantiates_receiver_type_args() {
         let mut defs = crate::DefTable::new();
-        let mut type_defs = HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         let wrapper = defs.mint_nominal_for_test("Wrapper");
         type_defs.insert(
             wrapper,
@@ -475,7 +471,7 @@ mod tests {
             Symbol::intern("value"),
             method,
         );
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = crate::LayeredMap::new();
         fn_sigs.insert(
             method,
             FnSig {
@@ -511,7 +507,7 @@ mod tests {
 
     #[test]
     fn lookup_method_sig_prefers_builtin_pipe_method_over_imported_stdlib_signature() {
-        let mut type_defs = HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         type_defs.insert(
             crate::NominalId::for_test("Sink"),
             TypeDef {
@@ -568,7 +564,7 @@ mod tests {
 
     #[test]
     fn lookup_type_def_overrides_imported_stdlib_pipe_methods_with_builtin_generics() {
-        let mut type_defs = HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         type_defs.insert(
             crate::NominalId::for_test("Stream"),
             TypeDef {
@@ -618,7 +614,7 @@ mod tests {
 
     #[test]
     fn lookup_method_sig_collection_clone_returns_receiver_type() {
-        let type_defs = HashMap::new();
+        let type_defs = crate::LayeredMap::new();
         let fn_sigs: HashMap<String, FnSig> = HashMap::new();
         for receiver_ty in [
             Ty::Named {
@@ -651,7 +647,7 @@ mod tests {
     fn collect_method_sigs_includes_hashset_clone() {
         let methods = collect_method_sigs_for_receiver(
             &crate::DefTable::new(),
-            &HashMap::new(),
+            &crate::LayeredMap::new(),
             crate::check::FnSigFixture::default().view(),
             &Ty::builtin_named(BuiltinType::HashSet, vec![Ty::String]),
         );

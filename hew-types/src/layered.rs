@@ -1,0 +1,371 @@
+//! A frozen declaration inventory followed by one checker's additions.
+//! A revision indexes shared rows directly. A program copies only the index Arc.
+//! A program can extend a bucket (e.g. methods of an existing nominal) without
+//! copying other keys or publishing its additions to the next program.
+
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayeredMap<K: Eq + Hash, V> {
+    base: Option<Arc<HashMap<K, Arc<V>>>>,
+    local: HashMap<K, V>,
+}
+
+impl<K: Eq + Hash, V> Default for LayeredMap<K, V> {
+    fn default() -> Self {
+        Self {
+            base: None,
+            local: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Eq + Hash, V> LayeredMap<K, V> {
+    pub(crate) fn freeze(&mut self)
+    where
+        K: Clone,
+    {
+        if self.local.is_empty() {
+            return;
+        }
+        let index = Arc::make_mut(self.base.get_or_insert_with(Arc::default));
+        index.extend(
+            std::mem::take(&mut self.local)
+                .into_iter()
+                .map(|(k, v)| (k, Arc::new(v))),
+        );
+    }
+
+    pub fn get<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        if !self.local.is_empty() {
+            if let Some(row) = self.local.get(key) {
+                return Some(row);
+            }
+        }
+        self.base.as_ref()?.get(key).map(AsRef::as_ref)
+    }
+
+    pub fn insert(&mut self, key: K, value: V) {
+        self.local.insert(key, value);
+    }
+
+    pub(crate) fn extend_value(&mut self, key: K) -> &mut V
+    where
+        V: Default + Clone,
+    {
+        self.local.entry(key).or_insert_with_key(|key| {
+            self.base
+                .as_ref()
+                .and_then(|base| base.get(key))
+                .map(|v| v.as_ref().clone())
+                .unwrap_or_default()
+        })
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.base
+            .iter()
+            .flat_map(|base| base.iter().map(|(k, v)| (k, v.as_ref())))
+            .filter(|(key, _)| self.local.is_empty() || !self.local.contains_key(*key))
+            .chain(&self.local)
+    }
+}
+
+impl<K: Eq + Hash, V> LayeredMap<K, V> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.iter().map(|(key, _)| key)
+    }
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.iter().map(|(_, value)| value)
+    }
+    pub fn contains_key<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+    {
+        self.get(key).is_some()
+    }
+    #[must_use]
+    pub fn len(&self) -> usize {
+        let Some(base) = &self.base else {
+            return self.local.len();
+        };
+        base.len()
+            + self
+                .local
+                .keys()
+                .filter(|key| !base.contains_key(*key))
+                .count()
+    }
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.local.is_empty() && self.base.as_ref().is_none_or(|base| base.is_empty())
+    }
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V>
+    where
+        K: Clone,
+        V: Clone,
+    {
+        if !self.local.contains_key(key) {
+            self.local
+                .insert(key.clone(), self.base.as_ref()?.get(key)?.as_ref().clone());
+        }
+        self.local.get_mut(key)
+    }
+    pub(crate) fn entry(&mut self, key: K) -> std::collections::hash_map::Entry<'_, K, V>
+    where
+        K: Clone,
+        V: Clone,
+    {
+        if let Some(value) = self.base.as_ref().and_then(|base| base.get(&key)) {
+            self.local
+                .entry(key.clone())
+                .or_insert_with(|| value.as_ref().clone());
+        }
+        self.local.entry(key)
+    }
+    /// Publish each new row through its owning unit. The resulting index
+    /// shares both inherited values and values seen through another importer.
+    pub(crate) fn freeze_with(&mut self, mut publish: impl FnMut(&K, V) -> Arc<V>)
+    where
+        K: Clone,
+    {
+        if self.local.is_empty() {
+            return;
+        }
+        let index = Arc::make_mut(self.base.get_or_insert_with(Arc::default));
+        index.extend(
+            std::mem::take(&mut self.local)
+                .into_iter()
+                .map(|(key, value)| {
+                    let row = publish(&key, value);
+                    (key, row)
+                }),
+        );
+    }
+
+    pub fn clear(&mut self) {
+        self.base = None;
+        self.local.clear();
+    }
+
+    pub fn remove(&mut self, key: &K) -> Option<V>
+    where
+        K: Clone,
+        V: Clone,
+    {
+        let base = self
+            .base
+            .as_mut()
+            .filter(|index| index.contains_key(key))
+            .and_then(|index| Arc::make_mut(index).remove(key));
+        self.local
+            .remove(key)
+            .or_else(|| base.map(Arc::unwrap_or_clone))
+    }
+
+    pub(crate) fn attach(&mut self, rows: impl Iterator<Item = (K, Arc<V>)>)
+    where
+        K: Clone,
+    {
+        let mut rows = rows.peekable();
+        if rows.peek().is_some() {
+            Arc::make_mut(self.base.get_or_insert_with(Arc::default)).extend(rows);
+        }
+    }
+
+    pub(crate) fn attach_index(&mut self, other: &Self)
+    where
+        K: Clone,
+    {
+        if let Some(extra) = &other.base {
+            let index = Arc::make_mut(self.base.get_or_insert_with(Arc::default));
+            index.extend(
+                extra
+                    .iter()
+                    .map(|(key, row)| (key.clone(), Arc::clone(row))),
+            );
+        }
+    }
+    pub(crate) fn local(&self) -> &HashMap<K, V> {
+        &self.local
+    }
+    pub(crate) fn local_mut(&mut self) -> &mut HashMap<K, V> {
+        &mut self.local
+    }
+    /// Select the solved view at handoff. A client addition to a library
+    /// type takes precedence over the frozen definition.
+    pub(crate) fn map_local(
+        &self,
+        solved: Self,
+        already_solved: Option<&Self>,
+        mut resolve: impl FnMut(&K, &V) -> V,
+    ) -> Self
+    where
+        K: Clone,
+    {
+        // A single-use library shares the input rows between body writers
+        // and the client. It resolves them only at the client's handoff.
+        if self.base.is_some() && solved.base.is_none() && already_solved.is_none() {
+            return self
+                .iter()
+                .map(|(k, v)| (k.clone(), resolve(k, v)))
+                .collect();
+        }
+        Self {
+            base: solved.base,
+            local: self
+                .local
+                .iter()
+                .filter(|(key, _)| already_solved.is_none_or(|rows| !rows.contains_key(*key)))
+                .map(|(key, v)| (key.clone(), resolve(key, v)))
+                .collect(),
+        }
+    }
+}
+
+impl<K: Eq + Hash, V, const N: usize> From<[(K, V); N]> for LayeredMap<K, V> {
+    fn from(entries: [(K, V); N]) -> Self {
+        entries.into_iter().collect()
+    }
+}
+impl<K: Eq + Hash, V> FromIterator<(K, V)> for LayeredMap<K, V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
+        Self {
+            base: None,
+            local: iter.into_iter().collect(),
+        }
+    }
+}
+impl<K: Eq + Hash, V> From<HashMap<K, V>> for LayeredMap<K, V> {
+    fn from(local: HashMap<K, V>) -> Self {
+        Self { base: None, local }
+    }
+}
+impl<K: Eq + Hash, V> std::ops::Index<&K> for LayeredMap<K, V> {
+    type Output = V;
+    fn index(&self, key: &K) -> &V {
+        self.get(key).expect("missing declaration")
+    }
+}
+impl<'a, K: Eq + Hash, V> IntoIterator for &'a LayeredMap<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = Box<dyn Iterator<Item = Self::Item> + 'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
+
+/// A fixed compiler row or a reserved library slot can acquire a source
+/// in one program. Only the affected row moves into that program's layer.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Rows<T> {
+    base: Option<Arc<Vec<Arc<T>>>>,
+    local: Vec<T>,
+    adopted: HashMap<usize, Arc<T>>,
+}
+
+impl<T> Default for Rows<T> {
+    fn default() -> Self {
+        Self {
+            base: None,
+            local: Vec::new(),
+            adopted: HashMap::new(),
+        }
+    }
+}
+
+impl<T> Rows<T> {
+    pub(crate) fn freeze(&mut self) {
+        if self.local.is_empty() && self.adopted.is_empty() {
+            return;
+        }
+        let rows = Arc::make_mut(self.base.get_or_insert_with(Arc::default));
+        for (i, row) in self.adopted.drain() {
+            rows[i] = row;
+        }
+        rows.extend(self.local.drain(..).map(Arc::new));
+    }
+
+    fn prefix(&self) -> usize {
+        self.base.as_ref().map_or(0, |base| base.len())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.prefix() + self.local.len()
+    }
+
+    /// A caller interested only in new rows must not adopt frozen ones.
+    pub(crate) fn local_row_mut(&mut self, index: usize) -> Option<&mut T> {
+        let local = index.checked_sub(self.prefix())?;
+        self.local.get_mut(local)
+    }
+
+    pub(crate) fn push(&mut self, row: T) {
+        self.local.push(row);
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.base
+            .iter()
+            .flat_map(|base| base.iter())
+            .enumerate()
+            .map(|(index, row)| self.adopted.get(&index).unwrap_or(row).as_ref())
+            .chain(&self.local)
+    }
+
+    /// A compiler-known declaration gains its library source without copying
+    /// the row into each program that imports it.
+    pub(crate) fn adopt_shared(&mut self, index: usize, row: &Arc<T>) {
+        assert!(index < self.prefix(), "only a reserved row can be adopted");
+        self.adopted.insert(index, Arc::clone(row));
+    }
+
+    pub(crate) fn adopt(&mut self, index: usize) -> &mut T
+    where
+        T: Clone,
+    {
+        if let Some(base) = &self.base {
+            if index < base.len() {
+                return Arc::make_mut(
+                    self.adopted
+                        .entry(index)
+                        .or_insert_with(|| Arc::clone(&base[index])),
+                );
+            }
+            return &mut self.local[index - base.len()];
+        }
+        &mut self.local[index]
+    }
+}
+
+impl<T> std::ops::Index<usize> for Rows<T> {
+    type Output = T;
+    fn index(&self, index: usize) -> &T {
+        if let Some(base) = &self.base {
+            if index < base.len() {
+                if self.adopted.is_empty() {
+                    return &base[index];
+                }
+                return self.adopted.get(&index).unwrap_or(&base[index]).as_ref();
+            }
+            return &self.local[index - base.len()];
+        }
+        &self.local[index]
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Rows<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}

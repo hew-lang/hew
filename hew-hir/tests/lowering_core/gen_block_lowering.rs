@@ -448,7 +448,7 @@ fn generator_local_capture_with_undeclared_binding_still_trips_dangling_ref() {
         .items
         .iter_mut()
         .find_map(|item| match item {
-            HirItem::Function(f) if f.name == "count" => Some(f),
+            HirItem::Function(f) if f.name == "count" => Some(std::sync::Arc::make_mut(f)),
             _ => None,
         })
         .expect("count gen fn should lower");

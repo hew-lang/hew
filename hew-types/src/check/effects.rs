@@ -23,7 +23,7 @@ mod instances;
 use effect_solver::{EffectProgress, EffectSolver};
 pub(in crate::check) use instances::{ConstructionContexts, Unproven};
 
-/// A checkpoint's solved dependency effects. A root resumes the solver from
+/// The solved effects of a library revision. A root resumes the solver from
 /// this progress and answers only its own bodies and calls.
 #[derive(Debug, Default)]
 pub(super) struct EffectMemo {
@@ -364,6 +364,57 @@ pub(super) struct EffectGraph {
     pub(super) cleanup_origins: HashMap<SpanKey, SpanKey>,
     pub(super) releases: Vec<super::cleanup_effects::CleanupEffect>,
     pub(super) once_releases: HashMap<EffectBody, Vec<super::cleanup_effects::CleanupValue>>,
+}
+
+impl EffectGraph {
+    pub(super) fn resolve_library_types(&mut self, close: impl Fn(&mut Ty)) {
+        for calls in self.erased_methods.values_mut() {
+            for (_, args) in calls {
+                args.values_mut().for_each(&close);
+            }
+        }
+        for obligations in self.send_obligations.values_mut() {
+            for obligation in obligations {
+                close(&mut obligation.ty);
+            }
+        }
+        self.receivers.values_mut().for_each(&close);
+        for (ty, _) in self.value_operations.values_mut() {
+            close(ty);
+        }
+        self.rendering_operations.values_mut().for_each(&close);
+        self.iteration_operations.values_mut().for_each(&close);
+        for call in self.calls.values_mut() {
+            call.receiver.iter_mut().for_each(&close);
+            call.callee.iter_mut().for_each(&close);
+        }
+        for transfer in &mut self.fork_transfers {
+            close(&mut transfer.ty);
+        }
+        for obligation in &mut self.obligations {
+            if let ObligationSlot::Dyn {
+                receiver,
+                impl_args,
+                ..
+            } = &mut obligation.slot
+            {
+                close(receiver);
+                impl_args.values_mut().for_each(&close);
+            }
+        }
+        for release in &mut self.releases {
+            close(&mut release.value.ty);
+        }
+        for release in self.once_releases.values_mut().flatten() {
+            close(&mut release.ty);
+        }
+    }
+
+    pub(in crate::check) fn take_body_rows(&mut self) -> impl Fn(&mut Self) + use<> {
+        take_body_rows!(self; value_uses, erased_methods, argument_sites, filter_arguments, constrained,
+        constrained_closures, spawn_moves, send_obligations, expression_owners, receivers, value_operations, rendering_operations,
+        iteration_operations, constructed_bodies, confined, bodies, calls, seen_calls, construct_calls, submission_effects, fork_transfers, obligations, cleanup_origins, releases, once_releases)
+    }
 }
 
 impl EffectGraph {
@@ -1868,9 +1919,6 @@ impl Checker {
             .finalization_memo
             .shared()
             .filter(|memo| memo.effects.holds_for(self, &graph, flows));
-        if memo.is_some() {
-            self.finalization_memo.reused(|reused| reused.effects += 1);
-        }
         let memo = memo.as_ref().map(|memo| &memo.effects);
         let mut solver = match memo {
             Some(memo) => EffectSolver::resume(

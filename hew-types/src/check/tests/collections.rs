@@ -3364,7 +3364,7 @@ fn same_bare_name_imported_replies_derive_send_per_module() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let _ = checker.check_program(&program);
 
-    let qualified = |name: &str| Ty::named_for_test(name, vec![]);
+    let qualified = |name: &str| Ty::named_in(&checker.defs, name, vec![]);
     assert!(
         !checker
             .registry

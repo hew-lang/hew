@@ -1198,6 +1198,13 @@ impl Checker {
         declaration: crate::DefId,
         sig: &FnSig,
     ) -> FnSig {
+        // Most imported signatures contain only closed types. Their
+        // handoff needs neither a new lexical scope nor another traversal.
+        if !self.needs_normalization(&sig.return_type)
+            && !sig.params.iter().any(|p| self.needs_normalization(&p.ty))
+        {
+            return sig.clone();
+        }
         let saved_module = self.current_module.take();
         let saved_index = self.current_module_idx;
         let file = self.defs.module(declaration);
@@ -1471,7 +1478,7 @@ impl Checker {
     pub(super) fn report_unresolved_inference_holes(&mut self, program: &Program) {
         if let Some(module_graph) = &program.module_graph {
             for module_id in &module_graph.topo_order {
-                if *module_id == module_graph.root {
+                if *module_id == module_graph.root || self.checked_library.contains(module_id) {
                     continue;
                 }
                 let Some(module) = module_graph.modules.get(module_id) else {
@@ -1489,6 +1496,10 @@ impl Checker {
 
         self.report_unresolved_inference_in_items(&program.items, None, None, None);
 
+        self.report_body_inference_holes();
+    }
+
+    pub(super) fn report_body_inference_holes(&mut self) {
         // Drain body-level deferred inference holes accumulated across ALL modules
         // (root and every non-root module body checked earlier in check_program).
         // Using `take` ensures each hole is reported exactly once even if
@@ -2364,6 +2375,23 @@ impl Checker {
         result
     }
 
+    /// Closed subtrees without aliases or projections pass through unchanged.
+    /// Include numeric literal identities and schema binders for projections.
+    pub(super) fn needs_normalization(&self, ty: &Ty) -> bool {
+        let here = match ty {
+            Ty::Var(_) | Ty::IntLiteral { .. } | Ty::FloatLiteral(_) | Ty::AssocType { .. } => true,
+            Ty::Named {
+                head: crate::TypeHead::Param(parameter),
+                ..
+            } => self.registry.associated_types.is_projection(*parameter),
+            Ty::Named { head, .. } => head
+                .nominal()
+                .is_some_and(|id| self.type_aliases.contains_key(&id.declaration())),
+            _ => false,
+        };
+        here || ty.any_child(&|child| self.needs_normalization(child))
+    }
+
     /// Normalize a type at a semantic use boundary.
     ///
     /// The order is intentional and shared: inference substitution can make an
@@ -2373,6 +2401,13 @@ impl Checker {
     /// three operations together prevents individual consumers from silently
     /// accepting one presentation while another preserves a distinct spelling.
     pub(super) fn normalize_for_use(&self, ty: &Ty) -> Ty {
+        if !self.needs_normalization(ty) {
+            return ty.clone();
+        }
+        self.normalize_open_type(ty)
+    }
+
+    fn normalize_open_type(&self, ty: &Ty) -> Ty {
         let canonical = self.normalize_preserving_aliases(ty);
         self.expand_type_aliases(&canonical, &mut Vec::new(), &mut HashMap::new())
     }
@@ -2389,22 +2424,28 @@ impl Checker {
     /// open-coding substitution, so projections and source identities cannot
     /// drift from the expression table.
     pub(super) fn finalize_type_for_handoff(&self, ty: &Ty) -> Ty {
-        self.bind_associated_schema_type(&self.normalize_for_use(ty))
+        if !self.needs_normalization(ty) {
+            return ty.clone();
+        }
+        self.bind_associated_schema_type(&self.normalize_open_type(ty))
             .materialize_literal_defaults()
     }
 
     /// Finalize every type a nested constructor pattern carries, so its
     /// payload compares equal to the scrutinee field it tests.
-    pub(super) fn finalize_payload_variant_pattern(&self, pattern: &mut PayloadVariantPattern) {
-        pattern.payload_ty = self.finalize_type_for_handoff(&pattern.payload_ty);
+    pub(super) fn resolve_payload_types(
+        pattern: &mut PayloadVariantPattern,
+        resolve: &impl Fn(&mut Ty),
+    ) {
+        resolve(&mut pattern.payload_ty);
         for binding in &mut pattern.bindings {
-            binding.ty = self.finalize_type_for_handoff(&binding.ty);
+            resolve(&mut binding.ty);
         }
         for literal in &mut pattern.literals {
-            literal.ty = self.finalize_type_for_handoff(&literal.ty);
+            resolve(&mut literal.ty);
         }
         for nested in &mut pattern.nested {
-            self.finalize_payload_variant_pattern(nested);
+            Self::resolve_payload_types(nested, resolve);
         }
     }
 

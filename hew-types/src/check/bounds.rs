@@ -793,6 +793,12 @@ impl Checker {
     ) -> Option<&mut TraitImplArgs> {
         let key = Self::impl_self_key(target)?;
         let provider = self.current_declaration_module();
+        // A program's override of a prelude impl has the same head. It gets
+        // its own row, so the library's bodies still find their own method.
+        let defs = &self.defs;
+        let shipped = |provider: Option<crate::ModuleId>| {
+            provider.is_some_and(|module| defs.is_standard_library(module))
+        };
         let rows = self
             .trait_impls
             .entry((key, trait_ref.trait_id))
@@ -800,7 +806,8 @@ impl Checker {
         let index = rows
             .iter()
             .position(|row| {
-                row.target == *target
+                shipped(row.provider) == shipped(provider)
+                    && row.target == *target
                     && row.args == trait_ref.args
                     && row.params == params
                     && row.bounds == bounds
@@ -1239,6 +1246,11 @@ impl Checker {
         self.applicable_impl_methods(bound, slot, rows)
     }
 
+    fn in_library_body(&self) -> bool {
+        self.current_callable_declaration()
+            .is_some_and(|body| body.library_owner().is_some())
+    }
+
     fn applicable_impl_methods(
         &self,
         bound: &TraitRef,
@@ -1258,15 +1270,19 @@ impl Checker {
         {
             candidates.retain(|(declared, _, _)| *declared == bound.trait_id);
         }
-        // An explicit source override of a prelude impl owns the body.
-        let authored = |method| {
-            self.defs.module(method).is_some_and(|module| {
+        // An explicit source override of a prelude impl owns the body. The
+        // library's own bodies keep the library's impl: every program shares
+        // them, so none can depend on what one program overrides.
+        let in_library = self.in_library_body();
+        let owns_body = |method| {
+            let authored = self.defs.module(method).is_some_and(|module| {
                 self.defs.module_package(module)
                     != &crate::def_table::PackageOrigin::StandardLibrary
-            })
+            });
+            authored != in_library
         };
-        if candidates.iter().any(|(_, method, _)| authored(*method)) {
-            candidates.retain(|(_, method, _)| authored(*method));
+        if candidates.iter().any(|(_, method, _)| owns_body(*method)) {
+            candidates.retain(|(_, method, _)| owns_body(*method));
         }
         candidates.sort_by_key(|(_, declaration, _)| *declaration);
         let mut selected = Vec::new();
@@ -1318,6 +1334,7 @@ impl Checker {
             method,
             receiver.clone(),
             trait_args.to_vec(),
+            self.in_library_body(),
         );
         let closed = self.binders_answer_alone();
         if let Some(selected) = self

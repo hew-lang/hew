@@ -4,6 +4,15 @@ use super::*;
 
 impl LowerCtx<'_> {
     pub(super) fn register_fn_entry(&mut self, name: &str, func: &FnDecl) -> ItemId {
+        self.register_signature(name, func, None)
+    }
+
+    fn register_signature(
+        &mut self,
+        name: &str,
+        func: &FnDecl,
+        declaration: Option<hew_types::DefId>,
+    ) -> ItemId {
         let id = self.ids.item();
         let return_ty = func
             .return_type
@@ -17,8 +26,19 @@ impl LowerCtx<'_> {
                 ownership: hew_types::ParameterOwnership::from_consume(p.is_consume),
             })
             .collect();
-        let type_params = self
-            .source_type_parameters(&func.fn_span, func.type_params.as_ref().map_or(0, Vec::len));
+        let count = func.type_params.as_ref().map_or(0, Vec::len);
+        // A declaration already identifies its binders. Span lookup is
+        // needed only for nested or synthetic functions without that row.
+        let type_params = if count == 0 {
+            Vec::new()
+        } else if let Some((_, _, parameters)) = declaration
+            .and_then(|id| self.declaration_type_parameters.get(&id))
+            .filter(|(_, _, p)| p.len() == count)
+        {
+            parameters.clone()
+        } else {
+            self.source_type_parameters(&func.fn_span, count)
+        };
         let type_params = self.associated_type_schemas.binders(&type_params);
         self.fn_registry.insert(
             name.to_string(),
@@ -44,6 +64,9 @@ impl LowerCtx<'_> {
     ) -> ItemId {
         let declaration =
             self.source_declaration(item_span, hew_types::DeclarationKind::Function, 0);
+        if let Some(id) = declaration.filter(|id| self.deferred_body(*id)) {
+            return self.library_item_id(id).unwrap_or_else(|| self.ids.item());
+        }
         let symbol = declaration.map_or_else(
             || symbol.to_string(),
             |declaration| {
@@ -58,7 +81,14 @@ impl LowerCtx<'_> {
                 }
             },
         );
-        let id = self.register_fn_entry(&symbol, func);
+        let mut id = self.register_signature(&symbol, func, declaration);
+        if let Some(stable) = declaration.and_then(|id| self.library_item_id(id)) {
+            id = stable;
+            self.fn_registry
+                .get_mut(&symbol)
+                .expect("registered function")
+                .id = id;
+        }
         if let Some(declaration) = declaration {
             if let Some(entry) = self.fn_registry.get(&symbol).cloned() {
                 self.source_fn_entries.insert(declaration, (symbol, entry));
@@ -73,24 +103,22 @@ impl LowerCtx<'_> {
         method: &FnDecl,
         impl_type_params: &[hew_types::ParamHead],
     ) {
-        let symbol = self
-            .source_declaration(&method.fn_span, hew_types::DeclarationKind::ImplMethod, 0)
-            .map_or_else(
-                || {
-                    crate::node::HirImplBlock::method_symbol(
-                        self_type_name,
-                        method.name.name.as_str(),
-                    )
-                },
-                |declaration| {
-                    self.emitted_impl_method_symbol(
-                        declaration,
-                        self_type_name,
-                        method.name.name.as_str(),
-                    )
-                },
-            );
-        self.register_impl_method_fn_entry_at(method, impl_type_params, &symbol);
+        let declaration =
+            self.source_declaration(&method.fn_span, hew_types::DeclarationKind::ImplMethod, 0);
+        if declaration.is_some_and(|id| self.deferred_body(id)) {
+            return;
+        }
+        let symbol = declaration.map_or_else(
+            || crate::node::HirImplBlock::method_symbol(self_type_name, method.name.name.as_str()),
+            |declaration| {
+                self.emitted_impl_method_symbol(
+                    declaration,
+                    self_type_name,
+                    method.name.name.as_str(),
+                )
+            },
+        );
+        self.register_impl_method_fn_entry_at(method, impl_type_params, &symbol, declaration);
     }
 
     /// Register a declaration-disambiguated method body under its exact
@@ -100,8 +128,15 @@ impl LowerCtx<'_> {
         method: &FnDecl,
         impl_type_params: &[hew_types::ParamHead],
         symbol: &str,
+        declaration: Option<hew_types::DefId>,
     ) {
-        self.register_fn_entry(symbol, method);
+        self.register_signature(symbol, method, declaration);
+        if let Some(stable) = declaration.and_then(|id| self.library_item_id(id)) {
+            self.fn_registry
+                .get_mut(symbol)
+                .expect("registered method")
+                .id = stable;
+        }
         if Self::is_var_self_method(method) {
             if let Some(entry) = self.fn_registry.get_mut(symbol) {
                 let Some(receiver_ty) = entry.params.first().cloned() else {
@@ -172,9 +207,13 @@ impl LowerCtx<'_> {
             hew_types::DeclarationKind::ExternFunction,
             ordinal,
         ) {
-            if let Some(entry) = self.fn_registry.get(decl.name.name.as_str()).cloned() {
+            let stable = self.library_item_id(declaration);
+            if let Some(entry) = self.fn_registry.get_mut(decl.name.name.as_str()) {
+                if let Some(id) = stable {
+                    entry.id = id;
+                }
                 self.source_fn_entries
-                    .insert(declaration, (decl.name.to_string(), entry));
+                    .insert(declaration, (decl.name.to_string(), entry.clone()));
             }
         }
     }

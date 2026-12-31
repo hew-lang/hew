@@ -26,10 +26,11 @@ use crate::llvm::{
     run_module_pipeline, target_machine_for_triple_with_opt_level, CodegenError, CodegenResult,
     OptLevel,
 };
+use crate::store::{self, Store};
 
 /// Unoptimized LLVM instructions per unit. A smaller program stays whole.
 const UNIT_INSTRUCTIONS: u64 = 8_000;
-const MAX_UNITS: u32 = 64;
+const MAX_UNITS: u32 = 128;
 /// Unoptimized size of the largest function each calling unit copies.
 const COPIED_FUNCTION_INSTRUCTIONS: u32 = 200;
 
@@ -52,6 +53,38 @@ pub(super) struct Division {
 struct Emitted {
     functions: Vec<(String, Option<CallableId>)>,
     starts_node: bool,
+}
+
+impl Emitted {
+    /// The text kept with a unit's object, where a callable is its place among
+    /// the unit's tags.
+    fn notes(&self) -> Vec<u8> {
+        let mut notes = format!("{}", self.starts_node);
+        for (name, callable) in &self.functions {
+            let place = callable.map_or_else(|| "-".to_owned(), |place| place.0.to_string());
+            notes.push_str(&format!("\n{place} {name}"));
+        }
+        notes.into_bytes()
+    }
+
+    fn from_notes(notes: &[u8], tags: &[CallableId]) -> Option<Self> {
+        let mut lines = std::str::from_utf8(notes).ok()?.split('\n');
+        let starts_node = lines.next()?.parse().ok()?;
+        let functions = lines
+            .map(|line| {
+                let (place, name) = line.split_once(' ')?;
+                let callable = match place {
+                    "-" => None,
+                    place => Some(*tags.get(place.parse::<usize>().ok()?)?),
+                };
+                Some((name.to_owned(), callable))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            functions,
+            starts_node,
+        })
+    }
 }
 
 unsafe extern "C" {
@@ -162,35 +195,73 @@ impl Division {
         triple: &str,
         level: OptLevel,
         path: &Path,
+        kept: Option<(&Store, &str)>,
     ) -> CodegenResult<Emitted> {
-        let machine = target_machine_for_triple_with_opt_level(triple, level)?;
         let context = Context::create();
         let module = self.load(&context, index)?;
+        let tags = symtab::take_tags(&module);
+        let contents = store::key([
+            triple.as_bytes(),
+            format!("{level:?}").as_bytes(),
+            module.write_bitcode_to_memory().as_slice(),
+        ]);
+        let (store, maker) = kept.unzip();
+        let key = store::key([
+            maker.unwrap_or_default().as_bytes(),
+            format!("{:?}", inkwell::support::get_llvm_version()).as_bytes(),
+            contents.as_bytes(),
+        ]);
+        if let Some(entry) = store.and_then(|store| store.load(&key)) {
+            if let Some(emitted) = Emitted::from_notes(entry.notes(), &tags) {
+                std::fs::write(path, entry.product())
+                    .map_err(|error| CodegenError::unwritable(path, error))?;
+                return Ok(emitted);
+            }
+        }
+        let machine = target_machine_for_triple_with_opt_level(triple, level)?;
         run_module_pipeline(&module, &machine, level)?;
         let starts_node = transports::starts_node(&module);
         let functions = symtab::capture_layout(&module)?
             .into_iter()
-            .map(|function| (export(function, index), symtab::tagged_callable(function)))
-            .collect();
+            .map(|function| {
+                (
+                    export(function, &contents[..16]),
+                    symtab::tagged_callable(function),
+                )
+            })
+            .collect::<Vec<_>>();
         machine
             .write_to_file(&module, FileType::Object, path)
             .map_err(|error| CodegenError::unwritable(path, error))?;
-        Ok(Emitted {
+        let emitted = Emitted {
             functions,
             starts_node,
+        };
+        let notes = emitted.notes();
+        if let Some((store, object)) = store.zip(std::fs::read(path).ok()) {
+            store.keep(&key, &notes, &object);
+        }
+        Emitted::from_notes(&notes, &tags).ok_or_else(|| {
+            CodegenError::FailClosed(format!("program unit {index} has an unknown body"))
         })
     }
 
     /// Emit every unit into a directory of its own, then the object that holds
     /// the symbol table to `path`.
-    pub(super) fn emit(self, facts: &Facts, path: &Path) -> CodegenResult<Arc<NativeUnits>> {
+    /// Units come from the store in `kept`, if it holds them.
+    pub(super) fn emit(
+        self,
+        facts: &Facts,
+        path: &Path,
+        kept: Option<(&Store, &str)>,
+    ) -> CodegenResult<Arc<NativeUnits>> {
         let (triple, level) = (facts.triple.as_str(), facts.opt_level);
         let phase = Phase::start("LLVM units");
         let directory = tempfile::Builder::new().prefix("hew-units-").tempdir()?;
         let objects: Vec<_> = (0..self.units)
             .map(|index| directory.path().join(format!("unit-{index}.o")))
             .collect();
-        let units = self.emit_units(triple, level, &objects)?;
+        let units = self.emit_units(triple, level, &objects, kept)?;
         drop(phase);
 
         let _phase = Phase::start("LLVM image tables");
@@ -245,6 +316,7 @@ impl Division {
         triple: &str,
         level: OptLevel,
         objects: &[PathBuf],
+        kept: Option<(&Store, &str)>,
     ) -> CodegenResult<Vec<Emitted>> {
         // SAFETY: this query reads how the linked LLVM library was built.
         let threaded = unsafe { inkwell::llvm_sys::core::LLVMIsMultithreaded() } != 0;
@@ -261,7 +333,7 @@ impl Division {
                 objects.get(index).map(|path| (index, path))
             } {
                 let unit = u32::try_from(index).expect("unit count fits u32");
-                let result = self.emit_unit(unit, triple, level, path);
+                let result = self.emit_unit(unit, triple, level, path, kept);
                 emitted
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -290,7 +362,7 @@ fn address<'ctx>(context: &'ctx Context, function: FunctionValue<'ctx>) -> IntVa
 
 /// Give a function the image table refers to a name no other unit uses, and
 /// return that name. Copies and coroutine parts are still local here.
-fn export(function: FunctionValue<'_>, unit: u32) -> String {
+fn export(function: FunctionValue<'_>, unit: &str) -> String {
     let global = function.as_global_value();
     if function.get_linkage() != Linkage::External {
         let name = global.get_name().to_string_lossy();
@@ -382,7 +454,7 @@ mod tests {
             .map(|index| directory.path().join(format!("{index}.o")))
             .collect();
         let emitted = division
-            .emit_units(&triple, OptLevel::O2, &objects)
+            .emit_units(&triple, OptLevel::O2, &objects, None)
             .unwrap();
 
         let names: Vec<_> = emitted
@@ -433,6 +505,83 @@ mod tests {
             // left(3) = 11, right(3) = 1, and both counted in one global.
             assert_eq!(status.code(), Some(14));
         }
+    }
+
+    #[test]
+    fn an_edit_makes_only_the_units_around_it_again() {
+        let triple = crate::llvm::native_emission_triple();
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("store");
+        let store = Store::new(folder.clone());
+        // Sites are numbered through the whole program, and every table and
+        // callable number after an edit moves.
+        let program = |edited: bool| {
+            let mut ir = String::new();
+            let mut callable = 0;
+            let mut site = 0;
+            let mut body = |name: &str, factor: usize, sites: usize| {
+                ir.push_str(&format!(
+                    "@\"__hew_body_sites.{name}\" = internal constant i32 {site}\n\
+                     define i32 @{name}(i32 %n) noinline \"hew-callable\"=\"{callable}\" {{\n\
+                     %first = load i32, ptr @\"__hew_body_sites.{name}\"\n\
+                     %site = add i32 %first, 1\n\
+                     %table = load i8, ptr @sites\n\
+                     %byte = zext i8 %table to i32\n\
+                     %scaled = mul i32 %n, {factor}\n\
+                     %sum = add i32 %scaled, %site\n\
+                     %result = add i32 %sum, %byte\n\
+                     ret i32 %result\n}}\n"
+                ));
+                callable += 1;
+                site += sites;
+            };
+            for index in 0..200 {
+                if edited && index == 90 {
+                    body("added", 3, 5);
+                }
+                let factor = if edited && index == 91 { 7 } else { index + 2 };
+                body(&format!("function_{index}"), factor, 2);
+            }
+            ir.push_str(&format!(
+                "@sites = constant [{} x i8] zeroinitializer\n",
+                site * 12
+            ));
+            ir
+        };
+        let emit = |ir: &str, kept: Option<(&Store, &str)>| {
+            let context = Context::create();
+            let division = partition(&parse(&context, &triple, ir), 40, 4, false).unwrap();
+            let out = tempfile::tempdir().unwrap();
+            let objects: Vec<_> = (0..division.units)
+                .map(|index| out.path().join(format!("{index}.o")))
+                .collect();
+            let units = division
+                .emit_units(&triple, OptLevel::O2, &objects, kept)
+                .unwrap();
+            let functions: Vec<_> = units.into_iter().flat_map(|unit| unit.functions).collect();
+            let objects: Vec<_> = objects
+                .iter()
+                .map(|object| std::fs::read(object).unwrap())
+                .collect();
+            (objects, functions)
+        };
+        let kept = Some((&store, "this compiler"));
+        let entries = || std::fs::read_dir(&folder).unwrap().count();
+
+        let first = emit(&program(false), kept);
+        let units = first.0.len();
+        assert_eq!(entries(), units);
+        assert!(units > 20, "{units} units");
+        assert!(emit(&program(false), kept) == first);
+        assert_eq!(entries(), units);
+
+        let edited = emit(&program(true), kept);
+        let made = entries() - units;
+        assert!(made <= 4, "an edit made {made} of {units} units again");
+        assert!(edited == emit(&program(true), None));
+
+        emit(&program(true), Some((&store, "another compiler")));
+        assert_eq!(entries(), units + made + edited.0.len());
     }
 
     #[test]

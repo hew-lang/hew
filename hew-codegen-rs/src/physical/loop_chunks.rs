@@ -310,6 +310,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             active_fault,
             active_status,
             fault_site: std::cell::Cell::new(None),
+            body_sites: std::cell::OnceCell::new(),
             fault_parks: BTreeMap::new(),
             functions: self.functions,
             value_callbacks: self.value_callbacks,

@@ -85,11 +85,13 @@ that the machine has what building and debugging need.
 Hew keeps the programs that `hew run` and `hew build` finish, so running or
 building an unchanged program again starts at once and prints the same
 warnings. A change to a source, a package, an option, the environment, the
-compiler, the runtime or the linker builds it again. Hew always builds
+compiler, the runtime or the linker builds it again. Hew also keeps the machine
+code of a large program in parts, and after an edit makes only the parts that
+changed again. Hew always builds
 WebAssembly modules, programs with `[native]` code, and programs built with
 `-g`, `--link-lib` or `--emit-llvm`.
 
-The programs are in `~/.cache/hew` (`$XDG_CACHE_HOME/hew` if that is set),
+Both are in `~/.cache/hew` (`$XDG_CACHE_HOME/hew` if that is set),
 `~/Library/Caches/hew` on macOS, or `%LOCALAPPDATA%\hew` on Windows, and Hew
 removes the ones used least recently when they take more than about 1 GiB. Set
 `HEW_CACHE` to another folder, or to `off` to keep none.

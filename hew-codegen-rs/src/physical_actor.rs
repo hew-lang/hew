@@ -318,13 +318,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             "reply.quota.fault",
         )?;
         if let Some(site) = self.handler_return_site(handler) {
-            control::attach_fault_site(
-                self.ctx,
-                &self.llvm,
-                builder,
-                fault,
-                self.ctx.i32_type().const_int(u64::from(site), false),
-            )?;
+            let sites = control::BodySites::of(&self.llvm, &self.module.debug, handler.callable)
+                .expect("a fault site belongs to the body that has it");
+            control::attach_fault_site(self.ctx, &self.llvm, builder, fault, sites.address(site))?;
         }
         builder
             .build_store(fault_slot, fault)

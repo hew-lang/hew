@@ -29,6 +29,9 @@ pub(crate) enum Point {
     /// The last pin of this closing supervisor was released; the edge that
     /// says so is not yet raised.
     PinsDrained,
+    /// This supervisor's teardown found workers to run it and is about to be
+    /// queued for them.
+    TeardownQueueing,
     /// This actor's turn is over and its worker is about to release it.
     TurnOver,
 }

@@ -977,6 +977,8 @@ fn teardown_workers(
     sched
         .worker_join_state
         .store(WORKERS_JOINED, Ordering::Release);
+    std::sync::atomic::fence(Ordering::SeqCst);
+    finish_queued_work(sched);
 
     WorkerTeardown {
         runtime: take_scheduler.then(runtime::take_default).flatten(),
@@ -1384,6 +1386,29 @@ pub(crate) fn enqueue_work(task: std::sync::Arc<dyn crate::wake::scheduled::Read
     sched.pending_tasks.fetch_add(1, Ordering::SeqCst);
     sched.task_queue.push(task);
     sched_try_wake();
+    // Pairs with the fence after the workers are joined: that thread sees this
+    // task, or this one sees that no worker is left to take it.
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if sched.worker_join_state.load(Ordering::Relaxed) == WORKERS_JOINED {
+        finish_queued_work(&sched);
+    }
+}
+
+/// Poll what the workers left queued and the program's end still waits for.
+/// The rest is dropped with the scheduler. No worker is left.
+fn finish_queued_work(sched: &Scheduler) {
+    let mut dropped_later = Vec::new();
+    while let Some(task) = pop_task(sched) {
+        if task.outlives_workers() {
+            task.poll();
+        } else {
+            dropped_later.push(task);
+        }
+    }
+    for task in dropped_later {
+        sched.pending_tasks.fetch_add(1, Ordering::SeqCst);
+        sched.task_queue.push(task);
+    }
 }
 
 /// Maximum consecutive LIFO-slot activations before the oldest entry of the
@@ -3181,6 +3206,65 @@ mod tests {
         fn drop(&mut self) {
             WORKER_SHUTDOWN_GATE.access(|gate| *gate = None);
         }
+    }
+
+    /// Stop a supervisor on one thread while another cleans the runtime up,
+    /// with the teardown queued for workers that are leaving (`joined` false)
+    /// or gone (`joined` true). Cleanup waits for the teardown either way.
+    fn check_teardown_queued_as_the_workers_leave(joined: bool) {
+        use crate::supervisor::order_hooks::{self as order, Point};
+        let _rt = crate::runtime_test_guard();
+        let _hooks = order::Reset::install();
+        let _scheduler = RealSchedulerForTest::install_with_workers(1);
+        // SAFETY: it has no roles, and this test ends it.
+        let sup = unsafe { crate::supervisor::test_tree::spawn_tree(0, 1, &[]) };
+        // SAFETY: the supervisor is live.
+        let token = unsafe { crate::supervisor::hew_supervisor_direct_id(sup) };
+        let gate = (!joined).then(|| WorkerShutdownGateGuard::install(0));
+
+        order::hold(Point::TeardownQueueing, sup as usize);
+        let stop = std::thread::spawn(move || crate::supervisor::hew_supervisor_stop_native(token));
+        order::wait_held(Point::TeardownQueueing);
+        let cleanup = std::thread::spawn(|| hew_runtime_cleanup());
+        if let Some((_, entered, _)) = &gate {
+            entered.wait();
+        } else {
+            wait_until("every worker joined", || {
+                get_scheduler().is_some_and(|sched| {
+                    sched.worker_join_state.load(Ordering::Acquire) == WORKERS_JOINED
+                })
+            });
+        }
+        order::release(Point::TeardownQueueing);
+        stop.join().expect("the stop returns");
+        if let Some((_, _, release)) = &gate {
+            release.wait();
+        }
+
+        wait_until("the end of cleanup", || cleanup.is_finished());
+        cleanup.join().expect("cleanup finishes");
+        assert_eq!(
+            crate::lifetime::local_handles::current_supervisor_counts_for_test(),
+            (0, 0)
+        );
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "no {what} within 20 s");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_teardown_queued_while_the_workers_leave_ends() {
+        check_teardown_queued_as_the_workers_leave(false);
+    }
+
+    #[test]
+    fn a_teardown_queued_after_the_workers_left_ends() {
+        check_teardown_queued_as_the_workers_leave(true);
     }
 
     // `SCHED_TEST_MUTEX` is defined at module scope (see above) so the

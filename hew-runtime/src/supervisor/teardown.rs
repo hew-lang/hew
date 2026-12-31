@@ -587,11 +587,19 @@ impl TeardownTask {
         if crate::driver::active() {
             crate::driver::publish_work(self);
         } else if crate::platform::executor::actor_progress_available() {
+            #[cfg(test)]
+            order_hooks::hit(order_hooks::Point::TeardownQueueing, self.supervisor());
             #[cfg(not(target_arch = "wasm32"))]
             crate::scheduler::enqueue_work(self);
         } else {
             self.run_here();
         }
+    }
+
+    #[cfg(test)]
+    fn supervisor(&self) -> usize {
+        let stop = self.stop.lock_or_recover();
+        stop.as_ref().map_or(0, |stop| stop.sup as usize)
     }
 
     /// No worker can run what the teardown waits for: take it as far as it
@@ -624,6 +632,13 @@ impl TeardownTask {
 }
 
 impl crate::wake::scheduled::ReadyWork for TeardownTask {
+    /// Runtime cleanup waits for every teardown. Without a worker, one that
+    /// has to wait hands its tree back.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn outlives_workers(&self) -> bool {
+        true
+    }
+
     fn poll(self: Arc<Self>) {
         if !self.ready.try_begin() {
             return;

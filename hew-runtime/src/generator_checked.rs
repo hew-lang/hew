@@ -103,9 +103,12 @@ pub struct HewCheckedGenerator {
     frame: *mut c_void,
     fault: *mut HewFault,
     producer_fault: *mut HewFault,
+    /// The fault its reader took. A later read reports it again.
+    reported: Option<HewFault>,
     closed: bool,
     release: Option<Box<ReleaseDriver>>,
-    /// The actors its pending body waits on, when a selection polled it there.
+    /// The actors its pending body waits on, when a selection or a `try_recv`
+    /// polled it there.
     parked: Option<Vec<ActorIncarnation>>,
     /// The reader deadline installed on the last poll of this generator.
     polled_deadline: crate::request_deadline::RequestDeadline,
@@ -222,6 +225,7 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         frame: ptr::null_mut(),
         fault: ptr::null_mut(),
         producer_fault: ptr::null_mut(),
+        reported: None,
         closed: false,
         release: None,
         parked: None,
@@ -398,6 +402,16 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     }
     // SAFETY: status is read only while this owner is not executing the frame.
     let before = unsafe { hew_coro_state_status(generator.state) };
+    if !closing
+        && generator.fault.is_null()
+        && (before == CoroStatus::Fault as i32 || before == CoroStatus::Cancelled as i32)
+    {
+        let Some(reported) = &generator.reported else {
+            return CoroStatus::Complete as i32;
+        };
+        generator.fault = Box::into_raw(Box::new(reported.clone()));
+        return CoroStatus::Fault as i32;
+    }
     let starting = generator.callable.is_some();
     let resuming_yield = before == CoroStatus::Yielded as i32;
     if resuming_yield {
@@ -412,10 +426,13 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
         // SAFETY: output is uninitialized and this owner resumes exclusively.
         unsafe { hew_coro_state_resume_yield(generator.state) };
     }
+    // A selection or a `try_recv` that left the body waiting kept its waits to
+    // itself. A read that waits runs the body again, so that they register.
+    let unregistered = generator.parked.is_some() && !Alternatives::collecting();
     let ready = std::mem::take(&mut generator.relay.inner.lock_or_recover().0);
     if starting
         || resuming_yield
-        || (before == CoroStatus::Pending as i32 && (ready || deadline_changed))
+        || (before == CoroStatus::Pending as i32 && (ready || deadline_changed || unregistered))
     {
         generator.polled_deadline = rebound_deadline;
         // SAFETY: the consumer's state is retained for this poll.
@@ -561,7 +578,8 @@ pub unsafe extern "C" fn hew_checked_generator_take(
     }
 }
 
-/// Transfer a terminal producer fault to its checked consumer cleanup edge.
+/// Transfer a terminal producer fault to its checked consumer cleanup edge. A
+/// reader can handle it and read again, so the generator keeps a copy.
 ///
 /// # Safety
 /// The caller exclusively owns a terminal generator and a writable fault slot.
@@ -572,8 +590,13 @@ pub unsafe extern "C" fn hew_checked_generator_take_fault(
 ) -> i32 {
     // SAFETY: move one fault obligation, leaving the producer slot empty.
     unsafe {
-        *output = ptr::replace(&raw mut (*generator).fault, ptr::null_mut());
-        (*output).as_ref().map_or(0, HewFault::code)
+        let generator = &mut *generator;
+        *output = std::mem::replace(&mut generator.fault, ptr::null_mut());
+        let fault = (*output).as_ref();
+        if !generator.closed {
+            generator.reported = fault.cloned();
+        }
+        fault.map_or(0, HewFault::code)
     }
 }
 

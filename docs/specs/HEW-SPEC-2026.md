@@ -7458,7 +7458,8 @@ produces `.Ok(y)`; `return error e` and a `?` whose operand fails produce
 `.Err(e)`, converted by the failure-edge rules (§2.2.1), as the last item and
 complete the generator. The consumer writes `let y = item?;` or recovers with
 `handle`, so `for` stays one construct whose item names where iteration
-stopped. A fault in a local generator faults the consumer's pull.
+stopped. A fault in a local generator faults the consumer's pull, and each later
+pull reports the same fault.
 `gen fn f() -> Result<Y, E>` yields `Result` values as data and has no edge.
 A `gen { ... }` block has no edge either: a `?` on a `Result` or a
 `return error` in it is `E_NO_FAILURE_EDGE`, and a failing sequence is written

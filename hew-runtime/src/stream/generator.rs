@@ -1,6 +1,7 @@
 //! A stream retains the ordinary checked generator and its polling invocation.
 
 use super::{HewStream, Item, StreamBacking};
+use crate::actor_native::wait_graph::Alternatives;
 use crate::coro_state::{self, CoroStatus, HewCoroState};
 use crate::generator_checked::{self, HewCheckedGenerator};
 use crate::vec::HewValueLayout;
@@ -34,6 +35,13 @@ impl GeneratorStream {
         if self.progress == Progress::Yielded {
             return 1;
         }
+        // A `try_recv` goes on without the wait it leaves behind, so that wait
+        // must not count as its caller's.
+        // SAFETY: the stream retains this invocation, and the collection ends
+        // with this call.
+        let _collecting = parent
+            .is_null()
+            .then(|| unsafe { Alternatives::begin(self.polling) });
         let parent = if parent.is_null() {
             // A try_recv uses the stream's private wake target but the current
             // reader's deadline, even after transfer to another turn.

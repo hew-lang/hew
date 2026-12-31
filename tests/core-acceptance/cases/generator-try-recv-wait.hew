@@ -1,0 +1,77 @@
+// A `try_recv` that finds nothing goes on, so the ask its generator still has
+// open is no wait of the caller's: the asked actor may ask the caller back.
+// A read that then waits does take part in a wait cycle.
+import std.stream;
+
+actor Peer {
+    receive fn answer(consume gate: stream.Stream<i64>, helper: Helper, me: Peer, reader: Reader) -> i64 {
+        let value = gate.recv() ?? -1;
+        let _ = mailbox(helper).start(me, reader);
+        value
+    }
+    receive fn ask(reader: Reader) -> i64 {
+        match reader.probe() {
+            .Ok(value) => value,
+            .Err(_) => -9,
+        }
+    }
+    receive fn ask_back(reader: Reader) -> i64 {
+        reader.probe() handle _ { -9 }
+    }
+}
+
+gen fn asking(peer: Peer, consume gate: stream.Stream<i64>, helper: Helper, reader: Reader) -> i64 {
+    match peer.answer(gate, helper, peer, reader) {
+        .Ok(value) => yield value,
+        .Err(_) => yield -1,
+    }
+}
+
+gen fn asking_back(peer: Peer, reader: Reader) -> i64 {
+    match peer.ask_back(reader) {
+        .Ok(value) => yield value,
+        .Err(_) => yield -1,
+    }
+}
+
+actor Reader {
+    receive fn poll(peer: Peer, helper: Helper, me: Reader) -> i64 {
+        let (open, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+        let items = stream.from_generator(asking(peer, gate, helper, me));
+        println(f"empty {items.try_recv() == .None}");
+        let _ = open.send(3);
+        // Let the peer answer and ask this actor back before the read.
+        sleep(50ms);
+        items.recv() ?? -1
+    }
+    receive fn cycle(peer: Peer, me: Reader) -> i64 {
+        let items = stream.from_generator(asking_back(peer, me));
+        println(f"empty {items.try_recv() == .None}");
+        items.recv() ?? -1
+    }
+    receive fn probe() -> i64 {
+        5
+    }
+}
+
+actor Helper {
+    var answer: i64 = 0;
+    receive fn start(peer: Peer, reader: Reader) {
+        self.answer = peer.ask(reader) handle _ { -1 };
+    }
+    receive fn result() -> i64 {
+        self.answer
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    let helper = spawn Helper;
+    let reader = spawn Reader;
+    println(f"read {reader.poll(peer, helper, reader) handle _ { -1 }}");
+    println(f"asked back {helper.result() handle _ { -1 }}");
+    match reader.cycle(peer, reader) {
+        .Ok(value) => println(f"cycle broken {value < 0}"),
+        .Err(_) => println("cycle broken true"),
+    }
+}

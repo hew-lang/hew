@@ -279,6 +279,8 @@ interface GeneratorEntry {
   started: boolean;
   done: boolean;
   fault: Fault | null;
+  /** A read reported the fault, so closing does not report it again. */
+  faultReported?: boolean;
   resume?: () => void;
   receive?: (value: VmValue | null, fault: Fault | null) => void;
   closed: Array<(fault: Fault | null) => void>;
@@ -5167,8 +5169,10 @@ class ExecutorV1 {
         const wake = this.park(act, term);
         const receive = (value: VmValue | null, fault: Fault | null) => {
           generator.frame.context.consumer = undefined;
-          if (fault) wake(UNIT, fault);
-          else
+          if (fault) {
+            generator.faultReported = true;
+            wake(UNIT, fault);
+          } else
             wake(
               this.variant(
                 term.result_shape,
@@ -6571,8 +6575,10 @@ class ExecutorV1 {
   ): void {
     const wake = this.park(act, term);
     const receive = (value: VmValue | null, fault: Fault | null) => {
-      if (fault) wake(UNIT, fault);
-      else wake(option(value));
+      if (fault) {
+        adapter.generator.faultReported = true;
+        wake(UNIT, fault);
+      } else wake(option(value));
     };
     if (adapter.pending !== null) {
       const value = adapter.pending;
@@ -6754,7 +6760,7 @@ class ExecutorV1 {
     done: (fault: Fault | null) => void,
   ): void {
     if (generator.done) {
-      done(generator.fault);
+      done(generator.faultReported ? null : generator.fault);
       return;
     }
     generator.frame.context.stage = consumer?.stage;

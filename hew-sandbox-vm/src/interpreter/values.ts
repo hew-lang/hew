@@ -73,7 +73,8 @@ export interface VmVector {
   storage?: VectorStorage;
   /** Byte-slice offset into the complete shared byte buffer. */
   offset?: number;
-  /** Byte-slice view length when slicing without copying `items`. */
+  /** Byte-slice view window into `items` when slicing without copying. */
+  viewStart?: number;
   viewLength?: number;
   closed?: boolean;
   storageChanged?: () => void;
@@ -488,7 +489,7 @@ export function vectorElement(
   if (index < 0 || index >= vectorLength(value)) return undefined;
   const base =
     value.viewLength !== undefined
-      ? (value.offset ?? 0)
+      ? (value.viewStart ?? 0)
       : (value.storage?.front ?? 0);
   return value.items[base + index];
 }
@@ -496,7 +497,7 @@ export function vectorElement(
 /** Materialize a view only for operations that already traverse its elements. */
 export function vectorItems(value: VmVector): VmValue[] {
   if (value.viewLength !== undefined) {
-    const base = value.offset ?? 0;
+    const base = value.viewStart ?? 0;
     return value.items.slice(base, base + value.viewLength);
   }
   const { front = 0, length } = value.storage ?? {};
@@ -567,6 +568,7 @@ function cloneVector(value: VmVector): VmVector {
     elementType: value.elementType,
     items: value.items,
     offset: value.offset,
+    viewStart: value.viewStart,
     viewLength: value.viewLength,
     storage,
   };
@@ -582,12 +584,14 @@ export function sliceByteVector(
   if (start === end) return byteVectorValue([]);
   chargeAllocation(ELEMENT_BYTES);
   retain(storage);
+  const prevStart = value.viewLength !== undefined ? (value.viewStart ?? 0) : 0;
   return {
     kind: "vector",
     elementType: value.elementType,
     items: value.items,
     storage,
     offset: (value.offset ?? 0) + start,
+    viewStart: prevStart + start,
     viewLength: end - start,
   };
 }
@@ -648,10 +652,12 @@ export function mutableVector(
     value.storage = storage;
     value.items = items;
     value.offset = 0;
+    value.viewStart = undefined;
     value.viewLength = undefined;
   } else if (value.viewLength !== undefined) {
     value.items = vectorItems(value);
     storage.items = value.items;
+    value.viewStart = undefined;
     value.viewLength = undefined;
   } else if (storage.length !== undefined) {
     // Reclaim a consumed prefix without changing storage identity.
@@ -743,6 +749,7 @@ export function clearByteVector(value: VmVector): VmVector {
   value.items = empty.items;
   value.storage = empty.storage;
   value.offset = 0;
+  value.viewStart = undefined;
   value.viewLength = undefined;
   return value;
 }

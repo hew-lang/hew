@@ -4,8 +4,11 @@ import { meterAllocations } from "../dist/interpreter/allocation.js";
 import {
   bytesValue,
   cloneValue,
+  mutableVector,
+  releaseVector,
   sliceByteVector,
   stringValue,
+  vectorItems,
 } from "../dist/interpreter/values.js";
 import { BrowserDirectories } from "../dist/interpreter/v1/browser-directory.js";
 import { expandGlob } from "../dist/interpreter/v1/browser-glob.js";
@@ -52,6 +55,31 @@ test("sliceByteVector and BytesConcat charge allocation budget before allocating
         concatShim.shim({}, [large, large]);
       }),
     (err) => err.status === "budget_exhausted",
+  );
+
+  // Verify O(1) slice -> release original -> mutate -> slice preserves exact bytes.
+  const buf = bytesValue([111, 107, 10, 0xe2, 0x82]);
+  const tail = sliceByteVector(buf, 3, 5);
+  releaseVector(buf);
+  const appendShim = resolveRuntime({ family: "BytesAppend" }, []);
+  assert.equal(appendShim.kind, "ordinary");
+  const grown = appendShim.shim({}, [tail, bytesValue([0xac, 10])]);
+  const euro = sliceByteVector(grown, 0, 3);
+  assert.deepEqual(
+    vectorItems(euro).map((b) => Number(b.value)),
+    [0xe2, 0x82, 0xac],
+  );
+  // Also verify chained slicing without intermediate mutation.
+  const nested = sliceByteVector(sliceByteVector(bytesValue([0, 1, 2, 3, 4]), 1, 5), 1, 3);
+  assert.deepEqual(
+    vectorItems(nested).map((b) => Number(b.value)),
+    [2, 3],
+  );
+  // Ensure mutableVector preserves unique-owner materialization cleanly.
+  mutableVector(nested);
+  assert.deepEqual(
+    vectorItems(sliceByteVector(nested, 0, 2)).map((b) => Number(b.value)),
+    [2, 3],
   );
 });
 

@@ -605,13 +605,17 @@ carries a grant. `CTRL_LOOKUP_RELEASE` identifies the original request in the
 authenticated recipient session. It cancels pending admission or returns
 the grant, including when cancellation crosses the result in flight.
 Stopping a remote handle releases that import. The issuer retains control
-of the actor's lifetime.
+of the actor's lifetime. A monitor or link made through a handle obtained by
+lookup keeps the grant while it lasts, so the grant returns when the handle and
+every such observation are gone.
 
 The `Publication` is a resource. Closing it, or letting it leave scope,
 withdraws the name locally and from the registry and revokes every grant
 issued through it: a later call on a handle obtained by lookup answers
 `ActorError.Dead` within one round trip. Completed direct actor shutdown
-withdraws its publications even while handles remain. A role publication
+withdraws its publications even while handles remain. Its grants then serve
+only to observe how the actor ended (§9.1), and give way when a new grant needs
+their slot. A role publication
 survives worker replacement and is withdrawn when its stable owning supervisor
 completes shutdown.
 
@@ -988,10 +992,15 @@ connection carried, and the target drops the peer's registrations. Then:
 - The peer reconnects at the same session: each held observation moves to the
   new connection and registers with the target again, with its original grant
   and identifier. A target that ended meanwhile answers with its ordinary
-  terminal notice, so the watcher learns the real end. A target that no longer
-  exists, or a refused registration, ends the observation as `MonitorLost`.
+  terminal notice, so the watcher learns the real end, whether or not the
+  actor's names ended with it. A refused registration ends the observation as
+  `MonitorLost`: the publication the grant came from was closed while the
+  target ran, or the target no longer exists.
   A link's two ends register again independently; each end's registration is
-  authorized by the other end's existing observation.
+  authorized by the other end's observation. A node remembers the last 1,024
+  link ends that ended or were unlinked there. It answers a registration for
+  one of them with that end, and for an unlinked one with a clean end, so the
+  linked actor does not crash.
 - The peer is ruled DEAD or LEFT at that session, or a new session of it is
   admitted: every held observation ends as `MonitorLost`, and a linked actor
   crashes with `PartitionDetected` unless its link was made with

@@ -1170,6 +1170,24 @@ fn remote_link_survives_same_session_reconnect() {
     );
 }
 
+/// Named actors that end while the connection is down close their names with
+/// them. A monitor and a link made through handles the client has let go still
+/// report the real ends after the same-session reconnect (HEW-DIST-SPEC §9.1).
+#[test]
+fn observed_actors_that_end_during_an_outage_report_their_own_end() {
+    let scene = SecureScenario::new();
+    let scenario = "ends_during_outage";
+    let mut server = scene.spawn_server(scenario);
+    let client = scene.spawn_client(scenario, &[("HEW_DIST_TEST_PROBE", "1")]);
+    let _server_stdout = wait_for_server_ready(&mut server);
+    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+    drop(server);
+    assert!(
+        stdout.contains("PASS ends_during_outage monitor=6 link=fault"),
+        "expected both targets' own ends after a same-session reconnect; client stdout:\n{stdout}"
+    );
+}
+
 /// Cross-node monitor setup after route teardown is not an error: it delivers
 /// an immediate `MonitorLost` DOWN, never an inert `MonitorRef`.
 #[test]

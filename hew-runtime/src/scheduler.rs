@@ -1425,8 +1425,12 @@ const MAX_LIFO_POLLS: u32 = 31;
 /// does not phase-lock with a periodic workload.
 const GLOBAL_QUEUE_INTERVAL: u32 = 61;
 
-/// Maximum untrimmed parked turns kept per worker on its waiting ring or
-/// ready list before additional parked stacks release their unused pages.
+/// Maximum untrimmed shallow parked turns kept per worker on its waiting ring
+/// or ready list before additional parked stacks release their unused pages.
+/// Each untrimmed turn stays within 16 KiB of its stack top (32 × 16 KiB =
+/// 512 KiB per worker for Hew code; runtime and C frames do not check the
+/// stack-limit slot, though a turn parked with `sp` below the shallow limit
+/// trims at once).
 const MAX_UNTRIMMED_PARKED_TURNS: usize = 16;
 
 /// How long a worker's claim stands still before its peers treat it as stalled
@@ -2001,23 +2005,29 @@ impl ParkedTurns {
         let crate::fiber::Turn::Parked(turn) = turn else {
             return;
         };
+        let deep = turn.exceeded_shallow_limit();
+        if deep {
+            turn.trim_stack();
+        }
         if let Some(signal) = crate::turn_poll::take_wait_park() {
             let ticket = crate::turn_poll::next_ticket();
             let inbox = std::sync::Arc::clone(&self.inbox);
             if signal.arm(crate::turn_poll::Deliver::Worker { inbox, ticket }) {
                 self.waiting.insert(ticket, turn);
-                if self.untrimmed.len() >= MAX_UNTRIMMED_PARKED_TURNS {
-                    if let Some(old_ticket) = self.untrimmed.pop_front() {
-                        if let Some(old_turn) = self.waiting.get(&old_ticket) {
-                            old_turn.trim_stack();
+                if !deep {
+                    if self.untrimmed.len() >= MAX_UNTRIMMED_PARKED_TURNS {
+                        if let Some(old_ticket) = self.untrimmed.pop_front() {
+                            if let Some(old_turn) = self.waiting.get(&old_ticket) {
+                                old_turn.trim_stack();
+                            }
                         }
                     }
+                    self.untrimmed.push_back(ticket);
                 }
-                self.untrimmed.push_back(ticket);
                 return;
             }
         }
-        if self.turns.len() >= MAX_UNTRIMMED_PARKED_TURNS {
+        if !deep && self.turns.len() >= MAX_UNTRIMMED_PARKED_TURNS {
             turn.trim_stack();
         }
         crate::turn_poll::note_parked(1);
@@ -2064,10 +2074,15 @@ impl ParkedTurns {
 }
 
 impl Drop for ParkedTurns {
-    /// A worker that stops keeps its parked turns' stacks; it no longer
-    /// counts them as waiting, and takes no more wakes.
+    /// A worker that stops keeps its parked turns' stacks; it trims unused
+    /// pages from every turn it leaves behind, stops counting them as waiting,
+    /// and takes no more wakes.
     fn drop(&mut self) {
         self.inbox.close();
+        for turn in &self.turns {
+            turn.trim_stack();
+        }
+        self.trim_all_untrimmed();
         let count = isize::try_from(self.turns.len()).unwrap_or(isize::MAX);
         crate::turn_poll::note_parked(-count);
     }
@@ -3929,6 +3944,342 @@ mod tests {
         }
         assert_eq!(resumed, READY_TURNS);
         assert!(completed.iter().all(|f| f.load(Ordering::SeqCst)));
+    }
+
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn parked_turns_take_woken_enforces_ready_list_trim_limit() {
+        std::thread::spawn(|| {
+            let _sched_lock = SchedTestLock::acquire();
+            // SAFETY: only this thread owns the deque and no actor is pushed.
+            let (_local, stealer) = unsafe { WorkDeque::new() };
+            let sched =
+                Scheduler::new(vec![Parker::new()], vec![stealer], spin::DEFAULT_SPIN_LIMIT);
+            let mut parked = ParkedTurns::new(&sched, 0);
+            let mut completed = Vec::new();
+
+            // Fill the ready list up to MAX_UNTRIMMED_PARKED_TURNS first.
+            for _ in 0..MAX_UNTRIMMED_PARKED_TURNS {
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = Arc::clone(&done);
+                let turn = crate::fiber::run_turn(move |_| {
+                    assert!(crate::fiber::park());
+                    flag.store(true, Ordering::SeqCst);
+                });
+                parked.settle(turn);
+                completed.push(done);
+            }
+            assert_eq!(parked.turns.len(), MAX_UNTRIMMED_PARKED_TURNS);
+
+            // Park MAX_UNTRIMMED_PARKED_TURNS waiting turns whose stacks stay
+            // untrimmed on the waiting ring.
+            let mut signals = Vec::new();
+            let mut addrs = Vec::new();
+            for i in 0..MAX_UNTRIMMED_PARKED_TURNS {
+                let signal = crate::turn_poll::test_wait_signal();
+                let wait_signal = Arc::clone(&signal);
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = Arc::clone(&done);
+                let lowest_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let lowest_out = Arc::clone(&lowest_slot);
+                let seed = u8::try_from((i + 1) & 0xff).expect("masked to u8");
+                let turn = crate::fiber::run_turn(move |_| {
+                    lowest_out.store(dirty_deep_fiber_pages(seed), Ordering::SeqCst);
+                    assert!(crate::turn_poll::test_park_on_wait(&wait_signal));
+                    flag.store(true, Ordering::SeqCst);
+                });
+                parked.settle(turn);
+                addrs.push(lowest_slot.load(Ordering::SeqCst));
+                signals.push(signal);
+                completed.push(done);
+            }
+            #[cfg(all(target_os = "linux", not(hew_asan)))]
+            assert_eq!(
+                count_resident_pages(&addrs),
+                MAX_UNTRIMMED_PARKED_TURNS,
+                "waiting turns within the ring cap should hold resident pages before waking"
+            );
+
+            // Waking them onto an already-full ready list must trim every one.
+            for signal in signals {
+                signal.wake();
+            }
+            parked.take_woken();
+            assert_eq!(parked.turns.len(), 2 * MAX_UNTRIMMED_PARKED_TURNS);
+            #[cfg(all(target_os = "linux", not(hew_asan)))]
+            assert_eq!(
+                count_resident_pages(&addrs),
+                0,
+                "take_woken must trim woken turns when the ready list already holds {MAX_UNTRIMMED_PARKED_TURNS}"
+            );
+
+            while parked.resume_one(|| {}) {}
+            assert!(completed.iter().all(|f| f.load(Ordering::SeqCst)));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn parked_turns_stale_tickets_leave_ring_on_wake() {
+        std::thread::spawn(|| {
+            let _sched_lock = SchedTestLock::acquire();
+            // SAFETY: only this thread owns the deque and no actor is pushed.
+            let (_local, stealer) = unsafe { WorkDeque::new() };
+            let sched =
+                Scheduler::new(vec![Parker::new()], vec![stealer], spin::DEFAULT_SPIN_LIMIT);
+            let mut parked = ParkedTurns::new(&sched, 0);
+            let mut waiting: Vec<(Arc<crate::turn_poll::WaitSignal>, usize)> = Vec::new();
+            let mut completed = Vec::new();
+
+            let park_one = |parked: &mut ParkedTurns,
+                            waiting: &mut Vec<(Arc<crate::turn_poll::WaitSignal>, usize)>,
+                            completed: &mut Vec<Arc<AtomicBool>>,
+                            seed: u8| {
+                let signal = crate::turn_poll::test_wait_signal();
+                let wait_signal = Arc::clone(&signal);
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = Arc::clone(&done);
+                let lowest_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let lowest_out = Arc::clone(&lowest_slot);
+                let turn = crate::fiber::run_turn(move |_| {
+                    lowest_out.store(dirty_deep_fiber_pages(seed), Ordering::SeqCst);
+                    assert!(crate::turn_poll::test_park_on_wait(&wait_signal));
+                    flag.store(true, Ordering::SeqCst);
+                });
+                parked.settle(turn);
+                waiting.push((signal, lowest_slot.load(Ordering::SeqCst)));
+                completed.push(done);
+            };
+
+            let half = MAX_UNTRIMMED_PARKED_TURNS / 2;
+            for i in 0..MAX_UNTRIMMED_PARKED_TURNS {
+                park_one(
+                    &mut parked,
+                    &mut waiting,
+                    &mut completed,
+                    u8::try_from((i + 1) & 0xff).expect("masked to u8"),
+                );
+            }
+            assert_eq!(parked.untrimmed.len(), MAX_UNTRIMMED_PARKED_TURNS);
+
+            // Wake and finish the newer half; their tickets must leave the ring.
+            for (signal, _) in waiting.drain(half..) {
+                signal.wake();
+            }
+            parked.take_woken();
+            while parked.resume_one(|| {}) {}
+            assert_eq!(
+                parked.untrimmed.len(),
+                half,
+                "woken tickets must be removed from the untrimmed ring"
+            );
+            assert!(
+                parked
+                    .untrimmed
+                    .iter()
+                    .all(|t| parked.waiting.contains_key(t)),
+                "no stale tickets may remain in the untrimmed ring"
+            );
+
+            // Parking `half` replacements fills the ring back to 16 without
+            // prematurely evicting and trimming the surviving older half.
+            for i in 0..half {
+                park_one(
+                    &mut parked,
+                    &mut waiting,
+                    &mut completed,
+                    u8::try_from((100 + i) & 0xff).expect("masked to u8"),
+                );
+            }
+            assert_eq!(parked.untrimmed.len(), MAX_UNTRIMMED_PARKED_TURNS);
+            #[cfg(all(target_os = "linux", not(hew_asan)))]
+            {
+                let addrs: Vec<usize> = waiting.iter().map(|&(_, a)| a).collect();
+                assert_eq!(
+                    count_resident_pages(&addrs),
+                    MAX_UNTRIMMED_PARKED_TURNS,
+                    "live waiting turns must not be prematurely evicted by stale ring entries"
+                );
+            }
+
+            for (signal, _) in waiting {
+                signal.wake();
+            }
+            parked.take_woken();
+            while parked.resume_one(|| {}) {}
+            assert!(parked.waiting.is_empty());
+            assert!(parked.untrimmed.is_empty());
+            assert!(completed.iter().all(|f| f.load(Ordering::SeqCst)));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn parked_turns_dirty_pooled_stack_reused_by_shallow_turn_trims_on_park() {
+        std::thread::spawn(|| {
+            let _sched_lock = SchedTestLock::acquire();
+            // SAFETY: only this thread owns the deque and no actor is pushed.
+            let (_local, stealer) = unsafe { WorkDeque::new() };
+            let sched =
+                Scheduler::new(vec![Parker::new()], vec![stealer], spin::DEFAULT_SPIN_LIMIT);
+            let mut parked = ParkedTurns::new(&sched, 0);
+
+            // 1. A deep turn runs, crosses the shallow limit and finishes
+            // without parking, returning its dirty stack to the local pool.
+            let mut first_bounds = None;
+            let mut first_lowest = 0usize;
+            let mut real_soft = 0usize;
+            let turn1 = crate::fiber::run_turn(|_| {
+                let bounds = crate::signal::stack::current();
+                first_bounds = Some(bounds);
+                let lowest = dirty_deep_fiber_pages(0x5A);
+                first_lowest = lowest;
+                assert_eq!(crate::stack_limit::trip_thread_slot(lowest), 0);
+                real_soft = crate::stack_limit::thread_slot_value();
+                assert!(real_soft < bounds.high - 16 * 1024);
+            });
+            assert!(matches!(turn1, crate::fiber::Turn::Finished));
+            let first_bounds = first_bounds.expect("turn1 ran on a pooled stack");
+            #[cfg(all(target_os = "linux", not(hew_asan)))]
+            assert_eq!(
+                count_resident_pages(&[first_lowest]),
+                1,
+                "dirty stack returned to the local pool still holds its deep page"
+            );
+
+            // 2. A completely shallow turn reuses that dirty stack from the
+            // pool and parks. Because the flag lives on the stack, settle()
+            // must trim it immediately instead of putting it on the ring.
+            let sig2 = crate::turn_poll::test_wait_signal();
+            let wait2 = Arc::clone(&sig2);
+            let done2 = Arc::new(AtomicBool::new(false));
+            let flag2 = Arc::clone(&done2);
+            let turn2_bounds = Arc::new(std::sync::Mutex::new(None));
+            let turn2_bounds_out = Arc::clone(&turn2_bounds);
+            let turn2_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let turn2_slot_out = Arc::clone(&turn2_slot);
+            let turn2 = crate::fiber::run_turn(move |_| {
+                *turn2_bounds_out.lock().unwrap() = Some(crate::signal::stack::current());
+                turn2_slot_out.store(crate::stack_limit::thread_slot_value(), Ordering::SeqCst);
+                assert!(crate::turn_poll::test_park_on_wait(&wait2));
+                flag2.store(true, Ordering::SeqCst);
+            });
+            parked.settle(turn2);
+            assert_eq!(
+                *turn2_bounds.lock().unwrap(),
+                Some(first_bounds),
+                "turn2 must reuse turn1's dirty pooled stack"
+            );
+            assert_eq!(
+                turn2_slot.load(Ordering::SeqCst),
+                real_soft,
+                "reusing a dirty stack starts with the real soft limit"
+            );
+            assert!(
+                parked.untrimmed.is_empty(),
+                "a dirty pooled stack reused by a shallow turn must trim immediately"
+            );
+            #[cfg(all(target_os = "linux", not(hew_asan)))]
+            assert_eq!(
+                count_resident_pages(&[first_lowest]),
+                0,
+                "dirty pages from turn1 must be discarded when turn2 parks"
+            );
+
+            sig2.wake();
+            parked.take_woken();
+            assert!(parked.resume_one(|| {}));
+            assert!(done2.load(Ordering::SeqCst));
+
+            // 3. After the trim cleared the stack's flag, a subsequent shallow
+            // turn reuses the clean stack with the shallow watermark armed and
+            // defers trimming on the ring.
+            let sig3 = crate::turn_poll::test_wait_signal();
+            let wait3 = Arc::clone(&sig3);
+            let turn3_bounds = Arc::new(std::sync::Mutex::new(None));
+            let turn3_bounds_out = Arc::clone(&turn3_bounds);
+            let turn3_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let turn3_slot_out = Arc::clone(&turn3_slot);
+            let turn3 = crate::fiber::run_turn(move |_| {
+                *turn3_bounds_out.lock().unwrap() = Some(crate::signal::stack::current());
+                turn3_slot_out.store(crate::stack_limit::thread_slot_value(), Ordering::SeqCst);
+                assert!(crate::turn_poll::test_park_on_wait(&wait3));
+            });
+            parked.settle(turn3);
+            assert_eq!(*turn3_bounds.lock().unwrap(), Some(first_bounds));
+            #[cfg(not(hew_asan))]
+            {
+                assert_eq!(
+                    turn3_slot.load(Ordering::SeqCst),
+                    first_bounds.high - 16 * 1024,
+                    "trimmed stack must re-arm the shallow watermark"
+                );
+                assert_eq!(
+                    parked.untrimmed.len(),
+                    1,
+                    "clean shallow turn must defer trimming on the ring"
+                );
+            }
+            sig3.wake();
+            parked.take_woken();
+            assert!(parked.resume_one(|| {}));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(all(hew_stack_switch, target_os = "linux", not(hew_asan)))]
+    #[test]
+    fn parked_turns_drop_trims_waiting_and_ready_turns() {
+        std::thread::spawn(|| {
+            let _sched_lock = SchedTestLock::acquire();
+            // SAFETY: only this thread owns the deque and no actor is pushed.
+            let (_local, stealer) = unsafe { WorkDeque::new() };
+            let sched =
+                Scheduler::new(vec![Parker::new()], vec![stealer], spin::DEFAULT_SPIN_LIMIT);
+            let mut parked = ParkedTurns::new(&sched, 0);
+            let mut addrs = Vec::new();
+            let mut signals = Vec::new();
+
+            for i in 0..2_u8 {
+                let signal = crate::turn_poll::test_wait_signal();
+                let wait_signal = Arc::clone(&signal);
+                let lowest_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let lowest_out = Arc::clone(&lowest_slot);
+                let turn = crate::fiber::run_turn(move |_| {
+                    lowest_out.store(dirty_deep_fiber_pages(i + 1), Ordering::SeqCst);
+                    assert!(crate::turn_poll::test_park_on_wait(&wait_signal));
+                });
+                parked.settle(turn);
+                addrs.push(lowest_slot.load(Ordering::SeqCst));
+                signals.push(signal);
+            }
+            for i in 0..2_u8 {
+                let lowest_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let lowest_out = Arc::clone(&lowest_slot);
+                let turn = crate::fiber::run_turn(move |_| {
+                    lowest_out.store(dirty_deep_fiber_pages(i + 10), Ordering::SeqCst);
+                    assert!(crate::fiber::park());
+                });
+                parked.settle(turn);
+                addrs.push(lowest_slot.load(Ordering::SeqCst));
+            }
+
+            assert_eq!(count_resident_pages(&addrs), 4);
+            drop(parked);
+            assert_eq!(
+                count_resident_pages(&addrs),
+                0,
+                "ParkedTurns::drop must trim every waiting and ready turn it leaves behind"
+            );
+            drop(signals);
+        })
+        .join()
+        .unwrap();
     }
 
     /// A notifier skips the wake while a worker spins, so the spinner must

@@ -999,4 +999,81 @@ mod tests {
         assert!(parse_config("schedule=chaos").is_err());
         assert!(parse_config("seed").is_err());
     }
+
+    #[cfg(all(hew_stack_switch, target_os = "linux", not(hew_asan)))]
+    #[test]
+    fn driver_trims_parked_turn_stack_immediately() {
+        #[inline(never)]
+        #[expect(
+            clippy::large_stack_arrays,
+            reason = "test intentionally dirties 64 KiB of fiber stack pages before parking"
+        )]
+        fn dirty_deep_stack() -> usize {
+            let mut scratch = std::hint::black_box([0x5A_u8; 64 * 1024]);
+            for (idx, byte) in scratch.iter_mut().enumerate() {
+                *byte = u8::try_from(idx & 0xff).expect("masked to u8");
+            }
+            let lowest = (&raw const scratch[0]) as usize;
+            std::hint::black_box(scratch[0]);
+            std::hint::black_box(lowest)
+        }
+
+        struct ParkOnWaitTask {
+            signal: Arc<crate::turn_poll::WaitSignal>,
+            lowest: std::sync::atomic::AtomicUsize,
+            resumed: std::sync::atomic::AtomicBool,
+        }
+
+        impl crate::wake::scheduled::ReadyWork for ParkOnWaitTask {
+            fn poll(self: Arc<Self>) {
+                let lowest = dirty_deep_stack();
+                self.lowest.store(lowest, Ordering::SeqCst);
+                assert!(crate::turn_poll::test_park_on_wait(&self.signal));
+                self.resumed.store(true, Ordering::SeqCst);
+            }
+        }
+
+        std::thread::spawn(|| {
+            let signal = crate::turn_poll::test_wait_signal();
+            let task = Arc::new(ParkOnWaitTask {
+                signal: Arc::clone(&signal),
+                lowest: std::sync::atomic::AtomicUsize::new(0),
+                resumed: std::sync::atomic::AtomicBool::new(false),
+            });
+            run_participant(Participant::Task(
+                Arc::clone(&task) as Arc<dyn crate::wake::scheduled::ReadyWork>
+            ));
+
+            let dirtied = task.lowest.load(Ordering::SeqCst);
+            assert_ne!(dirtied, 0);
+            // SAFETY: `sysconf(_SC_PAGESIZE)` has no preconditions.
+            let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+                .ok()
+                .filter(|&n| n > 0)
+                .unwrap_or(4096);
+            let page_addr = dirtied & !(page - 1);
+            let mut resident: libc::c_uchar = 1;
+            // SAFETY: `page_addr` lies inside the parked turn's live stack mapping.
+            let rc =
+                unsafe { libc::mincore(page_addr as *mut libc::c_void, page, &raw mut resident) };
+            assert_eq!(rc, 0, "mincore should succeed on the parked fiber stack");
+            assert_eq!(
+                resident & 1,
+                0,
+                "single-thread driver must trim every parked turn immediately"
+            );
+
+            // Clean up the parked turn on this thread without touching global READY.
+            let parked = PARKED.with(|turns| {
+                let mut turns = turns.borrow_mut();
+                assert_eq!(turns.len(), 1);
+                let ticket = *turns.keys().next().unwrap();
+                turns.remove(&ticket).unwrap()
+            });
+            assert!(matches!(parked.resume(), crate::fiber::Turn::Finished));
+            assert!(task.resumed.load(Ordering::SeqCst));
+        })
+        .join()
+        .unwrap();
+    }
 }

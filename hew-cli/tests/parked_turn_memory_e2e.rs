@@ -425,3 +425,237 @@ fn parked_turns_stay_within_8kb_memory_budget() {
         assert_within_budget(&measurements, kind, &stdout);
     }
 }
+
+const IDLE_DEEP_SOURCE: &str = r#"
+// 16 turns recurse deeply, wait, and the program goes idle.
+import std.fs;
+import std.semaphore;
+fn anon_kb() -> i64 {
+    match fs.read("/proc/self/smaps_rollup") {
+        .Ok(text) => { for line in text.split("\n") { if line.starts_with("Anonymous:") { return line.replace("Anonymous:", "").replace("kB", "").trim().to_int().expect("kB"); } } -1 },
+        .Err(_) => -1,
+    }
+}
+fn deep(n: i64) -> i64 { if n == 0 { return 0; } let below = deep(n - 1); (below * 3 + n) % 1000003 }
+fn waiter(consume arrived: semaphore.Semaphore) -> i64 { let v = deep(9000); arrived.release(); arrived.close(); sleep(1500ms); v }
+fn main() {
+    let arrived = semaphore.new(0).expect("s");
+    let before = anon_kb();
+    var t = 0;
+    scope {
+        var ts = Vec.new();
+        for _ in 0..16 { let a = arrived.clone(); ts.push(fork waiter(a)); }
+        for _ in 0..16 { arrived.acquire(); }
+        sleep(500ms);
+        println(f"idle growth_kb={anon_kb() - before}");
+        while !ts.is_empty() { t += await ts.remove(0); }
+    };
+    arrived.close();
+    println(f"total {t}");
+}
+"#;
+
+const BUSY_DEEP_BUDGET_SOURCE: &str = r#"
+import std.fs;
+import std.os;
+import std.semaphore;
+
+fn anon_kb() -> i64 {
+    match fs.read("/proc/self/smaps_rollup") {
+        .Ok(text) => {
+            for line in text.split("\n") {
+                if line.starts_with("Anonymous:") {
+                    let digits = line.replace("Anonymous:", "").replace("kB", "").trim();
+                    match digits.to_int() { .Ok(v) => { return v; }, .Err(_) => { return -1; } }
+                }
+            }
+            -1
+        },
+        .Err(_) => -1,
+    }
+}
+
+fn deep(n: i64) -> i64 {
+    if n == 0 { return 0; }
+    let below = deep(n - 1);
+    (below * 3 + n) % 1000003
+}
+
+fn waiter(consume arrived: semaphore.Semaphore, depth: i64) {
+    let v = deep(depth);
+    if v == -1 { println("no"); }
+    arrived.release();
+    arrived.close();
+    sleep(60000ms);
+}
+
+fn release_scope(consume gate: semaphore.Semaphore) {
+    gate.acquire();
+    gate.close();
+    panic("release");
+}
+
+actor M {
+    var unused: i64;
+    receive fn go(count: i64, depth: i64, spins: i64) -> i64 {
+        let arrived = semaphore.new(0).expect("s");
+        let gate = semaphore.new(0).expect("s");
+        let before = anon_kb();
+        var after = 0;
+        var later = 0;
+        scope {
+            for _ in 0..count { let a = arrived.clone(); let _ = fork waiter(a, depth); }
+            let g = gate.clone();
+            let _ = fork release_scope(g);
+            for _ in 0..count { arrived.acquire(); }
+            after = anon_kb();
+            var x = 0;
+            for i in 0..spins { x = (x * 31 + i) % 1000003; }
+            if x == -1 { println("x"); }
+            later = anon_kb();
+            gate.release();
+        } handle failure { };
+        arrived.close();
+        gate.close();
+        println(f"turns={count} depth={depth} growth_kb={after - before} after_compute_kb={later - before}");
+        0
+    }
+}
+
+fn main() {
+    let m = spawn M { unused: 0 };
+    let args = os.args();
+    let n = (args.get(1) ?? "16").to_int().expect("a number");
+    let d = (args.get(2) ?? "9000").to_int().expect("a number");
+    let s = (args.get(3) ?? "100000").to_int().expect("a number");
+    let _ = m.go(n, d, s);
+}
+"#;
+
+#[cfg(target_os = "linux")]
+fn parse_key_i64(stdout: &str, key: &str) -> i64 {
+    let prefix = format!("{key}=");
+    for token in stdout.split_whitespace() {
+        if let Some(rest) = token.strip_prefix(&prefix) {
+            return rest
+                .parse()
+                .unwrap_or_else(|e| panic!("bad {key} value {rest:?}: {e}\n{stdout}"));
+        }
+    }
+    panic!("missing {prefix} in stdout:\n{stdout}");
+}
+
+#[test]
+fn deep_waiting_turns_stay_bounded_when_idle() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source_path = dir.path().join("idle_deep.hew");
+    let bin_path = dir.path().join(if cfg!(windows) {
+        "idle_deep.exe"
+    } else {
+        "idle_deep"
+    });
+    std::fs::write(&source_path, IDLE_DEEP_SOURCE).unwrap();
+
+    let mut build = hew_command();
+    build
+        .arg("build")
+        .arg("--opt-level")
+        .arg("2")
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .current_dir(dir.path());
+    let build_output = run_bounded_command(build, "hew build --opt-level 2 idle_deep.hew");
+    assert!(
+        build_output.status.success(),
+        "idle_deep should build; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build_output.stdout),
+        String::from_utf8_lossy(&build_output.stderr),
+    );
+
+    let mut run = Command::new(&bin_path);
+    run.current_dir(dir.path())
+        .env("HEW_WORKERS", "1")
+        .env_remove("HEW_DETERMINISTIC");
+    let output = run_bounded_command(run, "run idle_deep");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "idle_deep should run; stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let growth_kb = parse_key_i64(&stdout, "growth_kb");
+        let page_kb = i64::try_from(host_page_size() / 1024).unwrap_or(4);
+        // On 4 KiB pages main stays near ~200 KiB; without trimming/idle flush
+        // 16 deep turns retain ~11 MiB.
+        let max_kb = 2048.max(page_kb * 32);
+        eprintln!("idle_deep growth_kb={growth_kb} (limit {max_kb} KiB)");
+        assert!(
+            growth_kb <= max_kb,
+            "16 deep waiting turns held {growth_kb} KiB after going idle (limit {max_kb} KiB):\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn deep_waiting_turns_stay_bounded_while_worker_stays_busy() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source_path = dir.path().join("budget_deep.hew");
+    let bin_path = dir.path().join(if cfg!(windows) {
+        "budget_deep.exe"
+    } else {
+        "budget_deep"
+    });
+    std::fs::write(&source_path, BUSY_DEEP_BUDGET_SOURCE).unwrap();
+
+    let mut build = hew_command();
+    build
+        .arg("build")
+        .arg("--opt-level")
+        .arg("2")
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .current_dir(dir.path());
+    let build_output = run_bounded_command(build, "hew build --opt-level 2 budget_deep.hew");
+    assert!(
+        build_output.status.success(),
+        "budget_deep should build; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build_output.stdout),
+        String::from_utf8_lossy(&build_output.stderr),
+    );
+
+    let mut run = Command::new(&bin_path);
+    run.current_dir(dir.path())
+        .env("HEW_WORKERS", "1")
+        .env_remove("HEW_DETERMINISTIC");
+    let output = run_bounded_command(run, "run budget_deep");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "budget_deep should run; stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let growth_kb = parse_key_i64(&stdout, "growth_kb");
+        let after_compute_kb = parse_key_i64(&stdout, "after_compute_kb");
+        let page_kb = i64::try_from(host_page_size() / 1024).unwrap_or(4);
+        // 16 deep turns must trim immediately when parking, even while the
+        // worker never sleeps; without the shallow-limit check they hold ~11 MiB.
+        let max_kb = 2048.max(page_kb * 32);
+        eprintln!(
+            "budget_deep growth_kb={growth_kb} after_compute_kb={after_compute_kb} (limit {max_kb} KiB)"
+        );
+        assert!(
+            growth_kb <= max_kb && after_compute_kb <= max_kb,
+            "16 deep waiting turns held growth_kb={growth_kb} after_compute_kb={after_compute_kb} while worker stayed busy (limit {max_kb} KiB):\n{stdout}"
+        );
+    }
+}

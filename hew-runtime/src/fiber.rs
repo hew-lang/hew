@@ -64,6 +64,16 @@ mod imp {
                 Self::Never(never, _) => match never {},
             }
         }
+
+        #[cfg_attr(
+            target_arch = "wasm32",
+            allow(dead_code, reason = "only the native scheduler defers stack trimming")
+        )]
+        pub(crate) fn exceeded_shallow_limit(&self) -> bool {
+            match *self {
+                Self::Never(never, _) => match never {},
+            }
+        }
     }
 
     /// The outcome of running a turn.

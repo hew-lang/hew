@@ -44,6 +44,14 @@ fn page_size() -> usize {
     })
 }
 
+/// Bytes below a pooled stack's top within which a parked turn may defer
+/// stack trimming. Entering a clean stack arms the thread's stack-limit slot
+/// at `high - SHALLOW_LIMIT_BYTES`; the first Hew frame below it trips
+/// `hew_stack_check` once to mark the stack deep and restore the real soft
+/// limit. Runtime and C frames do not check the slot, so a turn parked with
+/// `sp` itself below the shallow limit is caught directly on park.
+const SHALLOW_LIMIT_BYTES: usize = 16 * 1024;
+
 /// The bytes one stack occupies in a reservation: its moat, then its usable
 /// memory.
 const SLOT_BYTES: usize = MOAT_BYTES + STACK_BYTES;
@@ -51,6 +59,11 @@ const SLOT_BYTES: usize = MOAT_BYTES + STACK_BYTES;
 /// One pooled stack: a moat at `base`, usable memory above it.
 struct Stack {
     base: *mut u8,
+    /// Whether any run on this stack has crossed below [`Self::shallow_limit`]
+    /// since the stack was freshly allocated or trimmed up to the shallow zone.
+    /// The flag belongs to the stack so a dirty stack returned to the local
+    /// pool trims when a later shallow turn parks on it.
+    used_below_shallow: std::cell::Cell<bool>,
     /// Sanitizer state the stack keeps from one run to the next.
     kept: sanitizer::Kept,
 }
@@ -59,6 +72,7 @@ impl Stack {
     fn carve(base: usize) -> Self {
         Self {
             base: base as *mut u8,
+            used_below_shallow: std::cell::Cell::new(false),
             kept: sanitizer::Kept::new(),
         }
     }
@@ -71,6 +85,24 @@ impl Stack {
     /// One past the highest usable address, 16-byte aligned.
     fn high(&self) -> usize {
         self.low() + STACK_BYTES
+    }
+
+    /// Watermark separating shallow turns from deep turns.
+    fn shallow_limit(&self) -> usize {
+        self.high() - SHALLOW_LIMIT_BYTES
+    }
+
+    fn is_deep(&self) -> bool {
+        self.used_below_shallow.get()
+    }
+
+    fn mark_deep(&self) {
+        self.used_below_shallow.set(true);
+    }
+
+    #[cfg(not(hew_asan))]
+    fn clear_deep(&self) {
+        self.used_below_shallow.set(false);
     }
 
     fn bounds(&self) -> StackBounds {
@@ -525,6 +557,15 @@ impl<'a> ParkedTurn<'a> {
             trim_parked_stack(&self.stack, sp);
         }
     }
+
+    /// Whether this parked turn's stack has been used below the shallow limit
+    /// (either earlier on this stack or at its parked `sp`) and should trim at
+    /// once rather than deferring on the worker's ring.
+    pub(crate) fn exceeded_shallow_limit(&self) -> bool {
+        // SAFETY: `self.header` lives at the top of `self.stack` while parked.
+        let sp = unsafe { (*self.header).sp as usize };
+        self.stack.is_deep() || sp < self.stack.shallow_limit()
+    }
 }
 
 /// The outcome of driving a turn on a pooled stack.
@@ -557,6 +598,13 @@ fn trim_parked_stack(stack: &Stack, sp: usize) {
             libc::madvise(low as *mut libc::c_void, discard_end - low, RELEASE);
         }
     }
+    // Only clear the deep flag once the trim reached up to the shallow zone;
+    // a turn parked with live frames still below the shallow limit must keep
+    // the flag so it trims again after unwinding.
+    let shallow_floor = stack.high().saturating_sub(SHALLOW_LIMIT_BYTES.max(page));
+    if discard_end >= shallow_floor {
+        stack.clear_deep();
+    }
 }
 
 /// Switch onto `header`'s stack (starting it at `start` if given) and
@@ -580,7 +628,9 @@ fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> T
         .returned(&mut stack, run.phase == Phase::Finished);
     run.dispatch = crate::observe::swap_dispatch_now(outer_dispatch);
     CURRENT.with(|current| current.set(outer));
-    saved.leave();
+    if saved.leave() {
+        stack.mark_deep();
+    }
     match run.phase {
         Phase::Parked => Turn::Parked(ParkedTurn {
             stack: std::mem::ManuallyDrop::new(stack),
@@ -712,15 +762,16 @@ struct Handoff {
 
 impl Handoff {
     fn enter(stack: &Stack) -> Self {
+        let shallow = (!stack.is_deep()).then(|| stack.shallow_limit());
         Self {
-            limits: stack_limit::enter_stack(stack.low()),
+            limits: stack_limit::enter_stack(stack.low(), shallow),
             bounds: thread_stack::replace_current(stack.bounds()),
         }
     }
 
-    fn leave(self) {
+    fn leave(self) -> bool {
         thread_stack::replace_current(self.bounds);
-        stack_limit::leave_stack(self.limits);
+        stack_limit::leave_stack(self.limits)
     }
 }
 
@@ -1434,5 +1485,105 @@ mod park_tests {
         };
         assert!(finished(&parked.resume()));
         assert!(resumed_ok.get());
+    }
+
+    #[test]
+    fn shallow_limit_flag_tracks_crossing_overflow_nesting_and_trim() {
+        #[inline(never)]
+        #[expect(
+            clippy::large_stack_arrays,
+            reason = "test intentionally parks with sp below the 16 KiB shallow limit"
+        )]
+        fn park_while_deep() {
+            let frame = std::hint::black_box([0x3C_u8; 24 * 1024]);
+            assert!(park());
+            assert_eq!(std::hint::black_box(frame[0]), 0x3C);
+        }
+
+        std::thread::spawn(|| {
+            thread_stack::register_current_thread(thread_stack::ThreadLabel::Other);
+
+            // 1. Fresh stack starts with the slot at `high - SHALLOW_LIMIT_BYTES`.
+            // Crossing below it trips `hew_stack_check` once, installs the real
+            // soft limit, and keeps real overflow / unwind-reserve / rearm intact.
+            let turn = run_turn(|| {
+                let bounds = thread_stack::current();
+                let shallow = bounds.high - SHALLOW_LIMIT_BYTES;
+                assert_eq!(stack_limit::thread_slot_value(), shallow);
+
+                // A nested shallow drive saves and restores the outer slot
+                // without marking the outer stack deep.
+                let inner_ok = on_pooled_stack(|| {
+                    let inner = thread_stack::current();
+                    assert_ne!(inner, bounds);
+                    assert_eq!(
+                        stack_limit::thread_slot_value(),
+                        inner.high - SHALLOW_LIMIT_BYTES
+                    );
+                    true
+                });
+                assert!(inner_ok);
+                assert_eq!(stack_limit::thread_slot_value(), shallow);
+
+                // Simulate a Hew frame entering just below the shallow limit.
+                assert_eq!(stack_limit::trip_thread_slot(shallow - 64), 0);
+                let soft = stack_limit::thread_slot_value();
+                assert!(
+                    soft < shallow && bounds.contains(soft),
+                    "soft limit {soft:#x} must lie below shallow limit {shallow:#x}"
+                );
+
+                // Real overflow, unwind reserve and rearm behave unchanged.
+                assert_eq!(stack_limit::trip_thread_slot(soft - 1), 1);
+                assert_eq!(stack_limit::trip_thread_slot(soft - 64), 0);
+                assert_eq!(stack_limit::trip_thread_slot(bounds.low + 1), 1);
+                stack_limit::rearm();
+                assert_eq!(stack_limit::trip_thread_slot(soft - 1), 1);
+                stack_limit::rearm();
+
+                assert!(park());
+            });
+            let Turn::Parked(parked) = turn else {
+                panic!("the turn parked")
+            };
+            assert!(
+                parked.exceeded_shallow_limit(),
+                "crossing below the shallow limit must mark the stack deep"
+            );
+            parked.trim_stack();
+            #[cfg(not(hew_asan))]
+            assert!(
+                !parked.exceeded_shallow_limit(),
+                "trimming a shallow parked turn clears the stack's deep flag"
+            );
+            assert!(finished(&parked.resume()));
+
+            // 2. A turn parked while its own `sp` is below the shallow limit
+            // (for example inside a deep runtime or C frame that never checked
+            // the slot) is caught by `sp < shallow_limit` and stays flagged
+            // after a deep trim until trimmed at a shallow `sp`.
+            let deep_turn = run_turn(|| {
+                park_while_deep();
+                assert!(park());
+            });
+            let Turn::Parked(parked) = deep_turn else {
+                panic!("the deep turn parked")
+            };
+            assert!(
+                parked.exceeded_shallow_limit(),
+                "parking with sp below the shallow limit must trigger immediate trim"
+            );
+            parked.trim_stack();
+            assert!(
+                parked.exceeded_shallow_limit(),
+                "trimming while live frames sit below the shallow limit must keep the turn deep"
+            );
+            let Turn::Parked(parked) = parked.resume() else {
+                panic!("the turn parked shallow after unwinding")
+            };
+            assert!(finished(&parked.resume()));
+        })
+        .join()
+        .unwrap();
     }
 }

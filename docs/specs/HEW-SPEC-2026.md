@@ -163,6 +163,9 @@ obscure per-operation work:
   `/proc/self/smaps_rollup` `Anonymous:`, which accounts for resident fiber
   stacks and heap pages while excluding clean file-backed code pages).
 
+A worker thread may hold up to 512 KB more for the turns that parked last,
+until it sleeps.
+
 **Cost model (normative).** Each operation below has a fixed cost, stated in
 terms of `N`, the number of elements in the collection the operation touches.
 A cost that does not mention `N` does not grow with it. The costs follow from

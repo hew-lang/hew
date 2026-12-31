@@ -305,7 +305,7 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
     let src = dir.path().join("inline.hew");
     std::fs::write(
         &src,
-        "fn square(x: i64) -> i64 { x * x }\nfn main() { for x in 0..8 { println(square(x)); } }\n",
+        "fn square(x: i64) -> i64 { x * x }\nfn main() { for x in 0..1000 { println(square(x)); } }\n",
     )
     .expect("write source");
     let binary = hew_testutil::compiled_binary_path(dir.path(), "inline");
@@ -324,6 +324,7 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
     // Find an actual instruction inside an inlined `square` body; its address
     // is target-dependent. A multiply by a variable survives the optimizer,
     // where `x * 2` would be strength-reduced into the loop counter.
+    // The loop is too long to unroll, which would fold each product.
     let data = std::fs::read(&binary).expect("read optimized image");
     let image = object::File::parse(&*data).expect("parse optimized image");
     let symbols = hew_symbolize::Symbolizer::open(&binary).expect("open debug information");

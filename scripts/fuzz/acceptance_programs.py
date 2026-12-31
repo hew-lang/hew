@@ -273,7 +273,8 @@ def worker_packages(work: Path, hew: Path) -> dict[Path, Path]:
 
 def standalone(name: str, path: Path, work: Path) -> Case:
     """Supply the files and arguments that the example or fixture consumes."""
-    case = Case(name, path, None, None)
+    # The benchmarks run at full size, and the slowest needs half a minute.
+    case = Case(name, path, None, None, timeout=180)
 
     def data(file, content):
         target = work / "inputs" / file

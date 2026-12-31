@@ -31,7 +31,8 @@ For native O0 and O2 we used the acceptance suite’s expectations and reran
 661 cases with stderr, reports or discrepancies. On other inputs we compared
 executions directly. Across targets we checked stdout, exit, ordered fault
 kinds and positions, and program-end reports. Thread labels, backtraces and
-log timestamps can differ. The VM now supplies each reported fault’s location,
+log timestamps can differ. So can a program-end report on worker threads, where
+the suite itself states that timing decides what the report says. The VM now supplies each reported fault’s location,
 including actor crashes and secondary cleanup faults.
 
 Each eligible `tests/hew` body ran in a fresh guest. We excluded 64 real-time

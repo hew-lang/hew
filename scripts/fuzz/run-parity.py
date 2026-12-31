@@ -64,6 +64,8 @@ class Outcome:
     stderr: str = ""
     detail: str = ""
     sites: list = field(default_factory=list)
+    # A cut races the worker threads, so the report can name either state.
+    report_races: bool = False
 
     def key(self) -> tuple:
         return (
@@ -521,7 +523,8 @@ def compare(result: Result) -> None:
             result.mismatch = f"{outcome.engine}: {outcome.kind}"
             return
     for outcome in result.outcomes[1:]:
-        if outcome.key() != reference.key():
+        fixed = -1 if outcome.report_races or reference.report_races else None
+        if outcome.key()[:fixed] != reference.key()[:fixed]:
             result.mismatch = f"{outcome.engine} differs from {reference.engine}"
             return
     located = [o for o in result.outcomes if o.engine != "vm"]
@@ -617,12 +620,13 @@ def evaluate(case, compiler, wasmtime, engines, hosts, work, timeout, cap):
                 result.outcomes.append(failure)
                 continue
             env = {"HEW_SEED": SEED, "HEW_DETERMINISTIC": case.schedule, **case.env}
-            if case.schedule is None or (
+            threads = (
                 engine.startswith("native")
                 and case.stdout is not None
                 and ("threads" in case.engines or case.id.startswith("offload-"))
                 and "driver" not in case.engines
-            ):
+            )
+            if case.schedule is None or threads:
                 env.pop("HEW_DETERMINISTIC", None)
             args = [test] if test else case.argv
             if engine in ("side", "browser"):
@@ -647,6 +651,8 @@ def evaluate(case, compiler, wasmtime, engines, hosts, work, timeout, cap):
                 outcome = hosts[engine].run({"source": files[entry]})
             else:
                 outcome = run_binary(engine, artifact, case, args, env, wasmtime, cap)
+            # The manifest states a report wherever the schedule fixes it.
+            outcome.report_races = threads and case.reports is None
             result.outcomes.append(outcome)
         artifact.unlink(missing_ok=True)
     for test, result in results.items():

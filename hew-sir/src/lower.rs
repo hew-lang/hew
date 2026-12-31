@@ -646,6 +646,7 @@ impl<'a> CallableTable<'a> {
             let HirItem::Function(function) = item else {
                 continue;
             };
+            let function = function.as_ref();
             functions_by_item.insert(function.id, function);
             if function.type_params.is_empty() {
                 pending.push(function);

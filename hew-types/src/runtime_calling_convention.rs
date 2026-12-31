@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn for_ty_with_layout_routes_indirect_named_to_pointer() {
-        let mut type_defs = std::collections::HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         let (name, td) = make_type_def("Vec", true);
         type_defs.insert(name, td);
 
@@ -433,7 +433,7 @@ mod tests {
         // Regression: user `type Connection { id: i32 }` (no
         // is_indirect) must classify as LayoutDescriptor, NOT
         // Pointer.
-        let mut type_defs = std::collections::HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         let (name, td) = make_type_def("Connection", false);
         type_defs.insert(name, td);
 
@@ -452,7 +452,7 @@ mod tests {
     fn for_ty_with_layout_routes_unresolved_named_to_layout_descriptor() {
         // Fail-closed: an unresolved nominal cannot be silently
         // treated as a pointer just because we lack a TypeDef entry.
-        let type_defs = std::collections::HashMap::new();
+        let type_defs = crate::LayeredMap::new();
         let unknown = Ty::named_for_test("UnknownType", vec![]);
         assert_eq!(
             RuntimeCallingConvention::for_ty_with_layout(
@@ -468,7 +468,7 @@ mod tests {
         // For every non-Named shape, the with-layout variant must
         // agree byte-for-byte with the context-free path — the
         // discrimination is only meaningful for Ty::Named.
-        let type_defs = std::collections::HashMap::new();
+        let type_defs = crate::LayeredMap::new();
         for ty in [
             Ty::I32,
             Ty::I64,
@@ -535,7 +535,7 @@ mod tests {
             RuntimeCallingConvention::for_ty(&ptr),
             RuntimeCallingConvention::Pointer,
         );
-        let type_defs = std::collections::HashMap::new();
+        let type_defs = crate::LayeredMap::new();
         assert_eq!(
             RuntimeCallingConvention::for_ty_with_layout(
                 &ptr,

@@ -1121,7 +1121,7 @@ pub(super) fn check_files(
     current: &(dyn Fn() -> bool + Sync),
     mut visit: impl FnMut(&Path, &Checked) -> Result<(), RenameError>,
 ) -> Result<(), RenameError> {
-    // Each worker retains its own dependency checkpoints and compiler stack.
+    // Workers share a library. Each needs a compiler stack.
     const MAX_WORKERS: usize = 8;
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -1138,8 +1138,7 @@ pub(super) fn check_files(
         return Ok(());
     }
 
-    // Seal the first dependency closure once before the workers fork. In
-    // particular a hundred importers must not bootstrap it eight times.
+    // Start the shared library before distributing the remaining sources.
     let mut initial = Checks::new(overlay, pkg_paths, checkpoint);
     let (first, sources) = sources.split_first().expect("multiple sources");
     if !current() {

@@ -8,7 +8,7 @@ use super::*;
 /// declaration selection still comes from exact occurrences and `DefId`.
 pub(super) fn impl_method_symbol_collisions(
     defs: &hew_types::DefTable,
-    signatures: &HashMap<hew_types::DefId, hew_types::FnSig>,
+    signatures: &hew_types::LayeredMap<hew_types::DefId, hew_types::FnSig>,
 ) -> HashSet<hew_types::DefId> {
     let mut groups: HashMap<(&str, Option<&str>, &str), Vec<hew_types::DefId>> = HashMap::new();
     for id in defs.ids() {
@@ -54,7 +54,14 @@ pub(super) fn impl_method_symbol_collisions(
     groups
         .into_values()
         .filter(|ids| ids.len() > 1)
-        .flatten()
+        .flat_map(|ids| {
+            // A client extension must not change the symbol already used
+            // by the library. Disambiguate only the competing extensions
+            // unless there is a collision within the library itself.
+            let internal = ids.iter().filter(|id| id.library_row().is_some()).count();
+            ids.into_iter()
+                .filter(move |id| internal > 1 || id.library_row().is_none())
+        })
         .collect()
 }
 
@@ -410,7 +417,7 @@ pub(super) fn plan_impl_block_symbols(
             &symbol_self_name,
             method.name.name.as_str(),
         );
-        ctx.register_impl_method_fn_entry_at(method, &impl_type_params, &symbol);
+        ctx.register_impl_method_fn_entry_at(method, &impl_type_params, &symbol, Some(declaration));
         planned.push((declaration, symbol));
     }
     // A trait default the impl does NOT override is materialized as its own
@@ -494,7 +501,7 @@ pub(super) fn materialized_default_body_plan(
         );
         let previous_file =
             std::mem::replace(&mut ctx.current_module_idx, default_method.file_index);
-        ctx.register_impl_method_fn_entry_at(&method, &impl_parameters, &symbol);
+        ctx.register_impl_method_fn_entry_at(&method, &impl_parameters, &symbol, Some(declaration));
         ctx.current_module_name = previous_module;
         ctx.current_module_idx = previous_file;
         out.push((declaration, symbol));
@@ -551,6 +558,11 @@ pub(super) fn plan_imported_impl_bodies(
             let skip_methods = ctx.imported_impl_skip_methods(impl_decl);
             let base_symbol_self_name = imported_impl_symbol_self_name(&source_module, &name);
             plan_impl_block_symbols(ctx, impl_decl, span, &base_symbol_self_name, &skip_methods);
+            if !skip_methods.is_empty() {
+                ctx.impl_body_plan
+                    .skipped
+                    .insert(std::ptr::from_ref(impl_decl), skip_methods);
+            }
         }
         ctx.current_module_idx = previous_module_idx;
         ctx.current_module_name = previous_module;
@@ -707,70 +719,40 @@ impl BuiltinMethodDemands {
         })
     }
 
-    fn add_output(&mut self, output: &TypeCheckOutput, owner: Option<hew_types::DefId>) {
-        let mut bodies = HashSet::new();
-        if let Some(owner) = owner {
-            let mut pending = vec![hew_types::ty::EffectBody::Declaration(owner)];
-            while let Some(body) = pending.pop() {
-                if !bodies.insert(body.clone()) {
-                    continue;
-                }
-                pending.extend(
-                    output
-                        .suspension_effects
-                        .constructed_bodies
-                        .get(&body)
-                        .into_iter()
-                        .flatten()
-                        .cloned(),
-                );
-            }
-        }
-        let admits = |key: &SpanKey| {
-            owner.is_none()
-                || output
-                    .suspension_effects
-                    .call_owners
-                    .get(key)
-                    .is_some_and(|body| bodies.contains(body))
-        };
+    pub(super) fn for_program(output: &TypeCheckOutput) -> Self {
+        // The checker has already followed calls to a fixed point. These
+        // tables include calls from the reached bodies as well as the root.
+        let mut demands = Self::default();
         for dispatch in output.arithmetic_dispatch.values() {
             if dispatch.implementation.is_none() {
-                self.slots
+                demands
+                    .slots
                     .insert((dispatch.declaring_trait, dispatch.method));
             } else if let Some(body) = dispatch.implementation {
-                self.direct.insert(body);
+                demands.direct.insert(body);
             }
         }
-        for (key, target) in &output.direct_call_targets {
-            if admits(key) {
-                self.add(target);
-            }
+        for target in output.direct_call_targets.values() {
+            demands.add(target);
         }
-        for (key, rewrite) in &output.method_call_rewrites {
-            if !admits(key) {
-                continue;
-            }
+        for rewrite in output.method_call_rewrites.values() {
             match rewrite {
                 hew_types::MethodCallRewrite::RewriteToFunction { target, .. }
                 | hew_types::MethodCallRewrite::RewriteModuleQualifiedToFunction {
                     target, ..
                 }
                 | hew_types::MethodCallRewrite::StaticTraitDispatch { target, .. } => {
-                    self.add(target);
+                    demands.add(target);
                 }
                 _ => {}
             }
         }
-        for (key, plan) in &output.for_loop_plans {
-            if !admits(key) {
-                continue;
-            }
+        for plan in output.for_loop_plans.values() {
             let hew_types::CheckedForLoopKind::Iterator(plan) = &plan.kind else {
                 continue;
             };
             for call in plan.into_iter.iter().chain(std::iter::once(&plan.next)) {
-                self.add(&call.target);
+                demands.add(&call.target);
             }
         }
         // An f-string calls Display implicitly. In a generic body such as
@@ -779,30 +761,7 @@ impl BuiltinMethodDemands {
         // trait slot instead of looking for a source method-call rewrite.
         if !output.interpolation_display_types.is_empty() {
             if let Some(slot) = output.lang_items.display_method_identity() {
-                self.slots.insert(slot);
-            }
-        }
-    }
-
-    pub(super) fn for_program(source: &TypeCheckOutput) -> Self {
-        let mut demands = Self::default();
-        demands.add_output(source, None);
-        let mut expanded = HashSet::new();
-        loop {
-            let pending: Vec<_> = source
-                .fn_sigs
-                .iter()
-                .filter(|(declaration, signature)| {
-                    !expanded.contains(*declaration) && demands.selects(signature)
-                })
-                .map(|(declaration, _)| *declaration)
-                .collect();
-            if pending.is_empty() {
-                break;
-            }
-            for declaration in pending {
-                expanded.insert(declaration);
-                demands.add_output(source, Some(declaration));
+                demands.slots.insert(slot);
             }
         }
         demands

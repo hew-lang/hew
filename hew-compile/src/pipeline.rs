@@ -17,8 +17,8 @@ use crate::host_admission;
 use crate::manifest::{load_project_context, project_context_for_program, ProjectContext};
 use crate::module_graph::resolve_imports_internal;
 use crate::module_loader::{
-    canonical_direct_stdlib_module_for_source, file_import, module_membership,
-    resolve_module_import,
+    canonical_direct_stdlib_module_for_source, comparable_std_roots, file_import,
+    module_membership, resolve_module_import,
 };
 use crate::source_set::{read_source, resolve_candidate};
 
@@ -167,20 +167,20 @@ fn typecheck_program_with_diagnostics(
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
 ) -> (TypeCheckResult, Vec<FrontendDiagnostic>) {
-    typecheck_program_with_dependency_cache(
+    typecheck_in_mode(
         program,
         source,
         input,
         options,
         entry_selection,
         Path::new(input),
-        DependencyRequest::Program(None),
+        CheckMode::Program,
     )
 }
 
 // The snapshot owns the bytes used for this request. Never reopen a file
 // to decide whether to defer bodies, or trust prepared syntax in an overlay.
-fn record_disk_sources(
+fn record_library_sources(
     checker: &mut hew_types::Checker,
     program: &Program,
     sources: &SourceSnapshot,
@@ -188,14 +188,19 @@ fn record_disk_sources(
     let Some(graph) = &program.module_graph else {
         return;
     };
-    if !sources.documents.uses_filesystem() {
-        return;
-    }
     for module in graph.modules.values() {
         let [path] = module.source_paths.as_slice() else {
             continue;
         };
-        if sources.documents.get_bytes(path).is_none() {
+        let embedded = sources
+            .documents
+            .embedded
+            .as_ref()
+            .is_some_and(|table| table.files.contains_key(path))
+            && !sources.documents.sources.contains_key(path);
+        if embedded
+            || (sources.documents.uses_filesystem() && sources.documents.get_bytes(path).is_none())
+        {
             if let Some((text, _)) = sources.modules().get(&module.id.dotted()) {
                 checker.record_disk_source(path, text);
             }
@@ -205,21 +210,24 @@ fn record_disk_sources(
 
 // A std directory is checked through a synthetic importer. It has the
 // same obligation to check every body as a directly checked std file.
-enum DependencyRequest<'a> {
-    Program(Option<&'a mut hew_types::check::DependencyAnalysisCache>),
+#[derive(Clone, Copy)]
+enum CheckMode {
+    Program,
     StdDirectory,
 }
 
-fn typecheck_program_with_dependency_cache(
+fn typecheck_in_mode(
     program: &Program,
     source: &str,
     input: &str,
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
     requested: &Path,
-    request: DependencyRequest<'_>,
+    request: CheckMode,
 ) -> (TypeCheckResult, Vec<FrontendDiagnostic>) {
-    let std_roots = options.std_roots();
+    // Spelled as the library inventory spells them, so that a declaration
+    // gets the number of its file whichever way the folder was given.
+    let std_roots = comparable_std_roots(&options.std_roots(), &options.documents);
     let module_registry = hew_types::module_registry::ModuleRegistry::new(std_roots.clone());
 
     let module_source_map = Arc::new(build_module_source_map(
@@ -251,6 +259,11 @@ fn typecheck_program_with_dependency_cache(
         options.documents.clone(),
         std_roots.clone(),
     )));
+    if options.session_type_seed.is_none() && matches!(request, CheckMode::Program) {
+        if let Some(graph) = &program.module_graph {
+            options.documents.library_declarations(&mut checker, graph);
+        }
+    }
     checker.set_pointer_width(options.target.pointer_width());
     if options.target.is_wasm_target() {
         checker.enable_wasm_target();
@@ -270,19 +283,10 @@ fn typecheck_program_with_dependency_cache(
     }
     checker.set_lint_levels(options.lint_levels.clone());
     checker.set_lint_sources(module_source_map.lint_sources());
-    if matches!(request, DependencyRequest::Program(_)) {
-        record_disk_sources(&mut checker, program, &module_source_map);
+    if matches!(request, CheckMode::Program) {
+        record_library_sources(&mut checker, program, &module_source_map);
     }
-    let tco = if let DependencyRequest::Program(Some(cache)) = request {
-        let sources = module_source_map
-            .modules()
-            .iter()
-            .map(|(module, (text, filename))| (module.clone(), Arc::clone(text), filename.clone()))
-            .collect();
-        cache.check_program(&mut checker, program, sources)
-    } else {
-        checker.check_program(program)
-    };
+    let tco = checker.check_program(program);
     let mut diagnostics = tco
         .errors
         .iter()
@@ -330,7 +334,7 @@ pub fn typecheck_program(
 ) -> Result<TypeCheckResult, FrontendFailure> {
     let mut options = options.clone();
     options.documents.insert(input, source);
-    options.admit();
+    options.admit(false);
     let _ = options.documents.read_bytes(Path::new(input));
     let options = &options;
     require_host_typecheck(options)?;
@@ -382,7 +386,7 @@ pub fn check_program(
 ) -> Result<CheckOutput, FrontendFailure> {
     let mut options = options.clone();
     options.documents.insert(source_label, source);
-    options.admit();
+    options.admit(false);
     let _ = options.documents.read_bytes(Path::new(source_label));
     let options = &options;
     require_host_typecheck(options)?;
@@ -527,9 +531,9 @@ fn run_directory_module_frontend(
             .push(file_import(entry_name.to_string()));
     }
     let request = if std_module.is_some() {
-        DependencyRequest::StdDirectory
+        CheckMode::StdDirectory
     } else {
-        DependencyRequest::Program(None)
+        CheckMode::Program
     };
     run_frontend_after_parse(state, &project, &label, options, None, entry, request)
 }
@@ -693,32 +697,20 @@ pub fn run_source_frontend(
     run_document_frontend_from(label, Some(source), options, RootSelection::Module)
 }
 
-/// Frontend checks sharing immutable dependency analysis within one request.
-///
-/// Supplied overlays are frozen when the batch is created. Each call admits
-/// fresh disk inputs; the dependency key includes their exact text. It resolves
-/// imports using its genuine source root and forks mutable semantic state from
-/// a dependency-only checkpoint when independence is proved. Uncertain root
-/// shapes use the ordinary full frontend. Use a separate batch for proposed
-/// source text. A fork can retain sealed dependencies but never root facts.
+/// A batch keeps editor buffers and the standard library. Each root
+/// admits fresh disk sources and owns its diagnostics and program facts.
 #[derive(Debug)]
 pub struct SourceAnalysisBatch {
     options: FrontendOptions,
-    dependencies: hew_types::check::DependencyAnalysisCache,
 }
 
 impl SourceAnalysisBatch {
     #[must_use]
     pub fn new(options: FrontendOptions) -> Self {
-        Self {
-            options,
-            dependencies: hew_types::check::DependencyAnalysisCache::default(),
-        }
+        Self { options }
     }
 
-    /// Check other documents under the same configuration, keeping only the
-    /// dependencies already checked. A dependency is reused when its exact text
-    /// is resolved again.
+    /// Keep the library while replacing the editor's document set.
     #[must_use]
     pub fn for_documents(&self, mut documents: crate::SourceSet) -> Self {
         // The next check still selects by key, so a library that the new
@@ -731,45 +723,29 @@ impl SourceAnalysisBatch {
                 documents,
                 ..self.options.clone()
             },
-            dependencies: self.dependencies.fork(),
         }
     }
 
-    /// Keep the dependencies that `other`, a batch derived from this one,
-    /// checked, and the library it used.
+    /// Keep the library selected by a batch derived from this one.
     pub fn retain_dependencies(&mut self, other: &Self) {
         if let Some(library) = &other.options.documents.retained_std {
             self.options.documents.retained_std = Some(Arc::clone(library));
         }
-        self.dependencies.retain(&other.dependencies);
     }
 
-    /// Check another overlay under the same configuration. Only immutable
-    /// dependency seeds can match, after fresh resolution and source admission.
-    /// Rename proofs always require the strict parser.
+    /// Check a rename overlay with the strict parser and the same library.
     #[must_use]
     pub fn for_edits(&self, documents: crate::SourceSet) -> Self {
-        let mut options = self.options.clone();
-        options.documents = documents;
-        options.use_std(|key| self.standard_library(key));
-        options.check_recovered_parse = false;
-        Self {
-            options,
-            dependencies: self.dependencies.fork(),
-        }
+        let mut batch = self.for_documents(documents);
+        batch.options.check_recovered_parse = false;
+        batch
     }
 
     /// Reuse the batch's immutable library in another request, including
     /// a strict rename proof. The new request supplies its own disk snapshot.
     #[must_use]
     pub fn standard_library(&self, key: &crate::StdKey) -> Arc<crate::CheckedStd> {
-        self.options
-            .documents
-            .retained_std
-            .as_ref()
-            .filter(|value| value.key() == key)
-            .cloned()
-            .unwrap_or_else(|| Arc::new(crate::CheckedStd::build(key)))
+        self.options.selected_std(key, true)
     }
 
     /// The immutable frontend options governing this batch.
@@ -781,17 +757,17 @@ impl SourceAnalysisBatch {
     /// Admit fresh disk inputs and check them against this batch's frozen overlays.
     #[must_use]
     pub fn run_source_frontend(&mut self, source: &str, label: &str) -> DocumentFrontendState {
-        // An editor batch freezes its buffers, but a file on disk can change
-        // between roots. Select again before reusing either layer of analysis.
-        let key = self.options.std_key();
-        self.options.documents.retained_std = Some(self.standard_library(&key));
-        run_document_frontend_with_dependency_cache(
+        // Select once, after installing the buffer. A std document can
+        // itself be the source being checked.
+        let (state, library) = check_document(
             label,
             Some(source),
             &self.options,
             RootSelection::Module,
-            Some(&mut self.dependencies),
-        )
+            true,
+        );
+        self.options.documents.retained_std = library;
+        state
     }
 
     /// Check `source` against this batch's frozen overlays using the same
@@ -809,36 +785,6 @@ impl SourceAnalysisBatch {
         let state = self.run_source_frontend(source, label);
         finalize_check_state(state, &self.options)
     }
-
-    /// Dependency-only checker pipelines run in this immutable batch.
-    #[must_use]
-    pub fn dependency_bootstraps(&self) -> usize {
-        self.dependencies.bootstraps()
-    }
-
-    /// Dependency-only finalizations recorded for this batch's checkpoints.
-    #[must_use]
-    pub fn dependency_finalizations(&self) -> usize {
-        self.dependencies.finalizations()
-    }
-
-    /// Finalization passes roots extended from their checkpoint's memo.
-    #[must_use]
-    pub fn finalization_reuse(&self) -> hew_types::check::FinalizationReuse {
-        self.dependencies.finalization_reuse()
-    }
-
-    /// Roots using an already retained dependency checkpoint.
-    #[must_use]
-    pub fn dependency_cache_hits(&self) -> usize {
-        self.dependencies.cache_hits()
-    }
-
-    /// Number of real roots analyzed from a dependency checkpoint.
-    #[must_use]
-    pub fn reused_roots(&self) -> usize {
-        self.dependencies.reused_roots()
-    }
 }
 
 fn run_document_frontend_from(
@@ -847,27 +793,27 @@ fn run_document_frontend_from(
     options: &FrontendOptions,
     roots: RootSelection,
 ) -> DocumentFrontendState {
-    run_document_frontend_with_dependency_cache(input, source_override, options, roots, None)
+    check_document(input, source_override, options, roots, false).0
 }
 
-fn run_document_frontend_with_dependency_cache(
+fn check_document(
     input: &str,
     source_override: Option<&str>,
     options: &FrontendOptions,
     roots: RootSelection,
-    cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
-) -> DocumentFrontendState {
+    retain: bool,
+) -> (DocumentFrontendState, Option<Arc<crate::CheckedStd>>) {
     let mut admitted_options = options.clone();
     if let Some(source) = source_override {
         admitted_options.documents.insert(input, source);
     }
-    admitted_options.admit();
+    admitted_options.admit(retain);
     let options = &admitted_options;
-    let mut state = run_admitted_document_frontend(input, source_override, options, roots, cache);
+    let mut state = run_admitted_document_frontend(input, source_override, options, roots);
     if let Some(failure) = &mut state.stopped {
         failure.inputs = options.documents.inputs();
     }
-    state
+    (state, admitted_options.documents.standard)
 }
 
 fn run_admitted_document_frontend(
@@ -875,7 +821,6 @@ fn run_admitted_document_frontend(
     source_override: Option<&str>,
     options: &FrontendOptions,
     roots: RootSelection,
-    cache: Option<&mut hew_types::check::DependencyAnalysisCache>,
 ) -> DocumentFrontendState {
     if roots == RootSelection::Module {
         if let Some(membership) = module_membership(Path::new(input), options)
@@ -947,7 +892,7 @@ fn run_admitted_document_frontend(
         options,
         entry_selection,
         Path::new(input),
-        DependencyRequest::Program(cache),
+        CheckMode::Program,
     );
     if let Some(diagnostics) = parse_diagnostics {
         // The checker's facts about the recovered program serve the editor;
@@ -992,7 +937,7 @@ fn run_frontend_after_parse(
     options: &FrontendOptions,
     entry_selection: Option<hew_types::DeclarationOccurrence>,
     requested: &Path,
-    request: DependencyRequest<'_>,
+    request: CheckMode,
 ) -> DocumentFrontendState {
     if let Err(failure) = require_host_typecheck(options) {
         return state.stop(failure);
@@ -1011,7 +956,7 @@ fn run_frontend_after_parse(
     crate::frontend_options::order_handlers(&mut state.program, &options.handler_order);
     drop(phase);
 
-    let (typecheck_result, type_diagnostics) = typecheck_program_with_dependency_cache(
+    let (typecheck_result, type_diagnostics) = typecheck_in_mode(
         &state.program,
         &project.source,
         input,
@@ -1093,7 +1038,7 @@ pub fn run_program_frontend(
 ) -> DocumentFrontendState {
     let mut admitted_options = options.clone();
     admitted_options.documents.insert(source_label, source);
-    admitted_options.admit();
+    admitted_options.admit(false);
     let options = &admitted_options;
     let project = match project_context_for_program(source, options) {
         Ok(project) => project,
@@ -1124,7 +1069,7 @@ pub fn run_program_frontend(
         options,
         None,
         Path::new(source_label),
-        DependencyRequest::Program(None),
+        CheckMode::Program,
     )
 }
 

@@ -979,6 +979,7 @@ pub struct TypeEnv {
     /// The first identity of the current body: an earlier one is a capture.
     body_start: u32,
     next_binding_id: u32,
+    binding_limit: Option<u32>,
 }
 
 /// A lexical scope lifted off the stack while a sibling branch is checked.
@@ -1004,10 +1005,26 @@ impl TypeEnv {
             refused_uses: Vec::new(),
             body_start: 0,
             next_binding_id: 0,
+            binding_limit: None,
         }
     }
 
+    pub(crate) fn use_binding_range(
+        &mut self,
+        range: std::ops::Range<u32>,
+    ) -> std::ops::Range<u32> {
+        let old = self.next_binding_id..self.binding_limit.unwrap_or(u32::MAX);
+        self.next_binding_id = range.start;
+        self.binding_limit = Some(range.end);
+        old
+    }
+
     fn next_binding_id(&mut self) -> TypeBindingId {
+        assert!(
+            self.binding_limit
+                .is_none_or(|limit| self.next_binding_id < limit),
+            "checker binding range exhausted"
+        );
         let id = TypeBindingId(self.next_binding_id);
         self.next_binding_id = self
             .next_binding_id

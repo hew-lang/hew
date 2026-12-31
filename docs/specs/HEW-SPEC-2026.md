@@ -2845,7 +2845,24 @@ predicate spellings such as `Clone` and `Send` may name user traits; those
 traits impose their declared methods and do not acquire compiler predicate
 semantics from their spelling.
 
-For `value.method()`, an inherent method takes precedence. Otherwise exactly
+For `value.method()`, an inherent method takes precedence. A module sees
+inherent methods declared in the package that owns the receiver type, in
+the calling module’s own package and in modules it imports directly. This
+applies to associated functions such as `Type.method()` and to method values
+as well. A module alias or a selective import still imports the providing
+module. The usual access rules apply. A package cannot define the same
+inherent method twice for the same receiver. Different packages can add
+methods of the same name. Importing both providers is valid. A call or
+method reference that sees both equally specific methods is ambiguous.
+To choose one, import only its provider in the module that uses it. A
+client adding a method to a library type cannot change how a call inside
+that library binds.
+
+An impl that leaves out a method takes the type's own method that its module
+sees. A call through a bound or a trait object uses the method the impl chose,
+even when the generic body belongs to another package.
+
+When no inherent method is available, exactly
 one applicable trait method must be available; multiple candidates are an
 ambiguity error. `Trait.method(value, ...)` names the trait and means the same
 call restricted to that trait's method, so it also reaches a trait method behind
@@ -2865,8 +2882,10 @@ value can have one. A local type argument does not make a foreign receiver
 local: `Vec<Local>` still belongs to the standard library. Package identity is the canonical `hew.toml` anchor, independent of
 module depth or import aliases; sources without a manifest share the
 compilation package. The authenticated standard library is a distinct package.
-Explicit replacements of implicit prelude impls retain their existing override
-behaviour.
+A program can replace an implicit prelude impl, such as `Display` for `bool`.
+The replacement applies to the program's own code and to generic library code
+used with that type. Library code that names the type itself keeps the
+library's impl.
 
 Two impl heads for the same trait must not overlap.
 The checker freshens their generic parameters and compares both receiver and

@@ -441,7 +441,14 @@ impl Checker {
             let saved_module = self.current_module.clone();
             // Visit sites in source order so distinct applications of one trait
             // receive stable binder positions.
-            let annotations: BTreeMap<_, _> = self.annotation_types.iter().collect();
+            // Only a projection, inferred type or alias can introduce a
+            // new associated binder. Order just those sites, before rebuilding
+            // any types or changing the lexical module.
+            let annotations: BTreeMap<_, _> = self
+                .annotation_types
+                .iter()
+                .filter(|(_, (ty, _))| self.needs_normalization(ty))
+                .collect();
             for (ty, module) in annotations.into_values() {
                 self.current_module.clone_from(module);
                 self.collect_associated_schema_projections(
@@ -449,7 +456,17 @@ impl Checker {
                     &mut projections,
                 );
             }
-            let expressions: BTreeMap<_, _> = self.expr_types.iter().collect();
+            let expressions: BTreeMap<_, _> = self
+                .expr_types
+                .iter()
+                .filter(|(site, ty)| {
+                    self.needs_normalization(ty)
+                        && self
+                            .finalization_memo
+                            .reuse()
+                            .is_none_or(|facts| !facts.expressions.contains_key(*site))
+                })
+                .collect();
             for (site, ty) in expressions {
                 self.current_module = self.expr_type_source_modules.get(site).cloned().flatten();
                 self.collect_associated_schema_projections(

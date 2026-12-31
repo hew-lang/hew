@@ -50,15 +50,9 @@ pub(in crate::check) enum StdlibBarePublication<'a> {
     Import(&'a Option<ImportSpec>),
 }
 
-/// Guard token for a primary item-signature registration block opened by
-/// [`Checker::enter_primary_sig_scope`]. Records the previous
-/// `scope_local_type_params_only` value and whether an enclosing type-param
-/// frame was pushed, so [`Checker::exit_primary_sig_scope`] restores both
-/// exactly. `#[must_use]` so a forgotten `exit` (which would leave the resolver
-/// pinned in scope-local mode and leak a frame) is a compile error.
+/// Records the enclosing type-parameter frame pushed for this signature.
 #[must_use = "every enter_primary_sig_scope must be paired with exit_primary_sig_scope"]
 pub(in crate::check) struct PrimarySigScope {
-    prev_scope_local: bool,
     pushed_frame: bool,
 }
 
@@ -514,10 +508,10 @@ fn derive_source_resource_candidate(
     producer_symbol: &str,
     producer_contract: &crate::ffi_contracts::ExternOwnershipContract,
     source_declarations: &[SourceExternDeclaration],
-    fn_sigs: &HashMap<crate::DefId, FnSig>,
+    fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     module_import_bindings: &HashMap<ImportBindingKey, String>,
     import_type_name_aliases: &HashMap<ImportBindingKey, String>,
-    impl_method_declaration_ids: &HashMap<String, crate::DefId>,
+    impl_method_declaration_ids: &crate::LayeredMap<String, crate::DefId>,
     contracts_by_symbol: &std::collections::BTreeMap<
         &str,
         &crate::ffi_contracts::ExternOwnershipContract,
@@ -660,10 +654,10 @@ fn source_declaration_matches_endpoint(
 
 fn derive_opaque_resource_candidate_graph(
     source_declarations: &[SourceExternDeclaration],
-    fn_sigs: &HashMap<crate::DefId, FnSig>,
+    fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     module_import_bindings: &HashMap<ImportBindingKey, String>,
     import_type_name_aliases: &HashMap<ImportBindingKey, String>,
-    impl_method_declaration_ids: &HashMap<String, crate::DefId>,
+    impl_method_declaration_ids: &crate::LayeredMap<String, crate::DefId>,
     contracts: &[(&str, crate::ffi_contracts::ExternOwnershipContract)],
     identity: &crate::DefTable,
 ) -> OpaqueResourceCandidateGraph {

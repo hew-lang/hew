@@ -569,8 +569,8 @@ pub(crate) type TraitSelection = std::sync::Arc<std::sync::Mutex<crate::Checker>
 pub struct TypeFactContext {
     declarations: BTreeMap<crate::NominalId, DeclaredType>,
     registry: TraitRegistry,
-    type_defs: HashMap<crate::NominalId, TypeDef>,
-    method_binders: HashMap<crate::DefId, ImplMethodBinders>,
+    type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
+    method_binders: crate::LayeredMap<crate::DefId, ImplMethodBinders>,
     /// The checker proof state for concrete trait slots demanded by lowering.
     pub(crate) trait_selection: Option<TraitSelection>,
     /// The declaration table every `DefId` above indexes.
@@ -885,13 +885,13 @@ impl TypeFactContext {
     pub fn new(
         declarations: BTreeMap<crate::NominalId, DeclaredType>,
         registry: TraitRegistry,
-        type_defs: HashMap<crate::NominalId, TypeDef>,
+        type_defs: crate::LayeredMap<crate::NominalId, TypeDef>,
     ) -> Self {
         Self {
             declarations,
             registry,
             type_defs,
-            method_binders: HashMap::new(),
+            method_binders: crate::LayeredMap::new(),
             trait_selection: None,
             defs: std::sync::Arc::default(),
             display_method: None,
@@ -948,7 +948,7 @@ impl TypeFactContext {
 
     pub(crate) fn with_impl_method_binders(
         mut self,
-        binders: HashMap<crate::DefId, ImplMethodBinders>,
+        binders: crate::LayeredMap<crate::DefId, ImplMethodBinders>,
     ) -> Self {
         self.method_binders = binders;
         self
@@ -2319,7 +2319,7 @@ pub fn push_type_components(ty: &ResolvedTy, out: &mut Vec<ResolvedTy>) {
 mod tests {
     use super::{CapabilityWalk, ValueCapability, ValueMethodPlan};
     use std::collections::BTreeMap;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     use super::{
         CloneKind, SendFact, TypeFactContext, TypeFactService, TypeFacts, TypeInstanceKey,
@@ -3795,7 +3795,7 @@ fn main() {
             TypeFactContext::new(
                 BTreeMap::new(),
                 crate::traits::TraitRegistry::new(),
-                HashMap::new(),
+                crate::LayeredMap::new(),
             ),
             BTreeMap::from([(TypeInstanceKey(ty.clone()), row)]),
         );
@@ -3809,7 +3809,7 @@ fn main() {
             TypeFactContext::new(
                 declarations.clone(),
                 crate::traits::TraitRegistry::new(),
-                HashMap::new(),
+                crate::LayeredMap::new(),
             ),
             BTreeMap::new(),
         );
@@ -3835,7 +3835,11 @@ fn main() {
             DeclaredType::default(),
         );
         let updated = TypeFactService::new(
-            TypeFactContext::new(updated, crate::traits::TraitRegistry::new(), HashMap::new()),
+            TypeFactContext::new(
+                updated,
+                crate::traits::TraitRegistry::new(),
+                crate::LayeredMap::new(),
+            ),
             BTreeMap::new(),
         );
         assert_eq!(

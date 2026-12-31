@@ -279,13 +279,19 @@ impl Checker {
         self.register_builtin_fn("deadline_remaining", vec![], Ty::option(Ty::Duration));
         self.register_builtin_fn("sleep", vec![Ty::Duration], Ty::Unit);
         for view in ["mailbox", "policy"] {
-            self.register_builtin_fn(
+            self.register_builtin_fn_with_bounds(
                 view,
-                vec![
-                    Ty::Var(TypeVar::fresh()),
-                    crate::actor_delivery::nominal(crate::KnownDecl::OnFull, Vec::new()),
-                ],
-                Ty::Var(TypeVar::fresh()),
+                vec!["Actor".into(), "View".into()],
+                None,
+                |params| {
+                    (
+                        vec![
+                            Ty::param(params[0]),
+                            crate::actor_delivery::nominal(crate::KnownDecl::OnFull, Vec::new()),
+                        ],
+                        Ty::param(params[1]),
+                    )
+                },
             );
         }
         self.register_builtin_fn(
@@ -299,12 +305,12 @@ impl Checker {
         // Lifecycle requests return immediately; waits are explicit. The
         // call-site arm proves the operand is an actor-addressing value.
         for name in ["stop", "terminate", "stopped", "restarted"] {
-            self.register_builtin_fn(name, vec![Ty::Var(TypeVar::fresh())], Ty::Unit);
+            self.register_actor_builtin(name, Ty::Unit);
         }
         // Retired spellings remain registered only so the checker can issue
         // migration diagnostics before generic name resolution rejects them.
-        self.register_builtin_fn("close", vec![Ty::Var(TypeVar::fresh())], Ty::Unit);
-        self.register_builtin_fn("closed", vec![Ty::Var(TypeVar::fresh())], Ty::Unit);
+        self.register_actor_builtin("close", Ty::Unit);
+        self.register_actor_builtin("closed", Ty::Unit);
         self.register_builtin_fn("exit", vec![Ty::I64], Ty::Never);
         // A request that returns at once. Each call writes any of these
         // parameters by label.
@@ -339,24 +345,17 @@ impl Checker {
 
         // Link and monitor share the closed LinkError vocabulary. A monitor
         // returns the owned handle used to end its registration.
-        self.register_builtin_fn(
-            "link",
-            vec![Ty::Var(TypeVar::fresh())],
-            Ty::result(Ty::Unit, Ty::link_error()),
-        );
-        self.register_builtin_fn("unlink", vec![Ty::Var(TypeVar::fresh())], Ty::Unit);
-        self.register_builtin_fn(
-            "monitor",
-            vec![Ty::Var(TypeVar::fresh())],
-            Ty::result(Ty::monitor_ref(), Ty::link_error()),
-        );
+        self.register_actor_builtin("link", Ty::result(Ty::Unit, Ty::link_error()));
+        self.register_actor_builtin("unlink", Ty::Unit);
+        self.register_actor_builtin("monitor", Ty::result(Ty::monitor_ref(), Ty::link_error()));
         // Supervisor child access
-        self.register_builtin_fn(
+        self.register_builtin_fn_with_bounds(
             "supervisor_child",
-            vec![Ty::Var(TypeVar::fresh()), Ty::I64],
-            Ty::Var(TypeVar::fresh()),
+            vec!["Supervisor".into(), "Child".into()],
+            None,
+            |params| (vec![Ty::param(params[0]), Ty::I64], Ty::param(params[1])),
         );
-        self.register_builtin_fn("supervisor_stop", vec![Ty::Var(TypeVar::fresh())], Ty::Unit);
+        self.register_actor_builtin("supervisor_stop", Ty::Unit);
 
         // `assert(condition)`; the message form is admitted in `assertion.rs`.
         self.register_builtin_fn("assert", vec![Ty::Bool], Ty::Unit);
@@ -395,12 +394,14 @@ impl Checker {
         // Each call site gets a fresh type variable; the actual Rc<T> type is
         // inferred from the argument type.
         {
-            let t = TypeVar::fresh();
             let family = crate::runtime_call::RuntimeCallFamily::RcNew;
             let signature_key = family
                 .checker_signature_key()
                 .expect("RcNew has a checker signature identity");
-            self.register_builtin_fn(signature_key, vec![Ty::Var(t)], Ty::rc(Ty::Var(t)));
+            self.register_builtin_fn_with_bounds(signature_key, vec!["T".into()], None, |params| {
+                let element = Ty::param(params[0]);
+                (vec![element.clone()], Ty::rc(element))
+            });
             self.builtin_call_targets
                 .insert(signature_key.to_string(), CallTarget::Runtime(family));
         }
@@ -483,9 +484,9 @@ impl Checker {
         // imports `CrashInfo`). Mint `std.builtins` declarations and seed the
         // prelude BEFORE `std.failure` resolves its field types so both resolve
         // cleanly through `Scope`.
-        self.mint_builtins_hew_declarations();
+        let (module, index) = self.bind_builtin_declarations();
         self.register_builtin_failure_surface();
-        self.register_builtins_hew_impls();
+        self.register_builtins_hew_impls(module, index);
         // Generic print/println/to_string require the prelude's Display,
         // whose declaration the compiled-in builtins source just registered.
         for (name, ret) in [
@@ -529,32 +530,10 @@ impl Checker {
         self.current_module_idx = saved_module_idx;
     }
 
-    /// Parse compiled-in stdlib receiver impl sources and feed only the
-    /// selected `Item::Impl` blocks through the existing stdlib registration
-    /// path.
-    ///
-    /// `register_stdlib_hew_items` runs Pass 1 (types/traits/functions) and
-    /// Pass 2 (impl methods) on its input.  For `std/builtins.hew` we
-    /// deliberately filter to just the impl items so:
-    ///
-    /// - The `pub trait Display { fn fmt(...) }` declaration is not
-    ///   inserted into `trait_defs`, leaving the existing user-redeclare
-    ///   path untouched (a user's in-file `trait Display` continues to win
-    ///   namespace registration via `register_type_namespace_name`).
-    /// - The `pub fn println(value: dyn Display)` etc. wrapper signatures
-    ///   in builtins.hew do not collide with the `register_builtin_fn_with_bounds`
-    ///   registrations above, which already encode the canonical
-    ///   `T: Display`-bounded shape these helpers expose to user code.
-    ///
-    /// Pass 2 does not validate `trait_bound.name` against `trait_defs`; it
-    /// only requires the target type name to canonicalize to a primitive or
-    /// builtin generic key.  All eleven impls (`i8`–`i64`, `u8`–`u64`,
-    /// `bool`, `char`) target primitives that round-trip through
-    /// `Ty::from_name` → `canonical_lowering_name`, so each one lands as a
-    /// `(canonical_key, "Display") → { "fmt" → FnSig }` entry in
-    /// `primitive_trait_impls`.
-    pub(super) fn mint_builtins_hew_declarations(&mut self) -> (crate::ModuleId, u32) {
-        let builtin_items = self.builtin_items();
+    /// A graph has already inventoried its selected builtins. Only the
+    /// fallback used without that module needs declaration rows here.
+    fn bind_builtin_declarations(&mut self) -> (crate::ModuleId, u32) {
+        let from_graph = self.selected_builtin_items.is_some();
         let builtins_module = self.defs.mint_module("std.builtins", &[]);
         let builtin_index = self
             .defs
@@ -567,26 +546,30 @@ impl Checker {
                 crate::def_table::PackageOrigin::StandardLibrary,
             );
         }
-        let saved_index = std::mem::replace(&mut self.current_module_idx, builtin_index);
-        for (item_ordinal, (item, span)) in builtin_items.iter().enumerate() {
-            self.mint_item_declaration_identities(
-                Some(builtins_module),
-                Some(builtins_module),
-                crate::check::NominalNamespace::Owned,
-                item_ordinal,
-                item,
-                span,
-            );
+        if !from_graph {
+            let saved_index = std::mem::replace(&mut self.current_module_idx, builtin_index);
+            for (ordinal, (item, span)) in self.builtin_items().iter().enumerate() {
+                self.mint_item_declaration_identities(
+                    Some(builtins_module),
+                    Some(builtins_module),
+                    crate::check::NominalNamespace::Owned,
+                    ordinal,
+                    item,
+                    span,
+                );
+            }
+            self.current_module_idx = saved_index;
         }
-        self.declare_minted_items_in_scope(&[builtins_module], builtins_module);
         self.bind_builtins_prelude_in_scope();
-        self.current_module_idx = saved_index;
         (builtins_module, builtin_index)
     }
 
-    pub(super) fn register_builtins_hew_impls(&mut self) {
+    fn register_builtins_hew_impls(
+        &mut self,
+        builtins_module: crate::ModuleId,
+        builtin_index: u32,
+    ) {
         let builtin_items = self.builtin_items();
-        let (builtins_module, builtin_index) = self.mint_builtins_hew_declarations();
         let saved_index = std::mem::replace(&mut self.current_module_idx, builtin_index);
         for (item, span) in builtin_items.iter() {
             if let Item::Import(decl) = item {
@@ -597,8 +580,6 @@ impl Checker {
         // Display`), and the compiled-in std sources registered below name
         // them through the prelude. Seed trait shells before supertraits,
         // signatures, and type bodies resolve.
-        self.declare_minted_items_in_scope(&[builtins_module], builtins_module);
-        self.bind_builtins_prelude_in_scope();
         let saved_module = self.current_module.replace("std.builtins".to_string());
         for (item, span) in builtin_items.iter() {
             if let Item::Trait(tr) = item {
@@ -930,6 +911,12 @@ impl Checker {
         {
             self.defs.document_callable(declaration, callable);
         }
+    }
+
+    fn register_actor_builtin(&mut self, name: &str, result: Ty) {
+        self.register_builtin_fn_with_bounds(name, vec!["Actor".into()], None, |params| {
+            (vec![Ty::param(params[0])], result)
+        });
     }
 
     pub(in crate::check) fn register_builtin_fn(
@@ -1268,7 +1255,7 @@ impl Checker {
             return;
         };
         for module_id in &module_graph.topo_order {
-            if *module_id == module_graph.root {
+            if *module_id == module_graph.root || self.checked_library.contains(module_id) {
                 continue;
             }
             let Some(module) = module_graph.modules.get(module_id) else {

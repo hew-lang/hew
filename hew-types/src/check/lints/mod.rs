@@ -126,6 +126,8 @@ pub enum LintId {
     DeadErrorHandler,
     /// A fresh snapshot forces a copy-on-write detach on a repeating path.
     RepeatedDetach,
+    /// A foreign extension hides a trait method in the receiver’s package.
+    ExtensionShadowsTraitMethod,
 }
 
 impl LintId {
@@ -152,6 +154,7 @@ impl LintId {
         LintId::InvalidStdlibLiteral,
         LintId::DeadErrorHandler,
         LintId::RepeatedDetach,
+        LintId::ExtensionShadowsTraitMethod,
     ];
 
     /// The stable, lowercase string name for this lint.
@@ -180,6 +183,7 @@ impl LintId {
             LintId::InvalidStdlibLiteral => "invalid_stdlib_literal",
             LintId::DeadErrorHandler => "dead_error_handler",
             LintId::RepeatedDetach => "repeated_detach",
+            LintId::ExtensionShadowsTraitMethod => "extension_shadows_trait_method",
         }
     }
 
@@ -212,6 +216,7 @@ impl LintId {
             | LintId::ForkOutlivesTimedSelect
             | LintId::MonitorDropped
             | LintId::InvalidStdlibLiteral
+            | LintId::ExtensionShadowsTraitMethod
             | LintId::RepeatedDetach
             | LintId::DeadErrorHandler => LintLevel::Warn,
             LintId::TextDirectionCodepointInComment => LintLevel::Deny,
@@ -264,6 +269,7 @@ impl LintId {
             LintId::InvalidStdlibLiteral => {
                 "Fallible standard-library call receives a provably invalid constant argument."
             }
+            LintId::ExtensionShadowsTraitMethod => "An extension hides a trait method outside the receiver’s package.",
             LintId::RepeatedDetach => "A loop keeps two versions of a collection alive across a write, forcing repeated copies.",
             LintId::DeadErrorHandler => {
                 "`handle` or `?` is applied to an infallible `Result<T, Never>`."
@@ -335,7 +341,6 @@ pub struct SourceScans {
     pub(super) shipped: OnceLock<bool>,
     comments: OnceLock<Vec<(Span, char)>>,
     directives: Mutex<HashMap<(usize, LintId), bool>>,
-    pub(super) identifiers: OnceLock<Vec<(String, Option<Span>)>>,
     pub(super) selections: Mutex<HashMap<Span, Arc<[super::import_lint::SelectionToken]>>>,
 }
 
@@ -1115,9 +1120,12 @@ fn scan_item_for_regex_literal(item: &hew_parser::ast::Item, finder: &mut RegexL
     }
 }
 
-/// Returns `true` when any expression anywhere in `program` uses a regex literal.
+/// Library registration has already admitted literals from its own modules.
 #[must_use]
-pub(in crate::check) fn program_contains_regex_literal(program: &hew_parser::ast::Program) -> bool {
+pub(in crate::check) fn program_contains_regex_literal(
+    program: &hew_parser::ast::Program,
+    checked: &std::collections::HashSet<hew_parser::module::ModulePath>,
+) -> bool {
     let mut finder = RegexLiteralFinder { found: false };
     for (item, _) in &program.items {
         scan_item_for_regex_literal(item, &mut finder);
@@ -1127,7 +1135,7 @@ pub(in crate::check) fn program_contains_regex_literal(program: &hew_parser::ast
     }
     if let Some(graph) = &program.module_graph {
         for mod_id in &graph.topo_order {
-            if *mod_id == graph.root {
+            if *mod_id == graph.root || checked.contains(mod_id) {
                 continue;
             }
             if let Some(module) = graph.modules.get(mod_id) {

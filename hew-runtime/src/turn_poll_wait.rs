@@ -16,11 +16,14 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 
 use crate::actor_native::wait_graph::TaskWait;
 use crate::coro_state::HewCoroState;
 use crate::runtime_sync::{InlineCondvar, InlineMutex};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::util::MutexExt;
 use crate::wake::HewWaker;
 
@@ -514,12 +517,14 @@ fn observe_ends() {
 /// The wait inbox of one worker: tickets of its parked turns whose waits
 /// were woken, which it resumes. Its parked turns hold frames on its own
 /// pooled stacks, so they resume nowhere else.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct WorkerInbox {
     woken: Mutex<Inbox>,
     pending: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Inbox {
     tickets: Vec<u64>,
@@ -527,6 +532,7 @@ struct Inbox {
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for WorkerInbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkerInbox")
@@ -535,6 +541,7 @@ impl std::fmt::Debug for WorkerInbox {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl WorkerInbox {
     /// Start delivering to a running worker, which `notify` wakes.
     pub(crate) fn open(&self, notify: Arc<dyn Fn() + Send + Sync>) {
@@ -557,29 +564,23 @@ impl WorkerInbox {
             return;
         };
         inbox.tickets.push(ticket);
-        self.pending
-            .store(true, std::sync::atomic::Ordering::SeqCst);
         // Notified under the inbox lock: a worker that stops first closes the
         // inbox before its scheduler goes.
-        notify();
+        crate::turn_wake_handshake::publish_and_notify(&self.pending, || notify());
     }
 
     /// Whether woken turns wait to be taken.
     pub(crate) fn has_woken(&self) -> bool {
-        self.pending.load(std::sync::atomic::Ordering::SeqCst)
+        crate::turn_wake_handshake::has_pending(&self.pending)
     }
 
     /// Take the tickets of the woken turns into `out`, swapping buffers so
     /// both allocations are reused across wakes.
     pub(crate) fn take_woken_into(&self, out: &mut Vec<u64>) {
         out.clear();
-        if !self.has_woken() {
-            return;
-        }
-        let mut inbox = self.woken.lock_or_recover();
-        self.pending
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        std::mem::swap(&mut inbox.tickets, out);
+        crate::turn_wake_handshake::drain_pending_under_lock(&self.woken, &self.pending, |inbox| {
+            std::mem::swap(&mut inbox.tickets, out);
+        });
     }
 
     /// Take the tickets of the woken turns.

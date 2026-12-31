@@ -2636,7 +2636,7 @@ fn lambda_actor_stop_produces_unit_in_value_and_statement_positions() {
 /// identity in the actor handler return type.
 #[test]
 fn record_shadowing_builtin_result_keeps_actor_ask_lowerable() {
-    let (_program, _tco, lowered) = parse_typecheck_and_lower(
+    let (_program, tco, lowered) = parse_typecheck_and_lower(
         r#"type QueryReply {
     handle: i64;
 }
@@ -2677,9 +2677,17 @@ fn main() {
         .iter()
         .find(|h| h.name == "query")
         .expect("query handler");
+    let record = tco
+        .defs
+        .lookup_path("QueryReply")
+        .expect("QueryReply declaration");
+    let head = hew_types::NominalHead::new(
+        hew_types::NominalId::of_declaration(record),
+        tco.defs.path(record),
+    );
     assert_eq!(
         handler.return_ty,
-        ResolvedTy::named_for_test("QueryReply", vec![]),
+        ResolvedTy::named_user(head, vec![]),
         "handler return type must resolve to the user record, not the builtin enum"
     );
 }

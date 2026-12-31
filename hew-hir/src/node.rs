@@ -36,6 +36,8 @@ pub struct HirPatternScopes {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirModule {
+    /// Structural analysis shared by immutable library functions.
+    pub function_proofs: crate::verify::FunctionProofs,
     pub pattern_scopes: HirPatternScopes,
     /// Start of the callable-local binding range available to synthesized
     /// bodies that embed expressions from this module.
@@ -131,7 +133,7 @@ pub struct HirSessionBinding {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HirItem {
-    Function(HirFn),
+    Function(Arc<HirFn>),
     TypeDecl(HirTypeDecl),
     Record(HirRecordDecl),
     Actor(HirActorDecl),
@@ -1333,8 +1335,8 @@ pub enum HirExprKind {
     },
     /// A standalone regex literal (`let r = re"hello";`), typed
     /// `std.text.regex.Pattern`. Match-arm regex patterns lower to
-    /// `HirMatchArmPredicate::Regex` instead. `literal_id` indexes
-    /// `HirModule::regex_literals`.
+    /// `HirMatchArmPredicate::Regex` instead. Resolve item-local indices
+    /// with [`HirModule::regex_slot`] when emitting a complete program.
     RegexLiteralRef {
         literal_id: u32,
         pattern: String,
@@ -1814,6 +1816,23 @@ pub enum HirExprKind {
         body: HirBlock,
     },
     Unsupported(String),
+}
+
+impl HirModule {
+    /// Shared bodies number their literals independently. Resolve the dense
+    /// program slot after interning the union of all reached patterns.
+    #[must_use]
+    pub fn regex_slot(&self, local: u32, pattern: &str) -> Option<u32> {
+        self.regex_literals
+            .get(local as usize)
+            .filter(|entry| entry.pattern == pattern)
+            .or_else(|| {
+                self.regex_literals
+                    .iter()
+                    .find(|entry| entry.pattern == pattern)
+            })
+            .map(|entry| entry.literal_id)
+    }
 }
 
 /// One distinct regex pattern, compiled into one module slot.

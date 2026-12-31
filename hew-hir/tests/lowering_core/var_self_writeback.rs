@@ -180,7 +180,7 @@ fn var_self_verifier_rejects_stale_receiver_bindings_and_types() {
             .iter_mut()
             .find_map(|item| match item {
                 HirItem::Function(function) if function.var_self_receiver.is_some() => {
-                    Some(function)
+                    Some(std::sync::Arc::make_mut(function))
                 }
                 _ => None,
             })
@@ -254,7 +254,9 @@ fn var_self_verifier_rejects_an_endpoint_without_a_declaration_target() {
         .items
         .iter_mut()
         .find_map(|item| match item {
-            HirItem::Function(function) if function.name == "step" => Some(function),
+            HirItem::Function(function) if function.name == "step" => {
+                Some(std::sync::Arc::make_mut(function))
+            }
             _ => None,
         })
         .unwrap();

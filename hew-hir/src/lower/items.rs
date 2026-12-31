@@ -7,7 +7,7 @@ impl LowerCtx<'_> {
         &mut self,
         func: &FnDecl,
         span: std::ops::Range<usize>,
-    ) -> Option<HirFn> {
+    ) -> Option<Arc<HirFn>> {
         let declaration =
             self.source_declaration(&span, hew_types::DeclarationKind::Function, 0)?;
         let name = self.source_fn_entries.get(&declaration)?.0.clone();
@@ -543,7 +543,7 @@ impl LowerCtx<'_> {
         func: &FnDecl,
         name: &str,
         span: std::ops::Range<usize>,
-    ) -> Option<HirFn> {
+    ) -> Option<Arc<HirFn>> {
         self.lower_fn_with_name_and_impl_params(func, name, span, &[], None)
     }
 
@@ -562,7 +562,7 @@ impl LowerCtx<'_> {
         qualified: &str,
         source_module: &str,
         span: std::ops::Range<usize>,
-    ) -> Option<HirFn> {
+    ) -> Option<Arc<HirFn>> {
         let source_key = format!("{source_module}.{}", func.name);
         let Some(intrinsic_key) = self.intrinsic_declarations.get(&source_key).cloned() else {
             return self.lower_fn(func, span);
@@ -637,12 +637,7 @@ impl LowerCtx<'_> {
         span: std::ops::Range<usize>,
         impl_type_params: &[hew_types::ParamHead],
         known_declaration: Option<hew_types::DefId>,
-    ) -> Option<HirFn> {
-        // Use the stable ItemId pre-allocated during the first pass.
-        let id = self
-            .fn_registry
-            .get(name)
-            .map_or_else(|| self.ids.item(), |entry| entry.id);
+    ) -> Option<Arc<HirFn>> {
         // The declaration identity never comes from parsing `name`, which may
         // be a mangled linker symbol. A materialized trait default has no
         // source `fn`, so its identity is minted by the caller and passed in.
@@ -651,25 +646,22 @@ impl LowerCtx<'_> {
         } else {
             self.source_declaration(&span, hew_types::DeclarationKind::Function, 0)?
         };
-        if matches!(
-            self.defs.std_body(declaration),
-            Some(hew_types::def_table::StdBody::Deferred { .. })
-        ) {
+        if self.deferred_body(declaration) {
             return None;
         }
-        // Trait selections in this body see its signature's bounds.
-        let facts = self.display_facts.context();
-        let enclosing = facts.enter_selection_body(Some(declaration));
-        let lowered = self.lower_fn_body_item(func, name, id, span, impl_type_params, declaration);
-        let _ = facts.enter_selection_body(enclosing);
-        lowered
+        // Use the stable ItemId pre-allocated during the first pass.
+        let id = self
+            .fn_registry
+            .get(name)
+            .map_or_else(|| self.ids.item(), |entry| entry.id);
+        self.lower_function_item(func, name, id, span, impl_type_params, declaration)
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "constructs ordinary and generator functions with shared checked declaration and ABI facts"
     )]
-    fn lower_fn_body_item(
+    pub(super) fn lower_fn_body_item(
         &mut self,
         func: &FnDecl,
         name: &str,
@@ -936,10 +928,7 @@ impl LowerCtx<'_> {
             else {
                 continue;
             };
-            if matches!(
-                self.defs.std_body(declaration),
-                Some(hew_types::def_table::StdBody::Deferred { .. })
-            ) {
+            if self.deferred_body(declaration) {
                 skip_methods.insert(declaration);
                 continue;
             }

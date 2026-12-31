@@ -209,6 +209,21 @@ impl Checker {
         name.is_some_and(|ident| self.scopes.item(namespace, ident).is_none())
     }
 
+    fn receiver_module(&mut self, module_short: &str, module_full_path: &str) -> crate::ModuleId {
+        let identity_module = self.defs.mint_embedded_module(
+            module_full_path,
+            self.module_registry.std_roots(),
+            std::path::Path::new(&format!("std/{module_short}.hew")),
+        );
+        if self.defs.module_source(identity_module).is_none() {
+            self.defs.set_module_package(
+                identity_module,
+                crate::def_table::PackageOrigin::StandardLibrary,
+            );
+        }
+        identity_module
+    }
+
     pub(super) fn register_compiled_stdlib_receiver_impls(
         &mut self,
         module_short: &str,
@@ -216,13 +231,7 @@ impl Checker {
         extra_type_names: &[&str],
     ) {
         let module_full_path = format!("std.{module_short}");
-        let identity_module = self.defs.mint_module(&module_full_path, &[]);
-        if self.defs.module_source(identity_module).is_none() {
-            self.defs.set_module_package(
-                identity_module,
-                crate::def_table::PackageOrigin::StandardLibrary,
-            );
-        }
+        let identity_module = self.receiver_module(module_short, &module_full_path);
         if !extra_type_names.is_empty() {
             let item_sources = self
                 .module_item_sources
@@ -335,7 +344,11 @@ impl Checker {
         else {
             return;
         };
-        let identity_module = self.defs.mint_module("std.text.regex", &[]);
+        let identity_module = self.defs.mint_embedded_module(
+            "std.text.regex",
+            self.module_registry.std_roots(),
+            std::path::Path::new("std/text/regex/regex.hew"),
+        );
         if self.defs.module_source(identity_module).is_none() {
             self.defs.set_module_package(
                 identity_module,
@@ -873,13 +886,6 @@ impl Checker {
         let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
         let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
         for (_, (item, _)) in items {
-            // The program-wide type-parameter harvest in `collect_types` walks
-            // `program.module_graph`, which is empty on the registry-only
-            // checker path (LSP, browser compiler, inline checks). Without the
-            // harvest a declaration's own parameters are unknown while its
-            // members resolve, so `pub type ScopeError<E> { primary: E; }`
-            // reports `unknown type E` against the module's own source.
-            self.collect_item_type_param_names(item);
             match item {
                 Item::TypeDecl(td) => {
                     self.local_type_defs.insert(td.name.to_string());
@@ -1448,11 +1454,12 @@ impl Checker {
             );
             return None;
         };
-        if !self
-            .fn_sigs
-            .get(&declaration)
-            .is_some_and(|known| known.inferred_return)
-        {
+        if !self.fn_sigs.get(&declaration).is_some_and(|known| {
+            known.inferred_return
+                || declaration
+                    .library_row()
+                    .is_some_and(|(owner, _)| self.library_lowering.contains_key(&owner))
+        }) {
             let importer = self.current_module.replace(module_path.to_string());
             let sig = self.build_fn_sig_from_decl(declaration, function);
             self.current_module = importer;

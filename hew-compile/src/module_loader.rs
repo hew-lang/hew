@@ -1307,9 +1307,10 @@ fn resolve_completed_import_internal(
     }
 
     let file = ctx.documents.std_file(canonical);
-    let writer = if !building_std && file.is_some_and(|file| file.resolved.get().is_none()) {
-        ctx.documents.standard.as_ref().map(|std| {
-            std.resolving
+    let mut shared = ctx.documents.std_import(canonical);
+    let writer = if !building_std && shared.is_none() {
+        file.map(|file| {
+            file.resolving
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         })
@@ -1317,9 +1318,12 @@ fn resolve_completed_import_internal(
         None
     };
     let building_std = building_std || writer.is_some();
-    if let Some(shared) = file.and_then(|file| file.resolved.get()) {
+    if writer.is_some() {
+        shared = ctx.documents.std_import(canonical);
+    }
+    if let Some(shared) = shared {
         let _ = parse_import(canonical, ctx.documents, diagnostics)?;
-        for path in &shared.edges {
+        for (path, _) in &shared.edges {
             resolve_completed_import_internal(path, ctx, building_std, diagnostics)?;
         }
         ctx.resolved_imports
@@ -1386,12 +1390,12 @@ fn build_resolved_import_internal(
                 continue;
             };
             share &= matches!(import_segments(&decl.path).as_slice(), ["std", _, ..])
-                && decl.resolved_items.is_some()
-                && ctx
-                    .documents
-                    .std_file(path)
-                    .is_some_and(|f| f.resolved.get().is_some());
-            edges.push(path.clone());
+                && decl.resolved_items.is_some();
+            if let Some(edge) = ctx.documents.std_import(path) {
+                edges.push((path.clone(), edge));
+            } else {
+                share = false;
+            }
         }
     }
     let mut import_item_source_paths = vec![canonical.to_path_buf(); import_items.len()];
@@ -1405,11 +1409,11 @@ fn build_resolved_import_internal(
             share = false;
             continue;
         };
-        share &= ctx
-            .documents
-            .std_file(&peer_canonical)
-            .is_some_and(|f| f.resolved.get().is_some());
-        edges.push(peer_canonical.clone());
+        if let Some(edge) = ctx.documents.std_import(&peer_canonical) {
+            edges.push((peer_canonical.clone(), edge));
+        } else {
+            share = false;
+        }
         import_item_source_paths.extend(std::iter::repeat_n(
             peer_canonical.clone(),
             peer_resolved.items.len(),
@@ -1429,10 +1433,15 @@ fn build_resolved_import_internal(
         source_paths,
     };
     if let Some(file) = file.filter(|_| share) {
-        file.resolved.get_or_init(|| crate::checked_std::StdImport {
-            module: module.clone(),
-            edges,
-        });
+        *file
+            .resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(Arc::new(crate::checked_std::StdImport {
+                source: Arc::clone(&file.source),
+                module: module.clone(),
+                edges,
+            }));
     }
     Ok(module)
 }

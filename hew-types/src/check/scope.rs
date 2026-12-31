@@ -11,6 +11,7 @@
 //! tooling and lowering read the answer instead of resolving again.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use hew_parser::ast::{Ident, Span, Spanned, Symbol, SyntaxContext};
 
@@ -18,6 +19,7 @@ use super::types::SpanKey;
 use crate::builtin_type::BuiltinType;
 use crate::def_table::{DeclarationKind, Predicate, TypeParamId};
 use crate::env::{TypeBindingId, TypeEnv};
+use crate::layered::{LayeredMap, Rows};
 use crate::{DefId, DefTable, ModuleId, NominalId, TypeHead};
 
 /// What a name is bound to in a module or the prelude.
@@ -253,13 +255,20 @@ struct GenericScope {
 /// Every scope of one compilation, and the resolutions made through them.
 #[derive(Debug, Clone, Default)]
 pub struct Scopes {
-    items: HashMap<ModuleId, HashMap<Ident, Binding>>,
+    /// Source scopes in admission order, with direct lookup by defining file.
+    library: Vec<Arc<Scopes>>,
+    library_index: HashMap<ModuleId, usize>,
+    catalogue_owners: HashMap<DefId, ModuleId>,
+    items: HashMap<ModuleId, LayeredMap<Ident, Option<Binding>>>,
     files: HashMap<ModuleId, FileScope>,
-    prelude: HashMap<Symbol, Binding>,
-    members: HashMap<(DefId, Symbol), Resolution>,
-    source_type_params: Vec<GenericScope>,
+    prelude: LayeredMap<Symbol, Binding>,
+    members: LayeredMap<(DefId, Symbol), Resolution>,
+    source_type_params: Rows<GenericScope>,
+    /// The first region owns the written parameters. Additional regions
+    /// cover generated copies of the signature.
+    parameter_owner: LayeredMap<DefId, usize>,
     /// Candidate rows in publication order, keyed by file and hygienic name.
-    source_type_param_regions: HashMap<(ModuleId, Ident), Vec<usize>>,
+    source_type_param_regions: LayeredMap<(ModuleId, Ident), Vec<usize>>,
     contexts: SyntaxContexts,
     resolutions: HashMap<SpanKey, Resolution>,
     /// The field each shorthand initializer label (`Point { x }`) names, by
@@ -273,6 +282,8 @@ pub struct Scopes {
     used_bindings: HashSet<(ImportSite, Symbol)>,
     selected_traits: HashSet<(ModuleId, DefId)>,
     selected_providers: HashSet<(ModuleId, ModuleId)>,
+    /// Direct module imports, including aliases and selective imports.
+    pub(super) imported_modules: HashSet<(ModuleId, ModuleId)>,
     /// The leaf a module's own source may qualify its items with
     /// (`selfqualtype.Meter` inside `hew.selfqualtype`). Imports and items
     /// shadow it.
@@ -280,6 +291,56 @@ pub struct Scopes {
 }
 
 impl Scopes {
+    pub(in crate::check) fn take_body_rows(&mut self) -> impl Fn(&mut Self) + use<> {
+        take_body_rows!(self; resolutions, shorthand_labels, used_imports, used_bindings, selected_traits, selected_providers)
+    }
+}
+
+impl Scopes {
+    pub(super) fn attach_source(
+        &mut self,
+        module: ModuleId,
+        scopes: &Arc<Self>,
+        known: impl Iterator<Item = DefId>,
+    ) {
+        if let Some(items) = scopes.items.get(&module) {
+            self.items.insert(module, items.clone());
+        }
+        self.catalogue_owners.extend(known.map(|id| (id, module)));
+        self.library_index.insert(module, self.library.len());
+        self.library.push(Arc::clone(scopes));
+    }
+
+    fn source(&self, module: ModuleId) -> Option<&Self> {
+        Some(&self.library[*self.library_index.get(&module)?])
+    }
+
+    fn owner_source(&self, owner: DefId) -> Option<&Self> {
+        self.source(
+            owner
+                .library_owner()
+                .or_else(|| self.catalogue_owners.get(&owner).copied())?,
+        )
+    }
+
+    fn generic_scopes(&self) -> impl Iterator<Item = &GenericScope> {
+        self.library
+            .iter()
+            .flat_map(|source| source.source_type_params.iter())
+            .chain(self.source_type_params.iter())
+    }
+
+    pub(super) fn freeze(&mut self) {
+        for items in self.items.values_mut() {
+            items.freeze();
+        }
+        self.prelude.freeze();
+        self.members.freeze();
+        self.parameter_owner.freeze();
+        self.source_type_params.freeze();
+        self.source_type_param_regions.freeze();
+    }
+
     /// Scopes holding the prelude: the compiler predicates and the builtin
     /// types written without an import.
     #[must_use]
@@ -300,10 +361,10 @@ impl Scopes {
             {
                 continue;
             }
-            scopes
-                .prelude
-                .entry(Symbol::intern(info.canonical_name))
-                .or_insert(Binding::Builtin(builtin));
+            let name = Symbol::intern(info.canonical_name);
+            if scopes.prelude_binding(name).is_none() {
+                scopes.bind_prelude(name, Binding::Builtin(builtin));
+            }
         }
         scopes
     }
@@ -335,7 +396,9 @@ impl Scopes {
                     let namespace = self.namespace_of(*module);
                     namespace == self.namespace_of(owner)
                         || self.items.get(&namespace).is_some_and(|items| {
-                            items.values().any(|item| *item == Binding::Trait(trait_id))
+                            items
+                                .iter()
+                                .any(|(_, item)| *item == Some(Binding::Trait(trait_id)))
                         })
                 }
                 _ => false,
@@ -355,12 +418,15 @@ impl Scopes {
         name: hew_parser::ast::Ident,
         binding: Binding,
     ) -> Option<Binding> {
-        let previous = self
-            .items
+        let previous = self.item(namespace, name);
+        if previous == Some(binding) {
+            return None;
+        }
+        self.items
             .entry(namespace)
             .or_default()
-            .insert(name, binding);
-        previous.filter(|previous| *previous != binding)
+            .insert(name, Some(binding));
+        previous
     }
 
     /// Let `namespace`'s own source qualify its items by `leaf`, the last
@@ -373,14 +439,14 @@ impl Scopes {
     /// checker refused, so the name keeps reaching what it reached before.
     pub fn unbind_item(&mut self, namespace: ModuleId, name: hew_parser::ast::Ident) {
         if let Some(items) = self.items.get_mut(&namespace) {
-            items.remove(&name);
+            items.insert(name, None);
         }
     }
 
     /// The item `name` binds in `namespace`.
     #[must_use]
     pub fn item(&self, namespace: ModuleId, name: hew_parser::ast::Ident) -> Option<Binding> {
-        self.items.get(&namespace)?.get(&name).copied()
+        self.items.get(&namespace)?.get(&name).copied().flatten()
     }
 
     /// Every item of `namespace`.
@@ -390,7 +456,7 @@ impl Scopes {
             items
                 .iter()
                 .filter(|(name, _)| name.ctx == SyntaxContext::ROOT)
-                .map(|(name, binding)| (name.name, *binding))
+                .filter_map(|(name, binding)| Some((name.name, (*binding)?)))
                 .collect()
         })
     }
@@ -460,7 +526,9 @@ impl Scopes {
 
     /// Bind a member row under its owner.
     pub fn declare_member(&mut self, owner: DefId, name: Symbol, member: Resolution) {
-        self.members.entry((owner, name)).or_insert(member);
+        if self.member(owner, name).is_none() {
+            self.members.insert((owner, name), member);
+        }
     }
 
     /// Bind an import in one file's scope.
@@ -539,9 +607,8 @@ impl Scopes {
                 _ => None,
             })
             .filter(|(_, _, module)| {
-                self.items
-                    .get(&self.namespace_of(*module))
-                    .is_some_and(|items| items.contains_key(&Ident::from_symbol(name)))
+                self.item(self.namespace_of(*module), Ident::from_symbol(name))
+                    .is_some()
             })
             .collect();
         modules.sort_unstable_by_key(|(site, alias, _)| (site.start, site.end, *alias));
@@ -778,10 +845,12 @@ impl Scopes {
 
     fn push_generic_scope(&mut self, scope: GenericScope) {
         let index = self.source_type_params.len();
+        if self.parameter_owner.get(&scope.owner).is_none() {
+            self.parameter_owner.insert(scope.owner, index);
+        }
         for name in scope.parameters.keys() {
             self.source_type_param_regions
-                .entry((scope.file, *name))
-                .or_default()
+                .extend_value((scope.file, *name))
                 .push(index);
         }
         self.source_type_params.push(scope);
@@ -792,7 +861,7 @@ impl Scopes {
     pub fn type_parameter_declarations(
         &self,
     ) -> impl Iterator<Item = (ModuleId, &Span, TypeParamId)> + '_ {
-        self.source_type_params.iter().flat_map(|scope| {
+        self.generic_scopes().flat_map(|scope| {
             scope
                 .written
                 .iter()
@@ -804,9 +873,14 @@ impl Scopes {
     #[must_use]
     pub fn declaration_parameters(&self, owner: DefId) -> Vec<crate::ParamHead> {
         let mut parameters: Vec<_> = self
-            .source_type_params
-            .iter()
-            .find(|scope| scope.owner == owner)
+            .owner_source(owner)
+            .into_iter()
+            .chain(std::iter::once(self))
+            .find_map(|s| {
+                s.parameter_owner
+                    .get(&owner)
+                    .map(|index| &s.source_type_params[*index])
+            })
             .into_iter()
             .flat_map(|scope| &scope.parameters)
             .filter(|(_, id)| id.index != u16::MAX)
@@ -823,7 +897,7 @@ impl Scopes {
     ) -> HashMap<DefId, (ModuleId, Vec<Span>, Vec<crate::ParamHead>)> {
         let mut facts: HashMap<DefId, (ModuleId, Vec<Span>, Vec<crate::ParamHead>)> =
             HashMap::new();
-        for scope in &self.source_type_params {
+        for scope in self.generic_scopes() {
             let entry = facts.entry(scope.owner).or_insert_with(|| {
                 (
                     scope.file,
@@ -845,13 +919,17 @@ impl Scopes {
         file: ModuleId,
         span: &Span,
     ) -> bool {
-        self.source_type_params.iter().any(|scope| {
-            Some(scope.owner) == parameter.declaration_owner()
-                && scope.file == file
-                && scope.span.start <= span.start
-                && span.end <= scope.span.end
-                && scope.parameters.values().any(|id| *id == parameter)
-        })
+        self.source(file)
+            .into_iter()
+            .chain(std::iter::once(self))
+            .flat_map(|s| s.source_type_params.iter())
+            .any(|scope| {
+                Some(scope.owner) == parameter.declaration_owner()
+                    && scope.file == file
+                    && scope.span.start <= span.start
+                    && span.end <= scope.span.end
+                    && scope.parameters.values().any(|id| *id == parameter)
+            })
     }
 
     /// Resolve a parameter inside its defining lexical region.
@@ -865,10 +943,16 @@ impl Scopes {
         if span.is_empty() {
             return None;
         }
-        self.source_type_param_regions
-            .get(&(file, name))?
-            .iter()
-            .map(|index| &self.source_type_params[*index])
+        self.source(file)
+            .into_iter()
+            .chain(std::iter::once(self))
+            .flat_map(|s| {
+                s.source_type_param_regions
+                    .get(&(file, name))
+                    .into_iter()
+                    .flatten()
+                    .map(|index| &s.source_type_params[*index])
+            })
             .filter(|scope| scope.span.start <= span.start && span.end <= scope.span.end)
             .filter_map(|scope| {
                 Some((
@@ -1089,15 +1173,9 @@ impl Scopes {
     ) -> Option<(Binding, Option<ImportSite>)> {
         let scope = self.files.get(&definition_module);
         let own = self.namespace_of(definition_module);
-        self.items
-            .get(&self.namespace_of(file))
-            .and_then(|items| items.get(&head))
-            .or_else(|| {
-                self.items
-                    .get(&own)
-                    .and_then(|items| items.get(&Ident::from_symbol(head.name)))
-            })
-            .map(|binding| (*binding, None))
+        self.item(self.namespace_of(file), head)
+            .or_else(|| self.item(own, Ident::from_symbol(head.name)))
+            .map(|binding| (binding, None))
             .or_else(|| {
                 scope
                     .filter(|file| !file.ambiguous.contains_key(&head.name))
@@ -1114,10 +1192,8 @@ impl Scopes {
     fn resolve_member(&self, current: Resolution, name: Symbol) -> Option<Resolution> {
         match current {
             Resolution::Module(module) => self
-                .items
-                .get(&self.namespace_of(module))
-                .and_then(|items| items.get(&Ident::from_symbol(name)))
-                .map(|binding| binding.resolution()),
+                .item(self.namespace_of(module), Ident::from_symbol(name))
+                .map(Binding::resolution),
             Resolution::Nominal(nominal) => self.member(nominal.declaration(), name),
             Resolution::Def(owner) | Resolution::Member(owner) => self.member(owner, name),
             Resolution::Param(_)
@@ -1129,7 +1205,10 @@ impl Scopes {
     }
 
     fn member(&self, owner: DefId, name: Symbol) -> Option<Resolution> {
-        self.members.get(&(owner, name)).copied()
+        self.members
+            .get(&(owner, name))
+            .or_else(|| self.owner_source(owner)?.members.get(&(owner, name)))
+            .copied()
     }
 }
 

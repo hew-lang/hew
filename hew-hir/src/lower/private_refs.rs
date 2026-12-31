@@ -84,6 +84,9 @@ fn close_private_fn_uses<'a>(
     mut reachable: HashSet<usize>,
     declaration_uses: &[(&SpanKey, &hew_types::DefId)],
 ) -> HashSet<usize> {
+    if private.is_empty() {
+        return reachable;
+    }
     // Omitted arguments are checked calls even though their provider does not
     // occur as an identifier in source. Seed the same declaration-use closure
     // from the checker's explicit provider targets.

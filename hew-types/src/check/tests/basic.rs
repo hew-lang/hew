@@ -863,6 +863,18 @@ fn builtin_payload_enum_comparison_typechecks_when_structurally_eligible() {
     );
 }
 
+fn checked_nominal(
+    defs: &crate::DefTable,
+    path: &str,
+    args: Vec<crate::ResolvedTy>,
+) -> crate::ResolvedTy {
+    let id = defs.lookup_path(path).expect("checked type declaration");
+    crate::ResolvedTy::named_user(
+        crate::NominalHead::new(crate::NominalId::of_declaration(id), path),
+        args,
+    )
+}
+
 #[test]
 fn record_with_bytes_field_eq_and_hash_are_accepted() {
     let output = check_source(
@@ -878,7 +890,8 @@ fn same(a: Packet, b: Packet) -> bool {
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     let facts = output
         .type_facts
-        .get(&crate::TypeInstanceKey(ResolvedTy::named_for_test(
+        .get(&crate::TypeInstanceKey(checked_nominal(
+            &output.defs,
             "Packet",
             vec![],
         )))
@@ -2563,7 +2576,7 @@ fn variants(left: Option<Result<Key, bytes>>, right: Option<Result<Key, bytes>>)
     let mut service = crate::TypeFactService::new(output.type_fact_context, output.type_facts);
     let selected = service
         .capability_plan(
-            &ResolvedTy::named_for_test("Key", vec![]),
+            &checked_nominal(&output.defs, "Key", vec![]),
             crate::ValueCapability::Eq,
         )
         .unwrap()
@@ -2678,7 +2691,7 @@ fn compare(left: Option<Key<bytes>>, right: Option<Key<bytes>>) -> bool {
         .lookup_path("Key::<impl Eq for Key<T>>::eq")
         .unwrap();
     let mut service = crate::TypeFactService::new(output.type_fact_context, output.type_facts);
-    let key = ResolvedTy::named_for_test("Key", vec![ResolvedTy::Bytes]);
+    let key = checked_nominal(&output.defs, "Key", vec![ResolvedTy::Bytes]);
     let selected = service
         .capability_plan(&key, crate::ValueCapability::Eq)
         .unwrap()
@@ -2829,7 +2842,7 @@ impl<T> {ordering} for Pair<{head}, T> {{
             (ResolvedTy::String, "string", "Ord"),
             (ResolvedTy::Bool, "bool", "PartialOrd"),
         ] {
-            let pair = ResolvedTy::named_for_test("Pair", vec![head, ResolvedTy::I64]);
+            let pair = checked_nominal(&output.defs, "Pair", vec![head, ResolvedTy::I64]);
             for (capability, owner, method) in [
                 (ValueCapability::Eq, "Eq", "eq"),
                 (ValueCapability::Hash, "Hash", "hash"),

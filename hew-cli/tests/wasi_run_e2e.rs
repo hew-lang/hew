@@ -1,5 +1,6 @@
 mod support;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -553,86 +554,90 @@ fn main() {
 /// Signed division and remainder of the minimum by -1 trap with
 /// `SignedMinDivNegOne` at every width, optimization level and target, while
 /// the neighbouring operations stay representable. The sandbox VM checks the
-/// same sources against native in `hew-wasm`'s parity suite.
+/// same source against native in `hew-wasm`'s parity suite.
 #[test]
 fn signed_min_div_neg_one_traps_on_native_and_wasi() {
-    const NEIGHBOURS: &str = "-128 0 127 0 -64 0\n-32768 0 32767 0 -16384 0\n\
-        -2147483648 0 2147483647 0 -1073741824 0\n\
-        -9223372036854775808 0 9223372036854775807 0 -4611686018427387904 0\n";
     require_codegen();
     require_wasi_runner();
     let output_dir = tempdir();
-    let fixtures = repo_root().join("hew-wasm/tests/fixtures/signed_min_div");
-    let mut cases = vec![("neighbours", NEIGHBOURS, 0, "")];
-    for name in [
-        "div_i8",
-        "div_i16",
-        "div_i32",
-        "div_i64",
-        "rem_i8",
-        "rem_i16",
-        "rem_i32",
-        "rem_i64",
-        "assign_div_i32",
-        "assign_rem_i16",
-    ] {
-        cases.push((
-            name,
-            "start\n",
-            1,
-            "hew: failure: SignedMinDivNegOne (203) at ",
-        ));
-    }
-    for (name, stdout, exit, stderr) in cases {
-        let source = fixtures.join(name).with_extension("hew");
-        for level in ["0", "2"] {
-            for target in ["native", "wasm32-wasi"] {
-                let label = format!("{name} {target} O{level}");
-                let extension = if target == "native" {
-                    std::env::consts::EXE_SUFFIX
-                } else {
-                    ".wasm"
-                };
-                let binary = output_dir
-                    .path()
-                    .join(format!("{name}-{target}-{level}{extension}"));
-                let mut build = support::hew_command();
-                build.current_dir(repo_root()).args([
-                    "build",
-                    source.to_str().expect("source path"),
-                    "--opt-level",
-                    level,
-                    "-o",
-                    binary.to_str().expect("binary path"),
-                ]);
-                if target != "native" {
-                    build.args(["--target", target]);
-                }
-                let compiled = support::run_bounded_command(build, format!("build {label}"));
-                support::assert_success(&compiled, &format!("build {label}"));
-                let run = if target == "native" {
-                    Command::new(&binary)
-                } else {
-                    let mut command = support::wasmtime::run_command().expect("WASI runner");
-                    command.arg(&binary);
-                    command
-                };
-                let output = support::run_bounded_command(run, format!("run {label}"));
-                assert_eq!(String::from_utf8_lossy(&output.stdout), stdout, "{label}");
-                let actual = String::from_utf8_lossy(&output.stderr);
-                if stderr.is_empty() {
-                    assert_eq!(actual, "", "{label}");
-                } else {
-                    // One fault line naming the trapping operation's site.
-                    assert!(
-                        actual.starts_with(stderr)
-                            && actual.contains(&format!("{name}.hew:"))
-                            && actual.lines().count() == 1,
-                        "{label}: {actual}"
-                    );
-                }
-                assert_eq!(output.status.code(), Some(exit), "{label}");
+    let source = repo_root().join("hew-wasm/tests/fixtures/signed_min_div/every_width.hew");
+    let mut expected = String::from(
+        "-128 0 127 0 -64 0\n-32768 0 32767 0 -16384 0\n\
+         -2147483648 0 2147483647 0 -1073741824 0\n\
+         -9223372036854775808 0 9223372036854775807 0 -4611686018427387904 0\n",
+    );
+    let operations = [
+        ("div_i8", "a / b"),
+        ("div_i16", "a / b"),
+        ("div_i32", "a / b"),
+        ("div_i64", "a / b"),
+        ("rem_i8", "a % b"),
+        ("rem_i16", "a % b"),
+        ("rem_i32", "a % b"),
+        ("rem_i64", "a % b"),
+        ("assign_div_i32", "a /= b"),
+        ("assign_rem_i16", "a %= b"),
+    ];
+    let text = fs::read_to_string(&source).expect("read the source");
+    let sites: Vec<_> = operations
+        .iter()
+        .map(|(name, operation)| {
+            writeln!(expected, "{name} failed").expect("writing to a String cannot fail");
+            let handler = text
+                .find(&format!("receive fn {name}()"))
+                .expect("a handler for the operation");
+            let at = handler + text[handler..].find(operation).expect("the operation");
+            1 + text[..at].matches('\n').count()
+        })
+        .collect();
+    for level in ["0", "2"] {
+        for target in ["native", "wasm32-wasi"] {
+            let label = format!("{target} O{level}");
+            let extension = if target == "native" {
+                std::env::consts::EXE_SUFFIX
+            } else {
+                ".wasm"
+            };
+            let binary = output_dir
+                .path()
+                .join(format!("{target}-{level}{extension}"));
+            let mut build = support::hew_command();
+            build.current_dir(repo_root()).args([
+                "build",
+                source.to_str().expect("source path"),
+                "--opt-level",
+                level,
+                "-o",
+                binary.to_str().expect("binary path"),
+            ]);
+            if target != "native" {
+                build.args(["--target", target]);
             }
+            let compiled = support::run_bounded_command(build, format!("build {label}"));
+            support::assert_success(&compiled, &format!("build {label}"));
+            let run = if target == "native" {
+                Command::new(&binary)
+            } else {
+                let mut command = support::wasmtime::run_command().expect("WASI runner");
+                command.arg(&binary);
+                command
+            };
+            let output = support::run_bounded_command(run, format!("run {label}"));
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{label}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let failures: Vec<_> = stderr
+                .lines()
+                .filter(|line| line.starts_with("hew: failure:"))
+                .collect();
+            assert_eq!(failures.len(), sites.len(), "{label}: {stderr}");
+            for ((name, _), (line, failure)) in operations.iter().zip(sites.iter().zip(failures)) {
+                assert!(
+                    failure.starts_with("hew: failure: SignedMinDivNegOne (203) at ")
+                        && failure.contains(&format!("every_width.hew:{line}:")),
+                    "{name} {label}: {failure}"
+                );
+            }
+            assert_eq!(output.status.code(), Some(1), "{label}");
         }
     }
 }
@@ -1209,11 +1214,12 @@ fn build_wasi_case(
     if engine == WasiEngine::Host {
         build.arg("--link=dynamic");
     }
-    let timeout = support::command_timeout(&build);
-    match batch
-        .run(&build, timeout)
-        .expect("answer from the compiler")
-    {
+    build_in_batch(batch, &build, label);
+}
+
+fn build_in_batch(batch: &CompilerBatch, build: &Command, label: &str) {
+    let timeout = support::command_timeout(build);
+    match batch.run(build, timeout).expect("answer from the compiler") {
         Ended::Completed(output) => {
             support::assert_success(&output, &format!("build {label}"));
         }

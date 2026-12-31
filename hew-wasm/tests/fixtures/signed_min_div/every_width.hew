@@ -1,0 +1,137 @@
+// The signed minimum divided by -1 at every width, as an operator and as a
+// compound assignment. Each one ends its own actor and names its own line.
+// The divisions beside it are representable and stay on the normal path.
+actor Divider {
+    receive fn div_i8() {
+        let a: i8 = (-128);
+        let b: i8 = -1;
+        println(a / b);
+    }
+
+    receive fn div_i16() {
+        let a: i16 = (-32768);
+        let b: i16 = -1;
+        println(a / b);
+    }
+
+    receive fn div_i32() {
+        let a: i32 = (-2147483648);
+        let b: i32 = -1;
+        println(a / b);
+    }
+
+    receive fn div_i64() {
+        let a: i64 = (-9223372036854775808);
+        let b: i64 = -1;
+        println(a / b);
+    }
+
+    receive fn rem_i8() {
+        let a: i8 = (-128);
+        let b: i8 = -1;
+        println(a % b);
+    }
+
+    receive fn rem_i16() {
+        let a: i16 = (-32768);
+        let b: i16 = -1;
+        println(a % b);
+    }
+
+    receive fn rem_i32() {
+        let a: i32 = (-2147483648);
+        let b: i32 = -1;
+        println(a % b);
+    }
+
+    receive fn rem_i64() {
+        let a: i64 = (-9223372036854775808);
+        let b: i64 = -1;
+        println(a % b);
+    }
+
+    receive fn assign_div_i32() {
+        var a: i32 = (-2147483648);
+        let b: i32 = -1;
+        a /= b;
+        println(a);
+    }
+
+    receive fn assign_rem_i16() {
+        var a: i16 = (-32768);
+        let b: i16 = -1;
+        a %= b;
+        println(a);
+    }
+}
+
+fn neighbours() {
+    let a8: i8 = (-128);
+    let b8: i8 = (-127);
+    let one8: i8 = 1;
+    let two8: i8 = 2;
+    let neg8: i8 = -1;
+    println(f"{a8 / one8} {a8 % one8} {b8 / neg8} {b8 % neg8} {a8 / two8} {a8 % two8}");
+    let a16: i16 = (-32768);
+    let b16: i16 = (-32767);
+    let one16: i16 = 1;
+    let two16: i16 = 2;
+    let neg16: i16 = -1;
+    println(f"{a16 / one16} {a16 % one16} {b16 / neg16} {b16 % neg16} {a16 / two16} {a16 % two16}");
+    let a32: i32 = (-2147483648);
+    let b32: i32 = (-2147483647);
+    let one32: i32 = 1;
+    let two32: i32 = 2;
+    let neg32: i32 = -1;
+    println(f"{a32 / one32} {a32 % one32} {b32 / neg32} {b32 % neg32} {a32 / two32} {a32 % two32}");
+    let a64: i64 = (-9223372036854775808);
+    let b64: i64 = (-9223372036854775807);
+    let one64: i64 = 1;
+    let two64: i64 = 2;
+    let neg64: i64 = -1;
+    println(f"{a64 / one64} {a64 % one64} {b64 / neg64} {b64 % neg64} {a64 / two64} {a64 % two64}");
+}
+
+fn main() {
+    neighbours();
+    match (spawn Divider).div_i8() {
+        .Ok(_) => println("div_i8 returned"),
+        .Err(_) => println("div_i8 failed"),
+    }
+    match (spawn Divider).div_i16() {
+        .Ok(_) => println("div_i16 returned"),
+        .Err(_) => println("div_i16 failed"),
+    }
+    match (spawn Divider).div_i32() {
+        .Ok(_) => println("div_i32 returned"),
+        .Err(_) => println("div_i32 failed"),
+    }
+    match (spawn Divider).div_i64() {
+        .Ok(_) => println("div_i64 returned"),
+        .Err(_) => println("div_i64 failed"),
+    }
+    match (spawn Divider).rem_i8() {
+        .Ok(_) => println("rem_i8 returned"),
+        .Err(_) => println("rem_i8 failed"),
+    }
+    match (spawn Divider).rem_i16() {
+        .Ok(_) => println("rem_i16 returned"),
+        .Err(_) => println("rem_i16 failed"),
+    }
+    match (spawn Divider).rem_i32() {
+        .Ok(_) => println("rem_i32 returned"),
+        .Err(_) => println("rem_i32 failed"),
+    }
+    match (spawn Divider).rem_i64() {
+        .Ok(_) => println("rem_i64 returned"),
+        .Err(_) => println("rem_i64 failed"),
+    }
+    match (spawn Divider).assign_div_i32() {
+        .Ok(_) => println("assign_div_i32 returned"),
+        .Err(_) => println("assign_div_i32 failed"),
+    }
+    match (spawn Divider).assign_rem_i16() {
+        .Ok(_) => println("assign_rem_i16 returned"),
+        .Err(_) => println("assign_rem_i16 failed"),
+    }
+}

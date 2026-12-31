@@ -1059,7 +1059,7 @@ WASM_HOST_NODE ?= node
 BROWSER_COMPILER_DIR = $(CARGO_TARGET_ROOT)/browser-compiler
 .PHONY: browser-compiler browser-compiler-test browser-compiler-cases
 browser-compiler: ## Build: compile the opt-in browser compiler and its web bindings
-	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --no-opt --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
+	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
 	cp hew-browser-compiler/package.json hew-browser-compiler/README.md "$(BROWSER_COMPILER_DIR)/"
 
 .PHONY: browser-compiler-host-test

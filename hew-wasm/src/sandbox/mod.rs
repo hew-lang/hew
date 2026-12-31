@@ -9,10 +9,7 @@ mod project;
 pub mod sir_emit;
 pub use project::{compile_project_to_sandbox_bytecode, ProjectCompileOutput};
 
-/// The shipped standard-library sources, as `("std/<relative path>", source)`.
-mod std_sources {
-    include!(concat!(env!("OUT_DIR"), "/std_sources.rs"));
-}
+pub use crate::embedded_standard_library;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,29 +45,10 @@ pub use sir_emit::Package as SandboxBytecodePackageV1;
 /// Names the editor buffer in frontend diagnostics and anchors its imports.
 const SANDBOX_BUFFER_LABEL: &str = "playground.hew";
 
-/// The standard library as a document set.
-///
-/// Import resolution builds candidate paths relative to the buffer and reads
-/// them through this set before the filesystem, so the browser resolves the
-/// shipped sources it has no filesystem to read. Filesystem-backed hosts use
-/// their selected source roots directly, without mixing embedded modules into
-/// that standard library.
-///
-/// The working-directory spelling is the one recorded, because it is the
-/// candidate both shapes reach: the buffer's own import tries it after its
-/// relative form, and a standard-library module importing a sibling tries it
-/// after a form relative to that module's own directory. Recording both
-/// spellings would make every import ambiguous, since a candidate the
-/// filesystem cannot canonicalize stays the distinct path it was written as.
-#[must_use]
-pub fn embedded_standard_library() -> &'static [(&'static str, &'static str)] {
-    std_sources::STD_SOURCES
-}
-
 /// The paths of [`embedded_standard_library`], as resolution spells them.
 #[must_use]
 pub fn embedded_standard_library_paths() -> Vec<&'static str> {
-    std_sources::STD_SOURCES
+    embedded_standard_library()
         .iter()
         .map(|(path, _)| *path)
         .collect()

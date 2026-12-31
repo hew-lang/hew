@@ -12,17 +12,6 @@ the process-global socket table.
 
 #### Standard library API
 
-**`std.net.quic.new_client()` verifies server certificates by default.**
-Client endpoints created by `quic.new_client()` now validate server
-certificates against the bundled Mozilla root store instead of disabling TLS
-verification. If you connect to a server using a private CA or a self-signed
-development certificate (such as one paired with `quic.new_server_with_tls`),
-pass the trusted CA PEM bundle explicitly:
-
-```hew
-let ep = quic.new_client_with_ca(ca_pem).expect("create QUIC client");
-```
-
 **`std.net.ipnet.is_private()` and `is_loopback()` classify IPv6 and
 IPv4-mapped IPv6 ranges.** `is_private()` now returns `true` for IPv4
 link-local (`169.254.0.0/16`), IPv6 unique local (`fc00::/7`), IPv6 link-local

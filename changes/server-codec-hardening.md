@@ -7,5 +7,4 @@
 ### Fixed
 
 - Reject empty gzip input (`&[]`) as `CorruptInput` in `gzip_decompress` instead of silently returning empty bytes.
-- Replace recursive TOML, YAML, and JSON tree walks and value drops in `hew-codec` and `hew-std` with iterative traversals and a TOML stringify depth guard.
 - Return null fail-closed from `hew_ser_finish_raw` when payload buffer allocation fails.

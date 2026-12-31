@@ -55,7 +55,7 @@ test("sliceByteVector and BytesConcat charge allocation budget before allocating
   );
 });
 
-test("hew_regex_find_all, split, pushDeque, and proto setters charge global allocation budget", () => {
+test("hew_regex_find_all, split, and proto setters charge global allocation budget", () => {
   const findAll = resolveExtern({ symbol: "hew_regex_find_all" });
   assert.equal(findAll.kind, "ordinary");
   const fakeRegex = {
@@ -80,17 +80,6 @@ test("hew_regex_find_all, split, pushDeque, and proto setters charge global allo
     () =>
       withBudget(64, () => {
         splitShim.shim({}, [text, stringValue("")]);
-      }),
-    (err) => err.status === "budget_exhausted",
-  );
-
-  const dequePush = resolveRuntime({ family: "DequePushBack" }, []);
-  assert.equal(dequePush.kind, "ordinary");
-  const deque = { kind: "deque", items: new Map(), front: 0, capacity: 0, closed: false };
-  assert.throws(
-    () =>
-      withBudget(16, () => {
-        dequePush.shim({}, [deque, { kind: "i64", value: 1n }]);
       }),
     (err) => err.status === "budget_exhausted",
   );
@@ -147,11 +136,11 @@ test("hew_env_set charges allocation budget and enforces key/value caps", () => 
 });
 
 test("unbridged encoding operations charge allocation budget", () => {
-  const root = executeEncoding({}, "Json", "ObjectNew", []);
-  const big = executeEncoding({}, "Json", "FromString", [
+  const root = executeEncoding({}, "ObjectNew", []);
+  const big = executeEncoding({}, "FromString", [
     stringValue("z".repeat(512)),
   ]);
-  executeEncoding({}, "Json", "ObjectSet", [root, stringValue("big"), big]);
+  executeEncoding({}, "ObjectSet", [root, stringValue("big"), big]);
 
   assert.throws(
     () =>
@@ -163,14 +152,14 @@ test("unbridged encoding operations charge allocation budget", () => {
   assert.throws(
     () =>
       withBudget(64, () => {
-        executeEncoding({}, "Json", "GetField", [root, stringValue("big")]);
+        executeEncoding({}, "GetField", [root, stringValue("big")]);
       }),
     (err) => err.status === "budget_exhausted",
   );
   assert.throws(
     () =>
       withBudget(16, () => {
-        executeEncoding({}, "Json", "ObjectKeys", [root]);
+        executeEncoding({}, "ObjectKeys", [root]);
       }),
     (err) => err.status === "budget_exhausted",
   );

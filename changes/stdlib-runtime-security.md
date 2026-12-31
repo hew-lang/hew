@@ -1,19 +1,11 @@
 ### Changed (breaking)
 
-- **`std.net.quic.new_client()` verifies server certificates by default.**
-  Client endpoints created with `quic.new_client()` now verify server
-  certificates against the bundled Mozilla root store instead of skipping TLS
-  verification. Use `quic.new_client_with_ca(ca_pem)` for self-signed or
-  private CA servers.
 - **`std.net.broadcast_except` and `hew_tcp_broadcast_except` removed.**
   Removed the process-global TCP broadcast helper that wrote synchronously to
   every open TCP socket across actors.
 
 ### Security
 
-- **`std.net.quic.new_client()` default TLS verification.** Removed the
-  permissive `NoVerifier` default from `quic.new_client()` so QUIC clients
-  verify server certificates and handshake signatures by default.
 - **`hew_dist_inject_swim_gossip` gated behind `HEW_DIST_TEST_PROBE=1`.**
   The distributed test probe now fails closed (`-1`) unless explicitly armed
   by the test harness, matching the other mutating distributed probes.
@@ -31,9 +23,9 @@
 - **`std.text.template` recursion depth limit.** Added a maximum nesting depth
   (`64`) for `{{if}}` and `{{range}}` blocks, returning
   `TemplateError.MaxDepthExceeded` instead of overflowing the stack.
-- **`std.log` field-key sanitization and narrowing bounds checks.** `log.field*`
-  builders sanitize whitespace, `=`, quotes, and control characters in keys,
-  and `set_level`/`set_format` clamp `i64` values before narrowing to `i32`.
+- **`std.log` field-key sanitization.** `log.field` sanitizes whitespace, `=`,
+  quotes, and control characters in keys so structured fields cannot inject
+  extra fields or break the wire format.
 - **`hew live` reload control peer verification.** `hew_reload_start` now
   verifies control socket ownership/permissions and kernel peer credentials
   (`SO_PEERCRED` / `getpeereid`) before accepting `dlopen` patch paths.
@@ -43,9 +35,9 @@
 - **`std.net.quic` non-blocking endpoint close.** `hew_quic_endpoint_close`
   initiates QUIC endpoint closure and releases resources without blocking on
   `wait_idle().await`.
-- **`std.text.template` `Ctx.set_*` overwrite bug.** Setting an existing
-  scalar or list key on `Ctx` now replaces the previous value instead of
-  leaving the first value shadowed in place.
+- **`std.text.template` `Ctx.set` / `Ctx.set_list` overwrite bug.** Setting an
+  existing scalar or list key on `Ctx` now replaces the previous value instead
+  of leaving the first value shadowed in place.
 - **`std.crypto.encrypt` allocation-error reporting and open-error clearing.**
   `hew_encrypt_try_seal_base64_hew` and `hew_encrypt_try_open_hew` now use
   fallible managed-string allocation so `CryptoError.AllocationFailure` is

@@ -212,7 +212,7 @@ group.
   public internet.
 - **`std.net.tls`, `std.net.quic` and the HTTP client** verify server
   certificates against the Web PKI roots and the hostname. Use
-  `quic.new_client_with_ca(ca_pem)` for private CAs or self-signed
+  `quic.new_client(.Pem(ca_pem))` for private CAs or self-signed
   development servers.
 - **The `hew eval` prompt** is a local development tool. Its worker runs prepared
   native code in the same trust domain as the user, and only the worker it

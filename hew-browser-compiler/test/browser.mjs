@@ -23,7 +23,8 @@ async function checkNode(c, bytes) {
     resourceLimits: { stackSizeMb: 256 },
   });
   try {
-    const output = [];
+    const output = [],
+      errors = [];
     const { result } = runInWorker(
       worker,
       {
@@ -33,14 +34,15 @@ async function checkNode(c, bytes) {
         args: c.args,
         timeLimitMs: c.timeLimitMs,
       },
-      { stdout: (b) => output.push(b) },
+      { stdout: (b) => output.push(b), stderr: (b) => errors.push(b) },
     );
     const r = await result;
     return (
       r.status === "exited" &&
       !r.error &&
       r.exitCode === c.exit &&
-      Buffer.concat(output).toString() === c.stdout
+      Buffer.concat(output).toString() === c.stdout &&
+      (c.stderr == null || Buffer.concat(errors).toString() === c.stderr)
     );
   } finally {
     await worker.terminate();
@@ -119,8 +121,11 @@ try {
           if (!WebAssembly.validate(bytes)) await WebAssembly.compile(bytes);
           const program = await WebAssembly.compile(bytes);
           stage = "run";
-          const out = new TextDecoder(),
-            err = new TextDecoder();
+          const out = new TextDecoder("utf-8", {
+              fatal: true,
+              ignoreBOM: true,
+            }),
+            err = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
           const files = Object.fromEntries(
             Object.entries(c.files ?? {}).map(([key, b]) => [
               key,
@@ -155,9 +160,9 @@ try {
             !r.error &&
             exit === c.exit &&
             stdout === c.stdout &&
+            (c.stderr == null || stderr === c.stderr) &&
             (c.id !== "overflow" || stderr.includes("IntegerOverflow (201)"));
-          if (r.error === "StackOverflow (215)")
-            window.stackBytes = bytes;
+          if (r.error === "StackOverflow (215)") window.stackBytes = bytes;
           return {
             id: c.id,
             ok,
@@ -186,13 +191,22 @@ try {
   for (const [index, c] of cases.entries()) {
     if (index > 0 && index % 50 === 0) await init();
     const r = await page.evaluate((c) => window.testCase(c), c);
+    // Recursive cleanup can have exactly the same output as ordinary
+    // StackOverflow. Keep the host marker visible even then. Require a
+    // complete LLVM transcript and an independent run of these bytes.
+    const sameReport =
+      c.exit === 1 &&
+      c.stderr === "hew: failure: StackOverflow (215)\n" &&
+      r.stderr === c.stderr &&
+      r.stdout === c.stdout;
     if (
       !r.ok &&
-      limited.has(r.id) &&
+      (limited.has(r.id) || sameReport) &&
       r.exit === 1 &&
       r.error === "StackOverflow (215)" &&
       r.stderr.endsWith("hew: failure: StackOverflow (215)\n")
     ) {
+      r.sameReport = sameReport;
       r.nodeMatch = await checkNode(
         c,
         await page.evaluate(() => Array.from(window.stackBytes)),

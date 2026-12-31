@@ -118,6 +118,18 @@ pub fn format_source(source: &str, program: &Program) -> String {
     format_source_with_tokens(source, program, &tokens, crlf)
 }
 
+/// Which commas between a list's brackets separate its items. Those inside
+/// nested brackets never do.
+enum ListCommas<T> {
+    Every,
+    /// Type and parameter lists, where `<` always opens type arguments.
+    OutsideAngles,
+    /// Expression lists, where only the parser can tell the type arguments of
+    /// `f<A, B>()` from the comparisons `a < b, c > d`. Gives the span of an
+    /// item's expression.
+    OutsideExprs(fn(&T) -> &Span),
+}
+
 fn is_doc_comment(token: &hew_lexer::Token<'_>) -> bool {
     matches!(
         token,
@@ -631,7 +643,7 @@ impl<'a> Formatter<'a> {
     /// Write `open`, the items separated by commas, then `close`. When the
     /// source list between the bracket tokens `bounds` breaks across lines,
     /// keep one item per line. Nested groups lay out their own line breaks;
-    /// `angles` counts `<…>` as nesting (type lists). The
+    /// `commas` tells the list's own commas from those inside its items. The
     /// broken layout ends the last item with a comma when `last_comma`.
     #[expect(
         clippy::too_many_arguments,
@@ -643,13 +655,13 @@ impl<'a> Formatter<'a> {
         close: &str,
         items: &[T],
         bounds: Option<(usize, usize)>,
-        angles: bool,
+        commas: &ListCommas<T>,
         last_comma: bool,
         mut fmt_item: impl FnMut(&mut Self, &T),
     ) {
         let layout = bounds.and_then(|(open_token, close_token)| {
             let multiline = self.list_has_line_break(open_token, close_token);
-            let starts = self.list_item_starts(open_token, close_token, angles);
+            let starts = self.list_item_starts(open_token, close_token, items, commas);
             (multiline && starts.len() == items.len()).then_some((starts, open_token, close_token))
         });
         let Some((starts, open_token, close_token)) = layout else {
@@ -730,17 +742,24 @@ impl<'a> Formatter<'a> {
     }
 
     /// Start of each comma-separated item between the bracket tokens `open`
-    /// and `close`, skipping nested brackets, lambda parameter lists and,
-    /// with `angles`, type argument lists. A trailing comma adds no item.
-    fn list_item_starts(&self, open: usize, close: usize, angles: bool) -> Vec<usize> {
+    /// and `close`, skipping nested brackets, lambda parameter lists and type
+    /// argument lists. A trailing comma adds no item.
+    fn list_item_starts<T>(
+        &self,
+        open: usize,
+        close: usize,
+        items: &[T],
+        commas: &ListCommas<T>,
+    ) -> Vec<usize> {
+        let angles = matches!(commas, ListCommas::OutsideAngles);
         let mut starts = Vec::new();
         let mut index = open + 1;
         let mut at_item_start = true;
         let mut angle_depth = 0usize;
         while index < close {
-            let token = &self.tokens[index].0;
+            let (token, span) = &self.tokens[index];
             if at_item_start {
-                starts.push(self.tokens[index].1.start);
+                starts.push(span.start);
                 at_item_start = false;
                 // A lambda's `|a, b|` parameters hold commas of their own.
                 let mut lambda = index;
@@ -757,7 +776,15 @@ impl<'a> Formatter<'a> {
                 }
             }
             match token {
-                hew_lexer::Token::Comma if angle_depth == 0 => at_item_start = true,
+                hew_lexer::Token::Comma if angle_depth == 0 => {
+                    at_item_start = match commas {
+                        ListCommas::OutsideExprs(expr) => items
+                            .get(starts.len() - 1)
+                            .map(expr)
+                            .is_none_or(|own| span.start < own.start || own.end <= span.end),
+                        ListCommas::Every | ListCommas::OutsideAngles => true,
+                    }
+                }
                 hew_lexer::Token::Less if angles => angle_depth += 1,
                 hew_lexer::Token::Greater if angles && angle_depth > 0 => angle_depth -= 1,
                 hew_lexer::Token::GreaterGreater if angles => {
@@ -857,63 +884,115 @@ impl<'a> Formatter<'a> {
                 f.write_field_init(*name, *label, value);
             };
         let Some(base) = base else {
-            self.delimited_list(" { ", " }", &fields, bounds, false, true, write_field);
+            self.delimited_list(
+                " { ",
+                " }",
+                &fields,
+                bounds,
+                &ListCommas::OutsideExprs(|((_, value), _)| &value.1),
+                true,
+                write_field,
+            );
             return;
         };
-        let dots = self.record_base_dots(&base.1);
-        // A base written after the fields moves first, unless a comment sits
-        // just before its `..`: moving it would carry the comment past the
-        // fields, so the base keeps its written place.
-        if let Some((false, dots)) = dots {
-            if self.has_comment_before(dots) && !fields.is_empty() {
-                self.write(" { ");
-                self.comma_sep(&fields, write_field);
-                self.write(", ");
-                self.flush_inline_comments(dots);
-                self.format_spread(base);
-                let after = self.token_at_or_after(base.1.end);
-                if matches!(self.tokens.get(after), Some((hew_lexer::Token::Comma, _))) {
-                    self.write(",");
-                }
-                self.flush_comments_before_token_after(base.1.end);
-                self.trim_trailing_spaces();
-                self.write(" }");
-                return;
-            }
-        }
-        self.write(" {");
-        match dots {
+        let Some((false, dots)) = self.record_base_dots(&base.1) else {
             // Comments between the `{` and a leading base stay before its `..`.
-            Some((true, dots)) => {
+            self.write(" {");
+            if let Some((_, dots)) = self.record_base_dots(&base.1) {
                 self.flush_inline_comments(dots);
-                self.write_base_space();
-                self.format_spread(base);
-                self.flush_comments_before_token_after(base.1.end);
             }
-            Some((false, dots)) => {
-                self.write_base_space();
-                self.format_hoisted_base(base, dots);
+            self.write_base_space();
+            self.format_spread(base);
+            self.flush_comments_before_token_after(base.1.end);
+            if !fields.is_empty() {
+                self.trim_trailing_spaces();
+                self.write(", ");
             }
-            None => {
-                self.write_base_space();
-                self.format_spread(base);
-                self.flush_comments_before_token_after(base.1.end);
+            self.comma_sep(&fields, write_field);
+            self.close_record_literal();
+            return;
+        };
+        let split = fields
+            .iter()
+            .position(|(_, label)| label.is_some_and(|label| label.span.start > dots))
+            .unwrap_or(fields.len());
+        let (before, after) = fields.split_at(split);
+        let next = self.token_after_record_base(base);
+        let comma = self
+            .tokens
+            .get(next)
+            .filter(|(token, _)| matches!(token, hew_lexer::Token::Comma))
+            .map(|(_, span)| span.clone());
+        let past_base = comma
+            .as_ref()
+            .or_else(|| {
+                self.tokens
+                    .get(next.saturating_sub(1))
+                    .map(|(_, span)| span)
+            })
+            .map_or(base.1.end, |span| span.end);
+        // A base written after a field moves first, unless a comment sits
+        // beside it: moving the base would part the two.
+        let has_own_comment = self.has_comment_before(dots)
+            || (comma.is_some()
+                && self
+                    .tokens
+                    .get(next + 1)
+                    .is_some_and(|(_, span)| self.has_comment_before(span.start)));
+        if has_own_comment {
+            self.write(" { ");
+            self.comma_sep(before, write_field);
+            self.write(", ");
+            self.flush_inline_comments(dots);
+            self.format_spread(base);
+            if comma.is_some() {
+                self.write(",");
             }
-        }
-        if !fields.is_empty() {
+            if !after.is_empty() {
+                self.write(" ");
+                self.comma_sep(after, write_field);
+            }
+        } else {
+            self.write(" {");
+            self.write_base_space();
+            self.format_hoisted_base(base, dots);
             self.trim_trailing_spaces();
             self.write(", ");
+            self.comma_sep(before, write_field);
+            if after.is_empty() {
+                // Comments after the last field stay after it.
+                self.flush_inline_comments(dots);
+                self.trim_trailing_spaces();
+                self.prev_source_pos = past_base;
+            } else {
+                self.write_token(", ", |t| matches!(t, hew_lexer::Token::Comma));
+                self.prev_source_pos = past_base;
+                self.comma_sep(after, write_field);
+            }
         }
-        self.comma_sep(&fields, write_field);
-        // Comments after the last field and before a hoisted base's `..`
-        // stay after the fields.
-        if let Some((false, dots)) = dots {
-            self.flush_inline_comments(dots);
+        self.close_record_literal();
+    }
+
+    /// Write a record literal's `}`, which starts its line after a line comment.
+    fn close_record_literal(&mut self) {
+        self.flush_before_next_token(|t| matches!(t, hew_lexer::Token::RightBrace));
+        if !self.output.trim_end_matches(' ').ends_with('\n') {
             self.trim_trailing_spaces();
+            self.write(" ");
         }
-        // After a line comment the `}` starts its continuation line.
-        let line_start = self.output.trim_end_matches(' ').ends_with('\n');
-        self.write(if line_start { "}" } else { " }" });
+        self.write("}");
+    }
+
+    /// The index of the token after a record base and its parentheses.
+    fn token_after_record_base(&self, base: &Spanned<Expr>) -> usize {
+        let mut index = self.token_at_or_after(base.1.end);
+        while matches!(
+            self.tokens.get(index),
+            Some((hew_lexer::Token::RightParen, _))
+        ) {
+            index += 1;
+        }
+        index
     }
 
     /// Write `..value`: a record base or an array spread.
@@ -946,7 +1025,7 @@ impl<'a> Formatter<'a> {
     fn format_hoisted_base(&mut self, base: &Spanned<Expr>, dots: usize) {
         let end = self
             .tokens
-            .get(self.token_at_or_after(base.1.end))
+            .get(self.token_after_record_base(base))
             .map_or(self.source.len(), |(_, span)| span.start);
         let low = self
             .comments
@@ -1676,7 +1755,7 @@ impl<'a> Formatter<'a> {
                             close,
                             names,
                             bounds,
-                            false,
+                            &ListCommas::Every,
                             decl.selection_trailing_comma,
                             |f, n| {
                                 f.write_ident(n.name);
@@ -2841,17 +2920,7 @@ impl<'a> Formatter<'a> {
                     _ => None,
                 };
                 if let Some((fields, labels, base)) = payload {
-                    self.write(" { ");
-                    // The base comes first, so the fields that override it read
-                    // after the value they override (D488).
-                    if let Some(base) = base {
-                        self.format_spread(base);
-                        if !fields.is_empty() {
-                            self.write(", ");
-                        }
-                    }
-                    self.write_field_inits(fields, labels);
-                    self.write(" }");
+                    self.format_record_literal_body(fields, labels, base, None);
                 } else {
                     self.write(" { ");
                     self.format_expr(&(body_expr.clone(), transition.body.1.clone()));
@@ -3250,7 +3319,7 @@ impl<'a> Formatter<'a> {
                 ")",
                 &decl.params,
                 Some(bounds),
-                true,
+                &ListCommas::OutsideAngles,
                 true,
                 Self::format_param,
             );
@@ -3776,7 +3845,7 @@ impl<'a> Formatter<'a> {
             "]",
             &qualifiers,
             Some((open, close)),
-            false,
+            &ListCommas::Every,
             true,
             |f, word| f.write(word),
         );
@@ -3804,7 +3873,15 @@ impl<'a> Formatter<'a> {
     ) {
         self.format_opt_type_params(type_params);
         let bounds = self.params_list(from);
-        self.delimited_list("(", ")", params, bounds, true, true, Self::format_param);
+        self.delimited_list(
+            "(",
+            ")",
+            params,
+            bounds,
+            &ListCommas::OutsideAngles,
+            true,
+            Self::format_param,
+        );
         if let Some(ret) = return_type {
             if let Some(error) = Self::unit_fallible_error(&ret.0) {
                 self.write(" fails ");
@@ -5163,17 +5240,33 @@ impl<'a> Formatter<'a> {
             }
             Expr::Tuple(elems) => {
                 let bounds = self.trailing_list(&expr.1, ")");
-                self.delimited_list("(", ")", elems, bounds, false, true, Formatter::format_expr);
+                self.delimited_list(
+                    "(",
+                    ")",
+                    elems,
+                    bounds,
+                    &ListCommas::OutsideExprs(|e| &e.1),
+                    true,
+                    Formatter::format_expr,
+                );
             }
             Expr::Array(elements) => {
                 let bounds = self.trailing_list(&expr.1, "]");
-                self.delimited_list("[", "]", elements, bounds, false, true, |f, element| {
-                    if element.is_spread() {
-                        f.format_spread(element.expr());
-                    } else {
-                        f.format_expr(element.expr());
-                    }
-                });
+                self.delimited_list(
+                    "[",
+                    "]",
+                    elements,
+                    bounds,
+                    &ListCommas::OutsideExprs(|e| &e.expr().1),
+                    true,
+                    |f, element| {
+                        if element.is_spread() {
+                            f.format_spread(element.expr());
+                        } else {
+                            f.format_expr(element.expr());
+                        }
+                    },
+                );
             }
             Expr::ArrayRepeat { value, count } => {
                 self.write("[");
@@ -5362,11 +5455,19 @@ impl<'a> Formatter<'a> {
             Expr::With { bindings, body } => {
                 self.write("with ");
                 let bounds = self.params_list(expr.1.start);
-                self.delimited_list("(", ")", bindings, bounds, false, true, |f, binding| {
-                    f.format_expr(&binding.key);
-                    f.write_token(": ", |t| matches!(t, hew_lexer::Token::Colon));
-                    f.format_expr(&binding.value);
-                });
+                self.delimited_list(
+                    "(",
+                    ")",
+                    bindings,
+                    bounds,
+                    &ListCommas::OutsideExprs(|b| &b.value.1),
+                    true,
+                    |f, binding| {
+                        f.format_expr(&binding.key);
+                        f.write_token(": ", |t| matches!(t, hew_lexer::Token::Colon));
+                        f.format_expr(&binding.value);
+                    },
+                );
                 self.write(" ");
                 self.format_block(body, self.source.len());
             }
@@ -5453,7 +5554,15 @@ impl<'a> Formatter<'a> {
                 self.write("!");
                 self.own_call_parens(&expr.1);
                 let bounds = self.trailing_list(&expr.1, ")");
-                self.delimited_list("(", ")", args, bounds, false, true, Self::format_expr);
+                self.delimited_list(
+                    "(",
+                    ")",
+                    args,
+                    bounds,
+                    &ListCommas::OutsideExprs(|e| &e.1),
+                    true,
+                    Self::format_expr,
+                );
             }
             Expr::MethodCall {
                 receiver,
@@ -5551,10 +5660,22 @@ impl<'a> Formatter<'a> {
                     self.format_try_adjacent_receiver(object);
                     // A numeric field the source wrote as its own token, as in
                     // `0.\n8` or `t.0.\n1`, stays apart from the digits before
-                    // it: `0.8` would lex as one float.
+                    // it: `0.8` would lex as one float. So does a field spelled
+                    // like an exponent: the parser refuses `82.e7`.
+                    let reads_as_float = self.integer_then_field_token(field.1.start)
+                        || (matches!(
+                            object.0,
+                            Expr::Literal(Literal::Integer {
+                                radix: IntRadix::Decimal,
+                                ..
+                            })
+                        ) && crate::parser::is_decimal_with_exponent(&format!(
+                            "0{}",
+                            field.0.name.as_str()
+                        )));
                     if numeric_receiver
                         && self.output.ends_with(|c: char| c.is_ascii_digit())
-                        && self.integer_then_field_token(field.1.start)
+                        && reads_as_float
                     {
                         self.write(" ");
                     }
@@ -5744,14 +5865,22 @@ impl<'a> Formatter<'a> {
     /// Write a call's parenthesized arguments; `bounds` are the source's
     /// `(` and `)` tokens.
     fn format_call_args(&mut self, args: &[CallArg], bounds: Option<(usize, usize)>) {
-        self.delimited_list("(", ")", args, bounds, false, true, |f, arg| match arg {
-            CallArg::Named { name, value } => {
-                f.write_ident(name.0);
-                f.write(": ");
-                f.format_expr(value);
-            }
-            CallArg::Positional(e) => f.format_expr(e),
-        });
+        self.delimited_list(
+            "(",
+            ")",
+            args,
+            bounds,
+            &ListCommas::OutsideExprs(|arg| &arg.expr().1),
+            true,
+            |f, arg| match arg {
+                CallArg::Named { name, value } => {
+                    f.write_ident(name.0);
+                    f.write(": ");
+                    f.format_expr(value);
+                }
+                CallArg::Positional(e) => f.format_expr(e),
+            },
+        );
     }
 
     fn format_lambda_params(&mut self, params: &[LambdaParam]) {

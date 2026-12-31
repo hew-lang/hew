@@ -1,5 +1,6 @@
-// Use the actual web package and side-module loader. The parity driver kills
-// this process if a compile or a guest runs past its per-program deadline.
+// Compile with the web package, or read a side module that LLVM built, and run
+// it with the package's loader. The parity driver kills this process if a
+// compile or a guest runs past its per-program deadline.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -23,15 +24,43 @@ const raw = readFileSync(
 const runtime = await WebAssembly.compile(raw);
 const compiler = new Compiler(raw);
 
-async function handle({ source, cap, timeout }) {
-  const { bytes, diagnostics } = compiler.compile(source);
-  if (!bytes) return { phase: "compile", diagnostics };
-  const program = await WebAssembly.compile(bytes);
+let program, worker;
+async function handle({
+  repeat,
+  module,
+  source,
+  entry,
+  project,
+  args = ["main"],
+  env,
+  files = {},
+  stdin = "",
+  cap,
+  timeout,
+}) {
+  let bytes;
+  if (repeat) {
+    if (!program) throw Error("No compiled test module");
+  } else if (module) {
+    bytes = readFileSync(module);
+  } else {
+    const result = project
+      ? compiler.compile_project(
+          entry,
+          Object.keys(project),
+          Object.values(project),
+        )
+      : compiler.compile(source);
+    if (!result.bytes)
+      return { phase: "compile", diagnostics: result.diagnostics };
+    bytes = result.bytes;
+  }
+  if (!repeat) program = await WebAssembly.compile(bytes);
   const stdout = [],
     stderr = [];
   // Match hew-wasm-run's native stack so recursive guests reach Hew's own
-  // stack check before V8's. A fresh worker also isolates timed-out guests.
-  const worker = new Worker(
+  // stack check before V8's. Each run instantiates fresh guest and runtime state.
+  worker ??= new Worker(
     new URL("../../hew-wasm-host/src/worker.js", import.meta.url),
     { resourceLimits: { stackSizeMb: 256 } },
   );
@@ -42,11 +71,15 @@ async function handle({ source, cap, timeout }) {
       {
         runtime,
         program,
-        args: ["main"],
-        env: {
-          HEW_SEED: process.env.HEW_SEED,
-          HEW_DETERMINISTIC: "schedule=fifo",
-        },
+        args,
+        env,
+        stdin: Buffer.from(stdin),
+        files: Object.fromEntries(
+          Object.entries(files).map(([name, path]) => [
+            name,
+            readFileSync(path),
+          ]),
+        ),
         maxOutputBytes: cap,
         timeLimitMs: timeout,
       },
@@ -56,17 +89,20 @@ async function handle({ source, cap, timeout }) {
       },
     ).result;
   } finally {
-    await worker.terminate();
+    if (result?.status !== "exited" || result.error) {
+      await worker.terminate();
+      worker = undefined;
+    }
   }
-  if (result.status !== "exited") {
+  if (result.status !== "exited" || result.error) {
     return { phase: "host", error: result.error ?? result.status };
   }
   return {
     phase: "run",
     status: result.status,
     exit_code: result.exitCode,
-    stdout: Buffer.concat(stdout).toString(),
-    stderr: Buffer.concat(stderr).toString(),
+    stdout: decode(stdout),
+    stderr: decode(stderr),
   };
 }
 
@@ -77,4 +113,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   } catch (error) {
     console.log(JSON.stringify({ phase: "host", error: String(error) }));
   }
+}
+await worker?.terminate();
+
+function decode(chunks) {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    Buffer.concat(chunks),
+  );
 }

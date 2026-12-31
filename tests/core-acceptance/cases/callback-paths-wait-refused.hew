@@ -1,0 +1,138 @@
+// Every function wraps its callbacks in new closures on two paths, so `step0`
+// can receive tens of thousands of different callbacks. One of them waits.
+fn step0(consume f: fn() -> i64, consume g: fn() -> i64, _n: i64) -> i64 {
+    f() - g()
+}
+
+fn step1(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step0(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step0(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step2(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step1(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step1(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step3(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step2(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step2(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step4(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step3(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step3(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step5(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step4(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step4(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step6(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step5(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step5(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step7(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step6(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step6(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step8(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step7(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step7(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step9(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step8(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step8(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step10(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step9(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step9(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step11(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step10(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step10(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step12(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step11(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step11(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step13(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step12(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step12(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step14(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step13(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step13(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+fn step15(consume f: fn() -> i64, consume g: fn() -> i64, n: i64) -> i64 {
+    if n % 2 == 0 {
+        step14(move || f() + 1, move || g() + 2, n / 2)
+    } else {
+        step14(move || g() + 1, move || f() + 2, n / 2)
+    }
+}
+
+#[nowait]
+fn ready(n: i64) -> i64 {
+    step15(|| 100, || {
+        sleep(1ms);
+        10
+    }, n)
+}
+
+fn main() {
+    println(ready(0));
+    println(ready(5));
+}

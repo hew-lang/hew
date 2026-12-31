@@ -30,6 +30,25 @@ const REPORT_GRACE: Duration = Duration::from_secs(1);
 /// the pipe, so this only lets the reader take them.
 const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 
+/// The pause between two looks at a running child. Many programs end within a
+/// few milliseconds, so the first pauses are short.
+struct Pause(Duration);
+
+impl Default for Pause {
+    fn default() -> Self {
+        Self(Duration::from_millis(1))
+    }
+}
+
+impl Pause {
+    const LONGEST: Duration = Duration::from_millis(10);
+
+    fn sleep(&mut self) {
+        std::thread::sleep(self.0);
+        self.0 = (self.0 * 2).min(Self::LONGEST);
+    }
+}
+
 /// Retry only the kernel spawn operation when temporary process-table pressure
 /// reports `EAGAIN`/`WouldBlock`, or when the executable is still busy: a
 /// process that another thread is starting holds this one's open files, and so
@@ -443,6 +462,7 @@ impl BoundedChild {
     ) -> Result<ChildWaitOutcome, String> {
         let start = Instant::now();
         let _wait = BoundedWait::begin();
+        let mut pause = Pause::default();
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => return Ok(ChildWaitOutcome::Exited(status)),
@@ -452,7 +472,7 @@ impl BoundedChild {
                         self.expire(report)?;
                         return Ok(ChildWaitOutcome::Timeout);
                     }
-                    std::thread::sleep(Duration::from_millis(10));
+                    pause.sleep();
                 }
                 Err(e) => return Err(format!("cannot poll child process: {e}")),
             }
@@ -498,6 +518,7 @@ impl BoundedChild {
         let isolated = self.isolated_group;
         let mut stopping = false;
         let marker = std::env::var_os(crate::watch::RUN_MARKER).map(std::path::PathBuf::from);
+        let mut pause = Pause::default();
         loop {
             if let Some(end) = self.watch_replacement(marker.as_deref())? {
                 return Ok(end);
@@ -536,7 +557,7 @@ impl BoundedChild {
                     None => ChildWaitOutcome::Timeout,
                 });
             }
-            std::thread::sleep(Duration::from_millis(10));
+            pause.sleep();
         }
     }
 
@@ -550,6 +571,7 @@ impl BoundedChild {
     ) -> Result<ChildWaitOutcome, String> {
         let started = Instant::now();
         let marker = std::env::var_os(crate::watch::RUN_MARKER).map(std::path::PathBuf::from);
+        let mut pause = Pause::default();
         loop {
             if let Some(end) = self.watch_replacement(marker.as_deref())? {
                 return Ok(end);
@@ -571,7 +593,7 @@ impl BoundedChild {
                 self.expire(None)?;
                 return Ok(ChildWaitOutcome::Timeout);
             }
-            std::thread::sleep(Duration::from_millis(10));
+            pause.sleep();
         }
     }
 }
@@ -1589,6 +1611,7 @@ fn capture_command(
     let start = Instant::now();
     let wait = BoundedWait::begin();
 
+    let mut pause = Pause::default();
     loop {
         match bounded.child.try_wait() {
             Ok(Some(status)) => {
@@ -1624,7 +1647,7 @@ fn capture_command(
                     let (stdout, stderr) = drain.collect(tree_killed, report_deadline)?;
                     return Ok(BinaryRunOutcome::Timeout { stdout, stderr });
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                pause.sleep();
             }
             Err(e) => return Err(format!("cannot poll child process: {e}")),
         }

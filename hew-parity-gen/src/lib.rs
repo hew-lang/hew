@@ -9,6 +9,8 @@
 //! Programs avoid nondeterminism: no wall clock, randomness, addresses or
 //! hash-map iteration, and actor output only through awaited replies.
 
+pub mod boundaries;
+
 use std::fmt::Write as _;
 
 use arbitrary::{Result, Unstructured};
@@ -80,7 +82,9 @@ fn case(u: &mut Unstructured<'_>, index: usize, failing: bool) -> Result<Case> {
         case.trap = Some(failing_case(u, index, &mut out, &mut case.items)?);
         return Ok(case);
     }
-    match u.int_in_range(0..=16u8)? {
+    match u.int_in_range(0..=18u8)? {
+        17 => variable_shift(u, &mut out)?,
+        18 => evaluation_order(u, index, &mut out, &mut case.items)?,
         0 | 1 => integers(u, &mut out, 4)?,
         11 => floats(u, &mut out)?,
         12 => results(u, index, &mut out, &mut case.items)?,
@@ -487,6 +491,55 @@ fn bind_expr(out: &mut Out<'_>, next: &mut usize, ty: IntTy, expr: &Expr) -> Str
     *next += 1;
     out.stmt(&format!("let {name}: {} = {text};", ty.name()));
     name
+}
+
+fn variable_shift(u: &mut Unstructured<'_>, out: &mut Out<'_>) -> Result<()> {
+    let ty = *u.choose(&INT_TYS)?;
+    let value = ty.pick_value(u)?;
+    let bits = ty.bits();
+    let random = u.int_in_range(0..=bits - 1)?;
+    let amount = *u.choose(&[0, bits - 1, random])?;
+    let name = ty.name();
+    out.stmt(&format!("let value: {name} = {};", ty.literal(value)));
+    out.stmt(&format!("let amount: {name} = {amount};"));
+    out.print("value << amount", ty.wrap(value << amount));
+    out.print("value >> amount", value >> amount);
+    let target = *u.choose(&INT_TYS)?;
+    let cast = target.name();
+    out.print(&format!("value as {cast}"), target.wrap(value));
+    out.print(
+        &format!("value.try_to_{cast}().is_some()"),
+        target.checked(value).is_ok(),
+    );
+    Ok(())
+}
+
+fn evaluation_order(
+    u: &mut Unstructured<'_>,
+    index: usize,
+    out: &mut Out<'_>,
+    items: &mut String,
+) -> Result<()> {
+    let left = u.arbitrary::<bool>()?;
+    let right = u.arbitrary::<bool>()?;
+    let _ = writeln!(
+        items,
+        "fn mark{index}(n: i64, value: bool) -> bool {{ println(n); value }}"
+    );
+    for (op, evaluate) in [("&&", left), ("||", !left)] {
+        out.stdout.push_str("1\n");
+        if evaluate {
+            out.stdout.push_str("2\n");
+        }
+        out.print(
+            &format!("mark{index}(1, {left}) {op} mark{index}(2, {right})"),
+            if evaluate { right } else { left },
+        );
+    }
+    out.stmt("let zero: i64 = 0;");
+    out.stdout.push_str("3\n");
+    out.print(&format!("mark{index}(3, false) && (1 / zero > 0)"), false);
+    Ok(())
 }
 
 /// Typed integer variables and printed expressions over them. Expressions
@@ -1575,7 +1628,15 @@ fn failing_case(
     out: &mut Out<'_>,
     items: &mut String,
 ) -> Result<&'static str> {
-    match u.int_in_range(0..=4u8)? {
+    match u.int_in_range(0..=5u8)? {
+        5 => {
+            let ty = *u.choose(&INT_TYS)?;
+            let name = ty.name();
+            let op = if u.arbitrary()? { "<<" } else { ">>" };
+            let _ = writeln!(items, "fn shift{index}(amount: {name}) -> {name} {{ let one: {name} = 1; one {op} amount }}");
+            out.stmt(&format!("println(shift{index}({}));", ty.bits()));
+            Ok("ShiftOutOfRange")
+        }
         0 => {
             // An arithmetic failure: regenerate until the model fails.
             let ty = *u.choose(&INT_TYS)?;

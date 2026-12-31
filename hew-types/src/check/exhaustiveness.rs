@@ -191,14 +191,14 @@ impl CtorInfo {
         }
     }
 
-    /// This constructor with every slot left open.
+    /// This constructor with every slot left open. A tuple or record that no
+    /// row takes apart is `_`: a nested one can't always be written out.
     fn open(&self) -> MatchWitness {
+        if self.ctor == Ctor::Product {
+            return MatchWitness::wildcard();
+        }
         self.render(&vec![MatchWitness::wildcard(); self.slots.len()])
     }
-}
-
-fn short_name(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name)
 }
 
 impl Checker {
@@ -229,7 +229,7 @@ impl Checker {
     /// later ones can run.
     pub(super) fn warn_unreachable_arms(&mut self, arms: &[MatchArm], scrutinee_ty: &Ty) {
         let Some(covering) = arms.iter().position(|arm| {
-            arm.guard.is_none() && self.head_admits_anything(&arm.pattern.0, scrutinee_ty)
+            arm.guard.is_none() && self.arm_admits_anything(&arm.pattern.0, scrutinee_ty)
         }) else {
             return;
         };
@@ -278,77 +278,81 @@ impl Checker {
             .iter()
             .map(|info| {
                 rows.iter().any(|row| {
-                    !self.head_admits_anything(row[0], column_ty)
-                        && !self.specialize(row[0], column_ty, info).is_empty()
+                    !self.is_catch_all_for_scrutinee(row[0], column_ty)
+                        && self.specialize(row[0], column_ty, info).is_some()
                 })
             })
             .collect();
-        if !space.is_empty() && named.iter().all(|named| *named) {
-            return self.missing_by_constructor(rows, &space, column_ty, rest_tys);
-        }
-        // The rows leave constructors unnamed, so coverage rests on the rows
-        // that admit any value; the unnamed constructors are the witnesses.
-        let heads: Vec<MatchWitness> = if space.is_empty() {
-            vec![MatchWitness::wildcard()]
-        } else {
-            space
+        // The rows that admit any value cover the constructors no row names, or
+        // the whole column when its values can't be listed.
+        let open_tails = if space.is_empty() || !named.iter().all(|named| *named) {
+            let rows: Vec<Row<'_>> = rows
                 .iter()
-                .zip(&named)
-                .filter(|(_, named)| !**named)
-                .map(|(info, _)| info.open())
-                .collect()
-        };
-        let default_rows: Vec<Row<'_>> = rows
-            .iter()
-            .filter(|row| self.head_admits_anything(row[0], column_ty))
-            .map(|row| row[1..].to_vec())
-            .collect();
-        // With no row admitting this column, every later column is open too,
-        // so one witness per unnamed constructor says all there is to say.
-        let tails = if default_rows.is_empty() {
-            vec![vec![MatchWitness::wildcard(); rest_tys.len()]]
-        } else {
-            self.missing_rows(&default_rows, rest_tys)
-        };
-        tails
-            .into_iter()
-            .flat_map(|tail| {
-                heads.iter().map(move |head| {
-                    let mut witness = vec![head.clone()];
-                    witness.extend(tail.iter().cloned());
-                    witness
-                })
-            })
-            .collect()
-    }
-
-    /// Split column zero over a fully named constructor space.
-    fn missing_by_constructor(
-        &self,
-        rows: &[Row<'_>],
-        space: &[CtorInfo],
-        column_ty: &Ty,
-        rest_tys: &[Ty],
-    ) -> Vec<Vec<MatchWitness>> {
-        let mut missing = Vec::new();
-        for info in space {
-            let mut next_rows = Vec::new();
-            for row in rows {
-                for mut prefix in self.specialize(row[0], column_ty, info) {
-                    prefix.extend_from_slice(&row[1..]);
-                    next_rows.push(prefix);
-                }
+                .filter(|row| self.is_catch_all_for_scrutinee(row[0], column_ty))
+                .map(|row| row[1..].to_vec())
+                .collect();
+            // With no such row every later column is open too, so one witness
+            // per constructor says all there is to say.
+            let tails = if rows.is_empty() {
+                vec![vec![MatchWitness::wildcard(); rest_tys.len()]]
+            } else {
+                self.missing_rows(&rows, rest_tys)
+            };
+            if tails.is_empty() {
+                // These rows cover the named constructors as well.
+                return Vec::new();
             }
-            let mut next_tys = info.slots.clone();
-            next_tys.extend_from_slice(rest_tys);
-            for witness in self.missing_rows(&next_rows, &next_tys) {
-                let (slots, tail) = witness.split_at(info.slots.len());
-                let mut row = vec![info.render(slots)];
-                row.extend_from_slice(tail);
-                missing.push(row);
+            tails
+        } else {
+            Vec::new()
+        };
+        let with_open_tails = |head: MatchWitness| {
+            open_tails.iter().map(move |tail| {
+                let mut witness = vec![head.clone()];
+                witness.extend_from_slice(tail);
+                witness
+            })
+        };
+        if space.is_empty() {
+            return with_open_tails(MatchWitness::wildcard()).collect();
+        }
+        let mut missing = Vec::new();
+        for (info, named) in space.iter().zip(named) {
+            if named {
+                missing.extend(self.missing_in_constructor(rows, info, column_ty, rest_tys));
+            } else {
+                missing.extend(with_open_tails(info.open()));
             }
         }
         missing
+    }
+
+    /// The witnesses `rows` leaves uncovered where column zero is `info`.
+    fn missing_in_constructor(
+        &self,
+        rows: &[Row<'_>],
+        info: &CtorInfo,
+        column_ty: &Ty,
+        rest_tys: &[Ty],
+    ) -> Vec<Vec<MatchWitness>> {
+        let mut next_rows = Vec::new();
+        for row in rows {
+            if let Some(mut prefix) = self.specialize(row[0], column_ty, info) {
+                prefix.extend_from_slice(&row[1..]);
+                next_rows.push(prefix);
+            }
+        }
+        let mut next_tys = info.slots.clone();
+        next_tys.extend_from_slice(rest_tys);
+        self.missing_rows(&next_rows, &next_tys)
+            .into_iter()
+            .map(|witness| {
+                let (slots, tail) = witness.split_at(info.slots.len());
+                let mut row = vec![info.render(slots)];
+                row.extend_from_slice(tail);
+                row
+            })
+            .collect()
     }
 
     pub(super) fn is_open_wire_enum(&self, ty: &Ty) -> bool {
@@ -451,8 +455,6 @@ impl Checker {
         }
         let td = self.ty_type_def(&ty)?.clone();
         match td.kind {
-            // An enum with no variants is uninhabited.
-            TypeDefKind::Enum => Some(Vec::new()),
             TypeDefKind::Struct | TypeDefKind::Record => {
                 let args = match &ty {
                     Ty::Named { args, .. } => args.clone(),
@@ -544,11 +546,6 @@ impl Checker {
     /// covers, flagged when the head is a range.
     fn collect_scalar_heads(head: &Pattern, out: &mut Vec<((i128, i128), bool)>) {
         match head {
-            Pattern::Or(alternatives) => {
-                for (alternative, _) in alternatives {
-                    Self::collect_scalar_heads(alternative, out);
-                }
-            }
             Pattern::Literal(literal) => {
                 if let Some(value) = range_bound_value(literal) {
                     out.push(((value, value), false));
@@ -572,109 +569,59 @@ impl Checker {
         }
     }
 
-    /// True when `head` matches every value of its column: a wildcard, a
-    /// binding, or an or-pattern with such a branch.
-    fn head_admits_anything(&self, head: &Pattern, ty: &Ty) -> bool {
-        match head {
+    /// True when an arm's pattern matches every value: a wildcard, a binding,
+    /// or an or-pattern with such an alternative.
+    fn arm_admits_anything(&self, pattern: &Pattern, ty: &Ty) -> bool {
+        match pattern {
             Pattern::Or(alternatives) => alternatives
                 .iter()
-                .any(|alternative| self.head_admits_anything(&alternative.0, ty)),
-            _ => self.is_catch_all_for_scrutinee(head, ty),
+                .any(|(alternative, _)| self.is_catch_all_for_scrutinee(alternative, ty)),
+            _ => self.is_catch_all_for_scrutinee(pattern, ty),
         }
     }
 
-    /// The sub-rows `head` opens for `info`, one per or-pattern branch that
-    /// matches. An empty result means the head cannot match this constructor.
+    /// The sub-row `head` opens for `info`, or nothing when the head cannot
+    /// match this constructor. An or-pattern stands only at the top of an arm,
+    /// where it became one row per alternative.
     fn specialize<'pattern>(
         &self,
         head: &'pattern Pattern,
         ty: &Ty,
         info: &CtorInfo,
-    ) -> Vec<Row<'pattern>> {
-        let open = || vec![vec![&WILDCARD; info.slots.len()]];
+    ) -> Option<Row<'pattern>> {
+        let open = || Some(vec![&WILDCARD; info.slots.len()]);
         let variant_name = match &info.ctor {
             Ctor::Variant(name) => Some(name.as_str()),
             _ => None,
         };
         match head {
-            Pattern::Wildcard => open(),
-            Pattern::Or(alternatives) => alternatives
-                .iter()
-                .flat_map(|alternative| self.specialize(&alternative.0, ty, info))
-                .collect(),
-            Pattern::Identifier(name) => {
-                if self.is_catch_all_for_scrutinee(head, ty) {
-                    return open();
-                }
-                let matched = variant_name == Some(short_name(name.name.as_str()))
-                    && self.variant_surface_owner_matches(name.name.as_str(), ty);
-                if matched {
-                    open()
-                } else {
-                    Vec::new()
-                }
-            }
+            Pattern::Wildcard | Pattern::Identifier(_) => open(),
             Pattern::Literal(Literal::Bool(value)) if info.ctor == Ctor::Bool(*value) => {
-                vec![Vec::new()]
+                Some(Vec::new())
             }
             Pattern::Literal(_) | Pattern::Range { .. } => {
                 let Ctor::Interval { low, high, .. } = info.ctor else {
-                    return Vec::new();
+                    return None;
                 };
                 let mut covered = Vec::new();
                 Self::collect_scalar_heads(head, &mut covered);
-                if covered
+                covered
                     .iter()
                     .any(|((from, to), _)| *from <= low && high <= *to)
-                {
-                    vec![Vec::new()]
-                } else {
-                    Vec::new()
-                }
+                    .then(Vec::new)
             }
-            Pattern::Tuple(patterns) if info.ctor == Ctor::Product => {
-                Self::positional_row(patterns, info)
-            }
+            Pattern::Tuple(patterns) => Self::positional_row(patterns, info),
             Pattern::NominalPath {
                 payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),
                 ..
             } if info.ctor == Ctor::Product => Self::positional_row(patterns, info),
-            Pattern::NominalPath {
-                path: one_path,
-                payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),
-            } if one_path.segments.len() == 1 => {
-                let name = &one_path.to_string();
-                if variant_name == Some(short_name(name))
-                    && self.variant_surface_owner_matches(name, ty)
-                {
-                    Self::positional_row(patterns, info)
-                } else {
-                    Vec::new()
-                }
-            }
             // A record column's constructor is the record itself: pattern
             // checking already tied the written type, bare or qualified, to
             // the scrutinee's declaration.
             Pattern::NominalPath {
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
+                payload: Some(NominalPatternPayload::Record { fields, .. }),
                 ..
             } if info.ctor == Ctor::Product => Self::named_row(fields, info),
-            Pattern::NominalPath {
-                path: one_path,
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-            } if one_path.segments.len() == 1 => {
-                let name = one_path.segments[0].0.name.as_str();
-                if variant_name == Some(short_name(name))
-                    && self.variant_surface_owner_matches(name, ty)
-                {
-                    Self::named_row(fields, info)
-                } else {
-                    Vec::new()
-                }
-            }
-            Pattern::RecordShorthand { fields, .. } if info.ctor == Ctor::Product => {
-                Self::named_row(fields, info)
-            }
             Pattern::ContextVariant(context)
                 if variant_name == Some(context.name.name.as_str()) =>
             {
@@ -686,17 +633,17 @@ impl Checker {
             {
                 Self::payload_row(payload.as_ref(), info)
             }
-            _ => Vec::new(),
+            _ => None,
         }
     }
 
     fn payload_row<'pattern>(
         payload: Option<&'pattern NominalPatternPayload>,
         info: &CtorInfo,
-    ) -> Vec<Row<'pattern>> {
+    ) -> Option<Row<'pattern>> {
         match payload {
             // A variant named without a payload matches it whatever it carries.
-            None => vec![vec![&WILDCARD; info.slots.len()]],
+            None => Some(vec![&WILDCARD; info.slots.len()]),
             Some(NominalPatternPayload::Tuple(patterns)) => Self::positional_row(patterns, info),
             Some(NominalPatternPayload::Record { fields, .. }) => Self::named_row(fields, info),
         }
@@ -705,12 +652,9 @@ impl Checker {
     fn positional_row<'pattern>(
         patterns: &'pattern [Spanned<Pattern>],
         info: &CtorInfo,
-    ) -> Vec<Row<'pattern>> {
-        if patterns.len() == info.slots.len() {
-            vec![patterns.iter().map(|(pattern, _)| pattern).collect()]
-        } else {
-            Vec::new()
-        }
+    ) -> Option<Row<'pattern>> {
+        (patterns.len() == info.slots.len())
+            .then(|| patterns.iter().map(|(pattern, _)| pattern).collect())
     }
 
     /// Map a record-shaped pattern onto its constructor's declared field
@@ -719,19 +663,19 @@ impl Checker {
     fn named_row<'pattern>(
         fields: &'pattern [PatternField],
         info: &CtorInfo,
-    ) -> Vec<Row<'pattern>> {
-        let Some(declared) = info.fields.as_ref() else {
-            return Vec::new();
-        };
-        vec![declared
-            .iter()
-            .map(|name| {
-                fields
-                    .iter()
-                    .find(|field| field.name.name.as_str() == *name)
-                    .and_then(|field| field.pattern.as_ref())
-                    .map_or(&WILDCARD, |(pattern, _)| pattern)
-            })
-            .collect()]
+    ) -> Option<Row<'pattern>> {
+        let declared = info.fields.as_ref()?;
+        Some(
+            declared
+                .iter()
+                .map(|name| {
+                    fields
+                        .iter()
+                        .find(|field| field.name.name.as_str() == *name)
+                        .and_then(|field| field.pattern.as_ref())
+                        .map_or(&WILDCARD, |(pattern, _)| pattern)
+                })
+                .collect(),
+        )
     }
 }

@@ -9,6 +9,10 @@ description = "The compiler that Hew programs carry when they import hew.compile
 [lib]
 name = "hew_program_compiler"
 crate-type = ["staticlib"]
+# The package is tested from Hew. A Rust test program would not link on Windows,
+# because the crate calls the runtime of the Hew program it is in.
+test = false
+doctest = false
 
 [dependencies]
 hew-browser-compiler = { path = "../../../hew-browser-compiler" }

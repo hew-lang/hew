@@ -258,6 +258,28 @@ output and exit status is accepted.
 engine, alongside native O0 and O2, Wasmtime and the sandbox VM. Set
 `FUZZ_PARITY_SEEDS=0..100` to compare 100 generated programs.
 
+For the full [browser parity comparison](../docs/browser-compiler-parity.md),
+use the same prerequisites, Wasmtime and the standard Hew development setup.
+
+```sh
+make browser-parity
+```
+
+This runs the generated programs, fixed boundary probes, acceptance cases,
+additional tests and examples. It saves each engine’s observations in
+`target/browser-parity.json` and replays matching acceptance cases in Chromium
+with LLVM’s stderr from `target/browser-parity-cases.json`. Both files follow `CARGO_TARGET_DIR`. The summary separates
+matching executions from documented differences, native services, checker
+refusals and negative examples. An unexpected result fails the command.
+
+To isolate one case, set the selection and engines explicitly. The `side`
+engine loads LLVM’s dynamic WASI output into the same host as `browser`.
+
+```sh
+make fuzz-parity FUZZ_PARITY_SOURCE='--acceptance ^defer-checked-fault$' \
+  FUZZ_PARITY_ENGINES=side,browser,native-O0,native-O2
+```
+
 ## Measure the wait
 
 After building the compiler and release runtime, run from the repository root.

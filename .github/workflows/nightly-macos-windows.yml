@@ -23,6 +23,10 @@ on:
       acceptance-case:
         description: Run only this native acceptance case (its ID)
         type: string
+      compiler-package:
+        description: Run only the tests of the hew.compiler package (macOS)
+        type: boolean
+        default: false
   # A change to this workflow proves itself before it merges.
   pull_request:
     paths:
@@ -41,20 +45,21 @@ jobs:
   # allocator), which run only here: the release gate leaves them out.
   macos:
     name: macOS arm64
-    if: ${{ inputs.platform != 'windows' }}
+    if: ${{ inputs.platform != 'windows' || inputs.compiler-package }}
     uses: ./.github/workflows/native-suites.yml
     with:
       source_sha: ${{ github.sha }}
       runner: macos-15
-      nextest_shards: ${{ inputs.tests && '[1]' || inputs.acceptance-case && '[]' || '[1, 2]' }}
+      nextest_shards: ${{ inputs.tests && '[1]' || (inputs.acceptance-case || inputs.compiler-package) && '[]' || '[1, 2]' }}
       nextest_plan: ${{ inputs.tests || 'all()' }}
-      acceptance_shards: ${{ inputs.acceptance-case && '[0]' || inputs.tests && '[]' || '[0, 1, 2]' }}
+      acceptance_shards: ${{ inputs.acceptance-case && '[0]' || (inputs.tests || inputs.compiler-package) && '[]' || '[0, 1, 2]' }}
       acceptance_case: ${{ inputs.acceptance-case }}
+      compiler_package: ${{ !inputs.tests && !inputs.acceptance-case }}
       report_name: Nightly Tests
 
   windows:
     name: Windows
-    if: ${{ inputs.platform != 'macos' }}
+    if: ${{ inputs.platform != 'macos' && !inputs.compiler-package }}
     uses: ./.github/workflows/native-suites.yml
     with:
       source_sha: ${{ github.sha }}
@@ -68,7 +73,7 @@ jobs:
   # Linux Clippy runs in ci.yml (`make lint-rust`).
   clippy-native:
     name: Clippy (${{ matrix.name }})
-    if: ${{ !inputs.tests && !inputs.acceptance-case && (inputs.platform || 'both') == 'both' }}
+    if: ${{ !inputs.tests && !inputs.acceptance-case && !inputs.compiler-package && (inputs.platform || 'both') == 'both' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:

@@ -87,6 +87,8 @@ impl ProgramInputs {
         // graph then costs one filesystem probe per path rather than per module.
         let mut seen: HashSet<*const Vec<Spanned<Item>>> = HashSet::default();
         let mut queue: Vec<&[Spanned<Item>]> = vec![program.items.as_slice()];
+        // Each item names its file, and a file has many items.
+        let mut added: HashSet<&Path> = HashSet::default();
         while let Some(items) = queue.pop() {
             for (item, _span) in items {
                 let Item::Import(decl) = item else { continue };
@@ -95,7 +97,9 @@ impl ProgramInputs {
                     .iter()
                     .chain(&decl.resolved_item_source_paths)
                 {
-                    walk.add_source(source)?;
+                    if added.insert(source) {
+                        walk.add_source(source)?;
+                    }
                 }
                 if let Some(resolved) = &decl.resolved_items {
                     if seen.insert(Arc::as_ptr(resolved)) {

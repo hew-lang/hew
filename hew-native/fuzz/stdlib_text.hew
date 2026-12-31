@@ -95,7 +95,7 @@ fn fuzz_xml(input: string) -> i64 {
 fn fuzz_binary(data: bytes) -> i64 {
     var observed = 0;
     for width in 1..9 {
-        let value = binary.read_uint_le(data, 0, width) handle error { 0 };
+        let value = binary.read_uint(data, 0, width, .Little) handle error { 0 };
         observed = observed ^ value;
     }
     observed

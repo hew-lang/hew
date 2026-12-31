@@ -223,26 +223,6 @@ pub fn decode_insecure(token: &str) -> Result<String, JwtErrorDetail> {
     })
 }
 
-/// Return the Hew validation status and the corresponding JWT error detail.
-#[must_use]
-pub fn validate(
-    token: &str,
-    secret: &str,
-    algo: i32,
-    policy: Option<(&str, &str)>,
-) -> (i32, JwtErrorDetail) {
-    let error = verify(token, secret, algo, policy)
-        .err()
-        .unwrap_or_else(JwtErrorDetail::none);
-    let status = match error.code {
-        HewJwtError::None => 1,
-        HewJwtError::ClaimsExpired => -1,
-        HewJwtError::AlgorithmUnsupported => -2,
-        _ => 0,
-    };
-    (status, error)
-}
-
 fn verify(
     token_str: &str,
     secret_str: &str,
@@ -297,7 +277,7 @@ fn verify(
     match policy {
         None if claims.get("aud").is_some() => Err(JwtErrorDetail::new(
             HewJwtError::ClaimsInvalid,
-            "token carries an 'aud' claim and must be decoded with decode_with_policy",
+            "token carries an 'aud' claim and must be decoded with a policy",
         )),
         Some((issuer, _))
             if claims.get("iss").and_then(serde_json::Value::as_str) == Some(issuer) =>

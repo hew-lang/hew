@@ -46,16 +46,16 @@ fn tamper_last_byte(ciphertext: bytes) -> bytes {
 fn main() {
     // 1. std.crypto.hash: SHA-256 / SHA-384 / SHA-512 NIST vectors
     let abc = "abc".to_bytes();
-    let d256 = hash.sha256(abc);
+    let d256 = hash.digest(abc);
     assert(d256 == h("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-    let d384 = hash.sha384(abc);
+    let d384 = hash.digest(abc, .Sha384);
     assert(d384 == h("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"));
-    let d512 = hash.sha512(abc);
+    let d512 = hash.digest(abc, .Sha512);
     assert(d512 == h("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"));
-    assert(hash.sha256("".to_bytes()) == h("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    assert(hash.digest("".to_bytes()) == h("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
 
     // HMAC-SHA256 RFC 4231 Test Case 2
-    let mac = hash.hmac_sha256("Jefe".to_bytes(), "what do ya want for nothing?".to_bytes());
+    let mac = hash.hmac("Jefe".to_bytes(), "what do ya want for nothing?".to_bytes());
     assert(mac == h("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
 
     // constant_time_eq

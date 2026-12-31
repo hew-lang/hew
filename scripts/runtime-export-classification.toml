@@ -624,12 +624,12 @@ stable-stdlib = [
   "hew_calendar_from_parts",
   "hew_calendar_parse",
   "hew_calendar_parse_iso8601",
+  "hew_compress_decode",
+  "hew_compress_encode",
   "hew_compress_last_error_hew",
   "hew_compress_last_error_kind",
   "hew_compress_last_error_limit",
   "hew_constant_time_eq_hew",
-  "hew_deflate_compress_hew",
-  "hew_deflate_decompress_hew",
   "hew_dns_last_errno",
   "hew_dns_last_error",
   "hew_dns_last_error_kind",
@@ -639,9 +639,8 @@ stable-stdlib = [
   "hew_encrypt_last_seal_error_code",
   "hew_encrypt_try_open_hew",
   "hew_encrypt_try_seal_base64_hew",
-  "hew_gzip_compress_hew",
-  "hew_gzip_decompress_hew",
-  "hew_hmac_sha256_hew",
+  "hew_hash_digest",
+  "hew_hash_hmac",
   "hew_http_last_error",
   "hew_http_last_error_kind",
   "hew_http_last_error_limit",
@@ -685,8 +684,6 @@ stable-stdlib = [
   "hew_jwt_encode_hew",
   "hew_jwt_last_error",
   "hew_jwt_last_error_code",
-  "hew_jwt_validate",
-  "hew_jwt_validate_with_policy",
   "hew_markdown_to_html",
   "hew_markdown_to_html_safe",
   "hew_msgpack_from_json_hew",
@@ -694,7 +691,6 @@ stable-stdlib = [
   "hew_msgpack_last_error_kind",
   "hew_msgpack_to_json_hew",
   "hew_password_hash",
-  "hew_password_hash_custom",
   "hew_password_last_error",
   "hew_password_last_error_kind",
   "hew_password_verify",
@@ -764,9 +760,6 @@ stable-stdlib = [
   "hew_regex_is_valid",
   "hew_regex_new",
   "hew_regex_replace",
-  "hew_sha256_hew",
-  "hew_sha384_hew",
-  "hew_sha512_hew",
   "hew_sign_key_algorithm",
   "hew_sign_key_free",
   "hew_sign_key_from_pkcs8",
@@ -852,8 +845,6 @@ stable-stdlib = [
   "hew_yaml_int_status",
   "hew_yaml_type",
   "hew_yaml_unrepresentable_int_count",
-  "hew_zlib_compress_hew",
-  "hew_zlib_decompress_hew",
 ]
 
 # jit: non-declarable — symbols the Hew compiler emits into generated IR for
@@ -3681,9 +3672,16 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_hmac_sha256_hew"
+symbol = "hew_hash_digest"
 result = "fresh"
 params = ["borrow", "borrow"]
+release-symbol = "hew_bytes_drop"
+discharge-depth = "shallow"
+
+[[ownership.contracts]]
+symbol = "hew_hash_hmac"
+result = "fresh"
+params = ["borrow", "borrow", "borrow"]
 release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
 
@@ -3695,39 +3693,18 @@ release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-[[ownership.contracts]]
-symbol = "hew_sha256_hew"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_sha384_hew"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_sha512_hew"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-
 # compression — hew-std/src/compress.rs. Borrowed BytesTriple in, fresh
 # BytesTriple out (bytes_triple_from_slice → hew_bytes_from_static).
 [[ownership.contracts]]
-symbol = "hew_deflate_compress_hew"
+symbol = "hew_compress_decode"
 result = "fresh"
-params = ["borrow"]
+params = ["borrow", "borrow", "borrow"]
 release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_deflate_decompress_hew"
+symbol = "hew_compress_encode"
 result = "fresh"
 params = ["borrow", "borrow"]
 release-symbol = "hew_bytes_drop"
@@ -3739,38 +3716,6 @@ symbol = "hew_compress_last_error_hew"
 result = "fresh"
 params = []
 release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_gzip_compress_hew"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_gzip_decompress_hew"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_zlib_compress_hew"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_bytes_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_zlib_decompress_hew"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_bytes_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
@@ -4004,32 +3949,10 @@ params = []
 release-symbol = ""
 discharge-depth = "none"
 
-[[ownership.contracts]]
-symbol = "hew_jwt_validate"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_jwt_validate_with_policy"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# password hashing — hew-std/src/password.rs. Borrowed inputs; bcrypt hash
+# password hashing — hew-std/src/password.rs. Borrowed inputs; Argon2id hash
 # results are fresh strings.
 [[ownership.contracts]]
 symbol = "hew_password_hash"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_password_hash_custom"
 result = "fresh"
 params = ["borrow", "borrow"]
 release-symbol = "hew_string_drop"

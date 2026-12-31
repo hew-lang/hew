@@ -10,23 +10,13 @@
 import std.log;
 
 fn main() {
-    log.set_level(log.INFO);
-    log.set_format(log.JSON);
-    var info_fields: Vec<string> = Vec.new();
-    info_fields.push(log.field_int("port", 8080));
-    info_fields.push(log.field("env", "prod"));
-    log.info_with("server started", info_fields);
+    log.set_level(.Info);
+    log.set_format(.Json);
+    log.info("server started", [log.field("port", 8080), log.field("env", "prod")]);
 
     // DEBUG is filtered — no JSON line emitted
-    var debug_fields: Vec<string> = Vec.new();
-    debug_fields.push(log.field("key", "user:42"));
-    log.debug_with("filtered line", debug_fields);
-    var warn_fields: Vec<string> = Vec.new();
-    warn_fields.push(log.field("threshold", "90%"));
-    log.warn_with("high memory", warn_fields);
-    var error_fields: Vec<string> = Vec.new();
-    error_fields.push(log.field_int("status", 500));
-    error_fields.push(log.field("path", "/api"));
-    log.error_with("request failed", error_fields);
-    log.set_format(log.TEXT);
+    log.debug("filtered line", [log.field("key", "user:42")]);
+    log.warn("high memory", [log.field("threshold", "90%")]);
+    log.error("request failed", [log.field("status", 500), log.field("path", "/api")]);
+    log.set_format(.Text);
 }

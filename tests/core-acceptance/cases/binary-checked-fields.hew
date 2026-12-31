@@ -2,12 +2,12 @@
 // bit pattern, at O0 and O2.
 import std.encoding.binary;
 
-fn parse(record: bytes) -> (i64, f64) fails binary.BinaryError {
-    (binary.read_uint_le(record, 0, 2)?, binary.read_f32_le(record, 2)?)
+fn parse(record: bytes) -> (u16, f32) fails binary.BinaryError {
+    (binary.read(record, 0, .Little)?, binary.read(record, 2, .Little)?)
 }
 
 fn pattern(bits: i64) -> bytes {
-    binary.put_uint_be(bits, 4).expect("32-bit pattern")
+    binary.put_uint(bits, 4, .Big).expect("32-bit pattern")
 }
 
 fn show(result: Result<bytes, binary.BinaryError>) -> string {
@@ -27,20 +27,20 @@ fn show(result: Result<bytes, binary.BinaryError>) -> string {
 }
 
 fn main() {
-    var record = binary.put_uint_le(7, 2).expect("width 2");
-    record.append(binary.put_f32_le(21.5).expect("finite"));
+    var record = binary.put(7 as u16, .Little);
+    record.append(binary.put(21.5 as f32, .Little));
     println(f"{parse(record):?}");
     println(f"{parse(record[0..3]):?}");
     for width in 0..9 {
-        let field = show(binary.put_uint_be(width * 31, width));
-        println(f"{width}: {field} {binary.read_int_le(pattern(0xFFFF8001), 0, width):?}");
+        let field = show(binary.put_uint(width * 31, width, .Big));
+        println(f"{width}: {field} {binary.read_int(pattern(0xFFFF8001), 0, width, .Little):?}");
     }
     for bits in [0x00000001, 0x007FFFFF, 0x7F7FFFFF, 0x80000000, 0x3EAAAAAB, 0x7F800000, 0x7FC00001] {
-        match binary.read_f32_be(pattern(bits), 0) {
-            .Ok(v) => println(f"{bits}: {v} {show(binary.put_f32_be(v)) == show(.Ok(pattern(bits)))}"),
+        match binary.read<f32>(pattern(bits), 0, .Big) {
+            .Ok(v) => println(f"{bits}: {v} {binary.put(v, .Big) == pattern(bits)}"),
             .Err(e) => println(f"{bits}: {e}"),
         }
     }
-    println(f"{show(binary.put_f32_le(3.5e38))} {show(binary.put_f32_le(1.0 / 3.0))}");
-    println(f"{show(binary.slice(record, 1, 9))} {binary.read_uint_le(record, 0, 9):?}");
+    println(f"{show(.Ok(binary.put(3.5e38 as f32, .Little)))} {show(.Ok(binary.put((1.0 / 3.0) as f32, .Little)))}");
+    println(f"{show(binary.slice(record, 1, 9))} {binary.read_uint(record, 0, 9, .Little):?}");
 }

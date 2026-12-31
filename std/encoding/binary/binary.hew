@@ -1,31 +1,27 @@
-//! Fixed-width integer and IEEE 754 binary32 encoding in little-endian and
-//! big-endian byte order.
+//! Fixed-width integer and IEEE 754 encoding in either byte order.
 //!
-//! All integers are `i64` at the Hew API boundary: unsigned widths carry the
-//! bit pattern without sign extension; signed widths use two's complement.
+//! `read` and `put` work on every fixed-width number type: `u8` to `u64`, `i8`
+//! to `i64`, `f32` and `f64`. The type says how wide the field is. Formats with
+//! other widths, such as 3-byte lengths, use `read_uint`, `read_int` and
+//! `put_uint`.
 //!
-//! The checked functions (`slice`, `read_*`, `put_uint_*`, `put_f32_*`)
-//! return `Result<_, BinaryError>` and never abort, so a parser written with
-//! `?` turns short or malformed input into an error value:
+//! Reads are checked, so a parser written with `?` turns short input into an
+//! error value:
 //!
 //! ```
 //! import std.encoding.binary;
 //!
-//! fn parse(record: bytes) -> (i64, f64) fails binary.BinaryError {
-//!     (binary.read_uint_le(record, 0, 2)?, binary.read_f32_le(record, 2)?)
+//! fn parse(record: bytes) -> (u16, f32) fails binary.BinaryError {
+//!     (binary.read(record, 0, .Little)?, binary.read(record, 2, .Little)?)
 //! }
 //!
 //! fn main() {
-//!     var record = binary.put_uint_le(7, 2).expect("width 2");
-//!     record.append(binary.put_f32_le(21.5).expect("finite"));
+//!     var record = binary.put(7 as u16, .Little);
+//!     record.append(binary.put(21.5 as f32, .Little));
 //!     println(f"{parse(record):?}");          // Ok((7, 21.5))
 //!     println(f"{parse(record[0..3]):?}");    // Err(OutOfRange(2, 4, 3))
 //! }
 //! ```
-//!
-//! The fixed-width `get_*` functions read from offset 0 and abort when the
-//! buffer is too short; the `put_*` functions keep only the low bits of their
-//! argument. Use them where the length is already established.
 
 import std.math;
 
@@ -45,10 +41,7 @@ pub enum BinaryError {
     OutOfRange(i64, i64, i64);
     /// The requested integer width lies outside `0..=8` bytes.
     InvalidWidth(i64);
-    /// The value is an infinity or NaN, which binary32 fields here never carry.
-    NonFinite;
-    /// The value does not fit the field: an unsigned integer outside its
-    /// width, or a float beyond the largest finite binary32.
+    /// The value does not fit the requested integer width.
     Overflow;
 }
 
@@ -58,7 +51,6 @@ impl Display for BinaryError {
         match self {
             BinaryError.OutOfRange(offset, width, available) => f"OutOfRange({offset}, {width}, {available})",
             BinaryError.InvalidWidth(width) => f"InvalidWidth({width})",
-            BinaryError.NonFinite => "NonFinite",
             BinaryError.Overflow => "Overflow",
         }
     }
@@ -140,80 +132,174 @@ pub fn slice(data: bytes, start: i64, end: i64) -> Result<bytes, BinaryError> {
     .Ok(data[start..end])
 }
 
-// ── Checked integer reads and writes ───────────────────────────────────
+// ── Fields sized by their type ─────────────────────────────────────────
 
-fn read_uint(data: bytes, at: i64, width: i64, order: ByteOrder) -> i64 fails BinaryError {
-    check_width(width)?;
+/// A number with a fixed width in memory, which `read` and `put` can carry.
+pub trait Field {
+    /// The width in bytes.
+    fn field_width() -> i64;
+    /// The value whose low `field_width()` bytes are `bits`; the rest are zero.
+    fn from_field_bits(bits: i64) -> Self;
+    /// The value's bit pattern. Bits above the width are ignored.
+    fn field_bits(self) -> i64;
+}
+
+/// Read a number at `at`. Its type sets the width:
+///
+/// ```
+/// import std.encoding.binary;
+///
+/// fn main() {
+///     let port: u16 = binary.read(b"\x1f\x90", 0, .Big).expect("2 bytes");
+///     println(port);    // 8080
+/// }
+/// ```
+///
+/// Returns `OutOfRange` unless the whole field lies within `data`.
+pub fn read<T: Field>(data: bytes, at: i64, order: ByteOrder) -> T fails BinaryError {
+    let width = T.field_width();
     check_range(data, at, width)?;
-    decode(data, at, width, order)
+    T.from_field_bits(decode(data, at, width, order))
 }
 
-/// Read an unsigned little-endian integer of `width` bytes (0 to 8) at `at`.
-///
-/// Width 8 returns the 64-bit pattern, so values past `i64` max are negative.
-pub fn read_uint_le(data: bytes, at: i64, width: i64) -> Result<i64, BinaryError> {
-    read_uint(data, at, width, ByteOrder.Little)
+/// Encode a number in as many bytes as its type has.
+pub fn put<T: Field>(value: T, order: ByteOrder) -> bytes {
+    encode(value.field_bits(), T.field_width(), order)
 }
 
-/// Read an unsigned big-endian integer of `width` bytes (0 to 8) at `at`.
-///
-/// Width 8 returns the 64-bit pattern, so values past `i64` max are negative.
-pub fn read_uint_be(data: bytes, at: i64, width: i64) -> Result<i64, BinaryError> {
-    read_uint(data, at, width, ByteOrder.Big)
-}
-
-/// Read a two's-complement little-endian integer of `width` bytes at `at`,
-/// sign-extended to `i64`.
-pub fn read_int_le(data: bytes, at: i64, width: i64) -> i64 fails BinaryError {
-    sign_extend(read_uint(data, at, width, ByteOrder.Little)?, width)
-}
-
-/// Read a two's-complement big-endian integer of `width` bytes at `at`,
-/// sign-extended to `i64`.
-pub fn read_int_be(data: bytes, at: i64, width: i64) -> i64 fails BinaryError {
-    sign_extend(read_uint(data, at, width, ByteOrder.Big)?, width)
-}
-
-fn put_uint(value: i64, width: i64, order: ByteOrder) -> bytes fails BinaryError {
-    check_width(width)?;
-    if width < 8 && (value < 0 || value >= 1 << (8 * width)) {
-        return error BinaryError.Overflow;
+impl Field for u8 {
+    fn field_width() -> i64 {
+        1
     }
-    encode(value, width, order)
+    fn from_field_bits(bits: i64) -> u8 {
+        bits as u8
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
 }
 
-/// Encode `value` as an unsigned little-endian integer of `width` bytes.
-///
-/// `Overflow` unless `0 <= value < 2^(8 * width)`; width 8 writes the 64-bit
-/// pattern of any `i64`.
-pub fn put_uint_le(value: i64, width: i64) -> Result<bytes, BinaryError> {
-    put_uint(value, width, ByteOrder.Little)
+impl Field for i8 {
+    fn field_width() -> i64 {
+        1
+    }
+    fn from_field_bits(bits: i64) -> i8 {
+        bits as i8
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
 }
 
-/// Encode `value` as an unsigned big-endian integer of `width` bytes.
-///
-/// `Overflow` unless `0 <= value < 2^(8 * width)`; width 8 writes the 64-bit
-/// pattern of any `i64`.
-pub fn put_uint_be(value: i64, width: i64) -> Result<bytes, BinaryError> {
-    put_uint(value, width, ByteOrder.Big)
+impl Field for u16 {
+    fn field_width() -> i64 {
+        2
+    }
+    fn from_field_bits(bits: i64) -> u16 {
+        bits as u16
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
 }
 
-// ── Checked IEEE 754 binary32 ──────────────────────────────────────────
-//
+impl Field for i16 {
+    fn field_width() -> i64 {
+        2
+    }
+    fn from_field_bits(bits: i64) -> i16 {
+        bits as i16
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
+}
+
+impl Field for u32 {
+    fn field_width() -> i64 {
+        4
+    }
+    fn from_field_bits(bits: i64) -> u32 {
+        bits as u32
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
+}
+
+impl Field for i32 {
+    fn field_width() -> i64 {
+        4
+    }
+    fn from_field_bits(bits: i64) -> i32 {
+        bits as i32
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
+}
+
+impl Field for u64 {
+    fn field_width() -> i64 {
+        8
+    }
+    fn from_field_bits(bits: i64) -> u64 {
+        bits as u64
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
+}
+
+impl Field for i64 {
+    fn field_width() -> i64 {
+        8
+    }
+    fn from_field_bits(bits: i64) -> i64 {
+        bits as i64
+    }
+    fn field_bits(self) -> i64 {
+        self as i64
+    }
+}
+
+impl Field for f32 {
+    fn field_width() -> i64 {
+        4
+    }
+    fn from_field_bits(bits: i64) -> f32 {
+        f32_from_bits(bits)
+    }
+    fn field_bits(self) -> i64 {
+        f32_to_bits(self)
+    }
+}
+
+impl Field for f64 {
+    fn field_width() -> i64 {
+        8
+    }
+    fn from_field_bits(bits: i64) -> f64 {
+        math.from_bits(bits as u64)
+    }
+    fn field_bits(self) -> i64 {
+        self.to_bits() as i64
+    }
+}
+
 // Hew has no f32 bit cast yet, so a binary32 field is converted through the
-// f64 bit pattern: every finite binary32 value, including -0.0 and the
-// subnormals, is exactly representable as an f64.
+// f64 bit pattern: every binary32 value, including -0.0 and the subnormals, is
+// exactly representable as an f64.
 
-/// The f64 holding the binary32 value with bit pattern `bits`.
-fn f32_bits_to_f64(bits: i64) -> Result<f64, BinaryError> {
+/// The binary32 value with bit pattern `bits`.
+fn f32_from_bits(bits: i64) -> f32 {
     let sign = (bits >> 31) & 1;
     let exponent = (bits >> 23) & 0xFF;
     let mantissa = bits & 0x7FFFFF;
-    if exponent == 0xFF {
-        return .Err(BinaryError.NonFinite);
-    }
     var pattern: i64 = sign << 63;
-    if exponent != 0 {
+    if exponent == 0xFF {
+        pattern = pattern | 0x7FF << 52 | mantissa << 29;
+    } else if exponent != 0 {
         pattern = pattern | (exponent - 127 + 1023) << 52 | mantissa << 29;
     } else if mantissa != 0 {
         // Subnormal: mantissa * 2^-149, normalized around its leading bit.
@@ -224,210 +310,53 @@ fn f32_bits_to_f64(bits: i64) -> Result<f64, BinaryError> {
         let fraction = mantissa - (1 << top);
         pattern = pattern | (top - 149 + 1023) << 52 | fraction << (52 - top);
     }
-    .Ok(math.from_bits(pattern as u64))
+    math.from_bits(pattern as u64) as f32
 }
 
-/// The binary32 bit pattern nearest to `value`.
-fn f64_to_f32_bits(value: f64) -> Result<i64, BinaryError> {
-    if !value.is_finite() {
-        return .Err(BinaryError.NonFinite);
-    }
-    let rounded = (value as f32) as f64;
-    if !rounded.is_finite() {
-        return .Err(BinaryError.Overflow);
-    }
-    let pattern = rounded.to_bits() as i64;
+/// The bit pattern of `value`.
+fn f32_to_bits(value: f32) -> i64 {
+    let pattern = (value as f64).to_bits() as i64;
     let sign = (pattern >> 63) & 1;
     let exponent = ((pattern >> 52) & 0x7FF) - 1023;
     let fraction = pattern & 0xFFFFFFFFFFFFF;
-    var bits: i64 = sign << 31;
+    let bits: i64 = sign << 31;
     if (pattern & 0x7FFFFFFFFFFFFFFF) == 0 {
-        return .Ok(bits);
-    }
-    if exponent >= -126 {
-        bits = bits | (exponent + 127) << 23 | fraction >> 29;
+        bits
+    } else if exponent == 1024 {
+        bits | 0xFF << 23 | fraction >> 29
+    } else if exponent >= -126 {
+        bits | (exponent + 127) << 23 | fraction >> 29
     } else {
         // Subnormal binary32: the full significand scaled to 2^-149 units.
-        let significand = fraction | 1 << 52;
-        bits = bits | significand >> (-97 - exponent);
+        bits | (fraction | 1 << 52) >> (-97 - exponent)
     }
-    .Ok(bits)
 }
 
-/// Read a little-endian binary32 at `at` as an `f64`.
+// ── Integers of any width ──────────────────────────────────────────────
+
+/// Read an unsigned integer of `width` bytes (0 to 8) at `at`.
 ///
-/// `NonFinite` for an infinity or NaN pattern.
-pub fn read_f32_le(data: bytes, at: i64) -> f64 fails BinaryError {
-    f32_bits_to_f64(read_uint(data, at, 4, ByteOrder.Little)?)?
+/// Width 8 returns the 64-bit pattern, so values past `i64` max are negative.
+pub fn read_uint(data: bytes, at: i64, width: i64, order: ByteOrder) -> i64 fails BinaryError {
+    check_width(width)?;
+    check_range(data, at, width)?;
+    decode(data, at, width, order)
 }
 
-/// Read a big-endian binary32 at `at` as an `f64`.
+/// Read a two's-complement integer of `width` bytes (0 to 8) at `at`,
+/// sign-extended to `i64`.
+pub fn read_int(data: bytes, at: i64, width: i64, order: ByteOrder) -> i64 fails BinaryError {
+    sign_extend(read_uint(data, at, width, order)?, width)
+}
+
+/// Encode `value` as an unsigned integer of `width` bytes (0 to 8).
 ///
-/// `NonFinite` for an infinity or NaN pattern.
-pub fn read_f32_be(data: bytes, at: i64) -> f64 fails BinaryError {
-    f32_bits_to_f64(read_uint(data, at, 4, ByteOrder.Big)?)?
-}
-
-/// Encode `value`, rounded to the nearest binary32, as 4 little-endian bytes.
-///
-/// `NonFinite` for an infinity or NaN; `Overflow` when the value rounds past
-/// the largest finite binary32.
-pub fn put_f32_le(value: f64) -> bytes fails BinaryError {
-    encode(f64_to_f32_bits(value)?, 4, ByteOrder.Little)
-}
-
-/// Encode `value`, rounded to the nearest binary32, as 4 big-endian bytes.
-///
-/// `NonFinite` for an infinity or NaN; `Overflow` when the value rounds past
-/// the largest finite binary32.
-pub fn put_f32_be(value: f64) -> bytes fails BinaryError {
-    encode(f64_to_f32_bits(value)?, 4, ByteOrder.Big)
-}
-
-// ── Fixed-width writes (keep the low bits) ─────────────────────────────
-
-/// Encode the low 16 bits of `v` as 2 little-endian bytes.
-pub fn put_u16_le(v: i64) -> bytes {
-    encode(v, 2, ByteOrder.Little)
-}
-
-/// Encode the low 32 bits of `v` as 4 little-endian bytes.
-pub fn put_u32_le(v: i64) -> bytes {
-    encode(v, 4, ByteOrder.Little)
-}
-
-/// Encode `v` as 8 little-endian bytes.
-pub fn put_u64_le(v: i64) -> bytes {
-    encode(v, 8, ByteOrder.Little)
-}
-
-/// Encode the low 16 bits of `v` as 2 big-endian bytes.
-pub fn put_u16_be(v: i64) -> bytes {
-    encode(v, 2, ByteOrder.Big)
-}
-
-/// Encode the low 32 bits of `v` as 4 big-endian bytes.
-pub fn put_u32_be(v: i64) -> bytes {
-    encode(v, 4, ByteOrder.Big)
-}
-
-/// Encode `v` as 8 big-endian bytes.
-pub fn put_u64_be(v: i64) -> bytes {
-    encode(v, 8, ByteOrder.Big)
-}
-
-/// Encode a signed 16-bit value as 2 little-endian bytes.
-pub fn put_i16_le(v: i64) -> bytes {
-    encode(v, 2, ByteOrder.Little)
-}
-
-/// Encode a signed 32-bit value as 4 little-endian bytes.
-pub fn put_i32_le(v: i64) -> bytes {
-    encode(v, 4, ByteOrder.Little)
-}
-
-/// Encode a signed 64-bit value as 8 little-endian bytes.
-pub fn put_i64_le(v: i64) -> bytes {
-    encode(v, 8, ByteOrder.Little)
-}
-
-/// Encode a signed 16-bit value as 2 big-endian bytes.
-pub fn put_i16_be(v: i64) -> bytes {
-    encode(v, 2, ByteOrder.Big)
-}
-
-/// Encode a signed 32-bit value as 4 big-endian bytes.
-pub fn put_i32_be(v: i64) -> bytes {
-    encode(v, 4, ByteOrder.Big)
-}
-
-/// Encode a signed 64-bit value as 8 big-endian bytes.
-pub fn put_i64_be(v: i64) -> bytes {
-    encode(v, 8, ByteOrder.Big)
-}
-
-// ── Fixed-width reads from offset 0 (abort when short) ─────────────────
-
-/// Decode 2 little-endian bytes as an unsigned 16-bit integer.
-///
-/// Aborts if `buf.len() < 2`.
-pub fn get_u16_le(buf: bytes) -> i64 {
-    decode(buf, 0, 2, ByteOrder.Little)
-}
-
-/// Decode 4 little-endian bytes as an unsigned 32-bit integer.
-///
-/// Aborts if `buf.len() < 4`.
-pub fn get_u32_le(buf: bytes) -> i64 {
-    decode(buf, 0, 4, ByteOrder.Little)
-}
-
-/// Decode 8 little-endian bytes as a 64-bit integer.
-///
-/// Aborts if `buf.len() < 8`.
-pub fn get_u64_le(buf: bytes) -> i64 {
-    decode(buf, 0, 8, ByteOrder.Little)
-}
-
-/// Decode 2 big-endian bytes as an unsigned 16-bit integer.
-///
-/// Aborts if `buf.len() < 2`.
-pub fn get_u16_be(buf: bytes) -> i64 {
-    decode(buf, 0, 2, ByteOrder.Big)
-}
-
-/// Decode 4 big-endian bytes as an unsigned 32-bit integer.
-///
-/// Aborts if `buf.len() < 4`.
-pub fn get_u32_be(buf: bytes) -> i64 {
-    decode(buf, 0, 4, ByteOrder.Big)
-}
-
-/// Decode 8 big-endian bytes as a 64-bit integer.
-///
-/// Aborts if `buf.len() < 8`.
-pub fn get_u64_be(buf: bytes) -> i64 {
-    decode(buf, 0, 8, ByteOrder.Big)
-}
-
-/// Decode 2 little-endian bytes as a signed 16-bit integer.
-///
-/// Aborts if `buf.len() < 2`.
-pub fn get_i16_le(buf: bytes) -> i64 {
-    sign_extend(get_u16_le(buf), 2)
-}
-
-/// Decode 4 little-endian bytes as a signed 32-bit integer.
-///
-/// Aborts if `buf.len() < 4`.
-pub fn get_i32_le(buf: bytes) -> i64 {
-    sign_extend(get_u32_le(buf), 4)
-}
-
-/// Decode 8 little-endian bytes as a signed 64-bit integer.
-///
-/// Aborts if `buf.len() < 8`.
-pub fn get_i64_le(buf: bytes) -> i64 {
-    get_u64_le(buf)
-}
-
-/// Decode 2 big-endian bytes as a signed 16-bit integer.
-///
-/// Aborts if `buf.len() < 2`.
-pub fn get_i16_be(buf: bytes) -> i64 {
-    sign_extend(get_u16_be(buf), 2)
-}
-
-/// Decode 4 big-endian bytes as a signed 32-bit integer.
-///
-/// Aborts if `buf.len() < 4`.
-pub fn get_i32_be(buf: bytes) -> i64 {
-    sign_extend(get_u32_be(buf), 4)
-}
-
-/// Decode 8 big-endian bytes as a signed 64-bit integer.
-///
-/// Aborts if `buf.len() < 8`.
-pub fn get_i64_be(buf: bytes) -> i64 {
-    get_u64_be(buf)
+/// `Overflow` unless `0 <= value < 2^(8 * width)`; width 8 writes the 64-bit
+/// pattern of any `i64`.
+pub fn put_uint(value: i64, width: i64, order: ByteOrder) -> bytes fails BinaryError {
+    check_width(width)?;
+    if width < 8 && (value < 0 || value >= 1 << (8 * width)) {
+        return error BinaryError.Overflow;
+    }
+    encode(value, width, order)
 }

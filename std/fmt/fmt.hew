@@ -9,100 +9,23 @@
 //! import std.fmt;
 //!
 //! fn main() {
-//!     println(fmt.to_hex(255));         // "ff"
-//!     println(fmt.to_binary(10));       // "1010"
-//!     println(fmt.to_octal(8));         // "10"
+//!     println(fmt.to_base(255, .Hex));  // "ff"
 //!     println(fmt.fixed(3.14159, 2));   // "3.14"
 //!     println("7".pad_left(3, '0'));    // "007"
 //! }
 //! ```
 
 // ── Number-to-string conversions ─────────────────────────────────────
-/// Convert an integer to its lowercase hexadecimal string representation.
-///
-/// Negative numbers are prefixed with `-`.
-///
-/// # Examples
-///
-/// ```
-/// import std.fmt;
-///
-/// fn main() {
-///     println(fmt.to_hex(255));   // "ff"
-///     println(fmt.to_hex(0));   // "0"
-///     println(fmt.to_hex(-16));   // "-10"
-/// }
-/// ```
-pub fn to_hex(n: i64) -> string {
-    if n == 0 {
-        return "0";
-    }
-    if n < 0 {
-        // Iterate on the negative value directly so `i64::MIN` (whose positive
-        // magnitude is unrepresentable) does not overflow via `0 - n`.
-        var result = "";
-        var val = n;
-        while val < 0 {
-            let digit = 0 - val % 16;
-            result = hex_digit(digit) + result;
-            val = val / 16;
-        }
-        return "-" + result;
-    }
-    var result = "";
-    var val = n;
-    while val > 0 {
-        let digit = val % 16;
-        result = hex_digit(digit) + result;
-        val = val / 16;
-    }
-    result
+/// The base an integer is written in.
+pub enum Base {
+    Binary;
+    Octal;
+    Hex;
 }
 
-/// Convert an integer to its binary string representation.
+/// Write an integer in `base`, with lowercase digits and no prefix.
 ///
-/// Negative numbers are prefixed with `-`.
-///
-/// # Examples
-///
-/// ```
-/// import std.fmt;
-///
-/// fn main() {
-///     println(fmt.to_binary(10));   // "1010"
-///     println(fmt.to_binary(0));   // "0"
-///     println(fmt.to_binary(-5));   // "-101"
-/// }
-/// ```
-pub fn to_binary(n: i64) -> string {
-    if n == 0 {
-        return "0";
-    }
-    if n < 0 {
-        // Iterate on the negative value directly so `i64::MIN` does not
-        // overflow via `0 - n`.
-        var result = "";
-        var val = n;
-        while val < 0 {
-            let digit = 0 - val % 2;
-            result = f"{digit}" + result;
-            val = val / 2;
-        }
-        return "-" + result;
-    }
-    var result = "";
-    var val = n;
-    while val > 0 {
-        let digit = val % 2;
-        result = f"{digit}" + result;
-        val = val / 2;
-    }
-    result
-}
-
-/// Convert an integer to its octal string representation.
-///
-/// Negative numbers are prefixed with `-`.
+/// Negative numbers start with `-`.
 ///
 /// # Examples
 ///
@@ -110,35 +33,29 @@ pub fn to_binary(n: i64) -> string {
 /// import std.fmt;
 ///
 /// fn main() {
-///     println(fmt.to_octal(8));   // "10"
-///     println(fmt.to_octal(0));   // "0"
-///     println(fmt.to_octal(-9));   // "-11"
+///     println(fmt.to_base(255, .Hex));      // "ff"
+///     println(fmt.to_base(-5, .Binary));    // "-101"
+///     println(fmt.to_base(8, .Octal));      // "10"
 /// }
 /// ```
-pub fn to_octal(n: i64) -> string {
+pub fn to_base(n: i64, base: Base) -> string {
     if n == 0 {
         return "0";
     }
-    if n < 0 {
-        // Iterate on the negative value directly so `i64::MIN` does not
-        // overflow via `0 - n`.
-        var result = "";
-        var val = n;
-        while val < 0 {
-            let digit = 0 - val % 8;
-            result = f"{digit}" + result;
-            val = val / 8;
-        }
-        return "-" + result;
-    }
+    let radix = match base {
+        .Binary => 2,
+        .Octal => 8,
+        .Hex => 16,
+    };
     var result = "";
-    var val = n;
-    while val > 0 {
-        let digit = val % 8;
-        result = f"{digit}" + result;
-        val = val / 8;
+    var rest = n;
+    while rest != 0 {
+        // The remainder has the sign of `n`, so `i64::MIN` needs no negation.
+        let digit = rest % radix;
+        result = hex_digit(if digit < 0 { 0 - digit } else { digit }) + result;
+        rest = rest / radix;
     }
-    result
+    if n < 0 { "-" + result } else { result }
 }
 
 /// Format a floating-point value in fixed-point decimal notation with

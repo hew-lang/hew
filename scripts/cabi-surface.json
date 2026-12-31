@@ -4477,6 +4477,55 @@
       "nul": "not-applicable",
       "ownership": {
         "discharge_depth": "shallow",
+        "params": [
+          "borrow",
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "hew_bytes_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_compress_decode( i32, *const BytesTriple, i64, ) -> BytesTriple",
+        "wasm32-wasip1": "fn hew_compress_decode( i32, *const BytesTriple, i64, ) -> BytesTriple"
+      },
+      "symbol": "hew_compress_decode"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "hew_bytes_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_compress_encode( i32, *const BytesTriple) -> BytesTriple",
+        "wasm32-wasip1": "fn hew_compress_encode( i32, *const BytesTriple) -> BytesTriple"
+      },
+      "symbol": "hew_compress_encode"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
         "params": [],
         "release_symbol": "hew_string_drop",
         "result": "fresh",
@@ -5629,53 +5678,6 @@
         "wasm32-wasip1": "fn hew_debug_parked_stack( u64) -> *const u8"
       },
       "symbol": "hew_debug_parked_stack"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
-      },
-      "signature": {
-        "native": "fn hew_deflate_compress_hew( *const BytesTriple) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_deflate_compress_hew( *const BytesTriple) -> BytesTriple"
-      },
-      "symbol": "hew_deflate_compress_hew"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
-      },
-      "signature": {
-        "native": "fn hew_deflate_decompress_hew( *const BytesTriple, i64, ) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_deflate_decompress_hew( *const BytesTriple, i64, ) -> BytesTriple"
-      },
-      "symbol": "hew_deflate_decompress_hew"
     },
     {
       "availability": [
@@ -8716,17 +8718,17 @@
       "ownership": {
         "discharge_depth": "shallow",
         "params": [
+          "borrow",
           "borrow"
         ],
         "release_symbol": "hew_bytes_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
+        "result": "fresh"
       },
       "signature": {
-        "native": "fn hew_gzip_compress_hew( *const BytesTriple) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_gzip_compress_hew( *const BytesTriple) -> BytesTriple"
+        "native": "fn hew_hash_digest( i32, *const BytesTriple) -> BytesTriple",
+        "wasm32-wasip1": "fn hew_hash_digest( i32, *const BytesTriple) -> BytesTriple"
       },
-      "symbol": "hew_gzip_compress_hew"
+      "symbol": "hew_hash_digest"
     },
     {
       "availability": [
@@ -8740,17 +8742,17 @@
         "discharge_depth": "shallow",
         "params": [
           "borrow",
+          "borrow",
           "borrow"
         ],
         "release_symbol": "hew_bytes_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
+        "result": "fresh"
       },
       "signature": {
-        "native": "fn hew_gzip_decompress_hew( *const BytesTriple, i64, ) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_gzip_decompress_hew( *const BytesTriple, i64, ) -> BytesTriple"
+        "native": "fn hew_hash_hmac( i32, *const BytesTriple, *const BytesTriple, ) -> BytesTriple",
+        "wasm32-wasip1": "fn hew_hash_hmac( i32, *const BytesTriple, *const BytesTriple, ) -> BytesTriple"
       },
-      "symbol": "hew_gzip_decompress_hew"
+      "symbol": "hew_hash_hmac"
     },
     {
       "availability": [
@@ -9887,29 +9889,6 @@
         "wasm32-wasip1": "fn hew_hashset_to_vec_layout_checked( *const HewLayoutHashSet, *const HewValueLayout, *mut i32, ) -> *mut HewVec"
       },
       "symbol": "hew_hashset_to_vec_layout_checked"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh"
-      },
-      "signature": {
-        "native": "fn hew_hmac_sha256_hew( *const BytesTriple, *const BytesTriple, ) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_hmac_sha256_hew( *const BytesTriple, *const BytesTriple, ) -> BytesTriple"
-      },
-      "symbol": "hew_hmac_sha256_hew"
     },
     {
       "availability": [
@@ -12316,56 +12295,6 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "none",
-        "params": [
-          "borrow",
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "",
-        "result": "none"
-      },
-      "signature": {
-        "native": "fn hew_jwt_validate( *const HewString, *const HewString, i32, ) -> i32",
-        "wasm32-wasip1": "fn hew_jwt_validate( *const HewString, *const HewString, i32, ) -> i32"
-      },
-      "symbol": "hew_jwt_validate"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "none",
-        "params": [
-          "borrow",
-          "borrow",
-          "borrow",
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "",
-        "result": "none"
-      },
-      "signature": {
-        "native": "fn hew_jwt_validate_with_policy( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> i32",
-        "wasm32-wasip1": "fn hew_jwt_validate_with_policy( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> i32"
-      },
-      "symbol": "hew_jwt_validate_with_policy"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
       "classification": "non-declarable",
       "extent": "not-applicable",
       "nul": "not-applicable",
@@ -14435,29 +14364,6 @@
       "ownership": {
         "discharge_depth": "shallow",
         "params": [
-          "borrow"
-        ],
-        "release_symbol": "hew_string_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
-      },
-      "signature": {
-        "native": "fn hew_password_hash( *const HewString) -> *mut HewString",
-        "wasm32-wasip1": "fn hew_password_hash( *const HewString) -> *mut HewString"
-      },
-      "symbol": "hew_password_hash"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
           "borrow",
           "borrow"
         ],
@@ -14466,10 +14372,10 @@
         "result_retention": "transferred"
       },
       "signature": {
-        "native": "fn hew_password_hash_custom( *const HewString, i32, ) -> *mut HewString",
-        "wasm32-wasip1": "fn hew_password_hash_custom( *const HewString, i32, ) -> *mut HewString"
+        "native": "fn hew_password_hash( *const HewString, i32, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_password_hash( *const HewString, i32, ) -> *mut HewString"
       },
-      "symbol": "hew_password_hash_custom"
+      "symbol": "hew_password_hash"
     },
     {
       "availability": [
@@ -18244,72 +18150,6 @@
         "native": "fn hew_service_export_close( *mut c_void)"
       },
       "symbol": "hew_service_export_close"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh"
-      },
-      "signature": {
-        "native": "fn hew_sha256_hew( *const BytesTriple) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_sha256_hew( *const BytesTriple) -> BytesTriple"
-      },
-      "symbol": "hew_sha256_hew"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh"
-      },
-      "signature": {
-        "native": "fn hew_sha384_hew( *const BytesTriple) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_sha384_hew( *const BytesTriple) -> BytesTriple"
-      },
-      "symbol": "hew_sha384_hew"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh"
-      },
-      "signature": {
-        "native": "fn hew_sha512_hew( *const BytesTriple) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_sha512_hew( *const BytesTriple) -> BytesTriple"
-      },
-      "symbol": "hew_sha512_hew"
     },
     {
       "availability": [
@@ -25265,53 +25105,6 @@
         "wasm32-wasip1": "fn hew_yaml_unrepresentable_int_count( *const HewYamlValue) -> i64"
       },
       "symbol": "hew_yaml_unrepresentable_int_count"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
-      },
-      "signature": {
-        "native": "fn hew_zlib_compress_hew( *const BytesTriple) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_zlib_compress_hew( *const BytesTriple) -> BytesTriple"
-      },
-      "symbol": "hew_zlib_compress_hew"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "shallow",
-        "params": [
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "hew_bytes_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
-      },
-      "signature": {
-        "native": "fn hew_zlib_decompress_hew( *const BytesTriple, i64, ) -> BytesTriple",
-        "wasm32-wasip1": "fn hew_zlib_decompress_hew( *const BytesTriple, i64, ) -> BytesTriple"
-      },
-      "symbol": "hew_zlib_decompress_hew"
     }
   ],
   "statics": [

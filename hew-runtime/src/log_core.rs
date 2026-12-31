@@ -8,8 +8,8 @@ use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// Global log level filter. 0=ERROR, 1=WARN, 2=INFO, 3=DEBUG, 4=TRACE.
-/// Default: −1 (uninitialized — all output suppressed until `setup` is called).
-static LOG_LEVEL: AtomicI32 = AtomicI32::new(-1);
+/// Default: INFO.
+static LOG_LEVEL: AtomicI32 = AtomicI32::new(2);
 
 /// Global log output format. 0=TEXT (coloured), 1=JSON (single-line).
 /// Default: TEXT (0).
@@ -47,7 +47,7 @@ pub extern "C" fn hew_log_set_format(format: i32) {
     LOG_FORMAT.store(format.clamp(0, 1), Ordering::Relaxed);
 }
 
-/// Report a runtime refusal even when the program has not configured logging.
+/// Report a runtime refusal whatever the program's log level is.
 pub(crate) fn runtime_warning(message: &str) {
     if LOG_FORMAT.load(Ordering::Relaxed) == 1 {
         emit_json(1, message);
@@ -441,7 +441,7 @@ fn split_msg_fields(text: &str) -> (&str, String) {
 }
 
 /// Encode a field value for the wire format exchanged between the Hew stdlib
-/// field builders (`log.field` etc.) and `split_msg_fields`.
+/// `log.field` and `split_msg_fields`.
 ///
 /// Values that are safe as bare tokens (no space, `"`, `\`, `\n`, `\r`) are
 /// returned unchanged.  All others are wrapped in double quotes with
@@ -507,7 +507,7 @@ fn json_escape(s: &str) -> String {
 
 /// Encode a log field value for the wire format used by the slog logger.
 ///
-/// Called from the Hew stdlib (`log.field`, `log.field_int`, etc.) before
+/// Called from the Hew stdlib (`log.field`) before
 /// appending a field to the log wire string.  Values that are safe as bare
 /// tokens (no space, `"`, `\`, `\n`, `\r`) are returned unchanged.  All
 /// others are wrapped in double quotes with backslash escaping so
@@ -529,13 +529,6 @@ pub unsafe extern "C" fn hew_log_encode_field_value(v: *const HewString) -> *mut
 mod tests {
     use super::*;
     use crate::test_string::ManagedString;
-
-    #[test]
-    fn level_default_is_uninitialized() {
-        // Reset for test isolation (other tests may have changed it).
-        LOG_LEVEL.store(-1, Ordering::Relaxed);
-        assert_eq!(hew_log_get_level(), -1);
-    }
 
     #[test]
     fn level_set_and_get() {
@@ -595,16 +588,6 @@ mod tests {
         hew_log_set_level(4);
         // SAFETY: null is the canonical empty message.
         unsafe { hew_log_emit(2, std::ptr::null()) };
-    }
-
-    #[test]
-    fn emit_suppressed_when_uninitialized() {
-        LOG_LEVEL.store(-1, Ordering::Relaxed);
-        let msg = ManagedString::new("hidden");
-        // Level 0 (ERROR) > -1: filtered out
-        // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit(0, msg.as_ptr()) };
-        hew_log_set_level(2); // reset
     }
 
     #[test]

@@ -681,8 +681,8 @@ impl Codec<bytes> for LengthPrefixed {
             return .Err(CodecError.InvalidConfig(f"length prefix width {self.width} is not 1, 2 or 4"));
         }
         let declared = match self.order {
-            binary.ByteOrder.Big => binary.read_uint_be(buf, 0, self.width),
-            binary.ByteOrder.Little => binary.read_uint_le(buf, 0, self.width),
+            binary.ByteOrder.Big => binary.read_uint(buf, 0, self.width, .Big),
+            binary.ByteOrder.Little => binary.read_uint(buf, 0, self.width, .Little),
         };
         let length = match declared {
             .Ok(length) => length,
@@ -703,8 +703,8 @@ impl Codec<bytes> for LengthPrefixed {
             panic(f"stream.LengthPrefixed: item of {item.len()} bytes exceeds the maximum {self.max}");
         }
         let prefix = match self.order {
-            binary.ByteOrder.Big => binary.put_uint_be(item.len(), self.width),
-            binary.ByteOrder.Little => binary.put_uint_le(item.len(), self.width),
+            binary.ByteOrder.Big => binary.put_uint(item.len(), self.width, .Big),
+            binary.ByteOrder.Little => binary.put_uint(item.len(), self.width, .Little),
         };
         match prefix {
             .Ok(header) => {

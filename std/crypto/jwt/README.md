@@ -14,13 +14,11 @@ boundary, also bind the token to its expected issuer and audience:
 import std.crypto.jwt;
 
 fn verify(token: string, secret: string) -> bool {
-    jwt.validate_with_policy(
-        token,
-        secret,
-        jwt.Algorithm.Hs256,
-        "https://issuer.example",
-        "hew-service",
-    )
+    let policy = jwt.Policy {
+        issuer: "https://issuer.example",
+        audience: "hew-service",
+    };
+    jwt.decode(token, secret, .Hs256, .Some(policy)).is_ok()
 }
 ```
 

@@ -11,14 +11,14 @@ fn main() {
     };
     assert(key.len() == 32);
     let message = "hew".to_bytes();
-    let sha256_digest = hash.sha256(message);
+    let sha256_digest = hash.digest(message);
     assert(sha256_digest.len() == 32);
-    let sha384_digest = hash.sha384(message);
+    let sha384_digest = hash.digest(message, .Sha384);
     assert(sha384_digest.len() == 48);
-    let sha512_digest = hash.sha512(message);
+    let sha512_digest = hash.digest(message, .Sha512);
     assert(sha512_digest.len() == 64);
     let hmac_key = "key".to_bytes();
-    let hmac_tag = hash.hmac_sha256(hmac_key, message);
+    let hmac_tag = hash.hmac(hmac_key, message);
     assert(hmac_tag.len() == 32);
     let ciphertext = match encrypt.seal(key, "hew crypto ABI survives") {
         .Ok(ciphertext) => ciphertext,

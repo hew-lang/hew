@@ -152,7 +152,7 @@ const PARITY_CASES: &[ParityCase] = &[
     },
     ParityCase {
         // The f64 classification and bit methods, and the std.encoding.binary
-        // f32 codecs that refuse non-finite input through them.
+        // f32 fields, which carry infinity too.
         test_name: "float_classification",
         source_rel: "examples/sandbox-graduation/float_classification.hew",
     },
@@ -2306,7 +2306,7 @@ fn assert_exact_stdout(case: &ParityCase, native: &Output) {
             "3\n5\n0\n3\n4\n0\n13330\n19\n3\n3221225472\n57\n1\n44\n255\n56\n-128\n-128\n-2\nchecked 255\noverflow\noverflow\n",
         ),
         "float_classification" => Some(
-            "nan=false finite=true infinite=false\nnan=false finite=false infinite=true\nnan=false finite=false infinite=true\nnan=true finite=false infinite=false\n4609434218613702656\n13835058055282163712\nfalse\nfalse\ntrue\ntrue\n1.5\n-0.25\nrefused infinity: NonFinite\n",
+            "nan=false finite=true infinite=false\nnan=false finite=false infinite=true\nnan=false finite=false infinite=true\nnan=true finite=false infinite=false\n4609434218613702656\n13835058055282163712\nfalse\nfalse\ntrue\ntrue\n1.5\n-0.25\ninf\n",
         ),
         "pointer_width_native64" => Some("4294967296\n4294967296\n9223372036854775807 18446744073709551615\n"),
         "signed_min_div_actor_rem_i8" => Some("handler failed\nafter\n"),
@@ -2867,10 +2867,10 @@ fn dump(xs: bytes) {
 }
 fn main() {
     let empty: bytes = bytes [];
-    dump(hash.sha256(empty));
-    dump(hash.sha384("abc".to_bytes()));
-    dump(hash.sha512("hew-wasm-bridge".to_bytes()));
-    dump(hash.hmac_sha256("secret-key".to_bytes(), "Hi There".to_bytes()));
+    dump(hash.digest(empty));
+    dump(hash.digest("abc".to_bytes(), .Sha384));
+    dump(hash.digest("hew-wasm-bridge".to_bytes(), .Sha512));
+    dump(hash.hmac("secret-key".to_bytes(), "Hi There".to_bytes()));
     println(hash.constant_time_eq("abc".to_bytes(), "abc".to_bytes()));
     println(hash.constant_time_eq("abc".to_bytes(), "abd".to_bytes()));
     println(hash.constant_time_eq("abc".to_bytes(), "abcd".to_bytes()));

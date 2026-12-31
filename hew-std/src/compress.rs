@@ -6,7 +6,7 @@
 //! closed instead of expanding until OOM. A conservative starting cap is
 //! [`DEFAULT_MAX_OUTPUT_LEN`] bytes; tighten it per call site when a smaller
 //! decoded payload is expected. Raw C codec buffers come from the sized-block
-//! allocator and are released with [`hew_compress_free`]. The `_hew` adapters
+//! allocator and are released with [`hew_compress_free`]. The adapters
 //! instead return managed byte or string owners to compiled Hew code.
 use hew_runtime::bytes::BytesTriple;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
@@ -572,7 +572,7 @@ pub unsafe extern "C" fn hew_compress_free(ptr: *mut u8) {
 // ---------------------------------------------------------------------------
 // BytesTriple-ABI wrappers (used by std/compress.hew)
 //
-// All `_hew` entry points follow the BytesTriple ABI:
+// All entry points here follow the BytesTriple ABI:
 //   - `bytes` input args are passed as `*const BytesTriple` (by-pointer consumer).
 //   - `bytes` return values are returned as `BytesTriple` by value, with a
 //     matching `_raw` sibling that writes through a caller-supplied `*mut BytesTriple`
@@ -713,7 +713,22 @@ unsafe fn decompress_triple(
     result
 }
 
-/// Gzip-compress `data` (`bytes`), returning a new `BytesTriple`.
+type CompressFn = unsafe extern "C" fn(*const u8, usize, *mut usize) -> *mut u8;
+type DecompressFn = unsafe extern "C" fn(*const u8, usize, *mut usize, usize) -> *mut u8;
+
+/// The codec that `std.encoding.compress.Format` selects: 0 = gzip, 1 = zlib,
+/// 2 = raw deflate. `compress.hew` maps each variant to one of these codes, so
+/// any other code is a broken caller.
+fn codec(format: i32) -> (CompressFn, DecompressFn) {
+    match format {
+        0 => (hew_gzip_compress, hew_gzip_decompress),
+        1 => (hew_zlib_compress, hew_zlib_decompress),
+        2 => (hew_deflate_compress, hew_deflate_decompress),
+        _ => std::process::abort(),
+    }
+}
+
+/// Compress `data` (`bytes`) as `format`, returning a new `BytesTriple`.
 ///
 /// Receives `data` as `*const BytesTriple` (by-pointer consumer convention).
 /// Returns a `BytesTriple` by value; codegen classifies the aggregate return
@@ -724,76 +739,24 @@ unsafe fn decompress_triple(
 /// `data` must be null or a valid `*const BytesTriple` for the duration of
 /// the call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_gzip_compress_hew(data: *const BytesTriple) -> BytesTriple {
+pub unsafe extern "C" fn hew_compress_encode(format: i32, data: *const BytesTriple) -> BytesTriple {
     // SAFETY: data is null-or-valid per caller contract.
-    unsafe { compress_triple(data, hew_gzip_compress) }
+    unsafe { compress_triple(data, codec(format).0) }
 }
 
-/// Gzip-decompress `data` (`bytes`), returning a new `BytesTriple`.
-///
-/// # Safety
-///
-/// `data` must be null or a valid `*const BytesTriple`. `max_output_len` must
-/// be non-negative.
-#[no_mangle]
-pub unsafe extern "C" fn hew_gzip_decompress_hew(
-    data: *const BytesTriple,
-    max_output_len: i64,
-) -> BytesTriple {
-    // SAFETY: data is null-or-valid per caller contract.
-    unsafe { decompress_triple(data, max_output_len, hew_gzip_decompress) }
-}
-
-/// Deflate-compress `data` (`bytes`), returning a new `BytesTriple`.
+/// Decompress `data` (`bytes`) as `format`, returning a new `BytesTriple`.
 ///
 /// # Safety
 ///
 /// `data` must be null or a valid `*const BytesTriple`.
 #[no_mangle]
-pub unsafe extern "C" fn hew_deflate_compress_hew(data: *const BytesTriple) -> BytesTriple {
-    // SAFETY: data is null-or-valid per caller contract.
-    unsafe { compress_triple(data, hew_deflate_compress) }
-}
-
-/// Deflate-decompress `data` (`bytes`), returning a new `BytesTriple`.
-///
-/// # Safety
-///
-/// `data` must be null or a valid `*const BytesTriple`. `max_output_len` must
-/// be non-negative.
-#[no_mangle]
-pub unsafe extern "C" fn hew_deflate_decompress_hew(
+pub unsafe extern "C" fn hew_compress_decode(
+    format: i32,
     data: *const BytesTriple,
     max_output_len: i64,
 ) -> BytesTriple {
     // SAFETY: data is null-or-valid per caller contract.
-    unsafe { decompress_triple(data, max_output_len, hew_deflate_decompress) }
-}
-
-/// Zlib-compress `data` (`bytes`), returning a new `BytesTriple`.
-///
-/// # Safety
-///
-/// `data` must be null or a valid `*const BytesTriple`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_zlib_compress_hew(data: *const BytesTriple) -> BytesTriple {
-    // SAFETY: data is null-or-valid per caller contract.
-    unsafe { compress_triple(data, hew_zlib_compress) }
-}
-
-/// Zlib-decompress `data` (`bytes`), returning a new `BytesTriple`.
-///
-/// # Safety
-///
-/// `data` must be null or a valid `*const BytesTriple`. `max_output_len` must
-/// be non-negative.
-#[no_mangle]
-pub unsafe extern "C" fn hew_zlib_decompress_hew(
-    data: *const BytesTriple,
-    max_output_len: i64,
-) -> BytesTriple {
-    // SAFETY: data is null-or-valid per caller contract.
-    unsafe { decompress_triple(data, max_output_len, hew_zlib_decompress) }
+    unsafe { decompress_triple(data, max_output_len, codec(format).1) }
 }
 
 #[cfg(test)]
@@ -835,14 +798,14 @@ mod tests {
     fn structured_error_classification_covers_all_kinds_and_clears_on_success() {
         use hew_cabi::string::{string_as_str, string_release};
 
-        // 1. InvalidLimit via negative max_output_len on _hew entry point.
+        // 1. InvalidLimit via negative max_output_len.
         let empty_triple = BytesTriple {
             ptr: std::ptr::null_mut(),
             offset: 0,
             len: 0,
         };
         // SAFETY: empty_triple is a valid zero-length BytesTriple.
-        let _ = unsafe { hew_gzip_decompress_hew(&raw const empty_triple, -42) };
+        let _ = unsafe { hew_compress_decode(0, &raw const empty_triple, -42) };
         assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_INVALID_LIMIT);
         assert_eq!(hew_compress_last_error_limit(), -42);
         let msg = hew_compress_last_error_hew();

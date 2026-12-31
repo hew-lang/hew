@@ -1,6 +1,6 @@
 //! CSV parsing — pure Hew implementation.
 //!
-//! Parse CSV data from strings or files into a table that can be
+//! Parse CSV data from a string into a table that can be
 //! queried by row/column index or column name.
 //!
 //! # Examples
@@ -15,8 +15,6 @@
 //!     }
 //! }
 //! ```
-
-import std.fs;
 
 /// A parsed CSV table with headers and data rows.
 type Table {
@@ -80,7 +78,7 @@ impl TableMethods for Table {
 }
 
 // ── Module-level functions ────────────────────────────────────────────
-/// CSV that is not well formed, or a file that could not be read.
+/// CSV that is not well formed.
 #[open]
 pub enum CsvError {
     /// A `"` inside a field that did not open with one (1-based location).
@@ -89,8 +87,6 @@ pub enum CsvError {
     TextAfterQuote { row: i64; column: i64; }
     /// The input ended inside a quoted field (1-based opening quote location).
     UnterminatedQuote { row: i64; column: i64; }
-    /// The file could not be read.
-    Io { path: string; cause: fs.IoError; }
 }
 
 impl Display for CsvError {
@@ -99,40 +95,22 @@ impl Display for CsvError {
             CsvError.UnescapedQuote { row, column } => f"csv: unescaped quote at line {row}, column {column}",
             CsvError.TextAfterQuote { row, column } => f"csv: unexpected text after closing quote at line {row}, column {column}",
             CsvError.UnterminatedQuote { row, column } => f"csv: unterminated quoted field starting at line {row}, column {column}",
-            CsvError.Io { path, cause } => f"csv: failed to read {path}: {cause}",
         }
     }
 }
 
 impl Error for CsvError {}
 
-/// Parse CSV data from a string (first row is treated as headers).
+/// Parse CSV data. The first row names the columns unless `headers` is `false`.
 ///
 /// Fails with a `CsvError` if the input is not well-formed CSV. A malformed
 /// quote state is a failure, not a repairable shape: an unterminated quoted
 /// field otherwise parses as a complete table, which is exactly what a
 /// truncated file must not look like.
-pub fn parse(data: string) -> Table fails CsvError {
-    parse_impl(data, true)?
+pub fn parse(data: string, headers: bool = true) -> Table fails CsvError {
+    parse_impl(data, headers)?
 }
 
-/// Parse CSV data from a string without treating the first row as headers.
-///
-/// Fails with a `CsvError` if the input is not well-formed CSV.
-pub fn parse_no_headers(data: string) -> Table fails CsvError {
-    parse_impl(data, false)?
-}
-
-/// Parse CSV data from a file path (first row is treated as headers).
-///
-/// Fails with `CsvError.Io` if the file cannot be read, or another
-/// `CsvError` if the input is not well-formed CSV.
-pub fn parse_file(path: string) -> Table fails CsvError {
-    let content = fs.read(path) handle cause {
-        return error .Io { path: path, cause: cause };
-    };
-    parse_impl(content, true)?
-}
 // ── Internal parsing ──────────────────────────────────────────────────
 /// Parse CSV data with optional header row handling.
 ///

@@ -230,56 +230,6 @@ pub unsafe extern "C" fn hew_jwt_decode_insecure(token: *const HewString) -> *mu
     }
 }
 
-/// Validate a JWT without returning the payload.
-///
-/// Returns:
-/// -  `1` — valid
-/// -  `0` — invalid (bad signature, malformed, etc.)
-/// - `-1` — expired
-/// - `-2` — error (unknown algorithm)
-///
-/// # Safety
-///
-/// `token` and `secret` must be null (canonical empty) or live managed string
-/// handles.
-#[no_mangle]
-pub unsafe extern "C" fn hew_jwt_validate(
-    token: *const HewString,
-    secret: *const HewString,
-    algo: i32,
-) -> i32 {
-    // SAFETY: token and secret are null (canonical empty) or live managed strings.
-    let token_str = unsafe { string_as_str(token) };
-    // SAFETY: token and secret are null (canonical empty) or live managed strings.
-    let secret_str = unsafe { string_as_str(secret) };
-    jwt::validate(token_str, secret_str, algo, None).0
-}
-
-/// Validate a JWT while requiring an exact issuer and audience.
-///
-/// # Safety
-///
-/// All arguments must be null (canonical empty) or live managed string handles.
-#[no_mangle]
-pub unsafe extern "C" fn hew_jwt_validate_with_policy(
-    token: *const HewString,
-    secret: *const HewString,
-    algo: i32,
-    expected_issuer: *const HewString,
-    expected_audience: *const HewString,
-) -> i32 {
-    // SAFETY: all inputs are null (canonical empty) or live managed strings.
-    let (token_str, secret_str, issuer, audience) = unsafe {
-        (
-            string_as_str(token),
-            string_as_str(secret),
-            string_as_str(expected_issuer),
-            string_as_str(expected_audience),
-        )
-    };
-    jwt::validate(token_str, secret_str, algo, Some((issuer, audience))).0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,23 +369,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_distinguishes_valid_invalid_and_expired() {
-        let token = ManagedString::new(mint_token(PAYLOAD, 0));
-        let expired = ManagedString::new(mint_token(EXPIRED_PAYLOAD, 0));
-        let secret = ManagedString::new(SECRET);
-        let wrong_secret = ManagedString::new(WRONG_SECRET);
-        // SAFETY: all managed strings are live for the calls below.
-        unsafe {
-            assert_eq!(hew_jwt_validate(token.as_ptr(), secret.as_ptr(), 0), 1);
-            assert_eq!(
-                hew_jwt_validate(token.as_ptr(), wrong_secret.as_ptr(), 0),
-                0
-            );
-            assert_eq!(hew_jwt_validate(expired.as_ptr(), secret.as_ptr(), 0), -1);
-        }
-    }
-
-    #[test]
     fn hew_wrappers_track_last_error_code() {
         let payload = ManagedString::new(r#"{"sub":"user1","role":"admin","exp":4102444800}"#);
         let secret = ManagedString::new(
@@ -562,35 +495,6 @@ mod tests {
             signature.contains("-> i32"),
             "jwt.hew binding for hew_jwt_last_error_code must return i32 to \
              match the Rust `#[no_mangle] -> i32` signature; found: {signature:?}"
-        );
-    }
-
-    /// FFI signature-parity guard (`uuid.rs`-style scalar pin).
-    ///
-    /// `hew_jwt_validate` returns `i32` on the Rust side (`#[no_mangle]`
-    /// above). The Hew binding in `jwt.hew` must declare the same return
-    /// type, or the compiled call reads the validation result through a
-    /// mismatched ABI width. This test parses the `.hew` extern block and
-    /// fails closed if the declared return type is anything other than
-    /// `-> i32`.
-    #[test]
-    fn hew_binding_declares_jwt_validate_returns_i32() {
-        let _: unsafe extern "C" fn(*const HewString, *const HewString, i32) -> i32 =
-            hew_jwt_validate;
-        let hew_src = include_str!("../../std/crypto/jwt/jwt.hew");
-
-        let decl = hew_src
-            .lines()
-            .map(str::trim)
-            .find(|line| line.starts_with("fn hew_jwt_validate"))
-            .expect("jwt.hew must declare an extern `fn hew_jwt_validate`");
-
-        let signature = decl.split("//").next().unwrap_or(decl).trim();
-
-        assert!(
-            signature.contains("-> i32"),
-            "jwt.hew binding for hew_jwt_validate must return i32 to match \
-             the Rust `#[no_mangle] -> i32` signature; found: {signature:?}"
         );
     }
 }

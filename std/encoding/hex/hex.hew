@@ -22,14 +22,15 @@
 
 import std.encoding.utf8;
 
-/// Encode binary data to a lowercase hex string.
-pub fn encode(data: bytes) -> string {
-    encode_impl(data, false)
+/// The case of the digits `a` to `f`.
+pub enum Case {
+    Lower;
+    Upper;
 }
 
-/// Encode binary data to an uppercase hex string.
-pub fn encode_upper(data: bytes) -> string {
-    encode_impl(data, true)
+/// Encode binary data to a hex string.
+pub fn encode(data: bytes, letters: Case = .Lower) -> string {
+    encode_impl(data, letters == .Upper)
 }
 
 /// Text that is not hexadecimal.

@@ -9,104 +9,104 @@ import std.math;
 // ── to_hex ────────────────────────────────────────────────────────────
 #[test]
 fn test_to_hex_zero() {
-    assert(fmt.to_hex(0) == "0");
+    assert(fmt.to_base(0, .Hex) == "0");
 }
 
 #[test]
 fn test_to_hex_single_digit_values() {
-    assert(fmt.to_hex(10) == "a");
-    assert(fmt.to_hex(15) == "f");
+    assert(fmt.to_base(10, .Hex) == "a");
+    assert(fmt.to_base(15, .Hex) == "f");
 }
 
 #[test]
 fn test_to_hex_byte_boundary() {
-    assert(fmt.to_hex(255) == "ff");
-    assert(fmt.to_hex(256) == "100");
+    assert(fmt.to_base(255, .Hex) == "ff");
+    assert(fmt.to_base(256, .Hex) == "100");
 }
 
 #[test]
 fn test_to_hex_negative_value() {
-    assert(fmt.to_hex(-16) == "-10");
-    assert(fmt.to_hex(-255) == "-ff");
+    assert(fmt.to_base(-16, .Hex) == "-10");
+    assert(fmt.to_base(-255, .Hex) == "-ff");
     // i64::MIN: positive magnitude is unrepresentable, so `0 - n` overflows.
-    assert(fmt.to_hex(-9223372036854775807 - 1) == "-8000000000000000");
+    assert(fmt.to_base(-9223372036854775807 - 1, .Hex) == "-8000000000000000");
 }
 
 #[test]
 fn test_to_hex_larger_value() {
-    assert(fmt.to_hex(65535) == "ffff");
-    assert(fmt.to_hex(4096) == "1000");
+    assert(fmt.to_base(65535, .Hex) == "ffff");
+    assert(fmt.to_base(4096, .Hex) == "1000");
 }
 
 // ── to_binary ─────────────────────────────────────────────────────────
 #[test]
 fn test_to_binary_zero() {
-    assert(fmt.to_binary(0) == "0");
+    assert(fmt.to_base(0, .Binary) == "0");
 }
 
 #[test]
 fn test_to_binary_powers_of_two() {
-    assert(fmt.to_binary(1) == "1");
-    assert(fmt.to_binary(2) == "10");
-    assert(fmt.to_binary(4) == "100");
-    assert(fmt.to_binary(8) == "1000");
+    assert(fmt.to_base(1, .Binary) == "1");
+    assert(fmt.to_base(2, .Binary) == "10");
+    assert(fmt.to_base(4, .Binary) == "100");
+    assert(fmt.to_base(8, .Binary) == "1000");
 }
 
 #[test]
 fn test_to_binary_arbitrary_values() {
-    assert(fmt.to_binary(10) == "1010");
-    assert(fmt.to_binary(255) == "11111111");
+    assert(fmt.to_base(10, .Binary) == "1010");
+    assert(fmt.to_base(255, .Binary) == "11111111");
 }
 
 #[test]
 fn test_to_binary_negative_value() {
-    assert(fmt.to_binary(-5) == "-101");
-    assert(fmt.to_binary(-1) == "-1");
+    assert(fmt.to_base(-5, .Binary) == "-101");
+    assert(fmt.to_base(-1, .Binary) == "-1");
     // i64::MIN == -2^63: "-1" followed by 63 zeros.
-    assert(fmt.to_binary(-9223372036854775807 - 1) == "-1000000000000000000000000000000000000000000000000000000000000000");
+    assert(fmt.to_base(-9223372036854775807 - 1, .Binary) == "-1000000000000000000000000000000000000000000000000000000000000000");
 }
 
 // ── to_octal ──────────────────────────────────────────────────────────
 #[test]
 fn test_to_octal_zero() {
-    assert(fmt.to_octal(0) == "0");
+    assert(fmt.to_base(0, .Octal) == "0");
 }
 
 #[test]
 fn test_to_octal_single_digit() {
-    assert(fmt.to_octal(7) == "7");
+    assert(fmt.to_base(7, .Octal) == "7");
 }
 
 #[test]
 fn test_to_octal_multi_digit_values() {
-    assert(fmt.to_octal(8) == "10");
-    assert(fmt.to_octal(64) == "100");
-    assert(fmt.to_octal(511) == "777");
+    assert(fmt.to_base(8, .Octal) == "10");
+    assert(fmt.to_base(64, .Octal) == "100");
+    assert(fmt.to_base(511, .Octal) == "777");
 }
 
 #[test]
 fn test_to_octal_negative_value() {
-    assert(fmt.to_octal(-8) == "-10");
+    assert(fmt.to_base(-8, .Octal) == "-10");
     // i64::MIN == -2^63 == -(8^21): "-1" followed by 21 zeros.
-    assert(fmt.to_octal(-9223372036854775807 - 1) == "-1000000000000000000000");
+    assert(fmt.to_base(-9223372036854775807 - 1, .Octal) == "-1000000000000000000000");
 }
 
 // ── round-trip: to_hex / to_binary / to_octal boundaries ─────────────
 #[test]
 fn test_base_conversions_at_16() {
     // 16 in hex = "10", in binary = "10000", in octal = "20"
-    assert(fmt.to_hex(16) == "10");
-    assert(fmt.to_binary(16) == "10000");
-    assert(fmt.to_octal(16) == "20");
+    assert(fmt.to_base(16, .Hex) == "10");
+    assert(fmt.to_base(16, .Binary) == "10000");
+    assert(fmt.to_base(16, .Octal) == "20");
 }
 
 // ── combined usage: zero-pad hex with pad_left ────────────────────────
 #[test]
 fn test_zero_padded_hex_byte_representation() {
     // to_hex(10) = "a"; padded to 2 digits → "0a"
-    assert((fmt.to_hex(10)).pad_left(2, '0') == "0a");
+    assert((fmt.to_base(10, .Hex)).pad_left(2, '0') == "0a");
     // to_hex(255) = "ff"; already 2 digits
-    assert((fmt.to_hex(255)).pad_left(2, '0') == "ff");
+    assert((fmt.to_base(255, .Hex)).pad_left(2, '0') == "ff");
 }
 
 // ── fixed ─────────────────────────────────────────────────────────────

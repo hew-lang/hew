@@ -19,7 +19,7 @@ fn test_negative_pipe_capacity_is_rejected() {
 
 #[test]
 fn test_password_cost_overflow_is_rejected() {
-    match password.hash_custom("secret", 4294967299) {
+    match password.hash("secret", 4294967299) {
         .Ok(_) => panic("expected oversized password cost to fail"),
         .Err(err) => assert(err == password.PasswordError.InvalidCost(4294967299)),
     }

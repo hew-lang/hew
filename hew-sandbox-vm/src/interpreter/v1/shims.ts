@@ -11,8 +11,7 @@ import {
   uuid,
   wallTimeMillis,
   executeConstantTimeEq,
-  executeHmacSha256,
-  executeShaDigest,
+  executeHash,
 } from "./crypto.js";
 import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
 import { HeapExceeded, type ManagedBudget } from "./managed-budget.js";
@@ -2381,7 +2380,6 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_random_last_error_code: (host) =>
     int(BigInt(host.errors().randomError ?? 0)),
   hew_password_hash: auth("hew_password_hash", "entropy"),
-  hew_password_hash_custom: auth("hew_password_hash_custom", "entropy"),
   hew_password_verify: auth("hew_password_verify"),
   hew_password_last_error_kind: (host) =>
     int(BigInt(host.errors().passwordErrorKind ?? 0)),
@@ -2394,21 +2392,13 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     "clock",
   ),
   hew_jwt_decode_insecure: auth("hew_jwt_decode_insecure"),
-  hew_jwt_validate: auth("hew_jwt_validate", "clock"),
-  hew_jwt_validate_with_policy: auth("hew_jwt_validate_with_policy", "clock"),
   hew_jwt_last_error_code: (host) => int(BigInt(host.errors().jwtError ?? 0)),
   hew_jwt_last_error: (host) => str(host.errors().jwtErrorDetail ?? ""),
-  hew_sha256_hew: bridged("cryptoBridge", (host, args) =>
-    executeShaDigest(host.cryptoBridge, "sha256", args),
+  hew_hash_digest: bridged("cryptoBridge", (host, args) =>
+    executeHash(host.cryptoBridge, "", args),
   ),
-  hew_sha384_hew: bridged("cryptoBridge", (host, args) =>
-    executeShaDigest(host.cryptoBridge, "sha384", args),
-  ),
-  hew_sha512_hew: bridged("cryptoBridge", (host, args) =>
-    executeShaDigest(host.cryptoBridge, "sha512", args),
-  ),
-  hew_hmac_sha256_hew: bridged("cryptoBridge", (host, args) =>
-    executeHmacSha256(host.cryptoBridge, args),
+  hew_hash_hmac: bridged("cryptoBridge", (host, args) =>
+    executeHash(host.cryptoBridge, "hmac_", args),
   ),
   hew_constant_time_eq_hew: bridged("cryptoBridge", (host, args) =>
     executeConstantTimeEq(host.cryptoBridge, args),

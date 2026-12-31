@@ -643,10 +643,10 @@ fn hir_diagnostic_source_map_miss_does_not_fallback_to_root() {
     }
 }
 
-/// `std::log`'s Hew-source constants `JSON` and `TEXT` resolve end-to-end
+/// A std module's Hew-source constants resolve end-to-end
 /// through import resolution and `register_stdlib_hew_items`.
 #[test]
-fn stdlib_log_module_consts_resolve() {
+fn stdlib_module_consts_resolve() {
     // CARGO_MANIFEST_DIR is `hew-compile/`; the repo root is one level up.
     // That root contains `std/` so the module registry's tier-2 walk finds it.
     let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -655,11 +655,9 @@ fn stdlib_log_module_consts_resolve() {
 
     let dir = tempfile::tempdir().expect("create temp dir");
     let source = concat!(
-        "import std.log;\n",
+        "import std.net.http.codec;\n",
         "fn main() {\n",
-        "    log.set_format(log.JSON);\n",
-        "    log.set_format(log.TEXT);\n",
-        "    log.info(\"ok\");\n",
+        "    println(codec.CLIENT_MAX_HEADER_BYTES + codec.CLIENT_MAX_BODY_BYTES);\n",
         "}\n",
     );
     let input = write_source(dir.path(), "main.hew", source);
@@ -672,7 +670,7 @@ fn stdlib_log_module_consts_resolve() {
     let result = check_file(&input, &options);
     assert!(
         result.is_ok(),
-        "log.JSON and log.TEXT should resolve cleanly; got: {:#?}",
+        "codec constants should resolve cleanly; got: {:#?}",
         result.err()
     );
 }

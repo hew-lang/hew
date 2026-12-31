@@ -47,8 +47,9 @@ pub extern "C" fn hew_password_last_error() -> *mut HewString {
     }
 }
 
-/// Hash `password` with Argon2id default parameters.
+/// Hash `password` with Argon2id and a fresh salt.
 ///
+/// `cost` is the number of passes over 19456 KiB of memory, on one thread.
 /// Returns an owned managed string holding a PHC string (e.g.
 /// `$argon2id$v=19$m=...`) on success, or null on error. Release it with
 /// `hew_string_drop`.
@@ -57,13 +58,12 @@ pub extern "C" fn hew_password_last_error() -> *mut HewString {
 ///
 /// `password` must be null (canonical empty) or a live managed string handle.
 #[no_mangle]
-pub unsafe extern "C" fn hew_password_hash(password: *const HewString) -> *mut HewString {
+pub unsafe extern "C" fn hew_password_hash(
+    password: *const HewString,
+    cost: i32,
+) -> *mut HewString {
     // SAFETY: password is null (canonical empty) or a live managed string handle.
-    let pw_str = unsafe { string_as_str(password) };
-    hash_with_fresh_salt(pw_str, None)
-}
-
-fn hash_with_fresh_salt(password: &str, cost: Option<i32>) -> *mut HewString {
+    let password = unsafe { string_as_str(password) };
     let mut salt = [0_u8; 16];
     if let Err(err) = getrandom::fill(&mut salt) {
         set_last_error(PasswordErrorKind::EntropyUnavailable, err.to_string());
@@ -116,26 +116,6 @@ pub unsafe extern "C" fn hew_password_verify(
     }
 }
 
-/// Hash `password` with Argon2id using a custom cost (iteration count).
-///
-/// `cost` controls the time cost (number of iterations). Memory cost
-/// and parallelism use sensible defaults (19456 KiB, 1 thread).
-/// Returns an owned managed string holding a PHC string on success, or null
-/// on error. Release it with `hew_string_drop`.
-///
-/// # Safety
-///
-/// `password` must be null (canonical empty) or a live managed string handle.
-#[no_mangle]
-pub unsafe extern "C" fn hew_password_hash_custom(
-    password: *const HewString,
-    cost: i32,
-) -> *mut HewString {
-    // SAFETY: password is null (canonical empty) or a live managed string handle.
-    let pw_str = unsafe { string_as_str(password) };
-    hash_with_fresh_salt(pw_str, Some(cost))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::test_string::ManagedString;
@@ -147,7 +127,7 @@ mod tests {
     fn hash_produces_valid_phc_string() {
         let pw = ManagedString::new("hunter2");
         // SAFETY: pw is a live managed string handle.
-        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash_ptr.is_null());
         // SAFETY: hash_ptr is a live managed string owned by this test.
         let encoded = unsafe { string_as_str(hash_ptr) };
@@ -160,7 +140,7 @@ mod tests {
     fn verify_correct_password_returns_1() {
         let pw = ManagedString::new("correct-horse-battery-staple");
         // SAFETY: pw is a live managed string handle.
-        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash_ptr.is_null());
         // SAFETY: both are live managed string handles.
         let result = unsafe { hew_password_verify(pw.as_ptr(), hash_ptr) };
@@ -174,7 +154,7 @@ mod tests {
         let pw = ManagedString::new("right-password");
         let wrong = ManagedString::new("wrong-password");
         // SAFETY: pw is a live managed string handle.
-        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash_ptr.is_null());
         // SAFETY: both are live managed string handles.
         let result = unsafe { hew_password_verify(wrong.as_ptr(), hash_ptr) };
@@ -187,7 +167,7 @@ mod tests {
     fn custom_cost_produces_valid_hash() {
         let pw = ManagedString::new("custom-test");
         // SAFETY: pw is a live managed string handle; cost=2 is a valid iteration count.
-        let hash_ptr = unsafe { hew_password_hash_custom(pw.as_ptr(), 2) };
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash_ptr.is_null());
         // SAFETY: hash_ptr is a live managed string owned by this test.
         let encoded = unsafe { string_as_str(hash_ptr) };
@@ -196,7 +176,7 @@ mod tests {
         // SAFETY: both are live managed string handles.
         let result = unsafe { hew_password_verify(pw.as_ptr(), hash_ptr) };
         assert_eq!(result, 1);
-        // SAFETY: hash_ptr was returned by hew_password_hash_custom.
+        // SAFETY: hash_ptr was returned by hew_password_hash.
         unsafe { string_release(hash_ptr) };
     }
 
@@ -208,7 +188,7 @@ mod tests {
     #[test]
     fn null_password_hashes_like_empty_and_null_hash_is_malformed() {
         // SAFETY: null is the canonical empty managed string.
-        let hash_ptr = unsafe { hew_password_hash(std::ptr::null()) };
+        let hash_ptr = unsafe { hew_password_hash(std::ptr::null(), 2) };
         assert!(
             !hash_ptr.is_null(),
             "a null (empty) password hashes successfully"
@@ -218,7 +198,7 @@ mod tests {
         let verified = unsafe { hew_password_verify(std::ptr::null(), std::ptr::null()) };
         assert_eq!(verified, -1);
         // SAFETY: null is the canonical empty managed string.
-        let custom = unsafe { hew_password_hash_custom(std::ptr::null(), 2) };
+        let custom = unsafe { hew_password_hash(std::ptr::null(), 2) };
         assert!(!custom.is_null());
         // SAFETY: both are owned handles returned by the hash functions.
         unsafe {
@@ -231,9 +211,9 @@ mod tests {
     fn invalid_cost_returns_null() {
         let pw = ManagedString::new("test");
         // SAFETY: pw is a live managed string handle; cost=0 is invalid.
-        assert!(unsafe { hew_password_hash_custom(pw.as_ptr(), 0) }.is_null());
+        assert!(unsafe { hew_password_hash(pw.as_ptr(), 0) }.is_null());
         // SAFETY: pw is a live managed string handle; cost=-1 is invalid.
-        assert!(unsafe { hew_password_hash_custom(pw.as_ptr(), -1) }.is_null());
+        assert!(unsafe { hew_password_hash(pw.as_ptr(), -1) }.is_null());
     }
 
     /// Empty password is valid — should hash and verify. A null pointer is
@@ -243,7 +223,7 @@ mod tests {
     fn empty_password_hashes_and_verifies() {
         let pw = ManagedString::new("");
         // SAFETY: pw is a live managed string handle (empty).
-        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash_ptr.is_null());
         // SAFETY: both are live managed string handles.
         let result = unsafe { hew_password_verify(pw.as_ptr(), hash_ptr) };
@@ -269,9 +249,9 @@ mod tests {
     fn same_password_produces_different_hashes() {
         let pw = ManagedString::new("same-password");
         // SAFETY: pw is a live managed string handle.
-        let hash1_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        let hash1_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         // SAFETY: pw is a live managed string handle.
-        let hash2_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        let hash2_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash1_ptr.is_null());
         assert!(!hash2_ptr.is_null());
         // SAFETY: hash1_ptr and hash2_ptr are live managed strings owned by this test.
@@ -294,13 +274,13 @@ mod tests {
     fn custom_cost_hash_verified_by_default_verifier() {
         let pw = ManagedString::new("cross-verify");
         // SAFETY: pw is a live managed string handle; cost=2 is valid.
-        let hash_ptr = unsafe { hew_password_hash_custom(pw.as_ptr(), 2) };
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash_ptr.is_null());
         // Default verifier should accept it.
         // SAFETY: both are live managed string handles.
         let result = unsafe { hew_password_verify(pw.as_ptr(), hash_ptr) };
         assert_eq!(result, 1);
-        // SAFETY: hash_ptr was returned by hew_password_hash_custom.
+        // SAFETY: hash_ptr was returned by hew_password_hash.
         unsafe { string_release(hash_ptr) };
     }
 
@@ -309,7 +289,7 @@ mod tests {
     fn extreme_negative_cost_returns_null() {
         let pw = ManagedString::new("test");
         // SAFETY: pw is a live managed string handle.
-        assert!(unsafe { hew_password_hash_custom(pw.as_ptr(), i32::MIN) }.is_null());
+        assert!(unsafe { hew_password_hash(pw.as_ptr(), i32::MIN) }.is_null());
         assert_eq!(
             hew_password_last_error_kind(),
             PasswordErrorKind::InvalidCost as i32
@@ -345,7 +325,7 @@ mod tests {
         }
 
         // SAFETY: pw is a live managed string handle.
-        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr()) };
+        let hash_ptr = unsafe { hew_password_hash(pw.as_ptr(), 2) };
         assert!(!hash_ptr.is_null());
         assert_eq!(
             hew_password_last_error_kind(),

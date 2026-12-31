@@ -1,28 +1,11 @@
 //! Tests for std::log — structured logging API.
 //!
-//! Tests cover: level/format constants, field builders, Logger construction
-//! (via accessors), global level/format round-trips, and filtering behaviour.
+//! Tests cover: field building, global level/format round-trips, and filtering behaviour.
 //!
 //! The visual output shape (coloured text / NDJSON) is verified by the
 //! integration probes in examples/log/ which are run with `hew run`.
 
 import std.log;
-
-// ── Level and format constants ────────────────────────────────────────────────
-#[test]
-fn test_level_constants_have_correct_values() {
-    assert(log.ERROR == 0);
-    assert(log.WARN == 1);
-    assert(log.INFO == 2);
-    assert(log.DEBUG == 3);
-    assert(log.TRACE == 4);
-}
-
-#[test]
-fn test_format_constants_have_correct_values() {
-    assert(log.TEXT == 0);
-    assert(log.JSON == 1);
-}
 
 // ── Field builders ────────────────────────────────────────────────────────────
 #[test]
@@ -34,21 +17,21 @@ fn test_field_produces_key_equals_value_string() {
 
 #[test]
 fn test_field_int_formats_positive_and_negative_values() {
-    assert(log.field_int("port", 8080) == "port=8080");
-    assert(log.field_int("code", 0) == "code=0");
-    assert(log.field_int("offset", -1) == "offset=-1");
+    assert(log.field("port", 8080) == "port=8080");
+    assert(log.field("code", 0) == "code=0");
+    assert(log.field("offset", -1) == "offset=-1");
 }
 
 #[test]
 fn test_field_float_formats_decimal_values() {
-    assert(log.field_float("ratio", 0.5) == "ratio=0.5");
-    assert(log.field_float("latency_ms", 1.234) == "latency_ms=1.234");
+    assert(log.field("ratio", 0.5) == "ratio=0.5");
+    assert(log.field("latency_ms", 1.234) == "latency_ms=1.234");
 }
 
 #[test]
 fn test_field_bool_formats_true_and_false() {
-    assert(log.field_bool("debug", true) == "debug=true");
-    assert(log.field_bool("healthy", false) == "healthy=false");
+    assert(log.field("debug", true) == "debug=true");
+    assert(log.field("healthy", false) == "healthy=false");
 }
 
 // ── Field value encoding: values with special characters ─────────────────────
@@ -93,17 +76,32 @@ fn test_field_value_with_equals_sign_passes_through() {
     assert(f == "expr=a=b");
 }
 
+type Address {
+    street: string;
+}
+
+impl Display for Address {
+    fn fmt(self) -> string {
+        f"at {self.street}"
+    }
+}
+
+#[test]
+fn test_field_takes_any_displayed_value() {
+    assert(log.field("where", Address { street: "Main" }) == "where=\"at Main\"");
+}
+
 #[test]
 fn test_field_int_is_never_quoted() {
     // Numeric values never contain spaces; no quoting should occur.
-    assert(log.field_int("port", 8080) == "port=8080");
-    assert(log.field_int("n", -1) == "n=-1");
+    assert(log.field("port", 8080) == "port=8080");
+    assert(log.field("n", -1) == "n=-1");
 }
 
 #[test]
 fn test_field_bool_is_never_quoted() {
-    assert(log.field_bool("ok", true) == "ok=true");
-    assert(log.field_bool("ok", false) == "ok=false");
+    assert(log.field("ok", true) == "ok=true");
+    assert(log.field("ok", false) == "ok=false");
 }
 
 // ── Edge cases: empty fields and boundary values ──────────────────────────────
@@ -116,75 +114,41 @@ fn test_field_empty_key_and_empty_value_produce_separator() {
 
 #[test]
 fn test_field_int_zero_formats_correctly() {
-    assert(log.field_int("n", 0) == "n=0");
+    assert(log.field("n", 0) == "n=0");
 }
 
 #[test]
 fn test_field_float_negative_value_includes_sign() {
-    let f = log.field_float("delta", -3.5);
+    let f = log.field("delta", -3.5);
     assert(f.starts_with("delta="));
     assert(f.contains("-3.5"));
 }
 
 #[test]
 fn test_field_bool_result_starts_with_key() {
-    let f = log.field_bool("flag", true);
+    let f = log.field("flag", true);
     assert(f.starts_with("flag="));
     assert(f.ends_with("true"));
-}
-
-// ── Logger construction via accessors ────────────────────────────────────────
-//
-// `log.logger_level` / `log.logger_format` are the public accessors for a
-// logger's level and format.
-#[test]
-fn test_new_logger_stores_debug_level_and_json_format() {
-    let lg = log.new_logger(log.DEBUG, log.JSON);
-    assert(log.logger_level(lg) == log.DEBUG);
-    assert(log.logger_format(lg) == log.JSON);
-}
-
-#[test]
-fn test_new_logger_stores_info_level_and_text_format() {
-    let lg = log.new_logger(log.INFO, log.TEXT);
-    assert(log.logger_level(lg) == log.INFO);
-    assert(log.logger_format(lg) == log.TEXT);
-}
-
-#[test]
-fn test_new_logger_error_level_is_below_info() {
-    let strict = log.new_logger(log.ERROR, log.TEXT);
-    assert(log.logger_level(strict) == log.ERROR);
-    // INFO (2) > ERROR (0): INFO messages would be filtered
-    assert(log.INFO > log.logger_level(strict));
-}
-
-#[test]
-fn test_new_logger_trace_level_passes_all_severities() {
-    let verbose = log.new_logger(log.TRACE, log.TEXT);
-    assert(log.logger_level(verbose) == log.TRACE);
-    assert(log.ERROR <= log.logger_level(verbose));
-    assert(log.TRACE <= log.logger_level(verbose));
 }
 
 // ── Global level / format round-trips ────────────────────────────────────────
 #[test]
 fn test_set_level_and_get_level_round_trip() {
     let saved = log.get_level();
-    log.set_level(log.DEBUG);
-    assert(log.get_level() == log.DEBUG);
-    log.set_level(log.ERROR);
-    assert(log.get_level() == log.ERROR);
+    log.set_level(.Debug);
+    assert(log.get_level() == .Debug);
+    log.set_level(.Error);
+    assert(log.get_level() == .Error);
     log.set_level(saved);
 }
 
 #[test]
 fn test_set_format_and_get_format_round_trip() {
     let saved = log.get_format();
-    log.set_format(log.JSON);
-    assert(log.get_format() == log.JSON);
-    log.set_format(log.TEXT);
-    assert(log.get_format() == log.TEXT);
+    log.set_format(.Json);
+    assert(log.get_format() == .Json);
+    log.set_format(.Text);
+    assert(log.get_format() == .Text);
     log.set_format(saved);
 }
 
@@ -194,69 +158,63 @@ fn test_set_format_and_get_format_round_trip() {
 // output goes to stderr and is checked in the integration probes.
 #[test]
 fn test_logger_info_does_not_crash() {
-    log.setup();
-    let lg = log.new_logger(log.INFO, log.TEXT);
+    let lg = log.Logger { level: .Info, format: .Text };
     var fields: Vec<string> = Vec.new();
     fields.push(log.field("k", "v"));
-    log.logger_info(lg, "test message", fields);
+    lg.info("test message", fields);
     assert(true);
 }
 
 #[test]
 fn test_logger_with_empty_fields_does_not_crash() {
-    log.setup();
-    let lg = log.new_logger(log.INFO, log.TEXT);
+    let lg = log.Logger { level: .Info, format: .Text };
     let empty: Vec<string> = Vec.new();
-    log.logger_info(lg, "no fields", empty);
+    lg.info("no fields", empty);
     assert(true);
 }
 
 #[test]
 fn test_logger_debug_filtered_at_info_level_does_not_crash() {
-    log.setup();
-    let lg = log.new_logger(log.INFO, log.TEXT);
+    let lg = log.Logger { level: .Info, format: .Text };
     var fields: Vec<string> = Vec.new();
     fields.push(log.field("should_not_appear", "true"));
-    log.logger_debug(lg, "filtered message", fields);
+    lg.debug("filtered message", fields);
     assert(true);
 }
 
 #[test]
 fn test_logger_json_format_does_not_crash() {
-    log.setup();
-    let lg = log.new_logger(log.INFO, log.JSON);
+    let lg = log.Logger { level: .Info, format: .Json };
     var fields: Vec<string> = Vec.new();
     fields.push(log.field("svc", "auth"));
-    fields.push(log.field_int("uid", 42));
-    log.logger_info(lg, "json output", fields);
+    fields.push(log.field("uid", 42));
+    lg.info("json output", fields);
     assert(true);
 }
 
 // ── Module-level with-fields emit: does not crash ────────────────────────────
 #[test]
 fn test_info_with_does_not_crash() {
-    log.setup();
     var fields: Vec<string> = Vec.new();
-    fields.push(log.field_int("port", 8080));
+    fields.push(log.field("port", 8080));
     fields.push(log.field("env", "test"));
-    log.info_with("module level", fields);
+    log.info("module level", fields);
     assert(true);
 }
 
 #[test]
 fn test_error_with_does_not_crash() {
-    log.setup();
     var fields: Vec<string> = Vec.new();
-    fields.push(log.field_int("status", 500));
-    log.error_with("request failed", fields);
+    fields.push(log.field("status", 500));
+    log.error("request failed", fields);
     assert(true);
 }
 
 #[test]
 fn test_debug_with_filtered_at_info_level_does_not_crash() {
-    log.set_level(log.INFO);
+    log.set_level(.Info);
     var fields: Vec<string> = Vec.new();
     fields.push(log.field("key", "x"));
-    log.debug_with("should be filtered", fields);
+    log.debug("should be filtered", fields);
     assert(true);
 }

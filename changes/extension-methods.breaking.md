@@ -33,10 +33,4 @@ change the text that library functions build from that type. Library code that
 names the type now keeps the library's impl, so its output can change without
 an error. Generic library code used with the type still picks the replacement.
 
-With `true` shown as `yes` by the program, `log.field_bool("ready", true)`
-returned `ready=yes` and now returns `ready=true`. Format the value in the
-program where you want its own text:
-
-```hew
-log.field("ready", f"{true}")
-```
+Format the value in the program, as in `f"{true}"`, where you want its own text.

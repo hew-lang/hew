@@ -6,7 +6,7 @@ fn main() {
     if path_type != "application/json" || extension_type != "text/css" {
         panic("unexpected MIME classification");
     }
-    if !mime.is_text(extension_type) || mime.is_image(extension_type) {
+    if mime.kind(extension_type) != .Text {
         panic("unexpected MIME category");
     }
     println("mime:application/json:text/css:text");

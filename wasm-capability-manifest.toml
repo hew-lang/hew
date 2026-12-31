@@ -930,13 +930,11 @@ generate_functions = [
   "std.uuid.v4",
   "std.uuid.v7",
   "std.crypto.password.hash",
-  "std.crypto.password.hash_custom",
 ]
 generate_endpoints = [
   "hew_uuid_v4",
   "hew_uuid_v7",
   "hew_password_hash",
-  "hew_password_hash_custom",
 ]
 
 [[feature]]

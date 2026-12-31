@@ -207,139 +207,145 @@ impl TurnRare {
     }
 }
 
-/// Plain-value hot state of the running turn, swapped whole on park and resume.
-///
-/// Because `TurnHot` is `Copy` (`needs_drop == false`), `HOT` compiles to
-/// direct static TLS with no per-access destructor state check and no `RefCell`
-/// borrow flag.
-#[derive(Clone, Copy)]
-struct TurnHot {
-    dispatch_context: *mut crate::execution_context::HewExecutionContext,
-    root: *mut crate::execution_context::HewExecutionContext,
-    owner: crate::lifetime::live_actors::ActorIncarnation,
-    polling_task: (usize, usize),
-    cleanup_inline: [*mut crate::cont::CrashCleanupRegistry; 2],
-    cleanup_inline_len: u8,
-    ask_error: i32,
-    release_sink_depth: u32,
-    release_sink_faults: u32,
-    activations: u64,
-    turn_code: TurnCodeCall,
-}
+macro_rules! define_turn_hot {
+    ($( $field:ident : $ty:ty = $empty:expr ),+ $(,)?) => {
+        /// Plain-value snapshot of a parked turn's hot thread-local state.
+        #[derive(Clone, Copy)]
+        struct TurnHot {
+            $( $field: $ty, )+
+        }
 
-impl TurnHot {
-    const EMPTY: Self = Self {
-        dispatch_context: std::ptr::null_mut(),
-        root: std::ptr::null_mut(),
-        owner: crate::lifetime::live_actors::ActorIncarnation::NONE,
-        polling_task: (0, 0),
-        cleanup_inline: [std::ptr::null_mut(); 2],
-        cleanup_inline_len: 0,
-        ask_error: crate::internal::types::AskError::None as i32,
-        release_sink_depth: 0,
-        release_sink_faults: 0,
-        activations: 0,
-        turn_code: TurnCodeCall {
-            holder: 0,
-            parks_above: 0,
-            #[cfg(unix)]
-            site: None,
-        },
+        /// Per-field `Cell` storage for the running turn's hot thread-local
+        /// state.
+        ///
+        /// Because every field is `Copy` (`needs_drop == false`), `HOT`
+        /// compiles to direct static TLS with no per-access destructor state
+        /// check, no `RefCell` borrow flag, and no whole-struct copy on
+        /// single-field reads or writes.
+        struct TurnHotCells {
+            $( $field: Cell<$ty>, )+
+        }
+
+        impl TurnHotCells {
+            const fn empty() -> Self {
+                Self {
+                    $( $field: Cell::new($empty), )+
+                }
+            }
+
+            #[inline]
+            fn take(&self) -> TurnHot {
+                TurnHot {
+                    $( $field: self.$field.replace($empty), )+
+                }
+            }
+
+            #[inline]
+            fn restore(&self, hot: TurnHot) {
+                $( self.$field.set(hot.$field); )+
+            }
+        }
     };
 }
 
-const _: () = assert!(!std::mem::needs_drop::<Cell<TurnHot>>());
-
-thread_local! {
-    /// Hot per-turn thread-local state, swapped whole at a park or resume.
-    static HOT: Cell<TurnHot> = const { Cell::new(TurnHot::EMPTY) };
-    /// Cold per-turn thread-local state, allocated lazily on first rare write.
-    static RARE: RefCell<Option<Box<TurnRare>>> = const { RefCell::new(None) };
+define_turn_hot! {
+    dispatch_context: *mut crate::execution_context::HewExecutionContext = std::ptr::null_mut(),
+    root: *mut crate::execution_context::HewExecutionContext = std::ptr::null_mut(),
+    owner: crate::lifetime::live_actors::ActorIncarnation =
+        crate::lifetime::live_actors::ActorIncarnation::NONE,
+    polling_task: (usize, usize) = (0, 0),
+    cleanup_inline_0: *mut crate::cont::CrashCleanupRegistry = std::ptr::null_mut(),
+    cleanup_inline_1: *mut crate::cont::CrashCleanupRegistry = std::ptr::null_mut(),
+    cleanup_inline_len: u8 = 0,
+    ask_error: i32 = crate::internal::types::AskError::None as i32,
+    release_sink_depth: u32 = 0,
+    release_sink_faults: u32 = 0,
+    activations: u64 = 0,
+    turn_code: TurnCodeCall = TurnCodeCall::EMPTY,
 }
 
-#[inline]
-fn update<R>(f: impl FnOnce(&mut TurnHot) -> R) -> R {
-    HOT.with(|slot| {
-        let mut hot = slot.get();
-        let result = f(&mut hot);
-        slot.set(hot);
-        result
-    })
+const _: () = assert!(!std::mem::needs_drop::<TurnHotCells>());
+
+thread_local! {
+    /// Hot per-turn thread-local state, one `Cell` per field.
+    static HOT: TurnHotCells = const { TurnHotCells::empty() };
+    /// Cold per-turn thread-local state, allocated lazily on first rare write.
+    static RARE: RefCell<Option<Box<TurnRare>>> = const { RefCell::new(None) };
 }
 
 // ── Hot per-turn accessors ────────────────────────────────────────────────────
 
 #[inline]
 pub(crate) fn current_dispatch_context() -> *mut crate::execution_context::HewExecutionContext {
-    HOT.get().dispatch_context
+    HOT.with(|hot| hot.dispatch_context.get())
 }
 
 #[inline]
 pub(crate) fn replace_dispatch_context(
     ctx: *mut crate::execution_context::HewExecutionContext,
 ) -> *mut crate::execution_context::HewExecutionContext {
-    update(|hot| std::mem::replace(&mut hot.dispatch_context, ctx))
+    HOT.with(|hot| hot.dispatch_context.replace(ctx))
 }
 
 #[inline]
 pub(crate) fn current_root_context() -> *mut crate::execution_context::HewExecutionContext {
-    HOT.get().root
+    HOT.with(|hot| hot.root.get())
 }
 
 #[inline]
 pub(crate) fn replace_root_context(
     ctx: *mut crate::execution_context::HewExecutionContext,
 ) -> *mut crate::execution_context::HewExecutionContext {
-    update(|hot| std::mem::replace(&mut hot.root, ctx))
+    HOT.with(|hot| hot.root.replace(ctx))
 }
 
 #[inline]
 pub(crate) fn current_owning_actor() -> crate::lifetime::live_actors::ActorIncarnation {
-    HOT.get().owner
+    HOT.with(|hot| hot.owner.get())
 }
 
 #[inline]
 pub(crate) fn replace_owning_actor(
     owner: crate::lifetime::live_actors::ActorIncarnation,
 ) -> crate::lifetime::live_actors::ActorIncarnation {
-    update(|hot| std::mem::replace(&mut hot.owner, owner))
+    HOT.with(|hot| hot.owner.replace(owner))
 }
 
 #[inline]
 pub(crate) fn current_polling_task() -> (usize, usize) {
-    HOT.get().polling_task
+    HOT.with(|hot| hot.polling_task.get())
 }
 
 #[inline]
 pub(crate) fn replace_polling_task(task: (usize, usize)) -> (usize, usize) {
-    update(|hot| std::mem::replace(&mut hot.polling_task, task))
+    HOT.with(|hot| hot.polling_task.replace(task))
 }
 
 #[inline]
 pub(crate) fn last_cleanup_scope() -> Option<*mut crate::cont::CrashCleanupRegistry> {
-    let hot = HOT.get();
-    if hot.cleanup_inline_len == 0 {
-        return None;
-    }
-    if (hot.cleanup_inline_len as usize) == hot.cleanup_inline.len() {
-        if let Some(scope) = with_rare(|rare| rare.cleanup_overflow.last().copied()).flatten() {
-            return Some(scope);
-        }
-    }
-    Some(hot.cleanup_inline[(hot.cleanup_inline_len - 1) as usize])
+    HOT.with(|hot| match hot.cleanup_inline_len.get() {
+        0 => None,
+        1 => Some(hot.cleanup_inline_0.get()),
+        _ => with_rare(|rare| rare.cleanup_overflow.last().copied())
+            .flatten()
+            .or_else(|| Some(hot.cleanup_inline_1.get())),
+    })
 }
 
 #[inline]
 pub(crate) fn push_cleanup_scope(scope: *mut crate::cont::CrashCleanupRegistry) {
-    let pushed_inline = update(|hot| {
-        let len = hot.cleanup_inline_len as usize;
-        if len < hot.cleanup_inline.len() {
-            hot.cleanup_inline[len] = scope;
-            hot.cleanup_inline_len += 1;
+    let pushed_inline = HOT.with(|hot| match hot.cleanup_inline_len.get() {
+        0 => {
+            hot.cleanup_inline_0.set(scope);
+            hot.cleanup_inline_len.set(1);
             true
-        } else {
-            false
         }
+        1 => {
+            hot.cleanup_inline_1.set(scope);
+            hot.cleanup_inline_len.set(2);
+            true
+        }
+        _ => false,
     });
     if !pushed_inline {
         with_rare_mut(|rare| rare.cleanup_overflow.push(scope));
@@ -348,56 +354,59 @@ pub(crate) fn push_cleanup_scope(scope: *mut crate::cont::CrashCleanupRegistry) 
 
 #[inline]
 pub(crate) fn pop_cleanup_scope() -> Option<*mut crate::cont::CrashCleanupRegistry> {
-    let hot = HOT.get();
-    if hot.cleanup_inline_len == 0 {
-        return None;
-    }
-    if (hot.cleanup_inline_len as usize) == hot.cleanup_inline.len() {
-        if let Some(scope) = with_rare_mut_if_present(|rare| rare.cleanup_overflow.pop()).flatten()
-        {
-            return Some(scope);
+    let inline = HOT.with(|hot| match hot.cleanup_inline_len.get() {
+        0 => Ok(None),
+        1 => {
+            hot.cleanup_inline_len.set(0);
+            Ok(Some(hot.cleanup_inline_0.get()))
         }
+        _ => Err(()),
+    });
+    if let Ok(scope) = inline {
+        return scope;
     }
-    update(|hot| {
-        let next = hot.cleanup_inline_len - 1;
-        hot.cleanup_inline_len = next;
-        Some(hot.cleanup_inline[next as usize])
+    if let Some(scope) = with_rare_mut_if_present(|rare| rare.cleanup_overflow.pop()).flatten() {
+        return Some(scope);
+    }
+    HOT.with(|hot| {
+        hot.cleanup_inline_len.set(1);
+        Some(hot.cleanup_inline_1.get())
     })
 }
 
 #[inline]
 pub(crate) fn set_ask_error(err: i32) {
-    update(|hot| hot.ask_error = err);
+    HOT.with(|hot| hot.ask_error.set(err));
 }
 
 #[inline]
 pub(crate) fn take_ask_error() -> i32 {
-    update(|hot| {
-        std::mem::replace(
-            &mut hot.ask_error,
-            crate::internal::types::AskError::None as i32,
-        )
+    HOT.with(|hot| {
+        hot.ask_error
+            .replace(crate::internal::types::AskError::None as i32)
     })
 }
 
 #[inline]
 pub(crate) fn arm_release_sink() {
-    update(|hot| {
-        hot.release_sink_depth = hot
+    HOT.with(|hot| {
+        let next = hot
             .release_sink_depth
+            .get()
             .checked_add(1)
             .expect("release sink nesting overflow");
+        hot.release_sink_depth.set(next);
     });
 }
 
 #[inline]
 pub(crate) fn disarm_release_sink() -> Option<(i32, *mut crate::fault::HewFault)> {
-    let (depth, has_faults) = update(|hot| {
-        let depth = hot.release_sink_depth;
+    let (depth, has_faults) = HOT.with(|hot| {
+        let depth = hot.release_sink_depth.get();
         if depth > 0 {
-            hot.release_sink_depth = depth - 1;
+            hot.release_sink_depth.set(depth - 1);
         }
-        (depth, hot.release_sink_faults > 0)
+        (depth, hot.release_sink_faults.get() > 0)
     });
     if depth == 0 || !has_faults {
         return None;
@@ -415,7 +424,10 @@ pub(crate) fn disarm_release_sink() -> Option<(i32, *mut crate::fault::HewFault)
     })
     .flatten();
     if popped.is_some() {
-        update(|hot| hot.release_sink_faults -= 1);
+        HOT.with(|hot| {
+            hot.release_sink_faults
+                .set(hot.release_sink_faults.get() - 1);
+        });
     }
     popped
 }
@@ -428,7 +440,7 @@ pub(crate) unsafe fn record_release_sink_fault(
     code: i32,
     fault: *mut crate::fault::HewFault,
 ) -> bool {
-    let depth = HOT.get().release_sink_depth;
+    let depth = HOT.with(|hot| hot.release_sink_depth.get());
     if depth == 0 {
         return false;
     }
@@ -447,41 +459,45 @@ pub(crate) unsafe fn record_release_sink_fault(
         }
     });
     if added {
-        update(|hot| hot.release_sink_faults += 1);
+        HOT.with(|hot| {
+            hot.release_sink_faults
+                .set(hot.release_sink_faults.get() + 1);
+        });
     }
     true
 }
 
 #[inline]
 pub(crate) fn add_activations_here(delta: i64) {
-    update(|hot| {
+    HOT.with(|hot| {
+        let count = hot.activations.get();
         if delta >= 0 {
-            hot.activations += delta.cast_unsigned();
+            hot.activations.set(count + delta.cast_unsigned());
         } else {
-            hot.activations -= delta.unsigned_abs();
+            hot.activations.set(count - delta.unsigned_abs());
         }
     });
 }
 
 #[cfg(test)]
 fn activations_here_for_test() -> u64 {
-    HOT.get().activations
+    HOT.with(|hot| hot.activations.get())
 }
 
 #[cfg(unix)]
 #[inline]
 fn get_turn_code() -> TurnCodeCall {
-    HOT.get().turn_code
+    HOT.with(|hot| hot.turn_code.get())
 }
 
 #[inline]
 fn set_turn_code(call: TurnCodeCall) {
-    update(|hot| hot.turn_code = call);
+    HOT.with(|hot| hot.turn_code.set(call));
 }
 
 #[inline]
 fn replace_turn_code(call: TurnCodeCall) -> TurnCodeCall {
-    update(|hot| std::mem::replace(&mut hot.turn_code, call))
+    HOT.with(|hot| hot.turn_code.replace(call))
 }
 
 // ── Rare per-turn accessors ───────────────────────────────────────────────────
@@ -536,7 +552,7 @@ impl TurnLocals {
         set_suppressed(0);
         Self {
             poll,
-            hot: HOT.replace(TurnHot::EMPTY),
+            hot: HOT.with(TurnHotCells::take),
             rare: RARE.take(),
         }
     }
@@ -551,7 +567,7 @@ impl TurnLocals {
             (*slots).state = self.poll.state;
         }
         set_suppressed(self.poll.suppressed);
-        HOT.set(self.hot);
+        HOT.with(|hot| hot.restore(self.hot));
         RARE.replace(self.rare);
     }
 }
@@ -686,6 +702,15 @@ struct TurnCodeCall {
     /// never read or populate a base site.
     #[cfg(unix)]
     site: Option<&'static TurnBaseSite>,
+}
+
+impl TurnCodeCall {
+    const EMPTY: Self = Self {
+        holder: 0,
+        parks_above: 0,
+        #[cfg(unix)]
+        site: None,
+    };
 }
 
 /// Open a [`TurnCode`] bound to its own static [`TurnBaseSite`] for this call

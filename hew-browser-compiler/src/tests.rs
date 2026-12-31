@@ -38,7 +38,6 @@ impl Options {
         };
         Ok(RunOptions {
             root: Path::new(""),
-            engine: "native",
             cases: self.cases.unwrap_or(DEFAULT_CASES).get(),
             include_ignored: self.ignored || self.include_ignored,
             step_budget: self.step_budget.unwrap_or(DEFAULT_STEP_BUDGET),

@@ -1480,19 +1480,11 @@ pub(crate) fn run_binary_with_driver(
     if capture {
         capture_command(&mut command, timeout, inherit_group, merge_output, report)
     } else {
-        run_command_uncaptured_with_group(&mut command, timeout, inherit_group, report)
+        run_command_uncaptured(&mut command, timeout, inherit_group, report)
     }
 }
 
-/// Run with inherited output while retaining bounded process-tree cleanup.
-pub(crate) fn run_command_uncaptured(
-    command: &mut Command,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    run_command_uncaptured_with_group(command, timeout, false, None)
-}
-
-fn run_command_uncaptured_with_group(
+fn run_command_uncaptured(
     command: &mut Command,
     timeout: Duration,
     inherit_group: bool,
@@ -1527,23 +1519,7 @@ pub(crate) fn run_command_captured(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<BinaryRunOutcome, String> {
-    run_command_captured_with_group(command, timeout, false)
-}
-
-/// Capture stdout and stderr through one OS pipe, preserving write order.
-pub(crate) fn run_command_captured_merged(
-    command: &mut Command,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, false, true, None)
-}
-
-fn run_command_captured_with_group(
-    command: &mut Command,
-    timeout: Duration,
-    inherit_group: bool,
-) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, inherit_group, false, None)
+    capture_command(command, timeout, false, false, None)
 }
 
 /// Run `command` with captured output under `timeout`. With a `report` grace

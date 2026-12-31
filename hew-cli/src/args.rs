@@ -1134,12 +1134,6 @@ pub struct BenchArgs {
     pub format: BenchFormat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum TestEngine {
-    Native,
-    Vm,
-}
-
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum TestColour {
     Always,
@@ -1159,7 +1153,7 @@ pub struct TestArgs {
     /// Number of generated cases for each property test.
     #[arg(long, default_value_t = DEFAULT_CASES)]
     pub cases: std::num::NonZeroU32,
-    /// Write native or VM source coverage to .hew/coverage/lcov.info.
+    /// Write source coverage to .hew/coverage/lcov.info.
     #[arg(long)]
     pub coverage: bool,
     /// Files or directories to test.
@@ -1179,10 +1173,7 @@ pub struct TestArgs {
     /// Output format.
     #[arg(long, value_enum, env = "HEW_FORMAT", default_value = "text")]
     pub format: TestFormat,
-    /// Execute on the native runtime or the sandbox VM.
-    #[arg(long, value_enum, default_value = "native")]
-    pub engine: TestEngine,
-    /// Optimization level of the native engine: `2` (default) or `0`.
+    /// Optimization level for test binaries: `2` (default) or `0`.
     #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "2", value_name = "LEVEL")]
     pub opt_level: String,
     /// Per-test timeout (`500ms`, `30s`, `1m`; bare integers mean seconds).
@@ -1231,7 +1222,7 @@ pub struct TestArgs {
     /// Also run each deterministic test under N random schedules.
     #[arg(long, value_name = "N", default_value = "0")]
     pub schedules: u32,
-    /// Maximum VM instructions or native driver steps per test.
+    /// Maximum deterministic driver steps per test.
     #[arg(long, value_name = "N", default_value_t = DEFAULT_STEP_BUDGET)]
     pub step_budget: u64,
 }

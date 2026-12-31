@@ -10,7 +10,6 @@ pub mod discovery;
 mod doc_examples;
 pub use hew_test_runner::output;
 pub mod runner;
-pub mod vm;
 
 use rustc_hash::FxHashSet as HashSet;
 use std::path::{Path, PathBuf};
@@ -296,15 +295,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
         return;
     }
 
-    let cwd = root.clone();
-    let project_dir = find_project_dir(&cwd).unwrap_or_else(|| cwd.clone());
-    let compile_paths =
-        (args.engine == crate::args::TestEngine::Native).then(resolve_compile_paths);
-    let vm_runner = (args.engine == crate::args::TestEngine::Vm).then(|| {
-        vm::resolve_runner(&project_dir).unwrap_or_else(|error| {
-            crate::failure::exit(crate::failure::Kind::Toolchain, error);
-        })
-    });
+    let compile_paths = resolve_compile_paths();
 
     if benchmark.is_none() {
         output::run_started(all_tests.len(), format);
@@ -325,10 +316,8 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
         &all_tests,
         runner::TestRunOptions {
             include_ignored,
-            compile_paths: compile_paths.as_ref(),
+            compile_paths: &compile_paths,
             sources: Some(&discovery.sources),
-            engine: args.engine,
-            vm_runner: vm_runner.as_deref(),
             step_budget: args.step_budget,
             capture: !args.no_capture,
             trace_dir: args.trace.as_deref(),
@@ -441,13 +430,6 @@ fn save_failed_tests(
 
 fn requested_jobs(jobs: Option<std::num::NonZeroUsize>) -> usize {
     jobs.map_or_else(runner::default_jobs, std::num::NonZeroUsize::get)
-}
-
-fn find_project_dir(start_dir: &Path) -> Option<PathBuf> {
-    start_dir
-        .ancestors()
-        .find(|dir| dir.join("hew.toml").is_file())
-        .map(Path::to_path_buf)
 }
 
 fn resolve_compile_paths() -> runner::TestCompilePaths {

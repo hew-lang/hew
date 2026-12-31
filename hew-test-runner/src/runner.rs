@@ -76,8 +76,6 @@ pub enum TestFailureKind {
     Timeout,
     /// The compiled program could not be started.
     Launch,
-    /// The sandbox VM refused a native-only or unsupported capability.
-    Refused,
 }
 
 impl TestFailureKind {
@@ -95,7 +93,6 @@ impl TestFailureKind {
             Self::Crash => "crash",
             Self::Timeout => "timeout",
             Self::Launch => "launch",
-            Self::Refused => "refused",
         }
     }
 }
@@ -137,7 +134,7 @@ pub struct TestSummary {
     pub ignored: usize,
     /// One compilation diagnostic per source file whose selected tests did not run.
     pub compile_failures: Vec<FileCompileFailure>,
-    /// The level native tests were compiled at; the VM engine has none.
+    /// Optimization level for native test binaries.
     pub opt_level: Option<u8>,
 }
 
@@ -328,10 +325,7 @@ fn property_infrastructure_failure(result: &TestResult) -> bool {
     };
     matches!(
         failure.kind,
-        TestFailureKind::Launch
-            | TestFailureKind::Refused
-            | TestFailureKind::Timeout
-            | TestFailureKind::Crash
+        TestFailureKind::Launch | TestFailureKind::Timeout | TestFailureKind::Crash
     ) || (failure.kind == TestFailureKind::Runtime
         && !result.report.as_ref().is_some_and(|report| {
             report.outcome == "exit" || (report.outcome == "passed" && report.status == 0)
@@ -494,8 +488,6 @@ pub fn judge_run(
                     };
                 }
                 let kind = match report.map(|report| report.outcome.as_str()) {
-                    Some("refused") => TestFailureKind::Refused,
-                    Some("launch") => TestFailureKind::Launch,
                     Some("fault")
                         if report.is_some_and(|record| {
                             record.fault_kind.as_deref() == Some("UserPanic")
@@ -589,7 +581,6 @@ pub fn property_bytes(values: &[hew_codec::Value]) -> Vec<u8> {
 #[derive(Clone, Copy)]
 pub struct RunOptions<'a> {
     pub root: &'a Path,
-    pub engine: &'static str,
     pub cases: u32,
     pub include_ignored: bool,
     pub step_budget: u64,
@@ -702,8 +693,7 @@ async fn run_property<E>(
             return Ok(result);
         }
         if let TestOutcome::Failed(failure) = &mut result.outcome {
-            let engine = options.engine;
-            let _ = write!(failure.message, "\nminimal counterexample: {values:?}\nproperty seed: {seed:#x}\nreproduce: hew test {} --engine {engine} --seed {seed:#x} --cases {} --schedule {} --schedules {} --step-budget {} --timeout {}ms{}",
+            let _ = write!(failure.message, "\nminimal counterexample: {values:?}\nproperty seed: {seed:#x}\nreproduce: hew test {} --seed {seed:#x} --cases {} --schedule {} --schedules {} --step-budget {} --timeout {}ms{}",
                     replay_selector(test), options.cases,
                     options.schedules.schedule.as_str(), options.schedules.explore,
                     options.step_budget, options.timeout.as_millis(),
@@ -785,10 +775,9 @@ async fn run_input<E>(
             if property.is_some() {
                 let _ = write!(message, "\nschedule {}, seed {seed:#x}", schedule.as_str());
             } else {
-                let engine = options.engine;
                 let _ = write!(
                     message,
-                    "\nschedule {}, seed {seed:#x}\nreproduce: hew test {} --engine {engine} --schedule {} --seed {seed:#x}",
+                    "\nschedule {}, seed {seed:#x}\nreproduce: hew test {} --schedule {} --seed {seed:#x}",
                     schedule.as_str(), replay_selector(test), schedule.as_str(),
                 );
             }

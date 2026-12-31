@@ -1,6 +1,6 @@
 //! Execute discovered test cases via the native compilation pipeline.
 
-use super::discovery::{TestCase, TestClock};
+use super::discovery::TestCase;
 pub use hew_test_runner::runner::*;
 #[cfg(target_os = "linux")]
 use rustc_hash::FxHashSet as HashSet;
@@ -138,11 +138,9 @@ pub struct TestRunOptions<'a> {
     pub cases: u32,
     pub coverage: Option<&'a super::coverage::Coverage>,
     pub include_ignored: bool,
-    pub compile_paths: Option<&'a TestCompilePaths>,
+    pub compile_paths: &'a TestCompilePaths,
     /// Sources that finding the tests has parsed.
     pub sources: Option<&'a hew_compile::SharedSources>,
-    pub engine: crate::args::TestEngine,
-    pub vm_runner: Option<&'a Path>,
     pub step_budget: u64,
     pub capture: bool,
     pub trace_dir: Option<&'a Path>,
@@ -241,37 +239,21 @@ fn run_tasks(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
                     let Some(task) = tasks.get(task_index) else {
                         break;
                     };
-                    let skipped = |test: &TestCase| {
-                        test.skipped(options.include_ignored)
-                            || (options.engine == crate::args::TestEngine::Vm
-                                && test.clock == TestClock::RealTime)
-                    };
                     let selected: Vec<_> = task
                         .iter()
                         .map(|&(_, test)| test)
-                        .filter(|test| !skipped(test))
+                        .filter(|test| !test.skipped(options.include_ignored))
                         .collect();
                     let artifact = compile_task(&selected, options, &compile_failures);
                     let mut ordinal = 0;
                     for &(result_index, test) in task {
-                        let skipped = skipped(test);
+                        let skipped = test.skipped(options.include_ignored);
                         if !skipped && artifact.is_none() {
                             continue;
                         }
                         emit(options, TestEvent::TestStarted(Box::new(test.clone())));
                         let result = if skipped {
-                            if options.engine == crate::args::TestEngine::Vm
-                                && test.clock == TestClock::RealTime
-                            {
-                                TestResult::new(
-                                    test,
-                                    TestOutcome::Ignored(
-                                        "real_time requires the native engine".into(),
-                                    ),
-                                )
-                            } else {
-                                ignored(test)
-                            }
+                            ignored(test)
                         } else {
                             let _guard = test.serial.then(|| {
                                 serial_gate
@@ -310,34 +292,18 @@ fn run_tasks(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
             .flatten()
             .collect(),
         compile_failures,
-        (options.engine == crate::args::TestEngine::Native).then_some(match options.opt_level {
+        Some(match options.opt_level {
             hew_codegen_rs::OptLevel::O0 => 0,
             hew_codegen_rs::OptLevel::O2 => 2,
         }),
     )
 }
 
-pub(super) enum CompiledTestArtifact {
-    Native {
-        _emit_dir: crate::owned_temp::OwnedTempDir,
-        binary_path: PathBuf,
-        coverage: Option<hew_compile::SourceCoverageMap>,
-        properties: Vec<Vec<hew_codec::property::Shape>>,
-    },
-    Vm {
-        _emit_dir: crate::owned_temp::OwnedTempDir,
-        packages: Vec<PathBuf>,
-        coverage: Option<hew_compile::SourceCoverageMap>,
-        properties: Vec<Vec<hew_codec::property::Shape>>,
-    },
-}
-
-impl CompiledTestArtifact {
-    fn coverage(&self) -> Option<&hew_compile::SourceCoverageMap> {
-        match self {
-            Self::Native { coverage, .. } | Self::Vm { coverage, .. } => coverage.as_ref(),
-        }
-    }
+struct CompiledTestArtifact {
+    _emit_dir: crate::owned_temp::OwnedTempDir,
+    binary_path: PathBuf,
+    coverage: Option<hew_compile::SourceCoverageMap>,
+    properties: Vec<Vec<hew_codec::property::Shape>>,
 }
 
 fn compile_test(
@@ -350,16 +316,7 @@ fn compile_test(
     if let Some(error) = test.doc.as_ref().and_then(|doc| doc.parse_error.as_ref()) {
         return Err(error.clone());
     }
-    if options.engine == crate::args::TestEngine::Vm {
-        let artifact = super::vm::compile_test(tests, options.coverage.is_some())?;
-        if let (Some(collector), Some(map)) = (options.coverage, artifact.coverage()) {
-            collector.include(map);
-        }
-        return Ok(artifact);
-    }
-    let compile_paths = options
-        .compile_paths
-        .ok_or("native test compilation has no compiler paths")?;
+    let compile_paths = options.compile_paths;
     let emit_dir = crate::owned_temp::OwnedTempDir::create("hew_test_emit_")
         .map_err(|e| format!("cannot create temp emit dir: {e}"))?;
 
@@ -422,7 +379,7 @@ fn compile_test(
     if let (Some(collector), Some(map)) = (options.coverage, coverage.as_ref()) {
         collector.include(map);
     }
-    Ok(CompiledTestArtifact::Native {
+    Ok(CompiledTestArtifact {
         properties: compile_result.expect("compilation succeeded above"),
         coverage,
         _emit_dir: emit_dir,
@@ -468,43 +425,27 @@ fn execute_test_run(
     let scratch = dir.path().join("tmp");
     let run = std::fs::create_dir(&scratch)
         .map_err(|error| format!("cannot create test scratch directory: {error}"))
-        .and_then(|()| match artifact {
-            CompiledTestArtifact::Native { binary_path, .. } => {
-                crate::process::run_binary_with_driver(
-                    binary_path,
-                    timeout,
-                    execution.environment(options.step_budget).as_deref(),
-                    Some(ordinal),
-                    &path,
-                    trace_path.as_deref(),
-                    &scratch,
-                    options.capture,
-                    merge_output,
-                )
-            }
-            CompiledTestArtifact::Vm { packages, .. } => super::vm::execute_test(
-                packages
-                    .get(ordinal as usize)
-                    .ok_or("VM test ordinal is missing")?,
-                options.vm_runner.ok_or("VM runner is unavailable")?,
-                execution
-                    .driver
-                    .ok_or("real-time test cannot run in the VM")?,
-                options.step_budget,
+        .and_then(|()| {
+            crate::process::run_binary_with_driver(
+                &artifact.binary_path,
                 timeout,
+                execution.environment(options.step_budget).as_deref(),
+                Some(ordinal),
                 &path,
                 trace_path.as_deref(),
                 &scratch,
                 options.capture,
                 merge_output,
-            ),
+            )
         });
     let report = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<TestReport>(&bytes).ok());
-    if let (Some(collector), Some(map), Some(report)) =
-        (options.coverage, artifact.coverage(), report.as_ref())
-    {
+    if let (Some(collector), Some(map), Some(report)) = (
+        options.coverage,
+        artifact.coverage.as_ref(),
+        report.as_ref(),
+    ) {
         collector.record(map, &report.coverage);
     }
     (run, report, Some(dir))
@@ -518,17 +459,12 @@ fn run_compiled_test(
 ) -> TestResult {
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
-    let properties = match artifact {
-        CompiledTestArtifact::Native { properties, .. }
-        | CompiledTestArtifact::Vm { properties, .. } => properties,
-    };
-    let shapes = properties.get(ordinal).map_or(&[][..], Vec::as_slice);
+    let shapes = artifact
+        .properties
+        .get(ordinal)
+        .map_or(&[][..], Vec::as_slice);
     let policy = RunOptions {
         root: options.root,
-        engine: match options.engine {
-            crate::args::TestEngine::Native => "native",
-            crate::args::TestEngine::Vm => "vm",
-        },
         cases: options.cases,
         include_ignored: options.include_ignored,
         step_budget: options.step_budget,
@@ -536,7 +472,7 @@ fn run_compiled_test(
         schedules: options.schedules,
     };
     let ordinal = u32::try_from(ordinal).expect("test dispatcher ordinal exceeds u32");
-    // The native and VM process adapters block until the child exits.
+    // Each attempt blocks until the child exits.
     let run = run_case(test, shapes, &policy, async |attempt| {
         // An Output contract compares stdout exactly, so keep its stderr on
         // a separate pipe. Other tests retain write-ordered combined output.
@@ -678,6 +614,7 @@ fn write_incomplete_trace(
 mod tests {
     use super::super::discovery;
     use super::*;
+    use hew_test_runner::discovery::TestClock;
     use std::sync::OnceLock;
 
     const FIFO_ONCE: ScheduleOptions = ScheduleOptions {
@@ -832,9 +769,7 @@ mod tests {
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
-                compile_paths: Some(cargo_test_compile_paths()),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: cargo_test_compile_paths(),
                 step_budget: 10_000_000,
                 timeout,
                 jobs: 1,
@@ -861,9 +796,7 @@ mod tests {
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
-                compile_paths: Some(cargo_test_compile_paths()),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: cargo_test_compile_paths(),
                 step_budget: 10_000_000,
                 timeout: DEFAULT_TEST_TIMEOUT,
                 jobs: 1,
@@ -900,9 +833,7 @@ mod tests {
                 cases: 100,
                 opt_level,
                 include_ignored: false,
-                compile_paths: Some(cargo_test_compile_paths()),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: cargo_test_compile_paths(),
                 step_budget: 10_000_000,
                 timeout: DEFAULT_TEST_TIMEOUT,
                 jobs: 1,
@@ -914,10 +845,7 @@ mod tests {
             };
             let artifact = compile_test(&tests.iter().collect::<Vec<_>>(), &options)
                 .expect("compile test source");
-            let CompiledTestArtifact::Native { binary_path, .. } = &artifact else {
-                panic!("the native engine builds an executable");
-            };
-            let image = std::fs::read(binary_path).expect("read test executable");
+            let image = std::fs::read(&artifact.binary_path).expect("read test executable");
             // A PE header holds the link time, so only the code is comparable.
             let code: Vec<u8> = object::File::parse(&*image)
                 .expect("parse test executable")
@@ -1299,7 +1227,7 @@ fn held_open() {
                 should_panic_message: None,
                 timeout_ns: None,
                 serial: false,
-                clock: crate::test_runner::discovery::TestClock::Deterministic,
+                clock: TestClock::Deterministic,
                 doc: None,
             },
             TestCase {
@@ -1318,7 +1246,7 @@ fn held_open() {
                 should_panic_message: None,
                 timeout_ns: None,
                 serial: false,
-                clock: crate::test_runner::discovery::TestClock::Deterministic,
+                clock: TestClock::Deterministic,
                 doc: None,
             },
             TestCase {
@@ -1337,7 +1265,7 @@ fn held_open() {
                 should_panic_message: None,
                 timeout_ns: None,
                 serial: false,
-                clock: crate::test_runner::discovery::TestClock::Deterministic,
+                clock: TestClock::Deterministic,
                 doc: None,
             },
         ];
@@ -1358,9 +1286,7 @@ fn held_open() {
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
-                compile_paths: Some(&unused_paths),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: &unused_paths,
                 step_budget: 10_000_000,
                 timeout: DEFAULT_TEST_TIMEOUT,
                 jobs: 2,

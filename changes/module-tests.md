@@ -1,7 +1,7 @@
 ### Fixed
 
-- `hew test` runs inline tests with their module on both the native and VM
-  engines. Tests and documentation examples can use private helpers in peer
+- `hew test` runs inline tests with their module.
+  Tests and documentation examples can use private helpers in peer
   files, including in examples on methods, fields and variants. Diagnostics,
   failures and coverage point to the original file and line.
 - `hew test --doc` expands macros in statements, declarations and `main`

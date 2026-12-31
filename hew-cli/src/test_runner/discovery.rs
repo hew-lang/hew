@@ -4,7 +4,7 @@ use hew_parser::ast::Program;
 use hew_parser::ParseError;
 #[cfg(test)]
 use hew_parser::Severity;
-pub use hew_test_runner::discovery::{discover_entries, DocTest, TestCase, TestClock};
+pub use hew_test_runner::discovery::{discover_entries, DocTest, TestCase};
 use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

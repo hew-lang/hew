@@ -9,6 +9,7 @@ pub use super::reload::{
 pub use super::units::NativeUnits;
 use super::*;
 use crate::sanitizer::Sanitizer;
+use crate::store::Store;
 use hew_types::timing::Phase;
 use std::path::Path;
 
@@ -71,6 +72,9 @@ pub struct ExecutableOptions<'a> {
     /// differs between compilers that emit the same code. Ignored for debug
     /// builds, sanitizers and `emit_llvm`.
     pub objects: Option<&'a ObjectCache>,
+    /// Keep the machine code of a large program's units here, and reuse it.
+    /// The text identifies the code that makes it.
+    pub units: Option<(&'a Store, &'a str)>,
 }
 
 /// Emit one native object and, when requested, diagnostic LLVM IR from
@@ -334,7 +338,7 @@ fn emit_physical_to_paths(
     drop(llvm_module);
     drop(ctx);
     let units = match division.zip(object_path) {
-        Some((division, path)) => Some(division.emit(&facts, path)?),
+        Some((division, path)) => Some(division.emit(&facts, path, executable.units)?),
         None => None,
     };
     if let Some((path, entry)) = &entry {

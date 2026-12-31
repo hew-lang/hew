@@ -348,6 +348,7 @@ struct FunctionEmitter<'a, 'ctx> {
     active_fault: PointerValue<'ctx>,
     active_status: PointerValue<'ctx>,
     fault_site: std::cell::Cell<Option<u32>>,
+    body_sites: std::cell::OnceCell<control::BodySites<'ctx>>,
     fault_parks: BTreeMap<hew_mir::physical::FaultParkId, (PointerValue<'ctx>, PointerValue<'ctx>)>,
     functions: &'a BTreeMap<CallableId, FunctionValue<'ctx>>,
     value_callbacks: &'a key::CallbackTable<'ctx>,

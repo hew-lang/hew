@@ -1211,11 +1211,15 @@ fn build_program(
         .file_stem()
         .and_then(|name| name.to_str())
         .unwrap_or("module");
+    let store = program_cache::store();
     let emission = ExecutableOptions {
         link_units: true,
         node_support: options.node_support.mask(),
         reload: None,
         objects: None,
+        units: store
+            .as_ref()
+            .map(|store| (store, env!("HEW_EMITTER_IDENTITY"))),
     };
     let artefacts = emit_module_for_target(
         &physical,

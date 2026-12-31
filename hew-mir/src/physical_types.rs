@@ -1825,6 +1825,28 @@ impl PhysicalDebug {
             .ok()
             .and_then(|index| u32::try_from(index).ok())
     }
+
+    /// The ids that the fault sites of `callable`'s body lie among.
+    #[must_use]
+    pub fn fault_site_range(&self, callable: CallableId) -> Option<std::ops::RangeInclusive<u32>> {
+        let function = self.functions.get(&callable)?;
+        let mut ids = function
+            .sites
+            .values()
+            .map(|site| site.offset)
+            .chain(function.returned)
+            .filter_map(|offset| {
+                self.fault_site_id(hew_sir::SemSourceSite {
+                    file: function.file,
+                    offset,
+                })
+            });
+        let first = ids.next()?;
+        let (first, last) = ids.fold((first, first), |(first, last), id| {
+            (first.min(id), last.max(id))
+        });
+        Some(first..=last)
+    }
 }
 
 /// One source file as debuggers and the runtime see it.

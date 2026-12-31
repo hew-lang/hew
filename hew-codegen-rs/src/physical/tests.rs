@@ -2654,7 +2654,8 @@ fn static_non_ascii_string_uses_generated_string_header_and_shared_stride() {
     );
     let ir = emitted_ir(&program, OptLevel::O0);
     assert!(
-        ir.contains("@physical.string = private unnamed_addr constant"),
+        ir.lines().any(|line| line.starts_with("@physical.string.")
+            && line.contains(" = private unnamed_addr constant")),
         "expected immortal static string global in IR"
     );
 }

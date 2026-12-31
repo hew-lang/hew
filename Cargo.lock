@@ -1855,6 +1855,7 @@ dependencies = [
  "hew-types",
  "hew-wasm-ir",
  "rustc-hash",
+ "sha2 0.11.3",
 ]
 
 [[package]]

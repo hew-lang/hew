@@ -8,6 +8,8 @@ pub mod llvm;
 pub mod physical;
 #[cfg(feature = "llvm")]
 pub(crate) mod sanitizer;
+#[cfg(feature = "llvm")]
+pub mod store;
 
 #[cfg(feature = "llvm")]
 pub use llvm::{

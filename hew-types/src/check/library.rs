@@ -798,7 +798,7 @@ impl Checker {
 
     #[cfg(debug_assertions)]
     fn assert_library_rows(&self, declarations: bool) {
-        assert!(self.subst.mappings().is_empty());
+        assert!(self.subst.is_empty());
         if declarations {
             for id in self.defs.ids() {
                 assert!(

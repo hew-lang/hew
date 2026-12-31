@@ -73,6 +73,8 @@ linker = "lld-link"
 # On Linux and Windows this variable is ignored by the Rust toolchain, so the
 # entry is safe on all platforms.
 [env]
+# Tests exercise the compiler, and leave nothing in the user's cache.
+HEW_CACHE = { value = "off", force = false }
 # Property tests draw the same cases in every run, so a failure is one of the
 # change that shows it. Set another seed to look at other cases.
 PROPTEST_RNG_SEED = { value = "4659", force = false }

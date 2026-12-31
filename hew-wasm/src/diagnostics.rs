@@ -2,7 +2,7 @@
 use serde::Serialize;
 
 /// A byte-offset span in source text.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 pub struct WasmSpan {
     pub start: usize,
     pub end: usize,
@@ -18,7 +18,7 @@ impl WasmSpan {
 }
 
 /// A secondary span attached to a diagnostic (e.g. "defined here").
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct WasmNote {
     pub span: WasmSpan,
     pub start_offset: usize,
@@ -29,7 +29,7 @@ pub struct WasmNote {
 }
 
 /// Diagnostic reported by the WASM analysis pipeline.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct WasmDiagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_hash: Option<String>,
@@ -137,9 +137,9 @@ fn type_error_to_wasm(err: hew_types::error::TypeError) -> WasmDiagnostic {
     }
 }
 
-pub(crate) fn frontend_diagnostic_to_wasm(
-    diagnostic: hew_compile::FrontendDiagnostic,
-) -> WasmDiagnostic {
+/// Convert one admitted frontend diagnostic to the editor wire format.
+#[must_use]
+pub fn frontend_diagnostic_to_wasm(diagnostic: hew_compile::FrontendDiagnostic) -> WasmDiagnostic {
     use hew_compile::FrontendDiagnosticKind as Kind;
     let source_hash = diagnostic
         .source

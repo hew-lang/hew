@@ -274,6 +274,16 @@ pub(crate) fn use_ansi_diagnostics() -> bool {
     )
 }
 
+/// How this command prints its diagnostics.
+pub(crate) fn presentation() -> String {
+    format!(
+        "{:?} {} {}",
+        crate::diagnostic_json::output_format(),
+        use_ansi_diagnostics(),
+        ERROR_LIMIT.get()
+    )
+}
+
 fn diagnostic_palette() -> DiagnosticPalette {
     if use_ansi_diagnostics() {
         DiagnosticPalette {

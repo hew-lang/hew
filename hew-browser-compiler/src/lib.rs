@@ -8,12 +8,8 @@ use hew_codegen_rs::browser::{self, Runtime};
 use hew_compile::{FrontendOptions, Session, SessionTarget};
 use wasm_bindgen::prelude::*;
 
-// The checker owns the wire format. Share its conversion without linking the
-// editor or the sandbox VM into this package.
-#[path = "../../hew-wasm/src/diagnostics.rs"]
-mod diagnostics;
-use diagnostics::frontend_diagnostic_to_wasm;
-pub use diagnostics::{WasmDiagnostic as Diagnostic, WasmNote, WasmSpan};
+use hew_wasm::diagnostics::frontend_diagnostic_to_wasm;
+pub use hew_wasm::diagnostics::{WasmDiagnostic as Diagnostic, WasmNote, WasmSpan};
 
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -58,22 +54,42 @@ fn refusal(
     }
 }
 
-mod library {
-    include!(concat!(env!("OUT_DIR"), "/std_sources.rs"));
-}
-
 /// A reusable compiler bound to the export table and build ID of one runtime.
 #[wasm_bindgen]
 pub struct Compiler {
     runtime: Runtime,
+    // Contains only the fixed target and embedded sources. Each submission
+    // gets a fresh document overlay and the frontend checks the std key.
+    options: FrontendOptions,
 }
 #[wasm_bindgen]
 impl Compiler {
     #[wasm_bindgen(constructor)]
     pub fn new(runtime: &[u8]) -> Result<Self, String> {
+        let runtime = Runtime::parse(runtime)?;
+        let target = SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, browser::TRIPLE);
+        let mut opts = FrontendOptions {
+            target,
+            check_recovered_parse: true,
+            documents: hew_compile::SourceSet::in_memory(),
+            project_dir: Some("/project".into()),
+            ..Default::default()
+        };
+        opts.embed_std(hew_wasm::embedded_standard_library());
+        opts.use_std(|key| std::sync::Arc::new(hew_compile::CheckedStd::build(key)));
         Ok(Self {
-            runtime: Runtime::parse(runtime)?,
+            runtime,
+            options: opts,
         })
+    }
+
+    /// Prepare the standard library and exercise the code generator before
+    /// the first Run. Editor checks use 64-bit sandbox semantics, so they
+    /// cannot prepare the compiler's 32-bit WASI library.
+    pub fn warm_up(&self) {
+        // An empty entry also lets the browser compile the lowering and
+        // emission paths on first use. Discard the module without running it.
+        drop(self.compile("fn main() {}"));
     }
 }
 
@@ -94,7 +110,7 @@ impl Compiler {
         contents: Vec<String>,
     ) -> CompileResult {
         let mut diagnostics = Vec::new();
-        let bytes = match Self::documents(entry, paths, contents) {
+        let bytes = match self.documents(entry, paths, contents) {
             Err(message) => {
                 diagnostics.push(refusal(entry, None, "frontend", message, None));
                 None
@@ -118,6 +134,7 @@ impl Compiler {
     }
 
     fn documents(
+        &self,
         entry: &str,
         paths: Vec<String>,
         contents: Vec<String>,
@@ -125,7 +142,8 @@ impl Compiler {
         if paths.len() != contents.len() {
             return Err("expected one source per path".into());
         }
-        let mut documents = hew_compile::SourceSet::in_memory();
+        let mut opts = self.options.clone();
+        let documents = &mut opts.documents;
         let root = std::path::Path::new("/project");
         for (p, text) in paths.into_iter().zip(contents) {
             if p.contains(['\\', ':', '\0'])
@@ -144,15 +162,6 @@ impl Compiler {
         if !entry.ends_with(".hew") || documents.get(&main).is_none() {
             return Err(format!("missing Hew entry {entry}"));
         }
-        let target = SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, browser::TRIPLE);
-        let mut opts = FrontendOptions {
-            target,
-            check_recovered_parse: true,
-            documents,
-            project_dir: Some(root.into()),
-            ..Default::default()
-        };
-        opts.embed_std(library::STD_SOURCES);
         Ok((main.to_string_lossy().into_owned(), opts))
     }
 

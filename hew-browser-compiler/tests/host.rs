@@ -151,3 +151,48 @@ fn main() { unsafe { println(unlinked()); } }"#;
     assert_eq!(error.start_offset, source.rfind("unlinked").unwrap());
     assert_eq!(error.source_module.as_deref(), Some("playground.hew"));
 }
+
+#[test]
+#[ignore = "needs the runtime built by make browser-compiler-test"]
+fn retained_std_matches_fresh_compilers_after_edits_and_failures() {
+    let runtime = fs::read(std::env::var("HEW_TEST_RUNTIME").unwrap()).unwrap();
+    let compiler = Compiler::new(&runtime).unwrap();
+    compiler.warm_up();
+    let root = Path::new("../examples/playground");
+    let manifest: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(root.join("manifest.json")).unwrap()).unwrap();
+    let failures = [
+        "fn main( {",
+        "fn main() { println(missing); }",
+        r#"extern "C" { fn unlinked() -> i64; }
+        fn main() { unsafe { println(unlinked()); } }"#,
+    ];
+    let check = |source: &str, success| {
+        let analysis = hew_wasm::analyze(source).unwrap();
+        let actual = compiler.compile(source);
+        assert_eq!(analysis, hew_wasm::analyze(source).unwrap());
+        let expected = Compiler::new(&runtime).unwrap().compile(source);
+        assert_eq!(actual.bytes.is_some(), success, "{source}");
+        assert!(
+            actual.bytes == expected.bytes,
+            "module mismatch for {source}"
+        );
+        assert_eq!(
+            serde_json::to_value(actual.diagnostics).unwrap(),
+            serde_json::to_value(expected.diagnostics).unwrap(),
+            "{source}"
+        );
+    };
+    for (index, case) in manifest.iter().enumerate() {
+        if index % 5 == 0 {
+            check(failures[(index / 5) % failures.len()], false);
+        }
+        let source = fs::read_to_string(root.join(case["source_path"].as_str().unwrap())).unwrap();
+        check(&source, true);
+    }
+    check(
+        "fn main() { let xs: Vec<i64> = Vec.new(); for i in 0..xs.len() { let _ = xs[i]; } }",
+        true,
+    );
+    check(include_str!("../test/milestone.hew"), true);
+}

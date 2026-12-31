@@ -65,6 +65,7 @@ mod package;
 mod platform;
 mod playground;
 mod process;
+mod program_cache;
 mod query;
 mod reload;
 mod router;
@@ -1136,6 +1137,71 @@ fn compile_build_binary_with_hew_lib(
 ) -> Result<Vec<PathBuf>, DiagChannel> {
     let _total = hew_types::timing::Phase::start("total");
     let intermediates = intermediate_dir(output_path)?;
+    let slot = (!debug && !emit_llvm && extra_libs.is_empty() && hew_lib.is_none())
+        .then(|| {
+            program_cache::Slot::of(program_cache::Build {
+                input,
+                output: output_path,
+                target,
+                opt_level,
+                options,
+            })
+        })
+        .flatten();
+    if let Some(slot) = &slot {
+        let program = intermediates.path().join("program");
+        if let Some(prerequisites) = slot.load(&program) {
+            publish_artefact(&program, output_path)?;
+            return Ok(prerequisites);
+        }
+    }
+    let (built, printed) = hew_compile::command::record_err(|| {
+        build_program(
+            input,
+            output_path,
+            target,
+            debug,
+            opt_level,
+            emit_llvm,
+            extra_libs,
+            options,
+            hew_lib,
+            &intermediates,
+        )
+    });
+    let built = built?;
+    if let (Some(slot), Some(observations)) = (slot, built.observations) {
+        if !diagnostic_json::has_json_diagnostics() {
+            slot.keep(observations, &built.prerequisites, printed);
+        }
+    }
+    Ok(built.prerequisites)
+}
+
+struct BuiltProgram {
+    /// Every file the build read.
+    prerequisites: Vec<PathBuf>,
+    /// What the build asked the file system, unless other tools than the
+    /// linker read files of the program too.
+    observations: Option<Vec<hew_compile::Observation>>,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the build it was split from names every choice"
+)]
+fn build_program(
+    input: &Path,
+    output_path: &Path,
+    target: &target::TargetSpec,
+    debug: bool,
+    opt_level: hew_codegen_rs::OptLevel,
+    emit_llvm: bool,
+    extra_libs: &[String],
+    options: &compile::CompileOptions,
+    hew_lib: Option<&Path>,
+    intermediates: &Intermediates,
+) -> Result<BuiltProgram, DiagChannel> {
     let (physical, inputs, sources) =
         lower_program_to_physical(input, target, options, &mut |_, _| ())?;
     if target.is_wasm() {
@@ -1167,7 +1233,10 @@ fn compile_build_binary_with_hew_lib(
     publish_llvm(&artefacts, output_path)?;
     if target.is_wasm() {
         link_wasm_module_for_target(&artefacts, output_path, target, options.link.runtime)?;
-        return Ok(depfile::prerequisites(&inputs, &[]));
+        return Ok(BuiltProgram {
+            prerequisites: depfile::prerequisites(&inputs, &[]),
+            observations: None,
+        });
     }
     let objects = native_objects(&artefacts)?;
     let native = link_program_native(&inputs, target, debug, opt_level)?;
@@ -1180,7 +1249,15 @@ fn compile_build_binary_with_hew_lib(
         hew_lib,
         &options.link,
     )?;
-    Ok(depfile::prerequisites(&inputs, &native.dependencies))
+    let only_hew = inputs.native_packages().next().is_none();
+    Ok(BuiltProgram {
+        prerequisites: depfile::prerequisites(&inputs, &native.dependencies),
+        observations: only_hew.then(|| {
+            let mut observations = sources.observations();
+            observations.extend(inputs.observations);
+            observations
+        }),
+    })
 }
 
 /// A directory of its own beside `output` for the intermediate files of one
@@ -3517,6 +3594,21 @@ fn cmd_env(args: args::EnvArgs) {
         "HEW_REGISTRY={}{}",
         registry.api,
         if registry_set { "" } else { " (default)" }
+    );
+
+    let cache = program_cache::directory();
+    println!(
+        "{}={}{}",
+        program_cache::VARIABLE,
+        cache
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or_else(|| "off".into(), |path| path.display().to_string()),
+        if std::env::var_os(program_cache::VARIABLE).is_some() {
+            ""
+        } else {
+            " (default)"
+        }
     );
 
     // The C driver is probed at link time, so there is no resolved default

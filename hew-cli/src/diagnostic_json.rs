@@ -65,6 +65,11 @@ pub(crate) fn json_output_active() -> bool {
     OUTPUT_FORMAT.with(|f| *f.borrow() == OutputFormat::Json)
 }
 
+/// Whether diagnostics wait to be printed as JSON.
+pub(crate) fn has_json_diagnostics() -> bool {
+    JSON_DIAGNOSTICS.with(|kept| !kept.borrow().is_empty())
+}
+
 pub(crate) fn output_format() -> OutputFormat {
     OUTPUT_FORMAT.with(|format| *format.borrow())
 }

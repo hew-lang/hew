@@ -28,6 +28,10 @@
 
 ### Fixed
 
+- On Windows, `irm https://hew.sh/install.ps1 | iex` no longer closes the
+  PowerShell window when Hew is up to date or the install fails, and no longer
+  leaves strict mode and `$ErrorActionPreference = "Stop"` on in the session.
+  Run as a file, the script still exits 1 when it fails.
 - A program that is stopping now refuses new network clients at once, over TCP,
   WebSocket and QUIC as it already did over HTTP. Before, a client could still
   connect while the program finished its work, and then waited for an answer

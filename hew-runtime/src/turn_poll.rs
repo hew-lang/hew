@@ -26,7 +26,6 @@ use crate::coro_state::HewCoroState;
 #[path = "turn_poll_wait.rs"]
 mod wait;
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use wait::WorkerInbox;
 pub use wait::{
     hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_publish,

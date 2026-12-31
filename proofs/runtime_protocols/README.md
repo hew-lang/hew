@@ -193,6 +193,10 @@ publishing `pending`, removes the `SeqCst` fence in delivery and in park, and
 clears `pending` after releasing `inbox.woken`, requiring a named `turn wake:`
 counterexample for each.
 
+The host stands in for `park_worker` and `Parker`: that a worker marks itself
+parked before it probes its inbox, and that every wait on the parker follows
+that probe, is not checked here.
+
 ## Content channels
 
 Loom runs the production `channel_core.rs` over byte envelopes that own a

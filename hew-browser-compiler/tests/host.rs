@@ -160,6 +160,41 @@ fn main() { unsafe { println(unlinked()); } }"#;
 
 #[test]
 #[ignore = "needs the runtime built by make browser-compiler-test"]
+fn a_project_reports_the_files_it_imports() {
+    let runtime = fs::read(std::env::var("HEW_TEST_RUNTIME").unwrap()).unwrap();
+    let compiler = Compiler::new(&runtime).unwrap();
+    let compile = |entry: &str| {
+        let files = [
+            ("main.hew", entry),
+            ("user/hew.toml", "[package]\nname = \"user\"\n"),
+            (
+                "user/nav.hew",
+                "import user.steps; pub fn go() -> string { steps.go() }",
+            ),
+            ("user/steps.hew", "pub fn go() -> string { \"MOVE\" }"),
+            ("user/spare.hew", "this file is not imported"),
+        ];
+        compiler.compile_project(
+            "main.hew",
+            files.iter().map(|(path, _)| (*path).into()).collect(),
+            files.iter().map(|(_, text)| (*text).into()).collect(),
+        )
+    };
+    let built =
+        compile("import std.io; import user.nav as route; fn main() { println(route.go()); }");
+    assert!(
+        built.bytes.is_some(),
+        "{}",
+        serde_json::to_string(&built.diagnostics).unwrap()
+    );
+    assert_eq!(built.used_files, ["user/nav.hew", "user/steps.hew"]);
+    assert!(compile("import user.nav; fn main() { println(missing); }")
+        .used_files
+        .is_empty());
+}
+
+#[test]
+#[ignore = "needs the runtime built by make browser-compiler-test"]
 fn retained_std_matches_fresh_compilers_after_edits_and_failures() {
     let runtime = fs::read(std::env::var("HEW_TEST_RUNTIME").unwrap()).unwrap();
     let compiler = Compiler::new(&runtime).unwrap();

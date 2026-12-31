@@ -220,6 +220,8 @@ export interface RunOptions extends WasmBridgeOptions {
   argv?: readonly string[];
   /** Initial guest variables. Each run starts with its own copy, empty by default. */
   env?: Readonly<Record<string, string>>;
+  /** Give the test host the terminal fault location before unwinding. */
+  onFaultSite?: (site: import("./v1/instructions.generated.js").SourceSite) => void;
   propertyInput?: number[];
   fixtureId?: string;
   traceId?: string;

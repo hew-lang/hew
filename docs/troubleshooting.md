@@ -124,7 +124,10 @@ session (CDB 10.0.25310.1001 or newer):
 
 ```text
 dx @$debuggerRootNamespace.Debugger.Settings.EngineInitialization.ResolveAmbiguousBreakpoints = true
+bp `main.hew:7`
 ```
+
+Keep the backquotes: without them CDB defers the breakpoint and never sets it.
 
 For an editor using a GDB, LLDB or Windows debugger adapter, run
 `hew debug --print-config main.hew` and use the JSON it prints as a launch

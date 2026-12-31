@@ -265,7 +265,7 @@ fn run_with_json_diagnostic_flush(run: impl FnOnce() -> i32) {
 fn lower_program_to_semantics(
     program: &hew_parser::ast::Program,
     tco: &hew_types::TypeCheckOutput,
-    sources: &hew_compile::SourceSnapshot,
+    sources: &std::sync::Arc<hew_compile::SourceSnapshot>,
     target: &target::TargetSpec,
     checks: hew_compile::CheckSet,
 ) -> Result<hew_compile::SessionOutput, DiagChannel> {
@@ -276,6 +276,7 @@ fn lower_program_to_semantics(
     session.checks = checks;
     session
         .lower_program_with_sources(program, tco, Some(sources))
+        .map(|output| output.with_sources(std::sync::Arc::clone(sources)))
         .map_err(|error| render_session_error(error, sources))
 }
 

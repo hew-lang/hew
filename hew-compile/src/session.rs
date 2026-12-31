@@ -489,6 +489,15 @@ impl SessionOutput {
     /// positions from unsaved buffers rather than re-reading disk.
     #[must_use]
     pub fn with_sources(mut self, sources: std::sync::Arc<crate::SourceSnapshot>) -> Self {
+        // The native file table uses the same authored root as the source
+        // snapshot. Standalone examples retain the document's exact bytes.
+        if let Some(file) = self.sources.get_mut(&0) {
+            if let Some(origin) = sources.documents.standalone_origin(&file.path) {
+                file.path = origin.to_path_buf();
+                file.display = table_source_path(origin).to_string_lossy().into_owned();
+                file.debug_path = display_source_path(origin);
+            }
+        }
         self.sources_snapshot = Some(sources);
         self
     }

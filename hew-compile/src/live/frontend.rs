@@ -366,12 +366,12 @@ impl LiveFrontend {
                 kind,
             },
         );
-        let mut program = crate::parse_source(&source, &path.to_string_lossy())
+        let program = crate::parse_source(&source, &path.to_string_lossy())
             .map_err(|failure| next.malformed(failure, body, kind, &path))?;
-        let Some((Item::Function(entry), _)) = program.items.last_mut() else {
+        let Some((Item::Function(entry), _)) = program.items.last() else {
             return Err(Error::State("live input has no generated submission entry").into());
         };
-        next.seed_bindings(&mut entry.params);
+        next.seed_bindings(&entry.params);
         next.options
             .documents
             .insert_prepared(path.clone(), source.clone(), program.clone());
@@ -550,11 +550,9 @@ impl LiveFrontend {
 
 impl State {
     /// Give a submission's parameters the retained bindings' exact types.
-    fn seed_bindings(&mut self, parameters: &mut [hew_parser::ast::Param]) {
+    fn seed_bindings(&mut self, parameters: &[hew_parser::ast::Param]) {
         let mut annotations = BTreeMap::new();
-        for (parameter, binding) in parameters.iter_mut().zip(&self.bindings) {
-            parameter.is_mutable = binding.mutable;
-            parameter.is_consume = true;
+        for (parameter, binding) in parameters.iter().zip(&self.bindings) {
             annotations.insert(
                 (parameter.ty.1.start, parameter.ty.1.end),
                 binding.ty.clone(),
@@ -714,6 +712,13 @@ fn input_source(
         if index != 0 {
             source.push_str(", ");
         }
+        // Expansion can parse the submission again. Its parameters must
+        // keep the ownership and mutability of the retained bindings.
+        source.push_str(if binding.mutable {
+            "consume var "
+        } else {
+            "consume "
+        });
         write!(source, "{}: _", binding.name).expect("writing to a String cannot fail");
     }
     source.push_str(") {\n");
@@ -988,6 +993,29 @@ mod tests {
             .unwrap();
         assert_eq!(next.live.bindings[0].binding.ty, old_ty);
         assert_ne!(next.live.bindings[1].binding.ty, old_ty);
+    }
+
+    #[test]
+    fn live_frontend_macro_preserves_mutable_bindings() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut frontend =
+            LiveFrontend::new(directory.path().to_path_buf(), FrontendOptions::default());
+        let declaration = frontend
+            .prepare(
+                &compiler(),
+                "macro twice { ($x:expr) => expr { $x + $x } }",
+                InputKind::Declarations,
+            )
+            .unwrap();
+        frontend.commit(declaration, &[]).unwrap();
+        let first = frontend
+            .prepare(&compiler(), "var count: i64 = 40;", InputKind::Statements)
+            .unwrap();
+        frontend.commit(first, &[SessionContents::Full]).unwrap();
+        let next = frontend
+            .prepare(&compiler(), "count += twice!(1);", InputKind::Statements)
+            .unwrap();
+        assert_eq!(next.live.bindings[0].slot, 0);
     }
 
     #[test]

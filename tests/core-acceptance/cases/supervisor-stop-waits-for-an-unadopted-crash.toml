@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-stop-waits-for-an-unadopted-crash"
+intent = "A stop that meets the rebuild of a subtree whose leaf crashed before the parent adopted it waits for the rebuild, so the crash is recovered."
+source = "cases/supervisor-stop-waits-for-an-unadopted-crash.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 8]
+
+[case.expected]
+stdout = "Stopped\n"
+exit = 0

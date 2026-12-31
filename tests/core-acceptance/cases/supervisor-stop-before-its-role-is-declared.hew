@@ -1,0 +1,74 @@
+// A request to a role waits for the incarnation that returns, also while the
+// supervisor being built for it has yet to start an earlier child
+// (HEW-SPEC-2026 §5.10.3, rule 5).
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Leaf {
+    let number: i64;
+    init(tally: Tally) {
+        number = tally.ran().expect("tally");
+    }
+    receive fn read() -> i64 {
+        number
+    }
+    #[on(stop)]
+    fn wind() {
+        println(f"leaf {number} stops");
+    }
+}
+
+// Counts its constructions, then holds each later one open.
+actor Gate {
+    init(gates: Tally) {
+        if gates.ran().expect("gates") > 1 {
+            sleep(500ms);
+        }
+    }
+}
+
+actor Failing {
+    receive fn fail() {
+        panic("give up");
+    }
+}
+
+supervisor Inner(t: Tally, gates: Tally) {
+    intensity: 0 within 60s;
+    child before: Gate { gates: gates };
+    child leaf: Leaf { tally: t } restart: transient;
+    child failing: Failing;
+}
+
+supervisor Outer(t: Tally, gates: Tally) {
+    intensity: 5 within 60s;
+    child inner: Inner { t: t, gates: gates };
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let gates = spawn Tally;
+    let outer = spawn Outer { t: tally, gates: gates };
+    let leaf = outer.inner.leaf;
+    let _ = outer.inner.failing.fail();
+    // `before` holds the replacement's construction, which has yet to reach
+    // the leaf.
+    while gates.total().expect("gates") < 2 {
+        sleep(1ms);
+    }
+    stop(leaf);
+    println(f"{stopped(leaf):?}");
+    println(f"leaves: {tally.total().expect("tally")}");
+    restarted(leaf);
+    println(f"{leaf.read():?}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

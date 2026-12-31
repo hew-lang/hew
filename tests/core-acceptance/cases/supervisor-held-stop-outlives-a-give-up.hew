@@ -1,0 +1,68 @@
+// A stop waits for `leaf` to return. Its supervisor gives up as soon as that
+// restart is over, so the stop reaches the leaf of the supervisor that takes
+// its place (HEW-SPEC-2026 §5.10.3, rule 5).
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Leaf {
+    let number: i64;
+    init(tally: Tally) {
+        number = tally.ran().expect("tally");
+        if number == 2 {
+            sleep(200ms);
+        }
+    }
+    receive fn read() -> i64 {
+        number
+    }
+    receive fn fail() {
+        panic("again");
+    }
+    #[on(stop)]
+    fn wind() {
+        println(f"leaf {number} stops");
+    }
+}
+
+actor Failing {
+    receive fn fail() {
+        panic("give up");
+    }
+}
+
+supervisor Inner(t: Tally) {
+    intensity: 1 within 60s;
+    child leaf: Leaf { tally: t } restart: transient;
+    child failing: Failing;
+}
+
+supervisor Outer(t: Tally) {
+    intensity: 5 within 60s;
+    child inner: Inner { t: t };
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let outer = spawn Outer { t: tally };
+    let leaf = outer.inner.leaf;
+    let _ = leaf.fail();
+    while tally.total().expect("tally") < 2 {
+        sleep(1ms);
+    }
+    stop(leaf);
+    let _ = outer.inner.failing.fail();
+    println(f"{stopped(leaf):?}");
+    println(f"leaves: {tally.total().expect("tally")}");
+    restarted(leaf);
+    println(f"{leaf.read():?}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

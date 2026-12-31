@@ -1087,8 +1087,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // A shutdown deadline reads the count from another thread, so it must
         // reach memory around an action that calls nothing.
         store
+            .set_atomic_ordering(inkwell::AtomicOrdering::Monotonic)
+            .llvm_ctx("publish poll suppression atomically")?;
+        store
             .set_volatile(true)
-            .llvm_ctx("publish poll suppression")?;
+            .llvm_ctx("publish poll suppression at once")?;
         Ok(())
     }
 

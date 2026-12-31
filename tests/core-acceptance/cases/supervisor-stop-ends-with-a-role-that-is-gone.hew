@@ -1,0 +1,98 @@
+import std.failure;
+
+// A request waits for an incarnation that returns. Once a supervisor above the
+// role is gone for good, the request is over: a later replacement further up
+// starts afresh (HEW-SPEC-2026 §5.10.3, rule 5).
+actor Tally {
+    var runs: i64 = 0;
+    var crashes: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn crashed() {
+        crashes += 1;
+    }
+    receive fn seen() -> i64 {
+        crashes
+    }
+}
+
+actor Leaf {
+    let number: i64;
+    let tally: Tally;
+    init(t: Tally) {
+        tally = t;
+        number = t.ran().expect("tally");
+    }
+    receive fn read() -> i64 {
+        number
+    }
+    receive fn fail() {
+        panic("give up");
+    }
+    #[on(crash)]
+    fn hold(info: failure.CrashInfo) -> failure.CrashAction {
+        let _ = tally.crashed();
+        sleep(200ms);
+        failure.CrashAction.Restart
+    }
+    #[on(stop)]
+    fn wind() {
+        println(f"leaf {number} stops");
+    }
+}
+
+// Keeps its supervisor winding down after that has given up.
+actor Slow {
+    #[on(stop)]
+    fn wind() {
+        sleep(300ms);
+    }
+}
+
+supervisor Inner(t: Tally) {
+    intensity: 0 within 60s;
+    child leaf: Leaf { t: t } restart: transient;
+    child slow: Slow;
+}
+
+supervisor Middle(t: Tally) {
+    intensity: 5 within 60s;
+    child inner: Inner { t: t } restart: temporary;
+}
+
+supervisor Outer(t: Tally) {
+    intensity: 5 within 60s;
+    child middle: Middle { t: t };
+}
+
+fn is_restarting(leaf: Leaf) -> bool {
+    match leaf.read() {
+        .Err(ActorError.Restarting) => true,
+        _ => false,
+    }
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let outer = spawn Outer { t: tally };
+    let leaf = outer.middle.inner.leaf;
+    println(f"leaf {leaf.read().expect("running")}");
+    let _ = leaf.fail();
+    while tally.seen().expect("tally") < 1 {
+        sleep(1ms);
+    }
+    // Waits for the restart that the spent budget then refuses.
+    stop(leaf);
+    while is_restarting(leaf) {
+        sleep(1ms);
+    }
+    println(f"{leaf.read():?}");
+    terminate(outer.middle);
+    stopped(outer.middle);
+    restarted(outer.middle);
+    println(f"{leaf.read():?}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

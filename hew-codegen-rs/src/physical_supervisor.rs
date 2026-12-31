@@ -530,9 +530,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             ActorOperation::RetryStart { result: ty, .. } => {
                 self.emit_member_start(None, sources, ty, result).map(Some)
             }
-            ActorOperation::SupervisorSpawn(id) => {
-                self.emit_supervisor_spawn(*id, sources, result).map(Some)
-            }
+            ActorOperation::SupervisorSpawn { supervisor, nested } => self
+                .emit_supervisor_spawn(*supervisor, *nested, sources, result)
+                .map(Some),
             ActorOperation::SupervisorChild {
                 supervisor, child, ..
             } => self
@@ -678,6 +678,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(super) fn emit_supervisor_spawn(
         &self,
         id: SupervisorId,
+        nested: bool,
         sources: &[StorageId],
         result: Option<StorageId>,
     ) -> CodegenResult<IntValue<'ctx>> {
@@ -881,6 +882,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     ptr.into(),
                     ptr.into(),
                     ptr.into(),
+                    self.ctx.i32_type().into(),
                 ],
                 false,
             ),
@@ -920,6 +922,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .map_or_else(|| ptr.const_null(), |owner| owner.as_pointer_value())
                         .into(),
                     type_name.into(),
+                    self.ctx
+                        .i32_type()
+                        .const_int(u64::from(nested), false)
+                        .into(),
                 ],
                 "supervisor.operation",
             )

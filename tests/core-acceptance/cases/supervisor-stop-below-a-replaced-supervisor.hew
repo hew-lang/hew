@@ -1,0 +1,87 @@
+// A request to a role reaches the incarnation that returns, also when the
+// supervisor the role belongs to is itself being replaced
+// (HEW-SPEC-2026 §5.10.3, rule 5). `stopped` then waits for that incarnation.
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Leaf {
+    let number: i64;
+    init(tally: Tally) {
+        number = tally.ran().expect("tally");
+    }
+    receive fn read() -> i64 {
+        number
+    }
+    #[on(stop)]
+    fn wind() {
+        sleep(50ms);
+        println(f"leaf {number} stops");
+    }
+}
+
+// Holds its supervisor's construction before and after the leaf starts, so
+// the leaf that returns takes the request while its supervisor is still not
+// in place.
+actor Slow {
+    init() {
+        sleep(200ms);
+    }
+}
+
+actor Failing {
+    receive fn fail() {
+        panic("give up");
+    }
+}
+
+supervisor Inner(t: Tally) {
+    intensity: 0 within 60s;
+    child before: Slow;
+    child leaf: Leaf { tally: t } restart: transient;
+    child after: Slow;
+    child failing: Failing;
+}
+
+supervisor Outer(t: Tally) {
+    intensity: 5 within 60s;
+    child inner: Inner { t: t };
+}
+
+fn is_restarting(leaf: Leaf) -> bool {
+    match leaf.read() {
+        .Err(ActorError.Restarting) => true,
+        _ => false,
+    }
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let outer = spawn Outer { t: tally };
+    let leaf = outer.inner.leaf;
+    let failing = outer.inner.failing;
+    println(f"leaf {leaf.read().expect("running")}");
+    let _ = failing.fail();
+    while !is_restarting(leaf) {
+        sleep(1ms);
+    }
+    // The leaf's first incarnation stops with its supervisor; the one that
+    // returns takes the request and, being `transient`, stays down.
+    stop(leaf);
+    while tally.total().expect("tally") < 2 {
+        sleep(1ms);
+    }
+    println(f"{stopped(leaf):?}");
+    println(f"leaves: {tally.total().expect("tally")}");
+    restarted(leaf);
+    println(f"{leaf.read():?}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

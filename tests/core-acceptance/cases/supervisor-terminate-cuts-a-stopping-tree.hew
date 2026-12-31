@@ -1,0 +1,28 @@
+// `terminate` raises a stop that is already under way: it cuts the stop hook
+// that still runs (HEW-SPEC-2026 §5.10.2).
+actor Slow {
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println("hook begins");
+        sleep(1h);
+        println("hook ends");
+    }
+}
+
+supervisor App {
+    child worker: Slow stop: 2h;
+}
+
+fn main() {
+    let app = spawn App;
+    println(app.worker.ping().is_ok());
+    stop(app);
+    sleep(50ms);
+    terminate(app);
+    stopped(app);
+    println("app ended");
+}

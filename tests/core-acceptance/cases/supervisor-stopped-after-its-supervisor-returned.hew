@@ -1,0 +1,34 @@
+// A role is the same role when the supervisor above it is replaced, so
+// `stopped` answers with the end of the incarnation that went down with the
+// old supervisor and does not wait for the new one (HEW-SPEC-2026 §5.10.4).
+actor Leaf {
+    receive fn read() -> i64 {
+        7
+    }
+    #[on(stop)]
+    fn wind() {
+        println("leaf stops");
+    }
+}
+
+supervisor Inner {
+    child leaf: Leaf;
+}
+
+supervisor Outer {
+    child inner: Inner;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    let leaf = outer.inner.leaf;
+    println(f"{leaf.read():?}");
+    stop(outer.inner);
+    stopped(outer.inner);
+    restarted(outer.inner);
+    restarted(leaf);
+    println(f"{stopped(leaf):?}");
+    println(f"{leaf.read():?}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

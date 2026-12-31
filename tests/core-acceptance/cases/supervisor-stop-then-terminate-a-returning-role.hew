@@ -1,0 +1,56 @@
+// A stop and a terminate wait together for a `transient` role to return: the
+// terminate cuts the incarnation, so its stop hook does not run, and the stop
+// decides that the role stays down (HEW-SPEC-2026 §5.10.3, rule 5).
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Leaf {
+    let number: i64;
+    init(tally: Tally) {
+        number = tally.ran().expect("tally");
+        if number > 1 {
+            sleep(200ms);
+        }
+    }
+    receive fn read() -> i64 {
+        number
+    }
+    receive fn fail() {
+        panic("again");
+    }
+    #[on(stop)]
+    fn wind() {
+        println(f"leaf {number} stops");
+    }
+}
+
+supervisor Pool(t: Tally) {
+    intensity: 5 within 60s;
+    child leaf: Leaf { tally: t } restart: transient;
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let pool = spawn Pool { t: tally };
+    let leaf = pool.leaf;
+    let _ = leaf.fail();
+    while tally.total().expect("tally") < 2 {
+        sleep(1ms);
+    }
+    stop(leaf);
+    terminate(leaf);
+    println(f"{stopped(leaf):?}");
+    restarted(leaf);
+    println(f"{leaf.read():?}");
+    println(f"leaves: {tally.total().expect("tally")}");
+    stop(pool);
+    println(f"{stopped(pool):?}");
+}

@@ -86,7 +86,7 @@ impl ThreadPoll {
             return false;
         }
         // SAFETY: the slot lives as long as its thread. Generated code writes
-        // the aligned word with single volatile stores.
+        // the aligned word with relaxed atomic stores.
         let suppressed = unsafe { AtomicU32::from_ptr(&raw mut (*self.0).suppressed) };
         suppressed.load(Ordering::Relaxed) != 0
     }

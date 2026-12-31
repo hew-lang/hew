@@ -1152,8 +1152,8 @@ MUTATIONS = [
         "fault_publication_gap",
         "fault_loom",
         "exit_status/state.rs",
-        "self.publication_in_flight()\n            || self.terminal.load(Ordering::Acquire)\n            || self.open_count() > 0",
-        "self.terminal.load(Ordering::Acquire)\n            || self.open_count() > 0\n            || self.publication_in_flight()",
+        "self.publication_in_flight()\n            || self.unrecovered.load(Ordering::Acquire) != 0\n            || self.open_count() > 0",
+        "self.unrecovered.load(Ordering::Acquire) != 0\n            || self.open_count() > 0\n            || self.publication_in_flight()",
         None,
     ),
     (
@@ -1161,7 +1161,7 @@ MUTATIONS = [
         "fault_loom",
         "exit_status/state.rs",
         "        if !self.is_open(record) {",
-        "        if ruling == FaultRuling::Handled { self.terminal.store(false, Ordering::Release); }\n        if !self.is_open(record) {",
+        "        if ruling == FaultRuling::Handled { self.unrecovered.store(0, Ordering::Release); }\n        if !self.is_open(record) {",
         None,
     ),
     (

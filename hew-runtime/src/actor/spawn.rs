@@ -1023,13 +1023,16 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
 pub(crate) struct AdoptionHold {
     /// The role the body makes a child for, unless it starts a set member.
     role: Option<crate::supervisor::Berth>,
+    /// The supervisor makes the child to answer a restart.
+    replaces: bool,
     held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
 }
 
 impl AdoptionHold {
-    pub(crate) fn new(role: Option<crate::supervisor::Berth>) -> Self {
+    pub(crate) fn new(role: Option<crate::supervisor::Berth>, replaces: bool) -> Self {
         Self {
             role,
+            replaces,
             held: std::sync::Mutex::default(),
         }
     }
@@ -1101,6 +1104,15 @@ impl AdoptionHold {
     /// The role the running child body makes a child for.
     pub(crate) fn role_under_construction() -> Option<crate::supervisor::Berth> {
         ADOPTING.with_borrow(|holds| holds.last()?.role.clone())
+    }
+
+    /// The innermost role under construction inside a replacement's body.
+    pub(crate) fn role_under_replacement() -> Option<crate::supervisor::Berth> {
+        ADOPTING.with_borrow(|holds| {
+            let replacement = holds.iter().rposition(|hold| hold.replaces)?;
+            let mut inside = holds[replacement..].iter().rev();
+            inside.find_map(|hold| hold.role.clone())
+        })
     }
 
     /// Take the running turn's holds off the thread it parks on.

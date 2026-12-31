@@ -1,5 +1,7 @@
 import hew.compiler;
 
+import std.os;
+
 fn limits(time: duration, memory_mb: i64) -> compiler.Limits {
     compiler.Limits { ..compiler.default_limits(), time, memory_mb }
 }
@@ -146,4 +148,57 @@ fn a_page_finds_its_files() {
         assert(compiler.web_file(name).is_some());
     }
     assert(compiler.web_file("../secret").is_none());
+}
+
+/// `make compiler-package-test` names the `hew` that these tests compile with.
+fn installed() -> compiler.Compiler {
+    let hew = os.env("HEW_TEST_INSTALLED").expect("HEW_TEST_INSTALLED is the path of a hew");
+    spawn compiler.Compiler { limits: limits(20s, 4096), installed: .Some(hew) }
+}
+
+#[test]
+#[real_time]
+fn an_installed_hew_compiles_the_same_project() {
+    let hew = installed();
+    let files = [
+        compiler.SourceFile { path: "main.hew", text: "import shapes.square;\nfn main() { let unused = 1; println(square.area(3)); }" },
+        compiler.SourceFile { path: "shapes/square.hew", text: "pub fn area(side: i64) -> i64 { side * side }" },
+        compiler.SourceFile { path: "other.hew", text: "pub fn never() {}" },
+    ];
+    match hew.compile_files("main.hew", files) {
+        .Ok(program) => {
+            assert(is_wasm(program));
+            assert(program.imported == ["shapes/square.hew"]);
+            assert(program.warnings.len() == 1);
+        }
+        .Err(error) => panic(f"{error}"),
+    }
+    match hew.compile("fn main() { println(missing); }") {
+        .Err(.Failed(.Rejected(found))) => assert(found[0].start == 20 && found[0].path == "main.hew"),
+        _ => panic("the program has a mistake"),
+    }
+    let outside = [compiler.SourceFile { path: "../main.hew", text: "fn main() {}" }];
+    assert(hew.compile_files("../main.hew", outside).is_err());
+}
+
+#[test]
+#[real_time]
+fn an_endless_compile_ends_an_installed_hew() {
+    let hew = spawn compiler.Compiler { limits: limits(4s, 4096), installed: os.env("HEW_TEST_INSTALLED") };
+    match hew.compile(endless()) {
+        .Err(.Failed(.TimedOut(_))) => {}
+        .Err(error) => panic(f"{error}"),
+        .Ok(_) => panic("this program cannot compile"),
+    }
+    assert(hew.compile("fn main() {}").is_ok());
+}
+
+#[test]
+#[real_time]
+fn another_program_is_not_an_installed_hew() {
+    let hew = spawn compiler.Compiler { installed: .Some("/bin/true") };
+    match hew.compile("fn main() {}") {
+        .Err(.Failed(.Unavailable(_))) => {}
+        _ => panic("this is no compiler"),
+    }
 }

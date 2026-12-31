@@ -55,6 +55,19 @@ the next compile starts a new one in about 0.2 seconds.
 - What a compiled program may do is up to the host that runs it. In a page it
   has memory, time and output limits, and no network.
 
+## With LLVM
+
+The compiler in your program does not use LLVM. For loops that have to be fast,
+name an installed `hew` of the same release:
+
+```hew
+let hew = spawn compiler.Compiler { installed: .Some("/usr/local/bin/hew") };
+```
+
+Everything else stays the same. A compile takes about five times as long, and
+the result runs with the same runtime. Use it only for source you trust: that
+`hew` can open files, and its memory limit counts for each process it starts.
+
 ## Sizes and times
 
 Linux, 4 cores, `release-lib` build, the 45 programs of `examples/playground`:

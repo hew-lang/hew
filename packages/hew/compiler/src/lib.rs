@@ -12,7 +12,10 @@
 //! - A request is a length in decimal, a newline and that many bytes of JSON.
 //! - An answer is two lengths and a newline, then JSON and the module's bytes.
 
-use hew_browser_compiler::{Compiler, Diagnostic};
+#[cfg(unix)]
+mod installed;
+
+use hew_browser_compiler::Compiler;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use std::io::{BufRead, Write};
 use std::sync::mpsc;
@@ -21,6 +24,10 @@ const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hew_runtime.was
 
 /// Set in a worker's environment. Its value is the memory limit in MiB.
 const WORKER: &str = "HEW_COMPILER_WORKER";
+
+/// Set in the environment of a worker that hands each compile to an installed
+/// `hew`. Its value is the path of that program.
+const INSTALLED: &str = "HEW_COMPILER_INSTALLED";
 
 /// Nested source uses stack in proportion to its depth.
 const STACK: usize = 64 << 20;
@@ -36,8 +43,8 @@ struct Request {
 }
 
 #[derive(serde::Serialize)]
-struct Answer {
-    diagnostics: Vec<Diagnostic>,
+struct Answer<D> {
+    diagnostics: Vec<D>,
     files: Vec<String>,
 }
 
@@ -65,9 +72,14 @@ fn work(memory_mb: u64) -> ! {
     let (requests, received) = mpsc::channel::<Request>();
     // Other systems do not count mapped memory here.
     limit(libc::RLIMIT_DATA, (memory_mb << 20) + STACK as u64);
+    let hew = std::env::var_os(INSTALLED);
+    let installed = hew.is_some();
     let started = std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(move || serve(&received));
+        .spawn(move || match hew {
+            Some(hew) => installed::serve(hew.as_ref(), &received),
+            None => serve(&received),
+        });
     if started.is_err() {
         std::process::exit(1);
     }
@@ -76,6 +88,9 @@ fn work(memory_mb: u64) -> ! {
         if requests.send(request).is_err() {
             break;
         }
+    }
+    if installed {
+        installed::end();
     }
     std::process::exit(0)
 }
@@ -116,14 +131,16 @@ fn serve(requests: &mpsc::Receiver<Request>) {
     for request in requests {
         let result = compiler.compile_project(&request.entry, request.paths, request.texts);
         let module = result.bytes.unwrap_or_default();
-        let answer = serde_json::to_vec(&Answer {
-            diagnostics: result.diagnostics,
-            files: result.used_files,
-        })
-        .expect("diagnostics are plain data");
-        let head = format!("{} {}\n", answer.len(), module.len());
-        send(&[head.as_bytes(), &answer, &module]);
+        reply(result.diagnostics, result.used_files, &module);
     }
+}
+
+#[cfg(unix)]
+fn reply<D: serde::Serialize>(diagnostics: Vec<D>, files: Vec<String>, module: &[u8]) {
+    let answer =
+        serde_json::to_vec(&Answer { diagnostics, files }).expect("diagnostics are plain data");
+    let head = format!("{} {}\n", answer.len(), module.len());
+    send(&[head.as_bytes(), &answer, module]);
 }
 
 #[cfg(unix)]
@@ -164,6 +181,29 @@ pub extern "C" fn hew_compiler_program() -> *mut HewString {
     }
     let path = std::env::current_exe().unwrap_or_default();
     string_from_str(&path.to_string_lossy())
+}
+
+/// Where a worker with an installed `hew` puts its files.
+fn folder_of(worker: u32) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("hew-compiler-{worker}"))
+}
+
+/// Delete the files of a worker that was stopped.
+#[no_mangle]
+pub extern "C" fn hew_compiler_tidy(worker: i64) {
+    let Ok(worker) = u32::try_from(worker) else {
+        return;
+    };
+    let folder = folder_of(worker);
+    // A `hew` that is just ending can still add a file.
+    for _ in 0..5 {
+        match std::fs::remove_dir_all(&folder) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            _ => break,
+        }
+    }
 }
 
 /// Hew's `bytes`, as `hew-runtime` lays it out.

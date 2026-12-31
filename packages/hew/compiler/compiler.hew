@@ -29,6 +29,8 @@ import std.encoding.value;
 
 import std.fs;
 
+import std.os;
+
 import std.process;
 
 import std.stream;
@@ -116,6 +118,11 @@ impl Error for CompileError {}
 /// A compiler. It starts its process at the first compile.
 pub actor Compiler {
     let limits: Limits = default_limits();
+    /// The path of an installed `hew` of the same release, to compile with
+    /// LLVM instead of the compiler in this program. Loops in the result run
+    /// faster, and each compile takes longer. That `hew` can read files, so use
+    /// it only for source you trust.
+    let installed: Option<string> = .None;
     var worker: Option<Worker> = .None;
 
     /// Compile a program that is one file.
@@ -136,7 +143,7 @@ pub actor Compiler {
 
     fn ready() fails CompileError {
         if worker.is_none() {
-            worker = .Some(start_worker(limits)?);
+            worker = .Some(start_worker(limits, installed)?);
         }
     }
 
@@ -170,27 +177,35 @@ type Worker {
     child: process.Child;
     input: stream.Sink<bytes>;
     output: stream.Stream<Result<bytes, fs.IoError>>;
+    /// The process leaves files behind when it is stopped.
+    tidies: bool;
 }
 
-fn start_worker(limits: Limits) -> Worker fails CompileError {
+fn start_worker(limits: Limits, installed: Option<string>) -> Worker fails CompileError {
     var command = process.command(unsafe {
         hew_compiler_program()
     }, []);
     command.stdin = process.Stdio.Piped;
     command.stdout = process.Stdio.Piped;
     command.stderr = process.Stdio.Null;
+    var environment = [process.EnvVar { name: "HEW_COMPILER_WORKER", value: f"{limits.memory_mb}" }];
+    if let .Some(hew) = installed {
+        environment.push(process.EnvVar { name: "HEW_COMPILER_INSTALLED", value: hew });
+        environment.push(process.EnvVar { name: "PATH", value: os.env("PATH") ?? "" });
+        environment.push(process.EnvVar { name: "TMPDIR", value: os.temp_dir() });
+    }
     let options = process.SpawnOptions {
-        environment: .Clear([process.EnvVar { name: "HEW_COMPILER_WORKER", value: f"{limits.memory_mb}" }]),
+        environment: .Clear(environment),
         cwd: .None,
     };
     let unavailable = |error: process.ProcessError| CompileError.Unavailable(f"{error}");
-    let child = process.start(command, options).map_err(unavailable)?;
+    let child = process.start(command, options, group: installed.is_some()).map_err(unavailable)?;
     let input = child.stdin().map_err(unavailable)?;
     let output = child.stdout().map_err(unavailable)?;
-    let worker = Worker { child, input, output };
+    let worker = Worker { child, input, output, tidies: installed.is_some() };
     match worker.line(bytes.new(), 30s) {
         .Ok(read) if read.0 == "ready" => worker,
-        .Ok(_) => return error CompileError.Unavailable("unexpected output"),
+        .Ok(read) => return error CompileError.Unavailable(read.0),
         .Err(error) => return error CompileError.Unavailable(f"{error}"),
     }
 }
@@ -198,6 +213,11 @@ fn start_worker(limits: Limits) -> Worker fails CompileError {
 impl Worker {
     fn close(consume self) {
         let _ = self.child.kill();
+        if self.tidies {
+            unsafe {
+                hew_compiler_tidy(self.child.id());
+            }
+        }
     }
 
     /// More output, or why there is none.
@@ -344,4 +364,5 @@ pub fn web_file(name: string) -> Option<bytes> {
 extern "C" {
     fn hew_compiler_program() -> string;
     fn hew_compiler_web_file(name: string) -> bytes;
+    fn hew_compiler_tidy(worker: i64);
 }

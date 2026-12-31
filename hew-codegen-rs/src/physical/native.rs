@@ -333,14 +333,15 @@ fn emit_physical_to_paths(
             return Ok(units);
         }
     }
-    let division =
-        finish::emit_or_divide(&ctx, &llvm_module, &machine, &facts, ll_path, object_path)?;
-    drop(llvm_module);
-    drop(ctx);
-    let units = match division.zip(object_path) {
-        Some((division, path)) => Some(division.emit(&facts, path, executable.units)?),
-        None => None,
-    };
+    let units = finish::emit(
+        &ctx,
+        &llvm_module,
+        &machine,
+        &facts,
+        ll_path,
+        object_path,
+        executable.units,
+    )?;
     if let Some((path, entry)) = &entry {
         entry.keep(path, units.as_deref())?;
     }

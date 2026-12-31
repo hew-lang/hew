@@ -27,6 +27,7 @@ mod ownership;
 mod parallel;
 mod projection;
 mod resource;
+mod shapes;
 mod supervisor;
 mod task_scope;
 mod verify;
@@ -100,6 +101,7 @@ pub use resource::{
     offload_result, semantic_release_dependencies, ExternSignature, ReleaseGraph,
     ReleaseProperties, ResourceCarrier, ResourceExtern, ResourceRelease, TypeReleaseEffects,
 };
+pub use shapes::{ShapeTable, TypedShape};
 pub use supervisor::{
     SemRestartPolicy, SemRestartStrategy, SemStopDeadline, SemSupervisedRole, SemSupervisor,
     SemSupervisorChild, SupervisorId,

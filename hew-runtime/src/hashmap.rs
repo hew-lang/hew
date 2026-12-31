@@ -754,6 +754,32 @@ unsafe fn clone_layout_blob(layout: HewValueLayout, src: *const u8, dst: *mut u8
     }
 }
 
+/// Copy `len` value bytes without calling into libc `memcpy` for common scalar
+/// and handle widths. Safe even if `src` and `dst` overlap.
+///
+/// # Safety
+/// `src` is readable for `len` bytes and `dst` is writable for `len` bytes.
+#[inline]
+pub(super) unsafe fn copy_slot_bytes(src: *const u8, dst: *mut u8, len: usize) {
+    // SAFETY: caller guarantees `src` is readable and `dst` is writable for `len` bytes.
+    unsafe {
+        match len {
+            0 => {}
+            8 => dst
+                .cast::<u64>()
+                .write_unaligned(src.cast::<u64>().read_unaligned()),
+            4 => dst
+                .cast::<u32>()
+                .write_unaligned(src.cast::<u32>().read_unaligned()),
+            1 => dst.write(src.read()),
+            2 => dst
+                .cast::<u16>()
+                .write_unaligned(src.cast::<u16>().read_unaligned()),
+            _ => ptr::copy(src, dst, len),
+        }
+    }
+}
+
 /// Copy one value through the shared descriptor. The callback replaces owning
 /// leaves after the complete representation is seeded, exactly as for vectors.
 /// A refused copy leaves `dst` without an owner.
@@ -765,8 +791,8 @@ unsafe fn try_clone_blob(
 ) -> Result<(), i32> {
     require_clone(&layout, label);
     if layout.size > 0 {
-        // SAFETY: the caller supplies live, non-overlapping value slots of this layout.
-        unsafe { ptr::copy_nonoverlapping(src, dst, layout.size) };
+        // SAFETY: the caller supplies live value slots of this layout.
+        unsafe { copy_slot_bytes(src, dst, layout.size) };
     }
     if let Some(clone) = layout.clone_fn {
         // SAFETY: the descriptor's callback accepts the two concrete value slots.

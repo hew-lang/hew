@@ -3,12 +3,12 @@
 //! a scheduler worker. Only commit changes the map's ownership.
 
 use super::{
-    abort_layout_clone, alloc_layout_entries, clone_layout_blob, dealloc_layout_entries, key_eq,
-    key_hash, slot_key, slot_state, slot_val, try_clone_blob, HewLayoutHashMap, EMPTY, OCCUPIED,
-    TOMBSTONE,
+    abort_layout_clone, alloc_layout_entries, clone_layout_blob, copy_slot_bytes,
+    dealloc_layout_entries, key_eq, key_hash, slot_key, slot_state, slot_val, try_clone_blob,
+    HewLayoutHashMap, EMPTY, OCCUPIED, TOMBSTONE,
 };
 use crate::owned_value_budget::copying::{abandon_value, copying};
-use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage};
+use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorage, ValueOwner};
 use crate::release_walker::{hew_release_sync, HewReleaseCursor};
 use crate::vec::release_abandoned_value;
 use core::{ffi::c_void, ptr};
@@ -237,13 +237,13 @@ impl ProbeOps for HewLayoutMapProbe {
                 self.rehash_in_secret();
                 return;
             }
-            ptr::copy_nonoverlapping(
+            copy_slot_bytes(
                 slot_key(map.entries, old_slot, map.stride, map.key_offset),
                 slot_key(self.entries, destination, map.stride, map.key_offset),
                 map.key_layout.value.size,
             );
             if map.val_layout.size > 0 {
-                ptr::copy_nonoverlapping(
+                copy_slot_bytes(
                     slot_val(map.entries, old_slot, map.stride, map.val_offset),
                     slot_val(self.entries, destination, map.stride, map.val_offset),
                     map.val_layout.size,
@@ -863,25 +863,25 @@ struct MapWrite {
 }
 
 impl MapWrite {
-    unsafe fn prepare(
+    unsafe fn prepare_with_owner(
         slot: *mut *mut HewLayoutHashMap,
+        source: *mut HewLayoutHashMap,
+        shared: bool,
         cap: usize,
         staged: bool,
-        checked: bool,
+        owner: Option<&ValueOwner>,
     ) -> Result<Self, i32> {
-        // SAFETY: the caller holds a live handle in this exclusive receiver slot.
+        // SAFETY: `source` is a validated live handle in this exclusive receiver slot.
         unsafe {
-            let source = super::handle(slot);
-            let map = source.as_ref().ok_or(hew_cabi::managed::UNDESCRIBED)?;
-            let shared = map.owners.load(Ordering::Acquire) != 1;
+            let map = &*source;
             let mut write = Self {
                 slot,
                 shared,
                 backing: None,
                 children: None,
             };
-            if checked && (shared || staged) {
-                if let Some(owner) = owned_value_budget::current_owner() {
+            if shared || staged {
+                if let Some(owner) = owner {
                     let old = if shared {
                         None
                     } else {
@@ -898,11 +898,31 @@ impl MapWrite {
                     );
                     if shared {
                         write.children =
-                            Some(owned_value_budget::prepare_map_detach(&owner, source)?);
+                            Some(owned_value_budget::prepare_map_detach(owner, source)?);
                     }
                 }
             }
             Ok(write)
+        }
+    }
+
+    unsafe fn prepare(
+        slot: *mut *mut HewLayoutHashMap,
+        cap: usize,
+        staged: bool,
+        checked: bool,
+    ) -> Result<Self, i32> {
+        // SAFETY: the caller holds a live handle in this exclusive receiver slot.
+        unsafe {
+            let source = super::handle(slot);
+            let map = source.as_ref().ok_or(hew_cabi::managed::UNDESCRIBED)?;
+            let shared = map.owners.load(Ordering::Acquire) != 1;
+            let owner = if checked && (shared || staged) {
+                owned_value_budget::current_owner()
+            } else {
+                None
+            };
+            Self::prepare_with_owner(slot, source, shared, cap, staged, owner.as_ref())
         }
     }
 
@@ -1238,7 +1258,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_borrow(
                 crate::set_last_error("hew_hashmap_probe_get_borrow: out is null");
                 return false;
             }
-            ptr::copy_nonoverlapping(p.value(), out.cast(), (*p.map_ptr()).val_layout.size);
+            copy_slot_bytes(p.value(), out.cast(), (*p.map_ptr()).val_layout.size);
         }
         p.disarm();
         found
@@ -1359,15 +1379,23 @@ enum InsertMode {
 
 type ValuePermit = Option<crate::owned_value_budget::materialize::MaterializationPermit>;
 
-pub(super) unsafe fn input_permit(
+#[inline]
+const fn is_plain_copy_layout(layout: HewValueLayout) -> bool {
+    matches!(
+        layout.ownership_kind,
+        hew_cabi::value::HewTypeOwnershipKind::Plain
+    ) && layout.clone_fn.is_none()
+        && layout.drop_fn.is_none()
+        && layout.release_start.is_none()
+}
+
+unsafe fn input_permit_with_owner(
+    owner: &ValueOwner,
     layout: *const hew_cabi::value::HewValueLayout,
     slot: *const c_void,
     copied: bool,
 ) -> Result<ValuePermit, i32> {
     use crate::owned_value_budget::materialize::{HewManagedInput, MaterializationPermit};
-    let Some(owner) = crate::owned_value_budget::current_owner() else {
-        return Ok(None);
-    };
     // SAFETY: the map retains its field descriptor throughout this transaction.
     let empty = unsafe {
         (*layout).size == 0
@@ -1386,7 +1414,19 @@ pub(super) unsafe fn input_permit(
         consume: u8::from(!copied),
     }];
     // SAFETY: the probe pins this input until commit or cancellation.
-    unsafe { MaterializationPermit::prepare(owner, 0, &inputs).map(Some) }
+    unsafe { MaterializationPermit::prepare(owner.clone(), 0, &inputs).map(Some) }
+}
+
+pub(super) unsafe fn input_permit(
+    layout: *const hew_cabi::value::HewValueLayout,
+    slot: *const c_void,
+    copied: bool,
+) -> Result<ValuePermit, i32> {
+    let Some(owner) = crate::owned_value_budget::current_owner() else {
+        return Ok(None);
+    };
+    // SAFETY: caller upholds live layout and input slot contracts.
+    unsafe { input_permit_with_owner(&owner, layout, slot, copied) }
 }
 
 /// Copy a value and charge the copy. A refusal leaves `out` without an owner.
@@ -1398,6 +1438,9 @@ pub(super) unsafe fn copy_input(
 ) -> Result<(), i32> {
     // SAFETY: the caller lends a live source and disjoint writable storage.
     unsafe {
+        if permit.is_none() {
+            return try_clone_blob(*layout, source.cast(), out.cast(), "map copy");
+        }
         copying(&mut permit, || {
             try_clone_blob(*layout, source.cast(), out.cast(), "map copy")
         })?;
@@ -1484,22 +1527,36 @@ unsafe fn finish_overwrite(
     // SAFETY: caller guarantees valid disjoint slots and layouts.
     unsafe {
         let value_no_drop = value_layout.drop_fn.is_none() && value_layout.release_start.is_none();
-        if value_layout.can_direct_drop() || value_no_drop {
+        let key_no_drop = key_layout.drop_fn.is_none() && key_layout.release_start.is_none();
+        if value_no_drop {
+            if value_layout.size > 0 {
+                copy_slot_bytes(val, destination_value, value_layout.size);
+            }
+            guard.val_live = false;
+            if drop_dup_key {
+                guard.key_live = false;
+                if !key_no_drop {
+                    return release_or_detach(key.cast(), key_layout);
+                }
+            }
+            return ptr::null_mut();
+        }
+        if value_layout.can_direct_drop() {
             let mut old_val_buf = StackSlot::new(value_layout.size, value_layout.align);
             if value_layout.size > 0 {
-                ptr::copy_nonoverlapping(
+                copy_slot_bytes(
                     destination_value,
                     old_val_buf.as_mut_ptr(),
                     value_layout.size,
                 );
-                ptr::copy_nonoverlapping(val, destination_value, value_layout.size);
+                copy_slot_bytes(val, destination_value, value_layout.size);
             }
             guard.val_live = false;
             if drop_dup_key {
                 guard.key_live = false;
             }
             let _ = release_or_detach(old_val_buf.as_mut_ptr().cast(), value_layout);
-            return if drop_dup_key {
+            return if drop_dup_key && !key_no_drop {
                 release_or_detach(key.cast(), key_layout)
             } else {
                 ptr::null_mut()
@@ -1510,12 +1567,14 @@ unsafe fn finish_overwrite(
             value_layout,
         )];
         if value_layout.size > 0 {
-            ptr::copy_nonoverlapping(val, destination_value, value_layout.size);
+            copy_slot_bytes(val, destination_value, value_layout.size);
         }
         guard.val_live = false;
         if drop_dup_key {
-            displaced.push(HewReleaseCursor::detached(key.cast(), key_layout));
             guard.key_live = false;
+            if !key_no_drop {
+                displaced.push(HewReleaseCursor::detached(key.cast(), key_layout));
+            }
         }
         HewReleaseCursor::join(displaced)
     }
@@ -1573,7 +1632,7 @@ unsafe fn insert_prepared(
             guard.key_live = true;
         } else {
             if key_layout.size > 0 {
-                ptr::copy_nonoverlapping(probe.key.cast::<u8>(), key, key_layout.size);
+                copy_slot_bytes(probe.key.cast::<u8>(), key, key_layout.size);
             }
             adopt_input(key_permit, &key_layout, key.cast())?;
         }
@@ -1582,7 +1641,7 @@ unsafe fn insert_prepared(
             guard.val_live = true;
         } else {
             if value_layout.size > 0 {
-                ptr::copy_nonoverlapping(value.cast::<u8>(), val, value_layout.size);
+                copy_slot_bytes(value.cast::<u8>(), val, value_layout.size);
             }
             adopt_input(value_permit, &value_layout, val.cast())?;
         }
@@ -1591,7 +1650,7 @@ unsafe fn insert_prepared(
         let destination_value = slot_val(map.entries, probe.index, stride, val_offset);
         if !probe.is_found() {
             if key_layout.size > 0 {
-                ptr::copy_nonoverlapping(key, destination_key, key_layout.size);
+                copy_slot_bytes(key, destination_key, key_layout.size);
             }
             guard.key_live = false;
             let state = slot_state(map.entries, probe.index, stride);
@@ -1601,7 +1660,7 @@ unsafe fn insert_prepared(
             *state = OCCUPIED;
             map.len += 1;
             if value_layout.size > 0 {
-                ptr::copy_nonoverlapping(val, destination_value, value_layout.size);
+                copy_slot_bytes(val, destination_value, value_layout.size);
             }
             guard.val_live = false;
             drop(guard);
@@ -1623,6 +1682,65 @@ unsafe fn insert_prepared(
     Ok(false)
 }
 
+/// Commit an insertion of plain bitwise-copyable key and value directly into an
+/// unshared, non-staged table without staging scratch or materialization permits.
+///
+/// # Safety
+/// `p` is ready for `source`, `source` is uniquely owned (`owners == 1`), no
+/// resize is staged, `key_layout` and `val_layout` are plain copyable no-drop
+/// layouts, and `release_out` is writable.
+#[inline]
+unsafe fn insert_plain_in_place(
+    p: &mut HewLayoutMapProbe,
+    source: *mut HewLayoutHashMap,
+    value: *const c_void,
+    key_layout: HewValueLayout,
+    val_layout: HewValueLayout,
+    release_out: *mut *mut HewReleaseCursor,
+) -> bool {
+    // SAFETY: caller established exclusive live table and plain layouts.
+    unsafe {
+        let map = &mut *source;
+        let idx = p.index;
+        let stride = map.stride;
+        *release_out = ptr::null_mut();
+        let inserted = if p.is_found() {
+            if val_layout.size > 0 {
+                copy_slot_bytes(
+                    value.cast(),
+                    slot_val(map.entries, idx, stride, map.val_offset),
+                    val_layout.size,
+                );
+            }
+            false
+        } else {
+            if key_layout.size > 0 {
+                copy_slot_bytes(
+                    p.key.cast(),
+                    slot_key(map.entries, idx, stride, map.key_offset),
+                    key_layout.size,
+                );
+            }
+            if val_layout.size > 0 {
+                copy_slot_bytes(
+                    value.cast(),
+                    slot_val(map.entries, idx, stride, map.val_offset),
+                    val_layout.size,
+                );
+            }
+            let state = slot_state(map.entries, idx, stride);
+            if *state == TOMBSTONE {
+                map.tombstones -= 1;
+            }
+            *state = OCCUPIED;
+            map.len += 1;
+            true
+        };
+        p.disarm();
+        inserted
+    }
+}
+
 unsafe fn insert_checked(
     probe: *mut HewLayoutMapProbe,
     slot: *mut *mut HewLayoutHashMap,
@@ -1635,45 +1753,74 @@ unsafe fn insert_checked(
     // success consumes it through the same ordinary insertion implementation.
     unsafe {
         status.write(0);
-        let map = &*(*probe).map_ptr();
-        let write = match MapWrite::prepare(slot, (*probe).cap, (*probe).is_staged(), true) {
+        let p = &mut *probe;
+        let source = super::handle(slot);
+        if source.is_null() {
+            status.write(hew_cabi::managed::UNDESCRIBED);
+            return false;
+        }
+        let shared = (*source).owners.load(Ordering::Acquire) != 1;
+        let owner = owned_value_budget::current_owner();
+        let key_layout = (*p.map_ptr()).key_layout.value;
+        let val_layout = (*p.map_ptr()).val_layout;
+        if owner.is_none()
+            && !shared
+            && !p.is_staged()
+            && source == p.map_ptr()
+            && is_plain_copy_layout(key_layout)
+            && is_plain_copy_layout(val_layout)
+        {
+            p.require_ready();
+            return insert_plain_in_place(p, source, value, key_layout, val_layout, release_out);
+        }
+        let map = &*p.map_ptr();
+        let write = match MapWrite::prepare_with_owner(
+            slot,
+            source,
+            shared,
+            p.cap,
+            p.is_staged(),
+            owner.as_ref(),
+        ) {
             Ok(write) => write,
             Err(error) => {
                 status.write(error);
                 return false;
             }
         };
-        let key = match input_permit(
-            &raw const map.key_layout.value,
-            (*probe).key,
-            matches!(mode, InsertMode::Clone | InsertMode::TakeValue),
-        ) {
-            Ok(permit) => permit,
-            Err(error) => {
-                status.write(error);
-                return false;
-            }
-        };
-        let value_permit =
-            match input_permit(&raw const map.val_layout, value, mode == InsertMode::Clone) {
+        let (key, value_permit) = if let Some(owner) = owner.as_ref() {
+            let key = match input_permit_with_owner(
+                owner,
+                &raw const map.key_layout.value,
+                p.key,
+                matches!(mode, InsertMode::Clone | InsertMode::TakeValue),
+            ) {
                 Ok(permit) => permit,
                 Err(error) => {
                     status.write(error);
                     return false;
                 }
             };
-        (*probe).require_ready();
-        match insert_prepared(
-            &mut *probe,
-            value,
-            mode,
-            release_out,
-            key,
-            value_permit,
-            write,
-        ) {
+            let value_permit = match input_permit_with_owner(
+                owner,
+                &raw const map.val_layout,
+                value,
+                mode == InsertMode::Clone,
+            ) {
+                Ok(permit) => permit,
+                Err(error) => {
+                    status.write(error);
+                    return false;
+                }
+            };
+            (key, value_permit)
+        } else {
+            (None, None)
+        };
+        p.require_ready();
+        match insert_prepared(p, value, mode, release_out, key, value_permit, write) {
             Ok(inserted) => {
-                (*probe).disarm();
+                p.disarm();
                 inserted
             }
             Err(error) => {
@@ -1707,32 +1854,44 @@ pub unsafe extern "C" fn hew_hashmap_probe_get_clone_checked(
     // SAFETY: the source map retains this descriptor and found slot.
     unsafe {
         let p = &mut *probe;
+        if !p.is_found() {
+            p.require_ready();
+            p.disarm();
+            return false;
+        }
         let layout = (*p.map_ptr()).val_layout;
-        if p.is_found() && (layout.size > 0 || layout.clone_fn.is_some()) && out.is_null() {
+        if (layout.size > 0 || layout.clone_fn.is_some()) && out.is_null() {
             status.write(hew_cabi::managed::UNDESCRIBED);
             return false;
         }
-        let permit = if p.is_found() {
-            match input_permit(&raw const layout, p.value().cast(), true) {
-                Ok(permit) => permit,
-                Err(error) => {
-                    status.write(error);
-                    return false;
+        let src = p.value();
+        let Some(owner) = owned_value_budget::current_owner() else {
+            p.require_ready();
+            if is_plain_copy_layout(layout) {
+                if layout.size > 0 {
+                    copy_slot_bytes(src, out.cast(), layout.size);
                 }
-            }
-        } else {
-            None
-        };
-        p.require_ready();
-        let found = p.is_found();
-        if found {
-            if let Err(error) = copy_input(permit, &layout, p.value().cast(), out) {
+            } else if let Err(error) = try_clone_blob(layout, src, out.cast(), "map copy") {
                 status.write(error);
                 return false;
             }
+            p.disarm();
+            return true;
+        };
+        let permit = match input_permit_with_owner(&owner, &raw const layout, src.cast(), true) {
+            Ok(permit) => permit,
+            Err(error) => {
+                status.write(error);
+                return false;
+            }
+        };
+        p.require_ready();
+        if let Err(error) = copy_input(permit, &layout, src.cast(), out) {
+            status.write(error);
+            return false;
         }
         p.disarm();
-        found
+        true
     }
 }
 

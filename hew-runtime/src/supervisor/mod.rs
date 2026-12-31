@@ -741,7 +741,7 @@ impl HewSupervisor {
 
     /// Its role in the supervisor above it, or `None` for a top-level one.
     fn place(&self) -> Option<&Seat> {
-        self.completion.seat.get()
+        self.completion.seat.get().map(Box::as_ref)
     }
 }
 

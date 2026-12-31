@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-crash-hook-waits-for-itself"
+intent = "A crash hook that waits for its own supervisor to settle ends the program with a report instead of hanging."
+source = "cases/supervisor-crash-hook-waits-for-itself.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "driver", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "failed\n"
+exit = 1
+reports = "hew: program cannot finish: 2 actors wait on work that cannot arrive\nhew:   main: suspended\nhew:   Waits#1 handler back: suspended\nhew:   Child#2: waiting for a reply\n"

@@ -1,0 +1,52 @@
+// A crash hook calls an actor that waits for the supervisor of the crashed
+// child with `restarted`. That wait lasts until the crash is settled, and the
+// crash until the hook returns, so the program cannot finish and says so.
+import std.failure.{CrashAction, CrashInfo};
+
+actor Waits {
+    receive fn back(group: Group) {
+        restarted(group);
+        println("not reached");
+    }
+}
+
+actor Child {
+    let waits: Waits;
+    var group: Option<Group> = .None;
+
+    receive fn belongs(to: Group) {
+        group = .Some(to);
+    }
+
+    receive fn fail() {
+        panic("boom");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        if let .Some(own) = group {
+            let _ = waits.back(own);
+        }
+        .Restart
+    }
+}
+
+supervisor Group(waits: Waits) {
+    intensity: 3 within 60s;
+    child only: Child { waits: waits };
+}
+
+supervisor App(waits: Waits) {
+    intensity: 3 within 60s;
+    child group: Group { waits: waits };
+}
+
+fn main() {
+    let waits = spawn Waits;
+    let app = spawn App { waits: waits };
+    app.group.only.belongs(app.group).expect("belongs");
+    let _ = app.group.only.fail();
+    println("failed");
+    restarted(app.group.only);
+    println("not reached");
+}

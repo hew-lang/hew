@@ -364,65 +364,7 @@ impl World {
             })
             .map(|(node, _)| node)
             .collect();
-        // A failure that is new with this event is one no wait knew of, nor is
-        // what a crash hook answers.
-        let fresh = matches!(
-            event,
-            Event::Built {
-                built: Built::Faulted(_),
-                ..
-            } | Event::DelayElapsed { .. }
-                | Event::Ended {
-                    answer: Answer::GiveUp | Answer::Escalate,
-                    ..
-                }
-        );
-        // Neither the end of a construction nor what it made is a failure,
-        // unless that already failed by itself. Nor is the end of a role whose
-        // failure was known.
-        let known = match event {
-            Event::Built {
-                built: Built::Up(Occupant::Actor(id)),
-                ..
-            } => self
-                .actors
-                .get(&id)
-                .is_some_and(|actor| actor.crashed.is_none() && actor.asked.is_none()),
-            Event::Started { .. }
-            | Event::Built {
-                built: Built::Up(Occupant::Supervisor(_)),
-                ..
-            } => true,
-            Event::Ended {
-                node,
-                role,
-                answer: Answer::Restart,
-                ..
-            } => self
-                .forest
-                .role(node, role)
-                .is_some_and(|slot| matches!(slot.state, State::Crashing | State::Requested(_))),
-            _ => false,
-        };
-        let calm: Vec<_> = self
-            .forest
-            .nodes
-            .iter()
-            .filter(|_| !fresh)
-            .flat_map(|(node, state)| state.roles.keys().map(|role| (*node, *role)))
-            .filter(|(node, role)| {
-                self.forest.ruling(*node, *role) == Ruling::Live
-                    && !self.forest.is_failing_above(&(*node, vec![*role]), None)
-            })
-            .collect();
         let commands = self.forest.apply(event, self.now);
-        assert!(
-            !known
-                || calm
-                    .iter()
-                    .all(|(node, role)| !self.forest.is_failing_above(&(*node, vec![*role]), None)),
-            "a wait returned although a failure it knew of was about to end its role"
-        );
         let escalated: BTreeSet<_> = commands
             .iter()
             .filter_map(|command| match command {
@@ -435,10 +377,6 @@ impl World {
                 assert!(
                     self.sups[&node].parent.is_none() || escalated.contains(&node),
                     "gives up below another supervisor without telling it"
-                );
-                assert!(
-                    calm.iter().all(|(at, _)| *at != node),
-                    "gives up on a budget that a wait on its child did not see spent"
                 );
             }
             if let Command::Escalated { node, .. } = command {

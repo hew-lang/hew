@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-crash-hook-waits-for-sibling"
+intent = "`restarted` on a sibling returns while a crash hook waits for the caller, also when the crash exceeds the budget."
+source = "cases/supervisor-crash-hook-waits-for-sibling.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "driver", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "sibling is live\nboth are back\nStopped\n"
+exit = 0

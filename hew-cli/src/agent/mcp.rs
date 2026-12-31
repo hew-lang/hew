@@ -233,7 +233,7 @@ impl Server {
             .and_then(Value::as_object)
             .unwrap_or(&empty);
         let (text, failed) = tool
-            .command_line(arguments)
+            .command_line(arguments, &self.shared)
             .and_then(|line| run(call, &line))
             .unwrap_or_else(|error| (error, true));
         success(
@@ -551,21 +551,39 @@ impl Tool {
     }
 
     /// The command line for a call's arguments, or what is wrong with them.
-    fn command_line(&self, arguments: &Map<String, Value>) -> Result<Vec<OsString>, String> {
+    fn command_line(
+        &self,
+        arguments: &Map<String, Value>,
+        shared: &[SharedFlags],
+    ) -> Result<Vec<OsString>, String> {
+        let taken: Vec<&SharedFlags> = shared
+            .iter()
+            .filter(|set| set.taken_by(&self.command))
+            .collect();
         let mut line: Vec<OsString> = Vec::new();
         if let Some(directory) = arguments.get("directory") {
-            line.push("-C".into());
-            line.push(scalar("directory", directory)?.into());
+            let directory = scalar("directory", directory)?;
+            line.push(format!("-C={directory}").into());
         }
         line.extend(self.path.iter().map(OsString::from));
         let known: Vec<&Arg> = self.arguments().collect();
+        let allows_flags = !taken.is_empty();
         for name in arguments.keys() {
-            if name != "directory"
-                && name != "flags"
-                && !known.iter().any(|arg| property(arg) == *name)
-            {
+            if name == "directory" {
+                continue;
+            }
+            if name == "flags" {
+                if !allows_flags {
+                    return Err(format!("`{}` does not accept `flags`", self.name));
+                }
+                continue;
+            }
+            if !known.iter().any(|arg| property(arg) == *name) {
                 let mut names: Vec<String> = known.iter().map(|arg| property(arg)).collect();
                 names.push("directory".into());
+                if allows_flags {
+                    names.push("flags".into());
+                }
                 return Err(format!(
                     "`{}` has no argument `{name}`; it takes {}",
                     self.name,
@@ -596,9 +614,7 @@ impl Tool {
         }
         if let Some(flags) = arguments.get("flags") {
             let flags = values("flags", flags)?;
-            if flags.iter().any(|flag| flag.starts_with("--watch")) {
-                return Err("`--watch` never ends, so a tool cannot use it".to_string());
-            }
+            validate_shared_flags(&flags, &taken, &self.name)?;
             line.extend(flags.into_iter().map(OsString::from));
         }
         let mut separated = false;
@@ -617,6 +633,67 @@ impl Tool {
         }
         Ok(line)
     }
+}
+
+fn validate_shared_flags(
+    flags: &[String],
+    taken: &[&SharedFlags],
+    tool_name: &str,
+) -> Result<(), String> {
+    let allowed: Vec<&Arg> = taken
+        .iter()
+        .flat_map(|set| visible_args(&set.args))
+        .collect();
+    let mut index = 0;
+    while index < flags.len() {
+        let entry = &flags[index];
+        if entry == "--" {
+            return Err("`--` is not allowed in `flags`".to_string());
+        }
+        if entry.starts_with("--watch") {
+            return Err("`--watch` never ends, so a tool cannot use it".to_string());
+        }
+        if entry == "-C" || entry.starts_with("-C=") {
+            return Err("use the `directory` argument instead of `-C` in `flags`".to_string());
+        }
+        let matched = if let Some(long_part) = entry.strip_prefix("--") {
+            let (name, has_eq) = long_part
+                .split_once('=')
+                .map_or((long_part, false), |(n, _)| (n, true));
+            allowed
+                .iter()
+                .find(|arg| arg.get_long() == Some(name))
+                .map(|arg| (arg, has_eq))
+        } else if entry.starts_with('-') && entry.len() >= 2 {
+            let mut chars = entry[1..].chars();
+            let short = chars.next().expect("length >= 2");
+            let rest = chars.as_str();
+            let has_inline = !rest.is_empty();
+            allowed
+                .iter()
+                .find(|arg| arg.get_short() == Some(short))
+                .map(|arg| (arg, has_inline))
+        } else {
+            None
+        };
+        let Some((arg, has_inline_value)) = matched else {
+            return Err(format!(
+                "flag `{entry}` is not in the shared flags accepted by `{tool_name}`"
+            ));
+        };
+        if takes_value(arg) {
+            if !has_inline_value {
+                index += 1;
+                if index >= flags.len() {
+                    return Err(format!("flag `{entry}` requires a value"));
+                }
+            }
+        } else if has_inline_value {
+            return Err(format!("flag `{entry}` does not take a value"));
+        }
+        index += 1;
+    }
+    Ok(())
 }
 
 fn argument_schema(arg: &Arg) -> Value {
@@ -670,11 +747,13 @@ mod tests {
 
     fn line(name: &str, arguments: &Value) -> Result<Vec<String>, String> {
         let arguments = arguments.as_object().expect("object").clone();
-        tool(name).command_line(&arguments).map(|line| {
-            line.into_iter()
-                .map(|part| part.into_string().expect("text"))
-                .collect()
-        })
+        tool(name)
+            .command_line(&arguments, &shared_flag_sets())
+            .map(|line| {
+                line.into_iter()
+                    .map(|part| part.into_string().expect("text"))
+                    .collect()
+            })
     }
 
     #[test]
@@ -684,16 +763,9 @@ mod tests {
                 "fix",
                 &json!({ "directory": "app", "dry_run": true, "package": ["a", "b"] })
             ),
-            Ok([
-                "-C",
-                "app",
-                "fix",
-                "--dry-run",
-                "--package=a",
-                "--package=b"
-            ]
-            .map(String::from)
-            .to_vec())
+            Ok(["-C=app", "fix", "--dry-run", "--package=a", "--package=b"]
+                .map(String::from)
+                .to_vec())
         );
         assert_eq!(
             line("explain", &json!({ "topic": "-x" })),
@@ -707,6 +779,15 @@ mod tests {
         assert!(error.contains("no argument `inputs`"), "{error}");
         let error = line("check", &json!({ "flags": ["--watch"] })).expect_err("endless");
         assert!(error.contains("--watch"), "{error}");
+        let error = line("check", &json!({ "flags": ["-C", "/tmp"] })).expect_err("directory flag");
+        assert!(error.contains("-C"), "{error}");
+        let error = line("check", &json!({ "flags": ["--unknown"] })).expect_err("unknown flag");
+        assert!(error.contains("not in the shared flags"), "{error}");
+        let error = line("check", &json!({ "flags": ["--"] })).expect_err("separator");
+        assert!(error.contains("`--`"), "{error}");
+        let error = line("explain", &json!({ "flags": ["--locked"] }))
+            .expect_err("flags omitted from schema");
+        assert!(error.contains("does not accept `flags`"), "{error}");
     }
 
     #[test]

@@ -131,8 +131,8 @@
       ;; PascalCase type names
       ("\\<\\([A-Z][a-zA-Z0-9_]*\\)\\>" 1 font-lock-type-face)
 
-      ;; this — the current actor/record receiver
-      ("\\<this\\>" . font-lock-variable-name-face)
+      ;; self — the current actor/record receiver
+      ("\\<self\\>" . font-lock-variable-name-face)
 
       ;; Unit-bearing durations, including exact decimal fractions.
       ("\\<[0-9][0-9_]*\\(?:\\.[0-9][0-9_]*\\)?\\(?:ns\\|us\\|ms\\|s\\|m\\|h\\)\\>" . font-lock-constant-face)

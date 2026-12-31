@@ -246,8 +246,24 @@ fn oracle_ip_line(input: &str) -> String {
     let valid = parsed.is_some();
     let is_v4 = parsed.is_some_and(|addr| addr.is_ipv4());
     let is_v6 = parsed.is_some_and(|addr| addr.is_ipv6());
-    let loopback = parsed.is_some_and(|addr| addr.is_loopback());
-    let private = matches!(parsed, Some(IpAddr::V4(v4)) if v4.is_private());
+    let loopback = match parsed {
+        Some(IpAddr::V4(v4)) => v4.is_loopback(),
+        Some(IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        None => false,
+    };
+    let private = match parsed {
+        Some(IpAddr::V4(v4)) => v4.is_private() || v4.is_link_local(),
+        Some(IpAddr::V6(v6)) => {
+            v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_private() || v4.is_link_local())
+        }
+        None => false,
+    };
     format!("IP|{valid}|{is_v4}|{is_v6}|{loopback}|{private}")
 }
 

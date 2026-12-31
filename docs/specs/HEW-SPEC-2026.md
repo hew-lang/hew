@@ -690,8 +690,8 @@ fn main() {
 braces hold keyed ones, so a spawn takes its keys in braces and binds each by
 name, never by position:
 
-- The keys are the state fields that `init` does not initialize (D447) and the
-  `init` parameters, which never share a name (D458). A field with a default
+- The keys are the state fields that `init` does not initialize and the
+  `init` parameters, which never share a name. A field with a default
   may be omitted; every other key is required. A supervisor's keys are its
   header parameters.
 - The values evaluate left to right as written; defaults follow. Shorthand
@@ -1936,7 +1936,7 @@ or deferred body cannot provide the first store of an outer binding. Bindings
 declared inside those bodies follow the ordinary rule. Never-initialized locals
 release nothing; initialized locals receive normal lifetime cleanup. The first
 store of a `var` is initialization rather than mutation for the `use let` lint.
-Deferred actor fields follow the same initialization rule (§3.4, D447).
+Deferred actor fields follow the same initialization rule (§3.4).
 
 ```hew
 fn classify(ready: bool) -> (string, bool) {
@@ -2382,7 +2382,7 @@ fn main() {
 }
 ```
 
-**Who initializes a field (normative, D447).** Each state field has exactly one initializer, fixed at the declaration. A field with a default is initialized by that default, and `init` may replace it. A field without a default that `init` assigns is deferred to `init`: a `spawn` cannot name it, `init` must assign it on every path before it finishes (including every `return`), `init` may read it or call an actor method only after that assignment, and a branch that assigns it must do so in every arm (a loop body cannot be its first store). Every other field without a default is a required `spawn` argument. An `init` parameter follows the actor-field shadowing rule of the variables section: a parameter with a field's name is rejected, not bound over it. A fault inside `init` releases the deferred fields it has stored and the init arguments; the spawn releases the spawn-supplied fields and the unpublished state, and no handler or hook ever observes partial state.
+**Who initializes a field (normative).** Each state field has exactly one initializer, fixed at the declaration. A field with a default is initialized by that default, and `init` may replace it. A field without a default that `init` assigns is deferred to `init`: a `spawn` cannot name it, `init` must assign it on every path before it finishes (including every `return`), `init` may read it or call an actor method only after that assignment, and a branch that assigns it must do so in every arm (a loop body cannot be its first store). Every other field without a default is a required `spawn` argument. An `init` parameter follows the actor-field shadowing rule of the variables section: a parameter with a field's name is rejected, not bound over it. A fault inside `init` releases the deferred fields it has stored and the init arguments; the spawn releases the spawn-supplied fields and the unpublished state, and no handler or hook ever observes partial state.
 
 This distinction exists because actor fields are stateful (they change over the actor's lifetime) and use initialization syntax similar to variable declarations, while type fields are data layout declarations.
 
@@ -3105,7 +3105,7 @@ by negating the reverse strict comparison.
 - Derived comparison and hashing accept values nested to any depth, and so does
   `{:?}`. An authored `eq`, `hash` or `Display` that calls itself for its own
   nested values recurses like any other function, and uses stack for each level.
-- `bytes` is ordinary data and carries `Eq` and `Hash` like `string` (D451):
+- `bytes` is ordinary data and carries `Eq` and `Hash` like `string`:
   both are valid `HashMap` keys on their own, and a record or enum with a
   `bytes` field derives `Eq`/`Hash` over it structurally like any other field.
   A user alias over a primitive (`type Name = string;`) accepts trait `impl`s
@@ -5198,7 +5198,7 @@ libraries named by `--link-lib` are not inspected.
 
 An `extern` callee consumes only the parameters its declaration marks
 `consume`; every other parameter is borrowed for the call, exactly as for a
-Hew function (D450). Forwarding a value reached through one of the current
+Hew function. Forwarding a value reached through one of the current
 function's own borrowed parameters into an `extern` call that consumes it
 acquires an independent owner for an ordinary value. An affine borrowed value
 has no copy operation and produces the same `E_OWN_CONSUME_BORROWED` diagnosis,

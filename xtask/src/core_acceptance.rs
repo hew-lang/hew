@@ -1015,6 +1015,7 @@ const INTERRUPTS: &str = "interrupts";
 const STARVED: &str = "starved";
 
 /// How long a program of [`STARVED`] is held back before it may run freely.
+#[cfg(unix)]
 const STARVED_FOR: Duration = Duration::from_secs(10);
 
 fn on_worker_threads(suite: &str) -> bool {

@@ -71,7 +71,7 @@ runs:
         targets: ${{ inputs.targets }}
 
     - name: Install cargo tools
-      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
       if: inputs.tools != ''
       with:
         tool: ${{ inputs.tools }}
@@ -92,7 +92,7 @@ runs:
 
     - name: Install sccache
       if: inputs.cache-crates == 'true'
-      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
       with:
         tool: sccache
 

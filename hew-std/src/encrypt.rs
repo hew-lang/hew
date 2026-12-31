@@ -12,7 +12,7 @@ use aes_gcm::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use hew_cabi::cabi::cstr_to_str;
-use hew_cabi::string::{string_as_str, string_from_str, HewString};
+use hew_cabi::string::{string_as_str, string_try_from_str, HewString};
 use hew_runtime::bytes::BytesTriple;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 #[cfg(test)]
@@ -232,10 +232,17 @@ unsafe fn bytes_triple_to_vec(triple: *const BytesTriple) -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
 }
 
-/// Return the last `try_open` error observed through the Hew wrapper.
+/// Return and clear the last `try_open` error observed through the Hew wrapper.
+///
+/// Reading is the clear, so a status is consumed exactly once and a later
+/// successful open can never be read as the earlier failure.
 #[no_mangle]
 pub extern "C" fn hew_encrypt_last_open_error_code() -> i32 {
-    last_open_error() as i32
+    let code = last_open_error() as i32;
+    if code != HewEncryptError::None as i32 {
+        parse_error_slot::clear_error(ErrorSlotKind::EncryptOpen);
+    }
+    code
 }
 
 /// Return and clear the last `try_seal` error observed in this actor (or
@@ -288,8 +295,12 @@ pub unsafe extern "C" fn hew_encrypt_try_seal_base64_hew(
         }
     };
     let encoded = BASE64_STANDARD.encode(ciphertext);
+    let Some(out) = string_try_from_str(&encoded) else {
+        set_last_seal_error(HewEncryptError::AllocationFailure);
+        return ptr::null_mut();
+    };
     set_last_seal_error(HewEncryptError::None);
-    string_from_str(&encoded)
+    out
 }
 
 /// Encrypt `plaintext` with AES-256-GCM, writing `nonce || ciphertext || tag`
@@ -358,10 +369,15 @@ pub unsafe extern "C" fn hew_encrypt_try_open_hew(
     key_bytes.zeroize();
     match result {
         Ok(mut plaintext) => {
-            set_last_open_error(HewEncryptError::None);
-            let out = string_from_str(&plaintext);
+            let out = string_try_from_str(&plaintext);
             plaintext.zeroize();
-            out
+            if let Some(ptr) = out {
+                set_last_open_error(HewEncryptError::None);
+                ptr
+            } else {
+                set_last_open_error(HewEncryptError::AllocationFailure);
+                ptr::null_mut()
+            }
         }
         Err(err) => {
             set_last_open_error(err.into());
@@ -613,6 +629,28 @@ mod tests {
         let must_ptr =
             unsafe { hew_encrypt_must_open_hew(&raw const key_triple, &raw const ct_triple) };
         assert!(must_ptr.is_null(), "null is the correct spelling of \"\"");
+    }
+
+    #[test]
+    fn last_open_error_code_clears_on_read() {
+        let mut key = TEST_KEY;
+        let key_triple = borrowed_triple(&mut key);
+        let mut short = [0x01u8; 4];
+        let short_triple = borrowed_triple(&mut short);
+
+        // SAFETY: both triples are valid for the duration of the call.
+        let ptr =
+            unsafe { hew_encrypt_try_open_hew(&raw const key_triple, &raw const short_triple) };
+        assert!(ptr.is_null());
+        assert_eq!(
+            hew_encrypt_last_open_error_code(),
+            HewEncryptError::ShortCiphertext as i32
+        );
+        assert_eq!(
+            hew_encrypt_last_open_error_code(),
+            HewEncryptError::None as i32,
+            "reading last_open_error_code must clear the error slot"
+        );
     }
 
     // `hew_encrypt_open_hew`'s authentication-failure path panics through

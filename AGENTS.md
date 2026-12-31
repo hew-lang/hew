@@ -172,9 +172,10 @@ gh workflow run nightly-macos-windows.yml --ref BRANCH \
 Commit messages and PR titles follow [COMMIT_STYLE.md](COMMIT_STYLE.md):
 `type(scope): imperative summary`, at most 72 characters, a rationale-first
 body. `scripts/check-commit-msg.py` enforces it in CI on every PR commit and
-the PR title (the squash-merge header). It rejects AI attribution trailers
-(`Co-Authored-By` lines naming a model or bot), model names, `.claude/`
-references and personal paths. Check a branch before pushing:
+the PR title (the squash-merge header). Claude may author
+commits and be mentioned. The check rejects other AI authors and
+`Co-Authored-By` lines, model names, `claude.ai` links, session ids and
+trailers, "Requested by" lines, `.claude/` references and personal paths. Check a branch before pushing:
 
 ```sh
 python3 scripts/check-commit-msg.py --range origin/main..HEAD

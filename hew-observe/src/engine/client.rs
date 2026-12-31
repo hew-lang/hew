@@ -728,6 +728,11 @@ fn unix_get_response_limited(
         .map_err(ClientError::Write)?;
 
     // Read the HTTP response: status line, headers, blank line, body.
+    read_http_response(stream, limit)
+}
+
+#[cfg(unix)]
+fn read_http_response<R: Read>(stream: R, limit: u64) -> Result<HttpResponse, ClientError> {
     // Every byte read below comes through this `limit + 1` budget so an
     // exact-`limit` response succeeds while anything past `limit` trips the
     // sentinel byte and fails with `InvalidData` without growing unboundedly.
@@ -749,8 +754,9 @@ fn unix_get_response_limited(
         .ok_or_else(|| ClientError::BadStatus(status_line.trim_end().to_owned()))?;
     let status = status_line.trim_end().to_owned();
 
-    // Headers — look for Content-Length, skip until blank line.
+    // Headers — look for Content-Length and Transfer-Encoding, skip until blank line.
     let mut content_length: Option<u64> = None;
+    let mut is_chunked = false;
     loop {
         let mut line = String::new();
         let line_bytes = reader.read_line(&mut line).map_err(ClientError::Read)?;
@@ -765,15 +771,23 @@ fn unix_get_response_limited(
         if trimmed.is_empty() {
             break; // End of headers.
         }
-        if let Some(val) = trimmed.strip_prefix("content-length:") {
-            content_length = val.trim().parse().ok();
-        } else if let Some(val) = trimmed.strip_prefix("Content-Length:") {
-            content_length = val.trim().parse().ok();
+        if let Some((name, val)) = trimmed.split_once(':') {
+            let lower = name.trim_end().to_ascii_lowercase();
+            if lower == "content-length" {
+                content_length = val.trim().parse().ok();
+            } else if lower == "transfer-encoding" {
+                is_chunked |= val
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("chunked"));
+            }
         }
     }
 
-    // Read body. Content-Length is untrusted: never preallocate from it.
-    let body = if let Some(len) = content_length {
+    // Read body. Transfer-Encoding takes precedence over Content-Length per RFC 9112 §6.1.
+    // Content-Length and chunk sizes are untrusted: never preallocate from them.
+    let body = if is_chunked {
+        read_chunked_body(&mut reader, &mut total_read, limit)?
+    } else if let Some(len) = content_length {
         if total_read
             .checked_add(len)
             .is_none_or(|total| total > limit)
@@ -810,6 +824,107 @@ fn unix_get_response_limited(
         status_code,
         body,
     })
+}
+
+#[cfg(unix)]
+fn read_chunked_body<R: BufRead>(
+    reader: &mut R,
+    total_read: &mut u64,
+    limit: u64,
+) -> Result<Vec<u8>, ClientError> {
+    let invalid_chunk =
+        |msg: String| ClientError::Read(io::Error::new(io::ErrorKind::InvalidData, msg));
+    let mut body = Vec::new();
+    loop {
+        let mut size_line = String::new();
+        let line_bytes = reader
+            .read_line(&mut size_line)
+            .map_err(ClientError::Read)?;
+        if line_bytes == 0 {
+            return Err(ClientError::Read(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "chunked response ended before terminating chunk",
+            )));
+        }
+        let line_bytes = u64::try_from(line_bytes).map_err(|_| response_too_large(limit))?;
+        *total_read = total_read
+            .checked_add(line_bytes)
+            .ok_or_else(|| response_too_large(limit))?;
+        if *total_read > limit {
+            return Err(response_too_large(limit));
+        }
+        let size_token = size_line.trim().split(';').next().unwrap_or("").trim();
+        if size_token.is_empty() || !size_token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid_chunk(format!("invalid chunk size: {size_token:?}")));
+        }
+        let chunk_len = u64::from_str_radix(size_token, 16)
+            .map_err(|_| invalid_chunk(format!("invalid chunk size: {size_token:?}")))?;
+        if chunk_len == 0 {
+            // Drain optional trailer fields until the terminating blank line.
+            loop {
+                let mut trailer = String::new();
+                let n = reader.read_line(&mut trailer).map_err(ClientError::Read)?;
+                if n == 0 {
+                    return Err(ClientError::Read(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "chunked response missing terminating blank line",
+                    )));
+                }
+                let n = u64::try_from(n).map_err(|_| response_too_large(limit))?;
+                *total_read = total_read
+                    .checked_add(n)
+                    .ok_or_else(|| response_too_large(limit))?;
+                if *total_read > limit {
+                    return Err(response_too_large(limit));
+                }
+                if trailer.trim().is_empty() {
+                    break;
+                }
+            }
+            return Ok(body);
+        }
+        if total_read
+            .checked_add(chunk_len)
+            .is_none_or(|total| total > limit)
+        {
+            return Err(response_too_large(limit));
+        }
+        let before = body.len();
+        reader
+            .take(chunk_len)
+            .read_to_end(&mut body)
+            .map_err(ClientError::Read)?;
+        let read_len = u64::try_from(body.len() - before).map_err(|_| response_too_large(limit))?;
+        if read_len != chunk_len {
+            return Err(ClientError::Read(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("chunk ended after {read_len} of {chunk_len} bytes"),
+            )));
+        }
+        *total_read += read_len;
+
+        // Expect CRLF (or LF) after chunk data.
+        let mut term = String::new();
+        let term_bytes = reader.read_line(&mut term).map_err(ClientError::Read)?;
+        if term_bytes == 0 {
+            return Err(ClientError::Read(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "chunk missing trailing line terminator",
+            )));
+        }
+        let term_bytes = u64::try_from(term_bytes).map_err(|_| response_too_large(limit))?;
+        *total_read = total_read
+            .checked_add(term_bytes)
+            .ok_or_else(|| response_too_large(limit))?;
+        if *total_read > limit {
+            return Err(response_too_large(limit));
+        }
+        if !matches!(term.as_str(), "\r\n" | "\n") {
+            return Err(invalid_chunk(
+                "chunk data not followed by CRLF terminator".to_owned(),
+            ));
+        }
+    }
 }
 
 /// Multi-node client wrapping one `ProfilerClient` per node.
@@ -1982,5 +2097,75 @@ mod tests {
                 "internal event '{et}' must not be actionable"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_http_response_matches_content_length_case_insensitively() {
+        for header in [
+            "CONTENT-LENGTH: 5",
+            "Content-length: 5",
+            "cOnTeNt-LeNgTh: 5",
+        ] {
+            let raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\nhelloEXTRA");
+            let resp = read_http_response(io::Cursor::new(raw.as_bytes()), 1024)
+                .expect("case-insensitive Content-Length must parse");
+            assert_eq!(resp.status_code, 200);
+            assert_eq!(resp.body, b"hello");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_http_response_decodes_chunked_bodies() {
+        let raw = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "tRaNsFeR-eNcOdInG: chunked\r\n",
+            "Transfer-Encoding: identity\r\n",
+            "Content-Length: 999\r\n",
+            "\r\n",
+            "5;ext=1\r\n",
+            "hello\r\n",
+            "6\r\n",
+            " world\r\n",
+            "0\r\n",
+            "X-Trailer: ok\r\n",
+            "\r\n",
+        );
+        let resp = read_http_response(io::Cursor::new(raw.as_bytes()), 1024)
+            .expect("chunked response must decode cleanly");
+        assert_eq!(resp.status_code, 200);
+        assert_eq!(resp.body, b"hello world");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_http_response_rejects_malformed_and_oversized_chunked_bodies() {
+        let bad_size =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n";
+        let err = read_http_response(io::Cursor::new(bad_size.as_bytes()), 1024)
+            .expect_err("signed chunk size must be rejected");
+        assert!(matches!(
+            err,
+            ClientError::Read(ref e) if e.kind() == io::ErrorKind::InvalidData
+        ));
+
+        let missing_final_crlf =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n";
+        let err = read_http_response(io::Cursor::new(missing_final_crlf.as_bytes()), 1024)
+            .expect_err("missing final blank line must be rejected");
+        assert!(matches!(
+            err,
+            ClientError::Read(ref e) if e.kind() == io::ErrorKind::UnexpectedEof
+        ));
+
+        let over_limit =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let err = read_http_response(io::Cursor::new(over_limit.as_bytes()), 56)
+            .expect_err("oversized chunked response must be rejected");
+        assert!(matches!(
+            err,
+            ClientError::Read(ref e) if e.kind() == io::ErrorKind::InvalidData
+        ));
     }
 }

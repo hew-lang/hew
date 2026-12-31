@@ -290,31 +290,34 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     let mut discovered_files = 0usize;
     let mut had_parse_errors = false;
     let mut seen_files = HashSet::default();
-    let mut discovery = discovery::Discovery::default();
+    let discovery = discovery::Discovery::default();
+    let mut files = Vec::new();
     for path in &paths {
         if Path::new(path).extension().is_some_and(|ext| ext == "md") {
             continue;
         }
-        let files = if Path::new(path).is_file() {
+        let found = if Path::new(path).is_file() {
             vec![path.clone()]
         } else {
             discovery::discover_test_files(path)
                 .unwrap_or_else(|error| crate::failure::exit(crate::failure::Kind::Command, error))
         };
-        for file in files {
-            if !seen_files.insert(file.clone()) {
-                continue;
+        files.extend(
+            found
+                .into_iter()
+                .filter(|file| seen_files.insert(file.clone())),
+        );
+    }
+    for discovered in discovery.files(&files, benchmark.is_some(), requested_jobs(args.jobs)) {
+        match discovered {
+            Ok(discovered) => {
+                discovered_files += 1;
+                had_parse_errors |= handle_discovered_file(&discovered);
+                all_tests.extend(discovered.tests);
             }
-            match discovery.file(&file, benchmark.is_some()) {
-                Ok(discovered) => {
-                    discovered_files += 1;
-                    had_parse_errors |= handle_discovered_file(&discovered);
-                    all_tests.extend(discovered.tests);
-                }
-                Err(error) => {
-                    had_parse_errors = true;
-                    report_undiscovered(error);
-                }
+            Err(error) => {
+                had_parse_errors = true;
+                report_undiscovered(error);
             }
         }
     }
@@ -572,11 +575,13 @@ fn canonicalize_test_paths(paths: &[PathBuf]) -> Result<Vec<String>, String> {
 }
 
 fn report_undiscovered(error: discovery::DiscoveryError) {
-    if !error.reported {
+    if error.diagnostics.is_empty() {
         crate::failure::report(&crate::failure::Failure::new(
             crate::failure::Kind::Command,
             error.message,
         ));
+    } else {
+        crate::compile::render_frontend_diagnostics(&error.diagnostics);
     }
 }
 

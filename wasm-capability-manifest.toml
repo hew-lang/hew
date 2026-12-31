@@ -467,7 +467,6 @@ generate_functions = [
   "std.net.Listener.incoming",
   "std.net.Connection.recv",
   "std.net.Connection.send",
-  "std.net.broadcast_except",
 ]
 generate_endpoints = [
   "hew_tcp_listen",
@@ -477,7 +476,6 @@ generate_endpoints = [
   "hew_tcp_read",
   "hew_tcp_read_stream",
   "hew_tcp_write",
-  "hew_tcp_broadcast_except",
 ]
 deterministic = "refuse"
 deterministic_functions = [
@@ -487,7 +485,6 @@ deterministic_functions = [
   "std.net.Listener.incoming",
   "std.net.Connection.recv",
   "std.net.Connection.send",
-  "std.net.broadcast_except",
 ]
 deterministic_endpoints = [
   "hew_tcp_listen",
@@ -497,11 +494,10 @@ deterministic_endpoints = [
   "hew_tcp_read",
   "hew_tcp_read_stream",
   "hew_tcp_write",
-  "hew_tcp_broadcast_except",
 ]
 enum_variant = "TcpNetworking"
 label = "TCP networking operations"
-prose_label = "`net.listen`, `net.connect`, `net.broadcast_except`, `net.Listener.*`, `net.Connection.*`"
+prose_label = "`net.listen`, `net.connect`, `net.Listener.*`, `net.Connection.*`"
 reason = "hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
@@ -511,7 +507,6 @@ native_only_receivers = ["std.net.Listener", "std.net.Connection"]
 native_only_functions = [
   "std.net.listen",
   "std.net.connect",
-  "std.net.broadcast_except",
 ]
 
 [[feature]]

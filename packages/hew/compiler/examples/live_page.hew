@@ -1,0 +1,80 @@
+//! Status: runnable
+//! Description: A page whose code is Hew, compiled by this server on every run
+//!
+//! From the root of the repository:
+//!
+//!   hew live --pkg-path packages packages/hew/compiler/examples/live_page.hew
+//!
+//! Open http://127.0.0.1:8080, edit the program and press Run. The server
+//! compiles it and the page runs the result. Edit this file or
+//! live_page.html as well: `hew live` replaces the server's code while it runs.
+
+import hew.compiler;
+
+import std.net;
+
+import std.net.http.codec;
+
+import std.os;
+
+fn page() -> string {
+    include_str!("live_page.html")
+}
+
+fn send(connection: net.Connection, status: string, kind: string, body: bytes) {
+    let head = f"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n";
+    let _ = connection.send(head.to_bytes() + body);
+}
+
+fn respond(connection: net.Connection, request: codec.Request, hew: compiler.Compiler) {
+    let path = request.path();
+    if path == "/" {
+        send(connection, "200 OK", "text/html; charset=utf-8", page().to_bytes());
+    } else if path == "/compile" && request.method() == "POST" {
+        match hew.compile(request.body()) {
+            .Ok(program) => send(connection, "200 OK", "application/wasm", program.wasm),
+            .Err(.Failed(error)) => send(connection, "422 Unprocessable Content", "text/plain; charset=utf-8", f"{error}".to_bytes()),
+            .Err(_) => send(connection, "503 Service Unavailable", "text/plain", "the compiler stopped".to_bytes()),
+        }
+    } else if path.starts_with("/web/") {
+        let name = path.strip_prefix("/web/") ?? "";
+        let kind = if name.ends_with(".wasm") { "application/wasm" } else { "text/javascript" };
+        match compiler.web_file(name) {
+            .Some(file) => send(connection, "200 OK", kind, file),
+            .None => send(connection, "404 Not Found", "text/plain", "no such file".to_bytes()),
+        }
+    } else {
+        send(connection, "404 Not Found", "text/plain", "no such page".to_bytes());
+    }
+}
+
+fn serve(consume connection: net.Connection, hew: compiler.Compiler) {
+    var reader = codec.request_reader();
+    loop {
+        match connection.recv(timeout: 10s) {
+            .Ok(.Some(data)) => if reader.push(data) {
+                break;
+            }
+            _ => break,
+        }
+    }
+    match reader.parse() {
+        .Ok(.Some(request)) => respond(connection, request, hew),
+        _ => send(connection, "400 Bad Request", "text/plain", "not a request".to_bytes()),
+    }
+}
+
+fn main() fails net.NetError {
+    let hew = spawn compiler.Compiler;
+    let port = os.args_tail().get(0) ?? "8080";
+    let listener = net.listen(f"127.0.0.1:{port}")?;
+    if let .Err(error) = hew.warm_up() {
+        println(f"{error}");
+    }
+    println(f"open http://127.0.0.1:{listener.local_port()}");
+    scope {
+        for connection in listener.incoming() {
+            fork serve(connection, hew);
+        }
+    }
+}

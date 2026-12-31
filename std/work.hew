@@ -179,11 +179,18 @@ actor Backlog<J: Send + Clone, R: Send> {
         }
     }
 
-    /// Settle a job with its first result; a later result for it is dropped.
-    receive fn finish(seq: i64, result: R) {
-        if entries.remove(seq).is_none() {
-            return;
+    /// Settle a job with its first result from the lane that holds it; a later
+    /// result or one from another lane is dropped.
+    receive fn finish(lane: i64, seq: i64, result: R) {
+        match entries.get(seq) {
+            .Some(entry) => {
+                if entry.holder != lane {
+                    return;
+                }
+            }
+            .None => return,
         }
+        let _ = entries.remove(seq);
         permits.release();
         let _ = out.send(result);
         finish_if_done();
@@ -290,7 +297,7 @@ actor Lane<J: Send + Clone + Serializable, R: Send + Serializable> {
     receive fn done(seq: i64, payload: bytes) {
         match cbor.decode<R>(payload) {
             .Ok(result) => {
-                let _ = backlog.finish(seq, result);
+                let _ = backlog.finish(id, seq, result);
             }
             .Err(_) => {}
         }
@@ -341,7 +348,7 @@ fn work_locally<J: Send + Clone, R: Send>(backlog: Backlog<J, R>, id: i64, trans
                 idle = IDLE_MIN;
                 let Job { seq, value } = job;
                 let result = transform(value);
-                if backlog.finish(seq, result).is_err() {
+                if backlog.finish(id, seq, result).is_err() {
                     return;
                 }
             }
@@ -720,5 +727,33 @@ fn test_local_workers_run_a_job_that_no_helper_can_finish() {
     assert(results.recv() == .Some(14));
     assert(results.recv().is_none());
     stop(lane);
+    stop(backlog);
+}
+
+#[test]
+#[real_time]
+fn test_foreign_lane_cannot_finish_a_job_it_does_not_hold() {
+    let (out, results): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(2).expect("pipe");
+    let permits = semaphore.new(2).expect("permits");
+    let backlog = spawn Backlog<i64, i64> { out: out, permits: permits, spill_after: 0 };
+    let holder = spawn Lane<i64, i64> { backlog: backlog, id: REMOTE_LANE_BASE };
+    let intruder = spawn Lane<i64, i64> { backlog: backlog, id: REMOTE_LANE_BASE + 1 };
+    backlog.submit(21).expect("submit");
+    let seq = match holder.take().expect("take") {
+        .Work(ticket) => ticket.seq,
+        _ => -1,
+    };
+    assert(seq == 0);
+    // Another remote lane and a local worker id that do not hold `seq` cannot
+    // settle it with forged results.
+    intruder.done(seq, cbor.encode(999)).expect("intruder done");
+    backlog.finish(0, seq, 888).expect("foreign local finish");
+    // Only the holding lane's result settles the job.
+    holder.done(seq, cbor.encode(42)).expect("holder done");
+    backlog.close().expect("close");
+    assert(results.recv() == .Some(42));
+    assert(results.recv().is_none());
+    stop(intruder);
+    stop(holder);
     stop(backlog);
 }

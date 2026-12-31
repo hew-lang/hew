@@ -41,56 +41,84 @@
 //!
 //! ## WASM parity
 //!
-//! Both the native and WASM scheduler land here. On native, the
-//! backing primitive is `std::sync::Mutex<()>` (the standard library
-//! mutex available across all supported targets including `wasi`).
-//! On `wasm32-unknown-unknown` the std `Mutex` degrades to a single-
-//! threaded inhibitor — which is exactly the right semantic, because
-//! the WASM scheduler is cooperative-single-threaded: contention
-//! within a single browser-VM worker is by definition a re-entry
-//! deadlock and we want it to surface immediately rather than silently
-//! pass. The `lock()` call on an already-poisoned mutex returns a
-//! `PoisonError` which we treat as a fail-closed trap.
+//! Both the native and WASM schedulers land here. On native, the backing
+//! primitive is a non-poisoning lock (`InlineMutex<bool>` + `InlineCondvar`):
+//! when an actor unwinds inside a lock bracket, its LIFO drop chain calls
+//! `hew_auto_mutex_unlock` to release the lock cleanly without poisoning
+//! subsequent acquisitions across the process.
+//!
+//! On `wasm32` targets, the scheduler is cooperative and single-threaded:
+//! acquiring a lock that is already held cannot block on another OS thread
+//! and would otherwise deadlock, so `held` enforces an immediate fail-closed
+//! re-entry check.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::runtime_sync::{InlineCondvar, InlineMutex};
 
 /// Opaque mutex handle. The compiler treats this as a pointer-sized
 /// slot; never dereferences it directly.
 ///
-/// The struct holds the boxed `Mutex<()>` plus a hand-rolled poison
-/// flag for the rare lock-while-already-locked case on a single-
-/// threaded WASM worker (where `std::sync::Mutex::lock` does NOT
-/// block by itself — it deadlocks). The `try_lock` fast path keeps
-/// the trap surface deterministic on every target.
-#[derive(Debug)]
+/// On native targets, `state` and `available` provide a non-poisoning
+/// mutual-exclusion bracket without per-lock heap allocations. On `wasm32`,
+/// `held` enforces single-threaded fail-closed re-entry detection.
 pub struct HewAutoMutex {
-    inner: Mutex<()>,
-    /// Hand-rolled "currently held" flag for the wasm32-unknown-unknown
-    /// target where `Mutex::lock` may deadlock instead of blocking.
-    /// On native this stays in lock-step with `inner` and is read only
-    /// when `try_lock` fails — i.e. real contention from another OS
-    /// thread, in which case we fall back to the blocking `lock()`.
-    held: std::sync::atomic::AtomicBool,
-    /// Guard slot for the duration of one held bracket. Populated by
-    /// `lock`, drained and dropped by `unlock`. `Box<MutexGuard<…>>`
-    /// would borrow from `inner`, so we store the guard as a raw
-    /// pointer (only ever produced from a guard we own and consumed
-    /// in `unlock` before `free`).
-    ///
-    /// Wrapped in `std::sync::Mutex` to make the cell `Send + Sync`
-    /// without an unsafe `Sync` impl — the outer cell is uncontended
-    /// in practice because only the holder writes/reads it.
-    guard_slot: Mutex<Option<usize>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    state: InlineMutex<bool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    available: InlineCondvar,
+    /// Tracks whether a bracket currently holds this lock. Enforces
+    /// fail-closed re-entry detection on single-threaded `wasm32` and
+    /// release-before-free diagnostics in `hew_auto_mutex_free`.
+    held: AtomicBool,
+}
+
+impl std::fmt::Debug for HewAutoMutex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HewAutoMutex")
+            .field("held", &self.held.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
 }
 
 impl HewAutoMutex {
     fn new() -> Self {
         Self {
-            inner: Mutex::new(()),
-            held: std::sync::atomic::AtomicBool::new(false),
-            guard_slot: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            state: InlineMutex::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            available: InlineCondvar::new(),
+            held: AtomicBool::new(false),
         }
+    }
+
+    /// Single-threaded acquire path used on `wasm32` (and unit-tested on
+    /// native): fails closed on re-entry instead of deadlocking.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn try_lock_single_threaded(&self) -> Result<(), &'static str> {
+        if self
+            .held
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err("hew_auto_mutex_lock: re-entrant lock on single-threaded target");
+        }
+        Ok(())
+    }
+
+    /// Single-threaded release path paired with [`Self::try_lock_single_threaded`].
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn unlock_single_threaded(&self) -> Result<(), &'static str> {
+        if self
+            .held
+            .compare_exchange(true, false, Ordering::Release, Ordering::Relaxed)
+            .is_err()
+        {
+            return Err("hew_auto_mutex_unlock: no held guard — unmatched unlock (compiler bug)");
+        }
+        Ok(())
     }
 }
 
@@ -118,18 +146,13 @@ pub extern "C" fn hew_auto_mutex_alloc() -> *mut HewAutoMutex {
 ///
 /// A re-entrant lock from the same task on the same worker — only
 /// possible if the compiler erroneously emits `lock` on a path that
-/// already holds the lock — surfaces as a deadlock trap (the
-/// `std::sync::Mutex` either blocks indefinitely on native or panics
-/// on wasm32-unknown-unknown). This is the desired fail-closed
-/// behaviour for a checker contract violation.
+/// already holds the lock — blocks on native and fails closed immediately
+/// on single-threaded `wasm32`.
 ///
 /// # Panics
 ///
-/// Panics on a null `mtx` pointer (the compiler
-/// must not emit a `lock` call against an unallocated slot) or on a
-/// poisoned mutex (a prior holder panicked while holding the lock —
-/// the lane has already failed; surfacing the poison preserves the
-/// fail-closed boundary).
+/// Panics on a null `mtx` pointer (compiler emitter contract violation) or on
+/// a re-entrant lock on single-threaded `wasm32`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_auto_mutex_lock(mtx: *mut HewAutoMutex) {
     assert!(
@@ -139,29 +162,21 @@ pub unsafe extern "C" fn hew_auto_mutex_lock(mtx: *mut HewAutoMutex) {
     );
     // SAFETY: caller's contract — `mtx` is a live `_alloc` handle.
     let m = unsafe { &*mtx };
-    // Block until acquired. `lock()` returns `Err` only on poison;
-    // we treat poison as a fail-closed trap because the only way to
-    // poison the lock is a panic inside a previous holder, which is
-    // already a hard error.
-    let guard = m
-        .inner
-        .lock()
-        .expect("hew_auto_mutex_lock: poisoned mutex (prior holder panicked)");
-    m.held.store(true, std::sync::atomic::Ordering::Release);
-    // Store the guard as a raw pointer in the slot. We leak the guard
-    // out of its lexical scope on purpose — `unlock` recreates and
-    // drops it.
-    let raw = Box::into_raw(Box::new(guard));
-    let mut slot = m
-        .guard_slot
-        .lock()
-        .expect("hew_auto_mutex_lock: guard slot poisoned");
-    debug_assert!(
-        slot.is_none(),
-        "hew_auto_mutex_lock: slot already populated — double-lock \
-         (compiler emitter contract violation, LESSONS P0 boundary-fail-closed)"
-    );
-    *slot = Some(raw as usize);
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Err(msg) = m.try_lock_single_threaded() {
+            panic!("{msg}");
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut locked = m.state.lock();
+        while *locked {
+            m.available.wait(&mut locked);
+        }
+        *locked = true;
+        m.held.store(true, Ordering::Release);
+    }
 }
 
 /// Release the auto-mutex. Compiler emits this immediately AFTER the
@@ -175,9 +190,8 @@ pub unsafe extern "C" fn hew_auto_mutex_lock(mtx: *mut HewAutoMutex) {
 ///
 /// # Panics
 ///
-/// Panics on a null `mtx` pointer, on a poisoned guard slot, or on an
-/// unmatched unlock (no held guard) — all three are compiler emitter
-/// contract violations and surface fail-closed.
+/// Panics on a null `mtx` pointer or on an unmatched unlock (no held lock) —
+/// both are compiler emitter contract violations and surface fail-closed.
 #[no_mangle]
 pub unsafe extern "C" fn hew_auto_mutex_unlock(mtx: *mut HewAutoMutex) {
     assert!(
@@ -186,18 +200,24 @@ pub unsafe extern "C" fn hew_auto_mutex_unlock(mtx: *mut HewAutoMutex) {
     );
     // SAFETY: caller's contract.
     let m = unsafe { &*mtx };
-    let raw = {
-        let mut slot = m
-            .guard_slot
-            .lock()
-            .expect("hew_auto_mutex_unlock: guard slot poisoned");
-        slot.take()
-    };
-    let raw = raw.expect("hew_auto_mutex_unlock: no held guard — unmatched unlock (compiler bug)");
-    m.held.store(false, std::sync::atomic::Ordering::Release);
-    // SAFETY: the pointer was produced by `Box::into_raw` in
-    // `hew_auto_mutex_lock`; dropping it releases the std mutex guard.
-    let _ = unsafe { Box::from_raw(raw as *mut std::sync::MutexGuard<'static, ()>) };
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Err(msg) = m.unlock_single_threaded() {
+            panic!("{msg}");
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut locked = m.state.lock();
+        assert!(
+            *locked,
+            "hew_auto_mutex_unlock: no held guard — unmatched unlock (compiler bug)"
+        );
+        *locked = false;
+        m.held.store(false, Ordering::Release);
+        drop(locked);
+        m.available.notify_one();
+    }
 }
 
 /// Free the auto-mutex. Compiler emits this once per `_alloc` at
@@ -333,5 +353,75 @@ mod tests {
     fn auto_mutex_free_null_is_noop() {
         // SAFETY: null is explicitly contracted as idempotent.
         unsafe { hew_auto_mutex_free(std::ptr::null_mut()) };
+    }
+
+    /// An actor unwinding inside a locked bracket releases the lock via its
+    /// RAII drop chain without poisoning the mutex for subsequent holders.
+    #[test]
+    fn auto_mutex_recovers_after_unwind_inside_bracket() {
+        struct UnlockOnDrop(*mut HewAutoMutex);
+        impl Drop for UnlockOnDrop {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` was locked immediately before constructing the guard.
+                unsafe { hew_auto_mutex_unlock(self.0) };
+            }
+        }
+
+        let m = hew_auto_mutex_alloc();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `m` is owned by this test.
+            unsafe { hew_auto_mutex_lock(m) };
+            let _guard = UnlockOnDrop(m);
+            panic!("simulated actor unwind inside auto-mutex bracket");
+        }));
+        assert!(caught.is_err());
+
+        // Subsequent acquisition on the same thread and on another thread must
+        // succeed cleanly without aborting on mutex poison.
+        // SAFETY: `m` is live and unlocked after the unwind drop ran.
+        unsafe {
+            hew_auto_mutex_lock(m);
+            hew_auto_mutex_unlock(m);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let m_send = SendPtr(m);
+            std::thread::spawn(move || {
+                let send_ptr = m_send;
+                // SAFETY: `m` remains live until `join` completes.
+                unsafe {
+                    hew_auto_mutex_lock(send_ptr.0);
+                    hew_auto_mutex_unlock(send_ptr.0);
+                }
+            })
+            .join()
+            .expect("peer thread must acquire auto-mutex after prior unwind");
+        }
+        // SAFETY: `m` is unlocked and no longer referenced.
+        unsafe { hew_auto_mutex_free(m) };
+    }
+
+    /// On single-threaded `wasm32`, re-entering a held auto-mutex must fail
+    /// closed immediately rather than deadlocking.
+    #[test]
+    fn auto_mutex_single_threaded_reentry_fails_closed() {
+        let m = hew_auto_mutex_alloc();
+        // SAFETY: `m` is freshly allocated and exclusively owned by this test.
+        unsafe {
+            let inner = &*m;
+            assert!(inner.try_lock_single_threaded().is_ok());
+            assert!(
+                inner.try_lock_single_threaded().is_err(),
+                "re-entrant single-threaded lock must fail closed"
+            );
+            assert!(inner.unlock_single_threaded().is_ok());
+            assert!(
+                inner.unlock_single_threaded().is_err(),
+                "unmatched single-threaded unlock must fail closed"
+            );
+            assert!(inner.try_lock_single_threaded().is_ok());
+            assert!(inner.unlock_single_threaded().is_ok());
+            hew_auto_mutex_free(m);
+        }
     }
 }

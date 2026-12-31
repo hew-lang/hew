@@ -32,6 +32,8 @@ def test_valid_messages_pass() -> None:
         "chore: tidy workspace lint configuration\n",
         "Merge pull request #4061 from hew-lang/example\n",
         'Revert "feat(mir): temporary shim"\n',
+        "fix(cli): stop a crash\n\nWhy.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
+        "docs: explain the limit\n\nThe runtime reserves the memory\nrequested by the program.\n",
     ]
     for msg in valid:
         assert mod.validate_message(msg) == [], (msg, mod.validate_message(msg))
@@ -60,7 +62,11 @@ def test_public_hygiene_leaks_fail() -> None:
     leaks = [
         "fix(cli): fix path\n\nTested under /home/alice/projects/hew.\n",
         "chore: tidy rules\n\nUpdated .claude/CLAUDE.md references.\n",
-        "feat(types): tighten check\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
+        "feat(types): tighten check\n\nCo-Authored-By: Codex <codex@openai.com>\n",
+        "feat(types): tighten check\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>\n",
+        "fix(cli): stop a crash\n\nWhy.\n\nClaude-Session: private\n",
+        "fix(cli): stop a crash\n\nSee session_01ABCDEFGHJKMNPQRSTVWXYZ.\n",
+        "fix(cli): stop a crash\n\nWhy.\n\nRequested by a maintainer\n",
         "fix(runtime): tighten lock\n\nVerified by Opus review.\n",
     ]
     for msg in leaks:
@@ -79,7 +85,7 @@ def test_pr_title_checks_header_and_hygiene_only() -> None:
     assert mod.validate_title("fix: resolve fuzz findings (#4101)") == []
     assert mod.validate_title("Fix the parser")
     assert mod.validate_title("fix(parser): fixed the parser")
-    assert mod.validate_title("fix(parser): ask Claude to fix the parser")
+    assert mod.validate_title("fix(parser): ask Opus to fix the parser")
     assert mod.validate_title("   ")
 
 
@@ -88,23 +94,126 @@ def test_pr_commits_json_reports_each_bad_commit() -> None:
     import tempfile
 
     commits = [
-        {"sha": "a" * 40, "commit": {"message": "docs(spec): fix a typo\n"}},
+        {
+            "sha": "a" * 40,
+            "commit": {
+                "message": "docs(spec): fix a typo\n",
+                "author": {"name": "Hew Maintainer", "email": "hew@example.invalid"},
+                "committer": {"name": "Hew Maintainer", "email": "hew@example.invalid"},
+            },
+        },
         {
             "sha": "b" * 40,
             "commit": {
                 "message": "fix(cli): stop a crash\n\nWhy.\n\n"
-                "Co-Authored-By: Claude <noreply@anthropic.com>\n"
+                "Co-Authored-By: Codex <codex@openai.com>\n"
             },
+        },
+        {
+            "sha": "c" * 40,
+            "commit": {
+                "message": "fix(cli): avoid crash\n\nClean commit message.\n",
+                "author": {"name": "Codex", "email": "codex@openai.com"},
+                "committer": {"name": "Codex", "email": "codex@openai.com"},
+            },
+        },
+        {
+            "sha": "d" * 40,
+            "commit": {
+                "message": "chore(deps): bump patch\n",
+                "author": {
+                    "name": "dependabot[bot]",
+                    "email": "49699333+dependabot[bot]@users.noreply.github.com",
+                },
+                "committer": {"name": "GitHub", "email": "noreply@github.com"},
+            },
+            "author": {"login": "dependabot[bot]"},
+            "committer": {"login": "web-flow"},
+        },
+        {
+            "sha": "e" * 40,
+            "commit": {
+                "message": "fix(cli): avoid crash\n\nClean message.\n",
+                "author": {"name": "Hew Maintainer", "email": "hew@example.invalid"},
+                "committer": {"name": "Hew Maintainer", "email": "hew@example.invalid"},
+            },
+            "author": {"login": "copilot-swe-agent[bot]"},
+        },
+        {
+            "sha": "f" * 40,
+            "commit": {
+                "message": "fix(cli): avoid crash\n\nClean message.\n",
+                "author": {"name": "Claude", "email": "noreply@anthropic.com"},
+                "committer": {"name": "Claude", "email": "noreply@anthropic.com"},
+            },
+            "author": {"login": "claude"},
+            "committer": {"login": "claude"},
         },
     ]
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "commits.json"
-        path.write_text(json.dumps(commits), encoding="utf-8")
+        path.write_text(json.dumps(commits[:2]), encoding="utf-8")
         errors = mod.validate_pr_commits(path)
         assert errors and all(e.startswith("bbbbbbbbbb: ") for e in errors), errors
         assert mod.main(["--pr-commits", str(path)]) == 1
-        path.write_text(json.dumps(commits[:1]), encoding="utf-8")
+
+        # Clean message with AI author/committer must fail (GitHub synthesizes Co-authored-by on squash).
+        path.write_text(json.dumps([commits[2]]), encoding="utf-8")
+        errors = mod.validate_pr_commits(path)
+        assert any("ccccccccccc"[:10] in e and "author" in e for e in errors), errors
+        assert any("ccccccccccc"[:10] in e and "committer" in e for e in errors), errors
+        assert mod.main(["--pr-commits", str(path)]) == 1
+
+        # GitHub login matching AI bot also fails.
+        path.write_text(json.dumps([commits[4]]), encoding="utf-8")
+        errors = mod.validate_pr_commits(path)
+        assert any("eeeeeeeeee: commit author login" in e for e in errors), errors
+
+        # Claude may author commits.
+        path.write_text(json.dumps([commits[5]]), encoding="utf-8")
+        assert mod.validate_pr_commits(path) == []
+
+        # Slurped paginated response (array of pages) validates all pages.
+        path.write_text(json.dumps([[commits[0]], [commits[2]]]), encoding="utf-8")
+        errors = mod.validate_pr_commits(path)
+        assert any(e.startswith("cccccccccc: ") for e in errors), errors
+
+        # Concatenated raw --paginate JSON pages also parse cleanly.
+        path.write_text(
+            json.dumps([commits[0]]) + "\n" + json.dumps([commits[3]]),
+            encoding="utf-8",
+        )
+        assert mod.validate_pr_commits(path) == []
         assert mod.main(["--pr-commits", str(path)]) == 0
+
+
+def test_pr_body_checks_hygiene_and_attribution() -> None:
+    import tempfile
+
+    assert mod.validate_pr_body("") == []
+    assert (
+        mod.validate_pr_body(
+            "## Why\n\n<!-- Delete this comment when filling in. -->\n\nFixes a bug.\n"
+        )
+        == []
+    )
+    assert mod.validate_pr_body("## Why\n\nClaude found this crash.\n") == []
+    bad_bodies = [
+        '<!-- claude-projects-attribution: {"github_login":"slepp"} -->\n\n## Why\n\nFix.\n',
+        "## Why\n\nFix.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n",
+        "## Why\n\nFix.\n\nhttps://claude.ai/code/session_01ABCDEFGHJKMNPQRSTVWXYZ\n",
+        "## Why\n\nFix.\n\n_Requested by a maintainer_\n",
+        "## Why\n\nTested in /home/alice/hew.\n",
+    ]
+    for body in bad_bodies:
+        assert mod.validate_pr_body(body), f"expected PR body rejection for {body!r}"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        body_file = Path(tmp) / "body.md"
+        body_file.write_text(bad_bodies[0], encoding="utf-8")
+        assert mod.main(["--pr-body", str(body_file)]) == 1
+        body_file.write_text("## Why\n\nClean body.\n", encoding="utf-8")
+        assert mod.main(["--pr-body", str(body_file)]) == 0
 
 
 def main() -> None:
@@ -114,6 +223,7 @@ def main() -> None:
     test_multi_scope_header_passes()
     test_pr_title_checks_header_and_hygiene_only()
     test_pr_commits_json_reports_each_bad_commit()
+    test_pr_body_checks_hygiene_and_attribution()
     print("commit message lint counterfactual tests: PASS")
 
 

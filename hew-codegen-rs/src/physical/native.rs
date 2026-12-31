@@ -319,7 +319,6 @@ fn emit_physical_to_paths(
             && object_path.is_some()
             && has_entry
             && host.is_none()
-            && executable.reload.is_none()
             && debug_source.is_none()
             && ll_path.is_none()
             && sanitizer.is_none()

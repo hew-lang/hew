@@ -92,9 +92,9 @@ fi
 
 # hew refuses official packages that no listed key vouches for, so a release
 # carries the registry's key and its spare.
-registry_keys="$(grep -c '^    "SHA256:' hew-pkg/src/trust.rs || true)"
-if [[ "${registry_keys}" -lt 2 ]]; then
-    keys_problem="hew-pkg/src/trust.rs lists ${registry_keys} official registry keys, not the key in use and its spare"
+registry_keys="$(grep -Eo '^    "SHA256:[A-Za-z0-9+/]{43}"' hew-pkg/src/trust.rs | sort -u | wc -l || true)"
+if [[ $((registry_keys)) -lt 2 ]]; then
+    keys_problem="hew-pkg/src/trust.rs lists $((registry_keys)) different official registry keys, not the key in use and its spare"
     if [[ "${RELEASE_NOTES_OPTIONAL:-}" == 1 ]]; then
         echo "::warning::${keys_problem}" >&2
     else

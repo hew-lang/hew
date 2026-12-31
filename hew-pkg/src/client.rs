@@ -329,13 +329,7 @@ impl RegistryClient {
         {
             client = client.with_wire_names(mode);
         }
-        if let Some(keys) = cfg
-            .registry
-            .as_ref()
-            .and_then(|registry| registry.signing_keys.clone())
-        {
-            client = client.with_signing_keys(keys);
-        }
+        client.signing_keys = cfg.signing_keys(&client.api_url);
         client.cdn_url = endpoints.cdn;
         if let Some(url) = fallback_api {
             let mode = cfg
@@ -354,7 +348,8 @@ impl RegistryClient {
         Self {
             api_url: config::registry_identity(api_url.as_ref()),
             wire_names: WireNames::for_api(api_url.as_ref()),
-            signing_keys: official_signing_keys(api_url.as_ref()),
+            signing_keys: config::PkgConfig::default()
+                .signing_keys(&config::registry_identity(api_url.as_ref())),
             fallback_urls: Vec::new(),
             cdn_url: None,
             token: None,
@@ -1104,13 +1099,6 @@ impl Default for RegistryClient {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// The keys Hew carries for the official registry and its mirror.
-fn official_signing_keys(api_url: &str) -> Option<Vec<String>> {
-    let keys = crate::trust::OFFICIAL_REGISTRY_KEYS;
-    (config::is_official(api_url) && !keys.is_empty())
-        .then(|| keys.iter().map(ToString::to_string).collect())
 }
 
 /// Historical metadata may retain an authored descriptive spelling. Bind it

@@ -1271,6 +1271,62 @@ fn a_registry_with_known_keys_needs_a_valid_proof_for_each_package() {
 }
 
 #[test]
+fn a_package_cached_without_a_proof_is_fetched_again_once_keys_are_known() {
+    let mock = MockRegistry::start();
+    let (_dir, package) = packed(1);
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
+    let hew_home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    write_named_package(
+        project.path(),
+        "consumer",
+        "0.1.0",
+        &format!("\n[dependencies]\n\"{NAME}\" = \"{VERSION}\"\n"),
+        "fn main() {}\n",
+    );
+    let run = |arguments: &[&str]| {
+        let output = hew_command(&mock, project.path(), hew_home.path(), arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stderr)
+    };
+    let trust = |keys: &[String]| {
+        fs::write(
+            hew_home.path().join("config.toml"),
+            format!("[registry]\nsigning-keys = {keys:?}\n"),
+        )
+        .unwrap();
+    };
+
+    mock.set_tamper(Tamper::NoProof);
+    let (installed, stderr) = run(&["install"]);
+    assert!(installed, "{stderr}");
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(installed, "{stderr}");
+
+    trust(&[mock.registry_key.fingerprint()]);
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("run `hew pkg install` online"), "{stderr}");
+    for arguments in [&["install", "--locked"][..], &["install"]] {
+        let (installed, stderr) = run(arguments);
+        assert!(!installed, "{arguments:?}: {stderr}");
+        assert!(stderr.contains("proof"), "{arguments:?}: {stderr}");
+    }
+
+    mock.set_tamper(Tamper::None);
+    let (installed, stderr) = run(&["install"]);
+    assert!(installed, "{stderr}");
+    for arguments in [&["install", "--locked"][..], &["install", "--offline"]] {
+        let (installed, stderr) = run(arguments);
+        assert!(installed, "{arguments:?}: {stderr}");
+    }
+
+    trust(&[KeyPair::generate().unwrap().fingerprint()]);
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(!installed, "{stderr}");
+}
+
+#[test]
 fn a_registry_with_unknown_keys_may_have_no_proofs() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);

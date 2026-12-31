@@ -538,7 +538,7 @@ fn make_client(registry_name: Option<&str>) -> client::RegistryClient {
             if let Some(mode) = remote.wire_names {
                 c = c.with_wire_names(mode);
             }
-            if let Some(keys) = remote.signing_keys {
+            if let Some(keys) = load_config_or_exit().signing_keys(c.registry_identity()) {
                 c = c.with_signing_keys(keys);
             }
             if let Some(fallback) = remote.fallback_api {
@@ -1432,8 +1432,9 @@ fn installed_state(
 }
 
 /// The installed copy of each registry package that `lock` pins, by its
-/// identity, or `None` when one is absent or, under [`Integrity::Checksum`],
-/// differs from the checksum the lock records.
+/// identity, or `None` when one is absent, lacks the proof its registry's known
+/// keys require or, under [`Integrity::Checksum`], differs from the checksum the
+/// lock records.
 fn installed_registry_packages(
     root: &Path,
     lock: &lockfile::LockFile,
@@ -1450,6 +1451,10 @@ fn installed_registry_packages(
             if integrity == Integrity::Checksum
                 && checksum::compute_dir_checksum(&path).ok() != entry.checksum
             {
+                return None;
+            }
+            let trusted = crate::trust::known_keys(entry.registry.as_deref()?).ok()?;
+            if registry::is_unproved(&path, trusted.as_deref()) {
                 return None;
             }
             let identity = (
@@ -1574,7 +1579,8 @@ fn fetch_locked_packages(
                     entry.name, entry.version
                 )
             })?;
-        if cached.is_some() {
+        let trusted = crate::trust::known_keys(registry_id)?;
+        if cached.is_some_and(|pin| !registry::is_unproved(pin.path(), trusted.as_deref())) {
             continue;
         }
         let registry_selector = if registry_id == sources.default_registry() {
@@ -2527,10 +2533,14 @@ fn fetch_packages(
         let version = &resolved.version;
 
         validate_registry_identity(name, version)?;
-        crate::trust::verify_source(&api_client, name, &resolved)?;
-        if let Some(verified) =
-            registry.verified_online_cache_entry(registry_id, name, version, &resolved.checksum)?
-        {
+        let registry_key = crate::trust::verify_source(&api_client, name, &resolved)?;
+        if let Some(verified) = registry.verified_online_cache_entry(
+            registry_id,
+            name,
+            version,
+            &resolved.checksum,
+            api_client.signing_keys(),
+        )? {
             confirmed_registry.insert(
                 (registry_id.clone(), name.clone(), version.clone()),
                 VerifiedRegistryPackage {
@@ -2605,9 +2615,13 @@ fn fetch_packages(
                 }
             }
         }
-        if let Some(verified) =
-            registry.verified_online_cache_entry(registry_id, name, version, &resolved.checksum)?
-        {
+        if let Some(verified) = registry.verified_online_cache_entry(
+            registry_id,
+            name,
+            version,
+            &resolved.checksum,
+            api_client.signing_keys(),
+        )? {
             confirmed_registry.insert(
                 (registry_id.clone(), name.clone(), version.clone()),
                 VerifiedRegistryPackage {
@@ -2636,6 +2650,7 @@ fn fetch_packages(
             name,
             version,
             &resolved.checksum,
+            registry_key.as_deref(),
             &tarball_data,
         )?;
         let pinned = staged.publish_pinned(&target).map_err(|error| {
@@ -5008,6 +5023,7 @@ mod tests {
                 name,
                 "1.0.0",
                 &archive.checksum,
+                None,
                 &archive.data,
             )
             .unwrap();
@@ -5236,6 +5252,7 @@ mod tests {
             "foo",
             "1.0.0",
             &real.checksum,
+            None,
             &real.data,
         )
         .unwrap();
@@ -5338,6 +5355,7 @@ mod tests {
             "foo",
             "1.0.0",
             &real.checksum,
+            None,
             &real.data,
         )
         .unwrap();
@@ -5363,7 +5381,7 @@ mod tests {
         );
         assert!(
             registry
-                .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &real.checksum)
+                .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &real.checksum, None)
                 .unwrap()
                 .is_some(),
             "the retained archive must also survive, or the next online install redownloads"

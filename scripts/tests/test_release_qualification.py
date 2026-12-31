@@ -43,6 +43,10 @@ def run_bash(
     )
 
 
+def registry_keys(*keys: str) -> str:
+    return "".join(f'    "SHA256:{key * 43}",\n' for key in keys)
+
+
 class QualificationInputs(unittest.TestCase):
     def test_linux_qualification_requires_the_complete_matrix(self) -> None:
         guard = step_script("Require every Linux aarch64 partition")
@@ -324,7 +328,7 @@ class CandidateGuards(unittest.TestCase):
             "docs/releases/v1.2.3.md": "Release notes\n",
             "changes/README.md": "# Change entries\n",
             "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",
-            "hew-pkg/src/trust.rs": '    "SHA256:in-use",\n    "SHA256:spare",\n',
+            "hew-pkg/src/trust.rs": registry_keys("a", "b"),
         }
         for name, content in files.items():
             path = self.repo / name
@@ -435,11 +439,16 @@ class CandidateGuards(unittest.TestCase):
 
     def test_identity_requires_the_registry_key_and_its_spare(self) -> None:
         keys = self.repo / "hew-pkg/src/trust.rs"
-        keys.write_text(keys.read_text().replace('    "SHA256:spare",\n', ""))
         released = "## Hew 1.2.3\n"
-        result = self.release_identity(released)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("lists 1 official registry keys", result.stderr)
+        for text in (
+            registry_keys("a"),
+            registry_keys("a", "a"),
+            registry_keys("a") + '    "SHA256:spare",\n',
+        ):
+            keys.write_text(text)
+            result = self.release_identity(released)
+            self.assertNotEqual(result.returncode, 0, text)
+            self.assertIn("lists 1 different official registry keys", result.stderr)
         result = self.release_identity(released, RELEASE_NOTES_OPTIONAL="1")
         self.assertEqual(result.returncode, 0, result.stderr)
 

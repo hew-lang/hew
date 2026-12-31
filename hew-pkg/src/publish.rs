@@ -1185,7 +1185,7 @@ pub(crate) fn publish_local_package(
     if let Ok(Some(existing)) = registry.pin_package_dir_for_if_present(&identity, name, version) {
         let manifest = crate::manifest::parse_manifest(&existing.path().join("hew.toml"))
             .map_err(std::io::Error::other)?;
-        let provenance = registry::source_provenance(existing.path(), &manifest)
+        let provenance = registry::recorded_provenance(existing.path(), &manifest)
             .map_err(std::io::Error::other)?
             .ok_or_else(|| {
                 std::io::Error::other(

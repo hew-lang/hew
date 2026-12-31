@@ -102,12 +102,13 @@ impl Proof {
     /// Check that the proof is about `subject` and both signatures hold.
     ///
     /// The registry's key must be one of `trusted`. `None` accepts any key,
-    /// for a registry whose keys are not known.
+    /// for a registry whose keys are not known. Returns the fingerprint of the
+    /// registry's key.
     ///
     /// # Errors
     ///
     /// Returns what does not hold.
-    pub fn verify(&self, subject: &Subject, trusted: Option<&[String]>) -> Result<(), String> {
+    pub fn verify(&self, subject: &Subject, trusted: Option<&[String]>) -> Result<String, String> {
         let registry_key = decode_key("registry", &self.registry_key)?;
         let fingerprint = signing::compute_fingerprint(&registry_key);
         if trusted.is_some_and(|trusted| !trusted.contains(&fingerprint)) {
@@ -141,7 +142,8 @@ impl Proof {
                 &publisher_key,
             ),
         }
-        .map_err(|e| format!("publisher signature invalid: {e}"))
+        .map_err(|e| format!("publisher signature invalid: {e}"))?;
+        Ok(fingerprint)
     }
 }
 
@@ -151,12 +153,20 @@ fn decode_key(whose: &str, key: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("invalid {whose} public key encoding: {e}"))
 }
 
-/// Check the signatures on a source archive's registry entry.
+/// The keys that must have signed the proof of any package from `registry`, an
+/// identity, or `None` when they are not known.
+pub(crate) fn known_keys(registry: &str) -> Result<Option<Vec<String>>, String> {
+    let config = crate::config::load_config().map_err(|error| error.to_string())?;
+    Ok(config.signing_keys(registry))
+}
+
+/// Check the signatures on a source archive's registry entry, and return the
+/// fingerprint of the registry key when a proof was checked.
 pub(crate) fn verify_source(
     client: &RegistryClient,
     name: &str,
     entry: &ResolvedEntry,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let version = &entry.version;
     let subject = Subject {
         name,
@@ -171,6 +181,7 @@ pub(crate) fn verify_source(
             Ok(proof) => {
                 return proof
                     .verify(&subject, client.signing_keys())
+                    .map(Some)
                     .map_err(|e| format!("{name}@{version}: {e}"))
             }
             // A registry without proofs may read the route as a package name.
@@ -193,7 +204,7 @@ pub(crate) fn verify_source(
         verify_served_publisher_key(client, &entry.checksum, &entry.sig, &entry.key_fp)?;
     }
     match (&entry.registry_sig, &entry.published_at) {
-        (None, None) => Ok(()),
+        (None, None) => Ok(None),
         (Some(signature), Some(published_at)) => verify_served_registry_key(
             client,
             &format!(
@@ -202,25 +213,27 @@ pub(crate) fn verify_source(
             ),
             signature,
             None,
-        ),
+        )
+        .map(|()| None),
         _ => Err(format!(
             "incomplete registry signature for {name}@{version}"
         )),
     }
 }
 
-/// Check the signatures on a native archive's registry record.
+/// Check the signatures on a native archive's registry record, and return the
+/// fingerprint of the registry key when a proof was checked.
 pub(crate) fn verify_native(
     client: &RegistryClient,
     subject: &Subject,
     native: &NativeSubject,
     record: &NativeRecord,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if record.source_checksum != native.source_checksum {
         return Err("native registry source checksum mismatch".to_string());
     }
     if let Some(proof) = &record.proof {
-        return proof.verify(subject, client.signing_keys());
+        return proof.verify(subject, client.signing_keys()).map(Some);
     }
     if client.signing_keys().is_some() {
         return Err("the registry has no proof for this native artifact".to_string());
@@ -255,6 +268,7 @@ pub(crate) fn verify_native(
         &record.registry_sig,
         Some(&record.registry_key_fp),
     )
+    .map(|()| None)
 }
 
 /// Check an Ed25519 checksum signature against the key that the registry

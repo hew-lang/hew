@@ -525,6 +525,14 @@ List the key in use and any spare. For the default registry, `signing-keys` goes
 under `[registry]` and replaces the list that Hew carries. `hew pkg key registry`
 shows the key the default registry uses and whether this `hew` trusts it.
 
+The keys belong to the registry, not to its name in the file. When several entries
+lead to one registry and more than one lists `signing-keys`, Hew trusts only the
+keys that all of those lists have.
+
+A package that was downloaded before Hew knew the registry's keys has no checked
+proof, so Hew downloads it again. `--offline` cannot, and asks you to run
+`hew pkg install` online first.
+
 For a registry whose keys Hew does not know, a proof or an older Ed25519
 signature must still be valid when there is one, and a version with neither
 installs with a warning that it is unsigned.

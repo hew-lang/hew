@@ -17,3 +17,8 @@ A private registry must accept `mldsa65-ed25519` keys and serve a proof for each
 version at `/packages/{name}/{version}/proof` before you publish to it with this
 release. Installing from a registry without proofs works as before, unless you
 list its `signing-keys`.
+
+**Packages from the official registry are downloaded again once.** Hew checks
+the registry's proof for each package, and the ones in your cache from an earlier
+version have none. Before you build offline or with a cache that you carry
+between machines, run `hew pkg install` online in each project.

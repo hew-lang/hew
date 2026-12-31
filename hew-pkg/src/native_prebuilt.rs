@@ -233,9 +233,14 @@ fn package_artifact(
         let (cache, namespace) = cache_location(&registry, &source_checksum, &identity)?;
         let name = &manifest.package.name;
         let version = &manifest.package.version;
-        if let Some(cached) =
-            cache.verified_online_cache_entry(&namespace, name, version, &locked.checksum)?
-        {
+        let trusted = crate::trust::known_keys(&registry)?;
+        if let Some(cached) = cache.verified_online_cache_entry(
+            &namespace,
+            name,
+            version,
+            &locked.checksum,
+            trusted.as_deref(),
+        )? {
             let path =
                 validate_descriptor(cached.pin.path(), manifest, &source_checksum, &identity)?;
             return Ok(Some(PrebuiltArtifact {
@@ -247,7 +252,7 @@ fn package_artifact(
         if cache
             .pin_package_dir_for_if_present(&namespace, name, version)
             .map_err(|error| format!("native artifact cache integrity check failed: {error}"))?
-            .is_some()
+            .is_some_and(|pin| !crate::registry::is_unproved(pin.path(), trusted.as_deref()))
         {
             return Err(
                 "native artifact cache integrity check failed against hew.lock".to_string(),
@@ -264,14 +269,14 @@ fn package_artifact(
         if let Some(mode) = remote.wire_names {
             client = client.with_wire_names(mode);
         }
-        if let Some(keys) = &remote.signing_keys {
-            client = client.with_signing_keys(keys.clone());
-        }
     } else if registry == crate::config::default_registry_identity() {
         client = RegistryClient::new_with_config(&config);
         if client.registry_identity() != registry {
             return Err("native artifact client changed retained registry identity".to_string());
         }
+    }
+    if let Some(keys) = config.signing_keys(&registry) {
+        client = client.with_signing_keys(keys);
     }
     let artifact = fetch(&client, manifest, &source_checksum, &identity)?;
     if let Some(locked) = locked {
@@ -350,19 +355,21 @@ pub(crate) fn fetch(
         checksum: &record.cksum,
         native: Some(native),
     };
-    crate::trust::verify_native(client, &subject, &native, &record)?;
+    let registry_key = crate::trust::verify_native(client, &subject, &native, &record)?;
     let (cache, namespace) = cache_location(client.registry_identity(), source_checksum, identity)?;
     let name = &manifest.package.name;
     let version = &manifest.package.version;
     let slot = cache.package_slot_for(&namespace, name, version);
-    let cached = cache.verified_online_cache_entry(&namespace, name, version, &record.cksum)?;
+    let trusted = client.signing_keys();
+    let cached =
+        cache.verified_online_cache_entry(&namespace, name, version, &record.cksum, trusted)?;
     let pin = if let Some(cached) = cached {
         cached.pin
     } else {
         if cache
             .pin_package_dir_for_if_present(&namespace, name, version)
             .map_err(|error| format!("native artifact cache integrity check failed: {error}"))?
-            .is_some()
+            .is_some_and(|pin| !crate::registry::is_unproved(pin.path(), trusted))
         {
             return Err("native artifact cache integrity check failed".to_string());
         }
@@ -382,6 +389,7 @@ pub(crate) fn fetch(
             name,
             version,
             &record.cksum,
+            registry_key.as_deref(),
             &bytes,
         )?;
         staged
@@ -548,6 +556,7 @@ mod tests {
             "acme.provenance",
             "0.1.0",
             &published_checksum,
+            None,
             &published,
         )
         .unwrap();

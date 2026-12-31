@@ -360,6 +360,7 @@ impl Drop for RuntimeTestGuard {
             let slot_is_worker_backed =
                 unsafe { crate::runtime::runtime_ptr_is_worker_backed(slot) };
             if slot == self.installed_runtime && !slot_is_worker_backed {
+                crate::scheduler::release_queue_for_test();
                 // The test lock excludes installers, but a pool thread can still
                 // be reading the scheduler after reporting a job's result.
                 let detached = crate::runtime::swap_default(std::ptr::null_mut());

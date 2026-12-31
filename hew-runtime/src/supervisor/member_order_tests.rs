@@ -385,8 +385,8 @@ impl Tree {
 
     fn stop(self) {
         let ended = local_handles::current_supervisor_completion(self.owner);
-        // SAFETY: the tree is live and this test owns its stop.
-        unsafe { hew_supervisor_stop(self.sup) };
+        // A stop the test began can have freed the tree already.
+        hew_supervisor_stop_native(self.owner);
         // A restart under way finishes before the stop takes effect.
         spin_until("the tree stops", || {
             ended.as_ref().is_none_or(|ended| ended.is_finished())

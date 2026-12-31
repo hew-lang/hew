@@ -276,6 +276,8 @@ fn a_nested_supervisor_that_ends_before_it_is_taken_in_is_restarted() {
             let role = (*sup).roster.lock_or_recover().nested[0].spec.identity;
             BUILDS.load(Ordering::Acquire) == 2
                 && book.tree.ruling(node, RoleIx(role)) == crate::supervision::Ruling::Live
+                // The crash settles just after the role is seen back.
+                && !crate::exit_status::has_unsettled_faults()
         };
         let started = std::time::Instant::now();
         while !up() {

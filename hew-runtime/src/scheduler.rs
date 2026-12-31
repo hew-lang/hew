@@ -2916,6 +2916,34 @@ pub(crate) struct NoWorkerSchedulerForTest {
     _sched_lock: SchedTestLock,
 }
 
+/// Let go of every reference the installed worker-less scheduler's queue still
+/// holds, before a test guard frees that scheduler. An actor that has ended is
+/// freed by whoever takes it off the queue.
+#[cfg(test)]
+pub(crate) fn release_queue_for_test() {
+    while let Some(actor) = take_global_queue_entry() {
+        // SAFETY: the entry came off the queue once, with its reference.
+        unsafe { release_scheduler_queue_ref(actor) };
+    }
+}
+
+/// Pop one actor pointer from the installed scheduler's global queue.
+#[cfg(test)]
+fn take_global_queue_entry() -> Option<*mut HewActor> {
+    let sched = get_scheduler()?;
+    // SAFETY: single-threaded test deque used only to receive the pop.
+    let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
+    let first = sched
+        .global_queue
+        .steal_batch_and_pop(&local)
+        .map(<*mut ()>::cast::<HewActor>);
+    // The batch may have moved further entries into `local`.
+    while let Some(extra) = local.pop() {
+        sched.global_queue.push(extra);
+    }
+    first
+}
+
 #[cfg(test)]
 impl NoWorkerSchedulerForTest {
     /// Install a runtime whose scheduler has a single global queue and no
@@ -2938,35 +2966,9 @@ impl NoWorkerSchedulerForTest {
         }
     }
 
-    /// Pop one actor pointer from the global queue, or `None` if empty.
-    ///
-    /// Takes `&self` so it can only be called while the guard (and thus the
-    /// installed scheduler) is alive; the queue itself is the process-global one.
-    #[allow(
-        clippy::unused_self,
-        reason = "receiver ties the call to the installed-scheduler guard lifetime"
-    )]
-    fn take_global_queue_entry(&self) -> Option<*mut HewActor> {
-        let sched = get_scheduler()?;
-        // SAFETY: single-threaded test deque used only to receive the pop.
-        let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
-        let popped = sched.global_queue.steal_batch_and_pop(&local);
-        let first = popped.map(<*mut ()>::cast::<HewActor>);
-        // The batch-and-pop may have moved extra items into `local`; push them
-        // back so a follow-up pop still sees them. The test only enqueues one
-        // item, so this is defensive.
-        let mut extra = Vec::new();
-        while let Some(p) = local.pop() {
-            extra.push(p);
-        }
-        for p in extra {
-            sched.global_queue.push(p);
-        }
-        first
-    }
-
+    #[expect(clippy::unused_self, reason = "the guard retains this scheduler")]
     pub(crate) fn pop_global(&self) -> Option<*mut HewActor> {
-        let first = self.take_global_queue_entry();
+        let first = take_global_queue_entry();
         if let Some(actor) = first {
             // Test callers receive a raw pointer they already keep live; the
             // removed scheduler entry's ownership ends at this dequeue.
@@ -2982,12 +2984,13 @@ impl NoWorkerSchedulerForTest {
         reason = "receiver ties the call to the installed-scheduler guard lifetime"
     )]
     pub(crate) fn take_global_with_queue_ref(&self) -> Option<*mut HewActor> {
-        self.take_global_queue_entry()
+        take_global_queue_entry()
     }
 
     /// Pop an entry created by the explicit no-reference counterfactual.
+    #[expect(clippy::unused_self, reason = "the guard retains this scheduler")]
     pub(crate) fn pop_global_without_queue_ref(&self) -> Option<*mut HewActor> {
-        self.take_global_queue_entry()
+        take_global_queue_entry()
     }
 
     /// Poll one scheduler task, including admission work woken by a dequeue.
@@ -3001,8 +3004,9 @@ impl NoWorkerSchedulerForTest {
     }
 
     /// Pop one queue entry and drive the real dequeue-before-claim activation.
+    #[expect(clippy::unused_self, reason = "the guard retains this scheduler")]
     pub(crate) fn activate_one_global(&self) -> bool {
-        let Some(actor) = self.take_global_queue_entry() else {
+        let Some(actor) = take_global_queue_entry() else {
             return false;
         };
         activate_queued_actor(actor, None);
@@ -3013,6 +3017,7 @@ impl NoWorkerSchedulerForTest {
 #[cfg(test)]
 impl Drop for NoWorkerSchedulerForTest {
     fn drop(&mut self) {
+        release_queue_for_test();
         let ptr = runtime::swap_default(self.previous);
         if !ptr.is_null() {
             // SAFETY: `ptr` was allocated by `install` via Box::into_raw and has

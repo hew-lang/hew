@@ -1,0 +1,10 @@
+# The compiler's tests check whole programs in the test process, so most of
+# their time is the type checker's. Optimizing these crates costs less than it
+# saves. Debug assertions and overflow checks stay on.
+[profile.dev.package]
+hew-lexer = { opt-level = 1 }
+hew-parser = { opt-level = 1 }
+hew-types = { opt-level = 1 }
+hew-hir = { opt-level = 1 }
+hew-compile = { opt-level = 1 }
+hew-analysis = { opt-level = 1 }

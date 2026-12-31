@@ -12,11 +12,12 @@
 //! what a restart may do is checked on each step, and what must have happened
 //! is checked wherever only the outside world could move next.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rustc_hash::FxHasher;
 
 use super::*;
 
@@ -1476,7 +1477,7 @@ struct Trace {
 }
 
 fn key(world: &World) -> u64 {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = FxHasher::default();
     world.hash(&mut hasher);
     hasher.finish()
 }

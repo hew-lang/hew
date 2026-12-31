@@ -2005,12 +2005,22 @@ impl VerifiedPhysicalModule {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhysicalError {
+    /// A finite representation limit, as opposed to inconsistent compiler facts.
+    pub is_limit: bool,
     pub message: String,
 }
 
 impl PhysicalError {
+    pub(crate) fn limit(message: impl Into<String>) -> Self {
+        Self {
+            is_limit: true,
+            message: message.into(),
+        }
+    }
+
     pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
+            is_limit: false,
             message: message.into(),
         }
     }

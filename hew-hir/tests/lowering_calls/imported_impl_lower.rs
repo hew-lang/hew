@@ -351,20 +351,7 @@ fn imported_impl_methods_registered_and_emitted() {
     let output = support::checker_pipeline::lower_through_checker_from_program(&program);
 
     // No imported-body private-helper diagnostic should be emitted.
-    let blocked: Vec<_> = output
-        .diagnostics
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.kind,
-                HirDiagnosticKind::ImportedBodyMissingPrivateHelper { .. }
-            )
-        })
-        .collect();
-    assert!(
-        blocked.is_empty(),
-        "expected no ImportedBodyMissingPrivateHelper diagnostics; got: {blocked:?}"
-    );
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
 
     // The emitted method keeps its full imported declaration owner.  A bare
     // `Foo::bar` would collapse same-leaf types from different packages.
@@ -690,11 +677,9 @@ fn imported_impl_body_calling_private_helper_is_emitted_via_closure() {
 }
 
 #[test]
-fn imported_impl_body_with_unresolvable_call_is_skipped_without_module_error() {
-    // Negative guard: a method whose body calls a bare name that is NOT a
-    // same-module fn, NOT in the rewrite map, and NOT a builtin variant ctor is
-    // genuinely unresolvable cross-module and must still be skipped — not
-    // emitted — and importing the module must not raise a module-level error.
+fn imported_impl_body_with_unresolvable_call_cannot_publish_a_method() {
+    // Deliberately feed the rejected program to lowering to check the
+    // boundary. The source error belongs to the checker.
     let imported_src = r"pub type Foo {
     n: i64;
 }
@@ -719,21 +704,10 @@ impl Foo {
          unresolvable bare name; but it was found in lowered items"
     );
 
-    let blocked: Vec<_> = output
+    assert!(output
         .diagnostics
         .iter()
-        .filter(|d| {
-            matches!(
-                d.kind,
-                HirDiagnosticKind::ImportedBodyMissingPrivateHelper { .. }
-            )
-        })
-        .collect();
-    assert!(
-        blocked.is_empty(),
-        "skipping an unresolvable-call imported impl method must not emit a \
-         module-level diagnostic; got: {blocked:?}"
-    );
+        .all(|d| d.kind.channel() == hew_types::error::DiagChannel::Internal));
 }
 
 #[test]

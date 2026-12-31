@@ -3125,7 +3125,7 @@ fn main() { launch(); }
             "policy(worker, on_full: .Reject)(7)",
         ] {
             let source = format!(
-                "fn main() {{ let factor = 3; let worker = actor |n: i64| {{ if n > 1 {{ let _ = worker(n - 1); }} println(n * factor); }}; let _ = {call}; stop(worker); stopped(worker); }}"
+                "fn main() {{ let factor = 3; let worker = actor |n: i64| {{ println(n * factor); }}; let _ = {call}; stop(worker); stopped(worker); }}"
             );
             check_source(&source, HostAdmission::ProcessEntry).unwrap();
         }

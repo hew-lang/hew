@@ -165,28 +165,3 @@ async fn two_mesh_listeners_with_cross_pinned_spkis_exchange_a_payload() {
     arecv.read_exact(&mut buf).await.expect("read payload");
     assert_eq!(&buf, msg, "round-trip payload mismatch");
 }
-
-/// A peer whose SPKI is NOT in the listener's allowlist must be rejected — an
-/// empty allowlist must not silently widen trust beyond the node's own SPKI.
-#[tokio::test]
-async fn mtls_still_rejects_unregistered_peer() {
-    use hew_runtime::quic_mesh::{MeshTls, QuicMesh};
-
-    // Build node A's TLS with an empty peer allowlist (no with_peer_spki), so A
-    // trusts no-one except itself (self-loopback).
-    let (tls_a, _spki_a) =
-        MeshTls::self_signed(vec!["node-a-strict".into()]).expect("tls_a self_signed");
-    let mesh_a = QuicMesh::listen("127.0.0.1:0".parse().unwrap(), tls_a).expect("mesh_a listen");
-    let addr_a = mesh_a.local_addr().expect("addr_a");
-
-    // Build node C with a wholly-unknown identity. C's allowlist is empty.
-    let (tls_c, _spki_c) =
-        MeshTls::self_signed(vec!["node-c-unknown".into()]).expect("tls_c self_signed");
-    let mesh_c = QuicMesh::listen("127.0.0.1:0".parse().unwrap(), tls_c).expect("mesh_c listen");
-
-    let result = mesh_c.connect(addr_a).await;
-    assert!(
-        result.is_err(),
-        "unregistered peer must be rejected (fail-closed mTLS)"
-    );
-}

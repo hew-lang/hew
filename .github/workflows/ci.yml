@@ -397,7 +397,7 @@ jobs:
       - name: Build compiler, native archive, WASI runtime and xtask once
         run: |
           # Building xtask in the same command shares the compiler crates.
-          make hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml -p xtask"
+          make hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml -p xtask -p hew-parity-gen"
           make wasm-runtime-debug XTASK_BIN=target/debug/xtask
           mkdir -p compiled-hew/debug compiled-hew/wasm32-wasip1/debug
           # Every program and library built above: tests and `hew` itself
@@ -1181,6 +1181,11 @@ jobs:
         run: |
           bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.zst"
           make -o hew-native -o wasm-runtime-debug browser-compiler-host-test
+      # The nightly checks compare every program; see nightly-extras.yml.
+      - name: Compare generated programs and boundary cases
+        run: |
+          timeout -k 10 600 python3 scripts/fuzz/run-parity.py --proof quick \
+            --hew target/debug/hew --generator target/debug/parity_gen --jobs 4
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-compiler-${{ github.sha }}

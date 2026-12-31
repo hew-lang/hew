@@ -179,6 +179,10 @@ def _run_binary(
     output_cap: int,
     hew_std: Optional[str],
     args: tuple[str, ...] = (),
+    *,
+    cwd=None,
+    extra_env=None,
+    stdin=subprocess.DEVNULL,
 ) -> tuple[int, str, str, bool, bool]:
     """Execute the binary directly (NOT `hew run`), followed by `args`.
 
@@ -192,10 +196,13 @@ def _run_binary(
     env["HEW_WORKERS"] = "2"
     if hew_std:
         env["HEW_STD"] = hew_std
+    env.update(extra_env or {})
 
     try:
         proc = subprocess.Popen(
             [str(bin_path), *args],
+            cwd=cwd,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,

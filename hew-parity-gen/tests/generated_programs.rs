@@ -3,7 +3,7 @@ use hew_compile::{run_source_frontend, FrontendOptions};
 
 #[test]
 fn a_generated_program_with_iterator_methods_checks() {
-    let program = hew_parity_gen::generate(&mut Unstructured::new(&[0x60, 0x21, 0xfa]), None)
+    let program = hew_parity_gen::generate(&mut Unstructured::new(&[0x60, 0x10, 0xfa]), None)
         .expect("generate iterator adapter regression");
     assert!(program.source.contains(".filter("), "{}", program.source);
     let state = run_source_frontend(

@@ -2086,6 +2086,7 @@ dependencies = [
  "hew-observe-protocol",
  "hew-runtime-protocol-verification",
  "hew-signature",
+ "hew-supervision",
  "hew-testutil",
  "http-body-util",
  "hyper",
@@ -2206,6 +2207,13 @@ dependencies = [
  "webpki-roots",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "hew-supervision"
+version = "0.15.0-rc1"
+dependencies = [
+ "rustc-hash",
 ]
 
 [[package]]

@@ -655,7 +655,7 @@ pub mod timer_wheel;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hew_node;
-mod supervision;
+use hew_supervision as supervision;
 pub mod supervisor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;

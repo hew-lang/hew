@@ -384,9 +384,7 @@ fn drain_ints(consume s: stream.Stream<i64>) -> i64 {
     total
 }
 
-// Direct actor handlers: none of these receive fns suspends directly in its
-// own body; each delegates to an ordinary helper function that reads a
-// generator stream, exercising ensure_direct_actor_invocation().
+// None of these handlers reads the stream itself: each hands it to a helper.
 actor DirectGenActor {
     receive fn pull_deadline(w: SlowDownstream) -> i64 {
         let sum = drain_ints(stream.from_generator(ask_downstream(w)));
@@ -465,4 +463,68 @@ fn main() {
     assert!(out.contains("heap_limit_refused\n"), "{out}");
     assert!(out.ends_with("all_direct_ok\n"), "{out}");
     assert!(stderr.contains("HeapExceeded"), "{stderr}");
+}
+
+/// A helper that borrows the stream, and a handler that reads one from a
+/// field, have no frame of their own to resume. The generator asks an actor,
+/// which asks the reader back once the reader is free again.
+#[test]
+fn generator_read_by_borrow_and_from_an_actor_field_native_and_wasi() {
+    let source = r#"
+import std.stream;
+
+actor Echo {
+    receive fn double(n: i64) -> i64 {
+        n * 2
+    }
+    receive fn back(reader: Reader) -> i64 {
+        reader.probe().expect("the reader is free")
+    }
+}
+
+gen fn doubled(echo: Echo, limit: i64) -> i64 {
+    for n in 0..limit {
+        yield n;
+        yield echo.double(n).expect("echo");
+    }
+}
+
+fn next(items: stream.Stream<i64>) -> i64 {
+    items.recv() ?? -1
+}
+
+actor Reader {
+    let items: stream.Stream<i64>;
+
+    receive fn borrowed(echo: Echo) -> i64 {
+        let items = stream.from_generator(doubled(echo, 50));
+        var total = 0;
+        for _ in 0..100 {
+            total += next(items);
+        }
+        assert(next(items) == -1);
+        total
+    }
+    receive fn field() -> i64 {
+        self.items.recv() ?? -1
+    }
+    receive fn probe() -> i64 {
+        5
+    }
+}
+
+fn main() {
+    let echo = spawn Echo;
+    let reader = spawn Reader(items: stream.from_generator(doubled(echo, 50)));
+    println(f"borrowed={reader.borrowed(echo).expect("borrowed")}");
+    var total = 0;
+    for _ in 0..100 {
+        total += reader.field().expect("field");
+        assert(echo.back(reader).expect("no wait cycle") == 5);
+    }
+    println(f"field={total} end={reader.field().expect("end")}");
+}
+"#;
+    let (out, _) = run_native_and_wasi("gen_borrowed_reads", source, &[], true, true);
+    assert_eq!(out, "borrowed=3675\nfield=3675 end=-1\n");
 }

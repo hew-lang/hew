@@ -194,7 +194,7 @@ impl Drop for StreamState {
 ///
 /// # Safety
 /// `stream` is exclusively borrowed, `layout` describes its element, `parent`
-/// is null or a live invocation state, and `out`/`fault_out` are disjoint
+/// is null or the live invocation of a caller that can suspend, and `out`/`fault_out` are disjoint
 /// writable output slots. Pending initializes neither element ownership nor a
 /// wake registration.
 #[no_mangle]
@@ -222,7 +222,13 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
             return 2;
         }
         if let Some(generator) = source.inner.generator() {
-            let status = generator.poll_ready(parent);
+            // A generator left pending wakes `parent`, which also withdraws
+            // the wait its body registered. Without a frame to resume, only
+            // the read that waits has such a target.
+            if parent.is_null() {
+                return 0;
+            }
+            let status = generator.poll_native(parent);
             return match status {
                 1 => {
                     let took = generator.take_native(out);

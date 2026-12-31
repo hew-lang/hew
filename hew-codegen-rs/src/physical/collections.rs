@@ -138,18 +138,19 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .builder
             .build_load(word, owners_slot, "vector.owners")
             .llvm_ctx("load vector owner count")?;
-        if let Some(inst) = owners.as_instruction_value() {
-            inst.set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
-                .map_err(|_| {
-                    CodegenError::FailClosed(
-                        "failed to set acquire ordering on vector owner load".into(),
-                    )
-                })?;
-            inst.set_alignment(target.get_abi_alignment(&word))
-                .map_err(|_| {
-                    CodegenError::FailClosed("failed to set alignment on vector owner load".into())
-                })?;
-        }
+        let load = owners.as_instruction_value().ok_or_else(|| {
+            CodegenError::FailClosed("vector owner count is not read by a load".into())
+        })?;
+        load.set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
+            .map_err(|_| {
+                CodegenError::FailClosed(
+                    "failed to set acquire ordering on vector owner load".into(),
+                )
+            })?;
+        load.set_alignment(target.get_abi_alignment(&word))
+            .map_err(|_| {
+                CodegenError::FailClosed("failed to set alignment on vector owner load".into())
+            })?;
         self.builder
             .build_int_compare(
                 IntPredicate::EQ,
@@ -160,27 +161,36 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("test unique vector owner count")
     }
 
-    /// Write a plain element directly via register store for scalar values,
-    /// avoiding a memcpy from the source alloca so LLVM can sink spills into
-    /// the cold COW slow path.
+    /// A plain element's value when it fits a register. Storing the value, not
+    /// copying its slot, lets LLVM keep the slot out of memory in a loop.
+    fn scalar_element(
+        &self,
+        source: StorageId,
+        layout: &PhysicalLayout,
+    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        matches!(
+            layout.repr,
+            PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
+        )
+        .then(|| self.load(source, "vector.element.value"))
+        .transpose()
+    }
+
+    /// Write a plain element: its `scalar` value, or a copy of its slot.
     fn store_plain_element(
         &self,
         dst: PointerValue<'ctx>,
         source: StorageId,
+        scalar: Option<BasicValueEnum<'ctx>>,
         layout: &PhysicalLayout,
     ) -> CodegenResult<()> {
-        if matches!(
-            layout.repr,
-            PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
-        ) {
-            let value = self.load(source, "vector.element.value")?;
-            self.builder
-                .build_store(dst, value)
-                .llvm_ctx("store plain scalar vector element")?;
-            Ok(())
-        } else {
-            self.copy_slot(dst, self.slots[source.0 as usize], layout)
-        }
+        let Some(value) = scalar else {
+            return self.copy_slot(dst, self.slots[source.0 as usize], layout);
+        };
+        self.builder
+            .build_store(dst, value)
+            .llvm_ctx("store plain scalar vector element")?;
+        Ok(())
     }
 
     /// Append a plain bit-copyable element in place when the unique buffer has
@@ -244,7 +254,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         attach_branch_weights(self.ctx, unique_branch, 1 << 12, 1)?;
         self.builder.position_at_end(inline);
         let slot = self.vector_element_slot(vector, len, element_ty)?;
-        self.store_plain_element(slot, element, element_layout)?;
+        let scalar = self.scalar_element(element, element_layout)?;
+        self.store_plain_element(slot, element, scalar, element_layout)?;
         let next = self
             .builder
             .build_int_nuw_add(len, word.const_int(1, false), "vector.push.next")
@@ -841,13 +852,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let index = self.load(source(1)?, "vector.set.index")?.into_int_value();
                 self.emit_vector_index_guard(vector, index, failure()?, false)?;
                 let moved = matches!(transfers.get(2), Some(ArgumentTransfer::Move(_)));
-                let scalar_plain = inline_plain
-                    && matches!(
-                        element_layout.repr,
-                        PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
-                    );
-                let scalar_value = if scalar_plain {
-                    Some(self.load(source(2)?, "vector.set.value")?)
+                let scalar_value = if inline_plain {
+                    self.scalar_element(source(2)?, element_layout)?
                 } else {
                     None
                 };
@@ -864,17 +870,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
                     self.builder.position_at_end(inline);
                     let elem_slot = self.vector_element_slot(vector, index, element_ty)?;
-                    if let Some(value) = scalar_value {
-                        self.builder
-                            .build_store(elem_slot, value)
-                            .llvm_ctx("store plain scalar vector element")?;
-                    } else {
-                        self.copy_slot(
-                            elem_slot,
-                            self.slots[source(2)?.0 as usize],
-                            element_layout,
-                        )?;
-                    }
+                    self.store_plain_element(elem_slot, source(2)?, scalar_value, element_layout)?;
                     if moved {
                         self.clear_owned(source(2)?)?;
                     }

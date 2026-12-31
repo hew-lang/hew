@@ -35,6 +35,9 @@ use crate::resume::{sched_enqueue, sched_enqueue_owned, sched_requeue_self};
 pub(crate) static ACTIVE_ACTIVATIONS: crate::util::ShardedGauge = crate::util::ShardedGauge::new();
 pub(crate) static ACTIVATIONS_COMPLETED: crate::util::ShardedCounter =
     crate::util::ShardedCounter::new();
+/// Turns that parked on a wait in an ordinary function, which neither end an
+/// activation nor suspend a coroutine.
+pub(crate) static STACKS_PARKED: crate::util::ShardedCounter = crate::util::ShardedCounter::new();
 
 #[cfg(any(test, debug_assertions))]
 fn dispatch_lock_seat_for_actor(

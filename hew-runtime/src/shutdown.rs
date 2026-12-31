@@ -371,16 +371,29 @@ fn child_exit_awaited() -> bool {
 /// turn, so a scan that found nothing holds only if none of that happened
 /// while it looked.
 pub(crate) fn can_progress() -> bool {
-    let opening = turns_moved();
+    scan_finds_progress(has_wake_source)
+}
+
+fn scan_finds_progress(has_wake_source: impl Fn() -> bool) -> bool {
+    let moves = || {
+        (
+            turns_moved(),
+            crate::activation::STACKS_PARKED.load(Ordering::Acquire),
+        )
+    };
+    let opening = moves();
     // The sources are read after the opening count.
     fence(Ordering::Acquire);
     has_wake_source()
         || crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
-        || turns_moved() != opening
+        || moves() != opening
 }
 
-/// Grows whenever an actor is scheduled, whenever a turn parks or ends, and
-/// whenever parked work takes what it waits on further.
+/// Grows whenever an actor is scheduled, whenever a coroutine turn suspends or
+/// a turn ends, and whenever parked work takes what it waits on further. A wait
+/// in an ordinary function is left out: one that waits for the program's end
+/// looks at each idle point and parks again, and must not count its own look as
+/// the program moving.
 ///
 /// A turn's end and a waiter's move are counted with `Release`, after the
 /// state they changed was published, and read here with `Acquire`. A waiter
@@ -867,6 +880,31 @@ mod tests {
         assert!(admit_external_work().is_ok(), "admission stays open");
         crate::program_end::settle();
         assert_eq!(hew_shutdown_phase(), PHASE_STOPPING);
+        reset_shutdown_state();
+    }
+
+    /// A turn that wakes, takes another step and waits again while the sources
+    /// are read can hide from each look in turn.
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn a_turn_that_waits_again_during_the_scan_is_progress() {
+        let _guard = shutdown_test_guard();
+        reset_shutdown_state();
+        assert!(!scan_finds_progress(|| false));
+        assert!(scan_finds_progress(|| {
+            let signal = crate::turn_poll::test_wait_signal();
+            let waited_on = std::sync::Arc::clone(&signal);
+            let turn = crate::fiber::run_turn(move || {
+                assert!(crate::turn_poll::test_park_on_wait(&waited_on));
+            });
+            let crate::fiber::Turn::Parked(parked) = turn else {
+                panic!("the turn waits");
+            };
+            assert!(crate::turn_poll::take_wait_park().is_some());
+            signal.wake();
+            assert!(matches!(parked.resume(), crate::fiber::Turn::Finished));
+            false
+        }));
         reset_shutdown_state();
     }
 }

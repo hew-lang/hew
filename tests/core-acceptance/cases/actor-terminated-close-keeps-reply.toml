@@ -1,0 +1,13 @@
+[[case]]
+id = "actor-terminated-close-keeps-reply"
+intent = "A termination doesn't end a handler through the safepoints of its closes, also when they give way to a computing peer; the handler's own wait and loop still observe it."
+source = "cases/actor-terminated-close-keeps-reply.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+vm_step_budget = 20_000_000
+
+[case.expected]
+stdout = "parameter: closed 29994\nparameter: reply\nfirst: closed 29994\nsecond: closed 29994\nelements: reply\ninner: closed 29994\ninner: reply\nwaits: closed 29994\nwaits: after the close\nwaits: no reply\nloops: closed 29994\nloops: after the close\nloops: no reply\n"
+exit = 0

@@ -98,6 +98,14 @@ pub(crate) struct InvocationContext {
     /// invocation: a producer, which its consumer resumes after that wake, or
     /// a wait in an ordinary function, whose parked stack nothing else resumes.
     pub(crate) resumed_by_operation: bool,
+    /// How many cleanups the code that runs in this invocation is inside: a
+    /// release, a `close`, or a deferred region that waits. A turn's own code
+    /// has the level of the turn's invocation. Its token can't tell the two
+    /// apart, because a generator keeps the token of its first reader.
+    pub(crate) cleanup_level: u32,
+    /// Whether this turn gave way in its cleanup, which its next resume goes
+    /// on with whatever was asked of the actor meanwhile.
+    pub(crate) yielded_in_cleanup: std::cell::Cell<bool>,
     /// The traversal that started this release and continues when it returns,
     /// or null. A release may leave its last owners there.
     pub(crate) release_queue: *mut crate::release_walker::HewReleaseCursor,
@@ -198,6 +206,8 @@ pub(crate) unsafe fn rebind_value_owner(
 pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const HewCoroState) {
     // SAFETY: the caller holds both invocations as its contract states.
     unsafe {
+        // What a deferred region reads runs to its end.
+        let shielded = suppressed(consumer);
         let consumer = (*consumer).execution();
         let execution = (*state).execution_mut();
         execution.actor_turn = consumer.actor_turn;
@@ -205,6 +215,58 @@ pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const 
         execution.request_deadline = consumer.request_deadline;
         execution.set_construction(consumer.construction().cloned());
         execution.resumed_by_operation = true;
+        let token = if shielded {
+            std::ptr::null_mut()
+        } else {
+            consumer.token
+        };
+        rebind_reader(state, token, consumer.cleanup_level);
+    }
+}
+
+/// Put a suspended producer below the cancellation of the code that reads it
+/// now, at its cleanup level. An earlier reader's cancellation, or the deadline
+/// of a scope it read in, no longer concerns the body.
+/// # Safety
+/// The caller exclusively owns the producer, whose base token is its own, and
+/// `token` is null or live and not below it.
+pub(crate) unsafe fn rebind_reader(
+    state: *mut HewCoroState,
+    token: *mut HewCancellationToken,
+    cleanup_level: u32,
+) {
+    // SAFETY: the caller owns the whole chain of the body's lexical scopes.
+    unsafe {
+        let mut context = (*state).invocation.context.cast::<InvocationContext>();
+        while let Some(enclosing) = context.as_mut() {
+            enclosing.cleanup_level = cleanup_level;
+            if enclosing.previous.is_null() {
+                crate::cancel_token::hew_cancel_token_move(enclosing.token, token);
+            }
+            context = enclosing.previous;
+        }
+    }
+}
+
+/// End the read of a producer that suspended for its next reader. What its
+/// scopes still run follows nobody meanwhile: the last reader's cancellation
+/// and deadline are over with its read.
+/// # Safety
+/// The caller exclusively owns the suspended producer.
+pub(crate) unsafe fn leave_reader(state: *mut HewCoroState) {
+    // SAFETY: the caller owns the whole chain of the body's lexical scopes.
+    unsafe {
+        let mut base = (*state).execution();
+        while let Some(enclosing) = base.previous.as_ref() {
+            base = enclosing;
+        }
+        if base
+            .token
+            .as_ref()
+            .is_some_and(HewCancellationToken::has_children)
+        {
+            crate::cancel_token::hew_cancel_token_move(base.token, std::ptr::null_mut());
+        }
     }
 }
 
@@ -510,6 +572,8 @@ unsafe fn context_with_token(
         previous,
         rare: None,
         resumed_by_operation: false,
+        cleanup_level: 0,
+        yielded_in_cleanup: std::cell::Cell::new(false),
         release_queue: std::ptr::null_mut(),
     }
 }
@@ -683,6 +747,7 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
             Some(Adoption::Held(std::sync::Arc::clone(hold)));
     }
     context.resumed_by_operation = execution.resumed_by_operation;
+    context.cleanup_level = execution.cleanup_level;
     context.actor_message_type = execution.actor_message_type;
     context.set_actor_link_target(execution.actor_link_target());
     context.actor_caller = execution.actor_caller;
@@ -739,13 +804,14 @@ pub unsafe extern "C" fn hew_coro_state_cleanup_child(
         return std::ptr::null_mut();
     };
     // SAFETY: parent retains its descriptor; null starts fresh token ancestry.
-    let context = unsafe {
+    let mut context = unsafe {
         owned_child_context(
             parent,
             std::ptr::null_mut(),
             crate::request_deadline::RequestDeadline::default(),
         )
     };
+    context.cleanup_level += 1;
     let child = allocate_owned(context, parent.invocation.poll_suppression);
     // SAFETY: the new state and context are uniquely owned until returned.
     unsafe {
@@ -844,6 +910,7 @@ unsafe fn owned_child_context(
     context.actor_turn = execution.actor_turn;
     context.copy_inherited_rare(execution);
     context.resumed_by_operation = execution.resumed_by_operation;
+    context.cleanup_level = execution.cleanup_level;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
@@ -903,8 +970,10 @@ pub(crate) unsafe fn wait_child(
         context.trace = execution.trace;
         context.request_deadline = execution.request_deadline;
         context.io_deadline.set(execution.io_deadline.get());
+        context.cleanup_level = execution.cleanup_level;
     }
     if uncancelled {
+        context.cleanup_level += 1;
         // The token it leaves behind also carried the enclosing scopes' deadlines.
         context.request_deadline = crate::request_deadline::RequestDeadline::ambient();
     }
@@ -1085,6 +1154,7 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
     context.actor_turn = execution.actor_turn;
     context.copy_inherited_rare(execution);
     context.resumed_by_operation = execution.resumed_by_operation;
+    context.cleanup_level = execution.cleanup_level;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
@@ -1358,7 +1428,8 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
     }
     crate::driver::safepoint_tick();
     crate::program_end::reach_safepoint();
-    crate::actor_native::poll_turn_stop();
+    // SAFETY: the caller runs this live invocation.
+    unsafe { crate::actor_native::poll_turn_stop(state) };
     // SAFETY: state retains the current lexical cancellation ancestry.
     if unsafe { hew_coro_state_is_cancelled(state) } != 0 {
         if crate::coro_root::current_context_is_process_root() {
@@ -1368,6 +1439,8 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
     }
     let runnable = crate::platform::executor::has_runnable_work();
     if runnable {
+        // SAFETY: as above.
+        unsafe { crate::actor_native::note_yield(state) };
         state.execution().waker.wake();
         return 1;
     }

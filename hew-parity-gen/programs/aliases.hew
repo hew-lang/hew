@@ -1,0 +1,34 @@
+type Page {
+    lines: Vec<string>;
+}
+
+actor Editor {
+    receive fn append(var page: Page) -> string {
+        page.lines.push("送信");
+        page.lines[0] + page.lines[1]
+    }
+}
+
+fn snapshot(page: Page) -> fn[var, clone]() -> i64 {
+    var rows = page.lines;
+    || {
+        rows.push("é");
+        rows.len()
+    }
+}
+
+fn main() {
+    var page = Page { lines: ["🍁"] };
+    let original = page;
+    var pages = [page];
+    var next = snapshot(page);
+    var other = next;
+    page.lines.push("café");
+    pages[0].lines[0] = "雪";
+    let editor = spawn Editor;
+    println(editor.append(original).expect("edit"));
+    println(f"{next()} {next()} {other()}");
+    println(f"{original.lines.len()} {page.lines[1]} {pages[0].lines[0]}");
+    stop(editor);
+    stopped(editor);
+}

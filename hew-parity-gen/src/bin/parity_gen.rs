@@ -46,6 +46,10 @@ fn json_string(text: &str) -> String {
 
 fn write(out: &Path, name: &str, data: &[u8], only: Option<&[usize]>) {
     let program = parity::generate(&mut Unstructured::new(data), only).expect("generation");
+    write_program(out, name, &program);
+}
+
+fn write_program(out: &Path, name: &str, program: &parity::Program) {
     std::fs::write(out.join(format!("{name}.hew")), &program.source).expect("write program");
     let trap = program.trap.map_or("null".to_string(), json_string);
     let model = format!(
@@ -57,11 +61,16 @@ fn write(out: &Path, name: &str, data: &[u8], only: Option<&[usize]>) {
 
 fn main() {
     let mut args = std::env::args().skip(1);
+    let mut boundaries = false;
     let mut out = None;
     let mut seeds = None;
     let mut corpus = None;
     let mut only: Option<Vec<usize>> = None;
     while let Some(arg) = args.next() {
+        if arg == "--boundaries" {
+            boundaries = true;
+            continue;
+        }
         let value = args.next().unwrap_or_else(|| panic!("{arg} needs a value"));
         match arg.as_str() {
             "--out" => out = Some(PathBuf::from(value)),
@@ -80,6 +89,11 @@ fn main() {
     }
     let out = out.expect("--out DIR is required");
     std::fs::create_dir_all(&out).expect("create output directory");
+    if boundaries {
+        for (name, program) in parity::boundaries::programs() {
+            write_program(&out, &name, &program);
+        }
+    }
     if let Some(range) = seeds {
         let (start, end) = range.split_once("..").expect("seed range START..END");
         let (start, end): (u64, u64) = (start.parse().expect("start"), end.parse().expect("end"));

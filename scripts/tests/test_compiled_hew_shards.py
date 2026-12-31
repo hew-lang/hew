@@ -482,7 +482,6 @@ class CompiledHewShardTests(unittest.TestCase):
             "deadlock",
             "step_budget",
             "crash",
-            "refused",
         ):
             with self.subTest(kind=kind):
                 write_junit(

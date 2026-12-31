@@ -13473,6 +13473,9 @@ class ExecutorV1 {
     diagnostics.forEach((diagnostic, index) => {
       const origin = diagnostic.primary ?? diagnostic;
       if (!origin.reported) {
+        this.options.onReportedFaultSite?.(
+          origin.site == null ? undefined : this.pkg.source_sites![origin.site],
+        );
         this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
         if (
           index === 0 &&

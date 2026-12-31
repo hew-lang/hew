@@ -33,6 +33,7 @@ mod encoding_values;
 mod entry_exit;
 mod everyday;
 mod exhaustiveness;
+mod exhaustiveness_properties;
 mod extern_fn;
 mod genblocks;
 mod generator_effects;

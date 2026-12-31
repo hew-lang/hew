@@ -11,6 +11,10 @@ use wasm_bindgen::prelude::*;
 use hew_wasm::diagnostics::frontend_diagnostic_to_wasm;
 pub use hew_wasm::diagnostics::{WasmDiagnostic as Diagnostic, WasmNote, WasmSpan};
 
+type Module = (Vec<u8>, Vec<Vec<hew_codec::property::Shape>>);
+
+#[cfg(target_arch = "wasm32")]
+mod tests;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -113,15 +117,23 @@ impl Compiler {
     ) -> CompileResult {
         let mut diagnostics = Vec::new();
         let mut used_files = Vec::new();
-        let bytes = match self.documents(entry, paths, contents) {
+        let module = match self.documents(entry, paths, contents) {
             Err(message) => {
                 diagnostics.push(refusal(entry, None, "frontend", message, None));
                 None
             }
             Ok((main, opts)) => self.emit(entry, &main, &opts, &mut diagnostics, &mut used_files),
         };
-        // Expose the caller's paths, not the virtual directory used for imports.
-        for diagnostic in &mut diagnostics {
+        Self::relative_paths(&mut diagnostics);
+        CompileResult {
+            bytes: module.map(|m| m.0),
+            diagnostics,
+            used_files,
+        }
+    }
+
+    fn relative_paths(diagnostics: &mut [Diagnostic]) {
+        for diagnostic in diagnostics {
             for path in diagnostic.source_module.iter_mut().chain(
                 diagnostic
                     .notes
@@ -132,11 +144,6 @@ impl Compiler {
                     *path = relative.to_owned();
                 }
             }
-        }
-        CompileResult {
-            bytes,
-            diagnostics,
-            used_files,
         }
     }
 
@@ -179,7 +186,7 @@ impl Compiler {
         opts: &FrontendOptions,
         diagnostics: &mut Vec<Diagnostic>,
         used_files: &mut Vec<String>,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Module> {
         let state = hew_compile::run_document_frontend(main, opts);
         diagnostics.extend(
             state
@@ -217,7 +224,9 @@ impl Compiler {
                 return None;
             }
         };
-        if output.semantics().module.entry_callable.is_none() {
+        if opts.test_entry_selections.is_empty()
+            && output.semantics().module.entry_callable.is_none()
+        {
             diagnostics.push(Diagnostic {
                 channel: "user",
                 kind: "E_NO_MAIN".into(),
@@ -232,6 +241,13 @@ impl Compiler {
             });
             return None;
         }
+        let properties = output
+            .semantics()
+            .module
+            .test_entries
+            .iter()
+            .map(|test| test.properties.clone())
+            .collect();
         match self.generate(entry, sources, types, output) {
             Ok(bytes) => {
                 // The map also names std, and lists a file once for each alias.
@@ -242,7 +258,7 @@ impl Compiler {
                     .filter(|name| *name != entry)
                     .collect();
                 used_files.extend(used.into_iter().map(str::to_owned));
-                Some(bytes)
+                Some((bytes, properties))
             }
             Err(error) => {
                 let path = error.file.as_deref().unwrap_or(entry);
@@ -279,7 +295,7 @@ impl Compiler {
                 .file_span_indices
                 .path_index(std::path::Path::new(name))
             {
-                add_file(index, name, text)
+                add_file(index, name.strip_prefix("/project/").unwrap_or(name), text)
             }
         }
         let module = output

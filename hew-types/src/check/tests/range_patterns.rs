@@ -35,15 +35,6 @@ fn assert_error(source: &str, needle: &str) {
     );
 }
 
-fn unreachable_warnings(source: &str) -> usize {
-    let (errors, warnings) = check(source);
-    assert!(errors.is_empty(), "unexpected errors: {errors:#?}");
-    warnings
-        .iter()
-        .filter(|warning| warning.message.contains("unreachable match arm"))
-        .count()
-}
-
 #[test]
 fn integer_and_char_ranges_check_against_their_scrutinee() {
     assert_clean(
@@ -132,30 +123,6 @@ fn ranges_nest_inside_payload_patterns() {
     assert_clean(
         "fn f(o: Option<i64>) -> i64 {\n    match o { .Some(1..=3) => 1, .Some(_) => 2, .None => 0 }\n}\n\
          fn g(o: Option<i64>) -> i64 {\n    if let .Some(0..10) = o { 1 } else { 0 }\n}\n",
-    );
-}
-
-#[test]
-fn an_arm_after_a_wildcard_or_unguarded_binding_is_unreachable() {
-    assert_eq!(
-        unreachable_warnings("fn f(n: i64) -> i64 { match n { _ => 0, 1 => 1 } }\n"),
-        1
-    );
-    assert_eq!(
-        unreachable_warnings(
-            "fn f(n: i64) -> i64 { match n { other => other, 1 => 1, 2..=4 => 2 } }\n"
-        ),
-        2
-    );
-}
-
-#[test]
-fn a_guarded_catch_all_leaves_later_arms_reachable() {
-    assert_eq!(
-        unreachable_warnings(
-            "fn f(n: i64) -> i64 { match n { other if other > 0 => other, _ => 0 } }\n"
-        ),
-        0
     );
 }
 

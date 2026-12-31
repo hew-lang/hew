@@ -36,7 +36,6 @@ FAILURE_KINDS = LEDGER_FAILURE_KINDS | frozenset(
         "deadlock",
         "step_budget",
         "crash",
-        "refused",
     }
 )
 

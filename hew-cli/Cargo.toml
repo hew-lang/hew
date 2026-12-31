@@ -23,6 +23,7 @@ path = "src/main.rs"
 fuzzing = []
 
 [dependencies]
+hew-test-runner = { path = "../hew-test-runner" }
 rustc-hash = { workspace = true }
 hew-runtime = { path = "../hew-runtime", default-features = false, features = [
   "quic",
@@ -34,7 +35,6 @@ hew-symbolize = { path = "../hew-symbolize" }
 hew-analysis = { path = "../hew-analysis" }
 hew-codec = { path = "../hew-codec" }
 hew-compile = { path = "../hew-compile" }
-hew-wasm = { path = "../hew-wasm" }
 hew-hir = { path = "../hew-hir" }
 hew-sir = { path = "../hew-sir" }
 hew-lexer = { path = "../hew-lexer" }
@@ -60,7 +60,6 @@ notify = "8"
 walkdir = "2"
 wasmparser = "0.262.0"
 object = "0.40"
-proptest.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 hew-live = { path = "../hew-live" }
@@ -78,6 +77,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+hew-wasm = { path = "../hew-wasm" }
 hew-observe-protocol = { path = "../hew-observe-protocol" }
 memchr = "2"
 url = "2"

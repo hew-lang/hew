@@ -1,0 +1,21 @@
+#[resource]
+type Guard {
+    id: i64;
+}
+
+impl Guard {
+    fn close(consume self) {
+        println(self.id);
+        if self.id == 2 {
+            panic("second close");
+        }
+    }
+}
+
+fn main() {
+    let first = Guard { id: 1 };
+    let second = Guard { id: 2 };
+    defer err { println("failed"); }
+    defer println("leaving");
+    panic("primary");
+}

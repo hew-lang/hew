@@ -1,0 +1,34 @@
+actor Leaf {
+    receive fn fail() {
+        panic("escalate");
+    }
+
+    receive fn ready() -> bool {
+        true
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println("escalating");
+        CrashAction.Escalate
+    }
+}
+
+supervisor Branch {
+    child leaf: Leaf;
+}
+
+supervisor Root {
+    intensity: 2 within 60s;
+    child branch: Branch;
+}
+
+fn main() {
+    let root = spawn Root;
+    let leaf = root.branch.leaf;
+    let _ = leaf.fail();
+    restarted(leaf);
+    println(leaf.ready().expect("rebuilt branch"));
+    stop(root);
+    stopped(root);
+}

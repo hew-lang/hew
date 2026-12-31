@@ -5,15 +5,6 @@
 pub(super) use super::*;
 
 #[test]
-fn typecheck_match_statement_exhaustive_enum_ok() {
-    let (errors, _) = parse_and_check(concat!(
-        "enum Light {\n    Red;\n    Green;\n}\n",
-        "fn main() { let v: Light = .Red; match v { .Red => 1, .Green => 2, } let _done = 0; }\n",
-    ));
-    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-}
-
-#[test]
 fn open_enum_requires_a_literal_final_unguarded_wildcard() {
     for arms in ["other => 0", "_ if true => 0", "_ => 0, .Closed => 1"] {
         let (errors, _) = parse_and_check_with_stdlib(&format!(
@@ -56,6 +47,22 @@ fn nested_open_enum_needs_coverage_for_future_variants() {
 }
 
 #[test]
+fn missing_builtin_variants_are_listed_as_declared() {
+    let (errors, _) = parse_and_check(
+        "fn a(v: Option<bool>, b: bool) -> i64 { match v { _ if b => 1 } }
+        fn b(v: Result<bool, bool>, b: bool) -> i64 { match v { _ if b => 1 } }",
+    );
+    let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "non-exhaustive match: missing Some(_), None",
+            "non-exhaustive match: missing Ok(_), Err(_)",
+        ]
+    );
+}
+
+#[test]
 fn a_binding_covers_the_unknown_wire_case() {
     let (errors, warnings) = parse_and_check(
         "#[wire] #[open] enum Event { A @0; }
@@ -67,88 +74,6 @@ fn a_binding_covers_the_unknown_wire_case() {
             .iter()
             .any(|w| matches!(w.kind, TypeErrorKind::UnreachableCode)),
         "{warnings:?}"
-    );
-}
-
-#[test]
-fn typecheck_match_statement_missing_variant_errors() {
-    let (errors, warnings) = parse_and_check(concat!(
-        "enum Light {\n    Red;\n    Green;\n}\n",
-        "fn main() { let v: Light = .Red; match v { .Red => 1, } let _done = 0; }\n",
-    ));
-    assert!(
-        warnings
-            .iter()
-            .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "non-exhaustive enum match must not be a warning: {warnings:?}"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "expected non-exhaustive match error, got: {errors:?}"
-    );
-}
-
-#[test]
-fn typecheck_guarded_wildcard_not_exhaustive() {
-    // A guarded wildcard (`_ if false`) does not count as an exhaustive arm;
-    // matching bool with only that arm leaves both `true` and `false` uncovered.
-    // Bool is enum-like, so this is a hard error.
-    let (errors, warnings) = parse_and_check(concat!(
-        "fn main() {\n",
-        "    let x = true;\n",
-        "    match x {\n",
-        "        _ if false => 0,\n",
-        "    }\n",
-        "    let _done = 0;\n",
-        "}\n",
-    ));
-    assert!(
-        warnings
-            .iter()
-            .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "non-exhaustive bool match must not be a warning: {warnings:?}"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "expected non-exhaustive match error, got: {errors:?}"
-    );
-    let err = errors
-        .iter()
-        .find(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch))
-        .expect("expected NonExhaustiveMatch error");
-    assert_eq!(err.severity, crate::error::Severity::Error);
-    assert_eq!(err.message, "non-exhaustive match: missing true, false");
-}
-
-/// Literal-only i64 matches are fail-closed: without a catch-all there are
-/// infinitely many missing values, so this is a hard non-exhaustive error.
-#[test]
-fn typecheck_i64_literal_missing_catchall_is_error() {
-    let (errors, warnings) = parse_and_check(concat!(
-        "fn main() {\n",
-        "    let x: i64 = 5;\n",
-        "    match x {\n",
-        "        1 => 10,\n",
-        "        2 => 20,\n",
-        "    }\n",
-        "    let _done = 0;\n",
-        "}\n",
-    ));
-    assert!(
-        warnings
-            .iter()
-            .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "non-exhaustive literal i64 match must not be a warning: {warnings:?}"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "literal i64 missing catch-all must be an error: {errors:?}"
     );
 }
 
@@ -180,33 +105,6 @@ fn typecheck_integer_literal_missing_catchall_is_error_for_all_widths() {
                 .iter()
                 .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
             "literal {ty} missing catch-all must be an error: {errors:?}"
-        );
-    }
-}
-
-#[test]
-fn typecheck_integer_literal_with_catchall_is_exhaustive() {
-    for ty in ["i32", "u8", "isize", "usize"] {
-        let (errors, warnings) = parse_and_check(&format!(
-            "fn main() {{\n\
-                 let x: {ty} = 1;\n\
-                 match x {{\n\
-                     0 => 10,\n\
-                     1 => 20,\n\
-                     _ => 0,\n\
-                 }}\n\
-                 let _done = 0;\n\
-             }}\n"
-        ));
-        assert!(
-            errors.is_empty(),
-            "catch-all {ty} match must not error: {errors:?}"
-        );
-        assert!(
-            warnings
-                .iter()
-                .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-            "catch-all {ty} match must not warn as non-exhaustive: {warnings:?}"
         );
     }
 }
@@ -252,110 +150,6 @@ fn f(p: Packet) -> i64 {
     );
 }
 
-#[test]
-fn typecheck_bool_true_false_match_remains_exhaustive() {
-    let (errors, warnings) = parse_and_check(concat!(
-        "fn main() {\n",
-        "    let x = true;\n",
-        "    match x {\n",
-        "        true => 1,\n",
-        "        false => 0,\n",
-        "    }\n",
-        "    let _done = 0;\n",
-        "}\n",
-    ));
-    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-    assert!(
-        warnings
-            .iter()
-            .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "exhaustive bool match must not warn as non-exhaustive: {warnings:?}"
-    );
-}
-
-#[test]
-fn tuple_literal_project_needs_irrefutable_followup() {
-    let (errors, warnings) = parse_and_check(
-        r"
-fn classify(t: (i64, i64)) -> i64 {
-    match t {
-        (0, y) => y,
-        (x, y) => x + y,
-    }
-}",
-    );
-    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-    assert!(
-        warnings
-            .iter()
-            .all(|warning| !matches!(warning.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "the irrefutable second tuple row must make the match exhaustive: {warnings:?}"
-    );
-
-    let (errors, _) = parse_and_check(
-        r"
-fn classify(t: (i64, i64)) -> i64 {
-    match t {
-        (0, y) => y,
-    }
-}",
-    );
-    let missing = errors
-        .iter()
-        .find(|error| matches!(error.kind, TypeErrorKind::NonExhaustiveMatch))
-        .expect("a literal-only tuple row leaves the match non-exhaustive");
-    assert_eq!(missing.severity, crate::error::Severity::Error);
-    assert_eq!(missing.message, "non-exhaustive match: missing (_, _)");
-}
-
-#[test]
-fn record_literal_project_needs_irrefutable_followup() {
-    let (errors, warnings) = parse_and_check(
-        r"type Point {
-    x: i64;
-    y: i64;
-}
-
-fn classify(p: Point) -> i64 {
-    match p {
-        Point { x: 0, y } => y,
-        Point { x, y } => x + y,
-    }
-}
-",
-    );
-    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-    assert!(
-        warnings
-            .iter()
-            .all(|warning| !matches!(warning.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "the irrefutable second record row must make the match exhaustive: {warnings:?}"
-    );
-
-    let (errors, _) = parse_and_check(
-        r"type Point {
-    x: i64;
-    y: i64;
-}
-
-fn classify(p: Point) -> i64 {
-    match p {
-        Point { x: 0, y } => y,
-    }
-}
-",
-    );
-    let missing = errors
-        .iter()
-        .find(|error| matches!(error.kind, TypeErrorKind::NonExhaustiveMatch))
-        .expect("a literal-only record row leaves the match non-exhaustive");
-    assert_eq!(missing.severity, crate::error::Severity::Error);
-    assert_eq!(
-        missing.message,
-        "non-exhaustive match: missing Point { x: _, y: _ }"
-    );
-}
-
 /// String matches are over an open domain; literal arms need a catch-all.
 #[test]
 fn typecheck_string_literal_missing_catchall_is_error() {
@@ -380,28 +174,6 @@ fn typecheck_string_literal_missing_catchall_is_error() {
             .iter()
             .any(|e| matches!(e.kind, TypeErrorKind::NonExhaustiveMatch)),
         "literal string missing catch-all must be an error: {errors:?}"
-    );
-}
-
-#[test]
-fn typecheck_string_literal_with_catchall_is_exhaustive() {
-    let (errors, warnings) = parse_and_check(concat!(
-        "fn main() {\n",
-        "    let s: string = \"maybe\";\n",
-        "    match s {\n",
-        "        \"yes\" => 1,\n",
-        "        \"no\" => 0,\n",
-        "        _ => -1,\n",
-        "    }\n",
-        "    let _done = 0;\n",
-        "}\n",
-    ));
-    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-    assert!(
-        warnings
-            .iter()
-            .all(|w| !matches!(w.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "catch-all string match must not warn as non-exhaustive: {warnings:?}"
     );
 }
 
@@ -1270,54 +1042,6 @@ fn builtin_result_constructor_composite_output_type_fallbacks_materialize() {
     );
 }
 
-/// A non-empty tuple payload destructure with every element
-/// irrefutable (plain bindings) must be credited as covering the variant,
-/// not rejected as non-exhaustive.
-#[test]
-fn typecheck_tuple_payload_destructure_is_exhaustive() {
-    let (errors, _) = parse_and_check(
-        r"
-fn main() {
-    let x: Option<(i64, i64)> = .Some((1, 2));
-    let r = match x {
-        .Some((a, b)) => a + b,
-        .None => 0,
-    };
-    let _done = r;
-}",
-    );
-    assert!(
-        errors.is_empty(),
-        "irrefutable tuple payload destructure must be exhaustive: {errors:?}"
-    );
-}
-
-/// A struct-variant field typed as a tuple, fully destructured with bindings,
-/// must also be credited as irrefutable via the same unified predicate.
-#[test]
-fn typecheck_struct_variant_tuple_field_destructure_is_exhaustive() {
-    let (errors, _) = parse_and_check(
-        r"enum Packet {
-    Data { value: (i64, i64);  }
-    Empty;
-}
-
-fn main() {
-    let p: Packet = .Data { value: (1, 2) };
-    let r = match p {
-        .Data { value: (a, b) } => a + b,
-        .Empty => 0,
-    };
-    let _done = r;
-}
-",
-    );
-    assert!(
-        errors.is_empty(),
-        "irrefutable tuple-typed struct-variant field destructure must be exhaustive: {errors:?}"
-    );
-}
-
 /// A literal inside a tuple-typed struct-variant field would need a predicate
 /// on the field's projection, which match lowering does not carry, so the
 /// checker refuses the arm instead of crediting or lowering it.
@@ -1405,37 +1129,18 @@ fn main() {
     );
 }
 
-/// Recursion depth: a two-level nested tuple (tuple-in-tuple) with every
-/// leaf a plain binding must be credited as irrefutable, proving the
-/// recursion is not hardcoded to a single level.
-#[test]
-fn typecheck_nested_tuple_payload_destructure_is_exhaustive() {
-    let (errors, _) = parse_and_check(
-        r"
-fn main() {
-    let x: Option<(i64, (i64, i64))> = .Some((1, (2, 3)));
-    let r = match x {
-        .Some((a, (b, c))) => a + b + c,
-        .None => 0,
-    };
-    let _done = r;
-}",
-    );
-    assert!(
-        errors.is_empty(),
-        "two-level nested tuple payload destructure must be exhaustive: {errors:?}"
-    );
-}
-
 #[test]
 fn empty_enum_match_has_never_type_and_inhabited_matches_are_rejected() {
-    let (errors, _) = parse_and_check(
+    for source in [
         "enum Empty {} fn impossible(value: Empty) -> i64 { match value {} } fn main() {}",
-    );
-    assert!(
-        errors.is_empty(),
-        "empty enum elimination must coerce to the result type: {errors:?}"
-    );
+        "fn ended(b: bool) -> i64 { match (panic(\"no value\"), b) { (_, true) => 1 } } fn main() {}",
+    ] {
+        let (errors, _) = parse_and_check(source);
+        assert!(
+            errors.is_empty(),
+            "a match without a value to take must coerce to the result type: {errors:?}"
+        );
+    }
     for source in [
         "type Empty {} fn wrong(value: Empty) -> i64 { match value {} } fn main() {}",
         "#[open] #[wire] enum Empty {} type Alias = Empty; fn wrong(value: Alias) -> i64 { match value {} }",
@@ -1474,28 +1179,6 @@ fn enum_type_cannot_be_constructed_as_empty_record() {
     );
 }
 
-/// Tuple coverage is decided column by column: no single arm covers the whole
-/// scrutinee, yet the arms jointly leave no `(bool, bool)` pair uncovered.
-#[test]
-fn tuple_columns_cover_jointly_without_any_catch_all_arm() {
-    let (errors, _) = parse_and_check(
-        r"
-fn classify(t: (bool, bool)) -> i64 {
-    match t {
-        (true, false) => 0,
-        (false, _) => 1,
-        (true, true) => 2,
-    }
-}",
-    );
-    assert!(
-        errors
-            .iter()
-            .all(|error| !matches!(error.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "jointly exhaustive tuple columns must be accepted: {errors:?}"
-    );
-}
-
 /// The negative control for the case above: drop one pair and the diagnostic
 /// names the shape that is missing.
 #[test]
@@ -1522,98 +1205,6 @@ fn classify(t: (bool, bool)) -> i64 {
     assert_eq!(
         missing.suggestions,
         vec!["add the arm `(false, true) => ...`".to_string()]
-    );
-}
-
-/// A wildcard arm covers every remaining tuple value.
-#[test]
-fn tuple_wildcard_arm_covers_the_scrutinee() {
-    let (errors, _) = parse_and_check(
-        r"
-fn classify(t: (bool, i64)) -> i64 {
-    match t {
-        (true, 0) => 0,
-        _ => 1,
-    }
-}",
-    );
-    assert!(
-        errors
-            .iter()
-            .all(|error| !matches!(error.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "a wildcard arm covers the tuple scrutinee: {errors:?}"
-    );
-}
-
-/// Nested constructors are covered recursively: the `Some` column is split
-/// again over the enum it carries.
-#[test]
-fn nested_option_column_inside_a_tuple_is_covered_recursively() {
-    let source = r"enum Colour {
-    Red;
-    Blue;
-}
-
-fn classify(t: (Option<Colour>, bool)) -> i64 {
-    match t {
-        (.Some(.Red), _) => 0,
-        (.Some(.Blue), _) => 1,
-        (.None, _) => 2,
-    }
-}
-";
-    let (errors, _) = parse_and_check(source);
-    assert!(
-        errors
-            .iter()
-            .all(|error| !matches!(error.kind, TypeErrorKind::NonExhaustiveMatch)),
-        "every nested constructor is named, so the match is exhaustive: {errors:?}"
-    );
-
-    let (errors, _) = parse_and_check(
-        r"enum Colour {
-    Red;
-    Blue;
-}
-
-fn classify(t: (Option<Colour>, bool)) -> i64 {
-    match t {
-        (.Some(.Red), _) => 0,
-        (.None, _) => 2,
-    }
-}
-",
-    );
-    let missing = errors
-        .iter()
-        .find(|error| matches!(error.kind, TypeErrorKind::NonExhaustiveMatch))
-        .expect("expected the uncovered nested shape to be an error");
-    assert_eq!(
-        missing.message,
-        "non-exhaustive match: missing (Some(Blue), _)"
-    );
-}
-
-/// An integer column has no enumerable constructor space, so literal arms
-/// alone never cover it.
-#[test]
-fn integer_column_inside_a_tuple_still_needs_a_wildcard() {
-    let (errors, _) = parse_and_check(
-        r"
-fn classify(t: (bool, i64)) -> i64 {
-    match t {
-        (true, 0) => 0,
-        (false, 0) => 1,
-    }
-}",
-    );
-    let missing = errors
-        .iter()
-        .find(|error| matches!(error.kind, TypeErrorKind::NonExhaustiveMatch))
-        .expect("expected the open integer column to be an error");
-    assert_eq!(
-        missing.message,
-        "non-exhaustive match: missing (true, _), (false, _)"
     );
 }
 

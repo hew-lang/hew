@@ -217,17 +217,26 @@ fn assert_playground_shard(shard: usize) {
         .filter(|entry| entry.capabilities.wasi == "runnable")
         .collect();
 
-    for entry in runnable.into_iter().skip(shard).step_by(PLAYGROUND_SHARDS) {
+    let modules = tempdir();
+    let batch = CompilerBatch::start(&hew_binary(), repo_root(), 1).expect("start the compiler");
+    for (index, entry) in runnable.into_iter().enumerate() {
+        if index % PLAYGROUND_SHARDS != shard {
+            continue;
+        }
         let source = playground_root().join(&entry.source_path);
         let expected = fs::read_to_string(playground_root().join(&entry.expected_path))
             .expect("read expected output");
-        let output = run_wasi_example(&source);
+        let module = modules.path().join(format!("{index}.wasm"));
+        build_in_batch(&batch, &wasi_build(&source, "2", &module), &entry.id);
+        let mut run = fast_wasi_runner();
+        run.arg(&module).current_dir(modules.path());
+        let output = support::run_bounded_command(run, format!("run {}", entry.id));
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         assert!(
             output.status.success(),
-            "hew run --target wasm32-wasi failed for {}\nstdout:\n{}\nstderr:\n{}",
+            "{} failed under WASI\nstdout:\n{}\nstderr:\n{}",
             entry.id,
             stdout,
             stderr,
@@ -1241,6 +1250,38 @@ fn host_command(runtime: &Path) -> Command {
     command
 }
 
+/// The command that builds `source` as a static WASI module.
+fn wasi_build(source: &Path, level: &str, module: &Path) -> Command {
+    let mut build = support::hew_command();
+    build.args([
+        "build",
+        source.to_str().expect("source path"),
+        "--opt-level",
+        level,
+        "--target",
+        "wasm32-wasi",
+        "-o",
+        module.to_str().expect("module path"),
+    ]);
+    build
+}
+
+/// wasmtime, starting a module as fast as this platform allows.
+///
+/// Each module links its own copy of the runtime, so the engine compiles
+/// megabytes to run a few functions. Winch does that in about a quarter of
+/// Cranelift's time. The other tests keep the default compiler that users get.
+fn fast_wasi_runner() -> Command {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return support::wasmtime::run_command().expect("WASI runner");
+    }
+    // Winch's frames are larger, so deep recursion needs more engine stack to
+    // reach Hew's own limit first.
+    let mut command = support::wasmtime::run_command_with_stack(256 << 20).expect("WASI runner");
+    command.args(["-C", "compiler=winch"]);
+    command
+}
+
 /// Compile a case through `batch` as `hew build` would.
 fn build_wasi_case(
     batch: &CompilerBatch,
@@ -1250,17 +1291,7 @@ fn build_wasi_case(
     binary: &Path,
     label: &str,
 ) {
-    let mut build = support::hew_command();
-    build.args([
-        "build",
-        case.source.to_str().expect("source path"),
-        "--opt-level",
-        level,
-        "--target",
-        "wasm32-wasi",
-        "-o",
-        binary.to_str().expect("binary path"),
-    ]);
+    let mut build = wasi_build(&case.source, level, binary);
     if engine == WasiEngine::Host {
         build.arg("--link=dynamic");
     }
@@ -1313,19 +1344,7 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
         }
         let mut run = match &runtime {
             Some(runtime) => host_command(runtime),
-            // Each case links its own copy of the runtime, so the engine
-            // compiles megabytes to run a few functions. Winch does that in
-            // about a quarter of Cranelift's time. The tests outside these
-            // shards keep the default compiler that users get.
-            None if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
-                // Winch's frames are larger, so deep recursion needs more
-                // engine stack to reach Hew's own limit first.
-                let mut command =
-                    support::wasmtime::run_command_with_stack(256 << 20).expect("WASI runner");
-                command.args(["-C", "compiler=winch"]);
-                command
-            }
-            None => support::wasmtime::run_command().expect("WASI runner"),
+            None => fast_wasi_runner(),
         };
         for (key, value) in &case.env {
             run.args(["--env", &format!("{key}={value}")]);

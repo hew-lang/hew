@@ -47,6 +47,8 @@ actor Reader {
     receive fn cycle(peer: Peer, me: Reader) -> i64 {
         let items = stream.from_generator(asking_back(peer, me));
         println(f"empty {items.try_recv() == .None}");
+        // Let the peer ask this actor back, so that the read closes the cycle.
+        sleep(50ms);
         items.recv() ?? -1
     }
     receive fn probe() -> i64 {

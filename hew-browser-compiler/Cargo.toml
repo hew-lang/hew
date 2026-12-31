@@ -11,6 +11,7 @@ publish = false
 wasm-opt = ["-O1", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
 
 [dependencies]
+hew-test-runner = { path = "../hew-test-runner" }
 hew-wasm = { path = "../hew-wasm", default-features = false }
 hew-codegen-rs = { path = "../hew-codegen-rs", default-features = false, features = [
   "browser",
@@ -20,11 +21,14 @@ hew-mir = { path = "../hew-mir" }
 hew-hir = { path = "../hew-hir" }
 hew-analysis = { path = "../hew-analysis" }
 hew-types = { path = "../hew-types" }
+hew-codec = { path = "../hew-codec" }
+serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "0.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

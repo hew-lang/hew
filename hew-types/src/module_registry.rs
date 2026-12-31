@@ -62,11 +62,20 @@ struct ProgramModuleState {
     drop_funcs: HashMap<String, String>,
 }
 
+/// The std module that a source belongs to, as far as this check has asked.
+#[derive(Debug, Clone, Default)]
+enum StdOwner {
+    #[default]
+    Unasked,
+    NotStd,
+    Module(ModulePath),
+}
+
 /// Source ownership within one check. A package anchor does not establish a
 /// std module identity. The latter also requires the resolver's source proof.
 #[derive(Debug, Clone, Default)]
 struct SourceOwner {
-    std_module: Option<ModulePath>,
+    std_module: StdOwner,
     package: Option<ModuleAnchor>,
 }
 
@@ -921,20 +930,26 @@ impl ModuleRegistry {
     /// Resolve each graph source once, before minting module identities.
     pub(crate) fn admit_module_sources(&mut self, paths: &[PathBuf]) {
         for path in paths {
-            if let Some(owner) = self.stdlib_owner(path) {
-                self.source_owners
-                    .entry(path.clone())
-                    .or_default()
-                    .std_module = Some(owner);
-            }
+            let owner = self.stdlib_owner(path);
+            self.source_owners
+                .entry(path.clone())
+                .or_default()
+                .std_module = owner.map_or(StdOwner::NotStd, StdOwner::Module);
         }
     }
 
     pub(crate) fn stdlib_owner(&self, path: &std::path::Path) -> Option<ModulePath> {
-        self.source_owners
+        match self
+            .source_owners
             .get(path)
-            .and_then(|owner| owner.std_module.clone())
-            .or_else(|| stdlib_owner(path, &self.search_paths, self.input_provider.as_deref()))
+            .map(|source| &source.std_module)
+        {
+            Some(StdOwner::Module(owner)) => Some(owner.clone()),
+            Some(StdOwner::NotStd) => None,
+            Some(StdOwner::Unasked) | None => {
+                stdlib_owner(path, &self.search_paths, self.input_provider.as_deref())
+            }
+        }
     }
 
     /// Imports revisit every module's package. Keep successful answers for
@@ -960,14 +975,15 @@ impl ModuleRegistry {
     }
 
     pub(crate) fn is_std_source(&self, path: &std::path::Path, owner: &str) -> bool {
-        // Another spelling can also select this source through a symlink.
-        if self
+        match self
             .source_owners
             .get(path)
-            .and_then(|source| source.std_module.as_ref())
-            .is_some_and(|id| id.dotted() == owner)
+            .map(|source| &source.std_module)
         {
-            return true;
+            Some(StdOwner::NotStd) => return false,
+            Some(StdOwner::Module(id)) if id.dotted() == owner => return true,
+            // Another spelling can also select this source through a symlink.
+            _ => {}
         }
         if let Some(documents) = self
             .input_provider

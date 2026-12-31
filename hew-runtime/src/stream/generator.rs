@@ -35,10 +35,11 @@ impl GeneratorStream {
         if self.progress == Progress::Yielded {
             return 1;
         }
-        let trying = parent.is_null();
-        let parent = if trying {
-            // A `try_recv` runs the body as its reader would, but the stream
-            // takes the wake that the reader does not wait for.
+        let tries = parent.is_null();
+        let parent = if tries {
+            // A `try_recv` runs the body as its reader would, under the reader's
+            // deadline and cancellation, but the stream takes the wake that the
+            // reader does not wait for.
             let reader = crate::actor_native::ensure_direct_actor_invocation();
             // SAFETY: the exclusive stream loan retains this polling
             // invocation, and a published reader is live while its code runs.
@@ -50,6 +51,11 @@ impl GeneratorStream {
                 }
                 (*self.polling).execution_mut().request_deadline =
                     crate::request_deadline::RequestDeadline::current();
+                coro_state::rebind_reader(
+                    self.polling,
+                    crate::turn_poll::running_token(),
+                    crate::turn_poll::cleanup_level(),
+                );
             };
             self.polling
         } else {
@@ -59,10 +65,14 @@ impl GeneratorStream {
         // that wait must not count as the reader's.
         // SAFETY: the polling invocation is live, and the collection ends with
         // this call.
-        let _collecting = trying.then(|| unsafe { Alternatives::begin(parent) });
+        let _collecting = tries.then(|| unsafe { Alternatives::begin(parent) });
         // SAFETY: the unique Stream loan retains the generator and polling parent.
         let status =
             unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
+        if tries {
+            // SAFETY: as above; the poll is over, whether or not the body is.
+            unsafe { coro_state::leave_reader(self.polling) };
+        }
         if status == CoroStatus::Yielded as i32 {
             self.progress = Progress::Yielded;
             1

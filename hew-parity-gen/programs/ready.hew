@@ -1,0 +1,25 @@
+import std.stream;
+
+fn main() {
+    let (a, first): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(2).expect("first");
+    let (b, second): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(2).expect("second");
+    a.send(7).expect("ready");
+    b.send(9).expect("ready");
+    for _ in 0..2 {
+        let choice = select {
+            x from first.recv() => x.expect("first"),
+            y from second.recv() => y.expect("second"),
+            after 2ms => 0,
+        };
+        println(choice);
+    }
+    select {
+        _ from first.recv() => panic("early"),
+        after 2ms => println("timer"),
+    };
+    b.send(11).expect("buffered");
+    first.close();
+    second.close();
+    a.close();
+    b.close();
+}

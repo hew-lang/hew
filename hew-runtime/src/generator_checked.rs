@@ -509,6 +509,8 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
         // SAFETY: execution returned; publication precedes this status read.
         let status = unsafe { hew_coro_state_status(generator.state) };
         if status == CoroStatus::Yielded as i32 {
+            // SAFETY: the producer suspended, and this owner holds it.
+            unsafe { crate::coro_state::leave_reader(generator.state) };
             generator.initialized = Some(generator.yielded);
         } else if status == CoroStatus::Complete as i32 {
             generator.initialized = Some(generator.returned);

@@ -167,6 +167,49 @@ fn cancellation_inheritance() {
     });
 }
 
+/// A generator's token moves from an earlier reader to its next one while both
+/// are cancelled and a task below it subscribes. The task hears the new
+/// reader's request, and not the old one's once the move is done.
+fn cancellation_move() {
+    let model = crate::loom_model(Some(2));
+    model.check(|| unsafe {
+        use crate::cancel_token::*;
+        let former = hew_cancel_token_new_child(std::ptr::null_mut());
+        let reader = hew_cancel_token_new_child(std::ptr::null_mut());
+        let moved = hew_cancel_token_new_child(former);
+        let leaf = hew_cancel_token_new_child(moved);
+        let trace = Trace::new(true);
+        trace.gate.begin();
+        let observer = hew_cancel_observe(leaf, &descriptor(&trace));
+        let address = former as usize;
+        let old = thread::spawn(move || hew_cancel_token_cancel(address as *mut _, 11));
+        let address = reader as usize;
+        let new = thread::spawn(move || hew_cancel_token_cancel(address as *mut _, 22));
+        hew_cancel_token_move(moved, reader);
+        old.join().unwrap();
+        new.join().unwrap();
+        assert!(
+            trace.wakes.load(Ordering::SeqCst) >= 1,
+            "protocol: a moved token missed its new ancestor's cancellation"
+        );
+        assert_eq!(
+            cancel_token_reason(leaf),
+            22,
+            "protocol: a moved token kept its former ancestor's cancellation"
+        );
+        hew_cancel_unobserve(observer);
+        hew_cancel_token_release(leaf);
+        hew_cancel_token_release(moved);
+        hew_cancel_token_release(reader);
+        hew_cancel_token_release(former);
+        assert_eq!(
+            Arc::strong_count(&trace),
+            1,
+            "protocol: detached subscription retained its target"
+        );
+    });
+}
+
 struct Cleanup {
     registration: *mut crate::await_cancel::HewAwaitCancel,
     trace: Arc<Trace>,
@@ -384,6 +427,7 @@ pub(crate) fn models() -> Vec<Model<'static>> {
         models::model("cancellation_delivery", || cancellation_delivery(false)),
         models::model("cancellation_delivery", || cancellation_delivery(true)),
         models::model("cancellation_delivery", cancellation_inheritance),
+        models::model("cancellation_delivery", cancellation_move),
         models::model("await_race", || await_race(0)),
         models::model("await_race", || await_race(1)),
         models::model("await_race", || await_race(2)),

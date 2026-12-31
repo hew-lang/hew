@@ -5,7 +5,9 @@
 #[cfg(test)]
 use super::runner::TestFailureKind;
 use super::runner::{TestEvent, TestOutcome, TestSummary};
+use serde_json::{json, Value};
 use std::io::Write as _;
+use std::path::Path;
 
 /// Output format for test results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,8 +25,6 @@ struct Colors {
     green: &'static str,
     red: &'static str,
     yellow: &'static str,
-    #[cfg(test)]
-    bold: &'static str,
     reset: &'static str,
 }
 
@@ -32,8 +32,6 @@ const COLORS: Colors = Colors {
     green: "\x1b[32m",
     red: "\x1b[31m",
     yellow: "\x1b[33m",
-    #[cfg(test)]
-    bold: "\x1b[1m",
     reset: "\x1b[0m",
 };
 
@@ -41,10 +39,101 @@ const NO_COLORS: Colors = Colors {
     green: "",
     red: "",
     yellow: "",
-    #[cfg(test)]
-    bold: "",
     reset: "",
 };
+
+pub fn discovered(
+    identity: &str,
+    selector: &str,
+    ignored: bool,
+    ignore_reason: Option<&str>,
+) -> Value {
+    json!({ "event": "test_discovered", "identity": identity, "selector": selector, "ignored": ignored, "ignore_reason": ignore_reason })
+}
+
+pub fn started(tests: usize) -> Value {
+    json!({ "event": "run_started", "tests": tests })
+}
+
+pub fn compiled(file: &str, tests: &[String], diagnostics: Option<&str>) -> Value {
+    json!({ "event": "file_compiled", "file": file, "tests": tests, "ok": diagnostics.is_none(), "diagnostics": diagnostics })
+}
+
+pub fn test_started(test: &super::TestCase, root: &Path) -> Value {
+    json!({ "event": "test_started", "identity": super::test_identity(test, root), "selector": super::test_selector(test) })
+}
+
+pub fn run_finished(summary: &TestSummary) -> Value {
+    json!({"event":"run_finished","passed":summary.passed,"failed":summary.failed,"ignored":summary.ignored})
+}
+
+pub fn error(message: &str) -> Value {
+    json!({"event":"error","message":message})
+}
+
+pub fn heading(tests: usize) -> String {
+    let noun = if tests == 1 { "test" } else { "tests" };
+    format!("hew test ({tests} {noun})\n")
+}
+
+pub fn finished(result: &super::runner::TestResult, root: &std::path::Path) -> serde_json::Value {
+    let (outcome, kind, message) = match &result.outcome {
+        TestOutcome::Passed => ("passed", None, None),
+        TestOutcome::Ignored(_) => ("ignored", None, None),
+        TestOutcome::Failed(failure) => (
+            "failed",
+            Some(failure.kind.as_str()),
+            Some(failure.message.as_str()),
+        ),
+    };
+    let reason = match &result.outcome {
+        TestOutcome::Ignored(reason) => Some(reason.as_str()),
+        _ => None,
+    };
+    json!({ "event": "test_finished", "identity": super::test_identity(&result.test, root), "selector": super::test_selector(&result.test), "outcome": outcome, "kind": kind, "message": message, "reason": reason, "duration_ms": result.duration.as_millis(), "output": result.output, "report": result.report })
+}
+pub fn render_test(
+    result: &super::runner::TestResult,
+    root: &std::path::Path,
+    use_color: bool,
+    show_output: bool,
+) -> String {
+    let mut out = String::new();
+    let c = if use_color { &COLORS } else { &NO_COLORS };
+    let (status, detail) = match &result.outcome {
+        TestOutcome::Passed => (format!("{}ok{}", c.green, c.reset), None),
+        TestOutcome::Ignored(reason) => (
+            format!("{}skip{}", c.yellow, c.reset),
+            Some(reason.as_str()),
+        ),
+        TestOutcome::Failed(failure) => (
+            format!("{}FAIL{}", c.red, c.reset),
+            Some(failure.message.as_str()),
+        ),
+    };
+    let elapsed = if result.duration.as_millis() > 100 {
+        format!("  {} ms", result.duration.as_millis())
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{status}  {}{elapsed}",
+        super::test_identity(&result.test, root)
+    );
+    if let Some(detail) = detail.filter(|_| matches!(&result.outcome, TestOutcome::Failed(_))) {
+        let _ = writeln!(out, "{detail}");
+        let output = output_beyond_failure(&result.output, detail);
+        if !output.trim().is_empty() {
+            let _ = write!(out, "output:\n{output}");
+        }
+    } else if let TestOutcome::Ignored(reason) = &result.outcome {
+        let _ = writeln!(out, "  {reason}");
+    } else if show_output && !result.output.is_empty() {
+        let _ = write!(out, "output:\n{}", result.output);
+    }
+    out
+}
 
 /// Format and output test results in the specified format.
 pub fn output_results(
@@ -55,16 +144,7 @@ pub fn output_results(
 ) {
     let rendered = match format {
         OutputFormat::Text => render_stream_summary(summary, use_color, invocation_root),
-        OutputFormat::Json => {
-            serde_json::json!({
-                "event": "run_finished",
-                "passed": summary.passed,
-                "failed": summary.failed,
-                "ignored": summary.ignored,
-            })
-            .to_string()
-                + "\n"
-        }
+        OutputFormat::Json => run_finished(summary).to_string() + "\n",
         OutputFormat::Junit => render_junit(summary, invocation_root),
     };
     print!("{rendered}");
@@ -72,13 +152,9 @@ pub fn output_results(
 
 pub fn run_started(tests: usize, format: OutputFormat) {
     match format {
-        OutputFormat::Json => println!(
-            "{}",
-            serde_json::json!({ "event": "run_started", "tests": tests })
-        ),
+        OutputFormat::Json => println!("{}", started(tests)),
         OutputFormat::Text => {
-            let noun = if tests == 1 { "test" } else { "tests" };
-            println!("hew test ({tests} {noun})");
+            print!("{}", heading(tests));
         }
         OutputFormat::Junit => {}
     }
@@ -92,7 +168,6 @@ pub fn output_event(
     use_color: bool,
     show_output: bool,
 ) {
-    use serde_json::json;
     match (format, event) {
         (
             OutputFormat::Json,
@@ -102,35 +177,13 @@ pub fn output_event(
                 diagnostics,
             },
         ) => {
-            println!(
-                "{}",
-                json!({ "event": "file_compiled", "file": file, "tests": tests, "ok": diagnostics.is_none(), "diagnostics": diagnostics })
-            );
+            println!("{}", compiled(&file, &tests, diagnostics.as_deref()));
         }
         (OutputFormat::Json, TestEvent::TestStarted(test)) => {
-            println!(
-                "{}",
-                json!({ "event": "test_started", "identity": super::test_identity(&test, root), "selector": super::test_selector(&test) })
-            );
+            println!("{}", test_started(&test, root));
         }
         (OutputFormat::Json, TestEvent::TestFinished(result)) => {
-            let (outcome, kind, message) = match &result.outcome {
-                TestOutcome::Passed => ("passed", None, None),
-                TestOutcome::Ignored(_) => ("ignored", None, None),
-                TestOutcome::Failed(failure) => (
-                    "failed",
-                    Some(failure.kind.as_str()),
-                    Some(failure.message.as_str()),
-                ),
-            };
-            let reason = match &result.outcome {
-                TestOutcome::Ignored(reason) => Some(reason.as_str()),
-                _ => None,
-            };
-            println!(
-                "{}",
-                json!({ "event": "test_finished", "identity": super::test_identity(&result.test, root), "selector": super::test_selector(&result.test), "outcome": outcome, "kind": kind, "message": message, "reason": reason, "duration_ms": result.duration.as_millis(), "output": result.output, "report": result.report })
-            );
+            println!("{}", finished(&result, root));
         }
         (
             OutputFormat::Text,
@@ -143,40 +196,7 @@ pub fn output_event(
             println!("FAIL  {file} (compile)\n{message}");
         }
         (OutputFormat::Text, TestEvent::TestFinished(result)) => {
-            let c = if use_color { &COLORS } else { &NO_COLORS };
-            let (status, detail) = match &result.outcome {
-                TestOutcome::Passed => (format!("{}ok{}", c.green, c.reset), None),
-                TestOutcome::Ignored(reason) => (
-                    format!("{}skip{}", c.yellow, c.reset),
-                    Some(reason.as_str()),
-                ),
-                TestOutcome::Failed(failure) => (
-                    format!("{}FAIL{}", c.red, c.reset),
-                    Some(failure.message.as_str()),
-                ),
-            };
-            let elapsed = if result.duration.as_millis() > 100 {
-                format!("  {} ms", result.duration.as_millis())
-            } else {
-                String::new()
-            };
-            println!(
-                "{status}  {}{elapsed}",
-                super::test_identity(&result.test, root)
-            );
-            if let Some(detail) =
-                detail.filter(|_| matches!(&result.outcome, TestOutcome::Failed(_)))
-            {
-                println!("{detail}");
-                let output = output_beyond_failure(&result.output, detail);
-                if !output.trim().is_empty() {
-                    print!("output:\n{output}");
-                }
-            } else if let TestOutcome::Ignored(reason) = &result.outcome {
-                println!("  {reason}");
-            } else if show_output && !result.output.is_empty() {
-                print!("output:\n{}", result.output);
-            }
+            print!("{}", render_test(&result, root, use_color, show_output));
         }
         _ => {}
     }
@@ -204,7 +224,11 @@ fn output_beyond_failure(output: &str, detail: &str) -> String {
         .collect()
 }
 
-fn render_stream_summary(summary: &TestSummary, use_color: bool, root: &std::path::Path) -> String {
+pub fn render_stream_summary(
+    summary: &TestSummary,
+    use_color: bool,
+    root: &std::path::Path,
+) -> String {
     let c = if use_color { &COLORS } else { &NO_COLORS };
     let mut out = String::new();
     let result_word = if summary.failed > 0 {
@@ -250,87 +274,6 @@ fn render_stream_summary(summary: &TestSummary, use_color: bool, root: &std::pat
 }
 
 use std::fmt::Write as _;
-
-/// Render test results as coloured text.
-#[must_use]
-#[cfg(test)]
-pub fn render_results(summary: &TestSummary, use_color: bool) -> String {
-    let c = if use_color { &COLORS } else { &NO_COLORS };
-    let total = summary.results.len()
-        + summary
-            .compile_failures
-            .iter()
-            .map(|failure| failure.tests.len())
-            .sum::<usize>();
-    let mut out = String::new();
-
-    let _ = writeln!(out, "\nrunning {total} tests");
-
-    for result in &summary.results {
-        let status = match &result.outcome {
-            TestOutcome::Passed => format!("{}ok{}", c.green, c.reset),
-            TestOutcome::Failed(_) => format!("{}FAILED{}", c.red, c.reset),
-            TestOutcome::Ignored(_) => format!("{}ignored{}", c.yellow, c.reset),
-        };
-        let _ = writeln!(out, "test {} ... {status}", result.test.name);
-    }
-    for failure in &summary.compile_failures {
-        let _ = writeln!(out, "file {} ... {}FAILED{}", failure.file, c.red, c.reset);
-    }
-
-    let failures: Vec<_> = summary
-        .results
-        .iter()
-        .filter(|r| matches!(r.outcome, TestOutcome::Failed(_)))
-        .collect();
-
-    if !failures.is_empty() || !summary.compile_failures.is_empty() {
-        out.push_str("\nfailures:\n\n");
-        for failure in &summary.compile_failures {
-            let _ = writeln!(out, "---- {} (compile) ----", failure.file);
-            let _ = writeln!(out, "selected tests: {}", failure.tests.join(", "));
-            let _ = writeln!(out, "{}\n", failure.message);
-        }
-        for result in &failures {
-            let _ = writeln!(out, "---- {} ----", result.test.name);
-            if let TestOutcome::Failed(failure) = &result.outcome {
-                out.push_str(&failure.message);
-                out.push('\n');
-            }
-            if !result.output.is_empty() {
-                out.push_str("output:\n");
-                out.push_str(&result.output);
-                if !result.output.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-            out.push('\n');
-        }
-    }
-
-    let result_word = if summary.failed > 0 {
-        format!("{}{}FAILED{}", c.bold, c.red, c.reset)
-    } else {
-        format!("{}{}ok{}", c.bold, c.green, c.reset)
-    };
-
-    let _ = write!(
-        out,
-        "test result: {result_word}. {} passed; {} failed; {} ignored",
-        summary.passed, summary.failed, summary.ignored,
-    );
-    let not_run = summary
-        .compile_failures
-        .iter()
-        .map(|failure| failure.tests.len())
-        .sum::<usize>();
-    if not_run > 0 {
-        let _ = write!(out, "; {not_run} not run after file compilation failed");
-    }
-    out.push_str("\n\n");
-
-    out
-}
 
 /// Print test results as `JUnit` XML to stdout.
 ///
@@ -413,10 +356,6 @@ fn render_junit(summary: &TestSummary, invocation_root: &std::path::Path) -> Str
         )
         .unwrap();
         if let Some(level) = summary.opt_level {
-            let level = match level {
-                hew_codegen_rs::OptLevel::O0 => "0",
-                hew_codegen_rs::OptLevel::O2 => "2",
-            };
             writeln!(
                 out,
                 r#"    <properties><property name="opt-level" value="{level}"/></properties>"#
@@ -598,7 +537,7 @@ mod tests {
                     should_panic_message: None,
                     timeout_ns: None,
                     serial: false,
-                    clock: crate::test_runner::discovery::TestClock::Deterministic,
+                    clock: crate::discovery::TestClock::Deterministic,
                     doc: None,
                 },
                 outcome: TestOutcome::Passed,
@@ -612,10 +551,12 @@ mod tests {
             compile_failures: Vec::new(),
             opt_level: None,
         };
-        let rendered = render_results(&summary, false);
-        assert!(rendered.contains("running 1 tests"));
-        assert!(rendered.contains("test test_ok ... ok"));
-        assert!(rendered.contains("1 passed; 0 failed; 0 ignored"));
+        let root = Path::new("");
+        let rendered = render_test(&summary.results[0], root, false, false)
+            + &render_stream_summary(&summary, false, root);
+        assert_eq!(heading(1), "hew test (1 test)\n");
+        assert!(rendered.contains("ok  f.hew::test_ok"));
+        assert!(rendered.contains("1 passed, 0 failed, 0 ignored"));
     }
 
     #[test]
@@ -654,7 +595,7 @@ mod tests {
                     should_panic_message: None,
                     timeout_ns: None,
                     serial: false,
-                    clock: crate::test_runner::discovery::TestClock::Deterministic,
+                    clock: crate::discovery::TestClock::Deterministic,
                     doc: None,
                 },
                 outcome: TestOutcome::failed(TestFailureKind::Runtime, "assertion failed"),
@@ -668,9 +609,11 @@ mod tests {
             compile_failures: Vec::new(),
             opt_level: None,
         };
-        let rendered = render_results(&summary, false);
-        assert!(rendered.contains("test test_bad ... FAILED"));
-        assert!(rendered.contains("---- test_bad ----"));
+        let root = Path::new("");
+        let rendered = render_test(&summary.results[0], root, false, false)
+            + &render_stream_summary(&summary, false, root);
+        assert!(rendered.contains("FAIL  f.hew::test_bad"));
+        assert!(rendered.contains("failures:\n  f.hew::test_bad"));
         assert!(rendered.contains("assertion failed"));
         assert!(rendered.contains("output:\ndebug line"));
     }
@@ -696,7 +639,7 @@ mod tests {
                         should_panic_message: None,
                         timeout_ns: None,
                         serial: false,
-                        clock: crate::test_runner::discovery::TestClock::Deterministic,
+                        clock: crate::discovery::TestClock::Deterministic,
                         doc: None,
                     },
                     outcome: TestOutcome::Passed,
@@ -721,7 +664,7 @@ mod tests {
                         should_panic_message: None,
                         timeout_ns: None,
                         serial: false,
-                        clock: crate::test_runner::discovery::TestClock::Deterministic,
+                        clock: crate::discovery::TestClock::Deterministic,
                         doc: None,
                     },
                     outcome: TestOutcome::failed(TestFailureKind::Runtime, "expected 4, got 5"),
@@ -746,7 +689,7 @@ mod tests {
                         should_panic_message: None,
                         timeout_ns: None,
                         serial: false,
-                        clock: crate::test_runner::discovery::TestClock::Deterministic,
+                        clock: crate::discovery::TestClock::Deterministic,
                         doc: None,
                     },
                     outcome: TestOutcome::Ignored("ignored".to_string()),
@@ -787,7 +730,7 @@ mod tests {
                 message: "refused".into(),
                 duration: std::time::Duration::ZERO,
             }],
-            opt_level: Some(hew_codegen_rs::OptLevel::O2),
+            opt_level: Some(2),
         };
         let property = r#"<properties><property name="opt-level" value="2"/></properties>"#;
         assert!(render_junit(&summary, std::path::Path::new(".")).contains(property));

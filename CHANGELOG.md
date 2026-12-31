@@ -264,6 +264,9 @@
   ends with "program cannot finish".
 - A request to an actor that is being terminated can be answered `Dead`
   instead of with its reply when a resource's `close` runs a very long loop.
+- When thousands of dynamic children crash and are all stopped while a slow
+  `init` holds up their restarts, stopping them takes time that grows with
+  the square of their number: about 35 s for 4,000.
 - A bounded actor (`#[max_heap]`) attached to a TLS or WebSocket connection
   with `attach` traps with `HeapExceeded` if the peer sends faster than its
   handler drains the messages. For a peer you do not trust, read with

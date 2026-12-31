@@ -32,8 +32,7 @@ For native O0 and O2 we used the acceptance suite’s expectations and reran
 executions directly. Across targets we checked stdout, exit, ordered fault
 kinds and positions, and program-end reports. Thread labels, backtraces and
 log timestamps can differ. So can a program-end report on worker threads, where
-the suite itself states that timing decides what the report says. The VM now supplies each reported fault’s location,
-including actor crashes and secondary cleanup faults.
+the suite itself states that timing decides what the report says.
 
 Each eligible `tests/hew` body ran in a fresh guest. We excluded 64 real-time
 tests and one requiring generated arguments. We fixed missing imports,
@@ -41,8 +40,8 @@ fixtures, arguments and clock selection in the comparison.
 
 Seeds 930000 through 934999 produced 4,975 distinct programs. Each ran on
 native O2 and both WASI paths against predicted output and failures. The
-first 500 and all 147 probes also ran on native O0, Wasmtime 47.0.2 and the
-sandbox VM. They exercise numeric limits and conversions, ownership,
+first 500 and all 147 probes also ran on native O0 and Wasmtime 47.0.2.
+They exercise numeric limits and conversions, ownership,
 cancellation, scheduling, supervision, dispatch and large frames.
 
 ## What differed

@@ -4,7 +4,7 @@ intent = "An empty impl uses the type's own methods, over a trait default too, a
 source = "cases/trait-own-methods-and-defaults.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "18\n105\n72\n107\n"

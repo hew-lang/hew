@@ -1,7 +1,7 @@
 [[case]]
 id = "bool-bitwise"
 intent = "`&`, `|` and `^` on bool yield the logical truth tables and always evaluate both operands, while `&&` and `||` still short-circuit; compound forms agree."
-source = "../../examples/sandbox-graduation/bool_bitwise.hew"
+source = "cases/bool-bitwise.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 

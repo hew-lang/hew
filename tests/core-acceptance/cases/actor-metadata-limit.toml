@@ -4,7 +4,7 @@ intent = "Metadata over the encoded budget traps observably at binding, even wit
 source = "cases/actor-metadata-limit.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.env]
 HEW_ACTOR_LEAK_CHECK = "1"

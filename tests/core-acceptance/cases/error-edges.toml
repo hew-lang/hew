@@ -1,7 +1,7 @@
 [[case]]
 id = "error-edges"
 intent = "`?` and `return error` keep the same error, apply each declared `From` and erase into `dyn Error` at both edges; the caller's match reaches the right arm and a `handle` drops the error it recovers from."
-source = "../../examples/sandbox-graduation/error_edges.hew"
+source = "cases/error-edges.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 

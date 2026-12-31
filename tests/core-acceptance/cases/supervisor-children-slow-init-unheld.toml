@@ -4,7 +4,7 @@ intent = "While one set member's init waits, a start in another set, a start in 
 source = "cases/supervisor-children-slow-init-unheld.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4, 8]
 
 [case.expected]

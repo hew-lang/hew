@@ -4,7 +4,7 @@ intent = "A set member that ends on its first turn still reports its start: no s
 source = "cases/supervisor-children-quick-member.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

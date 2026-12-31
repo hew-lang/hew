@@ -1,7 +1,7 @@
 [[case]]
 id = "task-select-handles"
 intent = "Select observes an existing task and nested calls, joins background work and propagates an awaited ordinary error."
-source = "../../examples/sandbox-graduation/task_select.hew"
+source = "cases/task-select-handles.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 

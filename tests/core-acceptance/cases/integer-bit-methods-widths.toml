@@ -1,7 +1,7 @@
 [[case]]
 id = "integer-bit-methods-widths"
-intent = "Integer bit methods and wrapping, saturating and checked arithmetic work at the receiver's own width; the sandbox parity case runs the same program on the VM."
-source = "../../examples/sandbox-graduation/integer_bit_methods.hew"
+intent = "Integer bit methods and wrapping, saturating and checked arithmetic work at the receiver's own width."
+source = "cases/integer-bit-methods-widths.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 

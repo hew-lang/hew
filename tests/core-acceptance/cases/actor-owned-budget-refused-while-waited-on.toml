@@ -4,7 +4,7 @@ intent = "A caller refused by the budget of an actor that waits on it hears of t
 source = "cases/actor-owned-budget-refused-while-waited-on.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 
 [case.expected]

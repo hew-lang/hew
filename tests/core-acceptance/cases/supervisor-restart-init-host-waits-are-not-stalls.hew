@@ -3,7 +3,7 @@
 // a socket, and a call to an actor that is itself in a blocking foreign
 // call. Each restart finishes, both while main waits for it and after main
 // has returned. std.net is native-only (the `tcp-networking` row of
-// wasm-capability-manifest.toml), so this case has no WASI or VM rows.
+// wasm-capability-manifest.toml), so this case has no WASI row.
 import std.fs;
 import std.net;
 import std.os;

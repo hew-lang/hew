@@ -4,7 +4,7 @@ intent = "An exclusive stream producer retains live state across yield, gate wai
 source = "cases/actor-stream-live-state.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo,seed=0"
 
 [case.expected]

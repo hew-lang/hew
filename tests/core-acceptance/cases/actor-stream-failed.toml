@@ -4,7 +4,7 @@ intent = "A failing actor stream wraps yields in Ok, returns one Failed item for
 source = "cases/actor-stream-failed.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

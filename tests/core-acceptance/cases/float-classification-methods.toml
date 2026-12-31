@@ -1,7 +1,7 @@
 [[case]]
 id = "float-classification-methods"
-intent = "The f64 classification and bit methods read the IEEE representation, and the std.encoding.binary f32 fields carry infinity; the sandbox parity case runs the same program on the VM."
-source = "../../examples/sandbox-graduation/float_classification.hew"
+intent = "The f64 classification and bit methods read the IEEE representation, and the std.encoding.binary f32 fields carry infinity."
+source = "cases/float-classification-methods.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 

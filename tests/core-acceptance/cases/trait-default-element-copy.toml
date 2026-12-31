@@ -4,7 +4,7 @@ intent = "Trait defaults copy collections of Self, a trait parameter or an assoc
 source = "cases/trait-default-element-copy.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "2\n2\n2\n32\n1\n45\n3\n2\n1\n2\n3\n"

@@ -4,7 +4,7 @@ intent = "With zero waiters, bare calls close refused payloads and report Full. 
 source = "cases/mailbox-zero.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 deterministic = "schedule=fifo"
 

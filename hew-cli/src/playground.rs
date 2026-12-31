@@ -253,7 +253,7 @@ fn verify_entry(entry: &ManifestEntry, manifest_dir: &Path, timeout: Duration) -
     };
 
     // Stdout must match the `.expected` file byte for byte, as it does for
-    // the core-acceptance and sandbox runs of the same pair.
+    // the core-acceptance run of the same pair.
     if actual == expected {
         EntryOutcome::Verified(VerifyOutcome::Pass)
     } else {

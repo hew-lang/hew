@@ -1,10 +1,10 @@
 [[case]]
 id = "actor-owned-budget-encoding-json-shared"
-intent = "Shared copy-on-write JSON handles match logical per-handle max_heap limits to the byte across native, WASI, and VM, preserve isolation on edit, and trap self-nesting DAGs at push."
+intent = "Shared copy-on-write JSON handles match logical per-handle max_heap limits to the byte across native and WASI, preserve isolation on edit, and trap self-nesting DAGs at push."
 source = "cases/actor-owned-budget-encoding-json-shared.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

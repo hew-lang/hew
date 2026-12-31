@@ -4,7 +4,7 @@ intent = "A copy under construction counts its storage, its finished elements an
 source = "cases/clone-heap-counted.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

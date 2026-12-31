@@ -4,7 +4,7 @@ intent = "Two actors independently mutate copies of a shared trait object and re
 source = "cases/dyn-shared-actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "82\n40\n42\n"

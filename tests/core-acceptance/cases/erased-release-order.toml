@@ -4,7 +4,7 @@ intent = "The parts of a dyn value, closure or indirect enum close in the normat
 source = "cases/erased-release-order.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 120
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

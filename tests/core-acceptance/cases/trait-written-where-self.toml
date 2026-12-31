@@ -4,7 +4,7 @@ intent = "A trait method with `where Self: ..` that the impl writes runs on rece
 source = "cases/trait-written-where-self.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "2\n6\n15\nrows 7\n41\n"

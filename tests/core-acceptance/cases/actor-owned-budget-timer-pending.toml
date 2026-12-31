@@ -3,7 +3,7 @@ id = "actor-owned-budget-timer-pending"
 intent = "A 64 KiB bounded actor that re-arms hour-long timers carrying 1 KiB strings runs every round when it cancels each, and traps alone within 64 rounds when it keeps them pending, alike on every engine."
 source = "cases/actor-owned-budget-timer-pending.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 60
 
 [case.env]

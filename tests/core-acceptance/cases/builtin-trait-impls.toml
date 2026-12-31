@@ -4,7 +4,7 @@ intent = "A trait implemented for a built-in type dispatches its methods and def
 source = "cases/builtin-trait-impls.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "79\n<7>\n<7>\n<7>\ntrue\n<1>\n<1>\n<3>\n<3>\n<4>\n<5>\n<6>\n<2>\n<1>\n"

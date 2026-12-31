@@ -1,10 +1,10 @@
 [[case]]
 id = "one-char-ascii-strings"
-intent = "Runtime-produced single-byte ASCII strings share immortal storage across native and VM, detach cleanly on append/push, cross actors safely, and match max_heap accounting to the byte."
+intent = "Runtime-produced single-byte ASCII strings share immortal storage across native and WASI, detach cleanly on append/push, cross actors safely, and match max_heap accounting to the byte."
 source = "cases/one-char-ascii-strings.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

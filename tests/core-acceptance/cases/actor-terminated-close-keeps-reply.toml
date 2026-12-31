@@ -4,7 +4,7 @@ intent = "A termination doesn't end a handler through the safepoints of its clos
 source = "cases/actor-terminated-close-keeps-reply.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2]
 vm_step_budget = 20_000_000
 

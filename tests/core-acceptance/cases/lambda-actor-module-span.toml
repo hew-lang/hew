@@ -4,7 +4,7 @@ intent = "Lambda actors at the same span in two modules, inside functions of the
 source = "fixtures/lambda-actor-module-span/main.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "ALPHA 1 a\nBETA_ 1 b\n"

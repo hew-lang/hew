@@ -24,9 +24,6 @@ ffi-native-link = { max-threads = 1 }
 real-timing = { max-threads = 1 }
 
 [profile.default]
-# The integration tests of hew-wasm need the Node VM, and run under the
-# provisioned `make playground-check` and `make sandbox-parity`.
-default-filter = "not (package(hew-wasm) - kind(lib))"
 # Global concurrency cap: defaults to all available cores (num-cpus), which is
 # fine for pure in-process tests.  The subprocess-intensive group above provides
 # the finer-grained cap for tests that spawn child processes.
@@ -84,9 +81,6 @@ threads-required = "num-test-threads"
 # no such suite exists in this repository, so the exclusion covered nothing.
 # The binary now runs in CI, throttled into the subprocess-intensive group by
 # the override below because each of its tests spawns the full hew binary.
-# The integration tests of hew-wasm need the Node VM, and run under the
-# provisioned `make playground-check` and `make sandbox-parity`.
-default-filter = "not (package(hew-wasm) - kind(lib))"
 # Defense-in-depth for tests that bypass the bounded exec helper: nextest kills
 # tests after 3 × 100 s = 300 s without status updates/output.
 slow-timeout = { period = "100s", terminate-after = 3 }
@@ -288,9 +282,3 @@ slow-timeout = { period = "100s", terminate-after = 3 }
 
 [profile.ci-focused.junit]
 path = "junit.xml"
-
-[profile.browser]
-# `make sandbox-parity` and `make playground-check` run hew-wasm on its own.
-default-filter = "all()"
-# A shard of the parity programs compiles and runs a hundred of them in turn.
-slow-timeout = { period = "120s", terminate-after = 10 }

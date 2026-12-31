@@ -5,7 +5,7 @@ source = "cases/actor-call-queued-behind-crash.hew"
 suites = ["acceptance", "safety"]
 not_starved = "Its call gets a fifth of a second to join a queue, and no event says when it has."
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

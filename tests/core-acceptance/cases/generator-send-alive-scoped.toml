@@ -4,7 +4,7 @@ intent = "A generator that ends the scope of a value that is not Send before eac
 source = "cases/generator-send-alive-scoped.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 [case.expected]
 stdout = "loop_store 3 3 3\nbranch_store 1 1 1\nbranch_move 1 1 1\nmatch_move 1 1 1\nearly_return 1 1 1\noperand_temp 4 4 4\nnested_call_temp 4 4 4\ncoalesce_temp 3 3 3\nmatch_temp 3 3 3\nyield_temp 3 3 3\ndefer_owner 1 1 1\nclosure_owner 1 1 1\ndyn_owner 1 1 1\npattern_binding 1 1 1\nloop_cursor 1 1 1\nyielded 5\n"
 exit = 0

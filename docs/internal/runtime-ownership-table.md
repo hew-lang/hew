@@ -63,7 +63,7 @@ admission rules.
 
 A runtime export, a checker declaration or an inventory row is not an
 execution test. Native support requires the source program to pass through the
-active compiler and run with the expected behaviour. Sandbox parity requires
+active compiler and run with the expected behaviour. Browser parity requires
 its own successful execution.
 
 ## Refresh and verification

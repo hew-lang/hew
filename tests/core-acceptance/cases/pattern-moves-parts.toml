@@ -4,7 +4,7 @@ intent = "A pattern moves the parts it binds out of a variable nothing reads the
 source = "cases/pattern-moves-parts.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

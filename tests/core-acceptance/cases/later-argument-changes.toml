@@ -4,7 +4,7 @@ intent = "A later argument that changes an earlier argument's variable by any ro
 source = "cases/later-argument-changes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

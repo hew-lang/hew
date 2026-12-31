@@ -4,7 +4,7 @@ intent = "A deferred block that copies a value runs its Clone to the end after a
 source = "cases/clone-loops-in-defer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

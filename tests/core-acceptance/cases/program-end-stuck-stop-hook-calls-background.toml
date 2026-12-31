@@ -4,7 +4,7 @@ intent = "A stuck supervisor stop that main waits for is reported and recovered,
 source = "cases/program-end-stuck-stop-hook-calls-background.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "An associated type bounded by `Ord` orders its values inside a trait d
 source = "cases/trait-associated-ordering.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "apple < banana\n9 >= 3\n"

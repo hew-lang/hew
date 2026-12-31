@@ -4,7 +4,7 @@ intent = "A helper, a declared generator and the body behind proceed start empty
 source = "cases/actor-metadata-lexical.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.env]
 HEW_ACTOR_LEAK_CHECK = "1"

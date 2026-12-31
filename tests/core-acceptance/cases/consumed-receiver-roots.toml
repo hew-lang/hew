@@ -4,7 +4,7 @@ intent = "Actor state passed to a consume parameter or receiver gets the value i
 source = "cases/consumed-receiver-roots.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

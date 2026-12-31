@@ -1,7 +1,7 @@
 [[case]]
 id = "local_deferred_values"
 intent = "Typed deferred locals initialize on reaching branches, compose with actor initialization and owned collections, and release only acquired resources."
-source = "../../examples/sandbox-graduation/deferred_locals.hew"
+source = "cases/local_deferred_values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

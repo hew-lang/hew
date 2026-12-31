@@ -3487,7 +3487,7 @@ the structured changelog.
 - **`make sandbox-parity` harness:** Runs every parity fixture through both
   backends, diffs observable outputs, and fails closed on divergence. The
   accepted-divergence catalog lives at
-  [`docs/sandbox-vm-divergences.md`](docs/sandbox-vm-divergences.md).
+  [`docs/sandbox-vm-divergences.md`](https://github.com/hew-lang/hew/blob/v0.5.0/docs/sandbox-vm-divergences.md).
 
 ### Added — wire format doctrine
 

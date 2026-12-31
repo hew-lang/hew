@@ -73,9 +73,8 @@ impl Compiler {
     #[wasm_bindgen(constructor)]
     pub fn new(runtime: &[u8]) -> Result<Self, String> {
         let runtime = Runtime::parse(runtime)?;
-        let target = SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, browser::TRIPLE);
         let mut opts = FrontendOptions {
-            target,
+            target: SessionTarget::browser(),
             check_recovered_parse: true,
             documents: hew_compile::SourceSet::in_memory(),
             project_dir: Some("/project".into()),
@@ -90,8 +89,7 @@ impl Compiler {
     }
 
     /// Prepare the standard library and exercise the code generator before
-    /// the first Run. Editor checks use 64-bit sandbox semantics, so they
-    /// cannot prepare the compiler's 32-bit WASI library.
+    /// the first Run.
     pub fn warm_up(&self) {
         // An empty entry also lets the browser compile the lowering and
         // emission paths on first use. Discard the module without running it.

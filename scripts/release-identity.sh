@@ -42,9 +42,6 @@ if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
 fi
 [[ "${tag}" == "v${version}" ]] || fail "release tag ${tag} does not match Cargo.toml version ${version}"
 
-sandbox_version="$(json_version hew-sandbox-vm/package.json)"
-[[ "${sandbox_version}" == "${version}" ]] || fail "hew-sandbox-vm/package.json version ${sandbox_version} does not match ${version}"
-
 browser_version="$(json_version hew-browser-compiler/package.json)"
 wasm_host_version="$(json_version hew-wasm-host/package.json)"
 [[ "${browser_version}" == "${version}" ]] || fail "hew-browser-compiler/package.json version ${browser_version} does not match ${version}"

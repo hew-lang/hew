@@ -4,7 +4,7 @@ intent = "Reading a character by position gives the same value, fault or None fo
 source = "cases/string-inline-index.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """ascii=H!

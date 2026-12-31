@@ -4,7 +4,7 @@ intent = "A transient nested supervisor that gives up is restarted by its parent
 source = "cases/supervisor-nested-transient-giveup.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

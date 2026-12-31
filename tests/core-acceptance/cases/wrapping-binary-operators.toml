@@ -1,0 +1,11 @@
+[[case]]
+id = "wrapping-binary-operators"
+intent = "The wrapping operators give two's-complement 64-bit results when an operation overflows."
+source = "cases/wrapping-binary-operators.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "wadd: 13\nwsub: 7\nwmul: 30\nwmul_of: -9223372036709301616\nwadd_of: 290948384\nwsub_of: 9223372033963249500\n"
+exit = 0

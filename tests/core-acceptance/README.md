@@ -25,7 +25,7 @@ environment and harness defaults.
 
 ## Engines
 
-`engines = ["threads", "driver", "wasi", "vm"]` names every engine that runs the
+`engines = ["threads", "driver", "wasi"]` names every engine that runs the
 case; one manifest is the only list of them. Without `engines` a case runs once,
 natively, under `[case.env]` as written.
 
@@ -33,17 +33,8 @@ natively, under `[case.env]` as written.
   `workers` (one run at the default count when `workers` is absent).
 - `driver` runs it under the deterministic driver with `HEW_DETERMINISTIC` set
   to `deterministic` (the driver's default schedule when absent).
-- `wasi` and `vm` name the engines that `hew-cli/tests/wasi_run_e2e.rs` and
-  `hew-wasm/tests/sandbox_parity.rs` select from the manifests: they run the
-  case under `wasmtime` and in the sandbox VM and compare the manifest's stdout,
-  exit and `reports`. The VM test also compares the sandbox with a native run
-  under the driver row's schedule, or the first threads row's.
-  A browser VM case that requires an OPFS handle can declare
-  `capability = "directoryRoots.read"` or `"directoryRoots.write"` instead of
-  the Node `vm` engine. The parity check requires a matching browser directory run.
-  A long-running case can supply a positive `vm_step_budget` for the parity
-  runner. This bounds VM instructions separately from scheduler picks.
-  The value stays outside the guest environment and the playground settings.
+- `wasi` cases run in `hew-cli/tests/wasi_run_e2e.rs`, under `wasmtime`, which
+  compares the manifest's stdout, exit and `reports`.
   Each WASI run gets a fresh working directory. Only a case declaring
   `fixtures` receives a preopen for that directory, populated with private
   copies of the fixture files.

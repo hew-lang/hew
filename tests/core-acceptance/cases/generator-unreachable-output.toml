@@ -4,7 +4,7 @@ intent = "An endless generator never returns and a return-only generator never y
 source = "cases/generator-unreachable-output.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

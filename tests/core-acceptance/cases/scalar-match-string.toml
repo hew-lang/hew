@@ -1,0 +1,11 @@
+[[case]]
+id = "scalar-match-string"
+intent = "A match on a string takes the literal arm or the wildcard."
+source = "cases/scalar-match-string.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "1\n0\n"
+exit = 0

@@ -4,7 +4,7 @@ intent = "An actor can call the producer after reading its terminal failure, bef
 source = "cases/actor-stream-failure-release.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "Associated construction and borrowing, mutating and consuming impl met
 source = "cases/impl-method-ownership.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "2\nAPPLES\nempty\n"

@@ -2,8 +2,7 @@
 id = "example-value_tools-plan"
 intent = "A reviewed reservation commits at its original revision and emits one confirmation."
 source = "../../examples/value_tools/plan.hew"
-engines = ["threads", "wasi", "vm"]
-vm_live = true
+engines = ["threads", "wasi"]
 suites = ["acceptance"]
 timeout_seconds = 30
 

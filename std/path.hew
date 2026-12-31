@@ -369,7 +369,7 @@ pub fn normalize(p: string) -> string {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
-// The VM uses portable '/' paths. Native code supplies only the platform
+// WASI uses portable '/' paths. Native code supplies only the platform
 // separator; lexical interpretation stays here for every consumer.
 fn native_separator() -> string {
     unsafe {

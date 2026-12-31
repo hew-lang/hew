@@ -4,7 +4,7 @@ intent = "A field read or borrowing call on an indexed element runs no authored 
 source = "cases/element-field-reads.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

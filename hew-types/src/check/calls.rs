@@ -1693,7 +1693,7 @@ impl Checker {
     /// Check the resolved declaration so aliases and first-class references
     /// have the same platform support as direct calls.
     pub(super) fn report_wasm_callable_limit(&mut self, callable: crate::DefId, span: &Span) {
-        if !self.wasm_target && !self.sandbox_target {
+        if !self.wasm_target {
             return;
         }
         match self.call_target_for_callable(callable) {

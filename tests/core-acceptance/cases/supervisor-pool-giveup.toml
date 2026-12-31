@@ -4,7 +4,7 @@ intent = "A supervisor that spends its budget gives up on the crashed member, wh
 source = "cases/supervisor-pool-giveup.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "the member stays down: true\n"

@@ -2748,9 +2748,8 @@ impl FetchProgress {
 }
 
 fn validate_downloaded_registry_manifest(data: &[u8], package: &str) -> Result<(), String> {
-    let decoder = zstd::Decoder::new(std::io::Cursor::new(data))
+    let mut archive = tarball::open(data, tarball::SOURCE_LIMITS.unpacked)
         .map_err(|error| format!("cannot inspect archive manifest for `{package}`: {error}"))?;
-    let mut archive = tar::Archive::new(decoder);
     let mut manifest_text = None;
     for entry in archive
         .entries()

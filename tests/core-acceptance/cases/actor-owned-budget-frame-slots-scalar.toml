@@ -4,7 +4,7 @@ intent = "A handler taking an i64 parameter runs at the same max_heap edge on ev
 source = "cases/actor-owned-budget-frame-slots-scalar.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

@@ -1,0 +1,11 @@
+[[case]]
+id = "seeded-random"
+intent = "A seeded generator yields the same sequence on every target."
+source = "cases/seeded-random.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "17\n72\n97\n8\n32\n"
+exit = 0

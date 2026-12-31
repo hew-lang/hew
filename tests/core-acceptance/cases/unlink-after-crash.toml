@@ -4,7 +4,7 @@ intent = "Once unlink returns, that link cannot crash or notify the caller: afte
 source = "cases/unlink-after-crash.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 
 [case.expected]

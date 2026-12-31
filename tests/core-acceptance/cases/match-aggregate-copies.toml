@@ -4,7 +4,7 @@ intent = "A record or tuple match copies each part once, for the arm that binds 
 source = "cases/match-aggregate-copies.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

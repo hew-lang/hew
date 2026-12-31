@@ -4,7 +4,7 @@ intent = "After one explicit abandonment, termination releases the remaining loc
 source = "cases/linear-abandon-action-cancelled.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "rollback 1\nrollback 2\nrollback 3\nerr Dead: the destination actor is gone and will not come back\nend\n"

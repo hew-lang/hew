@@ -22,8 +22,6 @@ pub struct BuiltinMonomorphicEnum {
     pub variants: &'static [BuiltinMonomorphicEnumVariant],
     /// Variant names in `.hew` declaration order.
     pub variant_names: &'static [&'static str],
-    /// Whether sandbox bytecode should suppress an otherwise unused descriptor.
-    pub suppress_from_sandbox_emit: bool,
 }
 
 /// One variant of a monomorphic builtin enum.
@@ -212,7 +210,6 @@ mod tests {
                 canonical_name: "std.left.Collision",
                 variants: VARIANTS,
                 variant_names: VARIANT_NAMES,
-                suppress_from_sandbox_emit: false,
             },
             BuiltinMonomorphicEnum {
                 owner: "std.right",
@@ -220,7 +217,6 @@ mod tests {
                 canonical_name: "std.right.Collision",
                 variants: VARIANTS,
                 variant_names: VARIANT_NAMES,
-                suppress_from_sandbox_emit: false,
             },
         ];
         assert!(unique_monomorphic_builtin_enum(&facts, "Collision").is_none());

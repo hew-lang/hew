@@ -4,7 +4,7 @@ intent = "A generic record keeps a closure in its field with its captures, and a
 source = "cases/closure-generic-record-field.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "2\n11\n12\n13\n2\n50\n7\nend\nclose 7\n"

@@ -4,7 +4,7 @@ intent = "Clearing shared vectors, maps and sets reserves only empty storage and
 source = "cases/actor-owned-budget-clear.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [1, 2]
 
 [case.expected]

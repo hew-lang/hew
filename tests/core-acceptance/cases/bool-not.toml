@@ -1,0 +1,11 @@
+[[case]]
+id = "bool-not"
+intent = "Logical not on literals, bindings and conditions."
+source = "cases/bool-not.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "false\ntrue\ncondition\n"
+exit = 0

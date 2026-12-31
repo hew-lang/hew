@@ -4,7 +4,7 @@ intent = "A copy that is refused closes nothing twice and keeps the collection i
 source = "cases/clone-panic-owners.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

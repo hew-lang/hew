@@ -4,7 +4,7 @@ intent = "A stop held for a role that a group restart brings back applies once t
 source = "cases/supervisor-held-stop-waits-for-the-group.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

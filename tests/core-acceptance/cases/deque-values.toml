@@ -4,7 +4,7 @@ intent = "A `Deque` is a value: a copy is independent, pops alternate between th
 source = "cases/deque-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "1 5 2 4 3 \n5 Some(1) Some(5) None\ntrue\nserving 0\nclosed 0\n2\n1\n3\n6\n9\n12\nclosed 1\nclosed 2\n"

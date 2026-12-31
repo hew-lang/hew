@@ -35,18 +35,19 @@ impl GeneratorStream {
         if self.progress == Progress::Yielded {
             return 1;
         }
-        // A `try_recv` goes on without the wait it leaves behind, so that wait
-        // must not count as its caller's.
-        // SAFETY: the stream retains this invocation, and the collection ends
-        // with this call.
-        let _collecting = parent
-            .is_null()
-            .then(|| unsafe { Alternatives::begin(self.polling) });
-        let parent = if parent.is_null() {
-            // A try_recv uses the stream's private wake target but the current
-            // reader's deadline, even after transfer to another turn.
-            // SAFETY: the exclusive stream loan retains this polling invocation.
+        let trying = parent.is_null();
+        let parent = if trying {
+            // A `try_recv` runs the body as its reader would, but the stream
+            // takes the wake that the reader does not wait for.
+            let reader = crate::actor_native::ensure_direct_actor_invocation();
+            // SAFETY: the exclusive stream loan retains this polling
+            // invocation, and a published reader is live while its code runs.
             unsafe {
+                if reader.is_null() {
+                    coro_state::unbind_consumer(self.polling);
+                } else {
+                    coro_state::rebind_consumer(self.polling, reader);
+                }
                 (*self.polling).execution_mut().request_deadline =
                     crate::request_deadline::RequestDeadline::current();
             };
@@ -54,6 +55,11 @@ impl GeneratorStream {
         } else {
             parent
         };
+        // The reader goes on without the wait a `try_recv` leaves behind, so
+        // that wait must not count as the reader's.
+        // SAFETY: the polling invocation is live, and the collection ends with
+        // this call.
+        let _collecting = trying.then(|| unsafe { Alternatives::begin(parent) });
         // SAFETY: the unique Stream loan retains the generator and polling parent.
         let status =
             unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };

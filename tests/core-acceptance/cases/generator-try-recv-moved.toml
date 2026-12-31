@@ -1,0 +1,11 @@
+[[case]]
+id = "generator-try-recv-moved"
+intent = "An ask that a try_recv outside an actor leaves open takes part in a wait cycle of the actor that reads the generator next."
+source = "cases/generator-try-recv-moved.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "empty true\ncycle broken true\n"
+exit = 1

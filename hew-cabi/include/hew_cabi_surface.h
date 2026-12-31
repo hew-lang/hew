@@ -541,26 +541,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewActorWaitEdge)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_actor_wait_edge_new",
-     "{\"native\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new( *const HewCoroState, "
-     "local_handles::HewLocalPidId, i32, ) -> *mut HewActorWaitEdge\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_wait_edge_new_for_call",
-     "{\"native\": \"fn hew_actor_wait_edge_new_for_call( *const HewCoroState, "
-     "*const HewActorCall, i32, ) -> *mut HewActorWaitEdge\", "
-     "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_call( *const "
-     "HewCoroState, *const HewActorCall, i32, ) -> *mut HewActorWaitEdge\"}",
+     "{\"native\": \"fn hew_actor_wait_edge_new_for_call( *const HewActorCall, "
+     "i32, ) -> *mut HewActorWaitEdge\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_wait_edge_new_for_call( *const HewActorCall, i32, ) -> *mut "
+     "HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_wait_edge_new_for_wait",
-     "{\"native\": \"fn hew_actor_wait_edge_new_for_wait( *const HewCoroState, "
-     "*const HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\", "
+     "{\"native\": \"fn hew_actor_wait_edge_new_for_wait( *const "
+     "HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\", "
      "\"wasm32-wasip1\": \"fn hew_actor_wait_edge_new_for_wait( *const "
-     "HewCoroState, *const HewNativeActorWait, i32, ) -> *mut "
-     "HewActorWaitEdge\"}",
+     "HewNativeActorWait, i32, ) -> *mut HewActorWaitEdge\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_wait_edge_pending",

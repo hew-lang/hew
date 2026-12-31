@@ -1,0 +1,63 @@
+// A task that a `try_recv` starts in a generator belongs to the reading
+// actor's turn, like one a waiting read starts: another actor may ask the
+// reader back meanwhile, and a task that asks in a circle is reported.
+import std.stream;
+
+actor Peer {
+    receive fn ask(reader: Reader) -> i64 {
+        sleep(20ms);
+        reader.probe() handle _ { -9 }
+    }
+}
+
+gen fn slow() -> i64 {
+    let answer = fork {
+        sleep(100ms);
+        42
+    };
+    yield await answer;
+}
+
+gen fn asking_in_task(peer: Peer, reader: Reader) -> i64 {
+    let answer = fork {
+        peer.ask(reader) handle _ { -8 }
+    };
+    yield await answer;
+}
+
+actor Reader {
+    receive fn probe() -> i64 {
+        5
+    }
+    receive fn read() -> i64 {
+        let items = stream.from_generator(slow());
+        println(f"empty {items.try_recv() == .None}");
+        items.recv() ?? -1
+    }
+    receive fn cycle(peer: Peer, me: Reader) -> i64 {
+        let items = stream.from_generator(asking_in_task(peer, me));
+        println(f"empty {items.try_recv() == .None}");
+        items.recv() ?? -1
+    }
+}
+
+// Live work, so that only the cycle's own report can end the wait.
+actor Clock {
+    #[every(50ms)]
+    receive fn tick() {}
+}
+
+fn main() {
+    let _clock = spawn Clock;
+    let reader = spawn Reader;
+    let peer = spawn Peer;
+    let asked = fork {
+        peer.ask(reader) handle _ { -1 }
+    };
+    println(f"read {reader.read() handle _ { -1 }}");
+    println(f"asked {await asked}");
+    match reader.cycle(peer, reader) {
+        .Ok(value) => println(f"cycle broken {value < 0}"),
+        .Err(_) => println("cycle broken true"),
+    }
+}

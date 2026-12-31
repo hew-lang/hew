@@ -4,7 +4,7 @@
 //! edges own cancellation and drain; synchronous release is legal only after
 //! that drain (or before the lazy body has ever been invoked).
 
-use crate::actor_native::wait_graph::Alternatives;
+use crate::actor_native::wait_graph::{Alternatives, Waiter};
 use crate::callable::HewCallableValue;
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
@@ -110,6 +110,9 @@ pub struct HewCheckedGenerator {
     /// The actors its pending body waits on, when a selection or a `try_recv`
     /// polled it there.
     parked: Option<Vec<ActorIncarnation>>,
+    /// The reader its pending body last registered its waits for, or none
+    /// when a selection or a `try_recv` kept them to itself.
+    registered: Option<Waiter>,
     /// The reader deadline installed on the last poll of this generator.
     polled_deadline: crate::request_deadline::RequestDeadline,
     /// The part of the body's poll suppression that its last reader lent it.
@@ -229,6 +232,7 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         closed: false,
         release: None,
         parked: None,
+        registered: None,
         polled_deadline: crate::request_deadline::RequestDeadline::default(),
         lent_suppression: 0,
     }))
@@ -426,9 +430,13 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
         // SAFETY: output is uninitialized and this owner resumes exclusively.
         unsafe { hew_coro_state_resume_yield(generator.state) };
     }
-    // A selection or a `try_recv` that left the body waiting kept its waits to
-    // itself. A read that waits runs the body again, so that they register.
-    let unregistered = generator.parked.is_some() && !Alternatives::collecting();
+    // A body that another reader left waiting, or a selection or a `try_recv`,
+    // has no wait registered for this reader. It runs again to register them.
+    let unregistered = !Alternatives::collecting()
+        && !generator
+            .registered
+            .as_ref()
+            .is_some_and(Waiter::is_current);
     let ready = std::mem::take(&mut generator.relay.inner.lock_or_recover().0);
     if starting
         || resuming_yield
@@ -496,6 +504,7 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             unsafe { hew_cont_resume(generator.frame) };
         }
         let _installed = set_current_context(previous);
+        generator.registered = collecting.is_none().then(Waiter::current);
         generator.parked = collecting.and_then(Alternatives::end);
         // SAFETY: execution returned; publication precedes this status read.
         let status = unsafe { hew_coro_state_status(generator.state) };

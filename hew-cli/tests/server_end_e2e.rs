@@ -1071,9 +1071,8 @@ const LIBRARY_WAITS: [(&str, &str, &str, &str); 2] = [
         let listener = net.listen("127.0.0.1:0").expect("listen");
         println(f"PORT {listener.local_port()}");
         let _accepted = listener.accept().expect("accept");
-        let port = listener.local_port();
 "#,
-        r#"let _ = client.get(f"http://127.0.0.1:{port}/");"#,
+        r#"let _ = client.get("http://SILENT/");"#,
     ),
 ];
 
@@ -1112,8 +1111,11 @@ fn main() {{
 /// A wait that begins once a request took effect is cut like any other.
 #[test]
 fn a_deadline_cuts_waits_on_a_library() {
+    // A server outside the program: one inside it would refuse at the stop.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let address = silent.local_addr().expect("address").to_string();
     for (name, imports, begin, wait) in LIBRARY_WAITS {
-        let source = waiter(imports, begin, wait);
+        let source = waiter(imports, begin, &wait.replace("SILENT", &address));
         let env = [("HEW_SHUTDOWN_WITHIN", "50ms")];
         each_program(name, &source, &env, |server, mut client, context| {
             client

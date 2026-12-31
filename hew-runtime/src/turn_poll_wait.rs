@@ -490,6 +490,7 @@ fn wake_if_ended(signal: &WaitSignal) {
         crate::mailbox::mailbox_turn_cancel_pending(mailbox)
             || (!turn.is_null()
                 && crate::actor_native::turn_stop_requested(actor)
+                && crate::actor_native::runs_turn_body(actor, super::published_invocation())
                 && !crate::coro_state::cancel_requested(turn.cast()))
     };
     if unobserved {
@@ -501,7 +502,8 @@ fn wake_if_ended(signal: &WaitSignal) {
 /// waited: a stop request or a stall's turn cancellation cancels it, as at
 /// the resume of a suspended turn.
 fn observe_ends() {
-    crate::actor_native::poll_turn_stop();
+    // SAFETY: a published invocation is live while its body runs.
+    unsafe { crate::actor_native::poll_turn_stop(super::published_invocation()) };
     let Some(actor) = crate::turn_wait::turn_actor() else {
         return;
     };

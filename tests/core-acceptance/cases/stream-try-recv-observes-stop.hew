@@ -1,0 +1,42 @@
+// A `try_recv` on a stream over a generator runs the generator's body. A
+// termination of the reading turn ends a body that computes without a wait.
+import std.stream;
+
+gen fn spin(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    var sum = 0;
+    loop {
+        sum = (sum + 1) % 1000;
+    }
+}
+
+// A `try_recv` may return before the body has reached its next yield.
+fn poll(items: Stream<i64>) -> i64 {
+    loop {
+        match items.try_recv() {
+            .Some(value) => return value,
+            .None => sleep(1ms),
+        }
+    }
+}
+
+actor Tries {
+    receive fn read() -> i64 {
+        let items = stream.from_generator(spin("tries"));
+        println(f"tries: {poll(items)}");
+        terminate(self);
+        poll(items)
+    }
+}
+
+fn show(label: string, result: Result<i64, ActorError>) {
+    match result {
+        .Ok(value) => println(f"{label}: {value}"),
+        .Err(_) => println(f"{label}: no reply"),
+    }
+}
+
+fn main() {
+    show("tries", (spawn Tries).read());
+}

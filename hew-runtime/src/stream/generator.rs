@@ -34,13 +34,19 @@ impl GeneratorStream {
         if self.progress == Progress::Yielded {
             return 1;
         }
-        let parent = if parent.is_null() {
+        let tries = parent.is_null();
+        let parent = if tries {
             // A try_recv uses the stream's private wake target but the current
-            // reader's deadline, even after transfer to another turn.
+            // reader's deadline and cancellation, even after transfer to another turn.
             // SAFETY: the exclusive stream loan retains this polling invocation.
             unsafe {
-                (*self.polling).execution_mut().request_deadline =
-                    crate::request_deadline::RequestDeadline::current();
+                let polling = (*self.polling).execution_mut();
+                polling.request_deadline = crate::request_deadline::RequestDeadline::current();
+                coro_state::rebind_reader(
+                    self.polling,
+                    crate::turn_poll::running_token(),
+                    crate::turn_poll::cleanup_level(),
+                );
             };
             self.polling
         } else {
@@ -49,6 +55,10 @@ impl GeneratorStream {
         // SAFETY: the unique Stream loan retains the generator and polling parent.
         let status =
             unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
+        if tries {
+            // SAFETY: as above; the poll is over, whether or not the body is.
+            unsafe { coro_state::leave_reader(self.polling) };
+        }
         if status == CoroStatus::Yielded as i32 {
             self.progress = Progress::Yielded;
             1

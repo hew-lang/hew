@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-follows-its-reader"
+intent = "A generator's cancellation is its current reader's: an earlier reader's expired scope doesn't cut later reads or its tasks between reads, and a termination ends a turn that reads a generator an earlier turn started."
+source = "cases/generator-follows-its-reader.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "timed: 1\ntimed: 2\ntimed: 3\ntimed: closed\ntimed: 0\ncomputes: 1\ncomputes: closed\ncomputes: no reply\nwaits: 1\nwaits: closed\nwaits: no reply\n1\n2\n3\n0\nsteps: 5\nmain: closed\n"
+exit = 0

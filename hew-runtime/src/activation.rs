@@ -662,10 +662,13 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
     // than a fresh dispatch.
     if crate::coro_exec::has_live_parked_cont(a) {
         let _delivery = DeliveryGuard(a);
+        // SAFETY: this worker owns the activation and invocation borrow.
+        let in_cleanup = unsafe { crate::actor_native::resume_in_cleanup(a) };
         // Out-of-band stop, checked before the resume so a stopping actor never
         // runs more user code. The loop-top check below is not reached here.
         // SAFETY: mailbox pointer is valid for the lifetime of the actor.
         if unsafe { mailbox::mailbox_stop_requested(a.mailbox.cast::<HewMailbox>()) }
+            && !in_cleanup
             // SAFETY: this worker owns the activation and invocation borrow.
             && !unsafe { crate::actor_native::cancel_checked_turn(a) }
             && a.actor_state
@@ -1490,11 +1493,15 @@ pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
     // SAFETY: caller owns `actor`.
     let a = unsafe { &*actor };
     let mailbox = a.mailbox.cast::<HewMailbox>();
+    // Cleanup that gave way goes on at its next resume, which is due already.
+    // SAFETY: the caller owns this activation and its parked child state.
+    let in_cleanup = unsafe { crate::actor_native::yielded_in_cleanup(a) };
     // Latch check BEFORE re-parking: the stopper observed `Running` while the
     // continuation was executing.
     // SAFETY: the mailbox pointer is valid for the actor's lifetime
     // (null-tolerant).
     if unsafe { mailbox::mailbox_stop_requested(mailbox) }
+            && !in_cleanup
         // SAFETY: the caller owns this activation and its parked child state.
         && !unsafe { crate::actor_native::cancel_checked_turn(a) }
         && a.actor_state
@@ -1554,6 +1561,7 @@ pub(crate) unsafe fn settle_pending_resume(actor: *mut HewActor) {
         // this load) by waking the actor so this path runs again.
         // SAFETY: the mailbox pointer is valid for the actor's lifetime.
         if unsafe { mailbox::mailbox_stop_requested(mailbox) }
+            && !in_cleanup
         // SAFETY: the caller owns this activation and its parked child state.
         && !unsafe { crate::actor_native::cancel_checked_turn(a) }
             && a.actor_state

@@ -439,11 +439,25 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
     }
     let _ = crate::execution_context::set_current_context(previous);
     if pending {
+        // A hook's own cancellation is seen by its resume.
+        let hook_runs_on = matches!(work.releasing, Releasing::Stop | Releasing::Crash)
+            && work
+                .driver
+                .as_ref()
+                .is_some_and(|driver| !driver.active_cancelled());
         *cleanup.work.lock() = Some(work);
         actor
             .actor_state
             .store(HewActorState::Suspended as i32, Ordering::Release);
-        if crate::coro_exec::take_pending_wake(actor)
+        // A termination asked for while the hook ran, by itself or by another
+        // actor, found `Running` and woke nobody. It latches before it looks
+        // at the state, and this side publishes the state before it looks at
+        // the latch. The requeued activation cancels the hook, once.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if (crate::coro_exec::take_pending_wake(actor)
+            || (hook_runs_on
+                // SAFETY: the unfinished cleanup retains the actor and its mailbox.
+                && unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) }))
             && actor
                 .actor_state
                 .compare_exchange(

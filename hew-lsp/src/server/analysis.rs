@@ -1572,7 +1572,7 @@ pub(super) mod tests {
         let main_uri = Url::parse("file:///project/main.hew").unwrap();
         let document = analyze_document(
             &main_uri,
-            "fn main() { let xs = [|x: i64| x + 1]; let _ = xs[0..1]; }\n",
+            "fn main() { let ping = actor |n: i64| { let _ = ping(n); }; let _ = ping(1); }\n",
             &DashMap::new(),
             &[],
         );

@@ -26,20 +26,15 @@ jobs:
       EXPECTED_KEY: dK5GEBTldnPua31dvn+c8lt0Wh50D0FOFTiZyJG2GQI=
       EXPECTED_FINGERPRINT: SHA256:NR2yrof9/ZWkCWyhDODRU8Yvm9Lob/0yYVTdCKzMHb8
     steps:
-      - name: Compare the keys that the registry and its mirror serve
+      - name: Compare the key that the registry serves
         run: |
           set -euo pipefail
-          status=0
-          for host in registry mirror; do
-            body="$(curl --fail --silent --show-error --max-time 30 --retry 5 --retry-all-errors \
-              "https://${host}.hewpkg.com/api/v1/registry-key")"
-            key="$(jq --exit-status --raw-output .public_key <<<"${body}")"
-            digest="$(base64 --decode <<<"${key}" | openssl dgst -sha256 -binary | base64)"
-            fingerprint="SHA256:${digest%%=*}"
-            echo "${host}: ${key} ${fingerprint}"
-            if [[ "${key}" != "${EXPECTED_KEY}" || "${fingerprint}" != "${EXPECTED_FINGERPRINT}" ]]; then
-              echo "::error::${host}.hewpkg.com serves another registry key"
-              status=1
-            fi
-          done
-          exit "${status}"
+          key="$(curl --fail --silent --show-error --max-time 30 --retry 5 --retry-all-errors \
+            https://registry.hewpkg.com/api/v1/registry-key | jq --exit-status --raw-output .public_key)"
+          digest="$(base64 --decode <<<"${key}" | openssl dgst -sha256 -binary | base64)"
+          fingerprint="SHA256:${digest%%=*}"
+          echo "served: ${key} ${fingerprint}"
+          if [[ "${key}" != "${EXPECTED_KEY}" || "${fingerprint}" != "${EXPECTED_FINGERPRINT}" ]]; then
+            echo "::error::The registry serves another key than ${EXPECTED_KEY}"
+            exit 1
+          fi

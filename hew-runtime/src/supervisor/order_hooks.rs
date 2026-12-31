@@ -50,6 +50,9 @@ pub(crate) enum Point {
     RemoteObserved,
     /// This actor's turn is over and its worker is about to release it.
     TurnOver,
+    /// Runtime cleanup listed the live actors, for `who` 0, and is about to
+    /// release their parked turns.
+    TurnsRetiring,
 }
 
 #[derive(Debug, Default)]

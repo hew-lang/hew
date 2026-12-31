@@ -291,7 +291,10 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
 /// is pinned; `cleanup_all_actors` frees one whose last pin drops here.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn retire_parked_activations() {
-    for live in live_actors::snapshot_live_incarnations() {
+    let live = live_actors::snapshot_live_incarnations();
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(crate::supervisor::order_hooks::Point::TurnsRetiring, 0);
+    for live in live {
         if let Some(actor) = live_actors::pin_incarnation(live) {
             abandon_parked_activation(actor.actor());
         }

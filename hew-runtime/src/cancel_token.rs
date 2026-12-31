@@ -176,6 +176,53 @@ pub(crate) unsafe fn token_deadline(
     deadline
 }
 
+/// The token right above `token`, null for a root.
+///
+/// # Safety
+/// `token` is live through this call.
+pub(crate) unsafe fn token_parent(token: *const HewCancellationToken) -> *mut HewCancellationToken {
+    // SAFETY: forwarded; the parent never changes.
+    unsafe { (*token).parent }
+}
+
+/// A reference to a token, or to none.
+#[derive(Debug)]
+pub(crate) struct RetainedToken(*mut HewCancellationToken);
+
+// SAFETY: a token is shared between threads through its reference count.
+unsafe impl Send for RetainedToken {}
+
+impl RetainedToken {
+    /// # Safety
+    /// `token` is null or live through this call.
+    pub(crate) unsafe fn new(token: *mut HewCancellationToken) -> Self {
+        // SAFETY: forwarded.
+        unsafe { hew_cancel_token_retain_impl(token) };
+        Self(token)
+    }
+
+    pub(crate) fn get(&self) -> *mut HewCancellationToken {
+        self.0
+    }
+
+    /// The token, or null if it is cancelled or there is none.
+    pub(crate) fn unless_cancelled(&self) -> *mut HewCancellationToken {
+        // SAFETY: this holds a reference to a non-null token.
+        if !self.0.is_null() && unsafe { cancel_token_is_requested_raw(self.0) } {
+            std::ptr::null_mut()
+        } else {
+            self.0
+        }
+    }
+}
+
+impl Drop for RetainedToken {
+    fn drop(&mut self) {
+        // SAFETY: this holds the reference that it took.
+        unsafe { hew_cancel_token_release_impl(self.0) };
+    }
+}
+
 /// Whether `token` is `ancestor` or below it, so that a request on `ancestor`
 /// reaches it.
 ///

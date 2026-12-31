@@ -59,6 +59,16 @@
 
 ### Fixed
 
+- A generator that waits at a `yield` follows the cancellation of whoever reads
+  it next. One first read inside a `scope within` failed with a deadline fault
+  at every read after that scope's time had run out, also outside the scope.
+  `terminate` also couldn't end an actor whose turn computed in a generator that
+  an earlier turn had started. A generator that yields in a `scope` of its own,
+  or that forks, still belongs to the reader that started it, and a `select` or
+  `try_recv` doesn't change its reader either.
+- A generator whose body panicked, was cancelled or ran out of time is finished:
+  the next read finds no item. That read ended its program, handler or task
+  without a message, and a program ended this way exited 0.
 - A crash of a replacement in its `init` is reported with the role it was made
   for, such as `supervised as App#3/worker`, and appears in the crash list that
   `hew observe` shows. The report named the supervisor as the failed actor.

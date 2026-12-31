@@ -391,7 +391,7 @@ impl HewStream {
     ) -> Option<bool> {
         self.inner.generator().map(|generator| {
             // SAFETY: the selected source and parent are retained through this poll.
-            unsafe { generator.poll_native(parent) != 0 }
+            unsafe { generator.poll_select(parent) != 0 }
         })
     }
 }

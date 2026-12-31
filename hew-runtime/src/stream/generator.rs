@@ -30,7 +30,25 @@ pub(super) struct GeneratorStream {
 unsafe impl Send for GeneratorStream {}
 
 impl GeneratorStream {
+    /// Poll for the item that `parent` waits on, or once for a `try_recv` where
+    /// `parent` is null.
     pub(super) unsafe fn poll_native(&mut self, parent: *mut HewCoroState) -> i32 {
+        let kind = if parent.is_null() {
+            generator_checked::Poll::Try
+        } else {
+            generator_checked::Poll::Read
+        };
+        // SAFETY: forwarded.
+        unsafe { self.poll_for(parent, kind) }
+    }
+
+    /// Poll for a selection, which may give up and leave the body waiting.
+    pub(super) unsafe fn poll_select(&mut self, parent: *mut HewCoroState) -> i32 {
+        // SAFETY: forwarded.
+        unsafe { self.poll_for(parent, generator_checked::Poll::Try) }
+    }
+
+    unsafe fn poll_for(&mut self, parent: *mut HewCoroState, kind: generator_checked::Poll) -> i32 {
         if self.progress == Progress::Yielded {
             return 1;
         }
@@ -47,8 +65,7 @@ impl GeneratorStream {
             parent
         };
         // SAFETY: the unique Stream loan retains the generator and polling parent.
-        let status =
-            unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
+        let status = unsafe { generator_checked::poll(self.generator, parent, kind) };
         if status == CoroStatus::Yielded as i32 {
             self.progress = Progress::Yielded;
             1

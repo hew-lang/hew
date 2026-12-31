@@ -6,6 +6,7 @@
 
 use crate::actor_native::wait_graph::Alternatives;
 use crate::callable::HewCallableValue;
+use crate::cancel_token::RetainedToken;
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
     hew_coro_state_cancel, hew_coro_state_free, hew_coro_state_new, hew_coro_state_resume_yield,
@@ -106,6 +107,8 @@ pub struct HewCheckedGenerator {
     polled_deadline: crate::request_deadline::RequestDeadline,
     /// The part of the body's poll suppression that its last reader lent it.
     lent_suppression: u32,
+    /// The cancellation of the reader that started the body.
+    first_reader: Option<RetainedToken>,
     _code: [crate::code_owner::CodeRoot; 4],
 }
 
@@ -222,6 +225,7 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         parked: None,
         polled_deadline: crate::request_deadline::RequestDeadline::default(),
         lent_suppression: 0,
+        first_reader: None,
     }))
 }
 
@@ -320,18 +324,57 @@ pub unsafe extern "C" fn hew_managed_visit_generator(
 /// invocation state through this call. A previous yield must be taken before
 /// advancing, except that closing disposes it. Only this call drives the frame.
 #[no_mangle]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one poll advances the lazy, yielded and terminal producer states"
-)]
 pub unsafe extern "C" fn hew_checked_generator_poll(
     generator: *mut HewCheckedGenerator,
     parent: *mut HewCoroState,
     closing: bool,
 ) -> i32 {
+    let kind = if closing { Poll::Close } else { Poll::Read };
+    // SAFETY: forwarded.
+    unsafe { poll(generator, parent, kind) }
+}
+
+/// What a poll of a producer is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Poll {
+    /// Its next value, for the reader that waits on it.
+    Read,
+    /// Its next value if it is ready, for a `try_recv` or a `select`. The body
+    /// may go on waiting after this reader's scope has ended.
+    Try,
+    Close,
+}
+
+/// [`hew_checked_generator_poll`] for the given purpose.
+///
+/// # Safety
+/// As [`hew_checked_generator_poll`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "one poll advances the lazy, yielded and terminal producer states"
+)]
+pub(crate) unsafe fn poll(
+    generator: *mut HewCheckedGenerator,
+    parent: *mut HewCoroState,
+    kind: Poll,
+) -> i32 {
+    let closing = kind == Poll::Close;
     // SAFETY: the checked consumer grants exclusive access for each poll.
     let generator = unsafe { &mut *generator };
     if generator.closed {
+        return CoroStatus::Complete as i32;
+    }
+    // SAFETY: this owner retains the invocation, which is not executing.
+    let before = match unsafe { generator.state.as_ref() } {
+        Some(state) => state.status(),
+        None => CoroStatus::Pending as i32,
+    };
+    // A body that failed hands its fault to the read that met it. Later reads
+    // find a finished generator.
+    if (before == CoroStatus::Fault as i32 || before == CoroStatus::Cancelled as i32)
+        && !closing
+        && generator.fault.is_null()
+    {
         return CoroStatus::Complete as i32;
     }
     if closing && generator.state.is_null() {
@@ -351,13 +394,29 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     if waker.is_null() {
         std::process::abort();
     }
-    // SAFETY: parent retains the descriptor during this registration.
-    generator.relay.inner.lock_or_recover().1 = Some(unsafe { OwnedWaker::retain(&*waker) });
+    {
+        // SAFETY: parent retains the descriptor during this registration.
+        let waker = unsafe { &*waker };
+        let registered = &mut generator.relay.inner.lock_or_recover().1;
+        if !registered.as_ref().is_some_and(|held| held.targets(waker)) {
+            // SAFETY: as above.
+            *registered = Some(unsafe { OwnedWaker::retain(waker) });
+        }
+    }
     if generator.state.is_null() {
         let descriptor = WakeRelay::descriptor(&generator.relay);
         // SAFETY: relay and parent token stay live while state retains them.
-        generator.state =
-            unsafe { hew_coro_state_new(&raw const descriptor, hew_coro_state_token(parent)) };
+        unsafe {
+            let first = RetainedToken::new(crate::coro_state::first_reader(&*parent));
+            let reader = if kind == Poll::Try {
+                first.unless_cancelled()
+            } else {
+                crate::coro_state::reader_token(&*parent)
+            };
+            generator.state = hew_coro_state_new(&raw const descriptor, reader);
+            crate::coro_state::set_first_reader(generator.state, first.get());
+            generator.first_reader = Some(first);
+        }
         // SAFETY: this lazy producer exclusively initializes its invocation owner.
         unsafe {
             crate::coro_state::rebind_value_owner(
@@ -374,6 +433,19 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     // after ownership moves to another actor between yields.
     // SAFETY: both invocation states remain live throughout this poll.
     unsafe { crate::coro_state::rebind_consumer(generator.state, parent) };
+    // The body follows the cancellation of the reader it computes for. A poll
+    // that may leave the body waiting puts it back under its first reader,
+    // unless that one is cancelled.
+    // SAFETY: as above; a yielded frame is suspended.
+    unsafe {
+        if before == CoroStatus::Yielded as i32 && !closing {
+            let reader = match (kind, &generator.first_reader) {
+                (Poll::Try, Some(first)) => first.unless_cancelled(),
+                _ => crate::coro_state::reader_token(&*parent),
+            };
+            crate::coro_state::follow_reader(generator.state, reader);
+        }
+    }
     // A deferred region that reads a generator runs to its end, and so does
     // the body that serves it. One that closes a generator cancels its body.
     // SAFETY: as above.
@@ -391,8 +463,6 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
         // SAFETY: this owner retains the child invocation state.
         unsafe { hew_coro_state_cancel(generator.state) };
     }
-    // SAFETY: status is read only while this owner is not executing the frame.
-    let before = unsafe { hew_coro_state_status(generator.state) };
     let starting = generator.callable.is_some();
     let resuming_yield = before == CoroStatus::Yielded as i32;
     if resuming_yield {

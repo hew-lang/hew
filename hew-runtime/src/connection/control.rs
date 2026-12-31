@@ -458,10 +458,10 @@ fn handle_monitor_req_frame(
                 payload.grant_id,
                 &claim.publication_removed(),
                 || match &selected {
-                    Some(ObservedTarget::Actor { actor, .. }) => match rt
+                    Some(ObservedTarget::Actor(named)) => match rt
                         .monitors
                         .register_admitted_watcher(
-                            *actor,
+                            named.actor(),
                             payload.target,
                             payload.watcher,
                             payload.ref_id,
@@ -704,9 +704,13 @@ fn handle_link_req_frame(
         }
     }
     let apply = || match &selected {
-        Some(ObservedTarget::Actor { actor, .. }) => {
-            crate::hew_node::handle_inbound_link_req(&payload, *actor, mgr, conn_id, claim_token)
-        }
+        Some(ObservedTarget::Actor(named)) => crate::hew_node::handle_inbound_link_req(
+            &payload,
+            named.actor(),
+            mgr,
+            conn_id,
+            claim_token,
+        ),
         Some(ObservedTarget::EmptyRole(end)) => Some(send_empty_role_terminal(
             mgr,
             conn_id,

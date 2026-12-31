@@ -231,15 +231,14 @@ pub(crate) fn current_actor_role(
     last.completion.end().map_or(stopped, RoleOccupant::Vacant)
 }
 
-/// Pin the child an observation of the role `token` answers for, or say how the
-/// one that last held it ended. A child that ends and is freed between the two
-/// looks has left the role, so the role is read again.
-pub(crate) fn pin_current_actor_role(
+/// Take hold of the child an observation of the role `token` answers for, or say
+/// how the one that last held the role ended. `hold` finds nothing when the
+/// child ended and was freed since the role was read. It has left the role then,
+/// so the role is read again.
+pub(crate) fn observe_actor_role<T>(
     token: crate::lifetime::local_handles::HewLocalPidId,
-) -> Result<
-    (ActorIncarnation, crate::lifetime::live_actors::ActorPin),
-    crate::monitor::TerminalMonitorReason,
-> {
+    hold: impl Fn(ActorIncarnation) -> Option<T>,
+) -> Result<T, crate::monitor::TerminalMonitorReason> {
     let mut freed = None;
     loop {
         let actor = match current_actor_role(token) {
@@ -255,11 +254,23 @@ pub(crate) fn pin_current_actor_role(
             super::order_hooks::Point::RoleObserved,
             usize::try_from(actor.actor_id()).unwrap_or(usize::MAX),
         );
-        if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(actor) {
-            return Ok((actor, pin));
+        if let Some(held) = hold(actor) {
+            return Ok(held);
         }
         freed = Some(actor);
     }
+}
+
+/// [`observe_actor_role`] for an observer on this node, which pins the child.
+pub(crate) fn pin_current_actor_role(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+) -> Result<
+    (ActorIncarnation, crate::lifetime::live_actors::ActorPin),
+    crate::monitor::TerminalMonitorReason,
+> {
+    observe_actor_role(token, |actor| {
+        crate::lifetime::live_actors::pin_incarnation(actor).map(|pin| (actor, pin))
+    })
 }
 
 /// Resolve a stable actor role to its current exact incarnation. The caller

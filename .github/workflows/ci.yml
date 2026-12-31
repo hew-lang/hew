@@ -1359,7 +1359,7 @@ jobs:
           fi
           case "$PART" in
             "long programs") "${parity[@]}" SANDBOX_PARITY_ARGS="-- vm_long_shard_" ;;
-            1/2)
+            2/2)
               "${parity[@]}" sandbox-vm-test \
                 SANDBOX_PARITY_ARGS="--partition count:$PART -- --skip vm_long_shard_"
               ;;

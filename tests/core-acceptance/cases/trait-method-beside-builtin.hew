@@ -1,0 +1,46 @@
+// A trait can name its method like one that a built-in type already has. The
+// type's own method answers a direct call, unless the caller cannot see it:
+// `string` has a private `cursor_step` in the standard library.
+trait Cursor {
+    fn cursor_step(self, at: i64) -> i64;
+}
+
+impl Cursor for string {
+    fn cursor_step(self, at: i64) -> i64 {
+        at + self.len()
+    }
+}
+
+trait Walk {
+    fn iter(self) -> i64;
+    fn first(self) -> i64;
+}
+
+impl Walk for string {
+    fn iter(self) -> i64 {
+        7
+    }
+    fn first(self) -> i64 {
+        8
+    }
+}
+
+fn step_all<T: Cursor>(value: T) -> i64 {
+    value.cursor_step(10)
+}
+
+fn walk<T: Walk>(value: T) -> i64 {
+    value.iter() * 10 + value.first()
+}
+
+fn main() {
+    println("aé".cursor_step(4));
+    println(step_all("abc"));
+    var characters = 0;
+    for _c in "aé🙂".iter() {
+        characters += 1;
+    }
+    println(characters);
+    println("xyz".first() ?? '?');
+    println(walk("xyz"));
+}

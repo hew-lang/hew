@@ -701,38 +701,6 @@ impl Checker {
         })
     }
 
-    /// Direct byte-offset loop for `for ch in s.iter()`, matching `for ch in s`
-    /// without materializing `StringIter` or calling `StringIter::next`.
-    fn is_string_iter_call(&self, iterable: &Spanned<Expr>) -> bool {
-        let Expr::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } = &iterable.0
-        else {
-            return false;
-        };
-        if method.0.name.as_str() != "iter" || !args.is_empty() {
-            return false;
-        }
-        let Some(decl) = self.selected_callable_declaration_at(&SpanKey::in_module(
-            &iterable.1,
-            self.current_module_idx,
-        )) else {
-            return false;
-        };
-        let Some(module) = self.defs.module(decl) else {
-            return false;
-        };
-        self.defs.is_standard_library(module)
-            && self.defs.module_path(module) == "std.builtins"
-            && self
-                .expr_types
-                .get(&SpanKey::in_module(&receiver.1, self.current_module_idx))
-                .is_some_and(|ty| matches!(self.normalize_for_use(ty), Ty::String))
-    }
-
     /// A direct loop needs no independent cursor. Use the same slot loans
     /// as iteration over the vector itself when a snapshot cannot be copied.
     fn borrows_vector_cursor(&mut self, iterable: &Spanned<Expr>, item: &Ty) -> bool {
@@ -870,14 +838,6 @@ impl Checker {
                         },
                     )
                 }
-                _ if self.is_string_iter_call(iterable) => (
-                    Ty::Char,
-                    Kind::Sequence {
-                        length: RuntimeCallFamily::StringByteLen,
-                        borrowed: false,
-                        iter_receiver: true,
-                    },
-                ),
                 Ty::Error => return Some(Ty::Error),
                 Ty::Never => (Ty::Never, Kind::Diverges),
                 _ => return self.check_iterator_loop(iterable, &receiver, span),

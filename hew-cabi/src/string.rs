@@ -1165,10 +1165,11 @@ pub unsafe fn string_try_push_bytes_in_place(value: *mut HewString, bytes: &[u8]
     }
     // SAFETY: `value` is a live managed allocation owned by the caller.
     unsafe {
-        let hdr = &mut *value.cast::<HewStringHeader>();
-        if hdr.rc.load(Ordering::Acquire) != 1 {
+        if (*header(value)).rc.load(Ordering::Acquire) != 1 {
             return false;
         }
+        // Only a sole owner may hold the header exclusively.
+        let hdr = &mut *value.cast::<HewStringHeader>();
         let old_len = hdr.byte_len;
         let old_scalars = hdr.scalar_len;
         let old_capacity = hdr.capacity;

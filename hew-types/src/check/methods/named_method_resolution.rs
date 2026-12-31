@@ -343,7 +343,7 @@ impl Checker {
             return MethodSelection::Missing;
         };
         let name = Symbol::intern(method);
-        if let Some(selection) = self.dispatch.select_inherent(
+        let hidden = match self.dispatch.select_inherent(
             head,
             instance.as_ref(),
             name,
@@ -353,8 +353,9 @@ impl Checker {
                     .is_none_or(|file| self.declaration_is_visible_from(id, file))
             },
         ) {
-            return selection;
-        }
+            Ok(selection) => return selection,
+            Err(hidden) => hidden,
+        };
         let mut owners: Vec<_> = self
             .dispatch
             .methods_of(head)
@@ -384,7 +385,10 @@ impl Checker {
         }
         self.prefer_visible_traits(&mut candidates);
         match candidates.as_slice() {
-            [] => MethodSelection::Missing,
+            // Only a call that no trait answers names the method it can't use.
+            [] => hidden.map_or(MethodSelection::Missing, |id| {
+                MethodSelection::Unique(MethodOwner::Inherent, id, None)
+            }),
             [(owner, declaration)] => MethodSelection::Unique(
                 MethodOwner::Trait(*owner),
                 *declaration,
@@ -1139,7 +1143,7 @@ impl Checker {
         } else {
             collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty)
                 .into_iter()
-                .filter(|(_, sig)| self.method_in_scope(sig))
+                .filter(|(_, sig)| self.method_in_scope(sig) && self.method_visible(sig))
                 .map(|(name, _)| name)
                 .collect()
         };

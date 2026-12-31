@@ -742,7 +742,7 @@ def header_text(document: dict[str, Any]) -> str:
             for row in rows
         )
         return (
-            f"static const struct hew_cabi_manifest_row {name}[{len(rows)}] = {{\n"
+            f"static const struct hew_cabi_manifest_row {name}[] = {{\n"
             + entries
             + "};\n"
         )
@@ -764,11 +764,16 @@ def header_text(document: dict[str, Any]) -> str:
         "    const char *nul;\n    const char *extent;\n"
         "    enum hew_cabi_manifest_ownership ownership;\n"
         "    const char *release_symbol;\n};\n\n"
-        f"#define HEW_CABI_MANIFEST_FUNCTION_COUNT {len(document['functions'])}u\n"
-        f"#define HEW_CABI_MANIFEST_STATIC_COUNT {len(document['statics'])}u\n\n"
         + array("hew_cabi_manifest_functions", document["functions"])
         + "\n"
         + array("hew_cabi_manifest_statics", document["statics"])
+        # C counts the rows: two merges that each add one would otherwise agree on
+        # the same wrong number without a conflict.
+        + "".join(
+            f"\n#define HEW_CABI_MANIFEST_{kind}_COUNT "
+            f"(sizeof hew_cabi_manifest_{rows} / sizeof hew_cabi_manifest_{rows}[0])\n"
+            for kind, rows in (("FUNCTION", "functions"), ("STATIC", "statics"))
+        )
         + "\n#endif\n"
     )
     return clang_format(unformatted)

@@ -6,14 +6,14 @@
 //! which LLVM can still inline. The image's symbol table is written last, once
 //! every unit's machine functions are known.
 
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 
 use hew_mir::physical::CallableId;
-use hew_types::timing::Phase;
 use inkwell::context::Context;
-use inkwell::llvm_sys::prelude::{LLVMContextRef, LLVMModuleRef};
+use inkwell::llvm_sys::prelude::LLVMModuleRef;
+use inkwell::memory_buffer::MemoryBuffer;
 use inkwell::module::{Linkage, Module};
 use inkwell::targets::FileType;
 use inkwell::values::{FunctionValue, IntValue};
@@ -41,12 +41,11 @@ pub struct NativeUnits {
     pub(crate) objects: Vec<PathBuf>,
 }
 
-/// A divided program: its bitcode and where each global value belongs.
-pub(super) struct Division {
+/// One unit before optimization.
+struct Unit {
     bitcode: Vec<u8>,
-    plan: Vec<u8>,
-    units: u32,
-    carrier_hook: bool,
+    /// The callables its tagged functions realize, by their place in it.
+    tags: Vec<CallableId>,
 }
 
 /// What the symbol table and node support need to know about one unit.
@@ -103,6 +102,9 @@ impl Emitted {
     }
 }
 
+/// Receives the number of units and the next one.
+type Take<'a> = dyn FnMut(usize, Unit) + 'a;
+
 unsafe extern "C" {
     fn hewLLVMPartitionModule(
         module: LLVMModuleRef,
@@ -110,116 +112,73 @@ unsafe extern "C" {
         max_units: u32,
         copy_limit: u32,
         output: *mut std::ffi::c_void,
-        take: unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *const u8, usize),
+        take: unsafe extern "C" fn(*mut std::ffi::c_void, u32, LLVMModuleRef),
     ) -> u32;
-    fn hewLLVMLoadPartition(
-        context: LLVMContextRef,
-        bitcode: *const u8,
-        size: usize,
-        plan: *const u8,
-        plan_size: usize,
-        index: u32,
-    ) -> LLVMModuleRef;
 }
 
-unsafe extern "C" fn copy_division(
-    output: *mut std::ffi::c_void,
-    bitcode: *const u8,
-    size: usize,
-    plan: *const u8,
-    plan_size: usize,
-) {
-    // SAFETY: `divide` owns the destination, and LLVM keeps both buffers alive
-    // for this synchronous callback.
-    unsafe {
-        let division = &mut *output.cast::<Division>();
-        division.bitcode = std::slice::from_raw_parts(bitcode, size).to_vec();
-        division.plan = std::slice::from_raw_parts(plan, plan_size).to_vec();
-    }
-}
-
-/// Divide `module`, or return `None` when it is small enough to stay whole.
-/// `carrier_hook` says that its entry calls the node carrier hook.
-pub(super) fn divide(module: &Module<'_>, level: OptLevel, carrier_hook: bool) -> Option<Division> {
-    // Unoptimized code inlines nothing, so its units share every function.
-    let copy_limit = match level {
-        OptLevel::O0 => 0,
-        OptLevel::O2 => COPIED_FUNCTION_INSTRUCTIONS,
+unsafe extern "C" fn write_unit(output: *mut std::ffi::c_void, count: u32, module: LLVMModuleRef) {
+    // SAFETY: `partition` owns the destination, and the shim owns the module
+    // for the length of this call and frees it afterwards.
+    let (take, module) = unsafe {
+        (
+            &mut *output.cast::<&mut Take<'_>>(),
+            ManuallyDrop::new(Module::new(module)),
+        )
     };
-    partition(module, UNIT_INSTRUCTIONS, copy_limit, carrier_hook)
+    let tags = symtab::take_tags(&module);
+    let unit = Unit {
+        bitcode: module.write_bitcode_to_memory().as_slice().to_vec(),
+        tags,
+    };
+    take(count as usize, unit);
 }
 
+/// Divide `module` into units of about `unit_instructions` and pass them to
+/// `take` in order. A small module stays whole, as it was, and has none. The
+/// units take the bodies of any other, which is then of no use.
 fn partition(
     module: &Module<'_>,
     unit_instructions: u64,
     copy_limit: u32,
-    carrier_hook: bool,
-) -> Option<Division> {
-    let mut division = Division {
-        bitcode: Vec::new(),
-        plan: Vec::new(),
-        units: 0,
-        carrier_hook,
-    };
-    // SAFETY: the module is live, and `copy_division` receives the division
-    // this frame owns before the call returns.
-    let units = unsafe {
+    mut take: &mut Take<'_>,
+) {
+    // SAFETY: the module is live, and `write_unit` receives the callback this
+    // frame owns before the call returns.
+    unsafe {
         hewLLVMPartitionModule(
             module.as_mut_ptr(),
             unit_instructions,
             MAX_UNITS,
             copy_limit,
-            (&raw mut division).cast(),
-            copy_division,
-        )
-    };
-    division.units = units;
-    (units > 1).then_some(division)
+            (&raw mut take).cast(),
+            write_unit,
+        );
+    }
 }
 
-impl Division {
-    fn load<'ctx>(&self, context: &'ctx Context, index: u32) -> CodegenResult<Module<'ctx>> {
+impl Unit {
+    fn load<'ctx>(&self, context: &'ctx Context) -> CodegenResult<Module<'ctx>> {
         // Nobody reads this module, so its local names are not worth keeping.
         // SAFETY: the context is live and owned by this worker.
         unsafe {
             inkwell::llvm_sys::core::LLVMContextSetDiscardValueNames(context.raw(), 1);
         }
-        // SAFETY: both buffers outlive the call, which returns an owned module
-        // in `context`, or null.
-        let module = unsafe {
-            hewLLVMLoadPartition(
-                context.raw(),
-                self.bitcode.as_ptr(),
-                self.bitcode.len(),
-                self.plan.as_ptr(),
-                self.plan.len(),
-                index,
-            )
-        };
-        if module.is_null() {
-            return Err(CodegenError::FailClosed(format!(
-                "program unit {index} could not be loaded"
-            )));
-        }
-        // SAFETY: the pointer is a fresh module this caller now owns.
-        Ok(unsafe { Module::new(module) })
+        let buffer = MemoryBuffer::create_from_memory_range(&self.bitcode, "hew.unit");
+        Module::parse_bitcode_from_buffer(&buffer, context)
+            .map_err(|error| CodegenError::Llvm(format!("load program unit: {error}")))
     }
 
-    fn emit_unit(
+    fn emit(
         &self,
-        index: u32,
         triple: &str,
         level: OptLevel,
         path: &Path,
         kept: Option<(&Store, &str)>,
     ) -> CodegenResult<Emitted> {
-        let context = Context::create();
-        let module = self.load(&context, index)?;
-        let tags = symtab::take_tags(&module);
         let contents = store::key([
             triple.as_bytes(),
             format!("{level:?}").as_bytes(),
-            module.write_bitcode_to_memory().as_slice(),
+            &self.bitcode,
         ]);
         let (store, maker) = kept.unzip();
         let key = store::key([
@@ -230,8 +189,11 @@ impl Division {
         if let Some(entry) = store.and_then(|store| store.load(&key)) {
             std::fs::write(path, entry.product())
                 .map_err(|error| CodegenError::unwritable(path, error))?;
-            return Emitted::from_notes(entry.notes(), &tags);
+            return Emitted::from_notes(entry.notes(), &self.tags);
         }
+        let context = Context::create();
+        let module = self.load(&context)?;
+        super::verify_bounded(&module)?;
         let machine = target_machine_for_triple_with_opt_level(triple, level)?;
         run_module_pipeline(&module, &machine, level)?;
         let starts_node = transports::starts_node(&module);
@@ -255,114 +217,141 @@ impl Division {
         if let Some((store, object)) = store.zip(std::fs::read(path).ok()) {
             store.keep(&key, &notes, &object);
         }
-        Emitted::from_notes(&notes, &tags)
+        Emitted::from_notes(&notes, &self.tags)
     }
+}
 
-    /// Emit every unit into a directory of its own, then the object that holds
-    /// the symbol table to `path`.
-    /// Units come from the store in `kept`, if it holds them.
-    pub(super) fn emit(
-        self,
-        facts: &Facts,
-        path: &Path,
-        kept: Option<(&Store, &str)>,
-    ) -> CodegenResult<Arc<NativeUnits>> {
-        let (triple, level) = (facts.triple.as_str(), facts.opt_level);
-        let phase = Phase::start("LLVM units");
-        let directory = tempfile::Builder::new().prefix("hew-units-").tempdir()?;
-        let objects: Vec<_> = (0..self.units)
-            .map(|index| directory.path().join(format!("unit-{index}.o")))
+/// Emit `module` as units in a directory of their own, and the object that
+/// holds the symbol table to `path`. Returns `None` for a module that is small
+/// enough to stay whole. `carrier_hook` says that its entry calls the node
+/// carrier hook. Units come from the store in `kept`, if it holds them.
+pub(super) fn emit(
+    module: &Module<'_>,
+    facts: &Facts,
+    carrier_hook: bool,
+    path: &Path,
+    kept: Option<(&Store, &str)>,
+) -> CodegenResult<Option<Arc<NativeUnits>>> {
+    let (triple, level) = (facts.triple.as_str(), facts.opt_level);
+    // Unoptimized code inlines nothing, so its units share every function.
+    let copy_limit = match level {
+        OptLevel::O0 => 0,
+        OptLevel::O2 => COPIED_FUNCTION_INSTRUCTIONS,
+    };
+    let directory = tempfile::Builder::new().prefix("hew-units-").tempdir()?;
+    let divide = |take: &mut Take<'_>| partition(module, UNIT_INSTRUCTIONS, copy_limit, take);
+    let units = emit_units(divide, triple, level, directory.path(), kept)?;
+    if units.is_empty() {
+        return Ok(None);
+    }
+    let objects = (0..units.len())
+        .map(|index| object(directory.path(), index))
+        .collect();
+
+    let machine = target_machine_for_triple_with_opt_level(triple, level)?;
+    let context = Context::create();
+    let module = context.create_module("hew.image");
+    module.set_triple(&machine.get_triple());
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+    let mut rows = Vec::new();
+    for unit in &units {
+        let functions: Vec<_> = unit
+            .functions
+            .iter()
+            .map(|(name, _)| {
+                let function = module.add_function(
+                    name,
+                    context.void_type().fn_type(&[], false),
+                    Some(Linkage::External),
+                );
+                function
+                    .as_global_value()
+                    .set_visibility(GlobalVisibility::Hidden);
+                function
+            })
             .collect();
-        let units = self.emit_units(triple, level, &objects, kept)?;
-        drop(phase);
-
-        let _phase = Phase::start("LLVM image tables");
-        let machine = target_machine_for_triple_with_opt_level(triple, level)?;
-        let context = Context::create();
-        let module = context.create_module("hew.image");
-        module.set_triple(&machine.get_triple());
-        module.set_data_layout(&machine.get_target_data().get_data_layout());
-        let mut rows = Vec::new();
-        for unit in &units {
-            let functions: Vec<_> = unit
-                .functions
-                .iter()
-                .map(|(name, _)| {
-                    let function = module.add_function(
-                        name,
-                        context.void_type().fn_type(&[], false),
-                        Some(Linkage::External),
-                    );
-                    function
-                        .as_global_value()
-                        .set_visibility(GlobalVisibility::Hidden);
-                    function
-                })
-                .collect();
-            // Each unit ends with a marker that bounds its last function.
-            rows.extend(functions.windows(2).zip(&unit.functions).map(
-                |(bounds, (_, callable))| SymtabRow {
+        // Each unit ends with a marker that bounds its last function.
+        rows.extend(
+            functions
+                .windows(2)
+                .zip(&unit.functions)
+                .map(|(bounds, (_, callable))| SymtabRow {
                     start: address(&context, bounds[0]),
                     end: address(&context, bounds[1]),
                     callable: *callable,
-                },
-            ));
-        }
-        symtab::emit_symtab(&module, &facts.symtab, &rows)?;
-        if self.carrier_hook {
-            let starts_node = units.iter().any(|unit| unit.starts_node);
-            transports::define_hook(&context, &module, facts.carriers, starts_node)?;
-        }
-        super::verify_bounded(&module)?;
-        machine
-            .write_to_file(&module, FileType::Object, path)
-            .map_err(|error| CodegenError::unwritable(path, error))?;
-        Ok(Arc::new(NativeUnits {
-            _directory: directory,
-            objects,
-        }))
+                }),
+        );
     }
+    symtab::emit_symtab(&module, &facts.symtab, &rows)?;
+    if carrier_hook {
+        let starts_node = units.iter().any(|unit| unit.starts_node);
+        transports::define_hook(&context, &module, facts.carriers, starts_node)?;
+    }
+    super::verify_bounded(&module)?;
+    machine
+        .write_to_file(&module, FileType::Object, path)
+        .map_err(|error| CodegenError::unwritable(path, error))?;
+    Ok(Some(Arc::new(NativeUnits {
+        _directory: directory,
+        objects,
+    })))
+}
 
-    fn emit_units(
-        &self,
-        triple: &str,
-        level: OptLevel,
-        objects: &[PathBuf],
-        kept: Option<(&Store, &str)>,
-    ) -> CodegenResult<Vec<Emitted>> {
-        // SAFETY: this query reads how the linked LLVM library was built.
-        let threaded = unsafe { inkwell::llvm_sys::core::LLVMIsMultithreaded() } != 0;
-        let helpers = hew_mir::Helpers::claim(if threaded {
-            objects.len().saturating_sub(1)
-        } else {
-            0
+fn object(directory: &Path, index: usize) -> PathBuf {
+    directory.join(format!("unit-{index}.o"))
+}
+
+/// Emit the units that `divide` produces into `directory`. Helpers work on
+/// the first ones while this thread still divides.
+fn emit_units(
+    divide: impl FnOnce(&mut Take<'_>),
+    triple: &str,
+    level: OptLevel,
+    directory: &Path,
+    kept: Option<(&Store, &str)>,
+) -> CodegenResult<Vec<Emitted>> {
+    // SAFETY: this query reads how the linked LLVM library was built.
+    let threaded = unsafe { inkwell::llvm_sys::core::LLVMIsMultithreaded() } != 0;
+    let emitted: Mutex<Vec<(usize, CodegenResult<Emitted>)>> = Mutex::new(Vec::new());
+    let (sender, receiver) = mpsc::channel::<(usize, Unit)>();
+    let receiver = Mutex::new(receiver);
+    let work = || loop {
+        let next = receiver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv();
+        // The channel closes after the last unit.
+        let Ok((index, unit)) = next else { break };
+        let result = unit.emit(triple, level, &object(directory, index), kept);
+        emitted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((index, result));
+    };
+    // Outlives the threads it counts.
+    let mut helpers = None;
+    std::thread::scope(|scope| {
+        let mut next = 0;
+        divide(&mut |count, unit| {
+            helpers.get_or_insert_with(|| {
+                let helpers = hew_mir::Helpers::claim(if threaded { count - 1 } else { 0 });
+                for _ in 0..helpers.count() {
+                    // This thread works through whatever a refused helper leaves.
+                    let _ = std::thread::Builder::new().spawn_scoped(scope, work);
+                }
+                helpers
+            });
+            sender
+                .send((next, unit))
+                .expect("the receiver outlives the threads");
+            next += 1;
         });
-        let next = AtomicUsize::new(0);
-        let emitted: Mutex<Vec<(usize, CodegenResult<Emitted>)>> = Mutex::new(Vec::new());
-        let work = || {
-            while let Some((index, path)) = {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                objects.get(index).map(|path| (index, path))
-            } {
-                let unit = u32::try_from(index).expect("unit count fits u32");
-                let result = self.emit_unit(unit, triple, level, path, kept);
-                emitted
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push((index, result));
-            }
-        };
-        std::thread::scope(|scope| {
-            for _ in 0..helpers.count() {
-                // This thread works through whatever a refused helper leaves.
-                let _ = std::thread::Builder::new().spawn_scoped(scope, work);
-            }
-            work();
-        });
-        let mut emitted = emitted.into_inner().unwrap_or_else(PoisonError::into_inner);
-        emitted.sort_unstable_by_key(|(index, _)| *index);
-        emitted.into_iter().map(|(_, result)| result).collect()
-    }
+        drop(sender);
+        work();
+    });
+    let mut emitted = emitted.into_inner().unwrap_or_else(PoisonError::into_inner);
+    emitted.sort_unstable_by_key(|(index, _)| *index);
+    emitted.into_iter().map(|(_, result)| result).collect()
 }
 
 fn address<'ctx>(context: &'ctx Context, function: FunctionValue<'ctx>) -> IntValue<'ctx> {
@@ -389,7 +378,6 @@ fn export(function: FunctionValue<'_>, unit: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use inkwell::memory_buffer::MemoryBuffer;
 
     const PROGRAM: &str = r"
         @calls = internal global i32 0
@@ -459,15 +447,13 @@ mod tests {
         let triple = crate::llvm::native_emission_triple();
         let context = Context::create();
         let program = parse(&context, &triple, PROGRAM);
-        let division = partition(&program, 6, 4, false).expect("program divides");
-        assert!(division.units > 2, "{} units", division.units);
         let directory = tempfile::tempdir().unwrap();
-        let mut objects: Vec<_> = (0..division.units)
-            .map(|index| directory.path().join(format!("{index}.o")))
+        let divide = |take: &mut Take<'_>| partition(&program, 6, 4, take);
+        let emitted = emit_units(divide, &triple, OptLevel::O2, directory.path(), None).unwrap();
+        assert!(emitted.len() > 2, "{} units", emitted.len());
+        let mut objects: Vec<_> = (0..emitted.len())
+            .map(|index| object(directory.path(), index))
             .collect();
-        let emitted = division
-            .emit_units(&triple, OptLevel::O2, &objects, None)
-            .unwrap();
 
         let names: Vec<_> = emitted
             .iter()
@@ -562,14 +548,13 @@ mod tests {
         };
         let emit = |ir: &str, kept: Option<(&Store, &str)>| {
             let context = Context::create();
-            let division = partition(&parse(&context, &triple, ir), 40, 4, false).unwrap();
+            let program = parse(&context, &triple, ir);
             let out = tempfile::tempdir().unwrap();
-            let objects: Vec<_> = (0..division.units)
-                .map(|index| out.path().join(format!("{index}.o")))
+            let divide = |take: &mut Take<'_>| partition(&program, 40, 4, take);
+            let units = emit_units(divide, &triple, OptLevel::O2, out.path(), kept).unwrap();
+            let objects: Vec<_> = (0..units.len())
+                .map(|index| object(out.path(), index))
                 .collect();
-            let units = division
-                .emit_units(&triple, OptLevel::O2, &objects, kept)
-                .unwrap();
             let functions: Vec<_> = units.into_iter().flat_map(|unit| unit.functions).collect();
             let objects: Vec<_> = objects
                 .iter()
@@ -601,6 +586,8 @@ mod tests {
         let triple = crate::llvm::native_emission_triple();
         let context = Context::create();
         let program = parse(&context, &triple, PROGRAM);
-        assert!(divide(&program, OptLevel::O2, false).is_none());
+        let whole = program.print_to_string();
+        partition(&program, UNIT_INSTRUCTIONS, 4, &mut |_, _| panic!("a unit"));
+        assert_eq!(program.print_to_string(), whole);
     }
 }

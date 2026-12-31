@@ -224,7 +224,8 @@ pub(super) fn decode_module() -> SemModule {
                     ty: option_ty.clone(),
                 },
             ],
-        }],
+        }]
+        .into(),
         variant_shapes: vec![
             SemVariantShape {
                 id: VariantShapeId(0),
@@ -277,7 +278,8 @@ pub(super) fn decode_module() -> SemModule {
                     (hew_sir::RuntimeVariantRole::OptionNone, 1),
                 ],
             },
-        ],
+        ]
+        .into(),
         type_facts,
         string_literals: BTreeMap::new(),
         bytes_literals: BTreeMap::new(),

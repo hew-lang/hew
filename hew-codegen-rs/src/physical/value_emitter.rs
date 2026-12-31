@@ -11,6 +11,14 @@ pub(super) struct CloneFailure<'ctx> {
     pub(super) block: BasicBlock<'ctx>,
 }
 
+/// Whether copying some value of the program runs a `clone` its author wrote.
+pub(super) fn has_authored_clone(module: &PhysicalModule) -> bool {
+    module
+        .managed_types
+        .values()
+        .any(|ty| matches!(ty.recipe.clone, Some(CloneAction::User(_))))
+}
+
 impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
     /// A zero-sized value has no memory to read, including in an enum payload.
     /// Materialize it directly so sanitizers never probe an empty slot.
@@ -999,11 +1007,8 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         }
     }
 
-    pub(super) fn has_authored_clone(&self) -> bool {
-        self.module
-            .managed_types
-            .values()
-            .any(|ty| matches!(ty.recipe.clone, Some(CloneAction::User(_))))
+    fn has_authored_clone(&self) -> bool {
+        has_authored_clone(self.module)
     }
 
     /// The failure path of a field copy: release the `copied` fields that

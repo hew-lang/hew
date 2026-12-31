@@ -285,6 +285,7 @@ fn environment_llvm<'ctx>(ctx: &'ctx Context, physical: &PhysicalModule) -> Modu
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
         replaceable: false,
+        authored_clone: value_emitter::has_authored_clone(physical),
         debug: None,
     };
     emitter.emit_managed_descriptors().unwrap();

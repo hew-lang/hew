@@ -714,8 +714,8 @@ fn scalar_entry_module() -> SemModule {
         entry_callable: Some(CallableId(0)),
         test_entries: Vec::new(),
         functions: vec![function],
-        aggregate_shapes: vec![],
-        variant_shapes: vec![],
+        aggregate_shapes: hew_sir::ShapeTable::default(),
+        variant_shapes: hew_sir::ShapeTable::default(),
         type_facts: BTreeMap::from([(
             TypeInstanceKey(ResolvedTy::I64),
             TypeFacts {

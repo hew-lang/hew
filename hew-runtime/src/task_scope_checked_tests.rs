@@ -1576,7 +1576,7 @@ fn a_kept_handle_still_takes_its_result_after_a_burst_settles() {
 #[test]
 fn a_child_that_fails_after_a_burst_settles_is_reported_by_the_drain() {
     let _runtime = TaskRuntime::new();
-    let (_readiness, waker) = Readiness::new();
+    let (readiness, waker) = Readiness::new();
     let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // SAFETY: the drain transfers its joined fault to this test.
     unsafe {
@@ -1595,6 +1595,10 @@ fn a_child_that_fails_after_a_burst_settles_is_reported_by_the_drain() {
         }
         assert_eq!(listed(scope), 1);
         let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+        // The child counts its drop before it publishes its result.
+        while hew_checked_scope_wait_status(drain) == PENDING {
+            readiness.wait();
+        }
         let mut fault = ptr::null_mut();
         assert_eq!(hew_checked_scope_wait_join_fault(drain, &raw mut fault), 77);
         crate::fault::hew_fault_drop(fault);

@@ -6396,6 +6396,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewNativeStream) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_stream_write_ready_native",
+     "{\"native\": \"fn hew_stream_write_ready_native( *mut HewSink, *mut "
+     "c_void, *const HewValueLayout, *const HewCoroState, ) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_stream_write_ready_native( *mut HewSink, "
+     "*mut c_void, *const HewValueLayout, *const HewCoroState, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_stream_write_start_native",
      "{\"native\": \"fn hew_stream_write_start_native( *mut HewSink, *const "
      "HewWaker, *mut c_void, *const HewValueLayout, *const HewCoroState, bool, "

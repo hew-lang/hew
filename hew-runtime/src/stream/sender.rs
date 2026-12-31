@@ -862,6 +862,70 @@ pub(super) unsafe fn shared(sink: *mut HewSink) -> Option<Arc<SharedSender>> {
     }
 }
 
+/// Complete an immediately ready typed pipe write on either a raw sink or an
+/// already-wrapped unencoded `SharedSender`. Leaves `data` untouched and
+/// returns `false` whenever backpressure, encoder invocation, closure,
+/// contention, or budget refusal requires the parked write path.
+///
+/// # Safety
+/// `sink` is borrowed live, `data` holds one owned element matching `layout`,
+/// and `parent` is the caller's live resumable invocation frame.
+pub(super) unsafe fn try_write_typed_ready(
+    sink: *mut HewSink,
+    data: *mut c_void,
+    layout: HewValueLayout,
+    parent: *const crate::coro_state::HewCoroState,
+) -> bool {
+    // SAFETY: the live sink pins any installed shared sender adapter.
+    if let Some(owner) = unsafe { shared(sink) } {
+        if owner.encoder.is_some() {
+            return false;
+        }
+        let Some(core) = owner.channel.as_ref() else {
+            return false;
+        };
+        if !core.is_typed() {
+            return false;
+        }
+        // SAFETY: `shared(sink)` already observed a non-null adapter, so
+        // `with_shared` only inspects the endpoint lock and never installs.
+        let claimed = unsafe {
+            (*sink).with_shared(
+                |_| std::process::abort(),
+                |_, closed| {
+                    if closed {
+                        false
+                    } else {
+                        let mut gate = owner.gate.lock_or_recover();
+                        if gate.busy || !gate.writers.is_empty() {
+                            false
+                        } else {
+                            gate.busy = true;
+                            true
+                        }
+                    }
+                },
+            )
+        };
+        if !claimed {
+            return false;
+        }
+        // SAFETY: the gate serializes this write; operands stay live through the call.
+        let accepted = unsafe { core.try_send_typed_ready(data, layout, parent) };
+        owner.release();
+        return accepted;
+    }
+    // SAFETY: the caller borrows a live unwrapped sink endpoint.
+    let Some(core) = (unsafe { super::clone_sink_channel_core(sink) }) else {
+        return false;
+    };
+    if !core.is_typed() {
+        return false;
+    }
+    // SAFETY: operands stay live for this immediate send attempt.
+    unsafe { core.try_send_typed_ready(data, layout, parent) }
+}
+
 /// Transfer one byte sink and a checked synchronous encoder into a sender.
 /// # Safety
 /// Both value descriptors are exact, immutable and outlive every cloned endpoint.

@@ -19344,6 +19344,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_stream_write_ready_native( *mut HewSink, *mut c_void, *const HewValueLayout, *const HewCoroState, ) -> i32",
+        "wasm32-wasip1": "fn hew_stream_write_ready_native( *mut HewSink, *mut c_void, *const HewValueLayout, *const HewCoroState, ) -> i32"
+      },
+      "symbol": "hew_stream_write_ready_native"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_stream_write_start_native( *mut HewSink, *const HewWaker, *mut c_void, *const HewValueLayout, *const HewCoroState, bool, *const HewValueLayout, *mut i32, ) -> *mut HewNativeStream",
         "wasm32-wasip1": "fn hew_stream_write_start_native( *mut HewSink, *const HewWaker, *mut c_void, *const HewValueLayout, *const HewCoroState, bool, *const HewValueLayout, *mut i32, ) -> *mut HewNativeStream"
       },

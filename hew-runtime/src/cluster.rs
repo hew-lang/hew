@@ -3696,6 +3696,8 @@ mod tests {
 
     #[path = "detector_mesh.rs"]
     mod detector_mesh;
+    #[path = "gossip_order.rs"]
+    mod gossip_order;
     #[path = "retention.rs"]
     mod retention;
     #[path = "terminal_session_queue.rs"]
@@ -3853,34 +3855,6 @@ mod tests {
             assert_eq!(hew_cluster_alive_count(null), 0);
             assert_eq!(hew_cluster_tick(null), 0);
             hew_cluster_free(null);
-        }
-    }
-
-    #[test]
-    fn incarnation_supersedes() {
-        let cluster = HewCluster::new(make_config(1));
-        cluster.upsert_member(2, MEMBER_ALIVE, 1, b"10.0.0.1:9000");
-
-        // Same incarnation, higher state (suspect) should update.
-        cluster.upsert_member(2, MEMBER_SUSPECT, 1, &[]);
-        {
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(members[0].state, MEMBER_SUSPECT);
-        }
-
-        // Higher incarnation, alive again should update.
-        cluster.upsert_member(2, MEMBER_ALIVE, 2, &[]);
-        {
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(members[0].state, MEMBER_ALIVE);
-            assert_eq!(members[0].incarnation, 2);
-        }
-
-        // Lower incarnation should NOT update.
-        cluster.upsert_member(2, MEMBER_DEAD, 1, &[]);
-        {
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(members[0].state, MEMBER_ALIVE); // unchanged
         }
     }
 
@@ -4110,93 +4084,6 @@ mod tests {
             "an unanswered probe after reconnect must still be detected"
         );
         crate::deterministic::hew_simtime_disable();
-    }
-
-    /// The rejoin-admission truth table: a buried node (DEAD or LEFT) is
-    /// readmitted ONLY by a peer-announced strictly-higher incarnation. Equal and
-    /// lower incarnations are stale gossip and must never resurrect it.
-    #[test]
-    fn dead_member_revived_only_by_strictly_higher_incarnation() {
-        // Equal-incarnation ALIVE does NOT resurrect (fail-closed): a dead node at
-        // N stays dead for any ALIVE-at-N gossip.
-        {
-            let cluster = HewCluster::new(make_config(1));
-            cluster.upsert_member(2, MEMBER_DEAD, 5, b"10.0.0.1:9000");
-            cluster.upsert_member(2, MEMBER_ALIVE, 5, &[]);
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(
-                members[0].state, MEMBER_DEAD,
-                "equal-incarnation must not revive"
-            );
-            assert_eq!(members[0].incarnation, 5);
-        }
-        // Lower-incarnation ALIVE does NOT resurrect (fail-closed): replayed stale
-        // gossip about the old identity is inert.
-        {
-            let cluster = HewCluster::new(make_config(1));
-            cluster.upsert_member(2, MEMBER_DEAD, 5, b"10.0.0.1:9000");
-            cluster.upsert_member(2, MEMBER_ALIVE, 4, &[]);
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(
-                members[0].state, MEMBER_DEAD,
-                "lower-incarnation must not revive"
-            );
-            assert_eq!(members[0].incarnation, 5);
-        }
-        // Strictly-higher-incarnation ALIVE IS admitted (the positive readmission).
-        {
-            let cluster = HewCluster::new(make_config(1));
-            cluster.upsert_member(2, MEMBER_DEAD, 5, b"10.0.0.1:9000");
-            cluster.upsert_member(2, MEMBER_ALIVE, 6, &[]);
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(
-                members[0].state, MEMBER_ALIVE,
-                "strictly-higher must readmit"
-            );
-            assert_eq!(members[0].incarnation, 6);
-        }
-    }
-
-    /// The same truth table for a gracefully-LEFT node: the readmission rule is
-    /// uniform across both terminal states (DEAD and LEFT).
-    #[test]
-    fn left_member_revived_only_by_strictly_higher_incarnation() {
-        // Equal-incarnation ALIVE does NOT readmit a LEFT node.
-        {
-            let cluster = HewCluster::new(make_config(1));
-            cluster.upsert_member(2, MEMBER_LEFT, 5, b"10.0.0.1:9000");
-            cluster.upsert_member(2, MEMBER_ALIVE, 5, &[]);
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(
-                members[0].state, MEMBER_LEFT,
-                "equal-incarnation must not readmit"
-            );
-            assert_eq!(members[0].incarnation, 5);
-        }
-        // Lower-incarnation ALIVE does NOT readmit a LEFT node.
-        {
-            let cluster = HewCluster::new(make_config(1));
-            cluster.upsert_member(2, MEMBER_LEFT, 5, b"10.0.0.1:9000");
-            cluster.upsert_member(2, MEMBER_ALIVE, 4, &[]);
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(
-                members[0].state, MEMBER_LEFT,
-                "lower-incarnation must not readmit"
-            );
-            assert_eq!(members[0].incarnation, 5);
-        }
-        // Strictly-higher-incarnation ALIVE readmits a LEFT node.
-        {
-            let cluster = HewCluster::new(make_config(1));
-            cluster.upsert_member(2, MEMBER_LEFT, 5, b"10.0.0.1:9000");
-            cluster.upsert_member(2, MEMBER_ALIVE, 6, &[]);
-            let members = cluster.members.lock().unwrap();
-            assert_eq!(
-                members[0].state, MEMBER_ALIVE,
-                "strictly-higher must readmit"
-            );
-            assert_eq!(members[0].incarnation, 6);
-        }
     }
 
     /// A locally-synthesized reconnect bump (`gossip_announced=false`) must never
@@ -5384,21 +5271,6 @@ mod tests {
     // ── emit_event tests ───────────────────────────────────────────────
 
     #[test]
-    fn emit_event_deduplicates_by_node_id() {
-        let cluster = HewCluster::new(make_config(1));
-        cluster.emit_event(2, MEMBER_ALIVE, 1, None);
-        cluster.emit_event(3, MEMBER_ALIVE, 1, None);
-        cluster.emit_event(2, MEMBER_SUSPECT, 2, None);
-
-        let events = cluster.events.lock().unwrap();
-        // Node 2's first event should be replaced.
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].node_id, 3);
-        assert_eq!(events[1].node_id, 2);
-        assert_eq!(events[1].new_state, MEMBER_SUSPECT);
-    }
-
-    #[test]
     fn emit_event_evicts_oldest_at_capacity() {
         let cluster = HewCluster::new(make_config(1));
         // Fill to MAX_GOSSIP_EVENTS with distinct node IDs.
@@ -5531,28 +5403,6 @@ mod tests {
     }
 
     // ── membership callback edge cases ─────────────────────────────────
-
-    #[test]
-    fn alive_to_alive_upsert_skips_joined_callback() {
-        let mut events: Vec<(u16, u8)> = Vec::new();
-        let mut cluster = HewCluster::new(make_config(1));
-        // SAFETY: pointers are valid for the duration of this test.
-        unsafe {
-            hew_cluster_set_membership_callback(
-                &raw mut cluster,
-                collect_membership_events,
-                (&raw mut events).cast(),
-            );
-        }
-
-        cluster.upsert_member(2, MEMBER_ALIVE, 1, b"10.0.0.1:9000");
-        // Same state, same incarnation — should NOT fire again.
-        cluster.upsert_member(2, MEMBER_ALIVE, 1, &[]);
-
-        // Only one JOINED event for the initial insert.
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0], (2, HEW_MEMBERSHIP_EVENT_NODE_JOINED));
-    }
 
     #[test]
     fn membership_callback_dispatch_snapshot_keeps_callback_and_user_data_paired() {
@@ -5928,41 +5778,6 @@ mod tests {
     }
 
     #[test]
-    fn frames_to_a_buried_member_lead_with_its_obituary() {
-        let cluster = HewCluster::new(make_config(1));
-        cluster.sessions.lock_or_recover().insert(2, 7);
-        cluster.upsert_member(2, MEMBER_ALIVE, 1, &[]);
-        cluster.upsert_member(2, MEMBER_DEAD, 3, &[]);
-        cluster.upsert_member(4, MEMBER_LEFT, 2, &[]);
-        // Spend the gossiped obituary on other destinations.
-        while cluster
-            .events
-            .lock_or_recover()
-            .iter()
-            .any(|e| e.node_id == 2)
-        {
-            cluster.take_swim_gossip(3, 8);
-        }
-
-        for _ in 0..16 {
-            let gossip = cluster.take_swim_gossip(2, 8);
-            assert_eq!(gossip.first(), Some(&(2, Some(7), MEMBER_DEAD, 3)));
-            assert_eq!(gossip.iter().filter(|entry| entry.0 == 2).count(), 1);
-        }
-        assert!(cluster
-            .take_swim_gossip(3, 8)
-            .iter()
-            .all(|entry| entry.0 != 2));
-        assert!(
-            cluster
-                .take_swim_gossip(4, 8)
-                .iter()
-                .all(|entry| entry.0 != 4),
-            "a member that left is not told it died"
-        );
-    }
-
-    #[test]
     fn simple_swim_identical_to_pre_extraction_on_ping_ack_sequence() {
         // Pre-extraction behaviour (now implemented via trait dispatch):
         //
@@ -6009,57 +5824,6 @@ mod tests {
     // ── SWIM gossip export / import / self-refutation ───────────────────
 
     #[test]
-    fn take_swim_gossip_exports_pending_member_events() {
-        let cluster = HewCluster::new(make_config(1));
-        // A membership transition queues a gossip event.
-        cluster.upsert_member(2, MEMBER_ALIVE, 3, b"10.0.0.2:9000");
-        cluster.emit_event(2, MEMBER_DEAD, 5, None);
-
-        let gossip = cluster.take_swim_gossip(3, 8);
-        assert!(
-            gossip.iter().any(|&(n, session, s, i)| n == 2
-                && session.is_none()
-                && s == MEMBER_DEAD
-                && i == 5),
-            "exported gossip must carry the DEAD transition: {gossip:?}"
-        );
-    }
-
-    #[test]
-    fn apply_swim_gossip_folds_remote_death_into_membership() {
-        let cluster = HewCluster::new(make_config(1));
-        cluster.upsert_member(2, MEMBER_ALIVE, 1, b"10.0.0.2:9000");
-
-        // A peer gossips that node 2 is DEAD at a higher incarnation.
-        cluster.apply_swim_gossip(&[(2, 1, MEMBER_DEAD, 2)]);
-
-        let members = cluster.members.lock().unwrap();
-        let m2 = members
-            .iter()
-            .find(|m| m.node_id == 2)
-            .expect("node 2 present");
-        assert_eq!(
-            m2.state, MEMBER_DEAD,
-            "remote DEAD gossip must transition the member to DEAD"
-        );
-    }
-
-    #[test]
-    fn apply_swim_gossip_ignores_entries_about_self() {
-        let cluster = HewCluster::new(make_config(1));
-        // Gossip claiming the local node (id 1) is DEAD must be ignored here;
-        // self-state is authoritative (refutation handled separately).
-        cluster.apply_swim_gossip(&[(1, 1, MEMBER_DEAD, 99)]);
-        let members = cluster.members.lock().unwrap();
-        assert!(
-            !members
-                .iter()
-                .any(|m| m.node_id == 1 && m.state == MEMBER_DEAD),
-            "self DEAD gossip must not mark the local node dead"
-        );
-    }
-
-    #[test]
     fn authenticated_session_admission_obeys_replay_and_burial_rules() {
         let cluster = HewCluster::new(make_config(1));
 
@@ -6083,34 +5847,6 @@ mod tests {
         assert_eq!(cluster.member_session(2), Some(11));
         assert_eq!(cluster.member_state(2), MEMBER_ALIVE);
         assert_eq!(cluster.member_incarnation(2), Some(1));
-    }
-
-    #[test]
-    fn swim_gossip_orders_session_before_swim_incarnation() {
-        let cluster = HewCluster::new(make_config(1));
-
-        cluster.apply_swim_gossip(&[(2, 10, MEMBER_DEAD, 100)]);
-        assert_eq!(cluster.member_session(2), Some(10));
-        assert_eq!(cluster.member_state(2), MEMBER_DEAD);
-        assert_eq!(cluster.member_incarnation(2), Some(100));
-
-        cluster.apply_swim_gossip(&[(2, 9, MEMBER_ALIVE, 1_000)]);
-        assert_eq!(cluster.member_session(2), Some(10));
-        assert_eq!(cluster.member_state(2), MEMBER_DEAD);
-        assert_eq!(cluster.member_incarnation(2), Some(100));
-
-        cluster.apply_swim_gossip(&[(2, 10, MEMBER_ALIVE, 99)]);
-        assert_eq!(cluster.member_state(2), MEMBER_DEAD);
-        assert_eq!(cluster.member_incarnation(2), Some(100));
-
-        cluster.apply_swim_gossip(&[(2, 11, MEMBER_ALIVE, 1)]);
-        assert_eq!(cluster.member_session(2), Some(11));
-        assert_eq!(cluster.member_state(2), MEMBER_ALIVE);
-        assert_eq!(cluster.member_incarnation(2), Some(1));
-
-        cluster.apply_swim_gossip(&[(2, 11, MEMBER_SUSPECT, 2)]);
-        assert_eq!(cluster.member_state(2), MEMBER_SUSPECT);
-        assert_eq!(cluster.member_incarnation(2), Some(2));
     }
 
     #[test]

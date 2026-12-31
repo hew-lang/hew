@@ -4,6 +4,7 @@
     reason = "submodule split from a single large file; re-exports its parent scope"
 )]
 use super::*;
+use std::collections::BTreeMap;
 
 /// Race for `sup`'s teardown authority. Only [`TeardownClaim::Won`] lets the
 /// caller touch `sup` afterwards: on any other outcome another owner may free
@@ -452,7 +453,8 @@ impl SupervisorTeardown {
         }
         // The next one to release is popped from the end, so start order it is.
         let order = roster.native_startup_order();
-        children.sort_by_key(|(identity, _)| order.iter().position(|at| at == identity));
+        let place: BTreeMap<_, _> = order.into_iter().zip(0..).collect();
+        children.sort_by_key(|(identity, _)| place.get(identity).copied());
         children.into_iter().map(|(_, child)| child).collect()
     }
 

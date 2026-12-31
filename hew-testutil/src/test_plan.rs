@@ -197,6 +197,7 @@ const RULES: &[Rule] = &[
     rule("hew-codec/", SHARED, Tests::Owner),
     rule("hew-calendar/", SHARED, Tests::Owner),
     rule("hew-auth/", SHARED, Tests::Owner),
+    rule("hew-signature/", SHARED, Tests::Owner),
     // Tools. The CLI links each one; select the CLI tests that use it.
     rule(
         "hew-analysis/",

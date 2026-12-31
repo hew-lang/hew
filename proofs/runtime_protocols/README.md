@@ -170,6 +170,33 @@ The host stands in for the scheduler's own calls: that every publication and
 every park goes through the handshake, and that its final probe looks at every
 queue, is not checked here.
 
+## Turn wake handshake
+
+Loom runs the production `turn_wake_handshake.rs`, the targeted wake handshake
+between `WorkerInbox` (`turn_poll_wait.rs`) and `Parker::notify_one_if_parked`
+/ `park_worker` (`scheduler.rs`). Both production and the model pair
+`Release`/`Acquire` accesses with `fence(SeqCst)`, matching `scheduler_wake.rs`
+so pinned `loom 0.7.2` checks the real source directly without downgrading
+`SeqCst` accesses to `AcqRel`.
+
+| Model                                  | Checked outcome                                                                                                        | Exploration bound                              |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `deliver_races_park`                   | A ticket delivered as the worker drains an empty inbox and parks is either seen in the final probe or wakes the worker | One worker, one publisher, no preemption bound |
+| `drain_races_second_deliver_then_park` | Clearing `pending = false` under `inbox.woken` while a second ticket is delivered never strands the second ticket      | One worker, one publisher, no preemption bound |
+| `two_deliverers_race_park_and_wake`    | Two concurrent deliverers racing with park/wake (where the first clears `parked`) deliver both tickets without loss    | One worker, two publishers, three preemptions  |
+| `all_asleep_drop_reacquire_race`       | A ticket delivered across `park_worker`'s `all_asleep` mutex drop/reacquire window is never stranded                   | One worker, one publisher, no preemption bound |
+| `close_races_deliver`                  | Closing the inbox while a delivery races never runs `notify` after `close` returns and preserves lock order            | One worker, one publisher, no preemption bound |
+
+Run them with `python3 proofs/runtime_protocols/run.py turn_wake`. The mutation
+runner mutates `turn_wake_handshake.rs` directly: checks `parked` before
+publishing `pending`, removes the `SeqCst` fence in delivery and in park, and
+clears `pending` after releasing `inbox.woken`, requiring a named `turn wake:`
+counterexample for each.
+
+The host stands in for `park_worker` and `Parker`: that a worker marks itself
+parked before it probes its inbox, and that every wait on the parker follows
+that probe, is not checked here.
+
 ## Content channels
 
 Loom runs the production `channel_core.rs` over byte envelopes that own a

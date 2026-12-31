@@ -79,6 +79,7 @@ MODELS = {
     "channel": binary("channel_loom", "channels"),
     "periodic": binary("periodic_loom", "periodic"),
     "worker_wake": binary("worker_wake_loom", "worker-wake"),
+    "turn_wake": binary("turn_wake_loom", "turn-wake"),
     "wait_slot": library_tests("wait_slot_loom", "loom_"),
 }
 FEATURES = KANI + sorted((set(MODELS) | LIFECYCLE) - set(KANI))

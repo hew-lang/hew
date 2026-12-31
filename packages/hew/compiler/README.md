@@ -20,6 +20,10 @@ The program carries the compiler, the standard library and the runtime for
 compiled programs. It needs no Hew installation. Importing the package adds
 about 34 MB to it, 12 MB compressed.
 
+`hew add hew.compiler` installs it. On Linux the library comes ready-built. On
+macOS and FreeBSD the first build compiles it, which needs Rust and takes some
+minutes.
+
 [`examples/live_page.hew`](examples/live_page.hew) is a server that compiles
 what a visitor writes and lets the page run it:
 
@@ -49,7 +53,8 @@ cannot open any. `Limits` bounds its time and memory and the length of the
 source and the result. When a compile goes over them, that process ends, and
 the next compile starts a new one in about 0.2 seconds.
 
-- The memory limit holds on Linux. macOS and FreeBSD do not enforce it.
+- On macOS and FreeBSD the process checks its own memory every 10 ms, so a
+  compile can go over the limit for a moment.
 - Windows is not supported yet.
 - The process runs as the user of your program. It is not a container.
 - What a compiled program may do is up to the host that runs it. In a page it
@@ -66,17 +71,18 @@ let hew = spawn compiler.Compiler { installed: .Some("/usr/local/bin/hew") };
 
 Everything else stays the same. A compile takes about five times as long, and
 the result runs with the same runtime. Use it only for source you trust: that
-`hew` can open files, and its memory limit counts for each process it starts.
+`hew` can open files. On Linux the memory limit counts for each process it
+starts, and elsewhere it does not cover them.
 
 ## Sizes and times
 
 Linux, 4 cores, `release-lib` build, the 45 programs of `examples/playground`:
 
-| | |
-| --- | ---: |
-| Compile, median | 38 ms |
-| Compile, slowest | 91 ms |
-| Start the compiler | 0.2 s |
+|                       |       |
+| --------------------- | ----: |
+| Compile, median       | 38 ms |
+| Compile, slowest      | 91 ms |
+| Start the compiler    | 0.2 s |
 | Memory of its process | 70 MB |
 
 ## Working on it

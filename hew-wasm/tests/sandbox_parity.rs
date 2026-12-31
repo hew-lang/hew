@@ -2507,57 +2507,6 @@ fn describe_output(output: &Output) -> String {
 
 #[cfg(unix)]
 #[test]
-fn doc_fence_imports_its_package_outside_the_working_directory() {
-    ensure_native_toolchain();
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("greet")).unwrap();
-    std::fs::write(
-        dir.path().join("greet/hew.toml"),
-        "[package]\nname = \"acme.greet\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("greet/greet.hew"),
-        "//! ```hew\n\
-         //! import acme.greet;\n\
-         //! fn main() {\n\
-         //!     println(greet.hello(\"Hew\"));\n\
-         //! }\n\
-         //! // Output:\n\
-         //! // hello, Hew\n\
-         //! ```\n\
-         pub fn hello(name: string) -> string { f\"hello, {name}\" }\n",
-    )
-    .unwrap();
-    for engine in ["native", "vm"] {
-        let output = hew_testutil::run_command_bounded(
-            Command::new(hew_binary()).current_dir(dir.path()).args([
-                "test",
-                "--doc",
-                "greet/greet.hew",
-                "--engine",
-                engine,
-                "--format",
-                "json",
-            ]),
-            format!("test package documentation on {engine}"),
-            std::time::Duration::from_secs(30),
-        )
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{engine}: stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let events = String::from_utf8_lossy(&output.stdout);
-        assert!(events.contains("\"passed\":1"), "{engine}: {events}");
-        assert!(events.contains("hello, Hew\\n"), "{engine}: {events}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
 fn language_cohort_default_arguments() {
     set_test_hewpath();
     ensure_native_toolchain();
@@ -3077,41 +3026,4 @@ fn main() {
 }
 "#,
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn package_library_tests_run_from_their_own_source_on_both_engines() {
-    ensure_native_toolchain();
-    let dir = tempfile::tempdir().unwrap();
-    let package = dir.path().join("port rates");
-    std::fs::create_dir(&package).unwrap();
-    std::fs::write(
-        package.join("hew.toml"),
-        "[package]\nname = \"rates\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
-    )
-    .unwrap();
-    std::fs::write(package.join("rates.hew"), "pub fn toll(n: i64) -> i64 { n * 5 }\n#[test]\nfn crossing() { assert(toll(2) == 10); }\n#[test]\nfn empty() { assert(toll(0) == 0); }\n").unwrap();
-    for engine in ["native", "vm"] {
-        let run = hew_testutil::run_command_bounded(
-            Command::new(hew_binary()).current_dir(dir.path()).args([
-                "test",
-                "port rates/rates.hew",
-                "--engine",
-                engine,
-            ]),
-            format!("test library on {engine}"),
-            std::time::Duration::from_mins(2),
-        )
-        .unwrap();
-        assert!(run.status.success(), "{}", describe_output(&run));
-        let text = String::from_utf8_lossy(&run.stdout);
-        for name in ["crossing", "empty"] {
-            assert!(
-                text.lines()
-                    .any(|line| line.starts_with("ok ") && line.contains(&format!("::{name}"))),
-                "{text}"
-            );
-        }
-    }
 }

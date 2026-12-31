@@ -1840,3 +1840,83 @@ fn module_doc_failure_reruns_at_the_authored_line() {
         assert!(report.contains("example.hew:3:"), "{report}");
     }
 }
+
+#[test]
+fn doc_fence_imports_its_package_outside_the_working_directory() {
+    require_codegen();
+    let dir = support::tempdir();
+    write_file(
+        dir.path(),
+        "greet/hew.toml",
+        "[package]\nname = \"acme.greet\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    write_file(
+        dir.path(),
+        "greet/greet.hew",
+        "//! ```hew\n//! import acme.greet;\n//! fn main() { println(greet.hello(\"Hew\")); }\n//! // Output:\n//! // hello, Hew\n//! ```\npub fn hello(name: string) -> string { f\"hello, {name}\" }\n",
+    );
+    let output = run_hew_in(
+        dir.path(),
+        &["test", "--doc", "greet/greet.hew", "--format", "json"],
+    );
+    let report = support::describe_output(&output);
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("\"passed\":1"), "{report}");
+}
+
+#[test]
+fn package_library_tests_run_from_a_path_outside_the_package() {
+    require_codegen();
+    let dir = support::tempdir();
+    write_file(
+        dir.path(),
+        "port rates/hew.toml",
+        "[package]\nname = \"rates\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    write_file(
+        dir.path(),
+        "port rates/rates.hew",
+        "fn toll(n: i64) -> i64 { n * 5 }\n#[test]\nfn crossing() { assert(toll(2) == 10); }\n",
+    );
+    let output = run_hew_in(dir.path(), &["test", "port rates/rates.hew"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(has_test_line(&stdout, "crossing", "ok"), "{stdout}");
+}
+
+#[test]
+fn module_peers_keep_their_lines_in_failures_and_coverage() {
+    require_codegen();
+    let dir = support::tempdir();
+    for (file, contents) in [
+        ("hew.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"),
+        (
+            "depot/depot.hew",
+            "fn base(n: i64) -> i64 { n * 3 }\n#[test] fn entry() { assert(base(1) == 3); }\n",
+        ),
+        (
+            "depot/rates.hew",
+            "\n\n#[test] fn peer() {\n    assert(base(2) == 5);\n}\n\n/// ```hew\n/// assert(base(1) == 4);\n/// ```\nfn documented() {}\n",
+        ),
+    ] {
+        write_file(dir.path(), file, contents);
+    }
+    let lines = |args: &[&str], line: u32| {
+        let output = run_hew_in(dir.path(), args);
+        let report = support::describe_output(&output).replace('\\', "/");
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert!(
+            report.contains(&format!("depot/rates.hew:{line}:")),
+            "{report}"
+        );
+        let coverage = std::fs::read_to_string(dir.path().join(".hew/coverage/lcov.info")).unwrap();
+        let (_, peer) = coverage.split_once("rates.hew\n").unwrap();
+        assert!(peer.contains(&format!("DA:{line},1\n")), "{coverage}");
+    };
+    lines(&["test", "--coverage"], 4);
+    lines(&["test", "--doc", "--coverage"], 8);
+}

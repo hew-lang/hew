@@ -188,17 +188,21 @@ pub(crate) fn has_subscribers() -> bool {
     SUBSCRIBED.load(Ordering::Acquire) > 0
 }
 
+/// Whether SIGINT requested the shutdown, so that the process ends by it.
+pub(crate) fn ends_by_interrupt() -> bool {
+    SHUTDOWN_SIGNAL.load(Ordering::Acquire) == libc::SIGINT
+}
+
 /// A shutdown requested by SIGINT has stopped: end the process by SIGINT, as
 /// it would have ended without a runtime. Any other ending returns.
 pub(crate) fn end_as_signalled() {
-    let interrupt = libc::SIGINT;
-    if SHUTDOWN_SIGNAL.load(Ordering::Acquire) != interrupt {
+    if !ends_by_interrupt() {
         return;
     }
     // The fault line, if any, is part of the run's report.
     let _ = crate::exit_status::final_exit_code(0);
     crate::output::flush();
-    crate::test_report::finish(128 + interrupt);
+    crate::test_report::finish(128 + libc::SIGINT);
     end_by_interrupt();
 }
 

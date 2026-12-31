@@ -43,8 +43,8 @@ impl Chart {
     fn new(machine: &MachineDecl, hierarchy: &Hierarchy) -> Result<Self, String> {
         let mut chart = Self {
             nodes: Vec::new(),
-            names: HashMap::new(),
-            regions: HashMap::new(),
+            names: HashMap::default(),
+            regions: HashMap::default(),
         };
         for (name, fields, kind, initial_value) in machine
             .states
@@ -423,7 +423,7 @@ impl Chart {
             h.verification_rule_count() == resolved.transitions.len(),
             || "resolved rule metadata has a different cardinality".into(),
         )?;
-        let mut covered = HashSet::new();
+        let mut covered = HashSet::default();
         for (ordinal, (rule, scope)) in authored.into_iter().enumerate() {
             let owner = if rule.source_state.name == sym::UNDERSCORE {
                 scope
@@ -447,7 +447,7 @@ impl Chart {
                 .into_iter()
                 .filter(|leaf| owner.is_none_or(|id| self.contains(id, *leaf)))
                 .collect();
-            let mut actual = HashSet::new();
+            let mut actual = HashSet::default();
             for (index, expanded) in resolved
                 .transitions
                 .iter()

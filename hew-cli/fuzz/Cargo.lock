@@ -128,18 +128,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "argon2"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
-dependencies = [
- "base64ct",
- "blake2",
- "cpufeatures",
- "password-hash",
-]
-
-[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -278,15 +266,6 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
-
-[[package]]
-name = "blake2"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
-dependencies = [
- "digest",
-]
 
 [[package]]
 name = "block-buffer"
@@ -1204,29 +1183,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "hew-auth"
-version = "0.15.0-rc1"
-dependencies = [
- "argon2",
- "getrandom 0.4.4",
- "hmac",
- "jsonwebtoken",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "hew-cabi"
 version = "0.15.0-rc1"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "hew-calendar"
-version = "0.15.0-rc1"
-dependencies = [
- "time",
 ]
 
 [[package]]
@@ -1261,8 +1221,8 @@ dependencies = [
  "hew-runtime",
  "hew-sir",
  "hew-symbolize",
+ "hew-test-runner",
  "hew-types",
- "hew-wasm",
  "hyper-util",
  "idna",
  "indexmap",
@@ -1271,7 +1231,6 @@ dependencies = [
  "mio",
  "notify",
  "object 0.40.0",
- "proptest",
  "pulldown-cmark",
  "quinn",
  "rustc-hash",
@@ -1597,6 +1556,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hew-test-runner"
+version = "0.15.0-rc1"
+dependencies = [
+ "getrandom 0.4.4",
+ "hew-analysis",
+ "hew-codec",
+ "hew-compile",
+ "hew-parser",
+ "hew-types",
+ "proptest",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "web-time",
+]
+
+[[package]]
 name = "hew-types"
 version = "0.15.0-rc1"
 dependencies = [
@@ -1614,47 +1590,6 @@ dependencies = [
  "strum",
  "ts-rs",
  "url",
-]
-
-[[package]]
-name = "hew-wasm"
-version = "0.15.0-rc1"
-dependencies = [
- "finl_unicode",
- "glob",
- "hew-analysis",
- "hew-auth",
- "hew-calendar",
- "hew-codec",
- "hew-compile",
- "hew-hir",
- "hew-lexer",
- "hew-mir",
- "hew-parser",
- "hew-sir",
- "hew-types",
- "hmac",
- "js-sys",
- "regex",
- "rustc-hash",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "toml",
- "ts-rs",
- "url",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "hmac"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
-dependencies = [
- "digest",
 ]
 
 [[package]]
@@ -2094,22 +2029,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "jsonwebtoken"
-version = "12.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
-dependencies = [
- "aws-lc-rs",
- "base64 0.23.1",
- "getrandom 0.4.4",
- "js-sys",
- "serde",
- "serde_json",
- "signature",
- "zeroize",
 ]
 
 [[package]]
@@ -2611,15 +2530,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "password-hash"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
-dependencies = [
- "phc",
-]
-
-[[package]]
 name = "pdb"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2635,16 +2545,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "phc"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
-dependencies = [
- "base64ct",
- "ctutils",
-]
 
 [[package]]
 name = "pin-project"

@@ -2764,7 +2764,7 @@ impl Parser<'_> {
 }
 
 /// `5`, `5e3`, `5e+3` or `5e-3`: decimal digits with an optional exponent.
-fn is_decimal_with_exponent(text: &str) -> bool {
+pub(crate) fn is_decimal_with_exponent(text: &str) -> bool {
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => (mantissa, Some(exponent)),
         None => (text, None),

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::args::{BenchArgs, BenchFormat, TestArgs, TestEngine, TestFormat, TestSchedule};
+use crate::args::{BenchArgs, BenchFormat, TestArgs, TestFormat, TestSchedule};
 
 pub fn cmd_bench(args: &BenchArgs) {
     for name in [args.save.as_deref(), args.compare.as_deref()]
@@ -37,7 +37,6 @@ pub fn cmd_bench(args: &BenchArgs) {
             BenchFormat::Text => TestFormat::Text,
             BenchFormat::Json => TestFormat::Json,
         },
-        engine: TestEngine::Native,
         opt_level: "2".into(),
         timeout: "30s".into(),
         color: None,

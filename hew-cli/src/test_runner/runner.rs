@@ -1,10 +1,9 @@
 //! Execute discovered test cases via the native compilation pipeline.
 
-use super::discovery::{TestCase, TestClock};
-use hew_pkg::cli::shell_word;
+use super::discovery::TestCase;
+pub use hew_test_runner::runner::*;
 #[cfg(target_os = "linux")]
 use rustc_hash::FxHashSet as HashSet;
-use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -69,120 +68,6 @@ fn physical_core_count() -> Option<usize> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn physical_core_count() -> Option<usize> {
     None
-}
-
-/// Default per-test execution timeout.
-#[cfg(test)]
-const DEFAULT_TEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Result of running a single test.
-#[derive(Debug, Clone)]
-pub enum TestOutcome {
-    /// Test passed.
-    Passed,
-    /// Test failed with a semantic kind and diagnostic.
-    Failed(TestFailure),
-    /// Test was ignored (not run).
-    Ignored(String),
-}
-
-impl TestOutcome {
-    pub(crate) fn failed(kind: TestFailureKind, message: impl Into<String>) -> Self {
-        Self::Failed(TestFailure {
-            kind,
-            message: message.into(),
-        })
-    }
-}
-
-/// Stable stage at which a compiled Hew test failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TestFailureKind {
-    /// The compiled program ran and reported failure.
-    Runtime,
-    Assertion,
-    Panic,
-    Trap,
-    ErrorReturn,
-    Deadlock,
-    StepBudget,
-    Crash,
-    /// The compiled program exceeded its execution deadline.
-    Timeout,
-    /// The compiled program could not be started.
-    Launch,
-    /// The sandbox VM refused a native-only or unsupported capability.
-    Refused,
-}
-
-impl TestFailureKind {
-    /// Stable `JUnit` value consumed by the compiled-test ratchets.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Runtime => "runtime",
-            Self::Assertion => "assertion",
-            Self::Panic => "panic",
-            Self::Trap => "trap",
-            Self::ErrorReturn => "error_return",
-            Self::Deadlock => "deadlock",
-            Self::StepBudget => "step_budget",
-            Self::Crash => "crash",
-            Self::Timeout => "timeout",
-            Self::Launch => "launch",
-            Self::Refused => "refused",
-        }
-    }
-}
-
-/// Diagnostic attached to a failed compiled Hew test.
-#[derive(Debug, Clone)]
-pub struct TestFailure {
-    /// Semantic stage at which the test failed.
-    pub kind: TestFailureKind,
-    /// Human-readable diagnostic; not part of the ratchet identity.
-    pub message: String,
-}
-
-/// Result of a single test execution.
-#[derive(Debug, Clone)]
-pub struct TestResult {
-    /// The test case that was run.
-    pub test: TestCase,
-    /// Outcome of the test.
-    pub outcome: TestOutcome,
-    /// Captured program output.
-    pub output: String,
-    /// Wall-clock duration of the test (compile + run).
-    pub duration: Duration,
-    /// Structured runtime report, when the process wrote one.
-    pub report: Option<TestReport>,
-}
-
-/// Summary of a full test run.
-#[derive(Debug, Default)]
-pub struct TestSummary {
-    /// Individual test results.
-    pub results: Vec<TestResult>,
-    /// Number of tests that passed.
-    pub passed: usize,
-    /// Number of tests that failed.
-    pub failed: usize,
-    /// Number of tests that were ignored.
-    pub ignored: usize,
-    /// One compilation diagnostic per source file whose selected tests did not run.
-    pub compile_failures: Vec<FileCompileFailure>,
-    /// The level native tests were compiled at; the VM engine has none.
-    pub opt_level: Option<hew_codegen_rs::OptLevel>,
-}
-
-/// A file-level compilation failure and the selected tests it prevented.
-#[derive(Debug)]
-pub struct FileCompileFailure {
-    pub file: String,
-    pub tests: Vec<String>,
-    pub message: String,
-    pub duration: Duration,
 }
 
 /// Filesystem inputs needed by the in-process native compiler.
@@ -253,11 +138,9 @@ pub struct TestRunOptions<'a> {
     pub cases: u32,
     pub coverage: Option<&'a super::coverage::Coverage>,
     pub include_ignored: bool,
-    pub compile_paths: Option<&'a TestCompilePaths>,
+    pub compile_paths: &'a TestCompilePaths,
     /// Sources that finding the tests has parsed.
     pub sources: Option<&'a hew_compile::SharedSources>,
-    pub engine: crate::args::TestEngine,
-    pub vm_runner: Option<&'a Path>,
     pub step_budget: u64,
     pub capture: bool,
     pub trace_dir: Option<&'a Path>,
@@ -269,157 +152,10 @@ pub struct TestRunOptions<'a> {
     pub on_event: Option<&'a (dyn Fn(TestEvent) + Sync)>,
 }
 
-/// Events emitted as compilation and isolated executions finish.
-pub enum TestEvent {
-    FileCompiled {
-        file: String,
-        tests: Vec<String>,
-        diagnostics: Option<String>,
-    },
-    TestStarted(Box<TestCase>),
-    TestFinished(Box<TestResult>),
-}
-
 fn emit(options: &TestRunOptions<'_>, event: TestEvent) {
     if let Some(sink) = options.on_event {
         sink(event);
     }
-}
-
-/// A selector in a reproduction command is one shell argument, even for a
-/// path containing spaces or a documentation identity containing parentheses.
-fn replay_selector(test: &TestCase) -> String {
-    let quoted = shell_word(&super::test_selector(test));
-    if test.doc.is_some() {
-        format!("--doc {quoted}")
-    } else {
-        quoted
-    }
-}
-
-/// How the single-thread driver orders a deterministic test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Schedule {
-    /// Participants run in the order they became ready.
-    Fifo,
-    /// Each pick is a seeded uniform choice over the ready participants.
-    Random,
-}
-
-impl Schedule {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fifo => "fifo",
-            Self::Random => "random",
-        }
-    }
-}
-
-/// Schedule selection for every deterministic test in a run.
-#[derive(Debug, Clone, Copy)]
-pub struct ScheduleOptions {
-    /// The schedule of each test's first run.
-    pub schedule: Schedule,
-    /// Overrides the per-test seed (a stable hash of the test's identity).
-    pub seed: Option<u64>,
-    /// Additional `random` schedules explored after the first run.
-    pub explore: u32,
-}
-
-/// One execution of a compiled test: a driver schedule and seed, or the
-/// threaded runtime for a `#[real_time]` test.
-#[derive(Debug, Clone, Copy)]
-struct Execution {
-    driver: Option<(Schedule, u64)>,
-}
-
-/// Where the terminal failure was raised, from the image's site table.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct TestSite {
-    /// The source file as the compiler recorded it, project-relative.
-    file: String,
-    /// One-based line.
-    line: u32,
-    /// One-based Unicode scalar column.
-    col: u32,
-}
-
-/// Private record written by the runtime after the selected test settles.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct TestReport {
-    #[serde(default)]
-    pub(super) benchmarks: Vec<(u64, u64)>,
-    #[serde(default)]
-    coverage: std::collections::BTreeMap<u32, u64>,
-    #[serde(default)]
-    version: Option<u32>,
-    outcome: String,
-    status: i32,
-    fault_kind: Option<String>,
-    #[serde(default)]
-    fault_code: Option<i32>,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    site: Option<TestSite>,
-    #[serde(default)]
-    pub(crate) assertion: Option<AssertionOperands>,
-    #[serde(default)]
-    schedule: Option<String>,
-    #[serde(default)]
-    pub(crate) seed: Option<String>,
-    #[serde(default)]
-    steps: Option<u64>,
-    #[serde(default)]
-    virtual_time_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct AssertionOperands {
-    pub operator: String,
-    pub left: String,
-    pub right: String,
-}
-
-impl Execution {
-    fn environment(self, step_budget: u64) -> Option<String> {
-        self.driver.map(|(schedule, seed)| {
-            format!(
-                "schedule={},seed={seed:#x},budget={step_budget}",
-                schedule.as_str()
-            )
-        })
-    }
-}
-
-/// The seed of the `index`th explored schedule: a splitmix64 output over the
-/// test's base seed, so the sequence is fixed per test and independent of the
-/// other tests in the run.
-fn explored_seed(base: u64, index: u32) -> u64 {
-    let mut z = base.wrapping_add(u64::from(index + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-/// Every execution one test gets: the first run under the selected schedule,
-/// then the explored `random` schedules. A `#[real_time]` test runs once on
-/// the threaded runtime.
-fn executions(test: &TestCase, options: &TestRunOptions<'_>) -> Vec<Execution> {
-    if test.clock == crate::test_runner::discovery::TestClock::RealTime {
-        return vec![Execution { driver: None }];
-    }
-    let schedules = options.schedules;
-    let base = schedules
-        .seed
-        .unwrap_or_else(|| super::stable_hash(&super::test_identity(test, options.root)));
-    let mut runs = vec![Execution {
-        driver: Some((schedules.schedule, base)),
-    }];
-    runs.extend((0..schedules.explore).map(|index| Execution {
-        driver: Some((Schedule::Random, explored_seed(base, index))),
-    }));
-    runs
 }
 
 /// Run a set of test cases.
@@ -429,16 +165,6 @@ fn executions(test: &TestCase, options: &TestRunOptions<'_>) -> Vec<Execution> {
 #[must_use]
 pub fn run_tests(tests: &[TestCase], options: TestRunOptions<'_>) -> TestSummary {
     run_tasks(tests, &options)
-}
-
-fn skip_reason(test: &TestCase, engine: crate::args::TestEngine) -> String {
-    if engine == crate::args::TestEngine::Vm && test.clock == TestClock::RealTime {
-        "real_time requires the native engine".to_string()
-    } else {
-        test.ignore_reason
-            .clone()
-            .unwrap_or_else(|| "ignored".to_string())
-    }
 }
 
 fn reported_file(test: &TestCase) -> String {
@@ -495,21 +221,7 @@ fn compile_task(
 }
 
 fn run_tasks(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
-    let mut indices = rustc_hash::FxHashMap::default();
-    let mut tasks = Vec::<Vec<(usize, &TestCase)>>::new();
-    for (index, test) in tests.iter().enumerate() {
-        let root = test
-            .module_entry
-            .as_deref()
-            .unwrap_or_else(|| Path::new(&test.file));
-        let task = indices
-            .entry((root, test.doc.as_ref().map(|doc| &doc.selector)))
-            .or_insert_with(|| {
-                tasks.push(Vec::new());
-                tasks.len() - 1
-            });
-        tasks[*task].push((index, test));
-    }
+    let tasks = groups(tests);
     let result_slots = vec![None; tests.len()];
     let next_task = AtomicUsize::new(0);
     let result_slots = Mutex::new(result_slots);
@@ -527,32 +239,21 @@ fn run_tasks(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
                     let Some(task) = tasks.get(task_index) else {
                         break;
                     };
-                    let skipped = |test: &TestCase| {
-                        (test.ignored && !options.include_ignored)
-                            || (options.engine == crate::args::TestEngine::Vm
-                                && test.clock == TestClock::RealTime)
-                    };
                     let selected: Vec<_> = task
                         .iter()
                         .map(|&(_, test)| test)
-                        .filter(|test| !skipped(test))
+                        .filter(|test| !test.skipped(options.include_ignored))
                         .collect();
                     let artifact = compile_task(&selected, options, &compile_failures);
                     let mut ordinal = 0;
                     for &(result_index, test) in task {
-                        let skipped = skipped(test);
+                        let skipped = test.skipped(options.include_ignored);
                         if !skipped && artifact.is_none() {
                             continue;
                         }
                         emit(options, TestEvent::TestStarted(Box::new(test.clone())));
                         let result = if skipped {
-                            TestResult {
-                                test: test.clone(),
-                                outcome: TestOutcome::Ignored(skip_reason(test, options.engine)),
-                                output: String::new(),
-                                duration: Duration::ZERO,
-                                report: None,
-                            }
+                            ignored(test)
                         } else {
                             let _guard = test.serial.then(|| {
                                 serial_gate
@@ -591,56 +292,18 @@ fn run_tasks(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
             .flatten()
             .collect(),
         compile_failures,
-        options,
+        Some(match options.opt_level {
+            hew_codegen_rs::OptLevel::O0 => 0,
+            hew_codegen_rs::OptLevel::O2 => 2,
+        }),
     )
 }
 
-fn summarize(
-    results: Vec<TestResult>,
-    compile_failures: Vec<FileCompileFailure>,
-    options: &TestRunOptions<'_>,
-) -> TestSummary {
-    let mut passed = 0;
-    let mut failed = 0;
-    let mut ignored = 0;
-    for result in &results {
-        match result.outcome {
-            TestOutcome::Passed => passed += 1,
-            TestOutcome::Failed(_) => failed += 1,
-            TestOutcome::Ignored(_) => ignored += 1,
-        }
-    }
-    TestSummary {
-        results,
-        passed,
-        failed: failed + compile_failures.len(),
-        ignored,
-        compile_failures,
-        opt_level: (options.engine == crate::args::TestEngine::Native).then_some(options.opt_level),
-    }
-}
-
-pub(super) enum CompiledTestArtifact {
-    Native {
-        _emit_dir: crate::owned_temp::OwnedTempDir,
-        binary_path: PathBuf,
-        coverage: Option<hew_compile::SourceCoverageMap>,
-        properties: Vec<Vec<hew_codec::property::Shape>>,
-    },
-    Vm {
-        _emit_dir: crate::owned_temp::OwnedTempDir,
-        packages: Vec<PathBuf>,
-        coverage: Option<hew_compile::SourceCoverageMap>,
-        properties: Vec<Vec<hew_codec::property::Shape>>,
-    },
-}
-
-impl CompiledTestArtifact {
-    fn coverage(&self) -> Option<&hew_compile::SourceCoverageMap> {
-        match self {
-            Self::Native { coverage, .. } | Self::Vm { coverage, .. } => coverage.as_ref(),
-        }
-    }
+struct CompiledTestArtifact {
+    _emit_dir: crate::owned_temp::OwnedTempDir,
+    binary_path: PathBuf,
+    coverage: Option<hew_compile::SourceCoverageMap>,
+    properties: Vec<Vec<hew_codec::property::Shape>>,
 }
 
 fn compile_test(
@@ -653,16 +316,7 @@ fn compile_test(
     if let Some(error) = test.doc.as_ref().and_then(|doc| doc.parse_error.as_ref()) {
         return Err(error.clone());
     }
-    if options.engine == crate::args::TestEngine::Vm {
-        let artifact = super::vm::compile_test(tests, options.coverage.is_some())?;
-        if let (Some(collector), Some(map)) = (options.coverage, artifact.coverage()) {
-            collector.include(map);
-        }
-        return Ok(artifact);
-    }
-    let compile_paths = options
-        .compile_paths
-        .ok_or("native test compilation has no compiler paths")?;
+    let compile_paths = options.compile_paths;
     let emit_dir = crate::owned_temp::OwnedTempDir::create("hew_test_emit_")
         .map_err(|e| format!("cannot create temp emit dir: {e}"))?;
 
@@ -682,6 +336,7 @@ fn compile_test(
     if let Some(sources) = options.sources {
         documents.share(sources);
     }
+    let (test_entry_selections, host_admission) = hew_test_runner::discovery::selections(tests);
     let compile_options = crate::compile::CompileOptions {
         documents,
         project_dir: test.doc.as_ref().map(|doc| doc.project_dir.clone()),
@@ -690,14 +345,8 @@ fn compile_test(
             .coverage
             .map(|_| emit_dir.path().join("coverage.json")),
         module_search_paths: Some(compile_paths.paths.module_search_paths.clone()),
-        test_entry_selections: tests.iter().map(|test| test.occurrence).collect(),
-        host_admission: hew_compile::HostAdmission::Tests(
-            tests
-                .iter()
-                .filter(|test| test.clock == TestClock::Deterministic)
-                .map(|test| test.occurrence)
-                .collect(),
-        ),
+        test_entry_selections,
+        host_admission,
         ..crate::compile::CompileOptions::default()
     };
 
@@ -730,7 +379,7 @@ fn compile_test(
     if let (Some(collector), Some(map)) = (options.coverage, coverage.as_ref()) {
         collector.include(map);
     }
-    Ok(CompiledTestArtifact::Native {
+    Ok(CompiledTestArtifact {
         properties: compile_result.expect("compilation succeeded above"),
         coverage,
         _emit_dir: emit_dir,
@@ -740,17 +389,17 @@ fn compile_test(
 
 fn execute_test_run(
     artifact: &CompiledTestArtifact,
-    timeout: Duration,
-    execution: &Execution,
+    attempt: &Attempt<'_>,
     ordinal: u32,
     options: &TestRunOptions<'_>,
     merge_output: bool,
-    property: Option<&[hew_codec::Value]>,
 ) -> (
     Result<crate::process::BinaryRunOutcome, String>,
     Option<TestReport>,
     Option<crate::owned_temp::OwnedTempDir>,
 ) {
+    let timeout = attempt.timeout;
+    let execution = attempt.execution;
     let dir = match crate::owned_temp::OwnedTempDir::create("hew_test_run_") {
         Ok(dir) => dir,
         Err(error) => {
@@ -761,10 +410,9 @@ fn execute_test_run(
             );
         }
     };
-    if let Some(values) = property {
-        let mut sink = hew_codec::Sink::new(hew_codec::Format::Cbor);
-        sink.value(&hew_codec::Value::Seq(values.to_vec()));
-        if let Err(error) = std::fs::write(dir.path().join("property.cbor"), sink.finish()) {
+    if let Some(values) = attempt.property {
+        if let Err(error) = std::fs::write(dir.path().join("property.cbor"), property_bytes(values))
+        {
             return (
                 Err(format!("cannot write property arguments: {error}")),
                 None,
@@ -777,232 +425,64 @@ fn execute_test_run(
     let scratch = dir.path().join("tmp");
     let run = std::fs::create_dir(&scratch)
         .map_err(|error| format!("cannot create test scratch directory: {error}"))
-        .and_then(|()| match artifact {
-            CompiledTestArtifact::Native { binary_path, .. } => {
-                crate::process::run_binary_with_driver(
-                    binary_path,
-                    timeout,
-                    execution.environment(options.step_budget).as_deref(),
-                    Some(ordinal),
-                    &path,
-                    trace_path.as_deref(),
-                    &scratch,
-                    options.capture,
-                    merge_output,
-                )
-            }
-            CompiledTestArtifact::Vm { packages, .. } => super::vm::execute_test(
-                packages
-                    .get(ordinal as usize)
-                    .ok_or("VM test ordinal is missing")?,
-                options.vm_runner.ok_or("VM runner is unavailable")?,
-                execution
-                    .driver
-                    .ok_or("real-time test cannot run in the VM")?,
-                options.step_budget,
+        .and_then(|()| {
+            crate::process::run_binary_with_driver(
+                &artifact.binary_path,
                 timeout,
+                execution.environment(options.step_budget).as_deref(),
+                Some(ordinal),
                 &path,
                 trace_path.as_deref(),
                 &scratch,
                 options.capture,
                 merge_output,
-            ),
+            )
         });
     let report = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<TestReport>(&bytes).ok());
-    if let (Some(collector), Some(map), Some(report)) =
-        (options.coverage, artifact.coverage(), report.as_ref())
-    {
+    if let (Some(collector), Some(map), Some(report)) = (
+        options.coverage,
+        artifact.coverage.as_ref(),
+        report.as_ref(),
+    ) {
         collector.record(map, &report.coverage);
     }
     (run, report, Some(dir))
 }
 
-fn property_infrastructure_failure(result: &TestResult) -> bool {
-    let TestOutcome::Failed(failure) = &result.outcome else {
-        return false;
-    };
-    matches!(
-        failure.kind,
-        TestFailureKind::Launch
-            | TestFailureKind::Refused
-            | TestFailureKind::Timeout
-            | TestFailureKind::Crash
-    ) || (failure.kind == TestFailureKind::Runtime
-        && !result.report.as_ref().is_some_and(|report| {
-            report.outcome == "exit" || (report.outcome == "passed" && report.status == 0)
-        }))
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "property generation, shrinking and retained replay share one runner outcome"
-)]
 fn run_compiled_test(
     test: &TestCase,
     ordinal: usize,
     artifact: &CompiledTestArtifact,
     options: &TestRunOptions<'_>,
 ) -> TestResult {
-    use proptest::prelude::*;
-    use proptest::test_runner::{Config, RngSeed, TestError, TestRunner};
-
-    let properties = match artifact {
-        CompiledTestArtifact::Native { properties, .. }
-        | CompiledTestArtifact::Vm { properties, .. } => properties,
-    };
-    let shapes = properties.get(ordinal).map_or(&[][..], Vec::as_slice);
-    if shapes.is_empty() {
-        return run_compiled_test_input(test, ordinal, artifact, options, None, true);
-    }
-    let start = std::time::Instant::now();
-    let strategies = shapes
-        .iter()
-        .map(super::property::strategy)
-        .collect::<Result<Vec<_>, _>>();
-    let strategies = match strategies {
-        Ok(strategies) => strategies,
-        Err(error) => {
-            return TestResult {
-                test: test.clone(),
-                outcome: TestOutcome::failed(TestFailureKind::Runtime, error),
-                output: String::new(),
-                duration: start.elapsed(),
-                report: None,
-            }
-        }
-    };
-    let seed = options
-        .schedules
-        .seed
-        .unwrap_or_else(|| super::stable_hash(&super::test_identity(test, options.root)));
-    let mut runner = TestRunner::new(Config {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let shapes = artifact
+        .properties
+        .get(ordinal)
+        .map_or(&[][..], Vec::as_slice);
+    let policy = RunOptions {
+        root: options.root,
         cases: options.cases,
-        rng_seed: RngSeed::Fixed(seed),
-        failure_persistence: None,
-        max_shrink_iters: 4096,
-        max_global_rejects: 0,
-        ..Config::default()
-    });
-    let last = std::cell::RefCell::new(None);
-    let stopped = std::cell::RefCell::new(None);
-    let outcome = runner.run(&strategies, |values| {
-        if stopped.borrow().is_some() {
-            return Err(TestCaseError::reject("property execution stopped"));
-        }
-        let result =
-            run_compiled_test_input(test, ordinal, artifact, options, Some(&values), false);
-        if property_infrastructure_failure(&result) {
-            *stopped.borrow_mut() = Some(result);
-            return Err(TestCaseError::reject("property execution stopped"));
-        }
-        let outcome = match &result.outcome {
-            TestOutcome::Failed(failure) => Err(TestCaseError::fail(failure.message.clone())),
-            _ => Ok(()),
-        };
-        *last.borrow_mut() = Some(result);
-        outcome
-    });
-    if let Some(mut result) = stopped.into_inner() {
-        result.duration = start.elapsed();
-        return result;
-    }
-    let mut result = match outcome {
-        Ok(()) => last
-            .into_inner()
-            .expect("a property runs at least one case"),
-        Err(TestError::Fail(_, values)) => {
-            let mut result =
-                run_compiled_test_input(test, ordinal, artifact, options, Some(&values), true);
-            if !matches!(result.outcome, TestOutcome::Failed(_)) {
-                result.outcome = TestOutcome::failed(TestFailureKind::Runtime,
-                    "property failed during generation or shrinking; the retained input passed on replay");
-                result.duration = start.elapsed();
-                return result;
-            }
-            if property_infrastructure_failure(&result) {
-                result.duration = start.elapsed();
-                return result;
-            }
-            if let TestOutcome::Failed(failure) = &mut result.outcome {
-                let engine = match options.engine {
-                    crate::args::TestEngine::Native => "native",
-                    crate::args::TestEngine::Vm => "vm",
-                };
-                let _ = write!(failure.message, "\nminimal counterexample: {values:?}\nproperty seed: {seed:#x}\nreproduce: hew test {} --engine {engine} --seed {seed:#x} --cases {} --schedule {} --schedules {} --step-budget {} --timeout {}ms{}",
-                    replay_selector(test), options.cases,
-                    options.schedules.schedule.as_str(), options.schedules.explore,
-                    options.step_budget, options.timeout.as_millis(),
-                    if options.include_ignored { " --include-ignored" } else { "" });
-            }
-            result
-        }
-        Err(TestError::Abort(reason)) => TestResult {
-            test: test.clone(),
-            outcome: TestOutcome::failed(
-                TestFailureKind::Runtime,
-                format!("property generation stopped: {reason}"),
-            ),
-            output: String::new(),
-            duration: start.elapsed(),
-            report: None,
-        },
+        include_ignored: options.include_ignored,
+        step_budget: options.step_budget,
+        timeout: options.timeout,
+        schedules: options.schedules,
     };
-    result.duration = start.elapsed();
-    result
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "one isolated execution owns its timeout, report, output, and outcome"
-)]
-fn run_compiled_test_input(
-    test: &TestCase,
-    ordinal: usize,
-    artifact: &CompiledTestArtifact,
-    options: &TestRunOptions<'_>,
-    property: Option<&[hew_codec::Value]>,
-    preserve_failure: bool,
-) -> TestResult {
-    let start = std::time::Instant::now();
-    let timeout = test
-        .timeout_ns
-        .and_then(|nanos| u64::try_from(nanos).ok())
-        .map_or(options.timeout, Duration::from_nanos);
-    if test.doc.as_ref().is_some_and(|doc| doc.no_run) {
-        return TestResult {
-            test: test.clone(),
-            outcome: TestOutcome::Passed,
-            output: String::new(),
-            duration: start.elapsed(),
-            report: None,
-        };
-    }
     let ordinal = u32::try_from(ordinal).expect("test dispatcher ordinal exceeds u32");
-
-    let runs = executions(test, options);
-    let mut first_output = None;
-    let mut first_report = None;
-    let mut first_failure: Option<(Execution, TestFailure, String, Option<TestReport>)> = None;
-    let mut failed_runs = 0usize;
-    for (run_index, execution) in runs.iter().enumerate() {
+    // Each attempt blocks until the child exits.
+    let run = run_case(test, shapes, &policy, async |attempt| {
         // An Output contract compares stdout exactly, so keep its stderr on
         // a separate pipe. Other tests retain write-ordered combined output.
         let merge_output = test
             .doc
             .as_ref()
             .is_none_or(|doc| doc.expected_stdout.is_none());
-        let (run_result, report, report_dir) = execute_test_run(
-            artifact,
-            timeout,
-            execution,
-            ordinal,
-            options,
-            merge_output,
-            property,
-        );
-        let (mut outcome, output) = judge_run(test, run_result, timeout, report.as_ref());
+        let (run_result, report, report_dir) =
+            execute_test_run(artifact, &attempt, ordinal, options, merge_output);
+        let (mut outcome, output) = judge_run(test, run_result, attempt.timeout, report.as_ref());
         if matches!(outcome, TestOutcome::Passed) {
             if let Some(expected) = test
                 .doc
@@ -1017,105 +497,66 @@ fn run_compiled_test_input(
                 }
             }
         }
-        match outcome {
-            TestOutcome::Failed(mut failure) => {
-                failed_runs += 1;
-                if let (Some(trace_dir), Some(dir)) = (
-                    options.trace_dir.filter(|_| preserve_failure),
-                    report_dir.as_ref(),
-                ) {
-                    let source = dir.path().join("trace.json");
-                    let hash = super::stable_hash(&super::test_selector(test));
-                    let target = trace_dir.join(format!("test-{hash:016x}-{run_index}.trace.json"));
-                    if !source.is_file() {
-                        if let Err(error) =
-                            write_incomplete_trace(&source, execution, options, &failure)
-                        {
-                            let _ = write!(failure.message, "\ntrace unavailable: {error}");
-                        } else if first_failure.is_none() {
-                            failure
-                                .message
-                                .push_str("\ntrace incomplete: child emitted no trace");
-                        }
-                    }
-                    match std::fs::copy(&source, &target) {
-                        Ok(_) if first_failure.is_none() => {
-                            let _ = write!(failure.message, "\ntrace: {}", target.display());
-                        }
-                        Err(error) if first_failure.is_none() => {
-                            let _ = write!(failure.message, "\ntrace unavailable: {error}");
-                        }
-                        _ => {}
-                    }
-                }
-                if first_failure.is_none() {
-                    if let Some(dir) = report_dir.filter(|_| preserve_failure) {
-                        if dir
-                            .path()
-                            .join("tmp")
-                            .read_dir()
-                            .is_ok_and(|mut entries| entries.next().is_some())
-                        {
-                            let scratch = dir.keep().join("tmp");
-                            let _ =
-                                write!(failure.message, "\ntest scratch: {}", scratch.display());
-                        }
-                    }
-                    first_failure = Some((*execution, failure, output, report));
-                }
+
+        if let (TestOutcome::Failed(failure), Some(dir)) = (
+            &mut outcome,
+            report_dir.filter(|_| attempt.preserve_failure),
+        ) {
+            preserve_failure(test, options, &attempt, dir, failure);
+        }
+        Ok::<_, std::convert::Infallible>((outcome, output, report))
+    });
+    let run = std::pin::pin!(run);
+    match run.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(result)) => result,
+        Poll::Pending => unreachable!("synchronous test adapter yielded"),
+    }
+}
+
+fn preserve_failure(
+    test: &TestCase,
+    options: &TestRunOptions<'_>,
+    attempt: &Attempt<'_>,
+    dir: crate::owned_temp::OwnedTempDir,
+    failure: &mut TestFailure,
+) {
+    let first = attempt.first;
+    let run_index = attempt.index;
+    if let Some(trace_dir) = options.trace_dir {
+        let source = dir.path().join("trace.json");
+        let hash = hew_test_runner::stable_hash(&super::test_selector(test));
+        let target = trace_dir.join(format!("test-{hash:016x}-{run_index}.trace.json"));
+        if !source.is_file() {
+            if let Err(error) =
+                write_incomplete_trace(&source, &attempt.execution, options, failure)
+            {
+                let _ = write!(failure.message, "\ntrace unavailable: {error}");
+            } else if first {
+                failure
+                    .message
+                    .push_str("\ntrace incomplete: child emitted no trace");
             }
-            TestOutcome::Passed | TestOutcome::Ignored(_) => {
-                first_output.get_or_insert(output);
-                if first_report.is_none() {
-                    first_report = report;
-                }
+        }
+        match std::fs::copy(&source, &target) {
+            Ok(_) if first => {
+                let _ = write!(failure.message, "\ntrace: {}", target.display());
             }
+            Err(error) if first => {
+                let _ = write!(failure.message, "\ntrace unavailable: {error}");
+            }
+            _ => {}
         }
     }
 
-    let duration = start.elapsed();
-    let Some((execution, failure, output, report)) = first_failure else {
-        return TestResult {
-            test: test.clone(),
-            outcome: TestOutcome::Passed,
-            output: first_output.unwrap_or_default(),
-            duration,
-            report: first_report,
-        };
-    };
-    let message = match execution.driver {
-        None => failure.message,
-        Some((schedule, seed)) => {
-            let mut message = failure.message.trim_end().to_string();
-            if runs.len() > 1 {
-                let _ = write!(
-                    message,
-                    "\nfailed on {failed_runs} of {} schedules",
-                    runs.len()
-                );
-            }
-            if property.is_some() {
-                let _ = write!(message, "\nschedule {}, seed {seed:#x}", schedule.as_str());
-            } else {
-                let engine = match options.engine {
-                    crate::args::TestEngine::Native => "native",
-                    crate::args::TestEngine::Vm => "vm",
-                };
-                let _ = write!(
-                    message,
-                    "\nschedule {}, seed {seed:#x}\nreproduce: hew test {} --engine {engine} --schedule {} --seed {seed:#x}",
-                    schedule.as_str(), replay_selector(test), schedule.as_str(),
-                );
-            }
-            message
-        }
-    };
-    TestResult {
-        test: test.clone(),
-        outcome: TestOutcome::failed(failure.kind, message),
-        output,
-        duration,
-        report,
+    if first
+        && dir
+            .path()
+            .join("tmp")
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some())
+    {
+        let scratch = dir.keep().join("tmp");
+        let _ = write!(failure.message, "\ntest scratch: {}", scratch.display());
     }
 }
 
@@ -1169,214 +610,11 @@ fn write_incomplete_trace(
         .map_err(|error| format!("cannot write incomplete trace: {error}"))
 }
 
-/// Operands shorter than this that fit on one line are compared by eye.
-const DIFF_THRESHOLD: usize = 40;
-
-/// Append a line diff to a failed comparison's report when an operand is too
-/// long or spans lines to compare by eye. A one-line value is split after each
-/// `, ` so a record or collection diffs field by field.
-fn with_operand_diff(report: String) -> String {
-    let Some((head, right)) = report.rsplit_once("\n right: ") else {
-        return report;
-    };
-    let Some((_, left)) = head.rsplit_once("\n  left: ") else {
-        return report;
-    };
-    let right = right.trim_end_matches('\n');
-    if left.len().max(right.len()) < DIFF_THRESHOLD && !left.contains('\n') && !right.contains('\n')
-    {
-        return report;
-    }
-    let pieces = |value: &str| -> Vec<String> {
-        if value.contains('\n') {
-            value.lines().map(str::to_string).collect()
-        } else {
-            value.split_inclusive(", ").map(str::to_string).collect()
-        }
-    };
-    let (left, right) = (pieces(left), pieces(right));
-    // Longest common subsequence table, then walk it into -/+ lines.
-    let mut common = vec![vec![0usize; right.len() + 1]; left.len() + 1];
-    for i in (0..left.len()).rev() {
-        for j in (0..right.len()).rev() {
-            common[i][j] = if left[i] == right[j] {
-                common[i + 1][j + 1] + 1
-            } else {
-                common[i + 1][j].max(common[i][j + 1])
-            };
-        }
-    }
-    let mut diff = String::from("\ndiff (-left +right):");
-    let (mut i, mut j) = (0, 0);
-    while i < left.len() || j < right.len() {
-        let line = if i < left.len() && j < right.len() && left[i] == right[j] {
-            i += 1;
-            j += 1;
-            format!("\n    {}", left[i - 1])
-        } else if i < left.len() && (j == right.len() || common[i + 1][j] >= common[i][j + 1]) {
-            i += 1;
-            format!("\n  - {}", left[i - 1])
-        } else {
-            j += 1;
-            format!("\n  + {}", right[j - 1])
-        };
-        diff.push_str(line.trim_end());
-    }
-    format!("{}{diff}\n", report.trim_end_matches('\n'))
-}
-
-/// Decide one execution's outcome, returning it with the captured stdout.
-#[allow(
-    clippy::too_many_lines,
-    reason = "the outcome classifier handles the complete runtime report and process exit contract"
-)]
-fn judge_run(
-    test: &TestCase,
-    run_result: Result<crate::process::BinaryRunOutcome, String>,
-    timeout: Duration,
-    report: Option<&TestReport>,
-) -> (TestOutcome, String) {
-    match run_result {
-        Ok(crate::process::BinaryRunOutcome::Success { stdout }) => {
-            if !report.is_some_and(|report| report.outcome == "passed" && report.status == 0) {
-                (
-                    TestOutcome::failed(
-                        TestFailureKind::Runtime,
-                        "test exited without a valid runtime report",
-                    ),
-                    stdout,
-                )
-            } else if test.should_panic {
-                (
-                    TestOutcome::failed(
-                        TestFailureKind::Runtime,
-                        "expected a Hew fault, but test completed successfully",
-                    ),
-                    stdout,
-                )
-            } else {
-                (TestOutcome::Passed, stdout)
-            }
-        }
-        Ok(crate::process::BinaryRunOutcome::Failed {
-            stdout,
-            stderr,
-            exit_code,
-            signal,
-        }) => {
-            let expected_fault = signal
-                .is_none()
-                .then_some(report)
-                .flatten()
-                .and_then(|report| {
-                    (report.status == exit_code
-                        && report.outcome == "fault"
-                        && report.fault_code.is_some_and(|code| code > 0))
-                    .then(|| {
-                        let kind = report.fault_kind.as_deref().unwrap_or("HewFault");
-                        match report.message.as_deref() {
-                            Some(message) => format!("{kind}: {message}"),
-                            None => kind.to_string(),
-                        }
-                    })
-                });
-            if test.should_panic
-                && expected_fault.as_ref().is_some_and(|actual| {
-                    test.should_panic_message
-                        .as_ref()
-                        .is_none_or(|fragment| actual.contains(fragment))
-                })
-            {
-                (TestOutcome::Passed, stdout)
-            } else {
-                let mut msg = if stderr.is_empty() {
-                    let mut message = report
-                        .and_then(|report| report.message.clone())
-                        .unwrap_or_else(|| {
-                            if stdout.is_empty() {
-                                "test exited with non-zero status".to_string()
-                            } else {
-                                stdout.clone()
-                            }
-                        });
-                    if !message.contains("\n  left: ") {
-                        if let Some(assertion) = report.and_then(|report| report.assertion.as_ref())
-                        {
-                            let _ = write!(
-                                message,
-                                "\n  left: {}\n right: {}",
-                                assertion.left, assertion.right
-                            );
-                        }
-                    }
-                    with_operand_diff(message)
-                } else {
-                    with_operand_diff(stderr.clone())
-                };
-                if let Some(site) = report.and_then(|report| report.site.as_ref()) {
-                    let _ = write!(msg, "\n  at {}:{}:{}", site.file, site.line, site.col);
-                }
-                if test.should_panic {
-                    msg = match (&test.should_panic_message, expected_fault) {
-                        (Some(fragment), Some(actual)) => {
-                            format!("expected fault containing {fragment:?}, got {actual:?}\n{msg}")
-                        }
-                        _ => format!("expected a Hew fault, got another failure: {msg}"),
-                    };
-                }
-                let kind = match report.map(|report| report.outcome.as_str()) {
-                    Some("refused") => TestFailureKind::Refused,
-                    Some("launch") => TestFailureKind::Launch,
-                    Some("fault")
-                        if report.is_some_and(|record| {
-                            record.fault_kind.as_deref() == Some("UserPanic")
-                        }) =>
-                    {
-                        if report.is_some_and(|record| record.assertion.is_some()) {
-                            TestFailureKind::Assertion
-                        } else {
-                            TestFailureKind::Panic
-                        }
-                    }
-                    Some("fault") => TestFailureKind::Trap,
-                    Some("error_return") => TestFailureKind::ErrorReturn,
-                    Some("exit") => TestFailureKind::Runtime,
-                    _ if msg.contains("step budget") => TestFailureKind::StepBudget,
-                    _ if msg.contains("deadlock") => TestFailureKind::Deadlock,
-                    _ => TestFailureKind::Crash,
-                };
-                (TestOutcome::failed(kind, msg), stdout)
-            }
-        }
-        Ok(crate::process::BinaryRunOutcome::Timeout { stdout, stderr }) => {
-            // What the test wrote on stderr ends with its report of what held
-            // it open; with merged output the report is in `stdout`.
-            let mut message = format!(
-                "test timed out after {}",
-                crate::process::format_timeout(timeout)
-            );
-            if !stderr.trim().is_empty() {
-                let _ = write!(message, "\n{}", stderr.trim_end());
-            }
-            (
-                TestOutcome::failed(TestFailureKind::Timeout, message),
-                stdout,
-            )
-        }
-        Err(e) => (
-            TestOutcome::failed(
-                TestFailureKind::Launch,
-                format!("cannot execute test binary: {e}"),
-            ),
-            String::new(),
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::discovery;
     use super::*;
+    use hew_test_runner::discovery::TestClock;
     use std::sync::OnceLock;
 
     const FIFO_ONCE: ScheduleOptions = ScheduleOptions {
@@ -1531,9 +769,7 @@ mod tests {
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
-                compile_paths: Some(cargo_test_compile_paths()),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: cargo_test_compile_paths(),
                 step_budget: 10_000_000,
                 timeout,
                 jobs: 1,
@@ -1560,9 +796,7 @@ mod tests {
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
-                compile_paths: Some(cargo_test_compile_paths()),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: cargo_test_compile_paths(),
                 step_budget: 10_000_000,
                 timeout: DEFAULT_TEST_TIMEOUT,
                 jobs: 1,
@@ -1599,9 +833,7 @@ mod tests {
                 cases: 100,
                 opt_level,
                 include_ignored: false,
-                compile_paths: Some(cargo_test_compile_paths()),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: cargo_test_compile_paths(),
                 step_budget: 10_000_000,
                 timeout: DEFAULT_TEST_TIMEOUT,
                 jobs: 1,
@@ -1613,10 +845,7 @@ mod tests {
             };
             let artifact = compile_test(&tests.iter().collect::<Vec<_>>(), &options)
                 .expect("compile test source");
-            let CompiledTestArtifact::Native { binary_path, .. } = &artifact else {
-                panic!("the native engine builds an executable");
-            };
-            let image = std::fs::read(binary_path).expect("read test executable");
+            let image = std::fs::read(&artifact.binary_path).expect("read test executable");
             // A PE header holds the link time, so only the code is comparable.
             let code: Vec<u8> = object::File::parse(&*image)
                 .expect("parse test executable")
@@ -1998,7 +1227,7 @@ fn held_open() {
                 should_panic_message: None,
                 timeout_ns: None,
                 serial: false,
-                clock: crate::test_runner::discovery::TestClock::Deterministic,
+                clock: TestClock::Deterministic,
                 doc: None,
             },
             TestCase {
@@ -2017,7 +1246,7 @@ fn held_open() {
                 should_panic_message: None,
                 timeout_ns: None,
                 serial: false,
-                clock: crate::test_runner::discovery::TestClock::Deterministic,
+                clock: TestClock::Deterministic,
                 doc: None,
             },
             TestCase {
@@ -2036,7 +1265,7 @@ fn held_open() {
                 should_panic_message: None,
                 timeout_ns: None,
                 serial: false,
-                clock: crate::test_runner::discovery::TestClock::Deterministic,
+                clock: TestClock::Deterministic,
                 doc: None,
             },
         ];
@@ -2057,9 +1286,7 @@ fn held_open() {
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
-                compile_paths: Some(&unused_paths),
-                engine: crate::args::TestEngine::Native,
-                vm_runner: None,
+                compile_paths: &unused_paths,
                 step_budget: 10_000_000,
                 timeout: DEFAULT_TEST_TIMEOUT,
                 jobs: 2,

@@ -8,7 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, OnceLock};
 
-use crate::{folder_of, reply, send, Request, RUNTIME};
+use crate::worker::{reply, send, Request, INSTALLED};
+use crate::{folder_of, RUNTIME, WORKER};
 
 /// The folder of this worker, for [`end`] to delete.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
@@ -127,8 +128,8 @@ fn build(hew: &Path, folder: &Path, request: &Request) -> Result<Built, String> 
         .arg(&used)
         .arg(&request.entry)
         .current_dir(&project)
-        .env_remove(crate::WORKER)
-        .env_remove(crate::INSTALLED)
+        .env_remove(WORKER)
+        .env_remove(INSTALLED)
         .env("HEW_HOME", folder.join("home"))
         .stdin(Stdio::null())
         .output()

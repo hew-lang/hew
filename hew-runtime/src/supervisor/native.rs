@@ -110,6 +110,8 @@ impl NativeInvocation {
             }
             let hold = Arc::new(actor::AdoptionHold::new(role, replaces));
             (*state).execution_mut().await_adoption(Arc::clone(&hold));
+            // The caller waits for the callback, in cleanup or not.
+            (*state).execution_mut().cleanup_level = crate::turn_poll::cleanup_level();
             Box::new(Self {
                 hold,
                 registration,

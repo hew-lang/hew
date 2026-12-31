@@ -375,7 +375,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 hook.set_linkage(Linkage::Appending);
             };
             register("llvm.global_ctors", init);
-            if self.module.entry_callable.is_some() && self.module.target.triple.contains("wasi") {
+            let command =
+                self.module.entry_callable.is_some() || !self.module.test_entries.is_empty();
+            if command && self.module.target.triple.contains("wasi") {
                 return Ok(Some(fini));
             }
             register("llvm.global_dtors", fini);
@@ -1301,7 +1303,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         replaceable: bool,
     ) -> CodegenResult<()> {
         if !self.module.test_entries.is_empty() {
-            return self.emit_test_dispatcher();
+            return self.emit_test_dispatcher(command_cleanup);
         }
         #[cfg(not(feature = "llvm"))]
         debug_assert!(!replaceable);
@@ -1503,22 +1505,21 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(())
     }
 
-    /// One native executable contains every selected test body, but enters
+    /// One executable contains every selected test body, but enters
     /// exactly one of them per child process. An invalid ordinal never calls a
     /// source function.
-    fn emit_test_dispatcher(&self) -> CodegenResult<()> {
+    fn emit_test_dispatcher(
+        &self,
+        command_cleanup: Option<FunctionValue<'ctx>>,
+    ) -> CodegenResult<()> {
         if self.module.entry_callable.is_some() || self.module.entry_exit_plan.is_some() {
             return Err(CodegenError::FailClosed(
                 "test dispatcher conflicts with a process entry".into(),
             ));
         }
-        if self.module.target.triple.starts_with("wasm32") {
-            return Err(CodegenError::FailClosed(
-                "native test dispatcher cannot target WASI".into(),
-            ));
-        }
+        let wasm = self.module.target.triple.starts_with("wasm32");
         let wrapper = self.llvm.add_function(
-            C_ENTRY_DEBUG_NAME,
+            if wasm { "main" } else { C_ENTRY_DEBUG_NAME },
             self.ctx.i32_type().fn_type(&[], false),
             Some(Linkage::External),
         );
@@ -1570,6 +1571,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder
             .build_return(Some(&failure))
             .llvm_ctx("return invalid test selection")?;
+        if self.module.target.triple.contains("wasi") {
+            self.emit_wasi_command_start(wrapper, command_cleanup)?;
+        }
         #[cfg(feature = "llvm")]
         if let Some(debug) = &self.debug {
             debug.shim(self.ctx, wrapper, C_ENTRY_DEBUG_NAME);

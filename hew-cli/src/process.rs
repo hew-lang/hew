@@ -30,6 +30,25 @@ const REPORT_GRACE: Duration = Duration::from_secs(1);
 /// the pipe, so this only lets the reader take them.
 const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 
+/// The pause between two looks at a running child. Many programs end within a
+/// few milliseconds, so the first pauses are short.
+struct Pause(Duration);
+
+impl Default for Pause {
+    fn default() -> Self {
+        Self(Duration::from_millis(1))
+    }
+}
+
+impl Pause {
+    const LONGEST: Duration = Duration::from_millis(10);
+
+    fn sleep(&mut self) {
+        std::thread::sleep(self.0);
+        self.0 = (self.0 * 2).min(Self::LONGEST);
+    }
+}
+
 /// Retry only the kernel spawn operation when temporary process-table pressure
 /// reports `EAGAIN`/`WouldBlock`, or when the executable is still busy: a
 /// process that another thread is starting holds this one's open files, and so
@@ -52,25 +71,7 @@ fn spawn_with_retry(mut spawn: impl FnMut() -> std::io::Result<Child>) -> std::i
     }
 }
 
-/// Result of running a native binary under a timeout.
-#[derive(Debug)]
-pub(crate) enum BinaryRunOutcome {
-    /// The process exited successfully and produced stdout.
-    Success { stdout: String },
-    /// The process exited unsuccessfully and produced captured output.
-    Failed {
-        stdout: String,
-        stderr: String,
-        exit_code: i32,
-        /// The terminating signal number when the child was killed by a
-        /// signal (Unix), e.g. `8` for `SIGFPE`. `None` when the child exited
-        /// normally with a non-zero code or on platforms without signals.
-        signal: Option<i32>,
-    },
-    /// The process exceeded the timeout and was terminated. Holds what it
-    /// wrote, including the report it gave when asked what held it open.
-    Timeout { stdout: String, stderr: String },
-}
+pub(crate) use hew_test_runner::runner::{format_timeout, BinaryRunOutcome};
 
 /// Result of waiting for a child process under a timeout.
 #[derive(Debug)]
@@ -93,15 +94,6 @@ pub(crate) enum TimeoutKillTarget {
     Child,
     /// Kill the child's process group.
     ProcessGroup,
-}
-
-/// Format a timeout duration using the existing CLI text style.
-pub(crate) fn format_timeout(timeout: Duration) -> String {
-    if timeout.as_millis() > 0 && timeout.as_millis() < 1_000 {
-        format!("{}ms", timeout.as_millis())
-    } else {
-        format!("{}s", timeout.as_secs())
-    }
 }
 
 /// Child process wrapper that bundles platform-specific cleanup resources
@@ -443,6 +435,7 @@ impl BoundedChild {
     ) -> Result<ChildWaitOutcome, String> {
         let start = Instant::now();
         let _wait = BoundedWait::begin();
+        let mut pause = Pause::default();
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => return Ok(ChildWaitOutcome::Exited(status)),
@@ -452,7 +445,7 @@ impl BoundedChild {
                         self.expire(report)?;
                         return Ok(ChildWaitOutcome::Timeout);
                     }
-                    std::thread::sleep(Duration::from_millis(10));
+                    pause.sleep();
                 }
                 Err(e) => return Err(format!("cannot poll child process: {e}")),
             }
@@ -498,6 +491,7 @@ impl BoundedChild {
         let isolated = self.isolated_group;
         let mut stopping = false;
         let marker = std::env::var_os(crate::watch::RUN_MARKER).map(std::path::PathBuf::from);
+        let mut pause = Pause::default();
         loop {
             if let Some(end) = self.watch_replacement(marker.as_deref())? {
                 return Ok(end);
@@ -536,7 +530,7 @@ impl BoundedChild {
                     None => ChildWaitOutcome::Timeout,
                 });
             }
-            std::thread::sleep(Duration::from_millis(10));
+            pause.sleep();
         }
     }
 
@@ -550,6 +544,7 @@ impl BoundedChild {
     ) -> Result<ChildWaitOutcome, String> {
         let started = Instant::now();
         let marker = std::env::var_os(crate::watch::RUN_MARKER).map(std::path::PathBuf::from);
+        let mut pause = Pause::default();
         loop {
             if let Some(end) = self.watch_replacement(marker.as_deref())? {
                 return Ok(end);
@@ -571,7 +566,7 @@ impl BoundedChild {
                 self.expire(None)?;
                 return Ok(ChildWaitOutcome::Timeout);
             }
-            std::thread::sleep(Duration::from_millis(10));
+            pause.sleep();
         }
     }
 }
@@ -1485,19 +1480,11 @@ pub(crate) fn run_binary_with_driver(
     if capture {
         capture_command(&mut command, timeout, inherit_group, merge_output, report)
     } else {
-        run_command_uncaptured_with_group(&mut command, timeout, inherit_group, report)
+        run_command_uncaptured(&mut command, timeout, inherit_group, report)
     }
 }
 
-/// Run with inherited output while retaining bounded process-tree cleanup.
-pub(crate) fn run_command_uncaptured(
-    command: &mut Command,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    run_command_uncaptured_with_group(command, timeout, false, None)
-}
-
-fn run_command_uncaptured_with_group(
+fn run_command_uncaptured(
     command: &mut Command,
     timeout: Duration,
     inherit_group: bool,
@@ -1532,23 +1519,7 @@ pub(crate) fn run_command_captured(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<BinaryRunOutcome, String> {
-    run_command_captured_with_group(command, timeout, false)
-}
-
-/// Capture stdout and stderr through one OS pipe, preserving write order.
-pub(crate) fn run_command_captured_merged(
-    command: &mut Command,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, false, true, None)
-}
-
-fn run_command_captured_with_group(
-    command: &mut Command,
-    timeout: Duration,
-    inherit_group: bool,
-) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, inherit_group, false, None)
+    capture_command(command, timeout, false, false, None)
 }
 
 /// Run `command` with captured output under `timeout`. With a `report` grace
@@ -1589,6 +1560,7 @@ fn capture_command(
     let start = Instant::now();
     let wait = BoundedWait::begin();
 
+    let mut pause = Pause::default();
     loop {
         match bounded.child.try_wait() {
             Ok(Some(status)) => {
@@ -1624,7 +1596,7 @@ fn capture_command(
                     let (stdout, stderr) = drain.collect(tree_killed, report_deadline)?;
                     return Ok(BinaryRunOutcome::Timeout { stdout, stderr });
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                pause.sleep();
             }
             Err(e) => return Err(format!("cannot poll child process: {e}")),
         }

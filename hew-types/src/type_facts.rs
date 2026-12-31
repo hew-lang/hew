@@ -226,14 +226,17 @@ impl BuiltinDisplayPlan {
 fn is_hashed_leaf(ty: &ResolvedTy) -> bool {
     matches!(
         ty,
-        ResolvedTy::I8
+        ResolvedTy::Unit
+            | ResolvedTy::I8
             | ResolvedTy::I16
             | ResolvedTy::I32
             | ResolvedTy::I64
+            | ResolvedTy::Isize
             | ResolvedTy::U8
             | ResolvedTy::U16
             | ResolvedTy::U32
             | ResolvedTy::U64
+            | ResolvedTy::Usize
             | ResolvedTy::F32
             | ResolvedTy::F64
             | ResolvedTy::Bool

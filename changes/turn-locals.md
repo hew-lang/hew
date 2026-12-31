@@ -1,5 +1,5 @@
 ### Changed
 
-- Actor request-reply and task-switching turns do less per-park bookkeeping,
-  reducing total instructions by 6.6% on the worker-pool benchmark and 3.0% on
-  the HTTP service benchmark.
+- Waiting for an actor's reply or a task costs less: a pool that asks workers
+  with small records takes about 7% fewer instructions, and a web service about
+  3% fewer.

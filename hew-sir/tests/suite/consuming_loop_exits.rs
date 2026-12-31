@@ -65,28 +65,28 @@ fn assert_local_source(source: &str) {
 #[test]
 fn lexical_callbacks_survive_skipped_taken_and_nested_loop_exits() {
     assert_local_source(include_str!(
-        "../../tests/core-acceptance/cases/local-callback-loop-exits.hew"
+        "../../../tests/core-acceptance/cases/local-callback-loop-exits.hew"
     ));
 }
 
 #[test]
 fn a_later_argument_fault_cleans_transferred_callbacks_and_lexical_places() {
     assert_local_source(include_str!(
-        "../../tests/core-acceptance/cases/local-callback-loop-argument-fault.hew"
+        "../../../tests/core-acceptance/cases/local-callback-loop-argument-fault.hew"
     ));
 }
 
 #[test]
 fn callback_body_faults_preserve_caller_and_capture_cleanup() {
     assert_local_source(include_str!(
-        "../../tests/core-acceptance/cases/local-callback-loop-body-fault.hew"
+        "../../../tests/core-acceptance/cases/local-callback-loop-body-fault.hew"
     ));
 }
 
 #[test]
 fn checked_for_loops_preserve_cursor_updates_and_cleanup() {
     let lowered = lower_verified_source(include_str!(
-        "../../tests/core-acceptance/cases/associated-bound-iterator.hew"
+        "../../../tests/core-acceptance/cases/associated-bound-iterator.hew"
     ));
     for function in &lowered.module.functions {
         hew_sir::place_lifetimes(&lowered.module, function)

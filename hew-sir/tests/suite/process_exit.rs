@@ -287,8 +287,7 @@ fn defining_op(function: &SemFunction, value: hew_sir::ValueId) -> &hew_sir::Sem
         .kind
 }
 
-#[path = "support/checked.rs"]
-mod support;
+use crate::checked as support;
 
 #[test]
 fn shutdown_lowers_the_written_labels_in_operand_order() {

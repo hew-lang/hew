@@ -200,7 +200,7 @@ fn shared_tables_require_the_checked_predicate_and_concrete_recipe() {
 #[test]
 fn dyn_dispatch_erases_the_callback_at_the_slot_boundary() {
     let module = lower(include_str!(
-        "../../tests/core-acceptance/cases/dyn-callable-parameters.hew"
+        "../../../tests/core-acceptance/cases/dyn-callable-parameters.hew"
     ));
     assert_eq!(verify_module(&module), Vec::new());
 }

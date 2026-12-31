@@ -1,5 +1,4 @@
-#[path = "support/checked.rs"]
-mod checked;
+use crate::checked;
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{

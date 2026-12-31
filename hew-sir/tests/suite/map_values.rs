@@ -1,5 +1,4 @@
-#[path = "support/checked.rs"]
-mod checked;
+use crate::checked;
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{
@@ -176,77 +175,77 @@ fn map_literal_uses_mutable_semantic_construction() {
 #[test]
 fn permanent_map_value_copy() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-value-copy.hew"
+        "../../../tests/core-acceptance/cases/map-value-copy.hew"
     ));
 }
 
 #[test]
 fn permanent_map_scalar_growth_remove() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-scalar-growth-remove.hew"
+        "../../../tests/core-acceptance/cases/map-scalar-growth-remove.hew"
     ));
 }
 
 #[test]
 fn permanent_map_owned_projections() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-owned-projections.hew"
+        "../../../tests/core-acceptance/cases/map-owned-projections.hew"
     ));
 }
 
 #[test]
 fn permanent_map_record_key() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-record-key.hew"
+        "../../../tests/core-acceptance/cases/map-record-key.hew"
     ));
 }
 
 #[test]
 fn permanent_map_index_fault() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-index-fault.hew"
+        "../../../tests/core-acceptance/cases/map-index-fault.hew"
     ));
 }
 
 #[test]
 fn permanent_set_value_copy() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/set-value-copy.hew"
+        "../../../tests/core-acceptance/cases/set-value-copy.hew"
     ));
 }
 
 #[test]
 fn permanent_selected_key_methods() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-selected-key-methods.hew"
+        "../../../tests/core-acceptance/cases/map-selected-key-methods.hew"
     ));
 }
 
 #[test]
 fn permanent_composite_key_equality() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-composite-key-equality.hew"
+        "../../../tests/core-acceptance/cases/map-composite-key-equality.hew"
     ));
 }
 
 #[test]
 fn permanent_hash_callback_fault() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-hash-callback-fault.hew"
+        "../../../tests/core-acceptance/cases/map-hash-callback-fault.hew"
     ));
 }
 
 #[test]
 fn permanent_eq_callback_fault() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-eq-callback-fault.hew"
+        "../../../tests/core-acceptance/cases/map-eq-callback-fault.hew"
     ));
 }
 
 #[test]
 fn permanent_index_callback_fault() {
     lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-index-callback-fault.hew"
+        "../../../tests/core-acceptance/cases/map-index-callback-fault.hew"
     ));
 }
 
@@ -814,7 +813,7 @@ fn size(values: HashMap<Key, string>, keys: HashSet<Key>) -> i64 {
 #[test]
 fn zero_sized_keys_and_empty_entry_pairs_share_collection_contracts() {
     let module = lower_source(include_str!(
-        "../../tests/core-acceptance/cases/map-zero-sized-keys.hew"
+        "../../../tests/core-acceptance/cases/map-zero-sized-keys.hew"
     ));
     let families = operation_families(&module);
     assert!(families.contains(&RuntimeCallFamily::Map(MapValueOp::Entries)));

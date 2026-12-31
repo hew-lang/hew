@@ -1,7 +1,7 @@
 use hew_sir::{BoundaryDecision, CallResult, SemTerminator, SuspendKind};
 use hew_types::ResolvedTy;
 
-#[path = "support/select.rs"]
+#[path = "../support/select.rs"]
 mod fixture;
 
 #[test]

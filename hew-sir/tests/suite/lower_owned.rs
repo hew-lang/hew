@@ -1,5 +1,4 @@
-#[path = "support/checked.rs"]
-mod checked;
+use crate::checked;
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{
@@ -216,27 +215,27 @@ fn core_owned_runtime_sources_lower_to_verified_sir() {
     let sources = [
         (
             "owned-call-return",
-            include_str!("../../tests/core-acceptance/cases/owned-call-return.hew"),
+            include_str!("../../../tests/core-acceptance/cases/owned-call-return.hew"),
             &["echo", "main"][..],
         ),
         (
             "bytes-copy-mutate",
-            include_str!("../../tests/core-acceptance/cases/bytes-copy-mutate.hew"),
+            include_str!("../../../tests/core-acceptance/cases/bytes-copy-mutate.hew"),
             &["main"][..],
         ),
         (
             "owned-branch-reassign",
-            include_str!("../../tests/core-acceptance/cases/owned-branch-reassign.hew"),
+            include_str!("../../../tests/core-acceptance/cases/owned-branch-reassign.hew"),
             &["main"][..],
         ),
         (
             "owned-loop",
-            include_str!("../../tests/core-acceptance/cases/owned-loop.hew"),
+            include_str!("../../../tests/core-acceptance/cases/owned-loop.hew"),
             &["append_mark", "main"][..],
         ),
         (
             "owned-early-return",
-            include_str!("../../tests/core-acceptance/cases/owned-early-return.hew"),
+            include_str!("../../../tests/core-acceptance/cases/owned-early-return.hew"),
             &["choose", "main"][..],
         ),
     ];
@@ -297,7 +296,7 @@ fn scalar_eval_print_uses_a_typed_runtime_operation() {
 #[test]
 fn constant_owned_branch_that_needs_cleanup_remains_executable() {
     let mut lowered = lower_source(include_str!(
-        "../../tests/core-acceptance/cases/owned-branch-reassign.hew"
+        "../../../tests/core-acceptance/cases/owned-branch-reassign.hew"
     ));
     assert!(verify_module(&lowered.module).is_empty());
 
@@ -338,7 +337,7 @@ fn constant_owned_branch_that_needs_cleanup_remains_executable() {
 #[test]
 fn bytes_runtime_transform_and_failure_edges_are_explicit_and_checked() {
     let lowered = lower_source(include_str!(
-        "../../tests/core-acceptance/cases/bytes-copy-mutate.hew"
+        "../../../tests/core-acceptance/cases/bytes-copy-mutate.hew"
     ));
     assert!(verify_module(&lowered.module).is_empty());
     let main = lowered

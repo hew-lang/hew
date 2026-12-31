@@ -169,10 +169,10 @@ fn strict_once_tuple_fields_transfer_their_existing_owner() {
 #[test]
 fn partial_jobs_preserve_nested_siblings_reinitialization_and_fault_cleanup() {
     for source in [
-        include_str!("../../tests/core-acceptance/cases/partial-job-dispatch.hew"),
-        include_str!("../../tests/core-acceptance/cases/partial-job-reuse.hew"),
-        include_str!("../../tests/core-acceptance/cases/partial-job-later-argument-fault.hew"),
-        include_str!("../../tests/core-acceptance/cases/partial-job-callback-body-fault.hew"),
+        include_str!("../../../tests/core-acceptance/cases/partial-job-dispatch.hew"),
+        include_str!("../../../tests/core-acceptance/cases/partial-job-reuse.hew"),
+        include_str!("../../../tests/core-acceptance/cases/partial-job-later-argument-fault.hew"),
+        include_str!("../../../tests/core-acceptance/cases/partial-job-callback-body-fault.hew"),
     ] {
         assert_lowered(source);
     }

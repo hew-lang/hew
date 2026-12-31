@@ -342,7 +342,7 @@ fn a_result_action_reaching_the_verifier_is_rejected() {
 #[test]
 fn generic_entry_display_is_demanded_without_a_source_call() {
     let (hir, facts) = lower_hir(include_str!(
-        "../../tests/core-acceptance/cases/entry-generic-display.hew"
+        "../../../tests/core-acceptance/cases/entry-generic-display.hew"
     ));
     assert!(facts.errors.is_empty(), "{:?}", facts.errors);
     let Some(EntryExitAction::Result {

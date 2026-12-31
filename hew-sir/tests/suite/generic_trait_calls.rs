@@ -18,7 +18,7 @@ fn checked_hir(source: &str) -> (hew_hir::HirModule, hew_types::TypeCheckOutput)
 #[test]
 fn generic_trait_method_instances_preserve_owned_values() {
     let (hir, checked) = checked_hir(include_str!(
-        "../../tests/core-acceptance/cases/generic-trait-method-values.hew"
+        "../../../tests/core-acceptance/cases/generic-trait-method-values.hew"
     ));
     let lowered = lower_module(&hir, &checked);
     assert!(
@@ -41,7 +41,7 @@ fn generic_trait_method_instances_preserve_owned_values() {
 fn projected_impl_and_method_binders_use_the_checked_body_schema() {
     let source = format!(
         "{}\n{}",
-        include_str!("../../tests/core-acceptance/cases/projection_bound_support/replies.hew"),
+        include_str!("../../../tests/core-acceptance/cases/projection_bound_support/replies.hew"),
         r#"trait Exchange {
     fn keep<V>(self, consume value: V) -> V;
     fn respond<V: Message>(self, value: V) -> V.Reply;

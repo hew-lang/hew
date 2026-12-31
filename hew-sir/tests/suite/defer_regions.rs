@@ -1,4 +1,4 @@
-#[path = "support/defer.rs"]
+#[path = "../support/defer.rs"]
 mod fixture;
 
 #[test]

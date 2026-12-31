@@ -50,7 +50,7 @@ fn assert_main_lowered(lowered: &hew_sir::LoweredModule) {
 #[test]
 fn empty_enum_vectors_and_exhaustive_empty_matches_lower() {
     let lowered = lower_source(include_str!(
-        "../../tests/core-acceptance/cases/empty-enum-values.hew"
+        "../../../tests/core-acceptance/cases/empty-enum-values.hew"
     ));
     assert_main_lowered(&lowered);
     let impossible = lowered
@@ -1178,7 +1178,7 @@ fn main() {
 #[test]
 fn generic_instances_publish_exact_nested_and_indirect_shapes() {
     let lowered = lower_source(include_str!(
-        "../../tests/core-acceptance/cases/generic-instance-shapes.hew"
+        "../../../tests/core-acceptance/cases/generic-instance-shapes.hew"
     ));
     assert_main_lowered(&lowered);
     for argument in [ResolvedTy::I64, ResolvedTy::String] {

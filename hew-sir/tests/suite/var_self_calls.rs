@@ -1284,7 +1284,7 @@ fn nested_indexed_pop_refills_both_slots_before_fault_cleanup() {
     use hew_types::{runtime_call::VecValueOp, RuntimeCallFamily};
 
     let module = lower(include_str!(
-        "../../tests/core-acceptance/cases/indexed-nested-compound.hew"
+        "../../../tests/core-acceptance/cases/indexed-nested-compound.hew"
     ));
     let (function, unwind) = module
         .functions
@@ -1321,7 +1321,7 @@ fn nested_indexed_pop_refills_both_slots_before_fault_cleanup() {
 #[test]
 fn indexed_add_keeps_the_original_live_across_an_inferred_consuming_call() {
     let mut module = lower(include_str!(
-        "../../tests/core-acceptance/cases/indexed-consuming-add.hew"
+        "../../../tests/core-acceptance/cases/indexed-consuming-add.hew"
     ));
     let add = module
         .callables

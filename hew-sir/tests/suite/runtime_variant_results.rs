@@ -1,4 +1,4 @@
-#[path = "support/runtime_utf8.rs"]
+#[path = "../support/runtime_utf8.rs"]
 mod fixture;
 
 use fixture::{decode_module, decode_result_ty, facts, utf8_error_ty};

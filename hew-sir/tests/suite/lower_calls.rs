@@ -1017,7 +1017,7 @@ fn inner_generic_call_in_for_range_body_surfaces_via_substitution() {
 #[test]
 fn moved_resource_cleanup_has_no_fault_dispatch() {
     let lowered = lower_source(include_str!(
-        "../../tests/core-acceptance/cases/empty-actor-handle-cleanup.hew"
+        "../../../tests/core-acceptance/cases/empty-actor-handle-cleanup.hew"
     ));
     let module = &lowered.module;
     let checked = hew_sir::check_module(module).expect("resource transfer verifies");

@@ -6,7 +6,7 @@ use hew_hir::{
 use hew_sir::{lower_module, verify_module, SirLoweringStatus};
 use hew_types::{module_registry::ModuleRegistry, Checker, TypeCheckOutput};
 
-const SOURCE: &str = include_str!("fixtures/scalar_match.hew");
+const SOURCE: &str = include_str!("../fixtures/scalar_match.hew");
 
 fn checked_hir(source: &str) -> (HirModule, TypeCheckOutput) {
     let parsed = hew_parser::parse(source);

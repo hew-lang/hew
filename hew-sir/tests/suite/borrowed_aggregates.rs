@@ -1,4 +1,4 @@
-#[path = "support/borrowed_aggregate.rs"]
+#[path = "../support/borrowed_aggregate.rs"]
 mod fixture;
 
 use hew_sir::{

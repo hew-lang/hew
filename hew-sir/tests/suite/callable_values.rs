@@ -786,7 +786,7 @@ fn mutable_callable_parameters_keep_private_state_without_caller_visible_borrows
 #[test]
 fn borrowed_callable_replacements_share_local_storage_across_branches() {
     let module = lower_source(include_str!(
-        "../../tests/core-acceptance/cases/callable-private-parameter-replacement.hew"
+        "../../../tests/core-acceptance/cases/callable-private-parameter-replacement.hew"
     ));
     for (name, replacements) in [("replace_both", 2), ("replace_or_return", 1)] {
         let function = module

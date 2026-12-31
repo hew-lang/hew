@@ -2,8 +2,7 @@
 //! caller hands over an independent owner instead of paying for a second
 //! structural copy the operation would make and this scope would destroy.
 
-#[path = "support/checked.rs"]
-mod checked;
+use crate::checked;
 
 use hew_hir::{lower_program_host_target, ResolutionCtx};
 use hew_sir::{

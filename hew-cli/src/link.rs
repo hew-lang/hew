@@ -1628,6 +1628,11 @@ pub(crate) fn link_wasm_side_module(
             ),
         ));
     }
+    let side_bytes = with_custom_section(
+        side_bytes,
+        hew_cabi::wasm_side::STACK_SECTION,
+        &side.max_locals.to_le_bytes(),
+    );
     std::fs::write(
         output_path,
         with_custom_section(side_bytes, RUNTIME_SECTION, identity.as_bytes()),

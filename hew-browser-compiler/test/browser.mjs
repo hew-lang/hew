@@ -13,7 +13,7 @@ let nodeMatches = 0;
 let nodeRuntime;
 
 // Give the same bytes the stack allowance of the stock Node host. Report
-// this separately so a host diagnostic never counts as a matching exit.
+// finite recursion separately from the browser executions that matched.
 async function checkNode(c, bytes) {
   const runtime = (nodeRuntime ??= await WebAssembly.compile(
     readFileSync(runtimePath),
@@ -48,6 +48,11 @@ async function checkNode(c, bytes) {
     await worker.terminate();
   }
 }
+const acceptance = (name) =>
+  readFileSync(
+    new URL(`../../tests/core-acceptance/cases/${name}.hew`, import.meta.url),
+    "utf8",
+  );
 const source = readFileSync(new URL("milestone.hew", import.meta.url), "utf8");
 const cases = manifest
   ? JSON.parse(readFileSync(manifest)).filter(
@@ -60,6 +65,39 @@ const cases = manifest
         exit: 0,
         stdout: "ANSWER:\n123\n4.5\n",
       })),
+      {
+        id: "deep-calls",
+        source: readFileSync(
+          new URL("deep-calls.hew", import.meta.url),
+          "utf8",
+        ),
+        stdout: "defer 1\nclosed 1\n-1\ndefer 2\nclosed 2\n-1\n",
+        stderr: "",
+        exit: 0,
+      },
+      {
+        id: "overflow-cleanup",
+        source: acceptance("stack-overflow-unsupervised-root"),
+        stdout: "descending\nmain cleanup ran\n",
+        stderr: "hew: failure: StackOverflow (215) at playground.hew:3:1\n",
+        exit: 1,
+      },
+      {
+        // Exercise the crash hook and restart even on a worker whose
+        // stack cannot reach the separate 10,000-call floor.
+        id: "overflow-restart",
+        source: acceptance("stack-overflow-supervised-restart").replaceAll(
+          "10000",
+          "100",
+        ),
+        stdout:
+          "100\n100\nunbounded cleanup ran\nwalker overflowed\n0\n100\n100\nprocess continued\n",
+        stderr:
+          "hew: failure: StackOverflow (215) at playground.hew:11:1\n" +
+          "hew:   in actor Walker#1 handler Walker.unbounded\n" +
+          "hew:   supervised as Group#2/walker\n",
+        exit: 0,
+      },
       {
         id: "overflow",
         source: readFileSync(new URL("overflow.hew", import.meta.url), "utf8"),
@@ -160,9 +198,11 @@ try {
             !r.error &&
             exit === c.exit &&
             stdout === c.stdout &&
-            (c.stderr == null || stderr === c.stderr) &&
+            (c.overflowReports
+              ? c.overflowReports.includes(stderr)
+              : c.stderr == null || stderr === c.stderr) &&
             (c.id !== "overflow" || stderr.includes("IntegerOverflow (201)"));
-          if (r.error === "StackOverflow (215)") window.stackBytes = bytes;
+          if (!ok) window.stackBytes = bytes;
           return {
             id: c.id,
             ok,
@@ -191,22 +231,13 @@ try {
   for (const [index, c] of cases.entries()) {
     if (index > 0 && index % 50 === 0) await init();
     const r = await page.evaluate((c) => window.testCase(c), c);
-    // Recursive cleanup can have exactly the same output as ordinary
-    // StackOverflow. Keep the host marker visible even then. Require a
-    // complete LLVM transcript and an independent run of these bytes.
-    const sameReport =
-      c.exit === 1 &&
-      c.stderr === "hew: failure: StackOverflow (215)\n" &&
-      r.stderr === c.stderr &&
-      r.stdout === c.stdout;
     if (
       !r.ok &&
-      (limited.has(r.id) || sameReport) &&
+      limited.has(r.id) &&
+      !r.error &&
       r.exit === 1 &&
-      r.error === "StackOverflow (215)" &&
-      r.stderr.endsWith("hew: failure: StackOverflow (215)\n")
+      /^hew: failure: StackOverflow \(215\) at .+:\d+:\d+$/m.test(r.stderr)
     ) {
-      r.sameReport = sameReport;
       r.nodeMatch = await checkNode(
         c,
         await page.evaluate(() => Array.from(window.stackBytes)),

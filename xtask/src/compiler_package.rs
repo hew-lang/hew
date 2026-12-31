@@ -15,7 +15,7 @@ use crate::Result;
 
 const PACKAGE: &str = "packages/hew/compiler";
 const REPOSITORY: &str = "https://github.com/hew-lang/hew";
-const HOST_FILES: [&str; 3] = ["index.js", "wasi.js", "worker.js"];
+const HOST_FILES: [&str; 4] = ["index.js", "wasi.js", "stack.js", "worker.js"];
 const USAGE: &str =
     "usage: xtask compiler-package --output DIR --runtime hew_runtime.wasm [--rev REV] [--repository URL]
 

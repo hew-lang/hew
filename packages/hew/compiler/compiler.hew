@@ -352,7 +352,7 @@ fn imports(answer: value.Value) -> Vec<string> fails value.AccessError {
 }
 
 /// A file that a page needs to run compiled programs: `index.js`, `wasi.js`,
-/// `worker.js` or `hew_runtime.wasm`. Serve them from one folder. They match
+/// `stack.js`, `worker.js` or `hew_runtime.wasm`. Serve them from one folder. They match
 /// the compiler in this program, so do not mix them with those of another
 /// release.
 pub fn web_file(name: string) -> Option<bytes> {

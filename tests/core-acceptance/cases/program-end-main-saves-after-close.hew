@@ -24,6 +24,13 @@ actor Store {
     }
 }
 
+// It has no stop hook: two hooks at the end of a program run in either order.
+actor Journal {
+    receive fn save(value: i64) -> i64 {
+        value
+    }
+}
+
 fn save_last(store: Store) -> i64 {
     store.save(1).expect("save from a task")
 }
@@ -38,5 +45,5 @@ fn main() {
         let last = fork save_last(store);
         println(await last);
     };
-    println((spawn Store).save(5).expect("save in a new store"));
+    println((spawn Journal).save(5).expect("save in a new actor"));
 }

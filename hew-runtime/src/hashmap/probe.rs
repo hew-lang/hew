@@ -78,52 +78,66 @@ impl Drop for HewLayoutMapProbe {
 }
 
 impl HewLayoutMapProbe {
+    #[cold]
+    #[inline(never)]
+    unsafe fn advance_rehash(&mut self) -> HewMapProbeStatus {
+        // SAFETY: every probe entry point retains the same exclusive map loan.
+        unsafe {
+            while self.rehash_next < (*self.map).cap {
+                let index = self.rehash_next;
+                self.rehash_next += 1;
+                if *slot_state((*self.map).entries, index, (*self.map).stride) == OCCUPIED {
+                    self.phase = Phase::Hash {
+                        old_slot: Some(index),
+                    };
+                    return HewMapProbeStatus::NeedHash;
+                }
+            }
+            self.phase = Phase::Hash { old_slot: None };
+            HewMapProbeStatus::NeedHash
+        }
+    }
+
+    #[expect(
+        clippy::inline_always,
+        reason = "folds the probe phase machine inside resolve_probe under opt-level=s"
+    )]
+    #[inline(always)]
     unsafe fn advance(&mut self) -> HewMapProbeStatus {
         // SAFETY: every probe entry point retains the same exclusive map loan;
         // no mutable Rust reference crosses a callback or allocation.
         unsafe {
             loop {
                 match self.phase {
-                    Phase::Rehash => {
-                        while self.rehash_next < (*self.map).cap {
-                            let index = self.rehash_next;
-                            self.rehash_next += 1;
-                            if *slot_state((*self.map).entries, index, (*self.map).stride)
-                                == OCCUPIED
-                            {
-                                self.phase = Phase::Hash {
-                                    old_slot: Some(index),
-                                };
-                                return HewMapProbeStatus::NeedHash;
-                            }
-                        }
-                        self.phase = Phase::Hash { old_slot: None };
-                    }
+                    Phase::Rehash => return self.advance_rehash(),
                     Phase::Hash { .. } => return HewMapProbeStatus::NeedHash,
                     Phase::Equal => return HewMapProbeStatus::NeedEq,
                     Phase::Ready => return HewMapProbeStatus::Ready,
-                    Phase::Scan => {
-                        match *slot_state(self.entries, self.index, (*self.map).stride) {
-                            EMPTY if self.tombstone.is_none() && self.crowds(self.index) => {
-                                self.rehash_in_secret();
-                            }
-                            EMPTY => {
-                                self.index = self.tombstone.unwrap_or(self.index);
-                                self.phase = Phase::Ready;
-                            }
-                            OCCUPIED => self.phase = Phase::Equal,
-                            TOMBSTONE => {
-                                self.tombstone.get_or_insert(self.index);
-                                self.next_slot();
-                            }
-                            _ => unreachable!("map probe encountered an invalid slot state"),
+                    Phase::Scan => match *slot_state(self.entries, self.index, self.stride) {
+                        EMPTY if self.tombstone.is_none() && self.crowds(self.index) => {
+                            self.rehash_in_secret();
                         }
-                    }
+                        EMPTY => {
+                            self.index = self.tombstone.unwrap_or(self.index);
+                            self.phase = Phase::Ready;
+                        }
+                        OCCUPIED => self.phase = Phase::Equal,
+                        TOMBSTONE => {
+                            self.tombstone.get_or_insert(self.index);
+                            self.next_slot();
+                        }
+                        _ => unreachable!("map probe encountered an invalid slot state"),
+                    },
                 }
             }
         }
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "keeps single-scan linear step inlined into resolve_probe under opt-level=s"
+    )]
+    #[inline(always)]
     fn next_slot(&mut self) {
         self.index = next_slot(self.index, self.cap);
         if self.index == self.start {
@@ -136,18 +150,40 @@ impl HewLayoutMapProbe {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    unsafe fn crowds_scan(&self, slot: usize) -> bool {
+        let mut run = 1;
+        for step in [1, self.cap - 1] {
+            let mut at = (slot + step) & (self.cap - 1);
+            // SAFETY: the mask keeps `at` inside this power-of-two table.
+            while run <= CROWDED && unsafe { *slot_state(self.entries, at, self.stride) } != EMPTY {
+                run += 1;
+                at = (at + step) & (self.cap - 1);
+            }
+        }
+        run > CROWDED
+    }
+
     /// Whether an entry in this empty slot would leave too many in a row.
     /// Looking both ways also finds keys that each took their own first slot.
+    #[expect(
+        clippy::inline_always,
+        reason = "keeps fast guard inlined while crowds_scan stays out of line"
+    )]
+    #[inline(always)]
     unsafe fn crowds(&self, slot: usize) -> bool {
         if !self.inserting || self.cap <= CROWDED || self.hash_state != HASH_STATE {
             return false;
         }
         // SAFETY: `self.entries` holds `self.cap` slots of `self.stride` bytes.
-        unsafe { run_exceeds_crowded(self.entries, self.cap, self.stride, slot) }
+        unsafe { self.crowds_scan(slot) }
     }
 
     /// Start over in a fresh buffer of the same size whose hashes nobody
     /// outside this process can predict.
+    #[cold]
+    #[inline(never)]
     fn rehash_in_secret(&mut self) {
         // SAFETY: the current buffer's geometry is valid. A staged buffer only
         // borrows its entries, which are all still in the map.
@@ -165,39 +201,51 @@ impl HewLayoutMapProbe {
         self.phase = Phase::Rehash;
     }
 
+    #[cold]
+    #[inline(never)]
+    unsafe fn accept_rehash_slot(&mut self, old_slot: usize, index: usize) {
+        // SAFETY: rehashing only copies borrowed slot bits into fresh,
+        // larger storage. The old map still owns every copied value.
+        unsafe {
+            let map = &*self.map;
+            let mut destination = index;
+            while *slot_state(self.entries, destination, map.stride) != EMPTY {
+                destination = next_slot(destination, self.cap);
+            }
+            if self.crowds(destination) {
+                self.rehash_in_secret();
+                return;
+            }
+            ptr::copy_nonoverlapping(
+                slot_key(map.entries, old_slot, map.stride, map.key_offset),
+                slot_key(self.entries, destination, map.stride, map.key_offset),
+                map.key_layout.value.size,
+            );
+            if map.val_layout.size > 0 {
+                ptr::copy_nonoverlapping(
+                    slot_val(map.entries, old_slot, map.stride, map.val_offset),
+                    slot_val(self.entries, destination, map.stride, map.val_offset),
+                    map.val_layout.size,
+                );
+            }
+            *slot_state(self.entries, destination, map.stride) = OCCUPIED;
+        }
+        self.phase = Phase::Rehash;
+    }
+
+    #[expect(
+        clippy::inline_always,
+        reason = "folds hash acceptance into resolve_probe under opt-level=s"
+    )]
+    #[inline(always)]
     unsafe fn accept_hash(&mut self, hash: u64) {
         let Phase::Hash { old_slot } = self.phase else {
             panic!("map probe did not request a hash");
         };
         let index = home_slot(self.hash_state, hash, self.cap);
         if let Some(old_slot) = old_slot {
-            // SAFETY: rehashing only copies borrowed slot bits into fresh,
-            // larger storage. The old map still owns every copied value.
-            unsafe {
-                let map = &*self.map;
-                let mut destination = index;
-                while *slot_state(self.entries, destination, map.stride) != EMPTY {
-                    destination = next_slot(destination, self.cap);
-                }
-                if self.crowds(destination) {
-                    self.rehash_in_secret();
-                    return;
-                }
-                ptr::copy_nonoverlapping(
-                    slot_key(map.entries, old_slot, map.stride, map.key_offset),
-                    slot_key(self.entries, destination, map.stride, map.key_offset),
-                    map.key_layout.value.size,
-                );
-                if map.val_layout.size > 0 {
-                    ptr::copy_nonoverlapping(
-                        slot_val(map.entries, old_slot, map.stride, map.val_offset),
-                        slot_val(self.entries, destination, map.stride, map.val_offset),
-                        map.val_layout.size,
-                    );
-                }
-                *slot_state(self.entries, destination, map.stride) = OCCUPIED;
-            }
-            self.phase = Phase::Rehash;
+            // SAFETY: caller upholds the borrowed rehash contract.
+            unsafe { self.accept_rehash_slot(old_slot, index) };
         } else {
             self.index = index;
             self.start = index;
@@ -249,6 +297,7 @@ unsafe fn free_probe(probe: *mut HewLayoutMapProbe) {
 ///
 /// # Safety
 /// `map` and `key` are non-null, live, and match the map's key descriptor.
+#[inline]
 unsafe fn probe_new(
     map: *mut HewLayoutHashMap,
     key: *const c_void,
@@ -323,77 +372,151 @@ const fn direct_key_size(kind: HewMapDirectKeyKind) -> usize {
     }
 }
 
-/// Hash a built-in synchronous key using the exact same definition as the
-/// compiler's `Scalar`, `String`, and `Bytes` key callbacks.
-///
-/// # Safety
-/// `key` must point to a readable value matching `kind`.
-#[inline]
-unsafe fn direct_key_hash(kind: HewMapDirectKeyKind, state: u64, key: *const c_void) -> u64 {
-    // SAFETY: caller guarantees `key` holds a live value of `kind`.
-    unsafe {
-        match kind {
-            HewMapDirectKeyKind::Unit => 0,
-            HewMapDirectKeyKind::Bool => u64::from(key.cast::<u8>().read_unaligned() != 0),
-            HewMapDirectKeyKind::Scalar1 => u64::from(key.cast::<u8>().read_unaligned()),
-            HewMapDirectKeyKind::Scalar2 => u64::from(key.cast::<u16>().read_unaligned()),
-            HewMapDirectKeyKind::Scalar4 => u64::from(key.cast::<u32>().read_unaligned()),
-            HewMapDirectKeyKind::Scalar8 => key.cast::<u64>().read_unaligned(),
-            HewMapDirectKeyKind::String => {
-                let s = key
-                    .cast::<*const hew_cabi::string::HewString>()
-                    .read_unaligned();
-                hash_bytes(state, hew_cabi::string::string_as_bytes(s))
-            }
-            HewMapDirectKeyKind::Bytes => {
-                let b = key.cast::<crate::bytes::BytesTriple>().read_unaligned();
-                crate::bytes::hew_bytes_hash(state, b.ptr, b.offset, b.len)
-            }
+/// Built-in synchronous hash and equality operations matching the compiler's
+/// `Scalar`, `String`, and `Bytes` key callbacks, dispatched once outside the
+/// probe loop via monomorphization of [`resolve_probe`].
+trait DirectKey {
+    /// Hash a readable value of this key kind starting from `state`.
+    ///
+    /// # Safety
+    /// `key` must point to a readable value matching this key kind.
+    unsafe fn hash(state: u64, key: *const c_void) -> u64;
+
+    /// Compare two readable values of this key kind for equality.
+    ///
+    /// # Safety
+    /// `lhs` and `rhs` must point to readable values matching this key kind.
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool;
+}
+
+struct UnitKey;
+impl DirectKey for UnitKey {
+    #[inline]
+    unsafe fn hash(_state: u64, _key: *const c_void) -> u64 {
+        0
+    }
+    #[inline]
+    unsafe fn eq(_lhs: *const c_void, _rhs: *const c_void) -> bool {
+        true
+    }
+}
+
+struct BoolKey;
+impl DirectKey for BoolKey {
+    #[inline]
+    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+        // SAFETY: caller guarantees `key` holds a readable `bool` byte.
+        u64::from(unsafe { key.cast::<u8>().read_unaligned() } != 0)
+    }
+    #[inline]
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: caller guarantees both pointers hold readable `bool` bytes.
+        unsafe {
+            (lhs.cast::<u8>().read_unaligned() != 0) == (rhs.cast::<u8>().read_unaligned() != 0)
         }
     }
 }
 
-/// Compare two built-in synchronous keys using the exact same definition as
-/// the compiler's `Scalar`, `String`, and `Bytes` key callbacks.
-///
-/// # Safety
-/// `lhs` and `rhs` must point to readable values matching `kind`.
-#[inline]
-unsafe fn direct_key_eq(kind: HewMapDirectKeyKind, lhs: *const c_void, rhs: *const c_void) -> bool {
-    // SAFETY: caller guarantees both pointers hold live values of `kind`.
-    unsafe {
-        match kind {
-            HewMapDirectKeyKind::Unit => true,
-            HewMapDirectKeyKind::Bool => {
-                (lhs.cast::<u8>().read_unaligned() != 0) == (rhs.cast::<u8>().read_unaligned() != 0)
-            }
-            HewMapDirectKeyKind::Scalar1 => {
-                lhs.cast::<u8>().read_unaligned() == rhs.cast::<u8>().read_unaligned()
-            }
-            HewMapDirectKeyKind::Scalar2 => {
-                lhs.cast::<u16>().read_unaligned() == rhs.cast::<u16>().read_unaligned()
-            }
-            HewMapDirectKeyKind::Scalar4 => {
-                lhs.cast::<u32>().read_unaligned() == rhs.cast::<u32>().read_unaligned()
-            }
-            HewMapDirectKeyKind::Scalar8 => {
-                lhs.cast::<u64>().read_unaligned() == rhs.cast::<u64>().read_unaligned()
-            }
-            HewMapDirectKeyKind::String => {
-                let a = lhs
-                    .cast::<*const hew_cabi::string::HewString>()
-                    .read_unaligned();
-                let b = rhs
-                    .cast::<*const hew_cabi::string::HewString>()
-                    .read_unaligned();
-                a == b
-                    || hew_cabi::string::string_as_bytes(a) == hew_cabi::string::string_as_bytes(b)
-            }
-            HewMapDirectKeyKind::Bytes => {
-                let a = lhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
-                let b = rhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
-                crate::bytes::hew_bytes_eq(a.ptr, a.offset, a.len, b.ptr, b.offset, b.len)
-            }
+struct Scalar1Key;
+impl DirectKey for Scalar1Key {
+    #[inline]
+    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+        // SAFETY: caller guarantees `key` holds a readable 1-byte scalar.
+        u64::from(unsafe { key.cast::<u8>().read_unaligned() })
+    }
+    #[inline]
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: caller guarantees both pointers hold readable 1-byte scalars.
+        unsafe { lhs.cast::<u8>().read_unaligned() == rhs.cast::<u8>().read_unaligned() }
+    }
+}
+
+struct Scalar2Key;
+impl DirectKey for Scalar2Key {
+    #[inline]
+    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+        // SAFETY: caller guarantees `key` holds a readable 2-byte scalar.
+        u64::from(unsafe { key.cast::<u16>().read_unaligned() })
+    }
+    #[inline]
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: caller guarantees both pointers hold readable 2-byte scalars.
+        unsafe { lhs.cast::<u16>().read_unaligned() == rhs.cast::<u16>().read_unaligned() }
+    }
+}
+
+struct Scalar4Key;
+impl DirectKey for Scalar4Key {
+    #[inline]
+    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+        // SAFETY: caller guarantees `key` holds a readable 4-byte scalar.
+        u64::from(unsafe { key.cast::<u32>().read_unaligned() })
+    }
+    #[inline]
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: caller guarantees both pointers hold readable 4-byte scalars.
+        unsafe { lhs.cast::<u32>().read_unaligned() == rhs.cast::<u32>().read_unaligned() }
+    }
+}
+
+struct Scalar8Key;
+impl DirectKey for Scalar8Key {
+    #[inline]
+    unsafe fn hash(_state: u64, key: *const c_void) -> u64 {
+        // SAFETY: caller guarantees `key` holds a readable 8-byte scalar.
+        unsafe { key.cast::<u64>().read_unaligned() }
+    }
+    #[inline]
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: caller guarantees both pointers hold readable 8-byte scalars.
+        unsafe { lhs.cast::<u64>().read_unaligned() == rhs.cast::<u64>().read_unaligned() }
+    }
+}
+
+struct StringKey;
+impl DirectKey for StringKey {
+    #[inline]
+    unsafe fn hash(state: u64, key: *const c_void) -> u64 {
+        // SAFETY: caller guarantees `key` holds a managed string handle.
+        unsafe {
+            let s = key
+                .cast::<*const hew_cabi::string::HewString>()
+                .read_unaligned();
+            hash_bytes(state, hew_cabi::string::string_as_bytes(s))
+        }
+    }
+    #[inline]
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: caller guarantees both pointers hold managed string handles.
+        unsafe {
+            let a = lhs
+                .cast::<*const hew_cabi::string::HewString>()
+                .read_unaligned();
+            let b = rhs
+                .cast::<*const hew_cabi::string::HewString>()
+                .read_unaligned();
+            a == b || hew_cabi::string::string_as_bytes(a) == hew_cabi::string::string_as_bytes(b)
+        }
+    }
+}
+
+struct BytesKey;
+impl DirectKey for BytesKey {
+    #[inline]
+    unsafe fn hash(state: u64, key: *const c_void) -> u64 {
+        // SAFETY: caller guarantees `key` holds a live `BytesTriple`.
+        unsafe {
+            let b = key.cast::<crate::bytes::BytesTriple>().read_unaligned();
+            crate::bytes::hew_bytes_hash(state, b.ptr, b.offset, b.len)
+        }
+    }
+    #[inline]
+    unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool {
+        // SAFETY: caller guarantees both pointers hold live `BytesTriple`s.
+        unsafe {
+            let a = lhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
+            let b = rhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
+            crate::bytes::hew_bytes_eq(a.ptr, a.offset, a.len, b.ptr, b.offset, b.len)
         }
     }
 }
@@ -426,12 +549,12 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
     alloc_probe(unsafe { probe_new(map, key, inserting) })
 }
 
-/// Drive a staged or secret-rehashed probe through the exact `advance` state
-/// machine using built-in synchronous hashing and equality.
+/// Drive `probe` to `Phase::Ready` through the single `HewLayoutMapProbe::advance`
+/// scan, monomorphized per built-in key kind so the loop contains no kind dispatch.
 ///
 /// # Safety
-/// `probe` borrows a live map and key matching `kind`.
-unsafe fn resolve_probe_slow(probe: &mut HewLayoutMapProbe, kind: HewMapDirectKeyKind) {
+/// `probe` borrows a live map and key matching `K`.
+unsafe fn resolve_probe<K: DirectKey>(probe: &mut HewLayoutMapProbe) {
     // SAFETY: `probe` borrows `map` and `key`, driving the exact `advance`
     // state machine to `Phase::Ready` without mutating the map's ownership.
     unsafe {
@@ -448,7 +571,7 @@ unsafe fn resolve_probe_slow(probe: &mut HewLayoutMapProbe, kind: HewMapDirectKe
                         Phase::Hash { old_slot: None } => probe.key,
                         _ => unreachable!("NeedHash implies Phase::Hash"),
                     };
-                    let hash = direct_key_hash(kind, probe.hash_state, operand);
+                    let hash = K::hash(probe.hash_state, operand);
                     probe.accept_hash(hash);
                 }
                 HewMapProbeStatus::NeedEq => {
@@ -459,7 +582,7 @@ unsafe fn resolve_probe_slow(probe: &mut HewLayoutMapProbe, kind: HewMapDirectKe
                         map_ref.key_offset,
                     )
                     .cast();
-                    if direct_key_eq(kind, left, probe.key) {
+                    if K::eq(left, probe.key) {
                         probe.found = true;
                         probe.phase = Phase::Ready;
                     } else {
@@ -467,99 +590,6 @@ unsafe fn resolve_probe_slow(probe: &mut HewLayoutMapProbe, kind: HewMapDirectKe
                     }
                 }
             }
-        }
-    }
-}
-
-/// Whether placing a new entry at `slot` in an uncrowded table under
-/// `HASH_STATE` would create a contiguous non-empty run longer than `CROWDED`.
-///
-/// # Safety
-/// `entries` holds `cap` slots of `stride` bytes (`cap` a power of two) and
-/// `slot < cap`.
-#[inline]
-unsafe fn run_exceeds_crowded(entries: *const u8, cap: usize, stride: usize, slot: usize) -> bool {
-    let mut run = 1;
-    for step in [1, cap - 1] {
-        let mut at = (slot + step) & (cap - 1);
-        // SAFETY: the mask keeps `at` inside this power-of-two table.
-        while run <= CROWDED && unsafe { *slot_state(entries.cast_mut(), at, stride) } != EMPTY {
-            run += 1;
-            at = (at + step) & (cap - 1);
-        }
-    }
-    run > CROWDED
-}
-
-/// Resolve an in-place (non-staged) probe directly without phase-enum dispatch,
-/// returning `None` only when a crowded run (>1024 contiguous slots) actually
-/// triggers `rehash_in_secret`.
-///
-/// # Safety
-/// `map` and `key` are live and match `kind`.
-#[inline]
-unsafe fn probe_in_place(
-    map: &HewLayoutHashMap,
-    key: *const c_void,
-    kind: HewMapDirectKeyKind,
-    inserting: bool,
-) -> Option<(usize, usize, Option<usize>, bool)> {
-    let entries = map.entries;
-    let cap = map.cap;
-    let stride = map.stride;
-    let key_offset = map.key_offset;
-    let hash_state = map.hash_state;
-
-    // SAFETY: `key` matches `kind` and `entries` holds `cap` slots of `stride` bytes.
-    let hash = unsafe { direct_key_hash(kind, hash_state, key) };
-    let start = home_slot(hash_state, hash, cap);
-    let mut index = start;
-    let mut tombstone: Option<usize> = None;
-    loop {
-        // SAFETY: `index < cap` is maintained by `home_slot` and `next_slot`.
-        match unsafe { *slot_state(entries, index, stride) } {
-            EMPTY => {
-                if tombstone.is_none()
-                    && inserting
-                    && cap > CROWDED
-                    && hash_state == HASH_STATE
-                    // SAFETY: `entries` holds `cap` slots and `index < cap`.
-                    && unsafe { run_exceeds_crowded(entries, cap, stride, index) }
-                {
-                    return None;
-                }
-                return Some((start, tombstone.unwrap_or(index), tombstone, false));
-            }
-            OCCUPIED => {
-                // SAFETY: slot is OCCUPIED and holds a live key matching `kind`.
-                let left = unsafe { slot_key(entries, index, stride, key_offset).cast() };
-                // SAFETY: both operands are live keys matching `kind`.
-                if unsafe { direct_key_eq(kind, left, key) } {
-                    return Some((start, index, tombstone, true));
-                }
-                index = next_slot(index, cap);
-                if index == start {
-                    return Some((
-                        start,
-                        tombstone.expect("a full probe must contain a tombstone"),
-                        tombstone,
-                        false,
-                    ));
-                }
-            }
-            TOMBSTONE => {
-                tombstone.get_or_insert(index);
-                index = next_slot(index, cap);
-                if index == start {
-                    return Some((
-                        start,
-                        tombstone.expect("a full probe must contain a tombstone"),
-                        tombstone,
-                        false,
-                    ));
-                }
-            }
-            _ => unreachable!("map probe encountered an invalid slot state"),
         }
     }
 }
@@ -595,77 +625,27 @@ pub unsafe extern "C" fn hew_hashmap_probe_ready(
         return ptr::null_mut();
     };
     // SAFETY: `map` is non-null and live per contract.
-    let map_ref = unsafe { &*map };
-    if map_ref.key_layout.value.size != direct_key_size(kind) {
+    if unsafe { (*map).key_layout.value.size } != direct_key_size(kind) {
         crate::set_last_error("hew_hashmap_probe_ready: key size does not match direct key kind");
         return ptr::null_mut();
     }
-
-    let is_inserting = inserting != 0;
-    if is_inserting
-        && !matches!(
-            insertion_plan(map_ref.cap, map_ref.len, map_ref.tombstones),
-            Some(InsertionPlan::Keep)
-        )
-    {
-        // SAFETY: `map` and `key` are validated live values matching `kind`.
-        let mut probe = unsafe { probe_new(map, key, inserting) };
-        // SAFETY: `probe` borrows `map` and `key`.
-        unsafe { resolve_probe_slow(&mut probe, kind) };
-        return alloc_probe(probe);
+    // SAFETY: `map` and `key` are validated live values matching `kind`.
+    let mut probe = unsafe { probe_new(map, key, inserting) };
+    // Dispatch on `kind` once outside the probe loop.
+    // SAFETY: `probe` borrows `map` and `key`, whose layout size matches `kind`.
+    unsafe {
+        match kind {
+            HewMapDirectKeyKind::Unit => resolve_probe::<UnitKey>(&mut probe),
+            HewMapDirectKeyKind::Bool => resolve_probe::<BoolKey>(&mut probe),
+            HewMapDirectKeyKind::Scalar1 => resolve_probe::<Scalar1Key>(&mut probe),
+            HewMapDirectKeyKind::Scalar2 => resolve_probe::<Scalar2Key>(&mut probe),
+            HewMapDirectKeyKind::Scalar4 => resolve_probe::<Scalar4Key>(&mut probe),
+            HewMapDirectKeyKind::Scalar8 => resolve_probe::<Scalar8Key>(&mut probe),
+            HewMapDirectKeyKind::String => resolve_probe::<StringKey>(&mut probe),
+            HewMapDirectKeyKind::Bytes => resolve_probe::<BytesKey>(&mut probe),
+        }
     }
-
-    let alignment = map_ref.key_layout.value.align.max(map_ref.val_layout.align);
-    if !is_inserting && map_ref.len == 0 {
-        return alloc_probe(HewLayoutMapProbe {
-            map,
-            key,
-            entries: map_ref.entries,
-            cap: map_ref.cap,
-            stride: map_ref.stride,
-            alignment,
-            staged: false,
-            inserting: false,
-            hash_state: map_ref.hash_state,
-            rehash_next: 0,
-            phase: Phase::Ready,
-            start: 0,
-            index: 0,
-            tombstone: None,
-            found: false,
-        });
-    }
-
-    // SAFETY: `map_ref` and `key` are live values matching `kind`.
-    let Some((start, index, tombstone, found)) =
-        (unsafe { probe_in_place(map_ref, key, kind, is_inserting) })
-    else {
-        // Rare path: large table under HASH_STATE hit an empty slot while
-        // inserting; run the full `advance` state machine to check `crowds`.
-        // SAFETY: `map` and `key` are validated live values matching `kind`.
-        let mut probe = unsafe { probe_new(map, key, inserting) };
-        // SAFETY: `probe` borrows `map` and `key`.
-        unsafe { resolve_probe_slow(&mut probe, kind) };
-        return alloc_probe(probe);
-    };
-
-    alloc_probe(HewLayoutMapProbe {
-        map,
-        key,
-        entries: map_ref.entries,
-        cap: map_ref.cap,
-        stride: map_ref.stride,
-        alignment,
-        staged: false,
-        inserting: is_inserting,
-        hash_state: map_ref.hash_state,
-        rehash_next: 0,
-        phase: Phase::Ready,
-        start,
-        index,
-        tombstone,
-        found,
-    })
+    alloc_probe(probe)
 }
 
 /// # Safety
@@ -2620,7 +2600,7 @@ mod tests {
     }
 
     /// Drive the general callback trampoline using the exact built-in hash/eq
-    /// semantics (`direct_key_hash` / `direct_key_eq`, matching `physical_key.rs`).
+    /// semantics (`DirectKey`, matching `physical_key.rs`).
     unsafe fn drive_trampoline_for_kind(
         probe: *mut HewLayoutMapProbe,
         kind: HewMapDirectKeyKind,
@@ -2633,12 +2613,32 @@ mod tests {
                     x if x == HewMapProbeStatus::NeedHash as i32 => {
                         let key = hew_hashmap_probe_left(probe);
                         let state = hew_hashmap_probe_hash_state(probe);
-                        hew_hashmap_probe_submit_hash(probe, direct_key_hash(kind, state, key));
+                        let hash = match kind {
+                            HewMapDirectKeyKind::Unit => UnitKey::hash(state, key),
+                            HewMapDirectKeyKind::Bool => BoolKey::hash(state, key),
+                            HewMapDirectKeyKind::Scalar1 => Scalar1Key::hash(state, key),
+                            HewMapDirectKeyKind::Scalar2 => Scalar2Key::hash(state, key),
+                            HewMapDirectKeyKind::Scalar4 => Scalar4Key::hash(state, key),
+                            HewMapDirectKeyKind::Scalar8 => Scalar8Key::hash(state, key),
+                            HewMapDirectKeyKind::String => StringKey::hash(state, key),
+                            HewMapDirectKeyKind::Bytes => BytesKey::hash(state, key),
+                        };
+                        hew_hashmap_probe_submit_hash(probe, hash);
                     }
                     x if x == HewMapProbeStatus::NeedEq as i32 => {
                         let lhs = hew_hashmap_probe_left(probe);
                         let rhs = hew_hashmap_probe_right(probe);
-                        hew_hashmap_probe_submit_eq(probe, direct_key_eq(kind, lhs, rhs));
+                        let equal = match kind {
+                            HewMapDirectKeyKind::Unit => UnitKey::eq(lhs, rhs),
+                            HewMapDirectKeyKind::Bool => BoolKey::eq(lhs, rhs),
+                            HewMapDirectKeyKind::Scalar1 => Scalar1Key::eq(lhs, rhs),
+                            HewMapDirectKeyKind::Scalar2 => Scalar2Key::eq(lhs, rhs),
+                            HewMapDirectKeyKind::Scalar4 => Scalar4Key::eq(lhs, rhs),
+                            HewMapDirectKeyKind::Scalar8 => Scalar8Key::eq(lhs, rhs),
+                            HewMapDirectKeyKind::String => StringKey::eq(lhs, rhs),
+                            HewMapDirectKeyKind::Bytes => BytesKey::eq(lhs, rhs),
+                        };
+                        hew_hashmap_probe_submit_eq(probe, equal);
                     }
                     other => panic!("unexpected probe status {other}"),
                 }

@@ -1063,14 +1063,14 @@ browser-compiler: ## Build: compile the opt-in browser compiler and its web bind
 
 .PHONY: browser-compiler-host-test
 browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: compile and run Hew in Chromium
-	timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
 
 browser-compiler-host-test: wasm-runtime-debug hew-native
 	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
 
 browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
 	$(PYTHON) hew-browser-compiler/test/cases.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
-	timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
 
 .PHONY: wasm-host-test wasm-host-cases wasm-host-browser-test
 wasm-host-test: ## Test: unit-test the browser host for compiled programs
@@ -1213,7 +1213,7 @@ ifneq ($(findstring vm,$(FUZZ_PARITY_ENGINES)),)
 	npm --prefix hew-sandbox-vm run build
 endif
 	cargo build -p hew-parity-gen --bin parity_gen
-	$(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" $(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
 		$(FUZZ_PARITY_SOURCE) --engines $(FUZZ_PARITY_ENGINES) $(FUZZ_PARITY_ARGS)
 
 # Bounded libFuzzer smoke: nightly-only (see .github/workflows/nightly-sanitizers.yml).

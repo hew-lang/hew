@@ -1,0 +1,56 @@
+// Each worker crashes in the turn that a stop lets finish. `GiveUp` leaves its
+// role down and `Escalate` ends the supervisor, except where the stop already
+// leaves a `transient` role down, whose crash stays unrecovered
+// (HEW-SPEC-2026 §5.5 and §5.10.3).
+import std.failure;
+
+actor Worker {
+    let escalates: bool;
+    receive fn fail() {
+        sleep(100ms);
+        panic("late");
+    }
+    receive fn read() -> i64 {
+        1
+    }
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        if escalates { failure.CrashAction.Escalate } else { failure.CrashAction.GiveUp }
+    }
+}
+
+supervisor Inner {
+    intensity: 5 within 60s;
+    child gives: Worker { escalates: false };
+    child stays: Worker { escalates: true } restart: transient;
+    child ends: Worker { escalates: true };
+}
+
+supervisor Outer {
+    intensity: 5 within 60s;
+    child inner: Inner;
+}
+
+fn stop_then_fail(worker: Worker) {
+    mailbox(worker).fail().expect("send");
+    stop(worker);
+    stopped(worker);
+    restarted(worker);
+}
+
+fn main() {
+    let outer = spawn Outer;
+    let inner = outer.inner;
+    stop_then_fail(inner.gives);
+    println(f"gives: {inner.gives.read():?}");
+    println(f"stays: {inner.stays.read():?}");
+    stop_then_fail(inner.stays);
+    println(f"stays: {inner.stays.read():?}");
+    println(f"gives: {inner.gives.read():?}");
+    stop_then_fail(inner.ends);
+    println(f"ends: {inner.ends.read():?}");
+    println(f"gives: {inner.gives.read():?}");
+    println(f"stays: {inner.stays.read():?}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

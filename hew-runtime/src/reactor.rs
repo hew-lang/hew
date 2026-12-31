@@ -26,7 +26,7 @@ use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::ffi::c_int;
 use std::io;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -51,11 +51,52 @@ pub fn stop_listening<'a>(listener: impl Into<socket2::SockRef<'a>>) {
     let _ = listener.into().shutdown(std::net::Shutdown::Read);
 }
 
+/// A listening socket until it stops admitting connections. Closing the socket
+/// then, rather than with the last handle to it, refuses new clients and resets
+/// the ones that nobody accepted, which would otherwise wait on a program that
+/// is only finishing its work.
+#[derive(Debug)]
+pub struct Listener {
+    socket: Mutex<Option<Arc<TcpListener>>>,
+    /// Where it listened, which a handle still answers for afterwards.
+    address: Option<SocketAddr>,
+}
+
+impl Listener {
+    #[must_use]
+    pub fn new(socket: TcpListener) -> Self {
+        Self {
+            address: socket.local_addr().ok(),
+            socket: Mutex::new(Some(Arc::new(socket))),
+        }
+    }
+
+    #[must_use]
+    pub fn address(&self) -> Option<SocketAddr> {
+        self.address
+    }
+
+    /// The socket, while it admits connections. An accept in progress keeps it
+    /// open to the end of its call.
+    #[must_use]
+    pub fn socket(&self) -> Option<Arc<TcpListener>> {
+        self.socket.lock_or_recover().clone()
+    }
+
+    /// Refuse the clients that wait and any that come. An accept in progress
+    /// can fail with an error of its own and finds `socket` empty afterwards.
+    pub fn stop(&self) {
+        if let Some(socket) = self.socket.lock_or_recover().take() {
+            stop_listening(&*socket);
+        }
+    }
+}
+
 /// The OS object a slot owns.
 #[derive(Debug)]
 pub(crate) enum IoObject {
     TcpStream(TcpStream),
-    TcpListener(TcpListener),
+    TcpListener(Listener),
     /// The parent's end of a child process pipe.
     #[cfg(unix)]
     Pipe(std::fs::File),
@@ -375,7 +416,7 @@ impl Slot {
         }
     }
 
-    pub(crate) fn listener(&self) -> Option<&TcpListener> {
+    pub(crate) fn listener(&self) -> Option<&Listener> {
         match &self.object {
             IoObject::TcpListener(listener) => Some(listener),
             _ => None,
@@ -419,7 +460,9 @@ impl Slot {
             // Even MSG_PEEK can consume a pending reset. A losing select
             // must leave both data and errors for the winning receive.
             IoObject::TcpStream(stream) => socket_readable(stream, 0),
-            IoObject::TcpListener(listener) => socket_readable(listener, 0),
+            IoObject::TcpListener(listener) => listener
+                .socket()
+                .is_none_or(|socket| socket_readable(&*socket, 0)),
             #[cfg(unix)]
             IoObject::Pipe(pipe) => {
                 use std::os::fd::AsRawFd;
@@ -486,7 +529,11 @@ impl Slot {
         if !state.nonblocking {
             match &self.object {
                 IoObject::TcpStream(stream) => stream.set_nonblocking(true)?,
-                IoObject::TcpListener(listener) => listener.set_nonblocking(true)?,
+                IoObject::TcpListener(listener) => {
+                    if let Some(socket) = listener.socket() {
+                        socket.set_nonblocking(true)?;
+                    }
+                }
                 #[cfg(unix)]
                 IoObject::Pipe(pipe) => set_fd_nonblocking(pipe)?,
                 #[cfg(windows)]
@@ -512,7 +559,10 @@ impl Slot {
         use std::os::fd::AsRawFd;
         match &self.object {
             IoObject::TcpStream(stream) => stream.as_raw_fd(),
-            IoObject::TcpListener(listener) => listener.as_raw_fd(),
+            // `arm` and `stop_reports` hold the slot lock, under which it stops.
+            IoObject::TcpListener(listener) => {
+                listener.socket().map_or(-1, |socket| socket.as_raw_fd())
+            }
             IoObject::Pipe(pipe) => pipe.as_raw_fd(),
             IoObject::ChildExit(watch) => watch.fd(),
             IoObject::Foreign(fd, _) => fd.as_raw_fd(),
@@ -777,29 +827,53 @@ impl Slot {
             let mut state = self.state.lock_or_recover();
             state.closed = true;
             self.closed.store(true, Ordering::Release);
-            if let IoObject::TcpListener(listener) = &self.object {
-                stop_listening(listener);
-            }
-            #[cfg(unix)]
-            if state.added {
-                if let Ok(poller) = poller() {
-                    poller.remove(self.fd());
-                }
-                state.added = false;
-            }
-            #[cfg(windows)]
-            if state.armed != 0 {
-                if let IoObject::Pipe(pipe) = &self.object {
-                    pipe.cancel();
-                } else if let Ok(poller) = poller() {
-                    // SAFETY: a poll is in flight on these buffers.
-                    unsafe { poller.cancel(self.afd.get()) };
-                }
+            self.stop_reports(&mut state);
+            if let Some(listener) = self.listener() {
+                listener.stop();
             }
             [state.reader.take(), state.writer.take()]
         };
         for operation in waiters.into_iter().flatten() {
             operation.complete(Err(cancelled_failure("I/O handle closed while waiting")));
+            waiter_removed(&operation);
+        }
+    }
+
+    /// Withdraw the slot's object from the reactor.
+    fn stop_reports(&self, state: &mut SlotState) {
+        #[cfg(unix)]
+        if state.added {
+            if let Ok(poller) = poller() {
+                poller.remove(self.fd());
+            }
+            state.added = false;
+        }
+        #[cfg(windows)]
+        if state.armed != 0 {
+            if let IoObject::Pipe(pipe) = &self.object {
+                pipe.cancel();
+            } else if let Ok(poller) = poller() {
+                // SAFETY: a poll is in flight on these buffers.
+                unsafe { poller.cancel(self.afd.get()) };
+            }
+        }
+    }
+
+    /// Shutdown closed listener admission: end the accept that waits here and
+    /// close the listening socket.
+    fn close_admission(&self, listener: &Listener) {
+        let waiter = {
+            let mut state = self.state.lock_or_recover();
+            if !state.closed {
+                self.stop_reports(&mut state);
+                listener.stop();
+            }
+            // Taken, so that a report already under way doesn't arm the slot
+            // for it again.
+            state.reader.take()
+        };
+        if let Some(operation) = waiter {
+            operation.complete(Err(IoFailure::shutting_down("accept")));
             waiter_removed(&operation);
         }
     }
@@ -852,10 +926,18 @@ pub(crate) fn register(object: IoObject) -> c_int {
         let mut shard = shard(handle).lock_or_recover();
         if let std::collections::hash_map::Entry::Vacant(entry) = shard.entry(handle) {
             crate::observe::record_io_handle_opened();
-            entry.insert(Arc::new(new_slot(
+            let slot = Arc::new(new_slot(
                 handle,
                 object.take().expect("object is placed once"),
-            )));
+            ));
+            entry.insert(Arc::clone(&slot));
+            drop(shard);
+            if let Some(listener) = slot.listener() {
+                // Shutdown closes the gate before it looks for listeners.
+                if listener_admission_closed() {
+                    slot.close_admission(listener);
+                }
+            }
             return handle;
         }
     }
@@ -866,7 +948,9 @@ fn new_slot(handle: c_int, object: IoObject) -> Slot {
     let afd = {
         let socket = match &object {
             IoObject::TcpStream(stream) => raw_socket(stream),
-            IoObject::TcpListener(listener) => raw_socket(listener),
+            IoObject::TcpListener(listener) => listener
+                .socket()
+                .map_or(usize::MAX, |socket| raw_socket(&*socket)),
             // Never armed through AFD.
             IoObject::Stdin | IoObject::Pipe(_) => usize::MAX,
         };
@@ -983,12 +1067,11 @@ static LISTENER_ADMISSION_CLOSED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn close_listener_admission() {
     LISTENER_ADMISSION_CLOSED.store(true, Ordering::SeqCst);
-    for slot in slots().into_iter().filter(|slot| slot.listener().is_some()) {
-        // A concurrent accept either appears here or observes the closed gate
+    for slot in slots() {
+        // A concurrent accept either waits here or observes the closed gate
         // when it attempts to park under the same lock.
-        let reader = slot.state.lock_or_recover().reader.clone();
-        if let Some(operation) = reader {
-            operation.complete(Err(IoFailure::shutting_down("accept")));
+        if let Some(listener) = slot.listener() {
+            slot.close_admission(listener);
         }
     }
 }

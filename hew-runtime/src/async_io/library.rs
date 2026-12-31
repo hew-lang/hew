@@ -12,7 +12,7 @@ use crate::util::MutexExt;
 use crate::wake::HewWaker;
 
 pub use crate::program_end::CloseObserver;
-pub use crate::reactor::stop_listening;
+pub use crate::reactor::{stop_listening, Listener};
 
 /// Whether a shutdown request refuses new work to the running code: a
 /// connection or listener the process root would start.

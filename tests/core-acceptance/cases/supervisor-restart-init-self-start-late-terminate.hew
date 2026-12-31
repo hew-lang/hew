@@ -1,12 +1,14 @@
 // A nested supervisor's replacement init starts a member of that
 // supervisor directly, and the start waits to join its set behind the
-// restart. A terminate of the root, after a stop of it or alone, or of the
-// nested supervisor itself, then cancels the init, which never sees the
+// restart. A terminate of the root or of the nested supervisor itself then
+// cancels the init, which never sees the
 // start's answer; the crash stays unrecovered.
 import std.stream;
 
 actor Job {
-    receive fn hi() -> i64 { 1 }
+    receive fn hi() -> i64 {
+        1
+    }
 }
 
 actor Helper {
@@ -38,8 +40,12 @@ actor Boss {
             }
         }
     }
-    receive fn hi() -> i64 { 2 }
-    receive fn boom() { panic("boss"); }
+    receive fn hi() -> i64 {
+        2
+    }
+    receive fn boom() {
+        panic("boss");
+    }
 }
 
 supervisor Office(helper: Helper) {
@@ -61,9 +67,8 @@ supervisor Holder(helper: Helper) {
     child office: Office { helper: helper } restart: temporary;
 }
 
-// Once the start waits: a terminate of the root, after a stop of it when
-// `stop_first`.
-fn late_root(stop_first: bool) {
+// Once the start waits: a terminate of the root.
+fn late_root() {
     let (entered, hiring): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     let (go, release): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     let helper = spawn Helper { entered, release };
@@ -75,9 +80,6 @@ fn late_root(stop_first: bool) {
     // On the VM and the driver's fifo schedule the clock moves once no work
     // is ready, so the start waits before the sleep ends.
     sleep(20ms);
-    if stop_first {
-        stop(root);
-    }
     terminate(root);
     stopped(root);
 }
@@ -101,10 +103,8 @@ fn late_nested() {
 }
 
 fn main() {
-    late_root(false);
+    late_root();
     println("a late terminate ended the root");
-    late_root(true);
-    println("a late stop and terminate ended the root");
     late_nested();
     println("a late terminate ended the nested supervisor");
 }

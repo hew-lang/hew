@@ -1,0 +1,20 @@
+[[case]]
+id = "supervisor-held-stop-waits-for-the-group"
+intent = "A stop held for a role that a group restart brings back applies once the last role of the group is back."
+source = "cases/supervisor-held-stop-waits-for-the-group.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+last starts
+first stops
+last starts
+first stops
+Stopped
+Ok(2)
+Err(Dead: the destination actor is gone and will not come back)
+Stopped
+"""
+exit = 0

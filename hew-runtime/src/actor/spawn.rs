@@ -729,7 +729,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
     }
     let ingress = crate::platform::executor::admit_external_work();
-    if ingress.is_err() && !crate::program_end::main_can_handoff() {
+    if ingress.is_err() && !crate::program_end::main_can_spawn() {
         // SAFETY: publication was refused; the caller drains transferred state.
         unsafe {
             release_rejected_native_state(
@@ -974,10 +974,6 @@ pub unsafe extern "C" fn hew_actor_publish_native(
         .adoption_hold()
         .cloned();
     registration.take();
-    if crate::program_end::main_can_handoff() {
-        // SAFETY: the construction pin retains the actor and its mailbox.
-        unsafe { &*actor.mailbox.cast::<HewMailbox>() }.allow_first_main_turn();
-    }
     if let Some(hold) = hold {
         drop(registration);
         // A supervised child takes no turn its supervisor could not rule
@@ -1016,8 +1012,7 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
 /// The first turn of the actor a supervised child's body returns, held until
 /// the supervisor has adopted the child or given it up. A child that ran
 /// before its supervisor held it could end with no roster to report to, and
-/// its start could not then say that it had run. A nested supervisor
-/// that ruled before its parent held it would rule as a root.
+/// its start could not then say that it had run.
 ///
 /// The body publishes the child last and returns. An actor it spawns for the
 /// child's arguments is published earlier and cannot be told from the child
@@ -1026,15 +1021,15 @@ unsafe fn wake_published(raw: *mut HewActor, actor: &HewActor) {
 /// whenever the body's turn waits.
 #[derive(Debug, Default)]
 pub(crate) struct AdoptionHold {
-    /// Whether the child is a supervisor.
-    nested: bool,
+    /// The role the body makes a child for, unless it starts a set member.
+    role: Option<crate::supervisor::Berth>,
     held: std::sync::Mutex<Vec<crate::lifetime::local_handles::HewLocalPidId>>,
 }
 
 impl AdoptionHold {
-    pub(crate) fn new(nested: bool) -> Self {
+    pub(crate) fn new(role: Option<crate::supervisor::Berth>) -> Self {
         Self {
-            nested,
+            role,
             held: std::sync::Mutex::default(),
         }
     }
@@ -1042,23 +1037,6 @@ impl AdoptionHold {
     fn hold(&self, actor: crate::lifetime::local_handles::HewLocalPidId) {
         let actor = crate::lifetime::local_handles::hew_actor_handle_retain(actor);
         self.held.lock_or_recover().push(actor);
-    }
-
-    /// Hold the first turn of a started supervisor's own actor, which no
-    /// sender has seen yet. Lifecycle events sent to it queue until release.
-    pub(crate) fn hold_supervisor(&self, actor: &HewActor) {
-        if actor
-            .actor_state
-            .compare_exchange(
-                HewActorState::Idle as i32,
-                HewActorState::Constructing as i32,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-        {
-            self.hold(actor.local_pid_id);
-        }
     }
 
     /// Enable the first turn of every held actor. The supervisor has adopted
@@ -1120,21 +1098,9 @@ impl AdoptionHold {
         });
     }
 
-    /// Hold the own actor of a supervisor that a child's body has just
-    /// started, until the parent that ran the body adopts the child. A
-    /// supervisor started outside any child's body is a root and is not held.
-    pub(crate) fn hold_started_supervisor(actor: &HewActor) {
-        ADOPTING.with_borrow(|holds| {
-            if let Some(hold) = holds.last() {
-                hold.hold_supervisor(actor);
-            }
-        });
-    }
-
-    /// Whether the running code is inside the body of a nested supervisor's
-    /// role, which returns that supervisor for its parent to adopt.
-    pub(crate) fn in_nested_body() -> bool {
-        ADOPTING.with_borrow(|holds| holds.last().is_some_and(|hold| hold.nested))
+    /// The role the running child body makes a child for.
+    pub(crate) fn role_under_construction() -> Option<crate::supervisor::Berth> {
+        ADOPTING.with_borrow(|holds| holds.last()?.role.clone())
     }
 
     /// Take the running turn's holds off the thread it parks on.
@@ -1359,8 +1325,7 @@ unsafe fn submit_native_request(
         if actor_send_is_terminal(a) {
             return mailbox::SendOutcome::Closed;
         }
-        if refused && !(crate::program_end::main_can_handoff() && mailbox.allows_first_main_turn())
-        {
+        if refused {
             return if role_is_gone(token) {
                 mailbox::SendOutcome::Closed
             } else {

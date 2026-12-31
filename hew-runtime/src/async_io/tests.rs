@@ -739,7 +739,9 @@ fn shutdown_ends_a_tcp_accept_before_and_after_the_syscall_attempt() {
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
-    let handle = crate::reactor::register(crate::reactor::IoObject::TcpListener(listener));
+    let handle = crate::reactor::register(crate::reactor::IoObject::TcpListener(
+        crate::reactor::Listener::new(listener),
+    ));
     let slot = crate::reactor::lookup(handle).unwrap();
     // SAFETY: this pending operation has no task to wake.
     let operation = unsafe { HewAsyncIo::new(ptr::null()) };
@@ -761,6 +763,72 @@ fn shutdown_ends_a_tcp_accept_before_and_after_the_syscall_attempt() {
         assert_refused_by_shutdown(early);
         hew_async_io_free(early);
     }
+    assert_eq!(crate::transport::hew_tcp_listener_close(handle), 0);
+}
+
+#[test]
+fn shutdown_refuses_waiting_and_new_clients_at_once() {
+    let _runtime = crate::runtime_test_guard();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = crate::reactor::register(crate::reactor::IoObject::TcpListener(
+        crate::reactor::Listener::new(listener),
+    ));
+    // Connected as far as this client can tell; nobody has accepted it.
+    let mut queued = std::net::TcpStream::connect(address).unwrap();
+    queued
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+
+    crate::reactor::close_listener_admission();
+    // The program still holds the listener, and is only finishing its work.
+    let mut byte = [0_u8; 1];
+    match queued.read(&mut byte) {
+        Ok(count) => assert_eq!(count, 0),
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::ConnectionReset),
+    }
+    assert_eq!(
+        std::net::TcpStream::connect(address).unwrap_err().kind(),
+        io::ErrorKind::ConnectionRefused
+    );
+    assert_eq!(
+        crate::transport::tcp_listener_local_port(handle),
+        Some(address.port()),
+        "a stopped listener still knows its port"
+    );
+    assert_eq!(crate::transport::hew_tcp_accept(handle), -1);
+    assert_eq!(crate::transport::hew_tcp_listener_close(handle), 0);
+}
+
+/// Linux reports the stop to an accept inside the system call as an invalid
+/// argument; the program still hears that it was told to stop.
+#[cfg(target_os = "linux")]
+#[test]
+fn shutdown_ends_a_blocking_accept_as_a_refusal() {
+    let _runtime = crate::runtime_test_guard();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let handle = crate::reactor::register(crate::reactor::IoObject::TcpListener(
+        crate::reactor::Listener::new(listener),
+    ));
+    let (thread_tx, thread_rx) = std::sync::mpsc::channel();
+    let accepting = std::thread::spawn(move || {
+        // SAFETY: reading the calling thread's id has no preconditions.
+        thread_tx.send(unsafe { libc::gettid() }).unwrap();
+        let accepted = crate::transport::hew_tcp_accept(handle);
+        (accepted, crate::stream_error::take_last_errno())
+    });
+    let thread = thread_rx.recv().unwrap();
+    // Close once the thread sleeps in the accept. Where the kernel hides that,
+    // Close may come first, with the same answer.
+    let syscall = format!("/proc/self/task/{thread}/syscall");
+    let accept = format!("{} ", libc::SYS_accept4);
+    while std::fs::read_to_string(&syscall).is_ok_and(|call| !call.starts_with(&accept)) {
+        std::thread::yield_now();
+    }
+    crate::reactor::close_listener_admission();
+    let (accepted, errno) = accepting.join().unwrap();
+    assert_eq!(accepted, -1);
+    assert_eq!(errno, crate::stream_error::CANCELLED_ERRNO);
     assert_eq!(crate::transport::hew_tcp_listener_close(handle), 0);
 }
 
@@ -1532,7 +1600,9 @@ fn shutdown_ends_the_process_roots_parked_accept() {
     let _runtime = crate::runtime_test_guard();
     let _reactor = StopReactor::start();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let handle = crate::reactor::register(crate::reactor::IoObject::TcpListener(listener));
+    let handle = crate::reactor::register(crate::reactor::IoObject::TcpListener(
+        crate::reactor::Listener::new(listener),
+    ));
     let signal = Arc::new(ReadySignal::default());
     // SAFETY: the listener and descriptor stay live until the operation is freed.
     let operation = crate::coro_root::as_process_root_for_test(|| unsafe {

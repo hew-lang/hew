@@ -7,7 +7,7 @@ import std.process;
 // of them an ordinary blocking-pool call (the file write) still runs, and
 // the child is still there to stop and reap. Where the OS lists this
 // process's threads (Linux), the cancelled waits leave none behind. The
-// child is this program run again in its sleeping role, so every host has it.
+// children are this program run again in another role, so every host has them.
 fn threads() -> i64 {
     match fs.list_dir("/proc/self/task") {
         .Ok(tasks) => tasks.len(),
@@ -17,18 +17,20 @@ fn threads() -> i64 {
 
 fn main() {
     let args = os.args();
-    if args.len() > 1 && args[1] == "sleep" {
-        sleep(30s);
+    if args.len() > 1 {
+        if args[1] == "sleep" {
+            sleep(30s);
+        }
         return;
     }
+    // A wait that runs to its end starts the runtime's own I/O thread. One a
+    // deadline cancels may end before it does.
+    let quick = process.start(process.command(args[0], ["quick"])).expect("quick child starts");
+    let _ = quick.wait().expect("quick child ends");
     let child = process.start(process.command(args[0], ["sleep"])).expect("sleeping child starts");
     var deadlines = 0;
-    var before = 0;
-    for round in 0..101 {
-        // The first wait starts the runtime's own I/O thread.
-        if round == 1 {
-            before = threads();
-        }
+    let before = threads();
+    for _ in 0..100 {
         let outcome = scope within 2ms {
             match child.wait() {
                 .Ok(status) => f"{status}",
@@ -40,7 +42,7 @@ fn main() {
                 .Fault { message } => "fault",
             }
         };
-        if round > 0 && outcome == "deadline" {
+        if outcome == "deadline" {
             deadlines = deadlines + 1;
         }
     }

@@ -1,0 +1,403 @@
+//! One supervisor tree's shared supervision state, and the only way to it.
+//!
+//! Every supervisor of a tree holds the same [`Tree`]. It keeps the
+//! [`Forest`], which decides everything about crashes, restarts and stops
+//! (`supervision`), behind one lock. A report applies one event under that
+//! lock and returns [`Orders`]: the readers to wake and the commands to carry
+//! out once every lock is released.
+//!
+//! Lock order: roster, then role book, then tree, then mailbox, then timer
+//! registry. A reader that joins a role's stored facts with its ruling holds
+//! the book across both, as does a writer that changes both.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use crate::lifetime::live_actors::ActorPin;
+use crate::lifetime::local_handles::HewLocalPidId;
+use crate::supervision::{
+    Admission, ArmingId, Command, Declared, Event, FaultId, Forest, NodeId, Request, RoleIx, Ruling,
+};
+use crate::timer_wheel::HewTimerHandle;
+use crate::util::MutexExt as _;
+
+/// The supervisor incarnation `token` names, as its tree knows it.
+pub(crate) fn node_id(token: HewLocalPidId) -> NodeId {
+    NodeId(actor_id(token))
+}
+
+/// The token of the supervisor or actor known as `id`.
+pub(crate) fn token_of(id: u64) -> HewLocalPidId {
+    HewLocalPidId::from_usize(usize::try_from(id).expect("a token is one target word"))
+}
+
+/// The actor incarnation `token` names, as its tree knows it.
+pub(crate) fn actor_id(token: HewLocalPidId) -> u64 {
+    token.as_usize() as u64
+}
+
+/// One supervisor tree.
+#[derive(Debug, Default)]
+pub(crate) struct Tree {
+    forest: Mutex<Forest>,
+    /// Role observers of the whole tree, woken after every event.
+    pub(super) wakers: crate::wake::ReadinessRegistrations,
+    /// A supervisor of the tree has begun to end. Until then no send needs to
+    /// ask who is leaving. Never cleared: an ended subtree can be replaced,
+    /// and senders then ask the state.
+    ending: AtomicBool,
+    /// The restart delays on the process wheel. Taken before the state.
+    delays: Mutex<HashMap<ArmingId, Armed>>,
+}
+
+/// A delay's entry on the process wheel.
+#[derive(Debug)]
+struct Armed(HewTimerHandle);
+
+// SAFETY: the handle only names the entry for its removal, which the wheel's
+// generation check makes safe from any thread.
+unsafe impl Send for Armed {}
+
+/// Every tree that still has a supervisor, and whether restarts are over.
+struct Trees {
+    trees: Vec<Weak<Tree>>,
+    cut: bool,
+}
+
+static TREES: Mutex<Trees> = Mutex::new(Trees {
+    trees: Vec::new(),
+    cut: false,
+});
+
+impl Tree {
+    /// A tree for a new top-level supervisor.
+    pub(crate) fn new() -> Arc<Self> {
+        let tree = Arc::new(Self::default());
+        let mut trees = TREES.lock_or_recover();
+        if trees.cut {
+            let nothing_yet = tree.forest.lock_or_recover().apply(Event::Cut, 0);
+            debug_assert!(nothing_yet.is_empty());
+        }
+        trees.trees.retain(|tree| tree.strong_count() > 0);
+        trees.trees.push(Arc::downgrade(&tree));
+        drop(trees);
+        tree
+    }
+
+    /// Apply `event`. The caller may hold a roster and a book; it carries out
+    /// the orders once it holds neither.
+    pub(super) fn apply(self: &Arc<Self>, event: Event) -> Orders {
+        self.change(|forest, now| ((), forest.apply(event, now))).1
+    }
+
+    /// Admit a set member the program started (see [`Forest::admit`]).
+    pub(super) fn admit(
+        self: &Arc<Self>,
+        node: NodeId,
+        role: RoleIx,
+        declared: Declared,
+        actor: u64,
+    ) -> (Admission, Orders) {
+        self.change(|forest, now| {
+            let admission = forest.admit(node, role, declared, actor, now);
+            (admission, Vec::new())
+        })
+    }
+
+    fn change<T>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Forest, u64) -> (T, Vec<Command>),
+    ) -> (T, Orders) {
+        let mut forest = self.forest.lock_or_recover();
+        let (answer, commands) = change(&mut forest, crate::clock::runtime_now_ns());
+        let mut closed = Vec::new();
+        for command in &commands {
+            match command {
+                Command::EndNode { .. } => self.ending.store(true, Ordering::SeqCst),
+                // An actor stops admitting before a reader can see the ruling
+                // its end brings.
+                Command::EndActor { actor, request, .. } => {
+                    closed.extend(shut(*actor, *request));
+                }
+                Command::DiscardActor { actor } => {
+                    closed.extend(shut(*actor, Request::Terminate));
+                }
+                _ => {}
+            }
+        }
+        drop(forest);
+        let orders = Orders {
+            tree: Arc::clone(self),
+            commands,
+            closed,
+        };
+        (answer, orders)
+    }
+
+    /// Apply `event` and carry out what follows. No supervision lock is held.
+    pub(crate) fn report(self: &Arc<Self>, event: Event) {
+        self.apply(event).carry_out();
+    }
+
+    /// Look at the state under its lock.
+    pub(crate) fn read<T>(&self, read: impl FnOnce(&Forest) -> T) -> T {
+        read(&self.forest.lock_or_recover())
+    }
+
+    /// Whether nothing holds the state at this moment.
+    #[cfg(test)]
+    pub(super) fn is_unlocked(&self) -> bool {
+        self.forest.try_lock().is_ok()
+    }
+
+    pub(super) fn ruling(&self, node: NodeId, role: RoleIx) -> Ruling {
+        self.read(|forest| forest.ruling(node, role))
+    }
+
+    /// The outermost supervisor at or above `node` that is ending.
+    pub(crate) fn outermost_ending(&self, node: NodeId) -> Option<NodeId> {
+        if !self.ending.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.read(|forest| forest.outermost_ending(node))
+    }
+
+    /// Whether `node` or a supervisor above it is ending.
+    pub(crate) fn is_ending(&self, node: NodeId) -> bool {
+        self.ending.load(Ordering::SeqCst) && self.read(|forest| forest.is_ending(node))
+    }
+
+    /// Wake whatever waits for a change in the tree.
+    pub(super) fn changed(&self) {
+        self.wakers.notify();
+        crate::program_end::idle_edge();
+    }
+
+    pub(crate) fn register<T: crate::wake::WakeTarget + 'static>(&self, waker: &Arc<T>) {
+        self.wakers.register(waker);
+    }
+
+    /// Put a restart delay on the process wheel, unless it was disarmed
+    /// before this ran. A wheel that cannot hold it lets it pass at once.
+    pub(super) fn arm(self: &Arc<Self>, node: NodeId, arming: ArmingId, delay_ns: u64) {
+        let mut delays = self.delays.lock_or_recover();
+        if !self.read(|forest| forest.awaits(node, arming)) {
+            return;
+        }
+        let wheel = crate::timer_periodic::global_wheel();
+        let armed = if wheel.is_null() {
+            None
+        } else {
+            let delay = Box::into_raw(Box::new(Delay {
+                tree: Arc::downgrade(self),
+                node,
+                arming,
+            }));
+            let at_ns = crate::clock::runtime_now_ns().saturating_add(delay_ns);
+            // SAFETY: the process wheel lives for the process; the callback or
+            // `disarm` takes the box back.
+            let handle = unsafe {
+                crate::timer_wheel::timer_wheel_schedule_precise_handle(
+                    wheel,
+                    crate::timer_deadline::Deadline::from_nanos(at_ns),
+                    delay_elapsed,
+                    delay.cast(),
+                )
+            };
+            if handle.entry.is_null() {
+                // SAFETY: the wheel refused the box, so it is still ours.
+                drop(unsafe { Box::from_raw(delay) });
+                None
+            } else {
+                Some(handle)
+            }
+        };
+        if let Some(handle) = armed {
+            delays.insert(arming, Armed(handle));
+            return;
+        }
+        drop(delays);
+        self.report(Event::DelayElapsed { node, arming });
+    }
+
+    /// Take a restart delay off the wheel. One that has fired, or was never
+    /// put on it, needs nothing.
+    pub(super) fn disarm(&self, arming: ArmingId) {
+        let Some(Armed(handle)) = self.delays.lock_or_recover().remove(&arming) else {
+            return;
+        };
+        // SAFETY: the generation check makes a fired entry a miss, and a hit
+        // hands the box back.
+        unsafe {
+            let delay = crate::timer_wheel::hew_timer_wheel_remove(
+                crate::timer_periodic::global_wheel(),
+                handle.entry,
+                handle.generation,
+            );
+            if !delay.is_null() {
+                drop(Box::from_raw(delay.cast::<Delay>()));
+            }
+        }
+    }
+
+    /// Forget a set member's role, whose slot another member uses next.
+    pub(super) fn retire(&self, node: NodeId, role: RoleIx) {
+        self.forest.lock_or_recover().retire(node, role);
+    }
+}
+
+/// A restart delay on the process wheel.
+struct Delay {
+    tree: Weak<Tree>,
+    node: NodeId,
+    arming: ArmingId,
+}
+
+unsafe extern "C" fn delay_elapsed(data: *mut c_void) {
+    // SAFETY: the wheel hands back the box `arm` gave it, once.
+    let delay = unsafe { Box::from_raw(data.cast::<Delay>()) };
+    if let Some(tree) = delay.tree.upgrade() {
+        tree.delays.lock_or_recover().remove(&delay.arming);
+        tree.report(Event::DelayElapsed {
+            node: delay.node,
+            arming: delay.arming,
+        });
+    }
+}
+
+/// What an event leaves to do once every supervision lock is released.
+#[must_use = "a report's commands are carried out after its locks are dropped"]
+pub(crate) struct Orders {
+    tree: Arc<Tree>,
+    commands: Vec<Command>,
+    /// Each actor whose admission closed stays until its end is requested.
+    closed: Vec<ActorPin>,
+}
+
+impl Orders {
+    /// End the actor in `seat` as `request` asks, after everything else. Its
+    /// mailbox learns at once whether that cuts it, before it can run.
+    pub(super) fn end_actor(&mut self, seat: &super::Seat, request: Request) {
+        self.closed.extend(shut(actor_id(seat.token), request));
+        self.commands.push(Command::EndActor {
+            node: seat.node(),
+            role: seat.role,
+            actor: actor_id(seat.token),
+            request,
+        });
+    }
+
+    /// Carry out what `later` left to do after this.
+    pub(super) fn append(&mut self, later: Self) {
+        self.commands.extend(later.commands);
+        self.closed.extend(later.closed);
+    }
+
+    pub(crate) fn carry_out(self) {
+        super::executor::carry_out(&self.tree, self.commands);
+    }
+}
+
+/// The supervisor an actor is a child of, as the actor's mailbox knows it.
+#[derive(Debug)]
+pub(crate) struct Membership {
+    pub(super) tree: Arc<Tree>,
+    pub(super) node: NodeId,
+}
+
+impl Membership {
+    /// Whether `caller` can still send to this actor: until a supervisor above
+    /// it ends, anyone; then a timer and the members of the outermost one.
+    pub(crate) fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
+        // A timer asks nothing of the tree.
+        caller.is_timer()
+            || self.tree.outermost_ending(self.node).is_none_or(|owner| {
+                super::role::running_member(caller, |member| {
+                    Arc::ptr_eq(&member.tree, &self.tree)
+                        && self.tree.read(|forest| forest.is_below(member.node, owner))
+                })
+            })
+    }
+}
+
+/// Refuse later sends to `actor`, whose end was decided.
+fn shut(actor: u64, request: Request) -> Option<ActorPin> {
+    let pin = crate::lifetime::live_actors::pin_actor(token_of(actor))?;
+    let cause = super::executor::end_cause(&pin, request);
+    // SAFETY: the pin keeps the incarnation live.
+    unsafe { crate::actor::shut_for_end(pin.as_ptr(), cause) };
+    Some(pin)
+}
+
+fn trees() -> Vec<Arc<Tree>> {
+    TREES
+        .lock_or_recover()
+        .trees
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect()
+}
+
+/// A shutdown request or a termination signal arrived: constructions stop, and
+/// a stop held behind one goes ahead (spec 5.3).
+pub(crate) fn program_end() {
+    for tree in trees() {
+        tree.report(Event::ProgramEnd);
+    }
+}
+
+/// No restart runs from here on, in any tree.
+pub(crate) fn cut_restarts() {
+    TREES.lock_or_recover().cut = true;
+    for tree in trees() {
+        tree.report(Event::Cut);
+    }
+}
+
+/// The deadline found nothing to cut, so the program still restarts what
+/// crashes.
+pub(crate) fn resume_restarts() {
+    TREES.lock_or_recover().cut = false;
+    for tree in trees() {
+        tree.report(Event::CutNothing);
+    }
+}
+
+/// A new runtime starts without the trees of the one before it.
+pub(crate) fn reset() {
+    let mut trees = TREES.lock_or_recover();
+    trees.trees.clear();
+    trees.cut = false;
+}
+
+/// The crashes a restart under way answers, in every tree, with whether that
+/// restart waits out a delay.
+pub(crate) fn restarting_faults() -> Vec<(FaultId, bool)> {
+    trees()
+        .iter()
+        .flat_map(|tree| tree.read(|forest| forest.restarting_faults().collect::<Vec<_>>()))
+        .collect()
+}
+
+/// The roles that wait out a delay after an end that was no crash.
+pub(crate) fn delayed_returns() -> Vec<crate::exit_status::RoleLabel> {
+    trees()
+        .iter()
+        .flat_map(|tree| tree.read(|forest| forest.delayed_returns().collect::<Vec<_>>()))
+        .filter_map(|(node, role)| {
+            let pin = crate::lifetime::local_handles::pin_current_supervisor(token_of(node.0))?;
+            super::lifecycle::label_of(pin.supervisor(), role)
+        })
+        .collect()
+}
+
+/// Whether a restart is under way in any tree: any, or one that is not
+/// waiting out a delay.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn is_restarting(delayed: bool) -> bool {
+    trees()
+        .iter()
+        .any(|tree| tree.read(|forest| forest.is_restarting(delayed)))
+}

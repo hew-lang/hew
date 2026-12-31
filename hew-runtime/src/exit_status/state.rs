@@ -32,27 +32,14 @@ impl FaultRecord {
 /// How an authority ruled on one fault record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FaultRuling {
-    /// A recovery took EFFECT: the failed child is alive again.
+    /// The restart that answers the crash took effect.
     Handled,
-    /// Ownership moved to a live parent supervisor that accepted the
-    /// escalation. PROVISIONAL — the parent's ruling settles the record.
-    Escalated,
-    /// Ownership moved to an armed restart timer. PROVISIONAL — the restart's
-    /// effect when the timer fires settles the record.
-    ArmedForRestart,
     /// The supervisor's declared policy leaves the child down: a `temporary`
     /// child, or an `#[on(crash)]` hook that answered `GiveUp`. The crash was
     /// ruled on as the program asked, so it does not fail the run.
     Accepted,
     /// No recovery authority remains, or a transfer to one failed.
     Unrecovered,
-}
-
-impl FaultRuling {
-    /// Whether this ruling settles the record here, or hands it on.
-    const fn settles(self) -> bool {
-        matches!(self, Self::Handled | Self::Accepted | Self::Unrecovered)
-    }
 }
 
 /// How many crash records may be open at once.
@@ -159,33 +146,21 @@ impl ExitStatusAuthority {
         FaultRecord::NONE
     }
 
-    /// Apply a ruling. Returns whether this call was the one that settled the
-    /// record — false for a provisional ruling, and false for a double-settle.
+    /// Apply the record's one ruling. Returns whether the record was open.
     pub(super) fn settle(&self, record: FaultRecord, ruling: FaultRuling) -> bool {
-        if !record.is_some() {
-            // No fault rides with the event: a graceful stop, or a crash whose
-            // terminal failure was recorded when it lost its record.
+        // No record rides with a crash that found the table full; its
+        // terminal failure was recorded then.
+        if !self.is_open(record) {
             return false;
         }
         if ruling == FaultRuling::Unrecovered {
-            // Raise the flag even on a double-settle: the ruling names a fault
-            // with no authority, which is the terminal case regardless of
-            // whether a slot is still held.
+            // Before the slot is freed: the run never reads as clean between.
             self.record_unrecovered();
         }
-        if !ruling.settles() {
-            // A provisional ruling leaves the record open for its new owner.
-            return false;
-        }
-        for slot in &self.slots {
-            if slot
-                .compare_exchange(record.0, 0, Ordering::AcqRel, Ordering::Acquire)
+        self.slots.iter().any(|slot| {
+            slot.compare_exchange(record.0, 0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
-            {
-                return true;
-            }
-        }
-        false
+        })
     }
 
     /// Whether this exact record is still awaiting a ruling.

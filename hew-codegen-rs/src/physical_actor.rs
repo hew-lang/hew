@@ -2107,7 +2107,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::StreamStart { actor: id, .. }
             | ActorOperation::Submit { actor: id, .. }
             | ActorOperation::TimerSchedule { actor: id, .. } => *id,
-            ActorOperation::SupervisorSpawn(_)
+            ActorOperation::SupervisorSpawn { .. }
             | ActorOperation::SupervisorStart { .. }
             | ActorOperation::SupervisorReplay { .. }
             | ActorOperation::RetryStart { .. }
@@ -2191,7 +2191,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.store(result, value)?;
                 self.ctx.i32_type().const_zero()
             }
-            ActorOperation::SupervisorSpawn(_)
+            ActorOperation::SupervisorSpawn { .. }
             | ActorOperation::SupervisorStart { .. }
             | ActorOperation::SupervisorReplay { .. }
             | ActorOperation::RetryStart { .. }

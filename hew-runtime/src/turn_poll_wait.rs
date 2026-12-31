@@ -438,6 +438,9 @@ fn park(signal: &Arc<WaitSignal>) {
     wake_if_ended(signal);
     PARKED_FOR.with(|parked| *parked.borrow_mut() = Some(Arc::clone(signal)));
     let locals = super::TurnLocals::take();
+    // Counted after what the turn waits on was set up, and before the turn
+    // stops counting as active: see `shutdown::can_progress`.
+    crate::activation::STACKS_PARKED.fetch_add(1, std::sync::atomic::Ordering::Release);
     crate::activation::note_waiting(locals.activations, true);
     crate::program_end::idle_edge();
     let parked = crate::fiber::park();

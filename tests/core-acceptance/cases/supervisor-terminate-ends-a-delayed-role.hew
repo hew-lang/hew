@@ -1,0 +1,29 @@
+import std.restart;
+
+// `terminate(role)` rules a transient role that waits out its restart delay:
+// it stays gone (HEW-SPEC-2026 §5.10.3).
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+    receive fn fail() {
+        panic("worker failed");
+    }
+}
+
+supervisor App {
+    intensity: 5 within 60s;
+    backoff: restart.exponential(initial: 300ms);
+    child worker: Worker restart: transient;
+}
+
+fn main() {
+    let app = spawn App;
+    println(app.worker.fail().is_err());
+    terminate(app.worker);
+    println(app.worker.ping() == .Err(ActorError.Dead));
+    sleep(600ms);
+    println(app.worker.ping() == .Err(ActorError.Dead));
+    stop(app);
+    stopped(app);
+}

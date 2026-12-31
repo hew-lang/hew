@@ -1183,7 +1183,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_supervisor_native_restart_wait_poll", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_supervisor_native_role_owner", Some(Abi::Scalar("wibw", "")), Some(Abi::Scalar("wibw", ""))),
     ("hew_supervisor_native_spawn_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
-    ("hew_supervisor_native_spawn_new", Some(Abi::Scalar("illpppwpppp", "")), Some(Abi::Scalar("illpppwpppp", ""))),
+    ("hew_supervisor_native_spawn_new", Some(Abi::Scalar("illpppwpppip", "")), Some(Abi::Scalar("illpppwpppip", ""))),
     ("hew_supervisor_native_spawn_poll", Some(Abi::Scalar("pii", "")), Some(Abi::Scalar("pii", ""))),
     ("hew_supervisor_native_spawn_take", Some(Abi::Scalar("ppw", "")), Some(Abi::Scalar("ppw", ""))),
     ("hew_supervisor_nested_get", Some(Abi::RecordResult("pi", "", &c_records::child_lookup_result::RECORD)), Some(Abi::RecordResult("pi", "", &c_records::child_lookup_result::RECORD))),

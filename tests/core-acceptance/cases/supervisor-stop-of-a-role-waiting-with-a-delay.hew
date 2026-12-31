@@ -1,0 +1,59 @@
+// A replacement faults in `init` with its group stopped, and waits out its
+// delay. A stop of a `transient` sibling, which waits along with it, settles
+// that role at once (HEW-SPEC-2026 §5.4 and §5.10.3).
+import std.restart;
+
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor First {
+    init(tally: Tally) {
+        if tally.ran().expect("tally") == 2 {
+            panic("faults in init");
+        }
+    }
+    receive fn fail() {
+        panic("fault");
+    }
+}
+
+actor Second {
+    init() {
+        println("second starts");
+    }
+    receive fn read() -> i64 {
+        2
+    }
+}
+
+supervisor Pool(t: Tally) {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child first: First { tally: t } backoff: restart.exponential(initial: 1s, maximum: 1s);
+    child second: Second restart: transient;
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let pool = spawn Pool { t: tally };
+    let _ = pool.first.fail();
+    while tally.total().expect("tally") < 2 {
+        sleep(10ms);
+    }
+    sleep(200ms);
+    // `second` waits along with the delay of `first`.
+    stop(pool.second);
+    println(f"{pool.second.read():?}");
+    restarted(pool.first);
+    println(f"{pool.second.read():?}");
+    stop(pool);
+    println(f"{stopped(pool):?}");
+}

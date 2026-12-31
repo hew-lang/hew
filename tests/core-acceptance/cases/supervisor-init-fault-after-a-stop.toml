@@ -1,0 +1,16 @@
+[[case]]
+id = "supervisor-init-fault-after-a-stop"
+intent = "A replacement's fault in init after a requested stop is a crash of its role, delayed by the role's backoff and unrecovered when a stop finds it unanswered."
+source = "cases/supervisor-init-fault-after-a-stop.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+waited: true, Ok(7)
+3
+Stopped
+Stopped
+"""
+exit = 1

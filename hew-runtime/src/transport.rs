@@ -19,7 +19,7 @@ use crate::lifetime::poison_safe::PoisonSafeRw;
 
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
-use crate::reactor::{IoObject, Slot};
+use crate::reactor::{IoObject, Listener, Slot};
 use crate::set_last_error;
 
 mod local;
@@ -1340,8 +1340,7 @@ pub(crate) fn tcp_register_owned_stream(stream: TcpStream) -> c_int {
 pub fn tcp_listener_local_port(handle: c_int) -> Option<u16> {
     tcp_slot(handle)?
         .listener()?
-        .local_addr()
-        .ok()
+        .address()
         .map(|address| address.port())
 }
 
@@ -1507,7 +1506,7 @@ pub(crate) fn tcp_close_raw_for_test(handle: c_int) {
 pub(crate) fn tcp_listener_with_pending_conn_for_test() -> (c_int, TcpStream) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
     let addr = listener.local_addr().expect("listener addr");
-    let handle = crate::reactor::register(IoObject::TcpListener(listener));
+    let handle = crate::reactor::register(IoObject::TcpListener(Listener::new(listener)));
     let client = TcpStream::connect(addr).expect("connect loopback client");
     (handle, client)
 }
@@ -1563,7 +1562,7 @@ pub unsafe extern "C" fn hew_tcp_listen(addr: *const c_char) -> c_int {
             return -1;
         }
     };
-    crate::reactor::register(IoObject::TcpListener(listener))
+    crate::reactor::register(IoObject::TcpListener(Listener::new(listener)))
 }
 
 /// Accept one incoming TCP connection from a listener handle.
@@ -1590,8 +1589,16 @@ pub extern "C" fn hew_tcp_accept(listener: c_int) -> c_int {
         );
         return -1;
     };
-    let (stream, _) = match listener.accept() {
+    let accepted = listener.socket().map_or_else(
+        || Err(std::io::Error::from_raw_os_error(libc::EBADF)),
+        |socket| socket.accept(),
+    );
+    let (stream, _) = match accepted {
         Ok(accepted) => accepted,
+        Err(_) if crate::reactor::listener_admission_closed() => {
+            refuse_for_shutdown("hew_tcp_accept");
+            return -1;
+        }
         Err(e) => {
             record_tcp_error_kind(e.kind());
             hew_cabi::sink::set_last_error_with_errno(
@@ -2348,7 +2355,7 @@ mod tests {
     }
 
     fn register_listener(listener: TcpListener) -> c_int {
-        crate::reactor::register(IoObject::TcpListener(listener))
+        crate::reactor::register(IoObject::TcpListener(Listener::new(listener)))
     }
 
     fn remove_listener(handle: c_int) {

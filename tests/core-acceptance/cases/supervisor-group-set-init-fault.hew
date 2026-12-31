@@ -1,0 +1,48 @@
+// A group restart starts every sibling again, also when a set member's
+// replacement faults in its `init` on the way: the member is tried again, and
+// the siblings after it still start.
+actor Tally {
+    var inits: i64 = 0;
+    receive fn count() -> i64 {
+        inits += 1;
+        inits
+    }
+}
+
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+    receive fn fail() {
+        panic("leader failed");
+    }
+}
+
+// Faults in the `init` of its second incarnation.
+actor Crew {
+    init(tally: Tally) {
+        if tally.count().expect("tally") == 2 {
+            panic("crew init failed");
+        }
+    }
+}
+
+supervisor Team(tally: Tally) {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child leader: Worker;
+    children crew: Crew { tally: tally } count: 1 restart: permanent;
+    child last: Worker;
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let team = spawn Team { tally: tally };
+    let _ = team.leader.fail();
+    restarted(team.last);
+    println(team.leader.ping().is_ok());
+    println(team.last.ping().is_ok());
+    println(f"{team.crew.len()} member after {tally.count().expect("tally") - 1} inits");
+    stop(team);
+    stopped(team);
+}

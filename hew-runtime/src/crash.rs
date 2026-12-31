@@ -152,9 +152,14 @@ pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
 fn describe_actor(record: &mut FailureRecord, id: u64, msg_type: i32, dispatch: usize) {
     record.actor.id = id;
     record.actor.msg_type = msg_type;
+    // A supervisor's own actor has no dispatch function to name it.
+    let name = match dispatch {
+        0 => crate::actor_names::supervisor_name(id),
+        dispatch => crate::actor_names::registered_type(dispatch),
+    };
     copy_name(
         &mut record.actor.actor_type,
-        &crate::actor_names::type_name(dispatch),
+        name.as_deref().unwrap_or(crate::actor_names::UNNAMED),
     );
     if let Some(handler) = crate::actor_names::handler_name(dispatch, msg_type) {
         copy_name(&mut record.actor.handler, &handler);

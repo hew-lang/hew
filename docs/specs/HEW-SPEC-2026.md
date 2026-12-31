@@ -8382,16 +8382,13 @@ Initial construction and a restart's construction stay serialized, so a
 member start that the `init` of a declared child or initial member waits
 on, directly or through another actor, cannot join until that `init`
 returns, and neither can finish. The supervisor waits without running.
-A `stop(sup)` of that supervisor itself requested before the start begins
-to wait answers it `Stopping`: the `init` finishes, the restart settles and
-the held stop (§5.3) then applies. A `stop(sup)` requested once the start
-waits is held behind the restart and waits with it. So does a stop of a
-nested supervisor, by `stop(parent.role)` or by a stop of an ancestor,
-whenever it arrives. A `terminate` of the supervisor or of an ancestor, or
-a shutdown request, cuts the construction and cancels that `init`. The program's end reports a start that the `init`
-awaits directly or through another actor as a stall (§5.9.5); one awaited
-through a task the `init` forked waits the same way, but may not be
-reported.
+A stop asked of that supervisor or of one above it, by `stop(sup)` or
+`stop(parent.role)`, answers the start `Stopping`, whether the start already
+waits or comes later: the `init` finishes, the restart settles and the held
+stop (§5.3) then applies. A `terminate` of the supervisor or of an ancestor, or
+a shutdown request, cuts the construction and cancels that `init`. The
+program's end reports a start that the `init` awaits, directly, through a task
+it forked or through another actor, as a stall (§5.9.5).
 
 ```hew,ignore
 actor Job {
@@ -8527,9 +8524,9 @@ A stop requested of a supervisor while it restarts children to answer a
 crash, whether `stop(sup)` of a top-level supervisor or `stop(parent.role)`
 of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
-own bound (§5.5). A restart whose replacement's `init` waits on a member start
-of the same supervisor does not settle; §5.1 says which ends meet it. A
-restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
+own bound (§5.5). A member start that a replacement's `init` waits on does not
+keep the restart from settling, because the held stop answers it `Stopping`
+(§5.1). A restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
 unrecovered. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
@@ -8615,8 +8612,10 @@ After a replacement runs without failure for the supervisor's existing restart
 window, its next crash uses `initial` again. That healthy interval begins when
 the replacement is published; time spent waiting or constructing it does not
 count. Each role resets on its own window. Delays never change the restart
-intensity budget, which stays one per supervisor and counts each restart when
-it is applied. Stopping a supervisor cancels pending delays and waits for their
+intensity budget, which stays one per supervisor. A restart counts from the
+failure it answers, or from the end of its delay if it had one, and a restart
+is refused when one window that holds it already holds `intensity` others.
+Stopping a supervisor cancels pending delays and waits for their
 cleanup. A child with no effective `backoff` restarts immediately; the
 intensity budget alone bounds its crash loop.
 
@@ -9333,8 +9332,10 @@ whether to save, so its reads of standard input still wait. So does a read
 after a `shutdown()` that the program itself requested.
 
 Listeners stop admitting connections everywhere and their `incoming` streams
-end. Every `main` may spawn an actor and submit its first handler turn after
-Close.
+end. A client that arrives after Close, or that waited and was never accepted,
+is refused at once, even while the program finishes other work. A stopped
+listener keeps its handle and still reports its port. Every `main` may still spawn an actor, which is no work until something
+calls it.
 
 **Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes
 effect. All observers wake, including for a program's own `shutdown()`.
@@ -10010,6 +10011,18 @@ Five rules make every answer independent of scheduling:
      `Gone`, its armed restart is cancelled and the crash that armed it is
      unrecovered; a permanent role keeps its delayed return.
    - `Gone`: nothing happens.
+
+   A role below a supervisor that is being replaced is `Returning` with it.
+   The request is held for the incarnation that the new supervisor starts in
+   that role, and `stopped` waits for that incarnation's end.
+   So is a request that was already held there when the supervisor above it
+   began to end. A role keeps its history through the replacement: `stopped`
+   on one that ended before, with no request held, returns at once. A member of
+   a `children` set belongs to the supervisor it joined and does not come back
+   with the new one, so it is `Gone`, and a request held for it is dropped.
+   The same holds when the role, or that of a supervisor above it, turns
+   `Gone` while a request waits: a supervisor further up that is replaced
+   later starts the role without it.
 
 #### 5.10.4 Waiting for an end, and stop bounds
 
@@ -11529,6 +11542,12 @@ an exhausted budget does: the supervisor stops and transfers the failure to its
 parent once, instead of restarting locally (§5.5); at a top-level supervisor,
 where no parent can recover it, the child's role is spent, the tree fails and
 stops, and the program is asked to shut down (§5.9.2).
+
+The answer also counts for a crash that follows a requested `stop` or
+`terminate` of the child, where the request would let the role return:
+`GiveUp` then leaves the child down and `Escalate` gives the failure up. Where
+the request already leaves the role down, it stays down, and `Escalate` does
+not end the supervisor.
 
 **Signature rules (normative):**
 

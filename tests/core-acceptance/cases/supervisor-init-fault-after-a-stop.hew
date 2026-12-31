@@ -1,0 +1,55 @@
+import std.restart;
+
+// A stopped `permanent` child returns, and its replacement's `init` faults.
+// That is a crash of its role like any other (HEW-SPEC-2026 §5.5): its restart
+// waits out the child's backoff. A stop of the supervisor that meets the delay
+// leaves the crash unanswered, so the program exits 1.
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Worker {
+    init(tally: Tally) {
+        if tally.ran().expect("tally") == 2 {
+            panic("the replacement fails");
+        }
+    }
+    receive fn read() -> i64 {
+        7
+    }
+}
+
+supervisor App(t: Tally) {
+    intensity: 5 within 60s;
+    child worker: Worker { tally: t } backoff: restart.exponential(initial: 1h, maximum: 2h);
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let began = instant.now();
+
+    let first = spawn App { t: tally };
+    stop(first.worker);
+    restarted(first.worker);
+    println(f"waited: {began.elapsed() >= 1h}, {first.worker.read():?}");
+    println(tally.total().expect("tally"));
+    stop(first);
+    println(f"{stopped(first):?}");
+
+    let again = spawn Tally;
+    let second = spawn App { t: again };
+    stop(second.worker);
+    while again.total().expect("tally") < 2 {
+        sleep(5ms);
+    }
+    sleep(5ms);
+    stop(second);
+    println(f"{stopped(second):?}");
+}

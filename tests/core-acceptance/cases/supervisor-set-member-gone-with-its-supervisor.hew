@@ -1,0 +1,51 @@
+// A set's member belongs to the supervisor that started it: it is gone from
+// the moment that one starts to end, though another takes its place
+// (HEW-SPEC-2026 §5.10.1).
+actor Member {
+    let number: i64;
+    receive fn read() -> i64 {
+        number
+    }
+    #[on(stop)]
+    fn wind() {
+        sleep(500ms);
+        println(f"member {number} stops");
+    }
+}
+
+actor Failing {
+    receive fn fail() {
+        panic("give up");
+    }
+}
+
+supervisor Inner {
+    intensity: 0 within 60s;
+    children crew: Member restart: permanent;
+    child failing: Failing;
+}
+
+supervisor Outer {
+    intensity: 5 within 60s;
+    child inner: Inner;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    let member = (spawn outer.inner.crew { number: 7 }).expect("room");
+    println(f"{member.read():?}");
+    let _ = outer.inner.failing.fail();
+    while member.read().is_ok() {
+        sleep(1ms);
+    }
+    println(f"{member.read():?}");
+    println(f"crew: {outer.inner.crew.len()}");
+    restarted(member);
+    stop(member);
+    println(f"{stopped(member):?}");
+    restarted(outer.inner);
+    println(f"{member.read():?}");
+    println(f"crew: {outer.inner.crew.len()}");
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

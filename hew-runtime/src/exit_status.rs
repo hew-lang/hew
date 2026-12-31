@@ -771,8 +771,13 @@ pub(crate) fn to_process_exit_byte(code: i64) -> i32 {
 #[no_mangle]
 pub extern "C" fn hew_process_exit_byte(code: i32) -> i32 {
     crate::program_end::leave();
+    // `main` has ended, so a signal has nothing left to ask of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::shutdown_signal::disarm_runtime_handlers();
     let status = to_process_exit_byte(final_exit_code(i64::from(code)));
     crate::output::flush();
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::shutdown_signal::end_as_signalled();
     crate::test_report::finish(status);
     status
 }

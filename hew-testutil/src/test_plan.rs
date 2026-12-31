@@ -563,10 +563,10 @@ impl Plan {
     #[must_use]
     pub fn nextest(&self) -> Option<String> {
         if self.full {
-            // The Node host runs every WASI program at both levels too, so a
-            // few shards are enough to cover a statically linked one at O0.
+            // The Node host runs every WASI program at both levels with the
+            // same checks, so a few shards cover static linking and wasmtime.
             return Some(format!(
-                "all() - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o0/)"
+                "all() - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o[02]/)"
             ));
         }
         if self.filters.is_empty() {
@@ -905,12 +905,12 @@ mod tests {
     }
 
     #[test]
-    fn a_complete_run_leaves_most_unoptimized_wasi_programs_to_the_node_host() {
+    fn a_complete_run_leaves_most_wasi_programs_to_the_node_host() {
         let plan = Plan::full();
         assert!(plan.runs(WasmHost));
         let tests = plan.nextest().unwrap();
         assert!(
-            tests.ends_with("- test(/^wasi_manifest_shard_\\d*[1-9]::o0/)"),
+            tests.ends_with("- test(/^wasi_manifest_shard_\\d*[1-9]::o[02]/)"),
             "{tests}"
         );
     }

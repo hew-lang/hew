@@ -56,6 +56,7 @@ jobs:
       sandbox_parity: ${{ steps.plan.outputs.sandbox_parity }}
       nextest: ${{ steps.plan.outputs.nextest }}
       archive: ${{ steps.plan.outputs.archive }}
+      unused_crates: ${{ steps.plan.outputs.unused_crates }}
       runtime_checks: ${{ steps.plan.outputs.runtime_checks }}
       compiler: ${{ steps.plan.outputs.compiler }}
       test_programs: ${{ steps.plan.outputs.test_programs }}
@@ -950,6 +951,7 @@ jobs:
       - name: Build workspace tests
         env:
           NEXTEST_ARCHIVE_PROGRAMS: ${{ needs.plan.outputs.archive }}
+          NEXTEST_WORKSPACE_EXCLUDE: ${{ needs.plan.outputs.unused_crates }}
         run: >-
           make nextest-archive NEXTEST_ARCHIVE="$RUNNER_TEMP/nextest.tar.zst"
           NEXTEST_BUILD_ARGS="--config .github/ci-tests.toml"

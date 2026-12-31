@@ -8,6 +8,7 @@ pub mod push_plan;
 pub mod schedule;
 pub mod slots;
 pub mod test_plan;
+mod unused_crates;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;

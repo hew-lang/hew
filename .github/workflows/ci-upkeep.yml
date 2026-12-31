@@ -12,6 +12,7 @@ on:
       - Nightly compiler and runtime checks
       - Nightly macOS and Windows
       - Nightly Sanitizers
+      - Package mirror
       - Registry key
       - Weekly coverage
     types: [completed]

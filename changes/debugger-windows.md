@@ -1,3 +1,8 @@
+### Added
+
+- On Windows, a debug build carries a visualizer that shows the text of a string
+  and the elements of a `Vec` in cdb.
+
 ### Fixed
 
 - On Windows, a debugger can read an actor's fields, a closure's captured

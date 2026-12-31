@@ -129,6 +129,8 @@ bp `main.hew:7`
 
 Keep the backquotes: without them CDB defers the breakpoint and never sets it.
 
+`dx NAME` shows the text of a string and the elements of a `Vec`.
+
 For an editor using a GDB, LLDB or Windows debugger adapter, run
 `hew debug --print-config main.hew` and use the JSON it prints as a launch
 configuration. The command builds an executable under `target/hew-debug` in

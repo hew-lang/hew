@@ -226,7 +226,7 @@ pub(crate) fn handle_frame(
 /// A pending acquisition owns a release until it transfers that responsibility
 /// to the imported descriptor. Cancellation covers both a reply in flight and
 /// a reply already deposited but not yet taken.
-pub(super) struct LookupLease {
+pub(crate) struct LookupLease {
     owner: Option<Weak<ServiceExports>>,
     issuer: NodeSessionIdentity,
     request: u64,
@@ -246,6 +246,47 @@ impl Drop for LookupLease {
         if let Some(owner) = self.owner.as_ref().and_then(Weak::upgrade) {
             owner.relinquish(self.issuer, self.request, self.acquired);
         }
+    }
+}
+
+/// An observation's share of the grant it was made under.
+#[derive(Clone)]
+pub(crate) struct GrantHold(Option<Arc<LookupLease>>);
+
+impl GrantHold {
+    pub(super) fn new(lease: Arc<LookupLease>) -> Self {
+        Self(Some(lease))
+    }
+
+    /// Give this share up at once, so that a lookup made next finds the slot
+    /// free. The caller holds no lock.
+    pub(crate) fn release(mut self) {
+        drop(self.0.take().and_then(Arc::into_inner));
+    }
+}
+
+impl std::fmt::Debug for GrantHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrantHold").finish_non_exhaustive()
+    }
+}
+
+impl Drop for GrantHold {
+    fn drop(&mut self) {
+        // Observations end under the table's lock, where the release must not
+        // reach for the connection's.
+        if let Some(lease) = self.0.take().and_then(Arc::into_inner) {
+            crate::wake::scheduled::enqueue(Arc::new(GrantRelease(Mutex::new(Some(lease)))));
+        }
+    }
+}
+
+struct GrantRelease(Mutex<Option<LookupLease>>);
+
+impl crate::wake::scheduled::ReadyWork for GrantRelease {
+    fn poll(self: Arc<Self>) {
+        let lease = self.0.lock_or_recover().take();
+        drop(lease);
     }
 }
 

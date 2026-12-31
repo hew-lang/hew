@@ -1417,9 +1417,7 @@ fn scenario_interceptor_delivery(kx: string) -> i64 {
             let _ = service.records();
             false
         }
-    } handle failure {
-        true
-    };
+    } handle failure { true };
     assert(rejected);
     println("PASS interceptor_delivery binding limit");
     with (DELIVERY_TENANT: 17) {
@@ -2206,6 +2204,11 @@ fn run_server(scenario: string) {
         Node.shutdown();
         return;
     }
+    if scenario == "ends_during_outage" {
+        scenario_server_ends_during_outage(kx);
+        Node.shutdown();
+        return;
+    }
     if scenario == "service_grants" {
         scenario_server_service_grants(kx);
         Node.shutdown();
@@ -2401,9 +2404,18 @@ fn scenario_inbound_isolation(kv: KeyValue, kx: string) -> i64 {
         .Err(ActorError.Trapped(info)) => {
             assert(info.message == "crash requested by cross-node monitor scenario");
             assert(info.stage == .Some(DeliveryStage.InHandler));
-            assert(match info.trap { .Some(.UserPanic) => true, _ => false });
-            assert(match info.site { .Some(site) => site.line > 0, .None => false });
-            assert(match info.trace { .Some(frames) => !frames.is_empty(), .None => false });
+            assert(match info.trap {
+                .Some(.UserPanic) => true,
+                _ => false,
+            });
+            assert(match info.site {
+                .Some(site) => site.line > 0,
+                .None => false,
+            });
+            assert(match info.trace {
+                .Some(frames) => !frames.is_empty(),
+                .None => false,
+            });
         }
         _ => panic("remote handler fault lost its status"),
     }
@@ -2837,6 +2849,106 @@ fn scenario_link_survives_reconnect(kv: KeyValue, port: string) -> i64 {
     stop(observer);
     stopped(observer);
     println(f"PASS {scenario} class=fault count=1");
+    0
+}
+
+// Holds one end of a link to an actor on the server.
+actor OutageLinker {
+    let peer: KeyValue;
+    receive fn attach() -> bool {
+        link(peer).is_ok()
+    }
+    receive fn detach() {
+        unlink(peer);
+    }
+}
+
+// Two named actors end while the client's connection is down: one stops with a
+// monitor on it, one crashes with a link. Their names end with them. Two more
+// live on, linked to a client actor that stops and to one that unlinks.
+fn scenario_server_ends_during_outage(kx: string) {
+    let stopping = spawn KeyValue { store: HashMap.new() };
+    let _stopping_name = Node.publish("outage-stop", stopping, visibility: .Cluster).expect("publish");
+    let crashing = spawn KeyValue { store: HashMap.new() };
+    let _crashing_name = Node.publish("outage-crash", crashing, visibility: .Cluster).expect("publish");
+    let widowed = spawn KeyValue { store: HashMap.new() };
+    let _widowed_name = Node.publish("outage-widowed", widowed, visibility: .Cluster).expect("publish");
+    let detached = spawn KeyValue { store: HashMap.new() };
+    let _detached_name = Node.publish("outage-detached", detached, visibility: .Cluster).expect("publish");
+    assert(wait_for_file(f"{kx}/outage.begun") == "1");
+    stop(stopping);
+    stopped(stopping);
+    let _ = mailbox(crashing).crash_self();
+    stopped(crashing);
+    publish_atomic(kx, "outage.ended", "1");
+    assert(wait_for_file(f"{kx}/outage.done") == "1");
+}
+
+// The handle leaves with this function. The observation keeps its grant.
+fn observe_until_outage(probe: MonitorProbe, observer: RemoteCrashObserver) {
+    let stopping = Node.lookup<KeyValue>("outage-stop").expect("stopping actor");
+    assert(probe.arm(stopping, 2).expect("probe alive") == 0);
+    let crashing = Node.lookup<KeyValue>("outage-crash").expect("crashing actor");
+    observer.attach(crashing).expect("observer alive").expect("remote link registered");
+}
+
+// After the reconnect each observation reports how its target really ended.
+fn scenario_ends_during_outage(port: string) -> i64 {
+    let scenario = "ends_during_outage";
+    let kx = os.env("HEW_DIST_KX_DIR") ?? "";
+    let _ = cluster.wait_registered("outage-stop").expect("stopping name");
+    let crashing = cluster.wait_registered("outage-crash").expect("crashing name");
+    let probe = spawn MonitorProbe { active_monitor: .Err(LinkError.NoContext) };
+    let observer = spawn RemoteCrashObserver { expected: crashing };
+    observe_until_outage(probe, observer);
+    let _ = cluster.wait_registered("outage-detached").expect("last name");
+    let widowed = Node.lookup<KeyValue>("outage-widowed").expect("widowed actor");
+    let detached = Node.lookup<KeyValue>("outage-detached").expect("detached actor");
+    let stops = spawn OutageLinker { peer: widowed };
+    let unlinks = spawn OutageLinker { peer: detached };
+    assert(stops.attach().expect("linker alive"));
+    assert(unlinks.attach().expect("linker alive"));
+    let dropped = unsafe {
+        hew_dist_drop_peer_connection(1)
+    };
+    if dropped != 0 {
+        println(f"FAIL {scenario} drop={dropped}");
+        return 3;
+    }
+    stop(stops);
+    stopped(stops);
+    unlinks.detach().expect("linker alive");
+    publish_atomic(kx, "outage.begun", "1");
+    assert(wait_for_file(f"{kx}/outage.ended") == "1");
+    let _ = Node.connect(dial_endpoint("server", port));
+    let reason = wait_for_down(probe);
+    if reason != 6 {
+        println(f"FAIL {scenario} monitor reason={reason}");
+        return 4;
+    }
+    var attempts: i64 = 0;
+    while observer.count().expect("observer hears a fault, not a partition") != 1 {
+        attempts = attempts + 1;
+        if attempts >= 100 {
+            println(f"FAIL {scenario} link no-notification");
+            return 5;
+        }
+        sleep(100ms);
+    }
+    stop(observer);
+    stopped(observer);
+    // Neither clean end reaches the server's actors as a crash.
+    sleep(500ms);
+    if widowed.handle(KvReq.Put(KvPut { key: "a", val: "b" })).is_err() {
+        println(f"FAIL {scenario} stopped linker crashed its peer");
+        return 6;
+    }
+    if detached.handle(KvReq.Put(KvPut { key: "a", val: "b" })).is_err() {
+        println(f"FAIL {scenario} unlinked end crashed its peer");
+        return 7;
+    }
+    publish_atomic(kx, "outage.done", "1");
+    println(f"PASS {scenario} monitor=6 link=fault");
     0
 }
 
@@ -3833,6 +3945,9 @@ fn run_client(scenario: string) -> i64 {
         scenario_interceptor_delivery(kx)
     } else if scenario == "stable_role" {
         scenario_stable_role(kx)
+    } else if scenario == "ends_during_outage" {
+        let _ = fixture_peer();
+        scenario_ends_during_outage(port)
     } else if scenario == "service_grants" {
         scenario_service_grants(kx, port)
     } else if scenario == "wait_cycle" {

@@ -260,23 +260,24 @@ fn package_artifact(
         }
     }
     let config = crate::config::load_config().map_err(|error| error.to_string())?;
-    let mut client = RegistryClient::with_url(&registry);
-    if let Some(remote) = config.registries.as_ref().and_then(|registries| {
+    let remote = config.registries.as_ref().and_then(|registries| {
         registries
             .values()
             .find(|remote| crate::config::registry_identity(&remote.api) == registry)
-    }) {
-        if let Some(mode) = remote.wire_names {
-            client = client.with_wire_names(mode);
-        }
+    });
+    let client = if let Some(remote) = remote {
+        RegistryClient::for_remote(&config, remote)
     } else if registry == crate::config::default_registry_identity() {
-        client = RegistryClient::new_with_config(&config);
-        if client.registry_identity() != registry {
-            return Err("native artifact client changed retained registry identity".to_string());
+        RegistryClient::new_with_config(&config)
+    } else {
+        let client = RegistryClient::with_url(&registry);
+        match config.signing_keys(&registry) {
+            Some(keys) => client.with_signing_keys(keys),
+            None => client,
         }
-    }
-    if let Some(keys) = config.signing_keys(&registry) {
-        client = client.with_signing_keys(keys);
+    };
+    if client.registry_identity() != registry {
+        return Err("native artifact client changed retained registry identity".to_string());
     }
     let artifact = fetch(&client, manifest, &source_checksum, &identity)?;
     if let Some(locked) = locked {

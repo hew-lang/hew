@@ -771,6 +771,35 @@ fn fallback_on_primary_500_for_public_key() {
 }
 
 #[test]
+fn fallback_on_primary_500_for_native_record() {
+    let primary = MockRegistry::start();
+    let fallback = MockRegistry::start();
+
+    primary.fail_with_500("/api/v1/packages");
+    fallback.add_override(
+        "GET",
+        "/api/v1/packages/alice.router/1.0.0/native/x86_64-unknown-linux-gnu/0.16.0/1.96.0/host",
+        MockResponse::Json {
+            status: 200,
+            body: r#"{"cksum":"a","dl":"d"}"#.to_string(),
+        },
+    );
+
+    let client = RegistryClient::with_url(primary.api_url()).with_fallback(fallback.api_url());
+
+    let identity = hew_pkg::native_prebuilt::NativeIdentity {
+        target: "x86_64-unknown-linux-gnu".to_string(),
+        hew: "0.16.0".to_string(),
+        rustc_release: "1.96.0".to_string(),
+        rustc_host: "host".to_string(),
+    };
+    let record = client
+        .get_native("alice.router", "1.0.0", &identity)
+        .unwrap();
+    assert_eq!(record.cksum, "a");
+}
+
+#[test]
 fn no_fallback_on_4xx_error() {
     let primary = MockRegistry::start();
     let fallback = MockRegistry::start();

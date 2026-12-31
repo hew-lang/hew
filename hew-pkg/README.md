@@ -224,8 +224,8 @@ named registry for custom installs.
 
 When the official registry doesn't answer, Hew reads from its mirror,
 `mirror.hewpkg.com`. Hew checks what comes from the mirror as it checks the
-registry. For search and prebuilt native libraries, which the mirror doesn't have,
-Hew searches its own cache and builds from source. A custom default API uses a
+registry. For search, which the mirror doesn't have, Hew looks in its own cache. A
+prebuilt native library that the mirror lacks is built from source. A custom default API uses a
 mirror only if you configure one, with its own name encoding:
 
 ```toml

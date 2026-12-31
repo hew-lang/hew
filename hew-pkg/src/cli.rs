@@ -534,20 +534,7 @@ fn make_client(registry_name: Option<&str>) -> client::RegistryClient {
     match registry_name {
         Some(name) => {
             let remote = resolve_named_registry_or_exit(name);
-            let mut c = client::RegistryClient::with_url(remote.api);
-            if let Some(mode) = remote.wire_names {
-                c = c.with_wire_names(mode);
-            }
-            if let Some(keys) = load_config_or_exit().signing_keys(c.registry_identity()) {
-                c = c.with_signing_keys(keys);
-            }
-            if let Some(fallback) = remote.fallback_api {
-                c = if let Some(mode) = remote.fallback_wire_names {
-                    c.with_fallback_wire_names(fallback, mode)
-                } else {
-                    c.with_fallback(fallback)
-                };
-            }
+            let mut c = client::RegistryClient::for_remote(&load_config_or_exit(), &remote);
             let cred_path = credentials::credentials_path();
             if let Ok(token) = credentials::get_named_token(&cred_path, name) {
                 c = c.with_token(token);

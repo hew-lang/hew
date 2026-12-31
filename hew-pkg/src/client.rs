@@ -228,26 +228,28 @@ impl RegistryClient {
         version: &str,
         identity: &crate::native_prebuilt::NativeIdentity,
     ) -> Result<crate::native_prebuilt::NativeRecord, ApiError> {
-        let url = self.native_url(name, version, identity)?;
-        let response = self.http()?.get(&url).send()?;
-        if !response.status().is_success() {
-            return Err(self.parse_error_response(response));
-        }
-        read_registry_json(response)
+        self.try_with_fallback(|base_url, mode| {
+            let url = Self::native_url(base_url, mode, name, version, identity)?;
+            let response = self.http()?.get(&url).send()?;
+            if !response.status().is_success() {
+                return Err(self.parse_error_response(response));
+            }
+            read_registry_json(response)
+        })
     }
 
     fn native_url(
-        &self,
+        base_url: &str,
+        mode: WireNames,
         name: &str,
         version: &str,
         identity: &crate::native_prebuilt::NativeIdentity,
     ) -> Result<String, ApiError> {
-        let name = package_name::to_wire(name, self.wire_names).map_err(ApiError::Parse)?;
+        let name = package_name::to_wire(name, mode).map_err(ApiError::Parse)?;
         validate_version(version)?;
         let route = identity.route().map_err(ApiError::Parse)?;
         Ok(format!(
-            "{}/packages/{name}/{version}/native/{route}",
-            self.api_url
+            "{base_url}/packages/{name}/{version}/native/{route}"
         ))
     }
 
@@ -292,7 +294,13 @@ impl RegistryClient {
         use base64::Engine as _;
 
         let token = self.token.as_ref().ok_or(ApiError::NotAuthenticated)?;
-        let url = self.native_url(&descriptor.name, &descriptor.version, &descriptor.identity)?;
+        let url = Self::native_url(
+            &self.api_url,
+            self.wire_names,
+            &descriptor.name,
+            &descriptor.version,
+            &descriptor.identity,
+        )?;
         let body = serde_json::json!({
             "tarball": base64::engine::general_purpose::STANDARD.encode(bytes),
             "checksum": crate::tarball::checksum_bytes(bytes),
@@ -318,6 +326,21 @@ impl RegistryClient {
         let cfg = config::load_config()
             .unwrap_or_else(|error| crate::failure::exit(crate::failure::Kind::File, error));
         Self::new_with_config(&cfg)
+    }
+
+    /// Create a client for a registry that the provided config names.
+    #[must_use]
+    pub fn for_remote(cfg: &config::PkgConfig, remote: &config::RemoteRegistry) -> Self {
+        let mut client = Self::with_url(remote.api.clone());
+        if let Some(mode) = remote.wire_names {
+            client = client.with_wire_names(mode);
+        }
+        client.signing_keys = cfg.signing_keys(&client.api_url);
+        match (remote.fallback_api.clone(), remote.fallback_wire_names) {
+            (Some(url), Some(mode)) => client.with_fallback_wire_names(url, mode),
+            (Some(url), None) => client.with_fallback(url),
+            (None, _) => client,
+        }
     }
 
     /// Create a client using the provided config.
@@ -1502,6 +1525,32 @@ mod tests {
     #[test]
     fn percent_encode_encodes_special() {
         assert_eq!(percent_encode("a/b+c"), "a%2Fb%2Bc");
+    }
+
+    #[test]
+    fn a_named_registry_keeps_its_own_fallback() {
+        let cfg: config::PkgConfig = toml::from_str(
+            r#"
+            [registries.internal]
+            index = ""
+            api = "https://internal.example/api/v1"
+            wire-names = "slash"
+            fallback-api = "https://copy.example/api/v1"
+            signing-keys = ["SHA256:a"]
+            "#,
+        )
+        .unwrap();
+        let remote = &cfg.registries.as_ref().unwrap()["internal"];
+        let client = RegistryClient::for_remote(&cfg, remote);
+        assert_eq!(client.wire_names, WireNames::Slash);
+        assert_eq!(
+            client.signing_keys.as_deref(),
+            Some(&["SHA256:a".to_string()][..])
+        );
+        assert_eq!(
+            client.fallback_urls[0].api_url,
+            "https://copy.example/api/v1"
+        );
     }
 
     #[test]

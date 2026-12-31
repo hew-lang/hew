@@ -564,15 +564,25 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let fault_out = self
             .value_emitter()
             .entry_scratch(pointer.into(), "stream.ready.fault")?;
+        let parent = self
+            .frame
+            .as_ref()
+            .map_or_else(|| pointer.const_null(), |frame| frame.state);
         let read = get_or_declare_external(
             self.llvm,
             "hew_stream_read_ready_native",
-            self.ctx.i32_type().fn_type(&[pointer.into(); 4], false),
+            self.ctx.i32_type().fn_type(&[pointer.into(); 5], false),
         )?;
         let status = suspend::call_value(
             &self.builder,
             read,
-            &[handle.into(), witness.into(), slot.into(), fault_out.into()],
+            &[
+                handle.into(),
+                witness.into(),
+                slot.into(),
+                fault_out.into(),
+                parent.into(),
+            ],
             "stream.ready.status",
         )?
         .into_int_value();

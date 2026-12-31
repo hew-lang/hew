@@ -497,12 +497,12 @@ actor Reader {
     let items: stream.Stream<i64>;
 
     receive fn borrowed(echo: Echo) -> i64 {
-        let items = stream.from_generator(doubled(echo, 50));
+        let local = stream.from_generator(doubled(echo, 50));
         var total = 0;
         for _ in 0..100 {
-            total += next(items);
+            total += next(local);
         }
-        assert(next(items) == -1);
+        assert(next(local) == -1);
         total
     }
     receive fn field() -> i64 {
@@ -515,7 +515,7 @@ actor Reader {
 
 fn main() {
     let echo = spawn Echo;
-    let reader = spawn Reader(items: stream.from_generator(doubled(echo, 50)));
+    let reader = spawn Reader { items: stream.from_generator(doubled(echo, 50)) };
     println(f"borrowed={reader.borrowed(echo).expect("borrowed")}");
     var total = 0;
     for _ in 0..100 {

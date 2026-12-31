@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 GOOD = "docs: note a step\n"
-BAD = "docs: note a step\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
+BAD = "docs: note a step\n\nCo-Authored-By: Codex <codex@openai.com>\n"
 ZERO = "0" * 40
 
 

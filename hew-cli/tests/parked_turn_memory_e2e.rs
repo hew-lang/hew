@@ -465,11 +465,23 @@ fn anon_kb() -> i64 {
     }
 }
 fn deep(n: i64) -> i64 { if n == 0 { return 0; } let below = deep(n - 1); (below * 3 + n) % 1000003 }
-actor Meter { receive fn read() -> i64 { anon_kb() } }
+// The root may still be on its way to waiting when the actor first looks, so
+// the actor looks again until the memory is back.
+actor Meter {
+    receive fn read(limit: i64) -> i64 {
+        var kb = anon_kb();
+        for _ in 0..1000 {
+            if kb <= limit { break; }
+            sleep(5ms);
+            kb = anon_kb();
+        }
+        kb
+    }
+}
 fn measure(meter: Meter) {
-    let before = meter.read().expect("a reading");
+    let before = meter.read(1 << 40).expect("a reading");
     let v = deep(80000);
-    let after = meter.read().expect("a reading");
+    let after = meter.read(before + 2048).expect("a reading");
     println(f"root {v} growth_kb={after - before}");
 }
 fn main() { measure(spawn Meter); }

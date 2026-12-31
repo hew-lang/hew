@@ -148,6 +148,9 @@ const RULES: &[Rule] = &[
     rule("hew-mir/", FRONTEND, Tests::Owner),
     rule("hew-compile/", FRONTEND, Tests::Owner),
     rule("hew-codegen-rs/", BACKEND, Tests::Owner),
+    rule("hew-codegen-wasm/", &[WasmHost], Tests::Owner),
+    rule("hew-wasm-ir/", &[WasmHost], Tests::Owner),
+    rule("hew-browser-compiler/", &[WasmHost], Tests::Owner),
     rule("hew-debug-abi/", BACKEND, Tests::Owner),
     rule(
         "hew-cli/",
@@ -214,6 +217,8 @@ const RULES: &[Rule] = &[
     rule("xtask/", &[Acceptance, WasmHost, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
     rule("hew-parity-gen/", &[], Tests::Owner),
+    rule("hew-wasm/src/diagnostics.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
+    rule("hew-wasm/build.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
     rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
     rule("hew-sandbox-vm/", &[Playground, SandboxParity], Tests::None),
     rule("hew-wasm-host/", &[WasmHost], Tests::None),
@@ -319,6 +324,10 @@ impl Plan {
             // Holds the check that build scripts share the CLI's crates.
             self.filters.insert("package(hew-testutil)".to_owned());
         }
+        // The browser integration tests need both the runtime and a native CLI.
+        if path.starts_with("hew-browser-compiler/tests/") {
+            self.lanes.insert(WasmHost);
+        }
         // Changing one integration test file selects that binary alone.
         if let Some((package, binary)) = integration_test(path) {
             if package != "hew-wasm" {
@@ -418,6 +427,10 @@ impl fmt::Display for Plan {
         }
         let nextest = self.nextest();
         let test_programs = nextest.is_some() || self.runs(WasmHost);
+        // Exercise the shared lowering whenever compiled programs are affected.
+        // A change to the loader alone also needs the real web producer.
+        let browser_compiler = self.runs(Acceptance) || self.runs(WasmHost);
+        writeln!(f, "browser_compiler={browser_compiler}")?;
         let browser_package = self.runs(Playground) || self.runs(SandboxParity);
         writeln!(f, "browser_package={browser_package}")?;
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
@@ -443,6 +456,28 @@ mod tests {
         assert!(plan.runs(Lane::Acceptance) && plan.runs(Lane::Suites));
         assert!(!plan.runs(Lane::Arm64) && !plan.is_full());
         assert!(plan.nextest().unwrap().contains("rdeps(hew-sir)"));
+    }
+
+    #[test]
+    fn browser_compiler_runs_with_the_frontend_lowering_and_runtime() {
+        for path in [
+            "hew-codegen-rs/src/physical/function.rs",
+            "hew-mir/src/lib.rs",
+            "hew-runtime/src/actor.rs",
+            "std/string.hew",
+            "hew-wasm-ir/src/builder.rs",
+            "hew-codegen-wasm/build.rs",
+            "hew-wasm/src/diagnostics.rs",
+            "hew-browser-compiler/src/lib.rs",
+        ] {
+            let plan = Plan::for_paths([path]);
+            let jobs = plan.to_string();
+            assert!(
+                !plan.is_full() && jobs.lines().any(|s| s == "browser_compiler=true"),
+                "{path}"
+            );
+            assert!(jobs.lines().any(|s| s == "compiler=true"), "{path}");
+        }
     }
 
     #[test]

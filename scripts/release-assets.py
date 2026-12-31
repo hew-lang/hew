@@ -106,7 +106,8 @@ def assemble(directory, version, source, run, jobs, deferrals):
         if target == "build-docs":
             states[target]["asset"] = docs_asset
     required = [
-        f"hew-lang-{name}-{version}.tgz" for name in ("wasm", "sandbox-vm", "wasm-host")
+        f"hew-lang-{name}-{version}.tgz"
+        for name in ("wasm", "sandbox-vm", "wasm-host", "browser-compiler")
     ]
     for name in required:
         if not (directory / name).is_file() or not (directory / name).stat().st_size:

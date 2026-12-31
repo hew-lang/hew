@@ -19,7 +19,8 @@ impl Checker {
                     declaration,
                     impl_arguments,
                 ) => (declaration, impl_arguments?),
-                crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => {
+                crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_)
+                | crate::check::dispatch_table::MethodSelection::Hidden(_) => {
                     unreachable!("qualified trait selection")
                 }
                 super::super::dispatch_table::MethodSelection::Ambiguous(traits) => {

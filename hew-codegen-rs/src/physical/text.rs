@@ -721,6 +721,128 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         Ok(scalar.as_basic_value().into_int_value())
     }
 
+    /// Read the character at a byte offset, or the one before it, with the
+    /// offset past it. A one-byte character is read here; the runtime reads
+    /// the others and answers an offset outside the text.
+    pub(super) fn emit_string_cursor_step(
+        &self,
+        family: RuntimeCallFamily,
+        arguments: &PhysicalArguments,
+        (text, offset): (StorageId, StorageId),
+        result: StorageId,
+    ) -> CodegenResult<()> {
+        let i8_ty = self.ctx.i8_type();
+        let i64_ty = self.ctx.i64_type();
+        let word = self.ctx.ptr_sized_int_type(self.target_data, None);
+        let header_ty = runtime_abi::string_header::RECORD.llvm_type(self.ctx, self.target_data);
+        let text = self.load(text, "string.step.text")?.into_pointer_value();
+        let offset = self.load(offset, "string.step.offset")?.into_int_value();
+        let one = i64_ty.const_int(1, false);
+        let back = family == RuntimeCallFamily::StringCursorStepBack;
+        let previous = self
+            .builder
+            .build_int_sub(offset, one, "string.step.previous")
+            .llvm_ctx("step back one byte")?;
+        let following = self
+            .builder
+            .build_int_add(offset, one, "string.step.following")
+            .llvm_ctx("step over one byte")?;
+        let (at, next) = if back {
+            (previous, previous)
+        } else {
+            (offset, following)
+        };
+        let [nonnull, inside, ascii, other, done] = ["nonnull", "inside", "ascii", "other", "done"]
+            .map(|name| {
+                self.ctx
+                    .append_basic_block(self.value, &format!("string.step.{name}"))
+            });
+        let is_null = self
+            .builder
+            .build_is_null(text, "string.step.is_null")
+            .llvm_ctx("check empty string")?;
+        self.builder
+            .build_conditional_branch(is_null, other, nonnull)
+            .llvm_ctx("branch on empty string")?;
+
+        self.builder.position_at_end(nonnull);
+        let (byte_len, _) = self.string_header_lengths(text)?;
+        let length = self
+            .builder
+            .build_int_z_extend_or_bit_cast(byte_len, i64_ty, "string.step.length")
+            .llvm_ctx("widen string byte length")?;
+        // Unsigned comparison also refuses a negative offset.
+        let in_text = self
+            .builder
+            .build_int_compare(IntPredicate::ULT, at, length, "string.step.in_text")
+            .llvm_ctx("check string offset")?;
+        self.builder
+            .build_conditional_branch(in_text, inside, other)
+            .llvm_ctx("branch on string offset")?;
+
+        self.builder.position_at_end(inside);
+        let word_offset = self
+            .builder
+            .build_int_truncate_or_bit_cast(at, word, "string.step.word")
+            .llvm_ctx("narrow string offset to target word")?;
+        // SAFETY: the payload starts right after the header, and the offset is
+        // below its length.
+        let slot = unsafe {
+            let data = self
+                .builder
+                .build_in_bounds_gep(header_ty, text, &[word.const_int(1, false)], "string.data")
+                .llvm_ctx("address string payload bytes")?;
+            self.builder
+                .build_in_bounds_gep(i8_ty, data, &[word_offset], "string.step.slot")
+                .llvm_ctx("address string byte")?
+        };
+        let byte = self
+            .builder
+            .build_load(i8_ty, slot, "string.step.byte")
+            .llvm_ctx("load string byte")?
+            .into_int_value();
+        let is_ascii = self
+            .builder
+            .build_int_compare(
+                IntPredicate::ULT,
+                byte,
+                i8_ty.const_int(0x80, false),
+                "string.step.is_ascii",
+            )
+            .llvm_ctx("test one-byte character")?;
+        self.builder
+            .build_conditional_branch(is_ascii, ascii, other)
+            .llvm_ctx("branch on one-byte character")?;
+
+        self.builder.position_at_end(ascii);
+        let scalar = self
+            .builder
+            .build_int_z_extend(byte, self.ctx.i32_type(), "string.step.char")
+            .llvm_ctx("widen one-byte character")?;
+        let step = llvm_type(self.ctx, &self.slot_layout(result)?.repr)?.into_struct_type();
+        let step = self
+            .builder
+            .build_insert_value(step.get_undef(), scalar, 0, "string.step.scalar")
+            .llvm_ctx("store the character read")?;
+        let step = self
+            .builder
+            .build_insert_value(step, next, 1, "string.step.next")
+            .llvm_ctx("store the next offset")?;
+        self.store(result, step.into_struct_value().into())?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish one-byte character")?;
+
+        self.builder.position_at_end(other);
+        self.emit_direct_runtime_call(family, arguments, Some(result))?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish character read")?;
+
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
     /// `s.get(i)` — optional codepoint read on `string`. Inlines the null,
     /// bounds and single-byte ASCII load; multi-byte strings call
     /// `hew_string_get`.

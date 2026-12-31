@@ -117,7 +117,8 @@ impl Checker {
                 );
             }
             crate::check::dispatch_table::MethodSelection::Ambiguous(_)
-            | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => return None,
+            | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_)
+            | crate::check::dispatch_table::MethodSelection::Hidden(_) => return None,
             crate::check::dispatch_table::MethodSelection::Missing => {}
         }
         // The signature fallback also sees the unscoped type definition.
@@ -343,7 +344,7 @@ impl Checker {
             return MethodSelection::Missing;
         };
         let name = Symbol::intern(method);
-        if let Some(selection) = self.dispatch.select_inherent(
+        let hidden = match self.dispatch.select_inherent(
             head,
             instance.as_ref(),
             name,
@@ -353,8 +354,9 @@ impl Checker {
                     .is_none_or(|file| self.declaration_is_visible_from(id, file))
             },
         ) {
-            return selection;
-        }
+            Ok(selection) => return selection,
+            Err(hidden) => hidden,
+        };
         let mut owners: Vec<_> = self
             .dispatch
             .methods_of(head)
@@ -376,7 +378,7 @@ impl Checker {
                     bindings.insert(owner, impl_arguments);
                 }
                 MethodSelection::Ambiguous(methods) => candidates.extend(methods),
-                MethodSelection::AmbiguousExtensions(_) => {
+                MethodSelection::AmbiguousExtensions(_) | MethodSelection::Hidden(_) => {
                     unreachable!("qualified trait selection")
                 }
                 MethodSelection::Missing => {}
@@ -384,7 +386,7 @@ impl Checker {
         }
         self.prefer_visible_traits(&mut candidates);
         match candidates.as_slice() {
-            [] => MethodSelection::Missing,
+            [] => hidden.map_or(MethodSelection::Missing, MethodSelection::Hidden),
             [(owner, declaration)] => MethodSelection::Unique(
                 MethodOwner::Trait(*owner),
                 *declaration,
@@ -625,7 +627,8 @@ impl Checker {
                     None,
                 )
             }
-            crate::check::dispatch_table::MethodSelection::Missing => return None,
+            crate::check::dispatch_table::MethodSelection::Hidden(_)
+            | crate::check::dispatch_table::MethodSelection::Missing => return None,
         };
         if self.refuse_associated_dot_call(&sig, name, method, args, span) {
             return Some(Ty::Error);
@@ -1139,7 +1142,7 @@ impl Checker {
         } else {
             collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty)
                 .into_iter()
-                .filter(|(_, sig)| self.method_in_scope(sig))
+                .filter(|(_, sig)| self.method_in_scope(sig) && self.method_visible(sig))
                 .map(|(name, _)| name)
                 .collect()
         };

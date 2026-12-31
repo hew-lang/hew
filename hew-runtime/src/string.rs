@@ -14,8 +14,8 @@ use hew_cabi::string::{
     string_alloc_utf8_unchecked, string_append, string_as_bytes, string_as_str,
     string_byte_scalar_offset, string_from_ascii_unchecked, string_from_bool, string_from_str,
     string_from_str_nonnull, string_is_ascii, string_is_immortal_or_exact, string_join,
-    string_push, string_release, string_retain, string_scalar_at, string_scalar_byte_offset,
-    string_scalar_len, HewString,
+    string_release, string_retain, string_scalar_at, string_scalar_byte_offset, string_scalar_len,
+    HewString,
 };
 use std::ffi::{c_void, CStr};
 use std::io::Write as _;
@@ -892,21 +892,50 @@ pub unsafe extern "C" fn hew_string_append(
     }
 }
 
+#[inline]
+fn encode_scalar_or_abort(scalar: u32, buf: &mut [u8; 4]) -> &[u8] {
+    if scalar < 0x80 {
+        #[expect(clippy::cast_possible_truncation, reason = "guarded by scalar < 0x80")]
+        {
+            buf[0] = scalar as u8;
+        }
+        &buf[..1]
+    } else {
+        let ch = char::from_u32(scalar).unwrap_or_else(|| std::process::abort());
+        ch.encode_utf8(buf).as_bytes()
+    }
+}
+
 /// Append a Unicode scalar, consuming and returning the receiver owner.
 ///
 /// # Safety
 /// `s` is an owned live handle; `scalar` is a valid Unicode scalar. Null is empty.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_push(s: *mut HewString, scalar: u32) -> *mut HewString {
-    let scalar = char::from_u32(scalar).unwrap_or_else(|| std::process::abort());
-    let mut bytes = [0u8; 4];
+    if s.is_null() && scalar < 0x80 {
+        #[expect(clippy::cast_possible_truncation, reason = "guarded by scalar < 0x80")]
+        let byte = scalar as u8;
+        // SAFETY: a single ASCII byte is valid UTF-8 and returns an immortal handle.
+        return unsafe { hew_cabi::string::string_from_ascii_unchecked(&[byte]) };
+    }
+    let mut buf = [0u8; 4];
+    let encoded = encode_scalar_or_abort(scalar, &mut buf);
     // SAFETY: the caller transfers the receiver owner.
     unsafe {
-        record_string_append_copy(s, scalar.encode_utf8(&mut bytes).as_bytes());
-        string_push(s, scalar)
+        if hew_cabi::string::string_try_push_bytes_in_place(s, encoded) {
+            if crate::observe::observe_hot_tier_enabled() {
+                crate::observe::record_string_copy(encoded.len());
+            }
+            return s;
+        }
+        if crate::observe::observe_hot_tier_enabled() {
+            record_string_append_copy(s, encoded);
+        }
+        hew_cabi::string::string_push_bytes(s, encoded)
     }
 }
 
+#[inline]
 unsafe fn prepare_string_append(
     value: *mut HewString,
     added: &[u8],
@@ -979,10 +1008,44 @@ pub unsafe extern "C" fn hew_string_push_checked(
     out_status: *mut i32,
 ) -> *mut HewString {
     cabi_guard!(out_status.is_null(), core::ptr::null_mut());
-    let scalar = char::from_u32(scalar).unwrap_or_else(|| std::process::abort());
-    let mut bytes = [0u8; 4];
     // SAFETY: the caller transfers the receiver and lends the status.
-    unsafe { append_text_checked(value, scalar.encode_utf8(&mut bytes), out_status) }
+    unsafe {
+        out_status.write(0);
+        if value.is_null() && scalar < 0x80 {
+            #[expect(clippy::cast_possible_truncation, reason = "guarded by scalar < 0x80")]
+            let byte = scalar as u8;
+            return hew_cabi::string::string_from_ascii_unchecked(&[byte]);
+        }
+        let mut buf = [0u8; 4];
+        let encoded = encode_scalar_or_abort(scalar, &mut buf);
+        // Unique in-place push keeps the exact same allocation identity and
+        // payload capacity, so the actor's heap ledger does not change.
+        if hew_cabi::string::string_try_push_bytes_in_place(value, encoded) {
+            if crate::observe::observe_hot_tier_enabled() {
+                crate::observe::record_string_copy(encoded.len());
+            }
+            return value;
+        }
+        let permit = if crate::owned_value_budget::current_owner().is_some() {
+            match prepare_string_append(value, encoded) {
+                Ok(permit) => permit,
+                Err(status) => {
+                    out_status.write(status);
+                    return core::ptr::null_mut();
+                }
+            }
+        } else {
+            None
+        };
+        if crate::observe::observe_hot_tier_enabled() {
+            record_string_append_copy(value, encoded);
+        }
+        let result = hew_cabi::string::string_push_bytes(value, encoded);
+        if let Some(permit) = permit {
+            permit.commit(result as usize);
+        }
+        result
+    }
 }
 
 /// Append `text` only after canonical capacity acquisition succeeds. A
@@ -1275,6 +1338,9 @@ pub unsafe extern "C" fn hew_string_drop(s: *mut HewString) {
 /// `s` is an initialized owned string charged to the current incarnation.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_drop_managed(s: *mut HewString) {
+    if s.is_null() {
+        return;
+    }
     let owner = crate::owned_value_budget::current_owner();
     // SAFETY: forwarded from this function's contract.
     unsafe { release_owned(s, owner.as_ref()) };
@@ -1589,12 +1655,36 @@ pub unsafe extern "C" fn hew_string_cursor_step(
     // SAFETY: the caller keeps the immutable string live for this call.
     let text = unsafe { string_as_str(s) };
     let step = usize::try_from(offset).ok().and_then(|at| {
-        let mut remaining = text.get(at..)?.chars();
-        let scalar = remaining.next()?;
-        let next_byte = i64::try_from(text.len() - remaining.as_str().len()).ok()?;
+        let scalar = text.get(at..)?.chars().next()?;
         Some(HewStringCursorStep {
             scalar: u32::from(scalar),
-            next_byte,
+            next_byte: i64::try_from(at + scalar.len_utf8()).ok()?,
+        })
+    });
+    step.unwrap_or(HewStringCursorStep {
+        scalar: 0,
+        next_byte: -1,
+    })
+}
+
+/// Decode the scalar immediately preceding the UTF-8 boundary `end_offset`,
+/// returning `(scalar, start_byte)`. An invalid or empty cursor returns
+/// `(NUL, -1)`.
+///
+/// # Safety
+/// `s` must be null or a live managed string handle.
+#[no_mangle]
+pub unsafe extern "C" fn hew_string_cursor_step_back(
+    s: *const HewString,
+    end_offset: i64,
+) -> HewStringCursorStep {
+    // SAFETY: the caller keeps the immutable string live for this call.
+    let text = unsafe { string_as_str(s) };
+    let step = usize::try_from(end_offset).ok().and_then(|end| {
+        let scalar = text.get(..end)?.chars().next_back()?;
+        Some(HewStringCursorStep {
+            scalar: u32::from(scalar),
+            next_byte: i64::try_from(end - scalar.len_utf8()).ok()?,
         })
     });
     step.unwrap_or(HewStringCursorStep {
@@ -1676,6 +1766,11 @@ pub unsafe extern "C-unwind" fn hew_string_slice_codepoints_from(
 // (e.g. from `char_at_utf8` returning -1 on OOB). All functions return
 // `false`/original-codepoint for invalid inputs rather than panicking.
 
+// Bitmasks of ASCII codepoints in Unicode General Category P* (Pc/Pd/Ps/Pe/Pi/Pf/Po).
+// Verified exhaustively against `finl_unicode` for 0..128 in unit tests.
+const ASCII_UNICODE_PUNCT_LO: u64 = 0x8c00_f7ee_0000_0000;
+const ASCII_UNICODE_PUNCT_HI: u64 = 0x2800_0000_b800_0001;
+
 /// Test whether the Unicode codepoint `cp` is an uppercase letter.
 ///
 /// Returns `false` for invalid codepoints.
@@ -1690,7 +1785,11 @@ pub unsafe extern "C-unwind" fn hew_string_slice_codepoints_from(
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_is_upper(cp: i32) -> bool {
-    char::from_u32(cp as u32).is_some_and(char::is_uppercase)
+    let raw = cp as u32;
+    if raw < 0x80 {
+        return raw.wrapping_sub(u32::from(b'A')) <= 25;
+    }
+    char::from_u32(raw).is_some_and(char::is_uppercase)
 }
 
 /// Test whether the Unicode codepoint `cp` is a lowercase letter.
@@ -1707,7 +1806,11 @@ pub unsafe extern "C" fn hew_char_is_upper(cp: i32) -> bool {
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_is_lower(cp: i32) -> bool {
-    char::from_u32(cp as u32).is_some_and(char::is_lowercase)
+    let raw = cp as u32;
+    if raw < 0x80 {
+        return raw.wrapping_sub(u32::from(b'a')) <= 25;
+    }
+    char::from_u32(raw).is_some_and(char::is_lowercase)
 }
 
 /// Test whether the Unicode codepoint `cp` is a whitespace character.
@@ -1724,7 +1827,11 @@ pub unsafe extern "C" fn hew_char_is_lower(cp: i32) -> bool {
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_is_whitespace(cp: i32) -> bool {
-    char::from_u32(cp as u32).is_some_and(char::is_whitespace)
+    let raw = cp as u32;
+    if raw < 0x80 {
+        return raw == 0x20 || raw.wrapping_sub(0x09) <= 4;
+    }
+    char::from_u32(raw).is_some_and(char::is_whitespace)
 }
 
 /// Test whether the Unicode codepoint `cp` is a decimal digit (0–9).
@@ -1741,7 +1848,7 @@ pub unsafe extern "C" fn hew_char_is_whitespace(cp: i32) -> bool {
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_is_digit(cp: i32) -> bool {
-    char::from_u32(cp as u32).is_some_and(|c| c.is_ascii_digit())
+    (cp as u32).wrapping_sub(u32::from(b'0')) <= 9
 }
 
 /// Test whether the Unicode codepoint `cp` is a Unicode letter (alphabetic).
@@ -1758,7 +1865,11 @@ pub unsafe extern "C" fn hew_char_is_digit(cp: i32) -> bool {
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_is_letter(cp: i32) -> bool {
-    char::from_u32(cp as u32).is_some_and(char::is_alphabetic)
+    let raw = cp as u32;
+    if raw < 0x80 {
+        return (raw | 0x20).wrapping_sub(u32::from(b'a')) <= 25;
+    }
+    char::from_u32(raw).is_some_and(char::is_alphabetic)
 }
 
 /// Test whether the Unicode codepoint `cp` is a Unicode letter or decimal digit.
@@ -1775,7 +1886,12 @@ pub unsafe extern "C" fn hew_char_is_letter(cp: i32) -> bool {
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_is_alphanumeric(cp: i32) -> bool {
-    char::from_u32(cp as u32).is_some_and(|c| c.is_alphabetic() || c.is_ascii_digit())
+    let raw = cp as u32;
+    if raw < 0x80 {
+        return (raw | 0x20).wrapping_sub(u32::from(b'a')) <= 25
+            || raw.wrapping_sub(u32::from(b'0')) <= 9;
+    }
+    char::from_u32(raw).is_some_and(|c| c.is_alphabetic() || c.is_ascii_digit())
 }
 
 /// Test whether the Unicode codepoint `cp` is Unicode punctuation.
@@ -1796,7 +1912,16 @@ pub unsafe extern "C" fn hew_char_is_alphanumeric(cp: i32) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_is_punctuation(cp: i32) -> bool {
     use finl_unicode::categories::CharacterCategories;
-    char::from_u32(cp as u32).is_some_and(CharacterCategories::is_punctuation)
+    let raw = cp as u32;
+    if raw < 0x80 {
+        let bit = if raw < 64 {
+            (ASCII_UNICODE_PUNCT_LO >> raw) & 1
+        } else {
+            (ASCII_UNICODE_PUNCT_HI >> (raw - 64)) & 1
+        };
+        return bit != 0;
+    }
+    char::from_u32(raw).is_some_and(CharacterCategories::is_punctuation)
 }
 
 /// Convert the Unicode codepoint `cp` to its uppercase equivalent.
@@ -1819,7 +1944,15 @@ pub unsafe extern "C" fn hew_char_is_punctuation(cp: i32) -> bool {
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_to_upper(cp: i32) -> i32 {
-    let Some(ch) = char::from_u32(cp as u32) else {
+    let raw = cp as u32;
+    if raw < 0x80 {
+        return if raw.wrapping_sub(u32::from(b'a')) <= 25 {
+            cp - 32
+        } else {
+            cp
+        };
+    }
+    let Some(ch) = char::from_u32(raw) else {
         return cp;
     };
     let mut mapping = ch.to_uppercase();
@@ -1845,7 +1978,15 @@ pub unsafe extern "C" fn hew_char_to_upper(cp: i32) -> i32 {
 )]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_to_lower(cp: i32) -> i32 {
-    let Some(ch) = char::from_u32(cp as u32) else {
+    let raw = cp as u32;
+    if raw < 0x80 {
+        return if raw.wrapping_sub(u32::from(b'A')) <= 25 {
+            cp + 32
+        } else {
+            cp
+        };
+    }
+    let Some(ch) = char::from_u32(raw) else {
         return cp;
     };
     let mut mapping = ch.to_lowercase();
@@ -1864,12 +2005,18 @@ pub extern "C" fn hew_char_is_ascii(cp: u32) -> bool {
 /// Test whether a Unicode scalar is a control character.
 #[no_mangle]
 pub extern "C" fn hew_char_is_control(cp: u32) -> bool {
+    if cp < 0x80 {
+        return cp <= 0x1f || cp == 0x7f;
+    }
     char::from_u32(cp).is_some_and(char::is_control)
 }
 
 /// Return the number of UTF-8 bytes encoding a Unicode scalar.
 #[no_mangle]
 pub extern "C" fn hew_char_len_utf8(cp: u32) -> i64 {
+    if cp < 0x80 {
+        return 1;
+    }
     char::from_u32(cp).map_or(0, |value| i64::try_from(value.len_utf8()).unwrap_or(0))
 }
 
@@ -1906,8 +2053,20 @@ pub extern "C" fn hew_char_from_u64(value: u64) -> i32 {
 ///
 /// # Safety
 /// `cp` is a Unicode scalar value.
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "negative cp reinterprets as a high u32 value that fails the ASCII check \
+              and falls through to hew_char_to_upper"
+)]
 #[no_mangle]
 pub unsafe extern "C" fn hew_char_to_title(cp: i32) -> i32 {
+    if (cp as u32) < 0x80 {
+        return if (cp as u32).wrapping_sub(u32::from(b'a')) <= 25 {
+            cp - 32
+        } else {
+            cp
+        };
+    }
     match cp {
         0x1c4..=0x1c6 => 0x1c5,
         0x1c7..=0x1c9 => 0x1c8,
@@ -3151,6 +3310,54 @@ mod tests {
     }
 
     #[test]
+    fn cursor_step_forward_and_back_cover_utf8_and_invalid_offsets() {
+        let sample = "aé中🙂z";
+        let hs = ManagedString::new(sample);
+        let expected: Vec<char> = sample.chars().collect();
+        // SAFETY: `hs` stays live throughout.
+        unsafe {
+            let mut forward = Vec::new();
+            let mut off = 0_i64;
+            let end = hew_string_byte_length(hs.as_ptr());
+            while off < end {
+                let step = hew_string_cursor_step(hs.as_ptr(), off);
+                assert!(step.next_byte > off);
+                forward.push(char::from_u32(step.scalar).unwrap());
+                off = step.next_byte;
+            }
+            assert_eq!(forward, expected);
+
+            let mut backward = Vec::new();
+            let mut back = end;
+            while back > 0 {
+                let step = hew_string_cursor_step_back(hs.as_ptr(), back);
+                assert!(step.next_byte >= 0 && step.next_byte < back);
+                backward.push(char::from_u32(step.scalar).unwrap());
+                back = step.next_byte;
+            }
+            backward.reverse();
+            assert_eq!(backward, expected);
+
+            // Invalid offsets and empty string return (0, -1).
+            for bad in [-1_i64, 2, 4, 5, 7, 8, 9, end, end + 1] {
+                let step = hew_string_cursor_step(hs.as_ptr(), bad);
+                assert_eq!((step.scalar, step.next_byte), (0, -1), "forward {bad}");
+            }
+            for bad in [-1_i64, 0, 2, 4, 5, 7, 8, 9, end + 1] {
+                let step = hew_string_cursor_step_back(hs.as_ptr(), bad);
+                assert_eq!((step.scalar, step.next_byte), (0, -1), "back {bad}");
+            }
+            assert_eq!(
+                (
+                    hew_string_cursor_step(core::ptr::null(), 0).next_byte,
+                    hew_string_cursor_step_back(core::ptr::null(), 0).next_byte,
+                ),
+                (-1, -1)
+            );
+        }
+    }
+
+    #[test]
     fn integer_append_checked_matches_core_fmt_across_bounds() {
         for n in [
             i64::MIN,
@@ -3223,6 +3430,149 @@ mod tests {
                 assert_eq!(status, 0);
                 assert_eq!(string_as_str(appended), format!("key-{n}"));
                 hew_string_drop(appended);
+            }
+        }
+    }
+
+    #[test]
+    fn push_checked_fast_paths_preserve_index_cow_and_budget() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+
+        let owner = ValueOwner::new(Some(256));
+        // SAFETY: handles are owned and released symmetrically.
+        unsafe {
+            with_value_owner(&Some(owner.clone()), || {
+                let mut status = -1;
+                // Null + ASCII -> immortal, zero bytes charged.
+                let mut s =
+                    hew_string_push_checked(core::ptr::null_mut(), 'a' as u32, &raw mut status);
+                assert_eq!(status, 0);
+                assert!(hew_cabi::string::string_is_immortal(s));
+                assert_eq!(owner.live_bytes(), 0);
+
+                // Second push detaches immortal into a 16-byte heap buffer.
+                s = hew_string_push_checked(s, 'b' as u32, &raw mut status);
+                assert_eq!(status, 0);
+                assert_eq!(owner.live_bytes(), 16);
+                let addr = s;
+
+                // Subsequent ASCII pushes stay in place with zero budget change.
+                for ch in "cdefghijkl".chars() {
+                    s = hew_string_push_checked(s, ch as u32, &raw mut status);
+                    assert_eq!(status, 0);
+                    assert_eq!(s, addr);
+                    assert_eq!(owner.live_bytes(), 16);
+                }
+                assert_eq!(string_as_str(s), "abcdefghijkl");
+
+                // Shared handle must copy on write and leave original intact.
+                let alias = hew_string_clone(s);
+                let layout = &crate::layout_intrinsics::hew_layout_val_string;
+                let mut cleanup = core::ptr::null_mut();
+                assert_eq!(
+                    crate::owned_value_budget::materialize::hew_budget_publish_value(
+                        layout,
+                        (&raw const alias).cast(),
+                        &raw mut cleanup,
+                    ),
+                    0
+                );
+                let detached = hew_string_push_checked(s, '!' as u32, &raw mut status);
+                assert_eq!(status, 0);
+                assert_ne!(detached, alias);
+                assert_eq!(string_as_str(alias), "abcdefghijkl");
+                assert_eq!(string_as_str(detached), "abcdefghijkl!");
+                hew_string_drop_managed(alias);
+
+                // ASCII -> non-ASCII transition reallocates with index table,
+                // then pushing past INDEX_STRIDE updates the index accurately.
+                let mut u = detached;
+                let mut expected = String::from("abcdefghijkl!");
+                u = hew_string_push_checked(u, 'é' as u32, &raw mut status);
+                assert_eq!(status, 0);
+                expected.push('é');
+                for i in 0..80 {
+                    let ch = if i % 5 == 0 { '🌍' } else { 'x' };
+                    u = hew_string_push_checked(u, ch as u32, &raw mut status);
+                    assert_eq!(status, 0);
+                    expected.push(ch);
+                }
+                assert_eq!(string_as_str(u), expected.as_str());
+                assert_eq!(string_scalar_len(u), expected.chars().count());
+                for (idx, ch) in expected.chars().enumerate() {
+                    assert_eq!(string_scalar_at(u, idx), Some(ch), "scalar {idx}");
+                }
+                hew_string_drop_managed(u);
+                assert_eq!(owner.live_bytes(), 0);
+            });
+        }
+    }
+
+    #[test]
+    fn char_ascii_fast_paths_match_unicode_and_multiscalar_cases() {
+        use finl_unicode::categories::CharacterCategories;
+
+        // SAFETY: char predicates and case converters accept any i32/u32.
+        unsafe {
+            for cp in 0..128_u32 {
+                let ch = char::from_u32(cp).unwrap();
+                let c = cp.cast_signed();
+                assert!(hew_char_is_ascii(cp));
+                assert_eq!(hew_char_is_digit(c), ch.is_ascii_digit(), "digit {cp}");
+                assert_eq!(hew_char_is_upper(c), ch.is_uppercase(), "upper {cp}");
+                assert_eq!(hew_char_is_lower(c), ch.is_lowercase(), "lower {cp}");
+                assert_eq!(hew_char_is_letter(c), ch.is_alphabetic(), "letter {cp}");
+                assert_eq!(
+                    hew_char_is_alphanumeric(c),
+                    ch.is_alphabetic() || ch.is_ascii_digit(),
+                    "alnum {cp}"
+                );
+                assert_eq!(hew_char_is_whitespace(c), ch.is_whitespace(), "ws {cp}");
+                assert_eq!(hew_char_is_control(cp), ch.is_control(), "ctrl {cp}");
+                assert_eq!(
+                    hew_char_is_punctuation(c),
+                    ch.is_punctuation(),
+                    "punct {cp} ({ch:?})"
+                );
+                assert_eq!(
+                    hew_char_to_upper(c),
+                    ch.to_ascii_uppercase() as i32,
+                    "to_upper {cp}"
+                );
+                assert_eq!(
+                    hew_char_to_lower(c),
+                    ch.to_ascii_lowercase() as i32,
+                    "to_lower {cp}"
+                );
+                assert_eq!(
+                    hew_char_to_title(c),
+                    ch.to_ascii_uppercase() as i32,
+                    "to_title {cp}"
+                );
+                assert_eq!(hew_char_len_utf8(cp), 1, "len_utf8 {cp}");
+            }
+
+            // Multi-scalar case mappings stay unchanged (same as before).
+            for ch in ['ß', 'İ', 'ﬀ', 'ﬃ', 'ŉ'] {
+                let c = ch as i32;
+                if ch == 'İ' {
+                    assert_eq!(hew_char_to_lower(c), c);
+                } else {
+                    assert_eq!(hew_char_to_upper(c), c);
+                }
+            }
+            // Invalid codepoints.
+            for bad in [-1_i32, 0xD800, 0x11_0000] {
+                assert!(!hew_char_is_upper(bad));
+                assert!(!hew_char_is_lower(bad));
+                assert!(!hew_char_is_digit(bad));
+                assert!(!hew_char_is_letter(bad));
+                assert!(!hew_char_is_alphanumeric(bad));
+                assert!(!hew_char_is_whitespace(bad));
+                assert!(!hew_char_is_punctuation(bad));
+                assert_eq!(hew_char_to_upper(bad), bad);
+                assert_eq!(hew_char_to_lower(bad), bad);
+                assert_eq!(hew_char_to_title(bad), bad);
             }
         }
     }

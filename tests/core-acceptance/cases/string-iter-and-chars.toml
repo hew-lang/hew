@@ -1,0 +1,12 @@
+[[case]]
+id = "string-iter-and-chars"
+intent = "Byte-offset string iteration (forward, reverse, interleaved, snapshot mutation/drop, break, early return), in-place string.push(char), and ASCII/Unicode char predicates and case mappings behave identically across targets."
+source = "cases/string-iter-and-chars.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "string iter and chars ok\n"
+exit = 0

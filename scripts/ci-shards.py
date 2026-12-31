@@ -23,6 +23,7 @@ from statistics import median
 WEIGHTS = Path(__file__).with_name("ci-shards.json")
 WASI = "hew-cli::wasi_run_e2e"
 LSP = "hew-cli::lsp_protocol"
+SUITE = "hew-cli::suite"
 # Each nextest runner spends about three minutes on setup.
 SHARD_SECONDS = 300
 MAX_SHARDS = 8
@@ -30,10 +31,13 @@ PASS = re.compile(r"PASS\s+\[\s*([\d.]+)s\] \( *\d+/\d+\) (\S+) (.+)")
 
 
 def unit(binary, test):
-    # The two large independent workloads can fan out. Other binaries
-    # stay together, in particular those sharing compiled fixtures.
+    # The two large independent workloads can fan out. Other binaries, and
+    # the files of the hew-cli suite, stay together: some share compiled
+    # fixtures.
     if binary in (WASI, LSP):
         return f"{binary} {test}"
+    if binary == SUITE:
+        return f"{binary} {test.partition('::')[0]}::"
     return binary
 
 
@@ -185,7 +189,9 @@ def filterset(assignment, shard):
         if index != shard:
             continue
         binary, _, test = key.partition(" ")
-        if test:
+        if test.endswith("::"):
+            by_binary[binary].append(f"test(/^{test}/)")
+        elif test:
             by_binary[binary].append(f"test(={test})")
         else:
             terms.append(f"binary_id(={binary})")

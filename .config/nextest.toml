@@ -42,7 +42,7 @@ test-group = "subprocess-intensive"
 # subprocess-intensive group so at most 8 run concurrently, preventing
 # compiler-process oversubscription that inflates compile times and causes
 # the eval hang-guard to fire spuriously.
-filter = "binary(eval_e2e) | binary(eval_prompt)"
+filter = "test(/^eval_e2e::/) | binary(eval_prompt)"
 test-group = "subprocess-intensive"
 
 [[profile.default.overrides]]
@@ -51,7 +51,7 @@ test-group = "subprocess-intensive"
 # + codegen + wasmtime execute); its native-O0/O2 sibling case does the same
 # without wasmtime. Both belong in the subprocess-intensive group alongside
 # eval_e2e so this binary cannot oversubscribe workspace-wide compiler/link work.
-filter = "binary(sort_complexity_e2e)"
+filter = "test(/^sort_complexity_e2e::/)"
 test-group = "subprocess-intensive"
 
 [[profile.default.overrides]]
@@ -63,7 +63,7 @@ test-group = "subprocess-intensive"
 # this one compiler subprocess so the deadline continues to mean "the ownership
 # oracle hung", not "the compiler was starved". The executable keeps strict
 # free_cstring abort and value assertions and carries no retry.
-filter = "binary(run_e2e) and test(/^run_actor_sent_string_not_double_freed$/)"
+filter = "test(=run_e2e::run_actor_sent_string_not_double_freed)"
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
@@ -75,7 +75,7 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 # Twenty-four processes hold hundreds of encrypted sessions between them.
 # Reserve the pool: competing work would only stretch every handshake.
-filter = "binary(cluster_scale_e2e)"
+filter = "test(/^cluster_scale_e2e::/)"
 threads-required = "num-test-threads"
 
 [profile.ci]
@@ -110,7 +110,7 @@ slow-timeout = { period = "300s", terminate-after = 3 }
 # Every test_runner_e2e case spawns the full hew binary to drive `hew test`.
 # Cap the concurrency the same way eval_e2e is capped so the suite does not
 # oversubscribe a 4-core hosted runner.
-filter = "binary(test_runner_e2e)"
+filter = "test(/^test_runner_e2e::/)"
 test-group = "subprocess-intensive"
 
 [[profile.ci.overrides]]
@@ -130,7 +130,7 @@ slow-timeout = { period = "120s", terminate-after = 4 }
 # Native FFI clang/ld linking is CI-cold-slow and load-variable, so serialize
 # this dedicated native-link binary. The `leaks(1)` probe has its own five-second
 # process-tree deadline; this modest outer budget now remains a final backstop.
-filter = "binary(ffi_link_e2e)"
+filter = "test(/^ffi_link_e2e::/)"
 test-group = "ffi-native-link"
 slow-timeout = { period = "60s", terminate-after = 3 }
 
@@ -139,7 +139,7 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 # both the default and single-worker pools. Keep those fixture builds in the
 # subprocess group so workspace-wide LLVM/link work cannot oversubscribe small
 # hosted runners.
-filter = "binary(await_e2e)"
+filter = "test(/^await_e2e::/)"
 test-group = "subprocess-intensive"
 slow-timeout = { period = "120s", terminate-after = 4 }
 
@@ -148,7 +148,7 @@ slow-timeout = { period = "120s", terminate-after = 4 }
 # link + subprocess execute).  Route them into the subprocess-intensive group
 # so at most 8 run concurrently, preventing compiler-process oversubscription
 # that inflates compile times and causes the eval hang-guard to fire spuriously.
-filter = "binary(eval_e2e) | binary(eval_prompt)"
+filter = "test(/^eval_e2e::/) | binary(eval_prompt)"
 test-group = "subprocess-intensive"
 
 [[profile.ci.overrides]]
@@ -156,7 +156,7 @@ test-group = "subprocess-intensive"
 # under `--target wasm32-wasi` (AOT compile + codegen + wasmtime execute).
 # Same medicine as eval_e2e on hosted runners: cap concurrency in the
 # subprocess-intensive group, change no coverage.
-filter = "binary(sort_complexity_e2e)"
+filter = "test(/^sort_complexity_e2e::/)"
 test-group = "subprocess-intensive"
 
 [[profile.ci.overrides]]
@@ -199,7 +199,7 @@ slow-timeout = { period = "30s", terminate-after = 3 }
 # case compiles the shared Hew fixture into the target directory and the rest
 # reuse it. Serialize the binary so the bounded two-minute compile and the
 # server readiness and client execution deadlines keep their headroom.
-filter = "binary(distributed_two_process_e2e)"
+filter = "test(/^distributed_two_process_e2e::/)"
 test-group = "real-timing"
 # The two-minute compile plus 30-second readiness and 40-second client bounds
 # fit inside this independent ceiling, which catches a test that ignores them.
@@ -210,7 +210,7 @@ slow-timeout = { period = "120s", terminate-after = 3 }
 # timing (a killed helper's jobs return when SWIM buries it). Serialize them
 # like the other two-process binary; the two-minute compile and 60-second run
 # bounds fit inside this ceiling.
-filter = "binary(work_share_e2e)"
+filter = "test(/^work_share_e2e::/)"
 test-group = "real-timing"
 slow-timeout = { period = "120s", terminate-after = 3 }
 
@@ -250,7 +250,7 @@ test-group = "real-timing"
 [[profile.ci.overrides]]
 # Twenty-four processes hold hundreds of encrypted sessions between them.
 # Reserve the pool: competing work would only stretch every handshake.
-filter = "binary(cluster_scale_e2e)"
+filter = "test(/^cluster_scale_e2e::/)"
 threads-required = "num-test-threads"
 # The four-minute compile and three two-minute view bounds fit inside this.
 slow-timeout = { period = "120s", terminate-after = 6 }

@@ -106,6 +106,26 @@ class Shards(unittest.TestCase):
                 json.loads(self.invoke("nextest-shards", inventory)), expected
             )
 
+    def test_files_of_the_cli_suite_stay_whole(self):
+        self.weights.write_text(json.dumps({"hew-cli::suite a::": 900}))
+        matched = {"ignored": False, "filter-match": {"status": "matches"}}
+        tests = {name: matched for name in ("a::x", "a::nested::y", "ab::x")}
+        inventory = self.root / "inventory"
+        inventory.write_text(
+            json.dumps({"rust-suites": {"hew-cli::suite": {"testcases": tests}}})
+        )
+        filters = [
+            self.invoke("nextest", str(shard), inventory, "--shards", "2")
+            for shard in (1, 2)
+        ]
+        self.assertCountEqual(
+            filters,
+            [
+                "(binary_id(=hew-cli::suite) & (test(/^a::/)))",
+                "(binary_id(=hew-cli::suite) & (test(/^ab::/)))",
+            ],
+        )
+
     def test_part_of_a_binary_costs_that_part(self):
         self.weights.write_text(json.dumps({"slow": 12000}))
         matched = {"ignored": False, "filter-match": {"status": "matches"}}

@@ -349,9 +349,9 @@ if corpus_selected cli-e2e; then
             | binary(dwarf_debugger_locals_e2e) | binary(debugger_stepping_e2e)
             | binary(debugger_helper_e2e)
             | binary(live_reload)
-            | test(=static_node_images_only_link_selected_drivers)
-            | test(=only_a_debug_run_carries_debug_information)
-            | test(=generation_tracks_package_inputs_and_preserves_checked_output)
+            | test(=build_args_e2e::static_node_images_only_link_selected_drivers)
+            | test(=run_e2e::only_a_debug_run_carries_debug_information)
+            | test(=generate_e2e::generation_tracks_package_inputs_and_preserves_checked_output)
         )'
     fold_profiles cli-e2e
 fi

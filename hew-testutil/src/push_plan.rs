@@ -174,7 +174,7 @@ mod tests {
     fn clippy_covers_the_workspace_crates_whose_code_changed() {
         let changed = plan(&[
             "hew-types/src/lib.rs",
-            "hew-cli/tests/await_e2e.rs",
+            "hew-cli/tests/suite/await_e2e.rs",
             "hew-cli/tests/fixtures/a.hew",
             "hew-runtime/fuzz/tests/seeds.rs",
             "docs/diagrams.md",

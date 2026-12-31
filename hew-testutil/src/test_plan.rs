@@ -91,7 +91,7 @@ enum Tests {
     Owner,
     /// [`Tests::Owner`] without these filtersets. Hew sources count as part of
     /// the type checker, the first crate whose tests read them.
-    OwnerExcept(&'static [&'static str]),
+    OwnerExcept(&'static [Group]),
     /// A nextest filterset.
     Filter(&'static str),
 }
@@ -122,25 +122,43 @@ const PLANNER: Tests = Tests::Filter("package(hew-testutil)");
 /// Crates that build from the lists of runtime exports.
 const EXPORT_READERS: Tests = Tests::Filter("package(hew-types) | package(hew-mir)");
 
+/// Tests that a change can leave out together.
+#[derive(Clone, Copy)]
+struct Group {
+    /// A filterset of whole test programs.
+    programs: &'static str,
+    /// Pattern for the files of `hew-cli/tests/suite/`, which are modules of
+    /// one program.
+    modules: Option<&'static str>,
+}
+
 /// Tests of the commands and the editor support around the compiler. They link
 /// the runtime, but do not depend on how it behaves.
-const TOOLS: &str = "package(hew-lsp) | package(hew-pkg) \
-     | package(hew-cli) & (kind(lib) | kind(bin) | binary(lsp_protocol) | binary(~eval) \
-     | binary(~pkg) | binary(cli_contract_e2e))";
+const TOOLS: Group = Group {
+    programs: "package(hew-lsp) | package(hew-pkg) \
+     | package(hew-cli) & (kind(lib) | kind(bin) | binary(lsp_protocol) | binary(eval_prompt))",
+    modules: Some("eval_e2e|eval_lines|pkg_\\w+|cli_contract_e2e"),
+};
 /// Long-running programs that test the runtime's transports, reloads and
 /// shutdown. A compiler change reaches them through the acceptance programs.
-const SERVICES: &str = "package(hew-live) \
-     | package(hew-cli) & (binary(distributed_two_process_e2e) | binary(cluster_scale_e2e) \
-     | binary(work_share_e2e) | binary(transport_reads) | binary(server_end_e2e) \
-     | binary(shutdown_drain_e2e) | binary(closed_worker) | binary(native_tcp_e2e) \
-     | binary(stdin_wait_e2e) | binary(live_reload) | binary(watch_saves) \
-     | binary(wasi_run_e2e))";
+const SERVICES: Group = Group {
+    programs: "package(hew-live) | binary(live_reload) | binary(wasi_run_e2e)",
+    modules: Some(
+        "distributed_two_process_e2e|cluster_scale_e2e|work_share_e2e|transport_reads\
+     |server_end_e2e|shutdown_drain_e2e|closed_worker|native_tcp_e2e|stdin_wait_e2e|watch_saves",
+    ),
+};
 /// Tests of what the compiler accepts, reports and lowers to.
-const COMPILER_STAGES: &str = "package(hew-types) | package(hew-hir) | package(hew-sir) \
-     | package(hew-mir) | package(hew-compile) | package(hew-analysis) \
-     | binary(error_pages_e2e)";
+const COMPILER_STAGES: Group = Group {
+    programs: "package(hew-types) | package(hew-hir) | package(hew-sir) \
+     | package(hew-mir) | package(hew-compile) | package(hew-analysis)",
+    modules: Some("error_pages_e2e"),
+};
 /// Checks every refused program twice, about twelve minutes of machine time.
-const REPEATS: &str = "binary(diagnostic_determinism)";
+const REPEATS: Group = Group {
+    programs: "binary(diagnostic_determinism)",
+    modules: None,
+};
 
 const COMPILER_TESTS: Tests = Tests::OwnerExcept(&[SERVICES, REPEATS]);
 const PROGRAM_TESTS: Tests = Tests::OwnerExcept(&[REPEATS]);
@@ -366,12 +384,29 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/release", &[], Tests::None),
 ];
 
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Selection {
+    /// A filterset of whole test programs.
+    programs: String,
+    /// The rest of the filterset, which chooses among their tests.
+    tests: String,
+}
+
+impl From<String> for Selection {
+    fn from(programs: String) -> Self {
+        Self {
+            programs,
+            tests: String::new(),
+        }
+    }
+}
+
 /// The tests to run for one change.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     full: bool,
     lanes: BTreeSet<Lane>,
-    filters: BTreeSet<String>,
+    filters: BTreeSet<Selection>,
     /// The shards that run the changed acceptance cases under WASI.
     wasi_shards: BTreeSet<usize>,
     /// Paths that selected the full plan because no rule names them.
@@ -423,7 +458,8 @@ impl Plan {
     fn add(&mut self, path: &str) {
         if path.ends_with("/Cargo.toml") {
             // Holds the check that build scripts share the CLI's crates.
-            self.filters.insert("package(hew-testutil)".to_owned());
+            self.filters
+                .insert("package(hew-testutil)".to_owned().into());
         }
         // The browser integration tests need both the runtime and a native CLI.
         if path.starts_with("hew-browser-compiler/tests/") {
@@ -436,18 +472,36 @@ impl Plan {
         {
             self.wasi_shards.insert(shard);
         }
+        // `tests/suite.rs` only declares the files of `tests/suite/`, and one
+        // of those files selects its own tests.
+        if let Some((package, file)) = path
+            .split_once("/tests/suite")
+            .filter(|(_, file)| *file == ".rs" || file.starts_with('/'))
+        {
+            self.filters.insert(Selection {
+                programs: "package(hew-testutil)".to_owned(),
+                tests: " & test(every_file_of_a_test_group_is_declared)".to_owned(),
+            });
+            if let Some(module) = file.strip_prefix('/').and_then(|f| f.strip_suffix(".rs")) {
+                self.filters.insert(Selection {
+                    programs: format!("binary_id({package}::suite)"),
+                    tests: format!(" & test(/^{module}::/)"),
+                });
+            }
+            return;
+        }
         // Changing one integration test file selects that binary alone.
         if let Some((package, binary)) = integration_test(path) {
             if package != "hew-wasm" {
                 self.filters
-                    .insert(format!("binary_id({package}::{binary})"));
+                    .insert(format!("binary_id({package}::{binary})").into());
                 return;
             }
         }
         // Fixtures and helpers beside a crate's tests serve that crate.
         if let Some((package, _)) = path.split_once("/tests/") {
             if package.starts_with("hew-") && !package.contains('/') && package != "hew-wasm" {
-                self.filters.insert(format!("package({package})"));
+                self.filters.insert(format!("package({package})").into());
                 return;
             }
         }
@@ -457,7 +511,7 @@ impl Plan {
                 || module.starts_with("tests/")
                 || module.rsplit('/').next() == Some("tests.rs");
             if test_module && !package.contains('/') && package != "hew-wasm" {
-                self.filters.insert(format!("package({package})"));
+                self.filters.insert(format!("package({package})").into());
                 return;
             }
         }
@@ -472,15 +526,25 @@ impl Plan {
         match rule.tests {
             Tests::None => {}
             Tests::Owner => {
-                self.filters.insert(format!("rdeps({})", owner(path)));
+                self.filters
+                    .insert(format!("rdeps({})", owner(path)).into());
             }
             Tests::OwnerExcept(groups) => {
-                let without = groups.join(" | ");
-                self.filters
-                    .insert(format!("rdeps({}) - ({without})", owner(path)));
+                let programs: Vec<_> = groups.iter().map(|group| group.programs).collect();
+                let modules: Vec<_> = groups.iter().filter_map(|group| group.modules).collect();
+                let tests = if modules.is_empty() {
+                    String::new()
+                } else {
+                    let modules = modules.join("|");
+                    format!(" - (binary_id(hew-cli::suite) & test(/^({modules})::/))")
+                };
+                self.filters.insert(Selection {
+                    programs: format!("rdeps({}) - ({})", owner(path), programs.join(" | ")),
+                    tests,
+                });
             }
             Tests::Filter(filter) => {
-                self.filters.insert(filter.to_owned());
+                self.filters.insert(filter.to_owned().into());
             }
         }
     }
@@ -528,7 +592,7 @@ impl Plan {
         let level = if backend { "0" } else { "[02]" };
         let mut tests = format!(
             "({}) - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o{level}/)",
-            self.selected()
+            self.selected(|filter| format!("({}{})", filter.programs, filter.tests))
         );
         for shard in &self.wasi_shards {
             let _ = write!(tests, " | test(=wasi_manifest_shard_{shard}::o2)");
@@ -536,8 +600,8 @@ impl Plan {
         Some(tests)
     }
 
-    fn selected(&self) -> String {
-        let filters: Vec<_> = self.filters.iter().map(|f| format!("({f})")).collect();
+    fn selected(&self, filter: impl Fn(&Selection) -> String) -> String {
+        let filters: Vec<_> = self.filters.iter().map(filter).collect();
         filters.join(" | ")
     }
 
@@ -552,7 +616,7 @@ impl Plan {
         } else if self.filters.is_empty() {
             "none()".to_owned()
         } else {
-            self.selected()
+            self.selected(|filter| format!("({})", filter.programs))
         };
         if self.runs(WasmHost) || !self.wasi_shards.is_empty() {
             programs.push_str(" | binary_id(hew-cli::wasi_run_e2e)");
@@ -739,12 +803,12 @@ mod tests {
             "hew-sir/src/lower.rs",
             "std/string.hew",
         ] {
-            assert!(!tests(path).contains(TOOLS), "{path}");
+            assert!(!tests(path).contains(TOOLS.programs), "{path}");
         }
         assert!(tests("hew-sir/src/lower.rs").contains("(rdeps(hew-sir) - ("));
         assert!(tests("std/string.hew").contains("(rdeps(hew-types) - ("));
         let runtime = tests("hew-runtime/src/actor.rs");
-        assert!(runtime.contains(TOOLS) && !runtime.contains(SERVICES));
+        assert!(runtime.contains(TOOLS.programs) && !runtime.contains(SERVICES.programs));
         assert!(tests("hew-cli/src/main.rs").starts_with("((rdeps(hew-cli)))"));
         assert!(tests("hew-lsp/src/server.rs").contains("package(hew-lsp)"));
     }
@@ -763,8 +827,8 @@ mod tests {
     #[test]
     fn the_archive_holds_every_selected_program() {
         assert_eq!(
-            Plan::for_paths(["hew-cli/tests/await_e2e.rs"]).archive(),
-            "((binary_id(hew-cli::await_e2e))) - (package(hew-wasm) - kind(lib))"
+            Plan::for_paths(["hew-cli/tests/live_reload.rs"]).archive(),
+            "((binary_id(hew-cli::live_reload))) - (package(hew-wasm) - kind(lib))"
         );
         assert_eq!(
             Plan::for_paths(["hew-wasm-host/index.js"]).archive(),
@@ -879,13 +943,21 @@ mod tests {
     }
 
     #[test]
-    fn a_test_file_selects_only_its_binary() {
-        let plan = Plan::for_paths(["hew-cli/tests/await_e2e.rs"]);
+    fn a_test_file_selects_only_its_tests() {
+        let plan = Plan::for_paths(["hew-cli/tests/live_reload.rs"]);
         assert!(Lane::ALL.iter().all(|&lane| !plan.runs(lane)));
         assert!(plan
             .nextest()
             .unwrap()
-            .starts_with("((binary_id(hew-cli::await_e2e)))"));
+            .starts_with("((binary_id(hew-cli::live_reload)))"));
+        let plan = Plan::for_paths(["hew-cli/tests/suite/await_e2e.rs", "hew-cli/tests/suite.rs"]);
+        assert!(Lane::ALL.iter().all(|&lane| !plan.runs(lane)));
+        assert!(plan.nextest().unwrap().starts_with(
+            "((binary_id(hew-cli::suite) & test(/^await_e2e::/)) | (package(hew-testutil) & "
+        ));
+        assert!(plan
+            .archive()
+            .starts_with("((binary_id(hew-cli::suite)) | "));
     }
 
     #[test]

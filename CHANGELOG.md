@@ -79,9 +79,6 @@
   before it was tried, a read or write could time out although its socket had
   become ready in time, and closing a sink with nothing left to send could end
   the program with `TCP I/O timeout`.
-- An actor with `#[max_heap]` that moves a stream it reads, as `lines()` does,
-  no longer aborts when another worker sends into that stream at the same
-  moment.
 - On Windows, `irm https://hew.sh/install.ps1 | iex` no longer closes the
   PowerShell window when Hew is up to date or the install fails, and no longer
   leaves strict mode and `$ErrorActionPreference = "Stop"` on in the session.

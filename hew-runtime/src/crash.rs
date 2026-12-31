@@ -294,7 +294,8 @@ pub(crate) fn record_role_crash(record: &FailureRecord) {
 }
 
 /// Say why the process exits with status 1, once, when unrecovered actor
-/// crashes decided it.
+/// crashes decided it. A process that ends by SIGINT has no status to explain,
+/// so its line only counts them.
 pub(crate) fn report_unrecovered_exit() {
     static REPORTED: AtomicBool = AtomicBool::new(false);
     let count = crate::exit_status::unrecovered_crashes();
@@ -302,9 +303,14 @@ pub(crate) fn report_unrecovered_exit() {
         return;
     }
     let noun = if count == 1 { "crash" } else { "crashes" };
+    #[cfg(not(target_arch = "wasm32"))]
+    let interrupted = crate::shutdown_signal::ends_by_interrupt();
+    #[cfg(target_arch = "wasm32")]
+    let interrupted = false;
+    let exiting = if interrupted { "" } else { "exiting 1: " };
     crate::output::write(
         crate::output::Stream::Err,
-        format!("hew: exiting 1: {count} unrecovered actor {noun}\n").as_bytes(),
+        format!("hew: {exiting}{count} unrecovered actor {noun}\n").as_bytes(),
     );
 }
 

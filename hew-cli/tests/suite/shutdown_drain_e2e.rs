@@ -450,6 +450,48 @@ fn signals_and_deadlines_while_a_worker_holds_the_program_open() {
     assert_eq!(stdout, ["STARTED"]);
 }
 
+/// A crash that nobody recovers decides the status of a stopped program. After
+/// SIGINT the signal ends it, so its last line names no status.
+#[test]
+fn a_crash_before_a_signal_is_reported_as_the_program_ends() {
+    require_codegen();
+    let dir = support::tempdir();
+    let binary = compile_fixture(
+        r#"
+actor Worker {
+    receive fn fail() { panic("bad order"); }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let _ = worker.fail();
+    println("WAITING");
+    sleep(60s);
+}
+"#,
+        dir.path(),
+        0,
+    );
+    for request in [libc::SIGTERM, libc::SIGINT] {
+        let fixture = spawn_fixture(&binary);
+        wait_for_line(&fixture.lines, "WAITING");
+        signal(&fixture, request);
+        let (status, _stdout, stderr) = finish_fixture(fixture);
+        let last = stderr.lines().last();
+        if request == libc::SIGINT {
+            assert_eq!(status.signal(), Some(libc::SIGINT), "{status}: {stderr}");
+            assert_eq!(last, Some("hew: 1 unrecovered actor crash"), "{stderr}");
+        } else {
+            assert_eq!(status.code(), Some(1), "{status}: {stderr}");
+            assert_eq!(
+                last,
+                Some("hew: exiting 1: 1 unrecovered actor crash"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
 /// The deadline cuts `main` with the actors: a parked `main` is cancelled,
 /// runs its cleanup and is reported first, uncounted.
 #[test]

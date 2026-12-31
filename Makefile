@@ -2071,7 +2071,9 @@ miri: ## Test: the curated Rust runtime Miri allowlist
 # ── Lint ────────────────────────────────────────────────────────────────────
 
 .SECONDEXPANSION:
-CLIPPY_ARGS ?= --workspace
+# The feature adds the machine proofs' code, which otherwise only the nightly
+# compiles.
+CLIPPY_ARGS ?= --workspace --features hew-types/verify-machines
 
 lint: lint-rust lint-source hew-fmt-check ## Check: run Rust lint, source contracts and Hew formatting
 

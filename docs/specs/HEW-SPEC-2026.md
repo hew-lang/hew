@@ -8437,7 +8437,9 @@ the process exit status.
 faults of actors went unrecovered, a native run writes a last line to stderr,
 `hew: exiting 1: 2 unrecovered actor crashes`, with their number. It counts
 each fault this section calls unrecovered once, however it came to be: no
-supervisor, a spent budget, a restart that was cut, or a stop hook.
+supervisor, a spent budget, a restart that was cut, or a stop hook. A process
+that ends by SIGINT has no status to explain, so its line leaves the status
+out: `hew: 2 unrecovered actor crashes`.
 
 **A failure names the actor it ends.** When a fault ends an incarnation as
 `Crashed` (§5.10.1), the failure line is followed by a line that names that

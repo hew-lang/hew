@@ -162,7 +162,7 @@ fn enrol_observe_nodes(directory: &Path, nodes: &[(&str, &Path, &str)]) {
         let identity =
             hew_runtime::node_signer::NodeSigner::load_or_create(key).expect("load identity");
         assert_eq!(
-            &hew_runtime::peer_binding::hex_lower(&identity.public()),
+            &hew_runtime::peer_binding::hex_lower(identity.public().as_bytes()),
             expected
         );
         let credential = identity.public();

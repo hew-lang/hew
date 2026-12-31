@@ -565,11 +565,14 @@ fn main() {
         .trim()
         .strip_prefix("peer-auth ok id=")
         .expect("identity_key round-trip line");
-    assert_eq!(id_hex, hew_runtime::peer_binding::hex_lower(&credential));
+    assert_eq!(
+        id_hex,
+        hew_runtime::peer_binding::hex_lower(credential.as_bytes())
+    );
     let keyfile = dir.path().join("node.key");
     let first = std::fs::read(&keyfile).expect("Node.start must persist a keyfile");
     assert!(
-        first.starts_with(b"HEW-ND01"),
+        first.starts_with(b"HEW-ND02"),
         "keyfile must carry the signer magic"
     );
 

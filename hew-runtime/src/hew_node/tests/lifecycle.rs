@@ -327,7 +327,10 @@ fn node_start_rejects_conflicting_snapshot_route_slot_before_listen() {
     let mut config = PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(42);
     config
-        .pin_peer(43, PeerCredential::Signer([0xAB; 32]))
+        .pin_peer(
+            43,
+            PeerCredential::Signer(crate::node_signer::test_public(0xAB)),
+        )
         .expect("distinct peer pin");
     let snapshot = config.snapshot();
     // SAFETY: node is STOPPED; installing a snapshot is valid.
@@ -372,7 +375,10 @@ fn node_start_adopts_snapshot_route_slot_when_created_with_zero() {
     let mut config = PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(4242);
     config
-        .pin_peer(4243, PeerCredential::Signer([0xCD; 32]))
+        .pin_peer(
+            4243,
+            PeerCredential::Signer(crate::node_signer::test_public(0xCD)),
+        )
         .expect("distinct peer pin");
     let snapshot = config.snapshot();
     // SAFETY: node STOPPED.
@@ -406,7 +412,10 @@ fn node_start_rejects_malformed_snapshot() {
     let mut config = PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(7);
     config
-        .pin_peer(7, PeerCredential::Signer([0x11; 32]))
+        .pin_peer(
+            7,
+            PeerCredential::Signer(crate::node_signer::test_public(0x11)),
+        )
         .expect("distinct peer pin");
     let snapshot = config.snapshot();
     // SAFETY: node STOPPED.

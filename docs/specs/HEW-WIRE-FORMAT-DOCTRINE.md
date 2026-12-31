@@ -47,11 +47,11 @@ validation. The remaining Rust-native frame codecs live in
   `version`, `frame_type`, exact target/source `Location` values, `message`,
   `payload` (the user-level serialised body, as `bstr`), `request_id` and
   the optional remaining ask budget `budget_ns`.
-- A `Location` carries a 16-byte `NodeId` derived from the Ed25519 signing
-  key, a tagged non-zero exact actor serial or full-width canonical role
+- A `Location` carries a 16-byte `NodeId` derived from the node's public
+  signing key, a tagged non-zero exact actor serial or full-width canonical role
   token, and a non-zero session incarnation. Receiver-local route slots
   do not enter the frame.
-- `version` is fixed at `15`. Decoders **must** reject unknown
+- `version` is fixed at `16`. Decoders **must** reject unknown
   versions with `UnknownVersion`; they must not best-effort parse a frame
   whose version they do not recognise.
 
@@ -61,7 +61,7 @@ CDDL integer keys are mirrored as field-doc comments on each Rust mirror field.
 
 ### Handler identity and reply status
 
-Wire version 15 carries a service-request map in envelope key 5. Its key 1 is
+Wire version 16 carries a service-request map in envelope key 5. Its key 1 is
 the canonical dotted handler declaration (`package.module.Actor.handler`);
 keys 2 and 3 carry the recipient-bound export grant and request kind. Calls
 wait for capacity (0) or reject (1). Mailbox submissions apply the declared
@@ -91,7 +91,7 @@ refused with a typed error (language spec §7.2).
 
 Replies use key 5 status `0` for success, `1` for failure after admission or
 unknown admission, and `3` for definitely not admitted, with no target or source
-and a positive request ID. The [version 15 handshake](HEW-DIST-SPEC.md#4-protocol-version-15-handshake)
+and a positive request ID. The [version 16 handshake](HEW-DIST-SPEC.md#4-protocol-version-16-handshake)
 binds each node's signing proof to its TLS connection. Envelope decoders
 reject other versions before dispatch. Communicating peers must upgrade
 together.

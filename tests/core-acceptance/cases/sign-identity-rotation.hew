@@ -4,22 +4,17 @@ import std.fs;
 
 import std.os;
 
-// Identity keys persist as seed or expanded material; loading picks the
-// constructor by length and rotation commits the new seed atomically.
-fn load_identity(path: string) -> sign.SigningKey fails string {
+// Identity keys persist as their secret bytes; the configured algorithm says
+// how to read them and rotation commits the new secret atomically.
+fn load_identity(path: string, algorithm: sign.Algorithm) -> sign.SigningKey fails string {
     let material = fs.read_bytes(path).map_err(|e: fs.IoError| f"{e}")?;
-    let key = match material.len() {
-        32 => sign.from_seed(material),
-        64 => sign.from_expanded(material),
-        _ => sign.from_pkcs8(material),
-    };
-    key.map_err(|e: sign.KeyError| f"identity {material.len()} bytes: {e}")?
+    sign.from_secret(material, algorithm).map_err(|e: sign.KeyError| f"identity {material.len()} bytes: {e}")?
 }
 
-fn rotate(path: string) -> Result<sign.SigningKey, string> {
-    let seed = sign.generate_seed();
-    match fs.write_atomic(path, seed) {
-        .Ok(()) => sign.from_seed(seed).map_err(|e: sign.KeyError| f"{e}"),
+fn rotate(path: string, algorithm: sign.Algorithm) -> Result<sign.SigningKey, string> {
+    let key = sign.generate(algorithm);
+    match fs.write_atomic(path, key.secret()) {
+        .Ok(()) => .Ok(key),
         .Err(fs.CommitError.NotCommitted(e)) => .Err(f"kept the previous identity: {e}"),
         .Err(fs.CommitError.Uncertain(e)) => .Err(f"new identity visible, durability unknown: {e}"),
         .Err(_) => .Err("unexpected commit failure"),
@@ -28,18 +23,20 @@ fn rotate(path: string) -> Result<sign.SigningKey, string> {
 
 fn main() {
     let path = f"{os.temp_dir()}/hew-identity-{os.pid()}.key";
-    let rotated = rotate(path).expect("rotate");
-    let loaded = load_identity(path).expect("load seed");
     let message = "hello".to_bytes();
-    println(f"seed identity verifies: {sign.verify(message, loaded.sign(message), rotated.public_key())}");
-    fs.write_atomic(path, loaded.expanded()).expect("store expanded");
-    let expanded = load_identity(path).expect("load expanded");
-    println(f"expanded signs identically: {expanded.sign(message) == rotated.sign(message)}");
-    fs.write_bytes(path, "garbage".to_bytes()).expect("corrupt");
-    match load_identity(path) {
-        .Ok(_) => println("garbage loaded"),
-        .Err(reason) => println(reason),
+    for name in ["ml-dsa-65+ed25519", "ed25519"] {
+        let algorithm = sign.Algorithm.from_name(name).expect("algorithm");
+        let rotated = rotate(path, algorithm).expect("rotate");
+        let loaded = load_identity(path, algorithm).expect("load");
+        println(f"{name} identity verifies: {rotated.public_key().verify(message, loaded.sign(message))}");
     }
-    println(f"{rotate(f"{os.temp_dir()}/hew-identity-missing-{os.pid()}/key").is_err()}");
+    for _ in 0..2 {
+        match load_identity(path, .MlDsa65Ed25519) {
+            .Ok(_) => println("wrong identity loaded"),
+            .Err(reason) => println(reason),
+        }
+        fs.write_bytes(path, "garbage".to_bytes()).expect("corrupt");
+    }
+    println(f"{rotate(f"{os.temp_dir()}/hew-identity-missing-{os.pid()}/key", .Ed25519).is_err()}");
     fs.delete(path).expect("clean up");
 }

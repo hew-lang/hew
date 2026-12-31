@@ -7,11 +7,16 @@ use support::{describe_output, repo_root, require_codegen, require_wasi_runner, 
 const CRYPTO_E2E_SOURCE: &str = r#"import std.crypto.hash;
 import std.crypto.encrypt;
 import std.crypto.sign;
+import std.encoding.base64;
 import std.encoding.hex;
 import std.random;
 
 fn h(text: string) -> bytes {
     hex.decode(text).expect("valid hex")
+}
+
+fn b64(text: string) -> bytes {
+    base64.decode(text).expect("valid base64")
 }
 
 fn aes_key() -> bytes {
@@ -114,21 +119,18 @@ fn main() {
         .Err(other) => panic(f"expected InvalidKey, got {other}"),
     }
 
-    // 3. std.crypto.sign: Ed25519 generate_seed / from_seed / from_expanded / from_pkcs8 / sign / verify
+    // 3. std.crypto.sign with Ed25519: from_secret / from_pkcs8 / generate / sign / verify
     let rfc_seed = h("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
     let rfc_pub = h("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
     let rfc_sig = h("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00");
-    let rfc_key = sign.from_seed(rfc_seed).expect("RFC 8032 seed");
-    assert(rfc_key.public_key() == rfc_pub);
+    let rfc_key = sign.from_secret(rfc_seed, .Ed25519).expect("RFC 8032 seed");
+    assert(rfc_key.public_key().to_bytes() == rfc_pub);
+    let rfc_sender = sign.public_key(rfc_pub, .Ed25519).expect("RFC 8032 public key");
     let sig = rfc_key.sign(h("72"));
     assert(sig == rfc_sig);
-    assert(sign.verify(h("72"), sig, rfc_pub));
-    assert(!sign.verify("other".to_bytes(), sig, rfc_pub));
+    assert(rfc_sender.verify(h("72"), sig));
+    assert(!rfc_sender.verify("other".to_bytes(), sig));
 
-    let expanded_key = sign.from_expanded(rfc_key.expanded()).expect("expanded key");
-    assert(expanded_key.public_key() == rfc_pub);
-    assert(expanded_key.sign("hello".to_bytes()) == rfc_key.sign("hello".to_bytes()));
-    expanded_key.close();
     rfc_key.close();
 
     // PKCS#8 v1 & v2 (RFC 8410 §10.3)
@@ -136,12 +138,12 @@ fn main() {
     let pkcs8_v2 = h("3072020101300506032b657004220420d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842a01f301d060a2a864886f70d01090914310f0c0d437572646c652043686169727381210019bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1");
     let v1_key = sign.from_pkcs8(pkcs8_v1).expect("PKCS#8 v1");
     let v2_key = sign.from_pkcs8(pkcs8_v2).expect("PKCS#8 v2");
-    assert(v1_key.public_key() == v2_key.public_key());
-    let fresh_key = sign.from_seed(sign.generate_seed()).expect("generated seed");
+    assert(v1_key.public_key().to_bytes() == v2_key.public_key().to_bytes());
+    let fresh_key = sign.generate(.Ed25519);
     let fresh_msg = "wasi crypto roundtrip".to_bytes();
     let fresh_sig = fresh_key.sign(fresh_msg);
-    assert(sign.verify(fresh_msg, fresh_sig, fresh_key.public_key()));
-    assert(!sign.verify(fresh_msg, fresh_sig, v1_key.public_key()));
+    assert(fresh_key.public_key().verify(fresh_msg, fresh_sig));
+    assert(!v1_key.public_key().verify(fresh_msg, fresh_sig));
 
     // Non-canonical S rejection (S + L)
     let order = h("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
@@ -155,27 +157,64 @@ fn main() {
         non_canonical.push((sum % 256) as u8);
         carry = sum / 256;
     }
-    assert(!sign.verify(h("72"), non_canonical, rfc_pub));
+    assert(!rfc_sender.verify(h("72"), non_canonical));
 
-    // Small-order identity point rejection (A = O, R = O, S = 0)
+    // Small-order identity point rejection
     var identity = bytes.new();
     identity.push(1);
     for _ in 1..32 {
         identity.push(0);
     }
-    var forged = bytes.new();
-    forged.append(identity);
-    for _ in 0..32 {
-        forged.push(0);
-    }
-    assert(!sign.verify("hew".to_bytes(), forged, identity));
+    assert(sign.public_key(identity, .Ed25519).is_err());
 
     fresh_key.close();
     v1_key.close();
     v2_key.close();
+
+    // 4. std.crypto.sign: the RFC 10073 vector, then a round trip
+    let composite_secret = b64("@SECRET@");
+    let composite_public = b64("@PUBLIC@");
+    let composite_message = b64("@MESSAGE@");
+    let composite_signature = b64("@SIGNATURE@");
+    let composite_key = sign.from_secret(composite_secret).expect("composite secret");
+    assert(composite_key.public_key().to_bytes() == composite_public);
+    let composite_document = sign.from_pkcs8(b64("@PKCS8@")).expect("composite PKCS#8");
+    assert(composite_document.secret() == composite_secret);
+    let composite_sender = sign.public_key(composite_public).expect("composite public key");
+    assert(composite_sender.verify(composite_message, composite_signature));
+    assert(composite_sender.verify("hew".to_bytes(), composite_key.sign("hew".to_bytes())));
+    assert(!composite_sender.verify("hex".to_bytes(), composite_key.sign("hew".to_bytes())));
+    for flipped in [0, 3308, 3309, 3372] {
+        var damaged = composite_signature;
+        damaged[flipped] = damaged[flipped] ^ 1;
+        assert(!composite_sender.verify(composite_message, damaged));
+    }
+    let new_key = sign.generate();
+    assert(!new_key.public_key().verify("hew".to_bytes(), composite_key.sign("hew".to_bytes())));
+    assert(new_key.public_key().verify("hew".to_bytes(), new_key.sign("hew".to_bytes())));
     println("wasi crypto parity ok");
 }
 "#;
+
+/// Fill the program's placeholders from the published RFC 10073 vector, whose
+/// fields are base64.
+fn with_rfc10073_vector(source: &str) -> String {
+    let vector: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../hew-signature/tests/data/rfc10073.json"
+    ))
+    .expect("vector JSON");
+    [
+        ("@SECRET@", "sk"),
+        ("@PUBLIC@", "pk"),
+        ("@PKCS8@", "skPkcs8"),
+        ("@MESSAGE@", "m"),
+        ("@SIGNATURE@", "s"),
+    ]
+    .iter()
+    .fold(source.to_owned(), |source, (placeholder, field)| {
+        source.replace(placeholder, vector[field].as_str().expect("vector field"))
+    })
+}
 
 #[test]
 fn crypto_hash_encrypt_sign_run_on_native_and_wasi() {
@@ -184,7 +223,8 @@ fn crypto_hash_encrypt_sign_run_on_native_and_wasi() {
 
     let dir = support::tempdir();
     let source = dir.path().join("crypto_parity.hew");
-    fs::write(&source, CRYPTO_E2E_SOURCE).expect("write crypto parity source");
+    fs::write(&source, with_rfc10073_vector(CRYPTO_E2E_SOURCE))
+        .expect("write crypto parity source");
     let source_str = source.to_str().expect("source path must be UTF-8");
 
     // Verify `hew run` directly on both native and wasm32-wasi.

@@ -2,5 +2,11 @@
 
 - Reading a generator again after handling its fault returned garbage or
   crashed the program. It now reports the same fault each time.
-- A `try_recv` on a generator that was waiting for an actor's answer could
-  later stop an actor with a wait cycle that did not exist.
+- After a `try_recv` on a generator that was waiting for an actor's answer, an
+  actor could stop with a wait cycle that did not exist, and a real wait cycle
+  could hang the program instead of being reported.
+- Moving a generator to an actor after it had awaited a task could crash or hang
+  the program.
+- In the browser VM, a generator that waited ran on without a reader, a
+  `try_recv` never returned an item that was ready at once, and dropping a
+  generator could report a fault of its body that no read had reached.

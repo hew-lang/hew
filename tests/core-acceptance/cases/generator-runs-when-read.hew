@@ -1,0 +1,63 @@
+// A generator's body runs only while someone reads it.
+import std.stream;
+
+gen fn now() -> i64 {
+    println("start");
+    yield 1;
+    println("next");
+    yield 2;
+}
+
+gen fn slow(n: i64) -> i64 {
+    sleep(10ms);
+    println(f"slow {n}");
+    yield n;
+    sleep(10ms);
+    println(f"slow again {n}");
+    yield n + 1;
+}
+
+fn boom() {
+    panic("cleanup");
+}
+
+gen fn cleans() -> i64 {
+    defer boom();
+    sleep(10ms);
+    println("never");
+}
+
+fn dropped() {
+    let items = stream.from_generator(cleans());
+    println(f"i {items.try_recv() ?? -1}");
+    sleep(50ms);
+    println("drop");
+}
+
+fn main() {
+    let items = stream.from_generator(now());
+    println(f"a {items.try_recv() ?? -1}");
+    println(f"b {items.try_recv() ?? -1}");
+    println(f"c {items.try_recv() ?? -1}");
+    let s = stream.from_generator(slow(7));
+    println(f"d {s.try_recv() ?? -1}");
+    sleep(50ms);
+    println(f"e {s.try_recv() ?? -1}");
+    println(f"f {s.try_recv() ?? -1}");
+    sleep(50ms);
+    println(f"g {s.recv() ?? -1}");
+    let l = stream.from_generator(slow(20));
+    select {
+        x from l.recv() => println(f"no {x ?? -1}"),
+        after 1ms => println("lost"),
+    };
+    sleep(50ms);
+    println("after select");
+    println(f"h {l.recv() ?? -1}");
+    scope {
+        dropped();
+        println("no fault");
+    } handle fault {
+        println(f"{fault}");
+    };
+}

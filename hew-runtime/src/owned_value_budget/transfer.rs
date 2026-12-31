@@ -81,7 +81,8 @@ impl DestinationBinding {
 }
 
 /// Capture execution identity independently of optional budget accounting.
-pub(crate) fn current_binding() -> Option<DestinationBinding> {
+/// Code outside every actor binds what it receives to no actor.
+pub(crate) fn current_binding() -> DestinationBinding {
     let context = crate::execution_context::current_context();
     // SAFETY: the installed context retains its lexical scope for this poll.
     if let Some(scope) = unsafe {
@@ -89,17 +90,20 @@ pub(crate) fn current_binding() -> Option<DestinationBinding> {
             .as_ref()
             .and_then(|context| context.task_scope.as_ref())
     } {
-        return Some(DestinationBinding {
+        return DestinationBinding {
             actor_turn: scope.actor_turn,
             rc_owner: scope.rc_owner.clone(),
-        });
+        };
     }
     let actor = crate::actor::hew_actor_self();
     if actor.is_null() {
-        return None;
+        return DestinationBinding {
+            actor_turn: crate::lifetime::live_actors::ActorIncarnation::NONE,
+            rc_owner: crate::rc::current_allocations(),
+        };
     }
     // SAFETY: the current dispatch pins its actor until this poll returns.
-    Some(unsafe { DestinationBinding::for_actor(actor) })
+    unsafe { DestinationBinding::for_actor(actor) }
 }
 
 impl ValueOwner {

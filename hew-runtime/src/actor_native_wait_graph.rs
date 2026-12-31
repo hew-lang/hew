@@ -805,10 +805,11 @@ pub(crate) fn fork(actor: ActorIncarnation) -> Arc<TaskWait> {
     task
 }
 
-/// Move a frozen task to the turn of the actor that took over its frame.
+/// Move a frozen task to the turn of the actor that took over its frame, or
+/// out of every turn when none did.
 pub(crate) fn rehome(task: &Arc<TaskWait>, actor: ActorIncarnation) {
     let turn = with_turn(actor, |turn| turn.share_tasks(actor));
-    if let Some(left) = turn.and_then(|turn| task.rehome(&turn)) {
+    if let Some(left) = task.rehome(turn.as_ref()) {
         report_closed(left);
     }
 }

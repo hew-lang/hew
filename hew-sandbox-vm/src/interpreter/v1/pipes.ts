@@ -77,7 +77,7 @@ type PipeHandle = Extract<VmValue, { kind: "stream" | "sink" }> & {
   [endpoint]: Half;
 };
 
-function isPipeHandle(value: VmValue): value is PipeHandle {
+export function isPipeHandle(value: VmValue): value is PipeHandle {
   return endpoint in value;
 }
 

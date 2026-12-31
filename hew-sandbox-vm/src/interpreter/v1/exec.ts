@@ -110,7 +110,7 @@ import {
   sharedOperation,
   type ValueProgram,
 } from "./value-operations.js";
-import { Pipes, type FileSource } from "./pipes.js";
+import { isPipeHandle, Pipes, type FileSource } from "./pipes.js";
 import { Semaphores, type Acquisition } from "./semaphores.js";
 import { FrameScheduler } from "./scheduler.js";
 import { DeterministicIds } from "../../scheduler/ids.js";
@@ -282,6 +282,12 @@ interface GeneratorEntry {
   resume?: () => void;
   receive?: (value: VmValue | null, fault: Fault | null) => void;
   closed: Array<(fault: Fault | null) => void>;
+  /** Whether a read, a selection or a close runs the body now. */
+  driven: boolean;
+  /** Continues a body whose wait ended while nothing ran it. */
+  held?: () => void;
+  /** Answers the `try_recv` that runs the body once the body waits. */
+  trying?: () => void;
 }
 
 interface GeneratorStream {
@@ -1433,6 +1439,7 @@ class ExecutorV1 {
           `${act.fn.name} block ${act.block.id} ${act.block.term.op}: ${String(error)}`,
         );
       }
+      if (!this.running && act.context.parked) this.answerTrying(act);
     }
   }
 
@@ -1897,9 +1904,11 @@ class ExecutorV1 {
       undefined,
       (value, type) => {
         this.bindManagedStream(value, type, owner);
+        const row = this.managed.row(type);
+        if (row.kind === "generator")
+          this.moveTasks(this.generatorFor(value).frame, owner);
         if (!("layout" in owner)) return;
         const actor = owner;
-        const row = this.managed.row(type);
         if (value.kind === "rc" && value.cell && !value.closed) {
           if (row.kind !== "shared")
             throw new Error("Rc has no canonical payload descriptor");
@@ -1968,6 +1977,31 @@ class ExecutorV1 {
         cleanup.lease.release();
       },
     };
+  }
+
+  /** The tasks a moved frame forked belong to the turn of its new owner. */
+  private moveTasks(moved: Activation, owner: WaitOwner): void {
+    const frames = [moved];
+    const seen = new Set<Activation>();
+    for (let frame = frames.pop(); frame; frame = frames.pop()) {
+      if (seen.has(frame)) continue;
+      seen.add(frame);
+      for (const child of frame.managedChildren)
+        frames.push(child.context.activeFrame ?? child);
+      for (const scope of frame.scopes.values())
+        for (const task of scope.tasks) {
+          if (task.done) continue;
+          // Each task outside an actor is a participant of its own.
+          if (task.turn)
+            this.turns.move(
+              task.turn,
+              "layout" in owner ? owner : { identity: 0n },
+            );
+          const inner = task.frame?.context.activeFrame ?? task.frame;
+          if (inner) frames.push(inner);
+        }
+      if (frame.caller) frames.push(frame.caller);
+    }
   }
 
   private rehomeTask(task: TaskEntry, actor: ActorInstance): void {
@@ -2772,6 +2806,7 @@ class ExecutorV1 {
           done: false,
           fault: null,
           closed: [],
+          driven: false,
           frame: this.activate(
             this.functionAt(calleeFunction(callable)),
             callable.kind === "closure" ? [callable.environment] : [],
@@ -5187,6 +5222,7 @@ class ExecutorV1 {
         generator.frame.context.stage = act.context.stage;
         generator.frame.context.consumer = act.context;
         generator.receive = receive;
+        this.driveGenerator(generator);
         const cancel = act.context.cancel;
         act.context.cancel = (fault) => {
           generator.receive = undefined;
@@ -5544,7 +5580,10 @@ class ExecutorV1 {
             if (adapter) {
               this.pollGeneratorStream(adapter, act.context);
               adapter.observers.add(choose);
-              unwatch.push(() => adapter.observers.delete(choose));
+              unwatch.push(() => {
+                adapter.observers.delete(choose);
+                this.releaseGenerator(adapter.generator);
+              });
               armReady =
                 adapter.pending !== null ||
                 adapter.generator.done ||
@@ -5604,6 +5643,11 @@ class ExecutorV1 {
               return false;
             }
             act.fault ??= closeFault ?? null;
+            if (reply)
+              this.adoptManaged(
+                this.replyRoot(reply),
+                this.waitOwner(act.context),
+              );
             return wake(
               this.completion(
                 term.result_shape,
@@ -5988,6 +6032,7 @@ class ExecutorV1 {
   ): void {
     const targets: Array<WaitOwner | undefined> = [];
     const producers: GeneratorEntry[] = [];
+    const tasks: TaskEntry[] = [];
     for (const source of sources) {
       if (source.kind === "stream") {
         const adapter = this.generatorStreams.get(source.channelId);
@@ -6000,8 +6045,7 @@ class ExecutorV1 {
       } else {
         const task = this.taskFor(source);
         if (task.close) targets.push(task.actorTarget);
-        else if (!act.context.actor && !act.context.waitingOnTasks)
-          targets.push(task.turn?.actor ?? undefined);
+        else if (!act.context.waitingOnTasks) tasks.push(task);
       }
     }
     if (timed) return;
@@ -6010,7 +6054,11 @@ class ExecutorV1 {
       "select",
       targets,
       producers,
-      targets.length + producers.length > 0 ? fail : undefined,
+      targets.length + producers.length > 0 ||
+        (tasks.length > 0 && !act.context.actor)
+        ? fail
+        : undefined,
+      tasks,
     );
   }
 
@@ -6022,17 +6070,18 @@ class ExecutorV1 {
     targets: Array<WaitOwner | undefined>,
     producers: GeneratorEntry[],
     fail?: (fault: Fault) => void,
+    selected: readonly TaskEntry[] = [],
   ): void {
     const turn = act.context.turn!;
     if (turn.state === "running") return;
     turn.state = "outside";
     // Actor tasks already belong to their actor's turn. Main depends only
     // on the tasks being joined; a runnable sibling is not a way to wake it.
-    if (!act.context.actor && act.context.waitingOnTasks) {
-      for (const task of act.context.waitingOnTasks) {
-        if (task.done || task.close) continue;
-        targets.push(task.turn?.actor ?? undefined);
-      }
+    const tasks: TurnContext<WaitOwner>[] = [];
+    for (const task of [...selected, ...(act.context.waitingOnTasks ?? [])]) {
+      if (task.close || (task.done && !selected.includes(task))) continue;
+      if (task.turn) tasks.push(task.turn);
+      else if (!act.context.actor) return;
     }
     const actors = targets.filter((target) => target !== undefined);
     if (actors.length < targets.length) return;
@@ -6042,6 +6091,7 @@ class ExecutorV1 {
       operation,
       targets: actors,
       producers: producers.map((producer) => producer.frame.context.turn!),
+      tasks,
       ...(fail && {
         fail: (path) => {
           // Nested root task joins are one participant in a public report.
@@ -6209,7 +6259,11 @@ class ExecutorV1 {
           );
         else finish();
       };
+      const generator = act.context.generator;
       if (continueTurn) deliver();
+      else if (generator && !generator.driven)
+        // A body runs only for whoever reads it.
+        generator.held = () => this.resumeContext(act.context, deliver);
       else this.resumeContext(act.context, deliver);
       return true;
     };
@@ -6585,18 +6639,40 @@ class ExecutorV1 {
       receive(null, adapter.fault ?? generator.fault);
       return;
     }
-    if (term.detail.park) adapter.waiting = receive;
-    else receive(null, null);
+    adapter.waiting = receive;
     const cancel = act.context.cancel;
-    if (term.detail.park)
+    if (term.detail.park) {
       act.context.cancel = (fault) => {
         adapter.waiting = undefined;
         this.closeGenerator(generator, act.context, (closeFault) =>
           cancel?.(closeFault ?? fault),
         );
       };
-    this.pollGeneratorStream(adapter, act.context);
-    this.parkInTurn(act, "next", [], [generator]);
+      this.pollGeneratorStream(adapter, act.context);
+      this.parkInTurn(act, "next", [], [generator]);
+      return;
+    }
+    // A `try_recv` runs the body until it has an item or waits.
+    const leave = () => {
+      adapter.waiting = undefined;
+      generator.trying = undefined;
+      this.releaseGenerator(generator);
+    };
+    act.context.cancel = (fault) => {
+      leave();
+      cancel?.(fault);
+    };
+    const waits = adapter.receiving && !generator.held;
+    if (!waits) {
+      generator.trying = () => {
+        leave();
+        receive(null, null);
+      };
+      this.pollGeneratorStream(adapter, act.context);
+      return;
+    }
+    leave();
+    receive(null, null);
   }
 
   /** Readiness drives the same producer as recv but leaves a published item
@@ -6606,22 +6682,19 @@ class ExecutorV1 {
     consumer: FrameContext,
   ): void {
     const generator = adapter.generator;
-    if (
-      adapter.receiving ||
-      adapter.pending !== null ||
-      generator.done ||
-      adapter.closed
-    )
-      return;
+    if (adapter.pending !== null || generator.done || adapter.closed) return;
     generator.frame.context.stage = consumer.stage;
     generator.frame.context.consumer = consumer;
     // A stream can cross actor turns. Nested transport pulls inherit the
     // deadline of the reader driving this item, even after a transfer.
     generator.frame.context.requestDeadline = consumer.requestDeadline;
+    this.driveGenerator(generator);
+    if (adapter.receiving) return;
     adapter.receiving = true;
     generator.receive = (value, fault) => {
       adapter.receiving = false;
-      generator.frame.context.consumer = undefined;
+      generator.trying = undefined;
+      this.releaseGenerator(generator);
       if (adapter.closed) {
         if (value !== null) this.closeValueAsync(value, null, () => {});
         return;
@@ -6748,13 +6821,35 @@ class ExecutorV1 {
     );
   }
 
+  /** A `try_recv` does not wait with the body it runs. */
+  private answerTrying(act: Activation): void {
+    const term = act.block.term;
+    if (term.op === "suspend" && term.kind === "Safepoint") return;
+    act.context.generator?.trying?.();
+  }
+
+  /** Run the body for a reader, and continue one whose wait has ended. */
+  private driveGenerator(generator: GeneratorEntry): void {
+    generator.driven = true;
+    const held = generator.held;
+    generator.held = undefined;
+    held?.();
+  }
+
+  /** Leave the body where it next waits. */
+  private releaseGenerator(generator: GeneratorEntry): void {
+    if (generator.closed.length) return;
+    generator.driven = false;
+    generator.frame.context.consumer = undefined;
+  }
+
   private closeGenerator(
     generator: GeneratorEntry,
     consumer: FrameContext | undefined,
     done: (fault: Fault | null) => void,
   ): void {
     if (generator.done) {
-      // Only a read reports a body's own fault.
+      // The read that ran the body to its end reported its fault.
       done(null);
       return;
     }
@@ -6763,7 +6858,10 @@ class ExecutorV1 {
     generator.frame.context.consumer = undefined;
     generator.closed.push(done);
     if (!generator.started) this.finishGenerator(generator, null);
-    else generator.frame.context.cancel?.();
+    else {
+      generator.frame.context.cancel?.();
+      this.driveGenerator(generator);
+    }
   }
 
   private closeValueAsync(
@@ -6833,10 +6931,7 @@ class ExecutorV1 {
           continue;
         }
         if ("retire" in entry) {
-          if (
-            entry.retire.kind === "stream" &&
-            !this.generatorStreams.has(entry.retire.channelId)
-          )
+          if (entry.retire.kind === "stream" && isPipeHandle(entry.retire))
             this.pipes.finishClose(entry.retire);
           this.managed.retire(entry.retire);
           if (entry.retire.kind === "stream")
@@ -7014,6 +7109,8 @@ class ExecutorV1 {
               this.closeGenerator(adapter.generator, retainedBy?.context, next);
               return;
             }
+            // A generator's stream that its reader closed already.
+            if (!isPipeHandle(value)) break;
             for (const item of this.pipes.close(value, currentFault).reverse())
               pending.push(item);
             break;

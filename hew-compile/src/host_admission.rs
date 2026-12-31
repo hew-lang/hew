@@ -706,7 +706,7 @@ fn callee_value_env(
         .collect()
 }
 
-fn confined_callee_env(
+fn actor_callee_env(
     output: &TypeCheckOutput,
     span: &SpanKey,
     callee: DefId,
@@ -1049,13 +1049,78 @@ fn module_index(output: &TypeCheckOutput, id: DefId) -> Option<u32> {
     output.file_span_indices.path_index(path)
 }
 
+/// Walk `ty` and every owned member or container argument to collect the
+/// `#[on(abandon)]` hook of every reachable `#[linear]` declaration.
+fn collect_linear_abandon_hooks(
+    ty: &ResolvedTy,
+    output: &TypeCheckOutput,
+    found: &mut Vec<(DefId, Vec<Ty>)>,
+    seen: &mut HashSet<ResolvedTy>,
+) {
+    if !seen.insert(ty.clone()) {
+        return;
+    }
+    match ty.callable_body() {
+        ResolvedTy::Named { head, args, .. } => {
+            let nominal = head.declaration(&output.defs);
+            let declaration =
+                nominal.and_then(|id| output.type_fact_context.declarations().get(&id));
+            if head.is_actor() || head.builtin().is_some() || declaration.is_none() {
+                for arg in args {
+                    collect_linear_abandon_hooks(arg, output, found, seen);
+                }
+            }
+            let Some(declaration) = declaration else {
+                return;
+            };
+            if declaration.builtin.is_none()
+                && declaration.marker == hew_types::DeclarationMarker::Linear
+            {
+                if let Some(hook) = nominal.and_then(|id| output.linear_abandon.get(&id).copied()) {
+                    let type_args = output
+                        .type_fact_context
+                        .implementation_arguments(hook, ty, &[])
+                        .map(|args| args.iter().map(ResolvedTy::to_ty).collect())
+                        .unwrap_or_default();
+                    let entry = (hook, type_args);
+                    if !found.contains(&entry) {
+                        found.push(entry);
+                    }
+                }
+            }
+            for member in &declaration.members {
+                if let Ok(member) = output.type_fact_context.instantiate_member(
+                    member,
+                    &declaration.type_params,
+                    args,
+                ) {
+                    collect_linear_abandon_hooks(&member, output, found, seen);
+                }
+            }
+        }
+        ResolvedTy::Tuple(elements) => {
+            for element in elements {
+                collect_linear_abandon_hooks(element, output, found, seen);
+            }
+        }
+        ResolvedTy::Array(element, _) | ResolvedTy::Slice(element) | ResolvedTy::Task(element) => {
+            collect_linear_abandon_hooks(element, output, found, seen);
+        }
+        ResolvedTy::Closure { captures, .. } => {
+            for capture in captures {
+                collect_linear_abandon_hooks(capture, output, found, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "call graph construction joins the checker's complementary call ledgers"
 )]
 fn call_graph(
     output: &TypeCheckOutput,
-    generating: bool,
     confined: bool,
     stdlib: &StdlibSources<'_>,
 ) -> HashMap<CallableNode, Vec<CallEdge>> {
@@ -1110,9 +1175,12 @@ fn call_graph(
     for (span, dispatch) in &output.actor_method_dispatch {
         let method = match dispatch {
             hew_types::check::ActorMethodKind::Ask { method, .. }
+            | hew_types::check::ActorMethodKind::Message { method, .. }
             | hew_types::check::ActorMethodKind::StreamProducer(method, _) => *method,
-            hew_types::check::ActorMethodKind::Message { .. } => continue,
         };
+        if output.defs.kind(method) == DeclarationKind::RequestProtocol {
+            continue;
+        }
         if let Some(owner) = owner_for(span) {
             edges.entry(owner).or_default().push(CallEdge {
                 span: span.clone(),
@@ -1146,82 +1214,51 @@ fn call_graph(
             }
         }
     }
-    if generating {
-        // A materialized value can invoke trait callbacks or resource cleanup
-        // without a written function call. Use the checker's dispatch and
-        // resource facts, including callbacks reached through generic code.
-        for (span, ty) in &output.resolved_expr_types {
-            let Some(instance) = ty.nominal_instance(&output.defs) else {
-                continue;
-            };
-            let resource = output
-                .type_fact_context
-                .declarations()
-                .get(&instance.nominal)
-                .is_some_and(|declaration| {
-                    declaration.marker == hew_types::DeclarationMarker::Resource
-                });
-            let Some(owner) = owner_for(span) else {
-                continue;
-            };
-            for (_, method_owner, method) in
-                output
-                    .dispatch
-                    .methods_of(hew_types::TypeHead::of_declaration(
-                        &output.defs,
-                        instance.nominal,
-                    ))
-            {
-                if matches!(
-                    method_owner,
-                    hew_types::check::dispatch_table::MethodOwner::Trait(_)
-                ) || resource && output.consuming_methods.contains(&method)
-                {
-                    edges.entry(owner.clone()).or_default().push(CallEdge {
-                        span: span.clone(),
-                        target: CallTarget::User(method),
-                    });
-                }
-            }
+    for (span, dispatch) in &output.user_comparison_dispatch {
+        let (hew_types::check::UserComparisonDispatch::Eq { method }
+        | hew_types::check::UserComparisonDispatch::Ordering { method }) = dispatch;
+        if let Some(owner) = owner_for(span) {
+            edges.entry(owner).or_default().push(CallEdge {
+                span: span.clone(),
+                target: CallTarget::User(*method),
+            });
         }
     }
-    if generating || confined {
-        // Once spawned, an actor can receive callbacks through messages,
-        // lifecycle events or supervision. Admission conservatively checks
-        // every callback of that checked actor, including its initializers.
-        for span in output.spawn_argument_slots.keys() {
-            let Some((actor, _)) = output
-                .expr_types
-                .get(span)
-                .and_then(Ty::actor_handle_identity)
-            else {
-                continue;
-            };
-            let actor = actor.id.declaration();
-            if let Some(owner) = owner_for(span) {
-                edges.entry(owner).or_default().push(CallEdge {
-                    span: span.clone(),
-                    target: CallTarget::User(actor),
-                });
-            }
-            for (site, callback) in output.defs.declarations() {
-                if output.defs.owner(callback) == Some(actor)
-                    && matches!(
-                        site.kind(),
-                        DeclarationKind::ActorInit
-                            | DeclarationKind::ActorReceive
-                            | DeclarationKind::ActorMethod
-                            | DeclarationKind::SupervisorMethod
-                    )
-                {
-                    edges
-                        .entry(CallableNode::Declaration(actor))
-                        .or_default()
-                        .push(CallEdge {
-                            span: span.clone(),
-                            target: CallTarget::User(callback),
-                        });
-                }
+    // Once spawned, an actor can receive callbacks through messages,
+    // lifecycle events or supervision. Admission conservatively checks
+    // every callback of that checked actor, including its initializers.
+    for span in output.spawn_argument_slots.keys() {
+        let Some((actor, _)) = output
+            .expr_types
+            .get(span)
+            .and_then(Ty::actor_handle_identity)
+        else {
+            continue;
+        };
+        let actor = actor.id.declaration();
+        if let Some(owner) = owner_for(span) {
+            edges.entry(owner).or_default().push(CallEdge {
+                span: span.clone(),
+                target: CallTarget::User(actor),
+            });
+        }
+        for (site, callback) in output.defs.declarations() {
+            if output.defs.owner(callback) == Some(actor)
+                && matches!(
+                    site.kind(),
+                    DeclarationKind::ActorInit
+                        | DeclarationKind::ActorReceive
+                        | DeclarationKind::ActorMethod
+                        | DeclarationKind::SupervisorMethod
+                )
+            {
+                edges
+                    .entry(CallableNode::Declaration(actor))
+                    .or_default()
+                    .push(CallEdge {
+                        span: span.clone(),
+                        target: CallTarget::User(callback),
+                    });
             }
         }
     }
@@ -1301,16 +1338,6 @@ fn call_graph(
                         trusted_compiled_stdlib,
                     },
                 });
-        }
-        for (span, dispatch) in &output.user_comparison_dispatch {
-            let (hew_types::check::UserComparisonDispatch::Eq { method }
-            | hew_types::check::UserComparisonDispatch::Ordering { method }) = dispatch;
-            if let Some(owner) = owner_for(span) {
-                edges.entry(owner).or_default().push(CallEdge {
-                    span: span.clone(),
-                    target: CallTarget::User(*method),
-                });
-            }
         }
     }
     // Materialized defaults have distinct IDs but execute the declaring
@@ -1710,7 +1737,7 @@ fn check_profile(
     }
     let generating = !confined && matches!(options.host_admission, HostAdmission::Generate);
     let stdlib = StdlibSources::new(options);
-    let graph = call_graph(output, generating, confined, &stdlib);
+    let graph = call_graph(output, confined, &stdlib);
     let roots = if confined {
         confined_roots(output, &graph, &stdlib)
     } else {
@@ -1768,9 +1795,22 @@ fn check_profile(
     let mut reported_confined = HashSet::default();
     let mut reported_indirect = HashSet::default();
     let mut reported_extern = HashSet::default();
-    let mut value_facts = confined.then(|| {
-        hew_types::TypeFactService::new(output.type_fact_context.clone(), output.type_facts.clone())
-    });
+    let mut value_facts = hew_types::TypeFactService::new(
+        output.type_fact_context.clone(),
+        output.type_facts.clone(),
+    );
+    let mut exprs_by_owner: HashMap<CallableNode, Vec<SpanKey>> = HashMap::default();
+    for (span, owner) in &output.suspension_effects.call_owners {
+        if output.expr_types.contains_key(span) {
+            exprs_by_owner
+                .entry(owner.clone())
+                .or_default()
+                .push(span.clone());
+        }
+    }
+    for spans in exprs_by_owner.values_mut() {
+        spans.sort_by_key(|span| (span.module_idx, span.start, span.end));
+    }
     let mut pending_roots: VecDeque<_> = roots.into_iter().collect();
     let mut covered_boundaries = HashSet::default();
     while let Some(root) = pending_roots.pop_front().or_else(|| {
@@ -1949,8 +1989,8 @@ fn check_profile(
 
             let mut implicit_releases = Vec::new();
             let mut implicit = Vec::new();
-            // A `for` loop's protocol calls are the caller's calls whether or
-            // not it is confined; only the release summaries need confinement.
+            // A `for` loop's protocol calls and release summaries apply to
+            // every checked execution profile.
             if checking {
                 for (span, ty) in &output.suspension_effects.iteration_operations {
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
@@ -1961,28 +2001,24 @@ fn check_profile(
                         continue;
                     }
                     if ty.as_generator().is_some() {
-                        if let Some(facts) = value_facts.as_mut() {
-                            let candidates = receiver_actual(output, span)
-                                .cloned()
-                                .unwrap_or_else(IndirectCallCandidates::unknown);
-                            implicit_releases.extend(output.owned_release_targets(
-                                facts,
-                                &ty,
-                                &HashMap::default(),
-                                &candidates,
-                            ));
-                        }
+                        let candidates = receiver_actual(output, span)
+                            .cloned()
+                            .unwrap_or_else(IndirectCallCandidates::unknown);
+                        implicit_releases.extend(output.owned_release_targets(
+                            &mut value_facts,
+                            &ty,
+                            &HashMap::default(),
+                            &candidates,
+                        ));
                     } else if let Some(calls) =
                         iteration_calls(output, span, &ty, &substitutions, &caller_env)
                     {
-                        if let Some(facts) = value_facts.as_mut() {
-                            implicit_releases.extend(output.owned_release_targets(
-                                facts,
-                                &calls.iterator,
-                                &HashMap::default(),
-                                &IndirectCallCandidates::unknown(),
-                            ));
-                        }
+                        implicit_releases.extend(output.owned_release_targets(
+                            &mut value_facts,
+                            &calls.iterator,
+                            &HashMap::default(),
+                            &IndirectCallCandidates::unknown(),
+                        ));
                         implicit.extend(
                             calls
                                 .calls
@@ -2009,11 +2045,6 @@ fn check_profile(
                         }
                     }
                 }
-            }
-            if confined && checking {
-                let facts = value_facts
-                    .as_mut()
-                    .expect("confinement owns its value-fact service");
                 for (span, ty) in &output.suspension_effects.rendering_operations {
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
@@ -2024,7 +2055,7 @@ fn check_profile(
                     }
                     let calls = ResolvedTy::from_ty(&ty)
                         .ok()
-                        .and_then(|ty| facts.rendering_calls(&ty).ok());
+                        .and_then(|ty| value_facts.rendering_calls(&ty).ok());
                     if let Some(calls) = calls {
                         implicit.extend(calls.into_iter().map(|(method, args)| {
                             (
@@ -2033,22 +2064,24 @@ fn check_profile(
                                 args.iter().map(ResolvedTy::to_ty).collect::<Vec<_>>(),
                             )
                         }));
-                    } else if let Some((site, source, filename)) = site_for_call(
-                        program,
-                        output,
-                        root_source,
-                        root_label,
-                        &options.documents,
-                        span,
-                    ) {
-                        diagnostics.push(confinement_diagnostic(
+                    } else if confined {
+                        if let Some((site, source, filename)) = site_for_call(
+                            program,
                             output,
-                            diagnostic_root,
-                            site,
-                            &source,
-                            &filename,
-                            "a Display implementation without a checked authority summary",
-                        ));
+                            root_source,
+                            root_label,
+                            &options.documents,
+                            span,
+                        ) {
+                            diagnostics.push(confinement_diagnostic(
+                                output,
+                                diagnostic_root,
+                                site,
+                                &source,
+                                &filename,
+                                "a Display implementation without a checked authority summary",
+                            ));
+                        }
                     }
                 }
                 let mut value_calls = Vec::new();
@@ -2107,7 +2140,7 @@ fn check_profile(
                     }
                     let selection = ResolvedTy::from_ty(&ty)
                         .ok()
-                        .and_then(|ty| facts.capability_plan(&ty, capability).ok())
+                        .and_then(|ty| value_facts.capability_plan(&ty, capability).ok())
                         .flatten();
                     if let Some(selection) = selection {
                         for (method, args) in selection.calls() {
@@ -2117,22 +2150,24 @@ fn check_profile(
                                 args.iter().map(ResolvedTy::to_ty).collect(),
                             ));
                         }
-                    } else if let Some((site, source, filename)) = site_for_call(
-                        program,
-                        output,
-                        root_source,
-                        root_label,
-                        &options.documents,
-                        &span,
-                    ) {
-                        diagnostics.push(confinement_diagnostic(
+                    } else if confined {
+                        if let Some((site, source, filename)) = site_for_call(
+                            program,
                             output,
-                            diagnostic_root,
-                            site,
-                            &source,
-                            &filename,
-                            "a value callback without a checked authority summary",
-                        ));
+                            root_source,
+                            root_label,
+                            &options.documents,
+                            &span,
+                        ) {
+                            diagnostics.push(confinement_diagnostic(
+                                output,
+                                diagnostic_root,
+                                site,
+                                &source,
+                                &filename,
+                                "a value callback without a checked authority summary",
+                            ));
+                        }
                     }
                 }
             }
@@ -2155,18 +2190,105 @@ fn check_profile(
                     boundary,
                 ));
             }
-            if confined && checking {
+            if checking {
+                // Any `#[linear]` value materialized or received in this body
+                // can run its `#[on(abandon)]` hook via `abandon(...)` or on
+                // fault/cancellation unwind.
+                if !output.linear_abandon.is_empty() {
+                    let mut seen_linear = HashSet::default();
+                    for span in exprs_by_owner.get(&caller).into_iter().flatten() {
+                        let Some(ty) = output.expr_types.get(span) else {
+                            continue;
+                        };
+                        let ty = ty
+                            .substitute_type_params_parallel(&substitutions)
+                            .materialize_literal_defaults();
+                        let Ok(resolved) = ResolvedTy::from_ty(&ty) else {
+                            continue;
+                        };
+                        let mut hooks = Vec::new();
+                        collect_linear_abandon_hooks(
+                            &resolved,
+                            output,
+                            &mut hooks,
+                            &mut seen_linear,
+                        );
+                        if hooks.is_empty() {
+                            continue;
+                        }
+                        let site = site_for_call(
+                            program,
+                            output,
+                            root_source,
+                            root_label,
+                            &options.documents,
+                            span,
+                        )
+                        .or_else(|| user_site.clone());
+                        for (hook, hook_args) in hooks {
+                            if CallableNode::Declaration(hook) == caller && hook_args == type_args {
+                                continue;
+                            }
+                            queue.push_back((
+                                CallableNode::Declaration(hook),
+                                site.clone(),
+                                hook_args,
+                                CandidateEnv::new(),
+                                ancestors.clone(),
+                                boundary,
+                            ));
+                        }
+                    }
+                    if let CallableNode::Declaration(id) | CallableNode::Generator(id) = &caller {
+                        let declared_tys: Vec<Ty> = output
+                            .fn_sigs
+                            .get(id)
+                            .into_iter()
+                            .flat_map(|sig| sig.params.iter().map(|param| param.ty.clone()))
+                            .chain(
+                                output
+                                    .type_defs
+                                    .get(&NominalId::of_declaration(*id))
+                                    .into_iter()
+                                    .flat_map(|def| def.fields.values().cloned()),
+                            )
+                            .collect();
+                        let mut hooks = Vec::new();
+                        for ty in declared_tys {
+                            let ty = ty
+                                .substitute_type_params_parallel(&substitutions)
+                                .materialize_literal_defaults();
+                            if let Ok(resolved) = ResolvedTy::from_ty(&ty) {
+                                collect_linear_abandon_hooks(
+                                    &resolved,
+                                    output,
+                                    &mut hooks,
+                                    &mut seen_linear,
+                                );
+                            }
+                        }
+                        for (hook, hook_args) in hooks {
+                            if CallableNode::Declaration(hook) == caller && hook_args == type_args {
+                                continue;
+                            }
+                            queue.push_back((
+                                CallableNode::Declaration(hook),
+                                user_site.clone(),
+                                hook_args,
+                                CandidateEnv::new(),
+                                ancestors.clone(),
+                                boundary,
+                            ));
+                        }
+                    }
+                }
                 let mut releases: VecDeque<_> = output
                     .suspension_effects
                     .releases
                     .iter()
                     .filter(|effect| effect.owner == caller)
                     .flat_map(|effect| {
-                        output.release_targets(
-                            value_facts.as_ref().expect("confined type facts"),
-                            effect,
-                            &substitutions,
-                        )
+                        output.release_targets(&mut value_facts, effect, &substitutions)
                     })
                     .map(|target| (target, caller_env.clone()))
                     .collect();
@@ -2176,6 +2298,7 @@ fn check_profile(
                         .map(|target| (target, caller_env.clone())),
                 );
                 let mut released_callables = HashSet::default();
+                let mut released_erased_targets = HashSet::default();
                 while let Some((release, release_env)) = releases.pop_front() {
                     use hew_types::check::cleanup_effects::CleanupTarget;
                     match release {
@@ -2226,9 +2349,7 @@ fn check_profile(
                                             releases.extend(
                                                 output
                                                     .owned_release_targets(
-                                                        value_facts
-                                                            .as_ref()
-                                                            .expect("confined type facts"),
+                                                        &mut value_facts,
                                                         &coercion.concrete_type,
                                                         &captures.types.iter().cloned().collect(),
                                                         &value,
@@ -2265,9 +2386,7 @@ fn check_profile(
                                                         })
                                                         .flat_map(|effect| {
                                                             output.release_targets(
-                                                                value_facts
-                                                                    .as_ref()
-                                                                    .expect("confined type facts"),
+                                                                &mut value_facts,
                                                                 effect,
                                                                 &captures
                                                                     .types
@@ -2278,7 +2397,34 @@ fn check_profile(
                                                         })
                                                         .map(|target| (target, captures.env())),
                                                 );
-                                            } else if let Some((site, source, filename)) =
+                                            } else if confined {
+                                                if let Some((site, source, filename)) =
+                                                    user_site.clone().or_else(|| {
+                                                        body_site(
+                                                            program,
+                                                            output,
+                                                            diagnostic_root,
+                                                            root_source,
+                                                            root_label,
+                                                            options,
+                                                        )
+                                                    })
+                                                {
+                                                    diagnostics.push(confinement_diagnostic(
+                                                        output,
+                                                        diagnostic_root,
+                                                        site,
+                                                        &source,
+                                                        &filename,
+                                                        "cleanup of a callable without checked captures",
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        if confined {
+                                            if let Some((site, source, filename)) =
                                                 user_site.clone().or_else(|| {
                                                     body_site(
                                                         program,
@@ -2290,49 +2436,59 @@ fn check_profile(
                                                     )
                                                 })
                                             {
-                                                diagnostics.push(confinement_diagnostic(output, diagnostic_root, site, &source, &filename, "cleanup of a callable without checked captures"));
-                                            }
-                                        }
-                                    }
-                                    _ => {
-                                        if let Some((site, source, filename)) =
-                                            user_site.clone().or_else(|| {
-                                                body_site(
-                                                    program,
+                                                let reason = if matches!(ty, Ty::TraitObject { .. })
+                                                    || ty.named_builtin()
+                                                        == Some(hew_types::BuiltinType::Generator)
+                                                {
+                                                    format!(
+                                                        "cleanup of `{}` without a checked authority summary",
+                                                        ty.user_facing()
+                                                    )
+                                                } else {
+                                                    "cleanup of a callable with unknown captured authority".into()
+                                                };
+                                                diagnostics.push(confinement_diagnostic(
                                                     output,
                                                     diagnostic_root,
-                                                    root_source,
-                                                    root_label,
-                                                    options,
-                                                )
-                                            })
-                                        {
-                                            let reason = if matches!(ty, Ty::TraitObject { .. })
-                                                || ty.named_builtin()
-                                                    == Some(hew_types::BuiltinType::Generator)
+                                                    site,
+                                                    &source,
+                                                    &filename,
+                                                    &reason,
+                                                ));
+                                            }
+                                        } else if let Ty::TraitObject { .. } = &ty {
+                                            // Outside confinement, a dropped trait object
+                                            // whose erasure site was lost (e.g. through a
+                                            // collection) can release any checked erasure
+                                            // of that trait object.
+                                            for (coercion_site, coercion) in
+                                                &output.dyn_trait_coercions
                                             {
-                                                format!(
-                                                    "cleanup of `{}` without a checked authority summary",
-                                                    ty.user_facing()
-                                                )
-                                            } else {
-                                                "cleanup of a callable with unknown captured authority".into()
-                                            };
-                                            diagnostics.push(confinement_diagnostic(
-                                                output,
-                                                diagnostic_root,
-                                                site,
-                                                &source,
-                                                &filename,
-                                                &reason,
-                                            ));
+                                                if released_erased_targets
+                                                    .insert(coercion_site.clone())
+                                                {
+                                                    releases.extend(
+                                                        output
+                                                            .owned_release_targets(
+                                                                &mut value_facts,
+                                                                &coercion.concrete_type,
+                                                                &HashMap::default(),
+                                                                &IndirectCallCandidates::unknown(),
+                                                            )
+                                                            .into_iter()
+                                                            .map(|target| {
+                                                                (target, CandidateEnv::new())
+                                                            }),
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                         CleanupTarget::Unknown(ty) => {
-                            if unbound_parameter(&ty, &substitutions) {
+                            if !confined || unbound_parameter(&ty, &substitutions) {
                                 continue;
                             }
                             if let Some((site, source, filename)) =
@@ -2622,8 +2778,7 @@ fn check_profile(
                         .flatten()
                         .map(|ty| instance_type(output, ty, &substitutions))
                         .collect();
-                    let next_args = if confined && output.defs.kind(next) == DeclarationKind::Actor
-                    {
+                    let next_args = if output.defs.kind(next) == DeclarationKind::Actor {
                         output
                             .expr_types
                             .get(&call.span)
@@ -2633,18 +2788,38 @@ fn check_profile(
                                     .map(|ty| instance_type(output, ty, &substitutions))
                                     .collect()
                             })
-                    } else if confined
-                        && matches!(&caller, CallableNode::Declaration(id) if output.defs.kind(*id) == DeclarationKind::Actor)
+                    } else if matches!(&caller, CallableNode::Declaration(id) if output.defs.kind(*id) == DeclarationKind::Actor)
                     {
                         type_args.clone()
                     } else {
                         next_args
                     };
-                    let next_env = if confined {
-                        confined_callee_env(output, &call.span, next, &caller_env)
-                    } else {
-                        callee_env(output, &call.span, next, &caller_env)
-                    };
+                    let mut next_env = actor_callee_env(output, &call.span, next, &caller_env);
+                    if !confined
+                        && matches!(&caller, CallableNode::Declaration(id) if output.defs.kind(*id) == DeclarationKind::Actor)
+                        && matches!(
+                            output.defs.kind(next),
+                            DeclarationKind::ActorReceive
+                                | DeclarationKind::ActorMethod
+                                | DeclarationKind::SupervisorMethod
+                        )
+                    {
+                        // A spawned actor's own callback edge has no message
+                        // arguments yet; leave its message formals symbolic so
+                        // direct host operations and actor-field callables are
+                        // checked here while each actual call site supplies its
+                        // concrete callable arguments.
+                        for formal in output
+                            .callable_formals
+                            .get(&CallableNode::Declaration(next))
+                            .into_iter()
+                            .flatten()
+                        {
+                            next_env
+                                .entry(*formal)
+                                .or_insert_with(|| vec![ResolvedValue::Parameter(*formal)]);
+                        }
+                    }
                     queue.push_back((
                         CallableNode::Declaration(next),
                         selected_site,
@@ -3465,6 +3640,83 @@ fn main() {
             FrontendDiagnosticKind::Message(message)
                 if message.code == "E_DETERMINISTIC_TYPECHECK_REQUIRED"
         )));
+    }
+
+    #[test]
+    fn generator_refuses_linear_abandon_hooks() {
+        for source in [
+            "import std.os;\n#[linear] type Ticket { value: i64; }\nimpl Ticket { #[on(abandon)] fn drop_ticket(consume self) { let _ = os.env(\"PATH\"); } }\nfn main() { let t = Ticket { value: 1 }; abandon(t); }",
+            "import std.os;\n#[linear] type Ticket { value: i64; }\nimpl Ticket { #[on(abandon)] fn drop_ticket(consume self) { let _ = os.env(\"PATH\"); } fn redeem(consume self) {} }\nfn main() { let t = Ticket { value: 1 }; t.redeem(); }",
+            "import std.os;\n#[linear] type Ticket { value: i64; }\nimpl Ticket { #[on(abandon)] fn drop_ticket(consume self) { let _ = os.env(\"PATH\"); } }\ntype Wrap { inner: Ticket; }\nfn main() { let w = Wrap { inner: Ticket { value: 1 } }; abandon(w); }",
+            "import std.os;\n#[linear] type Ticket<T> { value: T; }\nimpl<T> Ticket<T> { #[on(abandon)] fn drop_ticket(consume self) { let _ = os.env(\"PATH\"); } }\nfn drop_any<T>(consume x: T) { abandon(x); }\nfn main() { drop_any(Ticket { value: 1 }); }",
+        ] {
+            let failure = check_source(source, HostAdmission::Generate).expect_err(source);
+            assert!(
+                failure.contains("E_GENERATE_HOST_OPERATION"),
+                "{source}: {failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn safe_linear_abandon_is_admitted_in_generate_and_deterministic_modes() {
+        let source = "#[linear] type Ticket { value: i64; }\nimpl Ticket { #[on(abandon)] fn drop_ticket(consume self) { println(self.value); } }\nfn main() { let t = Ticket { value: 7 }; abandon(t); }";
+        check_source(source, HostAdmission::Generate).unwrap();
+        check_source(source, HostAdmission::ProcessEntry).unwrap();
+    }
+
+    #[test]
+    fn deterministic_entry_and_tests_refuse_actor_message_and_lifecycle_callbacks() {
+        for source in [
+            "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; let _ = w.inspect(); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { receive fn inspect() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; let _ = mailbox(w).inspect(); stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[on(start)] fn boot() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { #[on(stop)] fn shutdown() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
+            "import std.net;\nactor Worker { init() { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let w = spawn Worker; stop(w); }\nfn main() { probe(); }",
+        ] {
+            let selection = selected_test(source, "probe");
+            for admission in [
+                HostAdmission::ProcessEntry,
+                HostAdmission::Tests(vec![selection]),
+            ] {
+                let failure = check_source(source, admission).expect_err(source);
+                assert!(
+                    failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
+                    "{source}: {failure}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_entry_and_tests_refuse_implicit_cleanup_and_trait_callbacks() {
+        for source in [
+            "import std.net;\n#[resource] type Token { value: i64; }\nimpl Token { fn close(consume self) { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let token = Token { value: 1 }; }\nfn main() { probe(); }",
+            "import std.net;\n#[linear] type Ticket { value: i64; }\nimpl Ticket { #[on(abandon)] fn drop_ticket(consume self) { let _ = net.listen(\":0\"); } }\n#[test] fn probe() { let ticket = Ticket { value: 1 }; abandon(ticket); }\nfn main() { probe(); }",
+            "import std.net;\ntype Token {}\nimpl Display for Token { fn fmt(self) -> string { let _ = net.listen(\":0\"); \"token\" } }\n#[test] fn probe() { let token = Token {}; println(f\"{token}\"); }\nfn main() { probe(); }",
+            "import std.net;\ntype Key { value: i64; }\nimpl Eq for Key { fn eq(self, other: Key) -> bool { let _ = net.listen(\":0\"); self.value == other.value } }\n#[test] fn probe() { let a = Key { value: 1 }; let b = Key { value: 1 }; assert(a == b); }\nfn main() { probe(); }",
+            "import std.net;\ntype Key { value: i64; }\nimpl Eq for Key { fn eq(self, other: Key) -> bool { self.value == other.value } }\nimpl Ord for Key { fn lt(self, other: Key) -> bool { let _ = net.listen(\":0\"); self.value < other.value } fn le(self, other: Key) -> bool { self.value <= other.value } fn gt(self, other: Key) -> bool { self.value > other.value } fn ge(self, other: Key) -> bool { self.value >= other.value } }\n#[test] fn probe() { let a = Key { value: 1 }; let b = Key { value: 2 }; assert(a < b); }\nfn main() { probe(); }",
+            "import std.net;\ntype Key { value: i64; }\nimpl Eq for Key { fn eq(self, other: Key) -> bool { self.value == other.value } }\nimpl Hash for Key { fn hash(self) -> i64 { let _ = net.listen(\":0\"); self.value } }\n#[test] fn probe() { var m: HashMap<Key, i64> = HashMap.new(); m.insert(Key { value: 1 }, 2); }\nfn main() { probe(); }",
+        ] {
+            let selection = selected_test(source, "probe");
+            for admission in [
+                HostAdmission::ProcessEntry,
+                HostAdmission::Tests(vec![selection]),
+            ] {
+                let failure = check_source(source, admission).expect_err(source);
+                assert!(
+                    failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
+                    "{source}: {failure}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn confined_boundary_refuses_linear_abandon_ambient_authority() {
+        let source = "import std.os;\n#[linear] type Ticket { value: i64; }\nimpl Ticket { #[on(abandon)] fn drop_ticket(consume self) { let _ = os.env(\"PATH\"); } }\n#[confined] fn boundary() { let t = Ticket { value: 1 }; abandon(t); }\nfn main() { boundary(); }";
+        let failure = check_source(source, HostAdmission::Off).expect_err(source);
+        assert!(failure.contains("E_CONFINED_AUTHORITY"), "{failure}");
     }
 
     #[test]

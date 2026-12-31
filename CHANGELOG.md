@@ -61,6 +61,9 @@
 - A program that exits 1 because of a crash nobody recovered always says so, with
   the number of crashes. The last line was missing when `terminate` or the
   program's end cut a restart, and when a stop hook failed.
+- A supervisor with thousands of children restarts them faster. The time for a
+  group restart, or for a crash or stop of many children at once, grew with the
+  square of their number, and now it grows with the number.
 - A supervisor that gives up always says so, on stderr and in traces. When a
   `terminate` arrived at the same moment, the report could be missing.
   A nested supervisor that its parent leaves down also has its

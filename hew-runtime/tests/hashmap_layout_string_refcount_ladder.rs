@@ -345,10 +345,16 @@ fn hashmap_abandoned_resize_preserves_string_owners() {
         }
         let query = owners[3].0;
         for stop_during_rehash in [true, false] {
-            let probe = hew_hashmap_probe_begin(map, (&raw const query).cast(), 1);
+            let mut probe = hew_runtime::hashmap::HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_begin(
+                &raw mut probe,
+                map,
+                (&raw const query).cast(),
+                1
+            ));
             let mut hashes = 0;
             loop {
-                let request = hew_hashmap_probe_step(probe);
+                let request = hew_hashmap_probe_step(&raw mut probe);
                 if request == HewMapProbeStatus::NeedEq as i32 {
                     assert!(!stop_during_rehash);
                     assert_eq!(hashes, 12, "old keys and query each hash once");
@@ -362,17 +368,17 @@ fn hashmap_abandoned_resize_preserves_string_owners() {
                 let mut fault = std::ptr::null_mut();
                 assert_eq!(
                     hew_layout_key_string.hash_fn.unwrap()(
-                        hew_hashmap_probe_left(probe),
+                        hew_hashmap_probe_left(&raw const probe),
                         &raw mut hash,
                         &raw mut fault,
                     ),
                     0,
                 );
                 assert!(fault.is_null());
-                hew_hashmap_probe_submit_hash(probe, hash);
+                hew_hashmap_probe_submit_hash(&raw mut probe, hash);
                 hashes += 1;
             }
-            hew_hashmap_probe_free(probe);
+            hew_hashmap_probe_free(&raw mut probe);
             for &(key, value) in &owners {
                 assert_eq!(element_refcount(key), 2);
                 assert_eq!(element_refcount(value), 2);

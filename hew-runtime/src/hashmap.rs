@@ -754,6 +754,32 @@ unsafe fn clone_layout_blob(layout: HewValueLayout, src: *const u8, dst: *mut u8
     }
 }
 
+/// Copy `len` value bytes without calling into libc `memcpy` for common scalar
+/// and handle widths. Safe even if `src` and `dst` overlap.
+///
+/// # Safety
+/// `src` is readable for `len` bytes and `dst` is writable for `len` bytes.
+#[inline]
+pub(super) unsafe fn copy_slot_bytes(src: *const u8, dst: *mut u8, len: usize) {
+    // SAFETY: caller guarantees `src` is readable and `dst` is writable for `len` bytes.
+    unsafe {
+        match len {
+            0 => {}
+            8 => dst
+                .cast::<u64>()
+                .write_unaligned(src.cast::<u64>().read_unaligned()),
+            4 => dst
+                .cast::<u32>()
+                .write_unaligned(src.cast::<u32>().read_unaligned()),
+            1 => dst.write(src.read()),
+            2 => dst
+                .cast::<u16>()
+                .write_unaligned(src.cast::<u16>().read_unaligned()),
+            _ => ptr::copy(src, dst, len),
+        }
+    }
+}
+
 /// Copy one value through the shared descriptor. The callback replaces owning
 /// leaves after the complete representation is seeded, exactly as for vectors.
 /// A refused copy leaves `dst` without an owner.
@@ -765,8 +791,8 @@ unsafe fn try_clone_blob(
 ) -> Result<(), i32> {
     require_clone(&layout, label);
     if layout.size > 0 {
-        // SAFETY: the caller supplies live, non-overlapping value slots of this layout.
-        unsafe { ptr::copy_nonoverlapping(src, dst, layout.size) };
+        // SAFETY: the caller supplies live value slots of this layout.
+        unsafe { copy_slot_bytes(src, dst, layout.size) };
     }
     if let Some(clone) = layout.clone_fn {
         // SAFETY: the descriptor's callback accepts the two concrete value slots.
@@ -947,14 +973,15 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_clone_layout(
     }
     // SAFETY: the caller lends initialized operands matching the descriptors.
     unsafe { validate_op_inputs(m, key, Some(val)) };
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: all loans remain live while the shared probe drives C callbacks.
-    let probe = match unsafe { probe::drive(m, key, true, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m, key, true, fault_out) } {
+        return status;
+    }
     let mut cursor = ptr::null_mut();
     // SAFETY: callbacks completed; commit follows this entry's copy/take contract.
-    let inserted = unsafe { hew_hashmap_probe_insert_clone(probe, slot, val, &raw mut cursor) };
+    let inserted =
+        unsafe { hew_hashmap_probe_insert_clone(&raw mut probe, slot, val, &raw mut cursor) };
     // SAFETY: C callers use synchronous descriptors and own the returned cursor.
     unsafe { release_walker::hew_release_sync(cursor) };
     // SAFETY: the caller supplies writable result/fault output slots.
@@ -1008,14 +1035,15 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_take_layout(
     }
     // SAFETY: the caller lends initialized operands matching the descriptors.
     unsafe { validate_op_inputs(m, key, Some(val)) };
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: all loans remain live while the shared probe drives C callbacks.
-    let probe = match unsafe { probe::drive(m, key, true, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m, key, true, fault_out) } {
+        return status;
+    }
     let mut cursor = ptr::null_mut();
     // SAFETY: callbacks completed; commit follows this entry's copy/take contract.
-    let inserted = unsafe { hew_hashmap_probe_insert_take(probe, slot, val, &raw mut cursor) };
+    let inserted =
+        unsafe { hew_hashmap_probe_insert_take(&raw mut probe, slot, val, &raw mut cursor) };
     // SAFETY: C callers use synchronous descriptors and own the returned cursor.
     unsafe { release_walker::hew_release_sync(cursor) };
     // SAFETY: the caller supplies writable result/fault output slots.
@@ -1076,13 +1104,13 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_layout(
     }
     // SAFETY: caller supplies independent key/value owners of matching layouts.
     unsafe { validate_op_inputs(m, key, Some(val)) };
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: all operands remain live through callback completion.
-    let probe = match unsafe { probe::drive(m, key, true, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m, key, true, fault_out) } {
+        return status;
+    }
     // SAFETY: ready transfer-in consumes value and a vacant key only.
-    let inserted = unsafe { probe::insert_transfer(probe, slot, val) };
+    let inserted = unsafe { probe::insert_transfer(&raw mut probe, slot, val) };
     // SAFETY: caller supplies writable scalar and fault outputs.
     unsafe { complete(present_out, inserted, fault_out) }
 }
@@ -1129,13 +1157,13 @@ pub unsafe extern "C" fn hew_hashmap_get_layout(
     );
     // SAFETY: the map and key remain live and unmodified during the lookup.
     unsafe { validate_op_inputs(m, key, None) };
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: lookup probes only borrow the map; this cast grants no mutation.
-    let probe = match unsafe { probe::drive(m.cast_mut(), key, false, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m.cast_mut(), key, false, fault_out) } {
+        return status;
+    }
     // SAFETY: the returned pointer remains borrowed from the caller's live map.
-    let value = unsafe { probe::get_pointer(probe) };
+    let value = unsafe { probe::get_pointer(&raw mut probe) };
     // SAFETY: caller supplies writable pointer and fault outputs.
     unsafe { complete(value_out, value, fault_out) }
 }
@@ -1178,13 +1206,13 @@ pub unsafe extern "C" fn hew_hashmap_get_clone_layout(
         crate::set_last_error("hew_hashmap_get_clone_layout: out must hold the cloned value");
         std::process::abort();
     }
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: lookup only borrows the map; its contents stay live throughout.
-    let probe = match unsafe { probe::drive(m.cast_mut(), key, false, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m.cast_mut(), key, false, fault_out) } {
+        return status;
+    }
     // SAFETY: ready lookup follows this entry's output ownership contract.
-    let found = unsafe { hew_hashmap_probe_get_clone(probe, out) };
+    let found = unsafe { hew_hashmap_probe_get_clone(&raw mut probe, out) };
     // SAFETY: caller supplies writable scalar and fault outputs.
     unsafe { complete(present_out, found, fault_out) }
 }
@@ -1229,13 +1257,13 @@ pub unsafe extern "C" fn hew_hashmap_get_borrow_layout(
         crate::set_last_error("hew_hashmap_get_borrow_layout: out must hold the borrowed value");
         std::process::abort();
     }
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: lookup only borrows the map; its contents stay live throughout.
-    let probe = match unsafe { probe::drive(m.cast_mut(), key, false, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m.cast_mut(), key, false, fault_out) } {
+        return status;
+    }
     // SAFETY: ready lookup follows this entry's output ownership contract.
-    let found = unsafe { hew_hashmap_probe_get_borrow(probe, out) };
+    let found = unsafe { hew_hashmap_probe_get_borrow(&raw mut probe, out) };
     // SAFETY: caller supplies writable scalar and fault outputs.
     unsafe { complete(present_out, found, fault_out) }
 }
@@ -1265,13 +1293,13 @@ pub unsafe extern "C" fn hew_hashmap_contains_key_layout(
     );
     // SAFETY: caller provides a live map and matching borrowed key.
     unsafe { validate_op_inputs(m, key, None) };
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: lookup only borrows the map; its contents stay live throughout.
-    let probe = match unsafe { probe::drive(m.cast_mut(), key, false, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m.cast_mut(), key, false, fault_out) } {
+        return status;
+    }
     // SAFETY: the ready probe is consumed without changing the map.
-    let found = unsafe { hew_hashmap_probe_contains(probe) };
+    let found = unsafe { hew_hashmap_probe_contains(&raw mut probe) };
     // SAFETY: caller supplies writable scalar and fault outputs.
     unsafe { complete(present_out, found, fault_out) }
 }
@@ -1303,13 +1331,13 @@ pub unsafe extern "C-unwind" fn hew_hashmap_remove_layout(
     );
     // SAFETY: caller lends the live map exclusively and a matching query.
     unsafe { validate_op_inputs(m, key, None) };
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: no mutation occurs until every callback finishes.
-    let probe = match unsafe { probe::drive(m, key, false, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m, key, false, fault_out) } {
+        return status;
+    }
     // SAFETY: the ready removal releases the occupied key and value once.
-    let found = unsafe { probe::remove_drop(probe, slot) };
+    let found = unsafe { probe::remove_drop(&raw mut probe, slot) };
     // SAFETY: caller supplies writable scalar and fault outputs.
     unsafe { complete(present_out, found, fault_out) }
 }
@@ -1353,14 +1381,15 @@ pub unsafe extern "C-unwind" fn hew_hashmap_remove_take_layout(
         crate::set_last_error("hew_hashmap_remove_take_layout: out is null for non-zero value");
         std::process::abort();
     }
+    let mut probe = HewLayoutMapProbe::empty();
     // SAFETY: no mutation occurs until every callback finishes.
-    let probe = match unsafe { probe::drive(m, key, false, fault_out) } {
-        Ok(probe) => probe,
-        Err(status) => return status,
-    };
+    if let Err(status) = unsafe { probe::drive(&mut probe, m, key, false, fault_out) } {
+        return status;
+    }
     let mut cursor = ptr::null_mut();
     // SAFETY: ready removal transfers the value into disjoint output storage.
-    let found = unsafe { hew_hashmap_probe_remove_take(probe, slot, out, &raw mut cursor) };
+    let found =
+        unsafe { hew_hashmap_probe_remove_take(&raw mut probe, slot, out, &raw mut cursor) };
     // SAFETY: C callers use synchronous descriptors and own the returned cursor.
     unsafe { release_walker::hew_release_sync(cursor) };
     // SAFETY: caller supplies writable scalar and fault outputs.
@@ -2171,11 +2200,18 @@ mod review_tests {
             let snapshot = hew_hashmap_clone_layout(map);
             let k_open = 3_i64;
             let mut fault = ptr::null_mut();
-            let probe = probe::drive(map, (&raw const k_open).cast(), false, &raw mut fault)
-                .expect("probe drive");
+            let mut probe = HewLayoutMapProbe::empty();
+            probe::drive(
+                &mut probe,
+                map,
+                (&raw const k_open).cast(),
+                false,
+                &raw mut fault,
+            )
+            .expect("probe drive");
             let (mut pos, mut out_k, mut out_v, mut status) = (-1_i64, 0_i64, 0_i64, -1_i32);
             assert!(hew_hashmap_probe_open_slot_checked_layout(
-                probe,
+                &raw mut probe,
                 &raw mut map,
                 &raw mut pos,
                 (&raw mut out_k).cast(),

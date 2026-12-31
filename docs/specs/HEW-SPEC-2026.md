@@ -8203,11 +8203,9 @@ fn main() {
   own: any sibling's under `one_for_all`, an earlier one's under
   `rest_for_one`. A nested supervisor's role waits for every crash and restart
   below it to settle, because each can still replace that supervisor (§5.5).
-  Failures that already outnumber the restarts a supervisor above the role has
-  left (§5.4) count as the role's own too, because the supervisor will give up
-  and end the role. A `stop` that waits for a replacement (§5.3) counts as a
-  failure here if the role returns after it. A failure in the caller itself, or
-  one whose restart waits out a delay, does not count.
+  An `#[on(crash)]` hook must therefore not wait, itself or through another
+  actor, for `restarted` on its own role or on a supervisor above it: that wait
+  cannot end before the hook does.
   A crash the caller has already observed — its own completion
   call returned `Err` — is pending by then, so
   `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and

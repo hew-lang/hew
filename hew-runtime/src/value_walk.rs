@@ -44,18 +44,19 @@ pub struct HewValueFrame {
     pub hash: u64,
     /// The left map's cursor. The frame owns it.
     pub cursor: *mut HewLayoutHashMapIter,
-    /// The lookup running in the right map. The frame owns it.
-    pub probe: *mut HewLayoutMapProbe,
+    /// The lookup running in the right map. The frame owns it inline.
+    pub probe: HewLayoutMapProbe,
     /// The left map's current value.
     pub entry: *const c_void,
 }
 
 impl Drop for HewValueFrame {
     fn drop(&mut self) {
-        // SAFETY: both are null or uniquely owned by this frame, and the
-        // component that borrowed the probe's key has finished.
+        // SAFETY: `probe` is an inline slot (safe to free when empty/disarmed)
+        // and `cursor` is null or uniquely owned by this frame; the component
+        // that borrowed the probe's key has finished.
         unsafe {
-            hew_hashmap_probe_free(self.probe);
+            hew_hashmap_probe_free(&raw mut self.probe);
             hew_hashmap_iter_free_layout(self.cursor);
         }
     }
@@ -93,7 +94,7 @@ pub unsafe extern "C" fn hew_value_walk_enter(
         start,
         hash: 0,
         cursor: ptr::null_mut(),
-        probe: ptr::null_mut(),
+        probe: HewLayoutMapProbe::empty(),
         entry: ptr::null(),
     });
 }

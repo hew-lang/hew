@@ -378,34 +378,46 @@ fn empty_key_pending_probe_abandonment_keeps_owner() {
             out,
             fault
         )));
-        let probe = hew_hashmap_probe_begin(map, (&raw const key).cast(), 1);
+        let mut probe = HewLayoutMapProbe::empty();
+        assert!(hew_hashmap_probe_begin(
+            &raw mut probe,
+            map,
+            (&raw const key).cast(),
+            1
+        ));
         assert_eq!(
-            hew_hashmap_probe_step(probe),
+            hew_hashmap_probe_step(&raw mut probe),
             HewMapProbeStatus::NeedHash as i32
         );
-        hew_hashmap_probe_free(probe);
+        hew_hashmap_probe_free(&raw mut probe);
         assert_eq!(CLONES.get(), 1);
         assert_eq!(DROPS.get(), 0);
 
-        let probe = hew_hashmap_probe_begin(map, (&raw const key).cast(), 1);
+        let mut probe = HewLayoutMapProbe::empty();
+        assert!(hew_hashmap_probe_begin(
+            &raw mut probe,
+            map,
+            (&raw const key).cast(),
+            1
+        ));
         assert_eq!(
-            hew_hashmap_probe_step(probe),
+            hew_hashmap_probe_step(&raw mut probe),
             HewMapProbeStatus::NeedHash as i32
         );
         let mut fault = ptr::null_mut();
         let hash = key_hash(
             key_layout.hash_fn.unwrap(),
             HASH_STATE,
-            hew_hashmap_probe_left(probe),
+            hew_hashmap_probe_left(&raw const probe),
             &raw mut fault,
         )
         .unwrap();
-        hew_hashmap_probe_submit_hash(probe, hash);
+        hew_hashmap_probe_submit_hash(&raw mut probe, hash);
         assert_eq!(
-            hew_hashmap_probe_step(probe),
+            hew_hashmap_probe_step(&raw mut probe),
             HewMapProbeStatus::NeedEq as i32
         );
-        hew_hashmap_probe_free(probe);
+        hew_hashmap_probe_free(&raw mut probe);
         assert_eq!(CLONES.get(), 1);
         assert_eq!(DROPS.get(), 0);
         assert!(success(|out, fault| hew_hashmap_contains_key_layout(

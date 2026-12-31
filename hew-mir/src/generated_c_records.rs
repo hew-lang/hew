@@ -568,6 +568,71 @@ pub mod map_key_layout {
     pub const EQ_FN: u32 = 2;
 }
 
+/// Runtime `HewLayoutMapProbe` record.
+pub mod map_probe {
+    use super::{FieldKind, Record};
+
+    /// Field names and carriers in C declaration order.
+    #[rustfmt::skip]
+    pub const RECORD: Record = Record::new("HewLayoutMapProbe", &[
+        ("hash_state", FieldKind::I64),
+        ("map", FieldKind::Pointer),
+        ("key", FieldKind::Pointer),
+        ("entries", FieldKind::Pointer),
+        ("cap", FieldKind::Word),
+        ("stride", FieldKind::Word),
+        ("alignment", FieldKind::Word),
+        ("rehash_next", FieldKind::Word),
+        ("start", FieldKind::Word),
+        ("index", FieldKind::Word),
+        ("tombstone", FieldKind::Word),
+        ("old_slot", FieldKind::Word),
+        ("phase", FieldKind::U8),
+        ("staged", FieldKind::U8),
+        ("inserting", FieldKind::U8),
+        ("found", FieldKind::U8),
+        ("has_tombstone", FieldKind::U8),
+        ("has_old_slot", FieldKind::U8),
+    ]);
+
+    /// Index of `hash_state`.
+    pub const HASH_STATE: u32 = 0;
+    /// Index of `map`.
+    pub const MAP: u32 = 1;
+    /// Index of `key`.
+    pub const KEY: u32 = 2;
+    /// Index of `entries`.
+    pub const ENTRIES: u32 = 3;
+    /// Index of `cap`.
+    pub const CAP: u32 = 4;
+    /// Index of `stride`.
+    pub const STRIDE: u32 = 5;
+    /// Index of `alignment`.
+    pub const ALIGNMENT: u32 = 6;
+    /// Index of `rehash_next`.
+    pub const REHASH_NEXT: u32 = 7;
+    /// Index of `start`.
+    pub const START: u32 = 8;
+    /// Index of `index`.
+    pub const INDEX: u32 = 9;
+    /// Index of `tombstone`.
+    pub const TOMBSTONE: u32 = 10;
+    /// Index of `old_slot`.
+    pub const OLD_SLOT: u32 = 11;
+    /// Index of `phase`.
+    pub const PHASE: u32 = 12;
+    /// Index of `staged`.
+    pub const STAGED: u32 = 13;
+    /// Index of `inserting`.
+    pub const INSERTING: u32 = 14;
+    /// Index of `found`.
+    pub const FOUND: u32 = 15;
+    /// Index of `has_tombstone`.
+    pub const HAS_TOMBSTONE: u32 = 16;
+    /// Index of `has_old_slot`.
+    pub const HAS_OLD_SLOT: u32 = 17;
+}
+
 /// Runtime `HewNativeChildSpec` record.
 pub mod native_child_spec {
     use super::{FieldKind, Record};
@@ -918,7 +983,7 @@ pub mod value_frame {
         ("start", FieldKind::I64),
         ("hash", FieldKind::I64),
         ("cursor", FieldKind::Pointer),
-        ("probe", FieldKind::Pointer),
+        ("probe", FieldKind::Record(&super::map_probe::RECORD)),
         ("entry", FieldKind::Pointer),
     ]);
 
@@ -1115,6 +1180,7 @@ pub const RECORDS: &[Record] = &[
     managed_value_descriptor::RECORD,
     map_header::RECORD,
     map_key_layout::RECORD,
+    map_probe::RECORD,
     native_child_spec::RECORD,
     native_crash_context::RECORD,
     native_periodic_handler::RECORD,

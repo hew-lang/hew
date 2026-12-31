@@ -9,3 +9,6 @@
 - In the browser, a handler that calls `terminate` on its own actor and then
   returns without waiting now delivers its reply, as it does natively. The
   caller got `Dead` instead.
+- In the browser, a handler that terminates its own actor and then spawns
+  another ends cancelled when the new actor's `init` waits, as it does natively.
+  It ran to its end.

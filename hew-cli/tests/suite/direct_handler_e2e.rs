@@ -227,13 +227,17 @@ fn main() {
     restarted(sup.worker);
     assert(sup.worker.bump().expect("after_asked_restart") == 1);
 
+    // The count tells the restarted worker from the one that crashed. It may
+    // be back before this call reaches it.
+    assert(sup.worker.bump().expect("second") == 2);
     let _ = mailbox(sup.worker).fail_oneway().expect("queued");
     match sup.worker.bump() {
-        .Err(_) => {}
-        .Ok(_) => panic("expected oneway crash"),
+        .Err(_) => {
+            restarted(sup.worker);
+            assert(sup.worker.bump().expect("after_oneway_restart") == 1);
+        }
+        .Ok(count) => assert(count == 1),
     }
-    restarted(sup.worker);
-    assert(sup.worker.bump().expect("after_oneway_restart") == 1);
 
     match sup.worker.overflow_asked() {
         .Err(_) => println("overflow_caught"),

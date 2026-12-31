@@ -656,7 +656,7 @@ pub unsafe extern "C" fn hew_fault_from_cancellation(
 ) -> *mut HewFault {
     if is_failure(code) {
         let state = if state.is_null() {
-            crate::actor_native::ensure_direct_actor_invocation().cast_const()
+            crate::turn_poll::published_invocation().cast_const()
         } else {
             state
         };

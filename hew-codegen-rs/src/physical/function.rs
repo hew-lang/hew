@@ -30,6 +30,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         builder.position_at_end(prologue);
         // A body with debug info keeps a current location for every
         // instruction it builds: LLVM requires one on each inlinable call.
+        #[cfg(feature = "llvm")]
         let debug = match (
             &module.debug,
             module.module.debug.functions.get(&callable.id),
@@ -81,6 +82,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             // precedes no call. Put it under the first statement's line so a
             // breakpoint on the function stops there, with the parameters
             // already homed, instead of at the first instruction.
+            #[cfg(feature = "llvm")]
             if let Some((emitter, function_debug, attribution)) = &debug {
                 if let Some(site) = debug::first_site_from(function, attribution, function.entry) {
                     builder.set_current_debug_location(emitter.location(ctx, function_debug, site));
@@ -88,6 +90,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             let mut frame =
                 coro::begin(ctx, target_data, &module.llvm, &builder, value, execution)?;
+            #[cfg(feature = "llvm")]
             if let Some((emitter, function_debug, _)) = &debug {
                 let unattributed = emitter.unattributed_location(ctx, function_debug);
                 builder.set_current_debug_location(unattributed);
@@ -109,6 +112,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             None
         };
         let slots = partial::allocate_storage(module, function, callable, value, &builder)?;
+        #[cfg(feature = "llvm")]
         if let Some((emitter, function_debug, attribution)) = &debug {
             debug::declare_locals(
                 ctx,
@@ -215,6 +219,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?,
             };
             values.store_value(slots[storage_id.0 as usize], param_layout, loaded)?;
+            #[cfg(feature = "llvm")]
             if !parameter.is_struct_value() && !parameter.is_array_value() {
                 if let Some((emitter, function_debug, _)) = &debug {
                     emitter.bind_argument(
@@ -266,6 +271,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // The branch into the body is the first instruction of the first
         // statement, so `prologue_end` lands on it, after every parameter
         // store, and a function breakpoint sees the arguments.
+        #[cfg(feature = "llvm")]
         if let Some((emitter, function_debug, attribution)) = &debug {
             if let Some(site) = debug::first_site_from(function, attribution, function.entry) {
                 builder.set_current_debug_location(emitter.location(ctx, function_debug, site));
@@ -304,16 +310,20 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             fault_drains: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
             task_scopes,
+            #[cfg(feature = "llvm")]
             debug,
         })
     }
 
     pub(super) fn emit(self, plan: &hew_mir::physical::PhysicalLoopPlan) -> CodegenResult<()> {
         for block in &self.function.blocks {
+            #[cfg(feature = "llvm")]
             let tail = self.value.get_last_basic_block();
             self.emit_block(block, plan)?;
+            #[cfg(feature = "llvm")]
             self.keep_with_block(block, tail);
         }
+        #[cfg(feature = "llvm")]
         self.group_by_line();
         Ok(())
     }
@@ -327,6 +337,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// first appearance, keeps each line's code contiguous. A block with no
     /// line of its own stays with the block before it. The optimizer lays out
     /// optimized builds itself, so those are left alone.
+    #[cfg(feature = "llvm")]
     fn group_by_line(&self) {
         let Some((emitter, ..)) = &self.debug else {
             return;
@@ -368,6 +379,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// branches to. A source line's code then stays
     /// contiguous, so it starts one statement, instead of resuming after
     /// whichever physical blocks the function's tail happened to hold.
+    #[cfg(feature = "llvm")]
     fn keep_with_block(&self, block: &PhysicalBlock, tail: Option<BasicBlock<'ctx>>) {
         let mut created = Vec::new();
         let mut next = tail.and_then(|tail| tail.get_next_basic_block());
@@ -425,6 +437,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             // Blocks are emitted in id order, not execution order, so a block
             // opens on its own first source point rather than inheriting the
             // line of whichever block was emitted before it.
+            #[cfg(feature = "llvm")]
             let leading_binding = self.enter_block(block);
             if let Some(counter) = self
                 .module
@@ -451,13 +464,19 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .llvm_ctx("record source coverage")?;
             }
             for (index, operation) in block.ops.iter().enumerate() {
+                #[cfg(not(feature = "llvm"))]
+                let _ = index;
+                #[cfg(feature = "llvm")]
                 self.locate(block.id, index);
                 self.emit_op(operation)?;
+                #[cfg(feature = "llvm")]
                 self.debug_changes(block.id, index);
+                #[cfg(feature = "llvm")]
                 if leading_binding == Some(index) {
                     self.open_first_line(block);
                 }
             }
+            #[cfg(feature = "llvm")]
             self.locate_terminator(block);
             self.emit_terminator(block, plan.calls.contains_key(&block.id))?;
         }
@@ -472,6 +491,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// statement's line a breakpoint there would stop before the local holds its
     /// value. It runs on line 0; the returned operation is the last such store,
     /// after which [`Self::open_first_line`] begins the statement.
+    #[cfg(feature = "llvm")]
     fn enter_block(&self, block: &PhysicalBlock) -> Option<usize> {
         let (emitter, function_debug, attribution) = self.debug.as_ref()?;
         let leading_binding = if block.id == self.function.entry {
@@ -515,6 +535,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 
     /// Point the builder at the earliest source point a block names.
+    #[cfg(feature = "llvm")]
     fn open_first_line(&self, block: &PhysicalBlock) {
         let Some((emitter, function_debug, attribution)) = &self.debug else {
             return;
@@ -542,6 +563,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// Point the builder at the source this operation lowered from. An
     /// operation with no source point keeps the location of the last one in
     /// this block that had one.
+    #[cfg(feature = "llvm")]
     fn locate(&self, block: BlockId, index: usize) {
         let Some((emitter, function_debug, attribution)) = &self.debug else {
             return;
@@ -563,6 +585,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// so the entry poll belongs to the first statement (where `prologue_end`
     /// lands, after every parameter is stored) and a loop's back-edge poll to
     /// the loop header, instead of opening a line of its own.
+    #[cfg(feature = "llvm")]
     fn locate_terminator(&self, block: &PhysicalBlock) {
         let Some((emitter, function_debug, attribution)) = &self.debug else {
             return;
@@ -633,6 +656,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     /// Apply what the verifier proved about which locals hold a value after
     /// operation `index` of `block`.
+    #[cfg(feature = "llvm")]
     fn debug_changes(&self, block: BlockId, index: usize) {
         let (Some((emitter, function_debug, attribution)), Some(insertion)) =
             (&self.debug, self.builder.get_insert_block())

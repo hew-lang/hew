@@ -30,10 +30,12 @@ mod partial;
 mod tcp;
 
 #[path = "../physical_build_info.rs"]
+#[cfg(feature = "llvm")]
 mod build_info;
 #[path = "../physical_coro.rs"]
 mod coro;
 #[path = "../physical_debug.rs"]
+#[cfg(feature = "llvm")]
 mod debug;
 #[path = "../physical_generators.rs"]
 mod generators;
@@ -60,6 +62,7 @@ mod tasks;
 #[path = "../physical_dyn.rs"]
 mod dyn_object;
 #[path = "../physical_host.rs"]
+#[cfg(feature = "llvm")]
 mod host;
 #[path = "../physical_release.rs"]
 mod release;
@@ -72,6 +75,7 @@ mod c_abi;
 mod c_export;
 mod collections;
 mod control;
+#[cfg(feature = "llvm")]
 mod finish;
 mod function;
 mod helpers;
@@ -79,38 +83,80 @@ mod loop_chunks;
 mod managed;
 mod materialize;
 mod module_emitter;
+#[cfg(feature = "llvm")]
 mod objects;
+#[cfg(feature = "llvm")]
 mod reload;
 mod runtime_abi;
 mod runtime_calls;
 mod symtab;
 mod text;
 mod timestamp;
+#[cfg(feature = "llvm")]
 mod transports;
+#[cfg(feature = "llvm")]
 mod units;
 mod value_emitter;
 
 use c_abi::{get_or_declare_external, get_or_declare_external_widened, CallArgs, Widen};
 use coro::TurnWait;
 use helpers::*;
+#[cfg(feature = "llvm")]
 pub(crate) use module_emitter::verify_bounded;
 use module_emitter::*;
 use runtime_abi::RecordLlvm;
 use value_emitter::*;
 
+#[cfg(feature = "llvm")]
 pub use debug::DebugSource;
+#[cfg(feature = "llvm")]
 pub use host::HostExport;
+#[cfg(feature = "llvm")]
 pub use objects::ObjectCache;
+#[cfg(feature = "llvm")]
 pub use reload::{
     key_functions, metadata_schemas, reload_slots, KeyFunctions, ReloadHandler, ReloadKind,
     ReloadPlan, ReloadRedirect, ReloadSlot,
 };
+#[cfg(feature = "llvm")]
 pub use units::NativeUnits;
 
 use collection_callbacks::CollectionProbe;
 
+#[cfg(not(feature = "llvm"))]
+use crate::llvm::{entry_body_symbol_for_triple, CodegenError, CodegenResult, LlvmResultExt};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
+#[cfg(not(feature = "llvm"))]
+type DebugSource<'a> = &'a std::convert::Infallible;
+#[cfg(not(feature = "llvm"))]
+type HostExport<'a> = &'a std::convert::Infallible;
+#[cfg(not(feature = "llvm"))]
+type ReloadPlan = std::convert::Infallible;
+
+#[cfg(not(feature = "llvm"))]
+pub fn target_scalars() -> CodegenResult<TargetScalars> {
+    target_scalars_from_data(&Context::create(), &TargetData, inkwell::TRIPLE)
+}
+
+#[cfg(not(feature = "llvm"))]
+pub fn emit_side_module(
+    verified: &VerifiedPhysicalModule,
+    runtime: &inkwell::Runtime,
+) -> CodegenResult<Vec<u8>> {
+    let ctx = Context::create();
+    let module = build_module_with_host(
+        &ctx,
+        verified.module(),
+        "main",
+        &TargetMachine,
+        None,
+        None,
+        None,
+    )?;
+    module.emit(runtime).map_err(CodegenError::FailClosed)
+}
+#[cfg(feature = "llvm")]
 use std::path::Path;
 
 #[cfg(test)]
@@ -143,6 +189,7 @@ use hew_runtime::vec::HewTypeOwnershipKind;
 use hew_types::runtime_call::{
     FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth, MathIntrinsic,
 };
+#[cfg(feature = "llvm")]
 use hew_types::timing::Phase;
 use hew_types::{
     EntryExitAction, EntryIntegerType, ResolvedTy, RuntimeCallFamily, ValueCapability,
@@ -159,14 +206,17 @@ use inkwell::values::{
 };
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate};
 
+#[cfg(feature = "llvm")]
 use crate::llvm::{
     entry_body_symbol_for_triple, native_emission_triple, CodegenError, CodegenResult,
     EmitArtefacts, LlvmResultExt, OptLevel,
 };
 
+#[cfg(feature = "llvm")]
 use crate::sanitizer::Sanitizer;
 
 /// Native object emission options for the physical pipeline.
+#[cfg(feature = "llvm")]
 #[derive(Debug, Clone)]
 pub struct PhysicalEmitOptions<'a> {
     pub module_name: &'a str,
@@ -203,6 +253,7 @@ pub struct PhysicalEmitOptions<'a> {
 ///
 /// Returns a target setup error when LLVM cannot create a machine for `triple`,
 /// or a fail-closed error when LLVM reports invalid primitive scalar metrics.
+#[cfg(feature = "llvm")]
 pub fn target_scalars_for_triple(triple: &str) -> Result<TargetScalars, CodegenError> {
     let machine = crate::llvm::target_machine_for_triple_with_opt_level(triple, OptLevel::O0)?;
     let data = machine.get_target_data();
@@ -298,6 +349,7 @@ pub fn physical_target_for_inventory(
 }
 
 /// Choices for a program that owns its process entry.
+#[cfg(feature = "llvm")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExecutableOptions<'a> {
     /// The caller links all of [`EmitArtefacts::native_objects`], so a large
@@ -322,6 +374,7 @@ pub struct ExecutableOptions<'a> {
 ///
 /// Returns a fail-closed or LLVM error when the module target disagrees with
 /// the requested machine, LLVM verification fails, or object emission fails.
+#[cfg(feature = "llvm")]
 pub fn emit_physical_object(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
@@ -333,6 +386,7 @@ pub fn emit_physical_object(
 ///
 /// # Errors
 /// Returns target, policy, LLVM or output errors.
+#[cfg(feature = "llvm")]
 pub fn emit_executable_object(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
@@ -361,6 +415,7 @@ pub fn emit_executable_object(
 ///
 /// # Errors
 /// Returns target, LLVM or output errors.
+#[cfg(feature = "llvm")]
 pub fn emit_host_object(
     export: &HostExport<'_>,
     options: &PhysicalEmitOptions<'_>,
@@ -378,6 +433,7 @@ pub fn emit_host_object(
     )
 }
 
+#[cfg(feature = "llvm")]
 fn emit_physical_object_with_host(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
@@ -451,6 +507,7 @@ fn emit_physical_object_with_host(
 /// # Errors
 ///
 /// Returns a target, physical-contract, or LLVM verifier error.
+#[cfg(feature = "llvm")]
 pub fn validate_physical_codegen(
     verified: &VerifiedPhysicalModule,
     module_name: &str,
@@ -477,6 +534,7 @@ pub fn validate_physical_codegen(
     clippy::too_many_arguments,
     reason = "shared native output pipeline with an optional checked host export"
 )]
+#[cfg(feature = "llvm")]
 fn emit_physical_to_paths(
     verified: &VerifiedPhysicalModule,
     module_name: &str,
@@ -647,6 +705,7 @@ struct ModuleEmitter<'ctx, 'm> {
     functions: BTreeMap<CallableId, FunctionValue<'ctx>>,
     ramps: BTreeMap<CallableId, FunctionValue<'ctx>>,
     value_callbacks: key::CallbackTable<'ctx>,
+    #[cfg(feature = "llvm")]
     debug: Option<debug::DebugEmitter<'ctx>>,
     /// Whether patches replace the program's code while it runs.
     replaceable: bool,
@@ -692,6 +751,7 @@ struct FunctionEmitter<'a, 'ctx> {
     /// storage to the same invocation, which the caller passes in.
     chunk_invocation: Option<PointerValue<'ctx>>,
     task_scopes: BTreeMap<hew_mir::physical::TaskScopeId, PointerValue<'ctx>>,
+    #[cfg(feature = "llvm")]
     debug: Option<(
         &'a debug::DebugEmitter<'ctx>,
         debug::FunctionDebug<'ctx>,

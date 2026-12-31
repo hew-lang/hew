@@ -51,7 +51,9 @@ fn assemble_module<'ctx>(
     reload: Option<&ReloadPlan>,
     closed: bool,
 ) -> CodegenResult<Module<'ctx>> {
+    #[cfg(feature = "llvm")]
     let named = host.map(|export| export.with_names_from_source(physical));
+    #[cfg(feature = "llvm")]
     let physical = named.as_deref().unwrap_or(physical);
     let triple = machine.get_triple();
     let triple_text = triple.as_str().to_string_lossy();
@@ -72,6 +74,7 @@ fn assemble_module<'ctx>(
     let llvm = ctx.create_module(name);
     llvm.set_triple(&triple);
     llvm.set_data_layout(&data_layout);
+    #[cfg(feature = "llvm")]
     let debug = debug_source.map(|source| {
         let optimized = debug::optimizes(machine);
         debug::DebugEmitter::new(ctx, &llvm, &triple_text, source, &physical.debug, optimized)
@@ -84,9 +87,11 @@ fn assemble_module<'ctx>(
         functions: BTreeMap::new(),
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
+        #[cfg(feature = "llvm")]
         debug,
         replaceable: reload.is_some(),
     };
+    #[cfg(feature = "llvm")]
     if host.is_some_and(|export| export.live_code_ownership) {
         let pointer = ctx.ptr_type(AddressSpace::default());
         let owner = emitter
@@ -119,11 +124,18 @@ fn assemble_module<'ctx>(
     emitter.emit_actor_codec_registration()?;
     emitter.emit_actor_ingress_adapters()?;
     // A caller cannot reserve the frame of a body that may be replaced.
+    #[cfg(not(feature = "llvm"))]
+    emitter.emit_functions(false)?;
+    #[cfg(feature = "llvm")]
     emitter.emit_functions(debug::optimizes(machine) && reload.is_none())?;
     c_export::emit(&emitter)?;
+    #[cfg(not(feature = "llvm"))]
+    emitter.emit_entry(command_cleanup, false)?;
+    #[cfg(feature = "llvm")]
     if reload.is_none_or(|plan| plan.generation == 0) {
         emitter.emit_entry(command_cleanup, reload.is_some())?;
     }
+    #[cfg(feature = "llvm")]
     for callable in &physical.callables {
         let body = if callable.is_resumable {
             emitter.ramps.get(&callable.id)
@@ -134,13 +146,16 @@ fn assemble_module<'ctx>(
             symtab::tag_callable(*body, callable.id);
         }
     }
+    #[cfg(feature = "llvm")]
     if let Some(plan) = reload {
         reload::emit(&emitter, plan)?;
     }
+    #[cfg(feature = "llvm")]
     if let Some(export) = host {
         host::emit(&emitter, export)?;
     }
     // Forward references must resolve before the verifier walks the module.
+    #[cfg(feature = "llvm")]
     if let Some(debug) = &emitter.debug {
         // LLVM drops the debug information of a body it inlines into a
         // function that has none, and a PDB doesn't name an internal function
@@ -156,7 +171,9 @@ fn assemble_module<'ctx>(
     }
     c_abi::seal_c_scalar_widening(&emitter.llvm)?;
     runtime_abi::verify_imports_with_target(ctx, &emitter.llvm, &target_data, &triple_text)?;
+    #[cfg(feature = "llvm")]
     keep_frames_walkable(&emitter.llvm);
+    #[cfg(feature = "llvm")]
     verify_bounded(&emitter.llvm)?;
     Ok(emitter.llvm)
 }
@@ -168,6 +185,7 @@ fn assemble_module<'ctx>(
 /// for the functions debug information describes, and a `-g` image would lay
 /// out its code at other addresses. Bodies LLVM later splits out of these
 /// (coroutine resume and destroy parts) inherit both.
+#[cfg(feature = "llvm")]
 fn keep_frames_walkable(module: &Module<'_>) {
     let ctx = module.get_context();
     let frame_pointer = ctx.create_string_attribute("frame-pointer", "all");
@@ -186,11 +204,13 @@ fn keep_frames_walkable(module: &Module<'_>) {
 /// Longest verifier report a diagnostic carries. LLVM prints every offending
 /// instruction and metadata node in full; one bad debug type can repeat across
 /// thousands of locals.
+#[cfg(feature = "llvm")]
 const VERIFY_REPORT_LIMIT: usize = 4096;
 
 /// Verify `module`, reporting a failure as a bounded diagnostic that names the
 /// failing functions. LLVM's own report is truncated to
 /// [`VERIFY_REPORT_LIMIT`] bytes so a malformed module never floods stderr.
+#[cfg(feature = "llvm")]
 pub(crate) fn verify_bounded(module: &Module<'_>) -> CodegenResult<()> {
     let Err(report) = module.verify() else {
         return Ok(());
@@ -457,6 +477,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     }
 
     fn retain_regex_lifecycle_sections(&self, hooks: &[inkwell::values::GlobalValue<'ctx>]) {
+        #[cfg(feature = "llvm")]
         use inkwell::values::AsValueRef;
 
         let pointer = self.ctx.ptr_type(AddressSpace::default());
@@ -471,13 +492,28 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .add_global(entries.get_type(), None, "llvm.compiler.used");
         retained.set_initializer(&entries);
         retained.set_linkage(Linkage::Appending);
+        #[cfg(feature = "llvm")]
         let metadata = c"llvm.metadata";
         // SAFETY: the global and section string are live for this call.
+        #[cfg(feature = "llvm")]
         unsafe {
             inkwell::llvm_sys::core::LLVMSetSection(retained.as_value_ref(), metadata.as_ptr());
         }
     }
 
+    #[cfg(not(feature = "llvm"))]
+    fn emit_regex_lifecycle_section(
+        &self,
+        _: FunctionValue<'ctx>,
+        name: &str,
+        section: &str,
+    ) -> CodegenResult<inkwell::values::GlobalValue<'ctx>> {
+        Err(CodegenError::FailClosed(format!(
+            "unsupported lifecycle section {section} for {name}"
+        )))
+    }
+
+    #[cfg(feature = "llvm")]
     fn emit_regex_lifecycle_section(
         &self,
         function: FunctionValue<'ctx>,
@@ -1430,6 +1466,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         if !self.module.test_entries.is_empty() {
             return self.emit_test_dispatcher();
         }
+        #[cfg(not(feature = "llvm"))]
+        debug_assert!(!replaceable);
         let Some(entry_id) = self.module.entry_callable else {
             return Ok(());
         };
@@ -1452,6 +1490,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         self.emit_image_registration(&builder)?;
         self.emit_process_runtime_start(&builder, wrapper)?;
         self.emit_actor_observe_registration(&builder, str::to_owned)?;
+        #[cfg(feature = "llvm")]
         if replaceable {
             reload::start(self, &builder)?;
         }
@@ -1459,6 +1498,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         if self.module.target.triple.contains("wasi") {
             self.emit_wasi_command_start(wrapper, command_cleanup)?;
         }
+        #[cfg(feature = "llvm")]
         if let Some(debug) = &self.debug {
             debug.shim(self.ctx, wrapper, C_ENTRY_DEBUG_NAME);
         }
@@ -1693,6 +1733,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder
             .build_return(Some(&failure))
             .llvm_ctx("return invalid test selection")?;
+        #[cfg(feature = "llvm")]
         if let Some(debug) = &self.debug {
             debug.shim(self.ctx, wrapper, C_ENTRY_DEBUG_NAME);
         }

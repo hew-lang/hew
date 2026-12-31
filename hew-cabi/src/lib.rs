@@ -12,6 +12,7 @@
 //! package's staticlib. At link time, `hew_vec_*` symbols resolve against
 //! `libhew_runtime.a`.
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod cabi;
 pub mod callable;
 pub mod code;
@@ -25,6 +26,7 @@ pub mod mem;
 pub mod node;
 pub mod poll;
 pub mod reload;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod sink;
 pub mod string;
 pub mod time;

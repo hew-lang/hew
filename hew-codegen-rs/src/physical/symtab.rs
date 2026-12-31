@@ -5,27 +5,39 @@
 //! the bytes it writes into the object.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "llvm")]
 use std::path::Path;
 
+#[cfg(feature = "llvm")]
+use hew_debug_abi::SymbolRecord;
 use hew_debug_abi::{
-    FileRecord, SiteEntry, SymbolRecord, TableWriter, FILE_TABLE_SYMBOL, HAS_DEBUG_INFO_SYMBOL,
-    NO_FILE, SITE_TABLE_SYMBOL, SYMTAB_SYMBOL,
+    FileRecord, SiteEntry, TableWriter, FILE_TABLE_SYMBOL, HAS_DEBUG_INFO_SYMBOL, NO_FILE,
+    SITE_TABLE_SYMBOL, SYMTAB_SYMBOL,
 };
-use hew_mir::physical::{CallableId, PhysicalDebug};
+#[cfg(feature = "llvm")]
+use hew_mir::physical::CallableId;
+use hew_mir::physical::PhysicalDebug;
 use hew_mir::PhysicalModule;
+#[cfg(feature = "llvm")]
 use inkwell::attributes::AttributeLoc;
 use inkwell::module::{Linkage, Module};
-use inkwell::values::{AsValueRef, BasicValue, FunctionValue, GlobalValue, IntValue};
+use inkwell::values::GlobalValue;
+#[cfg(feature = "llvm")]
+use inkwell::values::{AsValueRef, BasicValue, FunctionValue, IntValue};
 
+#[cfg(feature = "llvm")]
 use super::build_info::retain;
+#[cfg(feature = "llvm")]
 use super::{CodegenError, CodegenResult};
 
 /// Function attribute naming the callable a body realizes. Coroutine
 /// splitting copies it to the resume, destroy and cleanup parts, so the
 /// symtab names every part after the source function.
+#[cfg(feature = "llvm")]
 const CALLABLE_ATTRIBUTE: &str = "hew-callable";
 
 /// Mark `function` as the body of `callable` for the symtab.
+#[cfg(feature = "llvm")]
 pub(super) fn tag_callable(function: FunctionValue<'_>, callable: CallableId) {
     let ctx = function.get_type().get_context();
     function.add_attribute(
@@ -37,6 +49,7 @@ pub(super) fn tag_callable(function: FunctionValue<'_>, callable: CallableId) {
 /// The callable a defined function realizes, when a Hew body tags it. A tag
 /// is only ever written by [`tag_callable`], so a malformed one is a codegen
 /// defect.
+#[cfg(feature = "llvm")]
 pub(super) fn tagged_callable(function: FunctionValue<'_>) -> Option<CallableId> {
     let attribute = function.get_string_attribute(AttributeLoc::Function, CALLABLE_ATTRIBUTE)?;
     let value = attribute.get_string_value().to_string_lossy();
@@ -84,6 +97,7 @@ fn add_table<'ctx>(
     global.set_constant(true);
     global.set_alignment(4);
     global.set_linkage(linkage);
+    #[cfg(feature = "llvm")]
     retain(module, global);
     global
 }
@@ -139,11 +153,13 @@ pub(super) fn emit_source_tables(module: &Module<'_>, physical: &PhysicalModule,
     flag.set_initializer(&ctx.i8_type().const_int(u64::from(has_debug), false));
     flag.set_constant(true);
     flag.set_linkage(linkage);
+    #[cfg(feature = "llvm")]
     retain(module, flag);
 }
 
 /// Capture the optimized function layout before instrumentation adds helper
 /// functions that may be deduplicated or discarded by the linker.
+#[cfg(feature = "llvm")]
 pub(super) fn capture_layout<'ctx>(
     module: &Module<'ctx>,
 ) -> CodegenResult<Vec<FunctionValue<'ctx>>> {
@@ -178,6 +194,7 @@ pub(super) fn capture_layout<'ctx>(
 /// An ELF shared object's exports can be interposed. Debug ranges must
 /// always refer to the body in this image. Give those bodies private aliases
 /// so a PC-relative fixup never needs a dynamic relocation against an export.
+#[cfg(feature = "llvm")]
 fn image_address<'ctx>(
     module: &Module<'ctx>,
     function: FunctionValue<'ctx>,
@@ -215,6 +232,7 @@ fn image_address<'ctx>(
 /// What the symbol table says about the program, from its physical MIR.
 /// Everything after LLVM construction reads this instead of the MIR.
 #[derive(Debug, Default)]
+#[cfg(feature = "llvm")]
 pub(super) struct SymtabFacts {
     /// See [`table_linkage`].
     executable: bool,
@@ -224,6 +242,7 @@ pub(super) struct SymtabFacts {
     callables: BTreeMap<CallableId, (String, u32, u32)>,
 }
 
+#[cfg(feature = "llvm")]
 impl SymtabFacts {
     pub(super) fn of(physical: &PhysicalModule) -> Self {
         let debug = &physical.debug;
@@ -265,6 +284,7 @@ impl SymtabFacts {
 }
 
 /// One function's extent, from its own start to the next function's.
+#[cfg(feature = "llvm")]
 pub(super) struct SymtabRow<'ctx> {
     pub(super) start: IntValue<'ctx>,
     pub(super) end: IntValue<'ctx>,
@@ -272,6 +292,7 @@ pub(super) struct SymtabRow<'ctx> {
 }
 
 /// The extents of a captured layout. Its trailing marker bounds the last one.
+#[cfg(feature = "llvm")]
 pub(super) fn layout_rows<'ctx>(
     module: &Module<'ctx>,
     facts: &SymtabFacts,
@@ -293,6 +314,7 @@ pub(super) fn layout_rows<'ctx>(
 }
 
 /// Emit `__hew_symtab`. Each row's bounds become PC-relative fixups.
+#[cfg(feature = "llvm")]
 pub(super) fn emit_symtab<'ctx>(
     module: &Module<'ctx>,
     facts: &SymtabFacts,
@@ -359,10 +381,12 @@ pub(super) fn emit_symtab<'ctx>(
 }
 
 /// gdb's `.debug_gdb_scripts` entry kind for an inline Python script.
+#[cfg(feature = "llvm")]
 const GDB_SCRIPT_PYTHON_TEXT: u8 = 4;
 
 /// The inline loader gdb runs when it opens an image built with `-g`: it
 /// sources the toolchain's `hew-gdb.py` when that file exists.
+#[cfg(feature = "llvm")]
 fn gdb_loader_script(script_dir: &Path) -> Vec<u8> {
     let script = script_dir.join("hew-gdb.py");
     // A Python string literal: escape what would end it early.
@@ -387,6 +411,7 @@ fn gdb_loader_script(script_dir: &Path) -> Vec<u8> {
     entry
 }
 
+#[cfg(feature = "llvm")]
 fn is_elf(triple: &str) -> bool {
     !triple.contains("apple") && !triple.contains("windows") && !triple.starts_with("wasm")
 }
@@ -394,6 +419,7 @@ fn is_elf(triple: &str) -> bool {
 /// Name the toolchain's gdb extensions in a `.debug_gdb_scripts` section so
 /// gdb loads them without a manual `source`. ELF only: gdb reads this section
 /// from ELF images, and other formats have their own loaders.
+#[cfg(feature = "llvm")]
 pub(super) fn emit_gdb_script_section(module: &Module<'_>, script_dir: &Path, triple: &str) {
     if !is_elf(triple) {
         return;

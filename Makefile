@@ -1052,6 +1052,20 @@ sandbox-vm-test: sandbox-vm-deps
 WASM_HOST_BROWSERS ?= chromium
 WASM_HOST_CASES_DIR := $(BUILD_DIR)/wasm-host-cases
 WASM_HOST_NODE ?= node
+BROWSER_COMPILER_DIR = $(CARGO_TARGET_ROOT)/browser-compiler
+.PHONY: browser-compiler browser-compiler-test browser-compiler-cases
+browser-compiler: ## Build: compile the opt-in browser compiler and its web bindings
+	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --no-opt --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
+	cp hew-browser-compiler/package.json hew-browser-compiler/README.md "$(BROWSER_COMPILER_DIR)/"
+
+browser-compiler-test: browser-compiler wasm-runtime-debug hew-native ## Test: compile and run Hew in Chromium
+	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
+	timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
+
+browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
+	$(PYTHON) hew-browser-compiler/test/cases.py > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+	timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+
 .PHONY: wasm-host-test wasm-host-cases wasm-host-browser-test
 wasm-host-test: ## Test: unit-test the browser host for compiled programs
 	node --test hew-wasm-host/test/*.test.mjs

@@ -90,6 +90,23 @@ impl TerminalMonitorReason {
     }
 }
 
+/// How `actor` ended, once that is settled. An actor in a terminal state may
+/// still be cleaning up, and a fault there ends it as a crash. Its observers are
+/// told after this is settled, under their shard's lock, so one that finds
+/// nothing here and registers under that lock is told too.
+fn settled_end(actor: &HewActor) -> Option<TerminalMonitorReason> {
+    let state = terminal_monitor_reason(actor.actor_state.load(Ordering::Acquire))?;
+    if let Some(completion) = actor.native_completion() {
+        return completion.end();
+    }
+    // SAFETY: the caller keeps the actor live, and its mailbox is null or live.
+    let terminated = unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) };
+    Some(TerminalMonitorReason::new(
+        crate::internal::types::ActorEndReason::from_terminal(state, terminated),
+        actor.error_code.load(Ordering::Acquire),
+    ))
+}
+
 /// The recorded end of `actor_id` while its identity can still be named.
 pub(crate) fn recorded_end(actor_id: u64) -> Option<TerminalMonitorReason> {
     monitor_state_opt()?.table[get_shard_index(actor_id)]
@@ -212,12 +229,11 @@ impl MonitorState {
 #[cfg(not(target_arch = "wasm32"))]
 mod remote {
     use super::{
-        deliver_down_message, get_shard_index, terminal_monitor_reason, ActorIncarnation, Arc,
-        AtomicBool, AtomicU64, DownReason, HashMap, HewActor, HewDownMessage,
-        HewNotificationTarget, Location, MonitorState, Mutex, NodeId, ObservationEntry,
-        ObservationTarget, Ordering, PoisonError, TerminalMonitorReason, WatcherAction,
-        DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST, DOWN_TARGET_REMOTE,
-        DOWN_TARGET_REMOTE_ROLE,
+        deliver_down_message, get_shard_index, settled_end, ActorIncarnation, Arc, AtomicBool,
+        AtomicU64, DownReason, HashMap, HewActor, HewDownMessage, HewNotificationTarget, Location,
+        MonitorState, Mutex, NodeId, ObservationEntry, ObservationTarget, Ordering, PoisonError,
+        TerminalMonitorReason, WatcherAction, DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST,
+        DOWN_TARGET_REMOTE, DOWN_TARGET_REMOTE_ROLE,
     };
 
     use std::collections::VecDeque;
@@ -1170,27 +1186,7 @@ mod remote {
                         .terminal_reasons
                         .get(&target_actor_id)
                         .copied()
-                        .or_else(|| {
-                            let state = actor.actor_state.load(Ordering::Acquire);
-                            (terminal_monitor_reason(state).is_some()
-                                && actor
-                                    .native_completion()
-                                    .is_none_or(|completion| completion.is_finished()))
-                            .then(|| {
-                                // SAFETY: the send pin retains this actor and mailbox.
-                                let terminated = unsafe {
-                                    crate::mailbox::mailbox_terminate_requested(
-                                        actor.mailbox.cast(),
-                                    )
-                                };
-                                TerminalMonitorReason::new(
-                                    crate::internal::types::ActorEndReason::from_terminal(
-                                        state, terminated,
-                                    ),
-                                    actor.error_code.load(Ordering::Acquire),
-                                )
-                            })
-                        });
+                        .or_else(|| settled_end(actor));
                     if let Some(reason) = terminal {
                         return RemoteWatcherSetup::Terminal(RemoteTerminal {
                             reason,
@@ -1873,20 +1869,8 @@ unsafe fn register_local_monitor(
     let terminal_reason = state.table[shard_index].access(|shard| {
         if let Some(&reason) = shard.terminal_reasons.get(&target_id) {
             Some(reason)
-        } else if let Some((target_ref, reason)) = target.and_then(|target| {
-            terminal_monitor_reason(target.actor_state.load(Ordering::Acquire))
-                .map(|reason| (target, reason))
-        }) {
-            Some(TerminalMonitorReason::new(
-                crate::internal::types::ActorEndReason::from_terminal(
-                    reason,
-                    // SAFETY: target_ref is live for this access and its mailbox is null or live.
-                    unsafe {
-                        crate::mailbox::mailbox_terminate_requested(target_ref.mailbox.cast())
-                    },
-                ),
-                target_ref.error_code.load(Ordering::Acquire),
-            ))
+        } else if let Some(end) = target.and_then(settled_end) {
+            Some(end)
         } else if target.is_none() {
             // A clean free can retire an incarnation without an earlier terminal
             // sweep. Its identity still produces an immediate normal exit.
@@ -3989,8 +3973,9 @@ mod tests {
     }
 
     #[test]
-    fn remote_registration_waits_for_native_cleanup_and_preserves_late_terminal_reason() {
+    fn an_observation_made_during_cleanup_hears_how_the_cleanup_ended() {
         let _guard = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
         // SAFETY: this test exclusively owns a message-free actor allocation.
         let actor =
             unsafe { crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
@@ -4018,20 +4003,30 @@ mod tests {
                 RemoteWatcherSetup::Registered
             );
             state.remove_remote_watcher(destination, watcher, 1);
+            let local = crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+            // Keep the DOWN in the mailbox instead of dispatching it.
+            (*local)
+                .actor_state
+                .store(HewActorState::Runnable as i32, Ordering::Release);
+            let mut id = 0;
+            assert_eq!(hew_actor_monitor(local, actor, &raw mut id), 0);
+            let mailbox = (*local).mailbox.cast::<mailbox::HewMailbox>();
+            assert!(
+                mailbox::hew_mailbox_try_recv_sys(mailbox).is_null(),
+                "the actor has yet to end"
+            );
             completion.retain_close_fault(crate::fault::HewFault::with_message(
                 212,
                 "late cleanup failure".into(),
             ));
-            completion.finish(0);
-            let expected = RemoteTerminal {
-                reason: TerminalMonitorReason {
-                    state: HewActorState::Stopped as i32,
-                    crash_kind: 0,
-                    end: crate::internal::types::ActorEndReason::Stopped,
-                    code: 0,
-                },
-                close_fault: Some((212, "late cleanup failure".into())),
-            };
+            crate::actor_native::finish_actor_terminal(&*actor, HewActorState::Stopped as i32);
+            let down = mailbox::hew_mailbox_try_recv_sys(mailbox);
+            assert!(!down.is_null(), "the end reaches the monitor");
+            assert_eq!(
+                (*(*down).data.cast::<HewDownMessage>()).reason_kind,
+                DOWN_REASON_CRASHED
+            );
+            mailbox::hew_msg_node_free(down);
             assert_eq!(
                 state.register_admitted_watcher(
                     ActorIncarnation::of(actor),
@@ -4042,27 +4037,21 @@ mod tests {
                     17,
                     0
                 ),
-                RemoteWatcherSetup::Terminal(expected.clone()),
+                RemoteWatcherSetup::Terminal(RemoteTerminal {
+                    reason: TerminalMonitorReason::new(
+                        crate::internal::types::ActorEndReason::Crashed,
+                        212
+                    ),
+                    close_fault: Some((212, "late cleanup failure".into())),
+                }),
             );
-            notify_monitors_on_end(
-                ActorIncarnation::of(actor),
-                expected.reason,
-                expected.close_fault.as_ref(),
-            );
-            assert_eq!(
-                state.register_admitted_watcher(
-                    ActorIncarnation::of(actor),
-                    destination,
-                    watcher,
-                    3,
-                    false,
-                    17,
-                    0
-                ),
-                RemoteWatcherSetup::Terminal(expected),
-            );
+            (*local)
+                .actor_state
+                .store(HewActorState::Idle as i32, Ordering::Release);
+            assert_eq!(crate::actor::hew_actor_free(local), 0);
             assert_eq!(crate::actor::hew_actor_free(actor), 0);
         }
+        crate::exit_status::reset_process_exit_status();
     }
 
     #[test]

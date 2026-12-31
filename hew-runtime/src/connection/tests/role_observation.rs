@@ -9,12 +9,51 @@ use crate::supervisor::test_tree::{
 };
 use crate::supervisor::{current_actor_role, RoleOccupant};
 
-/// The child crashed and waits out a restart delay when the request arrives.
-/// The delay ends, and the replacement runs, before the answer goes out. The
-/// other node hears of the crash.
-fn hears_of_the_crash(request: u64, notice: u64) {
-    const PEER: u16 = 44;
-    const REFERENCE: u64 = 9;
+const PEER: u16 = 44;
+const REFERENCE: u64 = 9;
+
+/// What overtakes the answer to another node's request.
+#[derive(Clone, Copy, PartialEq)]
+enum Overtaken {
+    /// The child crashed before the request and waits out a restart delay. The
+    /// delay ends and the replacement runs.
+    ByTheRestart,
+    /// The child crashes and is freed.
+    ByTheCrash,
+}
+
+fn request_frame(kind: u64, target: Location, grant_id: u64) -> ControlFrame {
+    let observer = test_location(PEER, 7);
+    let payload = if kind == CTRL_MONITOR_REQ {
+        crate::envelope::encode_monitor_req_payload(&MonitorReqPayload {
+            grant_id,
+            watcher: observer,
+            ref_id: REFERENCE,
+            target,
+            setup_id: 11,
+        })
+    } else {
+        crate::envelope::encode_link_req_payload(&LinkReqPayload {
+            grant_id,
+            reciprocal_ref: 0,
+            linker: observer,
+            ref_id: REFERENCE,
+            target,
+            policy_tag: 0,
+            reciprocate: 1,
+            setup_id: 11,
+        })
+    }
+    .expect("the request encodes");
+    ControlFrame {
+        version: WIRE_VERSION,
+        ctrl_kind: kind,
+        payload,
+    }
+}
+
+/// The other node hears of the crash, whatever overtakes the answer.
+fn hears_of_the_crash(request: u64, notice: u64, overtaken: Overtaken) {
     const HOUR_NS: i64 = 3_600_000_000_000;
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
@@ -48,49 +87,36 @@ fn hears_of_the_crash(request: u64, notice: u64) {
         let RoleOccupant::Occupied(running) = current_actor_role(token) else {
             panic!("the first child runs");
         };
-        let pin = crate::lifetime::live_actors::pin_incarnation(running).expect("a live child");
-        crate::actor::hew_actor_trap(pin.as_ptr(), 1);
-        drop(pin);
-        while !matches!(current_actor_role(token), RoleOccupant::Vacant(_)) {
-            std::thread::yield_now();
+        let crash = || {
+            let pin = crate::lifetime::live_actors::pin_incarnation(running).expect("a live child");
+            crate::actor::hew_actor_trap(pin.as_ptr(), 1);
+            drop(pin);
+            while !matches!(current_actor_role(token), RoleOccupant::Vacant(_)) {
+                std::thread::yield_now();
+            }
+            while crate::lifetime::live_actors::pin_incarnation(running).is_some() {
+                std::thread::yield_now();
+            }
+        };
+        if overtaken == Overtaken::ByTheRestart {
+            crash();
         }
 
-        let observer = test_location(PEER, 7);
-        let payload = if request == CTRL_MONITOR_REQ {
-            crate::envelope::encode_monitor_req_payload(&MonitorReqPayload {
-                grant_id: offer.grant_id,
-                watcher: observer,
-                ref_id: REFERENCE,
-                target,
-                setup_id: 11,
-            })
-        } else {
-            crate::envelope::encode_link_req_payload(&LinkReqPayload {
-                grant_id: offer.grant_id,
-                reciprocal_ref: 0,
-                linker: observer,
-                ref_id: REFERENCE,
-                target,
-                policy_tag: 0,
-                reciprocate: 1,
-                setup_id: 11,
-            })
-        }
-        .expect("the request encodes");
-        let frame = ControlFrame {
-            version: WIRE_VERSION,
-            ctrl_kind: request,
-            payload,
-        };
+        let frame = request_frame(request, target, offer.grant_id);
         order::hold(Point::RemoteObserved, usize::try_from(REFERENCE).unwrap());
         let manager = rig.mgr as usize;
         let reader = std::thread::spawn(move || {
             handle_control_frame(manager as *mut HewConnMgr, 0, 95, 400, &frame);
         });
         order::wait_held(Point::RemoteObserved);
-        end_delays(sup);
-        while !matches!(current_actor_role(token), RoleOccupant::Occupied(_)) {
-            std::thread::yield_now();
+        match overtaken {
+            Overtaken::ByTheRestart => {
+                end_delays(sup);
+                while !matches!(current_actor_role(token), RoleOccupant::Occupied(_)) {
+                    std::thread::yield_now();
+                }
+            }
+            Overtaken::ByTheCrash => crash(),
         }
         order::release(Point::RemoteObserved);
         reader.join().unwrap();
@@ -113,10 +139,20 @@ fn hears_of_the_crash(request: u64, notice: u64) {
 
 #[test]
 fn a_remote_monitor_hears_of_a_crash_whose_restart_overtakes_the_answer() {
-    hears_of_the_crash(CTRL_MONITOR_REQ, CTRL_MONITOR_DOWN);
+    hears_of_the_crash(CTRL_MONITOR_REQ, CTRL_MONITOR_DOWN, Overtaken::ByTheRestart);
 }
 
 #[test]
 fn a_remote_link_hears_of_a_crash_whose_restart_overtakes_the_answer() {
-    hears_of_the_crash(CTRL_LINK_REQ, CTRL_LINK_DOWN);
+    hears_of_the_crash(CTRL_LINK_REQ, CTRL_LINK_DOWN, Overtaken::ByTheRestart);
+}
+
+#[test]
+fn a_remote_monitor_hears_of_a_crash_that_overtakes_the_answer() {
+    hears_of_the_crash(CTRL_MONITOR_REQ, CTRL_MONITOR_DOWN, Overtaken::ByTheCrash);
+}
+
+#[test]
+fn a_remote_link_hears_of_a_crash_that_overtakes_the_answer() {
+    hears_of_the_crash(CTRL_LINK_REQ, CTRL_LINK_DOWN, Overtaken::ByTheCrash);
 }

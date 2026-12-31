@@ -5536,7 +5536,7 @@ The language supports user-defined traits, associated types, and the three
 receivers of §3.6. `std/builtins.hew` declares `Iterator`,
 `DoubleEndedIterator: Iterator`, and `IntoIterator`; built-in collections
 (`Vec`, `HashMap`, `HashSet`, `string`) implement them, and `std.iter` provides
-lazy combinators and terminal helpers over any `Iterator` (std spec §3.5).
+lazy adapters and terminal methods for any `Iterator` (std spec §3.5).
 
 `Eq`, `Ord`, `PartialOrd`, and `Hash` are derived by default and may be
 overridden by a user `impl`, which `==`, the ordering operators, and hashing

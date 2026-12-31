@@ -1091,22 +1091,34 @@ impl Checker {
             .collect()
     }
 
+    /// A blanket impl is written for the generator itself, producers
+    /// included, so its `Self` results keep them; another impl's may not.
+    fn retain_impls_keeping_producers(
+        &mut self,
+        generator: &Ty,
+        bound: &TraitRef,
+        rows: &mut Vec<(crate::DefId, TraitImplArgs)>,
+    ) {
+        if !self.trait_preserves_generator_producers(generator, bound) {
+            rows.retain(|(_, row)| matches!(row.target.head(), Some(crate::TypeHead::Param(_))));
+        }
+    }
+
     fn prove_trait_impl_ref(
         &mut self,
         receiver: &Ty,
         bound: &TraitRef,
         proof: ImplProof,
     ) -> Vec<MatchedTraitImpl> {
-        if matches!(receiver, Ty::Generator { .. })
-            && !self.trait_preserves_generator_producers(receiver, bound)
-        {
-            return Vec::new();
-        }
         let Some(key) = Self::impl_self_key(receiver) else {
             return Vec::new();
         };
+        let mut rows = self.impls_providing(&key, bound.trait_id);
+        if matches!(receiver, Ty::Generator { .. }) && !rows.is_empty() {
+            self.retain_impls_keeping_producers(receiver, bound, &mut rows);
+        }
         let mut matches = Vec::new();
-        for (declared, row) in self.impls_providing(&key, bound.trait_id) {
+        for (declared, row) in rows {
             let substitutions: HashMap<_, _> = row
                 .params
                 .iter()

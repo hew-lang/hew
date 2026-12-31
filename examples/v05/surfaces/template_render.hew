@@ -1,20 +1,18 @@
 //! Status: runnable (v0.5 std.text.template parse/render surface)
 //! Description: Go-style text/template — parse a template then render it against a flat Ctx.
 //!
-//! Builds a flat context with scalar (`Ctx.set_str` / `Ctx.set_int` /
-//! `Ctx.set_bool`) and list (`Ctx.set_list`) bindings, parses a template using
+//! Builds a flat context with scalar (`Ctx.set`) and list (`Ctx.set_list`) bindings, parses a template using
 //! `{{.key}}` substitution, an `{{if .key}}…{{end}}` conditional, and a
-//! `{{range .key}}…{{end}}` loop, then renders with `render_try` and matches the
-//! `Result`. Templates render through the free function
-//! `template.render_template(t, ctx)`.
+//! `{{range .key}}…{{end}}` loop, then renders with `Template.render` and matches
+//! the `Result`.
 
 import std.text.template;
 
 fn main() {
     var ctx = template.new_ctx();
-    ctx.set_str("name", "Ada");
-    ctx.set_int("commits", 7);
-    ctx.set_bool("member", true);
+    ctx.set("name", "Ada");
+    ctx.set("commits", 7);
+    ctx.set("member", true);
     var tags: Vec<string> = Vec.new();
     tags.push("compiler");
     tags.push("runtime");
@@ -25,7 +23,7 @@ fn main() {
         .Ok(template) => template,
         .Err(_) => panic("template parse failed"),
     };
-    match template.render_template(tmpl, ctx) {
+    match tmpl.render(ctx) {
         .Ok(rendered) => println(rendered),
         .Err(_) => println("template render failed"),
     }

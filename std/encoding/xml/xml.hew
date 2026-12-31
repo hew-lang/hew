@@ -135,39 +135,6 @@ pub fn parse(s: string) -> Node fails XmlError {
     Node { handle: handle }
 }
 
-/// Report whether `s` is well-formed XML, without constructing a `Node`.
-///
-/// Prefer `parse(s)` when the parsed node or error message is needed.
-pub fn is_wellformed(s: string) -> bool {
-    unsafe {
-        let handle = hew_xml_parse(s);
-        let ok = hew_xml_is_element(handle) >= 0;
-        hew_xml_free(handle);
-        ok
-    }
-}
-
-/// Serialize a `Node` tree back to an XML string.
-pub fn to_string(node: Node) -> string {
-    unsafe {
-        hew_xml_to_string(node.handle)
-    }
-}
-
-/// Get an attribute value from a node. Returns empty string if not found.
-pub fn get_attribute(node: Node, name: string) -> string {
-    unsafe {
-        hew_xml_get_attribute(node.handle, name)
-    }
-}
-
-/// Get the concatenated text content of a node and its descendants.
-pub fn get_text(node: Node) -> string {
-    unsafe {
-        hew_xml_get_text(node.handle)
-    }
-}
-
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
     fn hew_xml_parse(xml_str: string) -> NodeHandle;

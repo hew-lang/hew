@@ -2327,11 +2327,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_regex_capture_name_one: bridged("regexBridge", (_host, args) =>
     regexCapture(regexHandle(args)?.captureNamed(text(args, 1), text(args, 2))),
   ),
-  hew_regex_captures_flat: bridged("regexBridge", (_host, args) =>
+  hew_regex_captures: bridged("regexBridge", (_host, args) =>
     stringVector(regexHandle(args)?.captures(text(args, 1)) ?? []),
-  ),
-  hew_regex_find_all_submatch_flat: bridged("regexBridge", (_host, args) =>
-    stringVector(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
   ),
   hew_regex_capture_width: bridged("regexBridge", (_host, args) =>
     int(BigInt(regexHandle(args)?.captureWidth() ?? 0)),

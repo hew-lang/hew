@@ -170,7 +170,7 @@ Every shipped module under `std/` should appear here.
 | [`vec`](vec.hew)                         | `std.vec`                   | Utility helpers for `Vec<T>`                                             |
 | [`arena`](arena.hew)                     | `std.arena`                 | Single-owner generational slotmap with stable value keys                 |
 | [`deque`](deque.hew)                     | `std.deque`                 | Double-ended queue operations                                            |
-| [`iter`](iter.hew)                       | `std.iter`                  | Map/filter/fold-style helpers for `Vec<T>`                               |
+| [`iter`](iter.hew)                       | `std.iter`                  | `map`, `filter`, `fold` and the other methods of every iterator          |
 | [`sort`](sort/sort.hew)                  | `std.sort`                  | Sorting and reversing vector helpers                                     |
 | [`stream`](stream.hew)                   | `std.stream`                | The one pipe family: `Stream<T>`/`Sink<T>` over pipes, files and sockets |
 | [`pipeline`](pipeline/pipeline.hew)      | `std.pipeline`              | Bounded prefetch and parallel map over owned iterators                   |

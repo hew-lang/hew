@@ -4142,10 +4142,10 @@ fn collection_updates_require_the_declared_generic_bounds() {
 }
 
 #[test]
-fn vec_unknown_iter_method_suggests_std_iter() {
+fn vec_unknown_iter_method_suggests_the_iterator() {
     for (call, expected_example) in [
-        ("xs.enumerate()", "iter.enumerate(vec.iter())"),
-        ("xs.take(2)", "iter.take(vec.iter(), ...)"),
+        ("xs.enumerate()", "vec.iter().enumerate()"),
+        ("xs.take(2)", "vec.iter().take(...)"),
     ] {
         let source = format!("fn main() {{ let xs = [1, 2, 3]; let _ = {call}; }}");
         let output = check_source_with_stdlib(&source);
@@ -4155,10 +4155,8 @@ fn vec_unknown_iter_method_suggests_std_iter() {
             .find(|error| error.kind == TypeErrorKind::UndefinedMethod)
             .expect("expected UndefinedMethod");
         assert!(
-            err.suggestions
-                .iter()
-                .any(|s| s.contains("std.iter") && s.contains(expected_example)),
-            "expected std.iter hint `{expected_example}` in {:?}",
+            err.suggestions.iter().any(|s| s.contains(expected_example)),
+            "expected iterator hint `{expected_example}` in {:?}",
             err.suggestions
         );
         assert!(

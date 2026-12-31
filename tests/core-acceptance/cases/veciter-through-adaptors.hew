@@ -1,11 +1,10 @@
 // The same adapter chains over `VecIter`: a `for` drives an adapter directly,
 // early exit releases the cursor and its source vector, and the terminals
 // agree with the generator spelling.
-import std.iter;
 
 fn nums() -> Vec<i64> {
     var v: Vec<i64> = Vec.new();
-    for i in 1 .. 6 {
+    for i in 1..6 {
         v.push(i);
     }
     v
@@ -20,23 +19,23 @@ fn labels() -> Vec<string> {
 }
 
 fn main() {
-    for x in iter.map(nums().into_iter(), |v: i64| v * 2) {
+    for x in nums().into_iter().map(|v: i64| v * 2) {
         println(x);
     }
-    for x in iter.filter(nums().into_iter(), |v: i64| v > 3) {
+    for x in nums().into_iter().filter(|v: i64| v > 3) {
         println(x);
         break;
     }
-    println(iter.sum(iter.take(nums().into_iter(), 3)));
-    println(iter.fold(nums().into_iter(), 0, |acc: i64, x: i64| acc + x));
-    println(iter.count(iter.filter(nums().into_iter(), |v: i64| v % 2 == 1)));
+    println(nums().into_iter().take(3).sum());
+    println(nums().into_iter().fold(0, |acc: i64, x: i64| acc + x));
+    println(nums().into_iter().filter(|v: i64| v % 2 == 1).count());
 
     // Owned string elements through a map: each projection owns its value and
     // the collected vector is released once.
-    let shouted = iter.collect(iter.map(labels().into_iter(), |s: string| s.to_upper()));
+    let shouted = labels().into_iter().map(|s: string| s.to_upper()).collect();
     println(shouted.len());
     println(shouted[0]);
-    for s in iter.take(labels().into_iter(), 2) {
+    for s in labels().into_iter().take(2) {
         println(s);
     }
 }

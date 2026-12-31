@@ -367,17 +367,19 @@ Decode text with `std.encoding.utf8.decode`, which returns a `Result`, or
 
 ### 3.5 Iterators and sorting
 
-`std.iter` provides lazy adapters (`map`, `filter`, `take`, `skip`, `rev`)
-over any `Iterator`, driven by terminal helpers (`fold`, `count`, `collect`,
-`any`, `all`, `sum`, `product`). Drive a `Vec<T>` through it with `.iter()` or
-`.into_iter()`. Adapters and terminals consume the iterator: constructors
-store it, and terminal operations finish or release it. Ordinary iterator
+`std.iter` gives every type that implements `Iterator` the same methods, with
+no import. The adapters `map`, `filter`, `take`, `skip` and `enumerate` return
+another iterator, as does `rev` on a `DoubleEndedIterator`. The terminal
+methods `fold`, `count`, `collect`, `any`, `all` and `find` read the iterator;
+`sum` and `product` do so for an iterator of numbers. A `Vec<T>` gives an
+iterator through `.iter()` or `.into_iter()`. Every method consumes its
+iterator: an adapter stores it, and a terminal finishes or releases it. Ordinary iterator
 values copy when reused; affine iterators move and cannot be reused after the
 call. Callable arguments retain their own declared consume/borrow contract.
 
-The same adapters and terminals are methods on `VecIter<T>` and on each
-adapter, available without an import:
-`v.into_iter().filter(p).map(f).collect()`.
+The methods come from the traits `IteratorMethods`, `DoubleEndedMethods` and
+`NumericMethods`, implemented once for every iterator. A type's own method of
+the same name wins.
 
 `std.sort` exposes `sort<T: Ord>` and `reverse<T>` over `Vec<T>`, preserving
 an independent input value. `sort_by<T>` accepts an explicit strict ordering
@@ -390,7 +392,6 @@ retain their partial ordering and use
 import std.deque;
 import std.fmt;
 import std.io;
-import std.iter;
 import std.math;
 import std.sort;
 
@@ -401,7 +402,7 @@ fn main() {
 
     println(math.abs(-5));
     println(fmt.to_base(255, .Hex));
-    println(iter.sum(ints.into_iter()));
+    println(ints.into_iter().sum());
     assert(set.is_empty());
     println(io.read_all().expect("standard input"));
 }

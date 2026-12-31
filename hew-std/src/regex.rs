@@ -243,40 +243,6 @@ pub unsafe extern "C" fn hew_regex_capture_name_one(
     out
 }
 
-/// Return first-match submatches in row-major flat form.
-///
-/// The returned vector contains group 0 followed by capture groups. Missing
-/// optional groups are represented as an empty string. No match returns an empty
-/// vector.
-///
-/// # Safety
-///
-/// - `re` must be a valid pointer returned by [`hew_regex_new`].
-/// - `text` must be a live managed string handle (null means empty).
-#[no_mangle]
-pub unsafe extern "C" fn hew_regex_captures_flat(
-    re: *const HewRegex,
-    text: *const HewString,
-) -> *mut HewVec {
-    // SAFETY: allocates a new Vec<string> owned by the caller.
-    let mut out = unsafe { new_string_vec() };
-    if re.is_null() {
-        return out;
-    }
-    // SAFETY: re is a valid HewRegex pointer per caller contract.
-    let regex = unsafe { &*re };
-    // SAFETY: text is a live managed string handle (null means empty) per caller contract.
-    let text_str = unsafe { string_as_str(text) };
-    let Some(caps) = regex.inner.captures(text_str) else {
-        return out;
-    };
-    for idx in 0..caps.len() {
-        // SAFETY: `out` is a live Vec<string>.
-        unsafe { push_optional_capture(&mut out, caps.get(idx)) };
-    }
-    out
-}
-
 /// Return all matches' submatches in row-major flat form.
 ///
 /// Each row has [`hew_regex_capture_width`] entries: group 0 followed by capture
@@ -287,7 +253,7 @@ pub unsafe extern "C" fn hew_regex_captures_flat(
 /// - `re` must be a valid pointer returned by [`hew_regex_new`].
 /// - `text` must be a live managed string handle (null means empty).
 #[no_mangle]
-pub unsafe extern "C" fn hew_regex_find_all_submatch_flat(
+pub unsafe extern "C" fn hew_regex_captures(
     re: *const HewRegex,
     text: *const HewString,
 ) -> *mut HewVec {
@@ -646,10 +612,7 @@ mod tests {
             let missing = hew_regex_capture_name_one(re, text.as_ptr(), wrong_name.as_ptr());
             assert_eq!(hew_vec_len(missing), 0);
             hew_vec_free(missing);
-            let first_row = hew_regex_captures_flat(re, text.as_ptr());
-            assert_eq!(vec_to_strings(first_row), ["a\u{0}1", "a\u{0}1", ""]);
-            hew_vec_free(first_row);
-            let rows = hew_regex_find_all_submatch_flat(re, text.as_ptr());
+            let rows = hew_regex_captures(re, text.as_ptr());
             assert_eq!(
                 vec_to_strings(rows),
                 ["a\u{0}1", "a\u{0}1", "", "b\u{0}22", "b\u{0}22", ""]
@@ -861,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn captures_flat_returns_first_match_row() {
+    fn captures_return_one_row_for_each_match() {
         let pattern = ManagedString::new(r"([a-z]+)-([0-9]+)?");
         // SAFETY: pattern is a live managed string handle.
         let re = unsafe { hew_regex_new(pattern.as_ptr()) };
@@ -870,40 +833,13 @@ mod tests {
         // SAFETY: re is valid.
         assert_eq!(unsafe { hew_regex_capture_width(re) }, 3);
 
-        let text = ManagedString::new("abc-");
+        let text = ManagedString::new("a-1 b- 9");
         // SAFETY: re and text pointers are valid.
-        let captures = unsafe { hew_regex_captures_flat(re, text.as_ptr()) };
-        // SAFETY: captures is a valid Vec<string> returned by the regex FFI.
-        assert_eq!(unsafe { vec_to_strings(captures) }, ["abc-", "abc", ""]);
-        // SAFETY: captures was allocated by hew_vec_new_str.
-        unsafe { hew_vec_free(captures) };
-
-        let text_no = ManagedString::new("123");
-        // SAFETY: re and text pointers are valid.
-        let no_match = unsafe { hew_regex_captures_flat(re, text_no.as_ptr()) };
-        // SAFETY: no_match is a valid Vec<string> returned by the regex FFI.
-        assert_eq!(unsafe { hew_vec_len(no_match) }, 0);
-        // SAFETY: no_match was allocated by hew_vec_new_str.
-        unsafe { hew_vec_free(no_match) };
-
-        // SAFETY: re was returned by hew_regex_new.
-        unsafe { hew_regex_free(re) };
-    }
-
-    #[test]
-    fn find_all_submatch_flat_returns_row_major_groups() {
-        let pattern = ManagedString::new(r"([a-z]+)([0-9]+)");
-        // SAFETY: pattern is a live managed string handle.
-        let re = unsafe { hew_regex_new(pattern.as_ptr()) };
-        assert!(!re.is_null());
-
-        let text = ManagedString::new("a1 b22");
-        // SAFETY: re and text pointers are valid.
-        let captures = unsafe { hew_regex_find_all_submatch_flat(re, text.as_ptr()) };
+        let captures = unsafe { hew_regex_captures(re, text.as_ptr()) };
         assert_eq!(
             // SAFETY: captures is a valid Vec<string> returned by the regex FFI.
             unsafe { vec_to_strings(captures) },
-            ["a1", "a", "1", "b22", "b", "22"]
+            ["a-1", "a", "1", "b-", "b", ""]
         );
         // SAFETY: captures was allocated by hew_vec_new_str.
         unsafe { hew_vec_free(captures) };

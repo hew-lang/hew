@@ -1,5 +1,3 @@
-import std.iter;
-
 fn main() {
     println(f"upper_A={(65).try_to_char().expect("scalar").is_upper()} upper_eacute={(201).try_to_char().expect("scalar").is_upper()} lower_A={(65).try_to_char().expect("scalar").is_lower()}");
     println(f"lower_a={(97).try_to_char().expect("scalar").is_lower()} lower_eacute={(233).try_to_char().expect("scalar").is_lower()} upper_a={(97).try_to_char().expect("scalar").is_upper()}");
@@ -19,7 +17,7 @@ fn main() {
     let emoji_width = (128578).try_to_char().expect("scalar").len_utf8();
     println(f"rune_len={ascii_width},{latin_width},{cjk_width},{emoji_width}");
     let text = "Aé日🙂";
-    let rs = iter.collect(text.iter());
+    let rs = text.iter().collect();
     println(f"rune_count={text.len()} runes_len={rs.len()}");
     println(f"runes={rs[0].as_i64()},{rs[1].as_i64()},{rs[2].as_i64()},{rs[3].as_i64()}");
     let first = text.get(0).expect("scalar").as_i64();
@@ -28,6 +26,6 @@ fn main() {
     let fourth = text.get(3).expect("scalar").as_i64();
     println(f"codepoint_at={first},{second},{third},{fourth}");
     let empty_text = "";
-    let empty = iter.collect(empty_text.iter());
+    let empty = empty_text.iter().collect();
     println(f"empty_rune_count={empty_text.len()} empty_runes_len={empty.len()}");
 }

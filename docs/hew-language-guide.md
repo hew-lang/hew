@@ -176,7 +176,7 @@ itself, running the new code.
 - Sending a value into an actor delivers a logical snapshot; the sender's binding stays valid afterward — no `clone` needed to keep using it. Types that cannot be sent are rejected at compile time.
 - Ordinary data has value semantics. Mutating one value does not silently mutate another; borrowing and consuming uses are checked, including collection-element loans.
 - Last expression of a block (no trailing semicolon) is its value; a trailing `;` makes it unit.
-- Lean on the safe stdlib trio: `std.string`, `std.math`, `std.iter`. Do not import `std.option`/`std.result`.
+- `Option`, `Result`, strings and iterators have their methods without an import. Do not import `std.option`/`std.result`.
 - Negate a bool with `!`: `!x` is `true` when `x` is `false`.
 - `break` and `continue` work in both `loop {}` and `while` loops.
 - Iterate all HashMap keys with `.keys()` → `Vec<K>`; all values with `.values()` → `Vec<V>`.
@@ -5625,19 +5625,20 @@ fn main() {
 
 `f64` also has classification and bit methods: `to_bits() -> u64`, `is_nan()`, `is_finite()`, `is_infinite()`, `is_sign_negative()`, and `abs()` (equivalent to `math.abs`). `math.from_bits(bits)` is the inverse of `.to_bits()`. Every NaN reads as one value: `to_bits()` returns `0x7FF8000000000000` for it and `is_sign_negative()` is false.
 
-### std.iter — lazy iterator combinators
+### Iterator methods
 
 ```hew
-import std.iter;
 fn main() {
     let v: Vec<i64> = [1, 2, 3, 4, 5];
-    println(iter.sum(iter.map(v.iter(), |x: i64| x * 2)));         // 30
-    println(iter.sum(iter.filter(v.iter(), |x: i64| x % 2 == 0))); // 6
-    println(iter.fold(v.iter(), 0, |acc: i64, x: i64| acc + x));   // 15
+    println(v.iter().map(|x| x * 2).sum());         // 30
+    println(v.iter().filter(|x| x % 2 == 0).sum()); // 6
+    println(v.iter().fold(0, |acc, x| acc + x));    // 15
+    println((1..=100).into_iter().sum());           // 5050
+    println("a-b".iter().any(|c| c == '-'));        // true
 }
 ```
 
-`std.iter` builds lazy adapters (`map`, `filter`, `take`, `skip`) over any `Iterator`; terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`) drive an adapter chain to completion. Drive a `Vec<T>` through the lazy surface via `v.iter()` (takes an independent snapshot, keeping `v` live) or `v.into_iter()` (accepts ownership, copying an ordinary `v` if it is reused). A range becomes an iterator the same way: `iter.sum((1..=100).into_iter())`.
+Every type that implements `Iterator` has the same methods, with no import: the iterators of collections, ranges and strings, generators, and your own types. `map`, `filter`, `take`, `skip` and `enumerate` return another iterator and do their work as it is read; `rev` does too, for an iterator that can be read from both ends. `fold`, `count`, `collect`, `any`, `all` and `find` read the iterator, and so do `sum` and `product` when its items are numbers. Each method consumes the iterator it is called on. `v.iter()` takes an independent snapshot and keeps `v` live; `v.into_iter()` accepts ownership, copying an ordinary `v` if it is reused.
 
 A `VecIter` holds the vector and its own positions at both ends. Creating
 a cursor takes constant time. A step from either end moves the element when
@@ -5649,20 +5650,6 @@ Reading an element does not always need that copy. When the body only reads
 the element and something else keeps the vector, as with `rows[i]`, a field
 of a parameter, a captured vector or actor state, the compiler lends the
 element in place. `hew check --show-costs` lists the copies that remain.
-
-Every adapter also carries the same method surface, so a chain reads fluently
-end to end instead of nesting free-function calls after the first `.filter`
-or `.map`:
-
-```hew
-import std.iter;
-fn main() {
-    let v: Vec<i64> = [1, 2, 3, 4, 5];
-    let evens_x10 = v.into_iter().filter(|x: i64| x % 2 == 0).map(|x: i64| x * 10).collect();
-    println(evens_x10[0]);  // 20
-    println(evens_x10[1]);  // 40
-}
-```
 
 A `for` loop or index read borrows clone-free elements. In a generic body with
 unbounded `T`, the same borrowing rule holds at every instantiation. Use
@@ -5837,17 +5824,15 @@ fn main() {
 ### Multiple stdlib imports coexisting
 
 ```hew
-import std.string;
 import std.math;
-import std.iter;
+import std.sort;
 fn main() {
-    println(f"{math.max(2, 9)}");   // 9
-    let v: Vec<i64> = [1, 2, 3];
-    println(iter.sum(v.iter()));                 // 6
+    println(math.max(2, 9));          // 9
+    println(sort.sort([3, 1, 2])[0]); // 1
 }
 ```
 
-`std.string`, `std.math`, `std.iter` import together cleanly — the safe stdlib trio to lean on. An unused import warns but still compiles.
+Imports do not get in each other's way. An unused import warns but still compiles.
 
 ### std.encoding.json — parsing and values
 
@@ -6860,7 +6845,7 @@ named fields have the same names and types. The groups can appear in
 different orders. For example, `re"^(?P<x>a)$" as m | re"^(?P<x>b)$" as m`
 makes `m.x` available for either match.
 
-### Regex captures — `capture` / `find_all` / `find_all_submatch`
+### Regex captures — `capture` / `find_all` / `captures`
 
 ```hew
 import std.text.regex;
@@ -6868,11 +6853,11 @@ import std.text.regex;
 fn main() {
     let re = regex.new("(?P<k>[a-z]+)=(?P<v>[0-9]+)").expect("valid pattern");
     let text = "a=1 bb=22";
-    match re.capture_named(text, "v") {
+    match re.capture(text, "v") {
         .Some(v) => println(f"first value: {v}"),   // first value: 1
         .None => println("none"),
     }
-    let rows = re.find_all_submatch(text);
+    let rows = re.captures(text);
     for i in 0..rows.len() {
         let key = match rows.group(i, 1) { .Some(g) => g, .None => "?" };
         let val = match rows.group(i, 2) { .Some(g) => g, .None => "?" };
@@ -6882,24 +6867,23 @@ fn main() {
 }
 ```
 
-Compile a pattern with `regex.new`; invalid syntax returns `RegexError.InvalidPattern`. `capture(input, group)` /
-`capture_named(input, name)` return the
-indexed/named submatch of the FIRST match as an `Option<string>` — group 0 is the
-whole match. `find_all` returns every whole match as a `Vec<string>`;
-`find_all_submatch` returns a row-major `CaptureMatches` table — `rows.len()`
+Compile a pattern with `regex.new`; invalid syntax returns `RegexError.InvalidPattern`. `capture(input, group)` returns
+one group of the FIRST match as an `Option<string>`; name the group by its index
+or its name. Group 0 is the whole match. `find_all` returns every whole match as a `Vec<string>`;
+`captures` returns a row-major `CaptureMatches` table — `rows.len()`
 rows, `rows.width()` groups each, read with `rows.group(row, col)` /
 `rows.whole(row)`. `Pattern` is a `#[resource]` — it auto-closes at scope
 exit; call `close()` to release it early. Full example:
 [`examples/v05/surfaces/regex_captures.hew`](../examples/v05/surfaces/regex_captures.hew).
 
-### Templates — `parse` + `render_try`
+### Templates — `parse` and `render`
 
 ```hew
 import std.text.template;
 
 fn main() {
     var ctx = template.new_ctx();
-    ctx.set_str("name", "Hew");
+    ctx.set("name", "Hew");
     var xs: Vec<string> = Vec.new();
     xs.push("a");
     xs.push("b");
@@ -6908,7 +6892,7 @@ fn main() {
         println(f"template parse failed: {error}");
         return;
     };
-    match template.render_template(t, ctx) {
+    match t.render(ctx) {
         .Ok(s) => println(s),   // hi Hew: a b
         .Err(_) => println("error"),
     }
@@ -6916,10 +6900,10 @@ fn main() {
 ```
 
 Build a flat `Ctx` with `new_ctx()` in a `var` binding, then call its
-`set_str`, `set_int`, `set_bool` or `set_list` methods. `parse` compiles a
+`set` method for any value with `Display`, or `set_list` for a list of strings. `parse` compiles a
 Go-style template — `{{.key}}` substitutes, `{{if .key}}…{{end}}` is conditional,
 `{{range .list}}…{{.}}…{{end}}` iterates with `.` bound to each item. Render with
-`template.render_template(t, ctx)`, which returns a checked result. Propagate
+`t.render(ctx)`, which returns a checked result. Propagate
 its error with `?`, recover with `handle`, or use `expect` for a known-valid
 template. `TemplateError` supports `Display`. Full example:
 [`examples/v05/surfaces/template_render.hew`](../examples/v05/surfaces/template_render.hew).
@@ -7000,30 +6984,18 @@ operating-system failure such as descriptor exhaustion.
 import std.io.scanner;
 
 fn main() {
-    var sc = scanner.from_string("alpha beta\ncolour");
-    sc = scanner.with_split(sc, .SplitWords);
-    sc = scanner.scan(sc);
-    while scanner.has_next(sc) {
-        println(scanner.text(sc));
-        sc = scanner.scan(sc);
+    for word in scanner.from_string("alpha beta\ncolour", .Words) {
+        println(word);
     }
-
-    let (next, line) = scanner.next_line(scanner.from_string("first\nsecond"));
-    match line {
-        .Some(s) => println(s),   // first
-        .None => println("none"),
-    }
-    let _ = next;
+    let lines = scanner.from_string("first\n\nlast").filter(|line| line != "");
+    println(lines.count());   // 2
 }
 ```
 
-`scanner.from_string` and `scanner.from_stdin` construct a `Scanner` directly;
-`scanner.from_file(path)` returns `Result<Scanner, fs.IoError>`, so match
-`Ok`/`Err`. Drive the value-state API with `scan(sc) -> Scanner`, then read the
-current token with `text(sc)` only when `has_next(sc)` is true. Use
-`with_split(sc, SplitWords)` for whitespace tokens; the default is
-`SplitLines`. `next_line(sc)` is a convenience helper returning the updated
-scanner plus `Option<string>`. Full example:
+A `Scanner` is an iterator of the lines it has not read yet, or of the words
+when it is made with `.Words`. `scanner.from_string(text)` scans a string,
+`scanner.from_stdin()` all of standard input and `scanner.from_file(path)` a
+file; the last two fail with `fs.IoError`. Full example:
 [`examples/v05/surfaces/scanner_tokens.hew`](../examples/v05/surfaces/scanner_tokens.hew).
 
 ### Suspending HTTP — async client + server

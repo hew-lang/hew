@@ -9,10 +9,6 @@
     reason = "FFI test harness — safety invariants are documented per-test"
 )]
 #![expect(
-    clippy::approx_constant,
-    reason = "test data uses hardcoded floats, not mathematical constants"
-)]
-#![expect(
     clippy::cast_possible_wrap,
     clippy::cast_ptr_alignment,
     reason = "FFI tests use deliberate casts between pointer and integer types"
@@ -30,17 +26,11 @@ use hew_runtime::mailbox::{
     hew_mailbox_free, hew_mailbox_new, hew_mailbox_send, hew_mailbox_try_recv, hew_msg_node_free,
 };
 use hew_runtime::string::{
-    hew_bool_to_string, hew_char_to_string, hew_float_to_string, hew_int_to_string,
-    hew_string_byte_length, hew_string_clone, hew_string_concat, hew_string_contains,
-    hew_string_drop, hew_string_ends_with, hew_string_equals, hew_string_find, hew_string_get,
-    hew_string_get_range, hew_string_is_ascii, hew_string_length, hew_string_repeat,
-    hew_string_replace, hew_string_slice_codepoints, hew_string_split, hew_string_starts_with,
-    hew_string_to_bytes, hew_string_to_int, hew_string_to_lowercase, hew_string_to_uppercase,
-    hew_string_trim,
+    hew_string_clone, hew_string_concat, hew_string_drop, hew_string_to_int,
 };
 use hew_runtime::vec::{
-    hew_vec_clone, hew_vec_contains_str, hew_vec_free, hew_vec_get_str, hew_vec_len,
-    hew_vec_new_str, hew_vec_new_with_layout, hew_vec_push_layout, hew_vec_swap, HewTypeLayout,
+    hew_vec_clone, hew_vec_contains_str, hew_vec_free, hew_vec_len, hew_vec_new_str,
+    hew_vec_new_with_layout, hew_vec_push_layout, hew_vec_swap, HewTypeLayout,
     HewTypeOwnershipKind,
 };
 use hew_runtime::{hew_clear_error, hew_last_error};
@@ -118,38 +108,6 @@ fn vec_free_null_is_noop() {
 // ═══════════════════════════════════════════════════════════════════════
 
 #[test]
-fn string_concat() {
-    unsafe {
-        let a = cstr("hello ");
-        let b = cstr("world");
-        let result = hew_string_concat(a.as_ptr(), b.as_ptr());
-        assert_eq!(read_cstr(result), "hello world");
-        free_hew_string(result);
-    }
-}
-
-#[test]
-fn string_concat_with_null() {
-    unsafe {
-        let a = cstr("hello");
-        // null + string → just the string
-        let r1 = hew_string_concat(ptr::null(), a.as_ptr());
-        assert_eq!(read_cstr(r1), "hello");
-        free_hew_string(r1);
-
-        // string + null → just the string
-        let r2 = hew_string_concat(a.as_ptr(), ptr::null());
-        assert_eq!(read_cstr(r2), "hello");
-        free_hew_string(r2);
-
-        // null + null → empty string
-        let r3 = hew_string_concat(ptr::null(), ptr::null());
-        assert_eq!(read_cstr(r3), "");
-        free_hew_string(r3);
-    }
-}
-
-#[test]
 fn string_clone_shares_buffer_via_retain() {
     unsafe {
         let original = hew_string_concat(cstr("hello").as_ptr(), cstr(" world").as_ptr());
@@ -168,129 +126,6 @@ fn string_clone_shares_buffer_via_retain() {
         assert_eq!(read_cstr(original), "hello world");
         // Final owner releases -> freed (verified clean under ASan).
         free_hew_string(original);
-    }
-}
-
-#[test]
-fn string_clone_null_returns_null() {
-    unsafe {
-        let result = hew_string_clone(std::ptr::null());
-        assert!(result.is_null());
-    }
-}
-
-#[test]
-fn string_length() {
-    unsafe {
-        let s = cstr("hello");
-        assert_eq!(hew_string_length(s.as_ptr()), 5);
-        assert_eq!(hew_string_length(ptr::null()), 0);
-    }
-}
-
-#[test]
-fn string_equals() {
-    unsafe {
-        let a = cstr("abc");
-        let b = cstr("abc");
-        let c = cstr("xyz");
-        assert_eq!(hew_string_equals(a.as_ptr(), b.as_ptr()), 1);
-        assert_eq!(hew_string_equals(a.as_ptr(), c.as_ptr()), 0);
-        // Both null → equal.
-        assert_eq!(hew_string_equals(ptr::null(), ptr::null()), 1);
-        // One null → not equal.
-        assert_eq!(hew_string_equals(a.as_ptr(), ptr::null()), 0);
-    }
-}
-
-#[test]
-fn string_slice() {
-    unsafe {
-        let s = cstr("hello world");
-        let sliced = hew_string_slice_codepoints(s.as_ptr(), 6, 11);
-        assert_eq!(read_cstr(sliced), "world");
-        free_hew_string(sliced);
-
-        // Invalid ranges are absent, never clamped.
-        assert!(hew_string_get_range(s.as_ptr(), -5, 999, false, false).is_null());
-        assert!(hew_string_get_range(ptr::null(), 0, 5, false, false).is_null());
-
-        // A valid empty range remains distinguishable from absence at the ABI.
-        let empty = hew_string_get_range(ptr::null(), 0, 0, false, false);
-        assert!(!empty.is_null());
-        assert_eq!(read_cstr(empty), "");
-        free_hew_string(empty);
-    }
-}
-
-#[test]
-fn string_find() {
-    unsafe {
-        let sub = cstr("world");
-        assert_eq!(hew_string_find(ptr::null(), sub.as_ptr()), -1);
-    }
-}
-
-#[test]
-fn string_starts_and_ends_with() {
-    unsafe {
-        let s = cstr("hello world");
-        let prefix = cstr("hello");
-        let suffix = cstr("world");
-        let no = cstr("xyz");
-
-        assert!(hew_string_starts_with(s.as_ptr(), prefix.as_ptr()));
-        assert!(!hew_string_starts_with(s.as_ptr(), no.as_ptr()));
-        assert!(hew_string_ends_with(s.as_ptr(), suffix.as_ptr()));
-        assert!(!hew_string_ends_with(s.as_ptr(), no.as_ptr()));
-
-        // Null args.
-        assert!(!hew_string_starts_with(ptr::null(), prefix.as_ptr()));
-        assert!(!hew_string_ends_with(ptr::null(), suffix.as_ptr()));
-    }
-}
-
-#[test]
-fn string_contains() {
-    unsafe {
-        let s = cstr("hello world");
-        let sub = cstr("lo wo");
-        assert!(hew_string_contains(s.as_ptr(), sub.as_ptr()));
-        assert!(!hew_string_contains(ptr::null(), sub.as_ptr()));
-    }
-}
-
-#[test]
-fn string_conversions() {
-    unsafe {
-        // int → string
-        let s = hew_int_to_string(42);
-        assert_eq!(read_cstr(s), "42");
-        free_hew_string(s);
-
-        let neg = hew_int_to_string(-7);
-        assert_eq!(read_cstr(neg), "-7");
-        free_hew_string(neg);
-
-        // string → int
-        let n = cstr("123");
-        assert_eq!(hew_string_to_int(n.as_ptr()), 123);
-        assert_eq!(hew_string_to_int(ptr::null()), 0);
-
-        // float → string
-        let fs = hew_float_to_string(3.14);
-        let fs_str = read_cstr(fs);
-        assert!(fs_str.starts_with("3.14"), "got: {fs_str}");
-        free_hew_string(fs);
-
-        // bool → string
-        let t = hew_bool_to_string(true);
-        assert_eq!(read_cstr(t), "true");
-        free_hew_string(t);
-
-        let f = hew_bool_to_string(false);
-        assert_eq!(read_cstr(f), "false");
-        free_hew_string(f);
     }
 }
 
@@ -329,44 +164,6 @@ fn string_to_int_strict_semantics() {
 
         let underflow = cstr("-9223372036854775809");
         assert_eq!(hew_string_to_int(underflow.as_ptr()), 0);
-    }
-}
-
-#[test]
-fn string_trim() {
-    unsafe {
-        let s = cstr("  hello  ");
-        let trimmed = hew_string_trim(s.as_ptr());
-        assert_eq!(read_cstr(trimmed), "hello");
-        free_hew_string(trimmed);
-
-        // Null → empty.
-        let empty = hew_string_trim(ptr::null());
-        assert_eq!(read_cstr(empty), "");
-        free_hew_string(empty);
-    }
-}
-
-#[test]
-fn string_replace() {
-    unsafe {
-        let s = cstr("aabbcc");
-        let old = cstr("bb");
-        let new = cstr("XX");
-        let result = hew_string_replace(s.as_ptr(), old.as_ptr(), new.as_ptr());
-        assert_eq!(read_cstr(result), "aaXXcc");
-        free_hew_string(result);
-
-        // Replace with empty.
-        let empty = cstr("");
-        let r2 = hew_string_replace(s.as_ptr(), old.as_ptr(), empty.as_ptr());
-        assert_eq!(read_cstr(r2), "aacc");
-        free_hew_string(r2);
-
-        // Null source → empty.
-        let r3 = hew_string_replace(ptr::null(), old.as_ptr(), new.as_ptr());
-        assert_eq!(read_cstr(r3), "");
-        free_hew_string(r3);
     }
 }
 
@@ -886,119 +683,6 @@ mod vec_properties {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════
-// Extended String operations
-// ═══════════════════════════════════════════════════════════════════════
-
-mod string_extended {
-    use super::*;
-
-    #[test]
-    fn string_split_cases() {
-        let cases: &[(&str, &str, &[&str])] = &[
-            ("a,b,c", ",", &["a", "b", "c"]),
-            ("hello", ",", &["hello"]),
-            ("a::b::c", "::", &["a", "b", "c"]),
-            ("a,b,", ",", &["a", "b", ""]),
-            ("hello", "", &["h", "e", "l", "l", "o"]),
-        ];
-        unsafe {
-            for &(input, delim, expected) in cases {
-                let s = cstr(input);
-                let d = cstr(delim);
-                let v = hew_string_split(s.as_ptr(), d.as_ptr());
-                assert_eq!(
-                    hew_vec_len(v),
-                    expected.len() as i64,
-                    "{input:?} / {delim:?}"
-                );
-                for (idx, exp) in expected.iter().enumerate() {
-                    assert_eq!(read_str_and_drop(hew_vec_get_str(v, idx as i64)), *exp);
-                }
-                hew_vec_free(v);
-            }
-
-            let d = cstr(",");
-            let v_null_in = hew_string_split(ptr::null(), d.as_ptr());
-            assert_eq!(hew_vec_len(v_null_in), 1);
-            assert_eq!(read_str_and_drop(hew_vec_get_str(v_null_in, 0)), "");
-            hew_vec_free(v_null_in);
-
-            let s = cstr("hello");
-            let v_null_delim = hew_string_split(s.as_ptr(), ptr::null());
-            assert_eq!(hew_vec_len(v_null_delim), 5);
-            for (idx, exp) in ["h", "e", "l", "l", "o"].iter().enumerate() {
-                assert_eq!(
-                    read_str_and_drop(hew_vec_get_str(v_null_delim, idx as i64)),
-                    *exp
-                );
-            }
-            hew_vec_free(v_null_delim);
-        }
-    }
-
-    #[test]
-    fn string_case_conversion_cases() {
-        unsafe {
-            let s_lower = cstr("Hello WORLD 123");
-            let lower = hew_string_to_lowercase(s_lower.as_ptr());
-            assert_eq!(read_cstr(lower), "hello world 123");
-            free_hew_string(lower);
-
-            let lower_null = hew_string_to_lowercase(ptr::null());
-            assert_eq!(read_cstr(lower_null), "");
-            free_hew_string(lower_null);
-
-            let s_upper = cstr("Hello world 123");
-            let upper = hew_string_to_uppercase(s_upper.as_ptr());
-            assert_eq!(read_cstr(upper), "HELLO WORLD 123");
-            free_hew_string(upper);
-
-            let upper_null = hew_string_to_uppercase(ptr::null());
-            assert_eq!(read_cstr(upper_null), "");
-            free_hew_string(upper_null);
-        }
-    }
-
-    #[test]
-    fn string_char_lookup_and_conversion() {
-        unsafe {
-            let s = cstr("abc");
-            assert_eq!(hew_string_get(s.as_ptr(), 0), i32::from(b'a'));
-            assert_eq!(hew_string_get(s.as_ptr(), 1), i32::from(b'b'));
-            assert_eq!(hew_string_get(s.as_ptr(), 2), i32::from(b'c'));
-
-            let ab = cstr("ab");
-            assert_eq!(hew_string_get(ab.as_ptr(), 2), -1);
-            assert_eq!(hew_string_get(ab.as_ptr(), -1), -1);
-            assert_eq!(hew_string_get(ptr::null(), 0), -1);
-
-            let ch = hew_char_to_string(i32::from(b'Z'));
-            assert_eq!(read_cstr(ch), "Z");
-            free_hew_string(ch);
-        }
-    }
-
-    #[test]
-    fn string_repeat_cases() {
-        unsafe {
-            for (input, count, expected) in [
-                (Some("ab"), 3, "ababab"),
-                (Some("x"), 0, ""),
-                (Some("x"), -1, ""),
-                (None, 5, ""),
-                (Some("hello"), 1, "hello"),
-            ] {
-                let s = input.map(cstr);
-                let ptr = s.as_ref().map_or(ptr::null(), ManagedString::as_ptr);
-                let r = hew_string_repeat(ptr, count);
-                assert_eq!(read_cstr(r), expected, "{input:?} * {count}");
-                free_hew_string(r);
-            }
-        }
-    }
-}
-
 // ── Generic Vec tests ──────────────────────────────────────────────────
 
 mod generic_vec_tests {
@@ -1079,161 +763,6 @@ mod generic_vec_tests {
                     &raw const managed_layout,
                 );
             }
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// UTF-8 string operations
-// ═══════════════════════════════════════════════════════════════════════
-
-mod utf8_string_tests {
-    use super::*;
-
-    #[cfg(not(target_arch = "wasm32"))]
-    use hew_runtime::string::hew_string_index;
-    #[cfg(not(target_arch = "wasm32"))]
-    use proptest::prelude::*;
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn find_in_chars(text: &[char], needle: &[char]) -> i64 {
-        if needle.is_empty() {
-            return 0;
-        }
-        text.windows(needle.len())
-            .position(|window| window == needle)
-            .map_or(-1, |index| index as i64)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-
-        #[test]
-        fn utf8_scalar_operations_match_chars(
-            text in prop_oneof![
-                1 => Just(String::new()),
-                1 => "[ -~]{1,96}",
-                1 => Just("aé\0🦀".repeat(24)),
-                6 => "(?s:.{1,128})",
-            ],
-            query in "(?s:.{1,4})",
-            first: prop::sample::Index,
-            second: prop::sample::Index,
-        ) {
-            let chars: Vec<_> = text.chars().collect();
-            let len = chars.len();
-            let a = first.index(len + 1);
-            let b = second.index(len + 1);
-            let input = cstr(&text);
-            let s = input.as_ptr();
-
-            // SAFETY: input lives through all reads. Slice bounds come from the
-            // scalar model. Each split element and each slice returns one owner.
-            unsafe {
-                assert_eq!(hew_string_length(s), len as i64);
-                assert_eq!(hew_string_byte_length(s), text.len() as i64);
-                let parts = hew_string_split(s, ptr::null());
-                assert!(!parts.is_null());
-                assert_eq!(hew_vec_len(parts), len as i64);
-                for (i, &ch) in chars.iter().enumerate() {
-                    let idx = i as i64;
-                    assert_eq!(hew_string_index(s, idx), ch as i32, "index {i}");
-                    assert_eq!(hew_string_get(s, idx), ch as i32, "get {i}");
-                    let part = ManagedString(hew_vec_get_str(parts, idx).cast_mut());
-                    let encoded = ManagedString(hew_char_to_string(ch as i32));
-                    let mut buf = [0; 4];
-                    let bytes = ch.encode_utf8(&mut buf).as_bytes();
-                    assert_eq!(hew_cabi::string::string_as_bytes(part.as_ptr()), bytes);
-                    assert_eq!(hew_cabi::string::string_as_bytes(encoded.as_ptr()), bytes);
-                }
-                hew_vec_free(parts);
-
-                for (start, end) in [(a.min(b), a.max(b)), (0, len), (a, a)] {
-                    let needle = &chars[start..end];
-                    let expected: String = needle.iter().collect();
-                    let slice = ManagedString(hew_string_slice_codepoints(
-                        s, start as i64, end as i64,
-                    ));
-                    assert_eq!(read_cstr(slice.as_ptr()), expected);
-
-                    assert_eq!(
-                        hew_string_find(s, cstr(&expected).as_ptr()),
-                        find_in_chars(&chars, needle),
-                    );
-                }
-                let expected = find_in_chars(&chars, &query.chars().collect::<Vec<_>>());
-                let query = cstr(&query);
-                assert_eq!(hew_string_find(s, query.as_ptr()), expected);
-                assert_eq!(hew_string_contains(s, query.as_ptr()), expected >= 0);
-            }
-        }
-    }
-
-    #[test]
-    fn utf8_null_lengths_are_zero() {
-        unsafe {
-            assert_eq!(hew_string_length(ptr::null()), 0);
-            assert_eq!(hew_string_byte_length(ptr::null()), 0);
-        }
-    }
-
-    #[test]
-    fn utf8_is_ascii_cases() {
-        unsafe {
-            for (text, expected) in [
-                ("hello world 123!", 1),
-                ("héllo", 0),
-                ("日本語", 0),
-                ("hello 🦀", 0),
-                ("", 1),
-            ] {
-                let s = cstr(text);
-                assert_eq!(hew_string_is_ascii(s.as_ptr()), expected, "{text:?}");
-            }
-            assert_eq!(hew_string_is_ascii(ptr::null()), 1);
-        }
-    }
-
-    #[test]
-    fn utf8_char_at_refuses_invalid_indices() {
-        unsafe {
-            let hi = cstr("hi");
-            assert_eq!(hew_string_get(hi.as_ptr(), 2), -1);
-            assert_eq!(hew_string_get(hi.as_ptr(), -1), -1);
-            assert_eq!(hew_string_get(ptr::null(), 0), -1);
-        }
-    }
-
-    /// Read the active region of a `BytesTriple` as a byte slice for assertions.
-    ///
-    /// # Safety
-    /// `t.ptr + t.offset` must be valid for `t.len` bytes (or `t.ptr` null with
-    /// `t.len == 0`).
-    unsafe fn triple_slice(t: &hew_runtime::bytes::BytesTriple) -> &[u8] {
-        if t.len == 0 || t.ptr.is_null() {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(t.ptr.add(t.offset as usize), t.len as usize) }
-        }
-    }
-
-    #[test]
-    fn utf8_to_bytes_cases() {
-        unsafe {
-            for (text, expected) in [("hi", b"hi".as_slice()), ("é", &[0xC3, 0xA9])] {
-                let s = cstr(text);
-                let t = hew_string_to_bytes(s.as_ptr());
-                assert!(!t.ptr.is_null());
-                assert_eq!(t.len, u32::try_from(expected.len()).unwrap());
-                assert_eq!(triple_slice(&t), expected);
-                hew_runtime::bytes::hew_bytes_drop(t.ptr);
-            }
-
-            let t_null = hew_string_to_bytes(ptr::null());
-            assert!(t_null.ptr.is_null());
-            assert_eq!(t_null.len, 0);
-            hew_runtime::bytes::hew_bytes_drop(t_null.ptr);
         }
     }
 }

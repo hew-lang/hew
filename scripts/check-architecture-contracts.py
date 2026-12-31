@@ -353,6 +353,8 @@ def _extract_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
             "/tests/" in rel
             or path.name.endswith("_test.rs")
             or path.name == "tests.rs"
+            # A diagnostic feature that no published build turns on.
+            or path.name == "stall_dump.rs"
         ):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")

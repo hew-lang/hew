@@ -1,0 +1,46 @@
+// A nested supervisor that its `stop:` bound cuts ended by that cut, so
+// `stopped` reads `Terminated` for it, as for an actor (HEW-SPEC-2026
+// §5.10.4). One that finishes within its bound reads `Stopped`.
+actor Slow {
+    receive fn read() -> i64 {
+        7
+    }
+    #[on(stop)]
+    fn wind() {
+        sleep(1h);
+        println("not reached");
+    }
+}
+
+actor Quick {
+    receive fn read() -> i64 {
+        7
+    }
+}
+
+supervisor Holding {
+    child slow: Slow;
+}
+
+supervisor Ready {
+    child quick: Quick;
+}
+
+supervisor Outer {
+    child at_once: Holding stop: 0s;
+    child later: Holding stop: 50ms;
+    child ready: Ready stop: 1h;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    println(f"{outer.at_once.slow.read():?} {outer.later.slow.read():?} {outer.ready.quick.read():?}");
+    stop(outer.at_once);
+    println(f"stop: 0s: {stopped(outer.at_once):?}");
+    stop(outer.later);
+    println(f"stop: 50ms: {stopped(outer.later):?}");
+    stop(outer.ready);
+    println(f"in time: {stopped(outer.ready):?}");
+    terminate(outer);
+    stopped(outer);
+}

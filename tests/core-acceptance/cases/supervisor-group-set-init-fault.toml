@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-set-init-fault"
+intent = "A group restart starts every sibling again when a set member's replacement faults in init on the way, and reports that fault."
+source = "cases/supervisor-group-set-init-fault.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 8]
+
+[case.expected]
+stdout = "true\ntrue\n1 member after 3 inits\n"
+exit = 0

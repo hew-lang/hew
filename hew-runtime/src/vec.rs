@@ -4347,11 +4347,6 @@ mod vec_owned_tests {
         }
 
         let scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
-        let run_next = |expected| {
-            let next = scheduler.take_global_with_queue_ref().expect("queued wake");
-            assert_eq!(next, expected);
-            crate::activation::activate_queued_actor(next, None);
-        };
         let _guard = reset_counters();
         RESUMABLE_TEST_POLLS.store(0, Ordering::SeqCst);
 
@@ -4368,7 +4363,6 @@ mod vec_owned_tests {
             );
             let child = crate::supervisor::hew_supervisor_child_get(sup, 0).handle;
             assert!(!child.is_null());
-            (*child).native = Some(crate::actor_native::NativeActor::default());
             let initial_child_id = (*child).id;
             assert_eq!(
                 crate::mailbox::hew_mailbox_send((*child).mailbox.cast(), 1, ptr::null_mut(), 0),
@@ -4379,25 +4373,27 @@ mod vec_owned_tests {
                 Ordering::Release,
             );
             // The handler traps OOB and unwinds. `MovedValueGuard` drives the resumable
-            // release to its end before terminal cleanup begins.
+            // release to its end before terminal cleanup begins, which frees the
+            // child unless something still holds it.
+            let held = crate::lifetime::live_actors::pin_actor((*child).local_pid_id)
+                .expect("the child is live");
             crate::scheduler::activate_actor_for_test(child);
             assert_eq!(
                 (*child).error_code.load(Ordering::Acquire),
                 HEW_TRAP_INDEX_OUT_OF_BOUNDS
             );
+            drop(held);
             assert_eq!(RESUMABLE_TEST_POLLS.load(Ordering::SeqCst), 1);
             assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 1);
             assert_eq!(live_allocations(), 0);
 
-            // Drive supervisor's system message so it restarts the crashed child.
-            let sup_actor = (*sup).self_actor();
-            assert!(!sup_actor.is_null());
-            run_next(sup_actor);
+            // The supervisor's own turn builds the replacement.
+            while scheduler.activate_one_global() {}
             let restarted = crate::supervisor::hew_supervisor_child_get(sup, 0).handle;
             assert!(!restarted.is_null());
             assert_ne!((*restarted).id, initial_child_id);
             crate::supervisor::hew_supervisor_stop(sup);
+            while scheduler.activate_one_global() {}
         }
-        assert!(scheduler.pop_global().is_none());
     }
 }

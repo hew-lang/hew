@@ -1,0 +1,123 @@
+// A replacement's init starts a member of its own supervisor directly. The
+// start cannot join its set until the restart that runs this init ends. A stop
+// answers it Stopping, whether the start already waits or comes later, and
+// whether the stop asks the supervisor, its role or a supervisor above it. The
+// init then finishes, the crash is recovered and the stop applies
+// (HEW-SPEC-2026 §5.1, §5.3).
+import std.stream;
+
+actor Job {
+    receive fn hi() -> i64 {
+        1
+    }
+}
+
+actor Helper {
+    let entered: Sink<i64>;
+    let release: Stream<i64>;
+    var office: Option<Office> = Option.None;
+    receive fn attach(o: Office) {
+        office = Option.Some(o);
+    }
+    receive fn office_for_hire() -> Option<Office> {
+        match office {
+            .Some(o) => {
+                entered.send(1).expect("announce");
+                let _ = release.recv();
+                Option.Some(o)
+            }
+            .None => Option.None,
+        }
+    }
+}
+
+actor Boss {
+    init(hr: Helper) {
+        if let .Some(o) = hr.office_for_hire().expect("office") {
+            match spawn o.jobs {} {
+                .Ok(_) => println("self-start: started"),
+                .Err(.Stopping(_)) => println("self-start: stopping"),
+                .Err(_) => println("self-start: other"),
+            }
+        }
+    }
+    receive fn hi() -> i64 {
+        2
+    }
+    receive fn boom() {
+        panic("boss");
+    }
+}
+
+supervisor Office(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child boss: Boss { hr: helper };
+    children jobs: Job;
+}
+
+supervisor Root(helper: Helper) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child office: Office { helper: helper } restart: transient;
+}
+
+enum Asked {
+    Itself;
+    Role;
+    Above;
+}
+
+// Crash the boss, and stop the tree while its replacement's init hires: with
+// the start waiting when `late`, before it begins otherwise.
+fn stop_during_hire(asked: Asked, late: bool) {
+    let (entered, hiring): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (go, release): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let helper = spawn Helper { entered, release };
+    match asked {
+        .Itself => {
+            let office = spawn Office { helper };
+            helper.attach(office).expect("attach");
+            let _ = office.boss.boom();
+            hiring.recv().expect("the replacement's init is hiring");
+            if late {
+                go.send(1).expect("release the hire");
+                sleep(50ms);
+            }
+            stop(office);
+            if !late {
+                go.send(1).expect("release the hire");
+            }
+            println(f"itself: {stopped(office):?}");
+        }
+        _ => {
+            let root = spawn Root { helper };
+            let office = root.office;
+            helper.attach(office).expect("attach");
+            let _ = office.boss.boom();
+            hiring.recv().expect("the replacement's init is hiring");
+            if late {
+                go.send(1).expect("release the hire");
+                sleep(50ms);
+            }
+            match asked {
+                .Role => stop(office),
+                _ => stop(root),
+            }
+            if !late {
+                go.send(1).expect("release the hire");
+            }
+            println(f"below a root: {stopped(office):?}");
+            stop(root);
+            stopped(root);
+        }
+    }
+}
+
+fn main() {
+    for late in [false, true] {
+        stop_during_hire(Asked.Itself, late);
+        stop_during_hire(Asked.Role, late);
+        stop_during_hire(Asked.Above, late);
+    }
+}

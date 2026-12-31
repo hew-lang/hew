@@ -1,0 +1,15 @@
+[[case]]
+id = "supervisor-crash-hook-answers-after-a-stop"
+intent = "A crash hook's GiveUp or Escalate is heard for a crash that follows a stop request."
+source = "cases/supervisor-crash-hook-answers-after-a-stop.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+GiveUp: Err(Dead: the destination actor is gone and will not come back), peer Ok(7)
+peer stops
+Escalate: Ok(7), peer Ok(7)
+"""
+exit = 0

@@ -1,0 +1,32 @@
+import std.restart;
+
+// A `transient` child returns after a terminate as it does after a crash, so
+// its `backoff:` applies to both (HEW-SPEC-2026 §5.4). A `permanent` child's
+// restart after a stop is not a failure's and starts at once.
+actor Worker {
+    receive fn read() -> i64 {
+        7
+    }
+}
+
+supervisor App {
+    intensity: 5 within 60s;
+    child failing: Worker restart: transient backoff: restart.exponential(initial: 1h, maximum: 2h);
+    child steady: Worker restart: permanent backoff: restart.exponential(initial: 1h, maximum: 2h);
+}
+
+fn main() {
+    let app = spawn App;
+
+    let began = instant.now();
+    stop(app.steady);
+    restarted(app.steady);
+    println(f"steady waited: {began.elapsed() >= 1h}, {app.steady.read():?}");
+
+    terminate(app.failing);
+    restarted(app.failing);
+    println(f"failing waited: {began.elapsed() >= 1h}, {app.failing.read():?}");
+
+    stop(app);
+    println(f"{stopped(app):?}");
+}

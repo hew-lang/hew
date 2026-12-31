@@ -23,7 +23,7 @@ python3 proofs/tla_check.py proofs/distributed_reconnect/checks.json --only sett
 ```
 
 `TLA2TOOLS` and the output directory (`proofs/target/tla/distributed_reconnect/`)
-work as for [supervision](../supervision/README.md).
+work as for [role calls](../role_calls/README.md).
 
 ## Guarantees
 

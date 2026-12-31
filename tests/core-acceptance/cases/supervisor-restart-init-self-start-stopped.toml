@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-restart-init-self-start-stopped"
+intent = "A stop answers Stopping to a member start that a replacement's init waits on, in either order and at every level, so the restart settles and the stop applies."
+source = "cases/supervisor-restart-init-self-start-stopped.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4, 8]
+
+[case.expected]
+stdout = "self-start: stopping\nitself: Stopped\nself-start: stopping\nbelow a root: Stopped\nself-start: stopping\nbelow a root: Stopped\nself-start: stopping\nitself: Stopped\nself-start: stopping\nbelow a root: Stopped\nself-start: stopping\nbelow a root: Stopped\n"
+exit = 0

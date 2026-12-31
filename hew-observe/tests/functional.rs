@@ -386,6 +386,77 @@ fn validate_loss_serial(
     Ok(())
 }
 
+/// The role `role` names its supervisor, its current actor and each of its
+/// crashes, as many as its `restarts`.
+fn validate_role(
+    role: &str,
+    restarts: u64,
+    rows: &[SupervisorRow],
+    actors: &[ActorInfo],
+    traces: &TraceBatch,
+    crashes: &[CrashEntry],
+) -> Result<(), String> {
+    let details = rows
+        .iter()
+        .filter_map(|row| row.details.as_ref())
+        .find(|details| details.role.as_deref() == Some(role))
+        .ok_or_else(|| format!("missing structured role {role}"))?;
+    if details.restarts != Some(restarts)
+        || details.producer_instance_id != traces.producer_instance_id
+    {
+        return Err(format!("incorrect role details: {details:?}"));
+    }
+    let actor = details
+        .actor
+        .as_ref()
+        .ok_or("missing current role incarnation")?;
+    if !actors.iter().any(|candidate| {
+        candidate.origin.as_ref().is_some_and(|origin| {
+            origin.producer_instance_id == details.producer_instance_id
+                && origin.identity.actor_id == actor.actor_id
+                && origin.identity.spawn_serial == actor.spawn_serial
+                && origin.identity.spawn_serial.is_some()
+        })
+    }) {
+        return Err(format!("role {role} does not identify its current actor"));
+    }
+    let owner = details
+        .owner
+        .as_ref()
+        .ok_or("missing supervisor identity")?;
+    let owner_type = owner.actor_type.clone().ok_or("unnamed supervisor")?;
+    if !traces.events.iter().any(|event| {
+        event.event_type == "supervisor_restart"
+            && event
+                .subject
+                .as_ref()
+                .and_then(|subject| subject.actor.as_ref())
+                .is_some_and(|actor| {
+                    actor.actor_id == owner.actor_id
+                        && actor.spawn_serial == owner.spawn_serial
+                        && actor.spawn_serial.is_some()
+                        && actor.actor_type == Some(owner_type.clone())
+                })
+    }) {
+        return Err(format!(
+            "missing alias-proof supervisor decision for {role}"
+        ));
+    }
+    // Each crash names its role.
+    let path = format!("{owner_type}#{}/{role}", actor_serial(owner.actor_id));
+    let of_role: Vec<_> = crashes
+        .iter()
+        .filter(|crash| crash.supervisor.as_deref() == Some(&path))
+        .collect();
+    if of_role.len() as u64 != restarts {
+        return Err(format!(
+            "{path} crashed {} times: {crashes:?}",
+            of_role.len()
+        ));
+    }
+    Ok(())
+}
+
 /// Validate the drill-down and return the identity of the live `Lossy` actor
 /// whose declared loss it observed.
 fn validate_supervisor_drill_down(
@@ -403,51 +474,15 @@ fn validate_supervisor_drill_down(
     }) {
         return Err("lifecycle event reported an unrelated handler".to_owned());
     }
+    let crashes: Vec<CrashEntry> = fetch_json(client, base_url, "/api/crashes")?;
+    let known = ["crash", "supervisor_restart"];
+    let events = traces.events.iter().map(|event| event.event_type.as_str());
+    let order: Vec<_> = events.filter(|event| known.contains(event)).collect();
+    if order.chunks(2).any(|pair| pair != known) {
+        return Err(format!("a restart does not follow its crash: {order:?}"));
+    }
     for (role, restarts) in [("a", 1), ("b", 3)] {
-        let details = rows
-            .iter()
-            .filter_map(|row| row.details.as_ref())
-            .find(|details| details.role.as_deref() == Some(role))
-            .ok_or_else(|| format!("missing structured role {role}"))?;
-        if details.restarts != Some(restarts)
-            || details.producer_instance_id != traces.producer_instance_id
-        {
-            return Err(format!("incorrect role details: {details:?}"));
-        }
-        let actor = details
-            .actor
-            .as_ref()
-            .ok_or("missing current role incarnation")?;
-        if !actors.iter().any(|candidate| {
-            candidate.origin.as_ref().is_some_and(|origin| {
-                origin.producer_instance_id == details.producer_instance_id
-                    && origin.identity.actor_id == actor.actor_id
-                    && origin.identity.spawn_serial == actor.spawn_serial
-                    && origin.identity.spawn_serial.is_some()
-            })
-        }) {
-            return Err(format!("role {role} does not identify its current actor"));
-        }
-        let owner = details
-            .owner
-            .as_ref()
-            .ok_or("missing supervisor identity")?;
-        if !traces.events.iter().any(|event| {
-            event.event_type == "supervisor_restart"
-                && event
-                    .subject
-                    .as_ref()
-                    .and_then(|subject| subject.actor.as_ref())
-                    .is_some_and(|actor| {
-                        actor.actor_id == owner.actor_id
-                            && actor.spawn_serial == owner.spawn_serial
-                            && actor.spawn_serial.is_some()
-                    })
-        }) {
-            return Err(format!(
-                "missing alias-proof supervisor decision for {role}"
-            ));
-        }
+        validate_role(role, restarts, &rows, &actors, &traces, &crashes)?;
     }
     let lossy = actors
         .iter()

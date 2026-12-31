@@ -296,6 +296,9 @@ pub struct TraceEventRecord {
     pub subject_spawn_serial: Option<u64>,
     /// Subject dispatch function captured while the actor is live.
     pub subject_dispatch_ptr: usize,
+    /// Type name of a subject that is a supervisor, which has no dispatch
+    /// function of its own.
+    pub subject_supervisor: Option<std::sync::Arc<str>>,
     /// Sending actor for a local send.
     pub source_actor_id: Option<u64>,
     /// Producer knowledge about the source endpoint.
@@ -942,6 +945,10 @@ fn record_event_with_attribution(
         barrier.arrived.wait();
         barrier.release.wait();
     }
+    let subject_supervisor = subject_actor_id
+        .filter(|_| subject_dispatch_ptr == 0)
+        .and_then(crate::actor_names::supervisor_name)
+        .map(std::sync::Arc::from);
     with_trace_store(|store| {
         // Serialize the second enabled check with every stream transition. An
         // emitter that observed the old epoch cannot append after reset/clear.
@@ -971,6 +978,7 @@ fn record_event_with_attribution(
             subject_actor_id,
             subject_spawn_serial,
             subject_dispatch_ptr,
+            subject_supervisor,
             source_actor_id,
             source_attribution,
             source_spawn_serial,
@@ -1100,18 +1108,29 @@ pub(crate) fn record_rc_survivors(
 /// max-restart-intensity, backoff) as a trace event on the same
 /// ring buffer the export surface drains.
 ///
-/// Modelled on [`record_lifecycle_event`]: it is a read-only side effect that
-/// honours the `TRACING_ENABLED` fast-path guard (via [`record_event`]) and
-/// emits under the supervisor's live execution context — supervisor decisions
-/// run inside the supervisor's own actor dispatch, so a context is present on
-/// the restart path. It early-returns (emitting nothing) when no context is
-/// installed, so it can never gate or perturb supervisor control flow.
+/// A read-only side effect that never gates what the supervisor does.
 ///
 /// `discriminator` is carried in the event's `msg_type` slot and is
 /// decision-specific (restart strategy, within-window restart count, or
 /// scheduled backoff delay in ms).
 pub(crate) fn record_supervisor_event(actor_id: u64, event_type: i32, discriminator: i32) {
-    record_lifecycle_event(actor_id, event_type, discriminator);
+    let Some(generation) = recording_generation() else {
+        return;
+    };
+    let ctx = supervisor_context();
+    record_event_for_generation(
+        generation,
+        HewTraceEvent {
+            trace_id_hi: ctx.trace_id_hi,
+            trace_id_lo: ctx.trace_id_lo,
+            span_id: ctx.span_id,
+            parent_span_id: ctx.parent_span_id,
+            actor_id,
+            event_type,
+            msg_type: discriminator,
+            timestamp_ns: monotonic_ns(),
+        },
+    );
 }
 
 pub(crate) fn record_delivery_refused(
@@ -1388,52 +1407,32 @@ pub(crate) fn for_send() -> HewTraceContext {
 /// `hew_actor_trap` — signal-handler-adjacent context where minting a trace
 /// root is forbidden. Unlike [`for_send`] (the external-user-send seam),
 /// this helper NEVER mints: it returns the already-installed context when one
-/// is present, otherwise the all-zero default. Minting the crash-recovery root
-/// is therefore deferred to [`ensure_supervisor_trace_root`], which runs in
-/// normal supervisor-dispatch context.
+/// is present, otherwise the all-zero default.
 pub(crate) fn system_context() -> HewTraceContext {
     trace_context().unwrap_or_default()
 }
 
-/// Ensure the current (supervisor-dispatch) execution context carries a
-/// non-zero, SAMPLED trace root, minting a fresh crash-origin root when the
-/// installed context is absent or all-zero.
-///
-/// TRACE-CONTEXT COMPLETENESS (S3, crash-recovery seam): a child crash is
-/// reported from `hew_actor_trap`, which runs in **signal-handler context**
-/// where minting/allocating a context is not async-signal-safe. So the root is
-/// established HERE — on the supervisor-dispatch side, which runs in normal
-/// context — NOT inside the trap. The supervisor's restart/escalate spans (S2)
-/// then parent under a real, sampled trace id instead of the unsampled
-/// zero-parent fallback that `hew_trace_begin` would otherwise synthesize from
-/// the trap's zero-context sys-message.
-///
-/// Read-only side effect: no-op when tracing is disabled or no context slot is
-/// installed; never gates supervisor control flow.
-// KEEP(wasm32): called by the supervisor's dispatch. Same cfg asymmetry as
-// `record_supervisor_event`: the supervisor module is native-only, this module
-// is not.
-pub(crate) fn ensure_supervisor_trace_root() {
-    if !TRACING_ENABLED.load(Ordering::Acquire) {
-        return;
-    }
-    match trace_context() {
-        // A real (non-zero) trace is already installed — inherit it so the
-        // crash-recovery spans join the existing trace rather than starting a
-        // disconnected root.
-        Some(ctx) if ctx.trace_id_hi != 0 || ctx.trace_id_lo != 0 => {}
-        // Absent or all-zero context: mint a fresh sampled crash-origin root.
-        _ => {
-            let root = HewTraceContext {
-                trace_id_hi: next_random_id(),
-                trace_id_lo: next_random_id(),
-                span_id: next_random_id(),
-                parent_span_id: 0,
-                flags: 1, // sampled
-            };
-            let _ = write_trace_context(root);
+/// The trace a supervisor's decision belongs to: the one installed on this
+/// thread, or a sampled root of its own. A decision is often made after the
+/// turn that led to it is over, when no trace is installed.
+fn supervisor_context() -> HewTraceContext {
+    if let Some(ctx) = trace_context_silent() {
+        if ctx.trace_id_hi != 0 || ctx.trace_id_lo != 0 {
+            return ctx;
         }
     }
+    let root = HewTraceContext {
+        trace_id_hi: next_random_id(),
+        trace_id_lo: next_random_id(),
+        span_id: next_random_id(),
+        parent_span_id: 0,
+        flags: 1, // sampled
+    };
+    if !crate::execution_context::current_context().is_null() {
+        // What the thread does next joins the same trace.
+        write_trace_context(root);
+    }
+    root
 }
 
 #[cfg(test)]
@@ -1907,8 +1906,8 @@ pub fn drain_events_json() -> String {
             } else {
                 None
             };
-            let actor_type = if type_name == "Actor" && type_id == 0 {
-                None
+            let actor_type = if type_id == 0 {
+                record.subject_supervisor.as_deref().map(str::to_owned)
             } else {
                 Some(type_name)
             };
@@ -1916,7 +1915,7 @@ pub fn drain_events_json() -> String {
         };
 
         let mut actor_type_json = String::new();
-        if let Some(actor_type_str) = actor_type_str.filter(|_| actor_type_id != 0) {
+        if let Some(actor_type_str) = actor_type_str {
             crate::util::push_json_string(&mut actor_type_json, &actor_type_str);
         } else {
             actor_type_json.push_str("null");
@@ -2401,12 +2400,10 @@ mod tests {
         hew_trace_reset();
     }
 
-    /// S3 (crash-recovery seam): `ensure_supervisor_trace_root` mints a sampled
-    /// root when the installed context is all-zero (the crash sys-message came
-    /// from the signal-context trap), then INHERITS an already-non-zero context
-    /// on a subsequent call (joins the live trace rather than re-rooting).
+    /// A supervisor's decision starts a sampled root when no trace is
+    /// installed, and the next one on the same thread joins it.
     #[test]
-    fn ensure_supervisor_trace_root_mints_then_inherits() {
+    fn supervisor_context_mints_then_inherits() {
         let _runtime_guard = crate::runtime_test_guard();
         let _guard = tracing_test_guard();
         let _ctx = TestExecutionContext::install(HewExecutionContext::default());
@@ -2414,7 +2411,7 @@ mod tests {
         hew_trace_enable(1);
 
         // All-zero installed context → mint a sampled crash-origin root.
-        ensure_supervisor_trace_root();
+        let _ = supervisor_context();
         let minted = trace_context().expect("context is installed");
         assert!(
             minted.trace_id_hi != 0 || minted.trace_id_lo != 0,
@@ -2425,7 +2422,7 @@ mod tests {
         assert_eq!(minted.flags, 1, "minted crash-origin root must be sampled");
 
         // Already-non-zero context → inherited unchanged.
-        ensure_supervisor_trace_root();
+        let _ = supervisor_context();
         let after = trace_context().expect("context is installed");
         assert_eq!(after.trace_id_hi, minted.trace_id_hi);
         assert_eq!(after.trace_id_lo, minted.trace_id_lo);

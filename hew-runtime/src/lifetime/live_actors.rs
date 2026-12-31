@@ -1111,6 +1111,22 @@ unsafe fn hand_off_retired_actor(actor: *mut HewActor) {
     crate::resume::sched_enqueue_owned(crate::activation::SchedulerQueueEntry { actor });
 }
 
+/// Give a test's actor, which its identity was registered without, the
+/// completion native construction registers.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn retain_completion_for_test(actor: &HewActor) {
+    let completion = actor.native_completion().expect("a native actor");
+    let actors = current().expect("a current runtime");
+    let (slot, _) = actors
+        .token_slot(actor.local_pid_id)
+        .expect("a live identity");
+    let held = slot.completion.swap(
+        Arc::into_raw(Arc::clone(completion)).cast_mut(),
+        Ordering::AcqRel,
+    );
+    assert!(held.is_null(), "an identity has one completion");
+}
+
 /// Mark a freshly built actor as freed by the runtime once it retires.
 pub(crate) fn mark_runtime_owned(actor: &HewActor) {
     actor
@@ -1133,22 +1149,6 @@ pub(crate) fn claim_allocation(actor: &HewActor) -> bool {
             }
         })
         .is_ok()
-}
-
-/// Adopt `actor` into a supervisor roster whose supervision edge the caller
-/// has already written. An actor that reached its terminal state first may
-/// have published its end to no supervisor, so it is refused; one that
-/// reaches it later reads the edge after its terminal transition (`fence`
-/// pairs with the terminal paths), so its end always reaches the roster.
-pub(crate) fn adopt_supervised_child(actor: &HewActor) -> bool {
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let state = actor.actor_state.load(Ordering::Acquire);
-    if state == crate::internal::types::HewActorState::Stopped as i32
-        || state == crate::internal::types::HewActorState::Crashed as i32
-    {
-        return false;
-    }
-    claim_allocation(actor)
 }
 
 /// Claim a runtime-owned actor for retirement. Fails for an external actor,
@@ -1911,24 +1911,6 @@ mod tests {
             assert!(release_lifetime_ref(raw));
         }
         assert_eq!(refs(&actor), LIFETIME_RETIRED);
-    }
-
-    #[test]
-    fn a_supervisor_adopts_only_a_child_that_has_not_ended() {
-        use crate::internal::types::HewActorState;
-        for (state, adopted) in [
-            (HewActorState::Idle, true),
-            (HewActorState::Runnable, true),
-            (HewActorState::Stopped, false),
-            (HewActorState::Crashed, false),
-        ] {
-            let actor = crate::test_actor::stub_actor();
-            mark_runtime_owned(&actor);
-            actor.actor_state.store(state as i32, Ordering::Release);
-            assert_eq!(adopt_supervised_child(&actor), adopted, "{state:?}");
-            // A refused child stays the runtime's to retire and free.
-            assert_eq!(begin_retirement(&actor), !adopted, "{state:?}");
-        }
     }
 
     #[test]

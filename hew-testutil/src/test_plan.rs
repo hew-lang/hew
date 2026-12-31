@@ -693,7 +693,7 @@ mod tests {
             "hew-runtime/src/string.rs",
             "hew-sir/src/lower.rs",
             "proofs/runtime_protocols/README.md",
-            "proofs/supervision/Supervision.tla",
+            "proofs/role_calls/RoleSend.tla",
         ] {
             assert!(!Plan::for_paths([path]).runs_runtime_proofs(), "{path}");
         }

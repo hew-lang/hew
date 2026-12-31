@@ -1,0 +1,104 @@
+// A type with unnamed fields is read by position and by pattern, as a tuple is.
+type Span(i64, i64);
+type Pair<A, B>(A, B);
+type Outer(Span, (i64, string), Option<i64>);
+type Step(fn(i64) -> i64);
+
+const ORIGIN: Span = Span(4, 5);
+
+#[resource]
+type File {
+    id: i64;
+}
+
+impl File {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Held(File, i64);
+
+enum Shape {
+    Line(Span);
+    Dot;
+}
+
+impl Span {
+    fn width(self) -> i64 {
+        let Span(from, to) = self;
+        to - from
+    }
+}
+
+actor Ruler {
+    receive fn measure(span: Span) -> i64 {
+        span.width()
+    }
+}
+
+fn describe(span: Span) -> string {
+    match span {
+        Span(0, _) => "from zero",
+        Span(from, 1..5) => f"short, from {from}",
+        Span(from, to) if from > to => "backwards",
+        Span(1, _) | Span(2, _) => "early",
+        Span(from, to) => f"{from} to {to}",
+    }
+}
+
+fn second(pair: Pair<i64, Option<string>>) -> string {
+    let Pair(_, .Some(text)) = pair else {
+        return "nothing";
+    };
+    text
+}
+
+fn main() {
+    let Span(from, to) = ORIGIN;
+    println(f"{from} {to} {ORIGIN.0 * ORIGIN.1}");
+
+    for span in [Span(0, 9), Span(3, 4), Span(9, 8), Span(2, 9), Span(7, 9)] {
+        println(describe(span));
+    }
+    for Span(a, b) in [Span(1, 2), Span(3, 4)] {
+        println(a * b);
+    }
+
+    var moved = Span(3, 4);
+    moved.0 = 10;
+    moved.1 += 7;
+    println(f"{moved:?} {moved == Span(10, 11)} {moved.width()}");
+
+    println(second(Pair(1, .Some("text"))));
+    println(second(Pair(1, .None)));
+
+    var outer = Outer(Span(1, 2), (3, "four"), .Some(5));
+    outer.0.1 = 6;
+    let Outer(Span(a, b), (c, d), e) = outer;
+    println(f"{a}{b}{c}{d}{e ?? 0} {outer.0.1} {outer.1.1}");
+    println(f"{outer:?}");
+
+    let shape = Shape.Line(Span(2, 8));
+    if let .Line(Span(start, _)) = shape {
+        println(start);
+    }
+
+    let step = Step(|x| x + from);
+    println((step.0)(1));
+    let Step(run) = step;
+    println(run(2));
+
+    var counts: HashMap<Span, i64> = HashMap.new();
+    counts.insert(Span(1, 1), 11);
+    println(counts.get(Span(1, 1)) ?? 0);
+
+    let ruler = spawn Ruler;
+    println(ruler.measure(Span(5, 25)).expect("measured"));
+
+    let held = Held(File { id: 1 }, 7);
+    let Held(file, number) = held;
+    println(f"{file.id} {number}");
+    let whole = Held(File { id: 2 }, 8);
+    println(whole.0.id + whole.1);
+}

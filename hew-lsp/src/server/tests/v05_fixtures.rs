@@ -99,37 +99,6 @@ fn assert_v05_find_references(
     );
 }
 
-/// Check the `semanticTokens` LSP surface for a v0.5 fixture at a specific
-/// byte offset.
-///
-/// Finds the semantic token whose `start` equals `offset` and asserts that
-/// its `token_type` matches `expected_type`.  Use `hew_analysis::token_types`
-/// constants for the expected type.
-fn assert_v05_semantic_token_at(
-    fixture_name: &str,
-    source: &str,
-    offset: usize,
-    expected_type: u32,
-) {
-    let tokens = hew_analysis::semantic_tokens::build_semantic_tokens(source);
-    let token = tokens
-        .iter()
-        .find(|t| t.start == offset)
-        .unwrap_or_else(|| {
-            panic!(
-                "surface=semanticTokens fixture={fixture_name} offset={offset}: \
-                 no token at that offset; token starts: {:?}",
-                tokens.iter().map(|t| t.start).collect::<Vec<_>>()
-            )
-        });
-    assert_eq!(
-        token.token_type, expected_type,
-        "surface=semanticTokens fixture={fixture_name} offset={offset}: \
-             expected token_type={expected_type}, got token_type={}",
-        token.token_type
-    );
-}
-
 /// Smoke-test all four LSP surfaces (documentSymbols, hover, gotoDefinition,
 /// findReferences) for a v0.5 fixture in a single call.
 ///
@@ -368,120 +337,14 @@ fn v05_is_operator_lsp_coverage() {
     );
 }
 
-/// An `is` whose RHS names a user declaration. No such program type-checks:
-/// the only identity-bearing user `TypeDef` is an actor, whose values are
-/// handles. The LSP must still resolve the RHS as a type for the buffer the
-/// user is typing, so the surfaces are asserted on a refused program.
-///
-/// Inline rather than a `tests/fixtures/*.hew` file because the hew-corpus
-/// gate compiles every tracked `.hew`, and a refused program there would need
-/// a ratchet row.
-const IS_RHS_TYPE_PATTERN_SOURCE: &str = "enum Payload {\n    First;\n    Second;\n}\n\nfn is_probe() -> i32 {\n    7\n}\n\nfn is_operator(value: Payload) -> i32 {\n    if value is Payload {\n        is_probe()\n    } else {\n        0\n    }\n}\n";
-
 #[test]
 fn v05_is_operator_value_form_fixture_is_accepted() {
-    // Negative control for the test below: the `Worker` actor-handle value
+    // The `Worker` actor-handle value
     // form the fixture uses carries no hard type error, so the rejection
     // asserted there is about the enum operand and not about `is` itself.
     let source = include_str!("../../../tests/fixtures/v05_is_operator.hew");
     let doc = make_typed_doc(source);
     assert_no_hard_type_errors("v05_is_operator", &doc);
-}
-
-#[test]
-fn v05_is_operator_rhs_type_pattern_lsp_surfaces_are_correct() {
-    let source = IS_RHS_TYPE_PATTERN_SOURCE;
-    let doc = make_typed_doc(source);
-
-    // `value is Payload` is rejected: an enum is a value with no identity to
-    // compare. That must be the only hard error; the surfaces below test how
-    // the RHS resolves on a refused program.
-    let errors = doc
-        .type_output
-        .as_ref()
-        .map_or(&[] as &[hew_types::error::TypeError], |output| {
-            output.errors.as_slice()
-        });
-    assert!(
-        errors
-            .iter()
-            .all(|error| error.kind == hew_types::error::TypeErrorKind::IsValueType),
-        "the `is` RHS source should carry only the value-type rejection; got {errors:?}"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.kind == hew_types::error::TypeErrorKind::IsValueType),
-        "`value is Payload` must be rejected: an enum has no identity to compare"
-    );
-
-    let uri = Url::parse(&v05_fixture_path("v05_is_operator")).unwrap();
-    let documents: DashMap<Url, DocumentState> = DashMap::new();
-    let published = refresh_document_and_dependents(&uri, source, &documents, &[]);
-    let diagnostics = published
-        .iter()
-        .find(|(published_uri, _)| published_uri == &uri)
-        .map_or(&[] as &[Diagnostic], |(_, diagnostics)| {
-            diagnostics.as_slice()
-        });
-    assert!(
-        !diagnostics.iter().any(|diagnostic| {
-            diagnostic.source.as_deref() == Some("hew-types")
-                && diagnostic
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get("kind"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("E_UNDEFINED_VARIABLE")
-                && diagnostic.message.contains("Payload")
-        }),
-        "`is` operator RHS type pattern should not resolve as a value variable; got {diagnostics:?}"
-    );
-
-    let rhs_offset = source.find("is Payload").expect("is type pattern") + "is ".len();
-    let definition = super::super::navigation::identity_definition_location(
-        &uri,
-        &doc,
-        rhs_offset,
-        &DashMap::new(),
-    )
-    .map(|location| location.range)
-    .or_else(|| find_definition_in_ast(source, &doc.line_offsets, &doc.parse_result, "Payload"))
-    .expect("RHS type pattern should jump to its source declaration");
-    let declared = source.find("Payload").unwrap();
-    assert_eq!(
-        definition,
-        offset_range_to_lsp(
-            source,
-            &doc.line_offsets,
-            declared,
-            declared + "Payload".len()
-        )
-    );
-
-    assert_v05_semantic_token_at(
-        "v05_is_operator",
-        source,
-        rhs_offset,
-        hew_analysis::token_types::TYPE,
-    );
-
-    let completion_offset = rhs_offset;
-    let completions = hew_analysis::completions::complete(
-        &doc.source,
-        &doc.parse_result,
-        doc.type_output.as_ref(),
-        completion_offset,
-    );
-    let labels: Vec<&str> = completions.iter().map(|item| item.label.as_str()).collect();
-    assert!(
-        labels.contains(&"Payload"),
-        "`is` RHS completion should include Payload type, got {labels:?}"
-    );
-    assert!(
-        !labels.contains(&"is_probe"),
-        "`is` RHS completion should be type-pattern focused, got {labels:?}"
-    );
 }
 
 #[test]

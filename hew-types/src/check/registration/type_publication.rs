@@ -2563,16 +2563,6 @@ impl Checker {
         // the structural rows directly from this source definition instead.
         let members = if source_def.kind == TypeDefKind::Enum {
             Self::structural_member_types_for_type(source_def)
-        } else if source_def.kind == TypeDefKind::Record && source_def.fields.is_empty() {
-            self.fn_sigs
-                .get(&nominal.declaration())
-                .map_or_else(Vec::new, |signature| {
-                    signature
-                        .params
-                        .iter()
-                        .map(|parameter| parameter.ty.clone())
-                        .collect()
-                })
         } else {
             source_def.fields.values().cloned().collect()
         };

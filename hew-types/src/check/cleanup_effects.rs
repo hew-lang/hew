@@ -515,18 +515,26 @@ impl Checker {
                     );
                 }
             }
-            Pattern::RecordShorthand { fields, .. }
-            | Pattern::NominalPath {
-                payload: Some(NominalPatternPayload::Record { fields, .. }),
-                ..
-            } => {
+            shape
+                if matches!(
+                    shape,
+                    Pattern::RecordShorthand { .. }
+                        | Pattern::NominalPath {
+                            payload: Some(NominalPatternPayload::Record { .. }),
+                            ..
+                        }
+                ) || self.destructures_record(shape, &resolved) =>
+            {
+                let Some(fields) = shape.record_fields() else {
+                    return;
+                };
                 let owner = match &resolved {
                     Ty::Named { head, .. } => head.nominal(),
                     _ => None,
                 };
                 self.record_record_pattern_discard_cleanups(
                     &pattern.1,
-                    fields,
+                    &fields,
                     owner,
                     Some(candidates),
                     span,

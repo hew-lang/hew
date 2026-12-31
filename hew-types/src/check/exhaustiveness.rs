@@ -179,7 +179,8 @@ impl CtorInfo {
                     }
                 }
                 Ctor::Product => match &self.head {
-                    Some(head) => record(head),
+                    Some(head) if self.fields.is_some() => record(head),
+                    Some(head) => format!("{head}({})", spellings.join(", ")),
                     None => format!("({})", spellings.join(", ")),
                 },
             }
@@ -469,7 +470,7 @@ impl Checker {
                 Some(vec![CtorInfo {
                     ctor: Ctor::Product,
                     slots,
-                    fields: Some(td.field_order.clone()),
+                    fields: (!td.has_unnamed_fields()).then(|| td.field_order.clone()),
                     head: Some(td.name.clone()),
                     source_unit: false,
                 }])
@@ -634,6 +635,10 @@ impl Checker {
             Pattern::Tuple(patterns) if info.ctor == Ctor::Product => {
                 Self::positional_row(patterns, info)
             }
+            Pattern::NominalPath {
+                payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),
+                ..
+            } if info.ctor == Ctor::Product => Self::positional_row(patterns, info),
             Pattern::NominalPath {
                 path: one_path,
                 payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),

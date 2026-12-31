@@ -1837,7 +1837,7 @@ impl Checker {
                             if method == "send"
                                 && !self.checking_canonical_stdlib_source("std.builtins")
                             {
-                                self.enforce_actor_method_send_args(args);
+                                self.enforce_actor_method_send_args(None, args);
                             }
                             return applied_sig.return_type;
                         }
@@ -1910,7 +1910,7 @@ impl Checker {
                             // the funnel-compatible pairing (it reads the per-arg
                             // types the application just published) used by the bare
                             // actor-instance dispatch arm.
-                            self.enforce_actor_method_send_args(args);
+                            self.enforce_actor_method_send_args(Some(handler), args);
                             self.record_method_call_receiver_kind(
                                 span,
                                 MethodCallReceiverKind::ActorInstance { head: *head },
@@ -2321,7 +2321,7 @@ impl Checker {
                         // Every arg crosses the mailbox boundary; record the
                         // per-arg alias-vs-copy decision so the fail-closed
                         // codegen consumer does not have to guess.
-                        self.enforce_actor_method_send_args(args);
+                        self.enforce_actor_method_send_args(Some(handler), args);
                         // Record the dispatch discriminator (Fire vs Ask). This
                         // also marks the span as already-rewritten below, so the
                         // synchronous `RewriteToFunction` path is skipped and the

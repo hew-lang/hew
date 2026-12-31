@@ -18,7 +18,6 @@ pub(in crate::check) struct StructuralTypeWalk {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::check) enum StructuralDemand {
-    VectorCallable,
     CloneBlocker,
     RcPayload,
     ResourceHandle,
@@ -579,10 +578,6 @@ impl Checker {
                         }
                     } else if let Some(builtin) = head.builtin() {
                         let transparent = match demand {
-                            StructuralDemand::VectorCallable => matches!(
-                                builtin,
-                                BuiltinType::Range | BuiltinType::Option | BuiltinType::Result
-                            ),
                             StructuralDemand::CloneBlocker => {
                                 !builtin.is_affine_clone_terminal() && !builtin.is_pipe_half()
                             }
@@ -638,7 +633,6 @@ impl Checker {
             queued.remove(&id);
             let definition = &self.type_defs[&id];
             let stops_at_marker = match demand {
-                StructuralDemand::VectorCallable => false,
                 StructuralDemand::CloneBlocker | StructuralDemand::RcPayload => {
                     self.registry.is_resource(id) || self.registry.is_linear(id)
                 }
@@ -1185,34 +1179,6 @@ impl Checker {
     pub(super) fn is_user_opaque_type(&self, head: crate::TypeHead) -> bool {
         head.nominal()
             .is_some_and(|id| self.opaque_type_ids.contains(&id))
-    }
-
-    /// Tuple-record payloads deliberately leave `TypeDef::fields` empty
-    /// because `.0`/`.1` access is not exposed. Their constructor signature is
-    /// nevertheless the authoritative positional layout.
-    pub(super) fn tuple_record_constructor_fields(
-        &self,
-        head: crate::TypeHead,
-        type_def: &TypeDef,
-    ) -> Vec<Ty> {
-        if !matches!(type_def.kind, TypeDefKind::Struct | TypeDefKind::Record)
-            || !type_def.fields.is_empty()
-            || head
-                .nominal()
-                .is_some_and(|id| self.registry.is_resource(id))
-        {
-            return Vec::new();
-        }
-        head.nominal()
-            .and_then(|id| self.fn_sigs.get(&id.declaration()))
-            .filter(|sig| sig.return_type.head() == Some(head))
-            .map(|sig| {
-                sig.params
-                    .iter()
-                    .map(|parameter| parameter.ty.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// The §1.1 value class and clone kind of a collection element type.
@@ -1794,103 +1760,12 @@ impl Checker {
             || primitive_copy_layout(elem_ty, self.type_def_view()).is_some()
     }
 
-    /// True when a Vec element type transitively carries a function/closure
-    /// value INSIDE a composite (record field, enum variant payload, tuple
-    /// member, Option/Result/Range argument). A direct `Vec<fn(...)>` element
-    /// is the supported boxed-pair class and is NOT flagged here — the caller
-    /// exempts the top-level Function/Closure shape. Composite elements ride
-    /// the layout/owned byte-copy ABIs, which would shallow-copy the embedded
-    /// pair and alias its sole-owner environment box, so they fail closed at
-    /// admission.
-    pub(super) fn vec_element_contains_fn_value(&self, ty: &Ty) -> bool {
-        self.vec_element_contains_fn_value_on_graph(ty, &mut StructuralTypeWalk::default())
-    }
-
-    fn vec_element_contains_fn_value_on_graph(
-        &self,
-        ty: &Ty,
-        walk: &mut StructuralTypeWalk,
-    ) -> bool {
-        let resolved = self.subst.resolve(ty);
-        if !walk.explored.insert(resolved.clone()) {
-            return false;
-        }
-        if walk.growing(&resolved) {
-            return walk
-                .demanded_arguments(self, &resolved, StructuralDemand::VectorCallable)
-                .iter()
-                .any(|arg| self.vec_element_contains_fn_value_on_graph(arg, walk));
-        }
-        walk.active.push(resolved.clone());
-        let found = (|| match &resolved {
-            Ty::GenericCallable { .. } | Ty::Function { .. } | Ty::Closure { .. } => true,
-            Ty::Tuple(elems) => elems
-                .iter()
-                .any(|elem| self.vec_element_contains_fn_value_on_graph(elem, walk)),
-            Ty::Array(inner, _) | Ty::Slice(inner) => {
-                self.vec_element_contains_fn_value_on_graph(inner, walk)
-            }
-            Ty::Named {
-                head:
-                    crate::TypeHead::Builtin(
-                        BuiltinType::Range | BuiltinType::Option | BuiltinType::Result,
-                    ),
-                args,
-                ..
-            } => args
-                .iter()
-                .any(|arg| self.vec_element_contains_fn_value_on_graph(arg, walk)),
-            Ty::Named { head, args } => {
-                let Some(type_def) = self.head_type_def(*head).cloned() else {
-                    return false;
-                };
-                let result = type_def.fields.values().any(|field_ty| {
-                    let field_ty =
-                        self.instantiate_type_def_member(field_ty, &type_def.type_params, args);
-                    self.vec_element_contains_fn_value_on_graph(&field_ty, walk)
-                }) || type_def.variants.values().any(|variant| match variant {
-                    VariantDef::Unit => false,
-                    VariantDef::Tuple(tys) => tys.iter().any(|ty| {
-                        let ty = self.instantiate_type_def_member(ty, &type_def.type_params, args);
-                        self.vec_element_contains_fn_value_on_graph(&ty, walk)
-                    }),
-                    VariantDef::Struct(fields) => fields.iter().any(|(_, ty)| {
-                        let ty = self.instantiate_type_def_member(ty, &type_def.type_params, args);
-                        self.vec_element_contains_fn_value_on_graph(&ty, walk)
-                    }),
-                });
-                result
-            }
-            _ => false,
-        })();
-        walk.active.pop();
-        found
-    }
-
     pub(super) fn validate_resolved_vec_element_type(
         &mut self,
         resolved: &Ty,
         span: &Span,
     ) -> bool {
         if !self.validate_concrete_collection_types(resolved, span) {
-            return false;
-        }
-
-        // Composite elements embedding a function value fail closed: the
-        // layout/owned element ABIs byte-copy the element, which would
-        // shallow-copy the closure pair and alias its sole-owner environment.
-        // A direct Vec<fn(...)> element is the supported boxed-pair class.
-        if resolved.callable_signature().is_none() && self.vec_element_contains_fn_value(resolved) {
-            self.report_error(
-                TypeErrorKind::CollectionElement,
-                span,
-                format!(
-                    "`Vec<{}>` is not supported: the element type contains a function \
-                         value, and each closure environment has a sole owner — store \
-                         the functions directly in a vector instead",
-                    resolved.user_facing()
-                ),
-            );
             return false;
         }
 
@@ -2220,37 +2095,8 @@ mod tests {
     use crate::module_registry::ModuleRegistry;
 
     #[test]
-    fn structural_type_queries_follow_generic_swaps_and_shared_cycles() {
+    fn structural_type_queries_follow_shared_cycles() {
         let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-        let flip = checker_nominal(&mut checker, "Flip");
-        let a = Ty::Named {
-            head: crate::TypeHead::Param(crate::ParamHead::for_test("A")),
-            args: vec![],
-        };
-        let b = Ty::Named {
-            head: crate::TypeHead::Param(crate::ParamHead::for_test("B")),
-            args: vec![],
-        };
-        let swapped = Ty::named_in(&checker.defs, "Flip", vec![b, a.clone()]);
-        checker.type_defs.insert(
-            flip,
-            make_generic_record(
-                "Flip",
-                vec!["A", "B"],
-                vec![("value", a), ("next", Ty::option(swapped))],
-            ),
-        );
-        let callable = Ty::Function {
-            capabilities: crate::CallableCapabilities::default(),
-            params: vec![],
-            ret: Box::new(Ty::I64),
-        };
-        let root = Ty::named_in(&checker.defs, "Flip", vec![Ty::I64, callable]);
-        assert!(
-            checker.vec_element_contains_fn_value(&root),
-            "a finite parameter swap must reveal the second argument"
-        );
-
         let leaf = checker_nominal(&mut checker, "Node0");
         let node = Ty::named_in(&checker.defs, "Node0", vec![]);
         checker.type_defs.insert(
@@ -2273,7 +2119,6 @@ mod tests {
             );
             root = Ty::named_in(&checker.defs, &name, vec![]);
         }
-        assert!(!checker.vec_element_contains_fn_value(&root));
         assert!(
             checker.rc_payload_clone_drop_supported(&root),
             "a shared type DAG reaching a collection cycle has a complete payload strategy"
@@ -3608,59 +3453,6 @@ mod tests {
         assert_eq!(
             primitive_copy_layout(&nested_wrap, TypeDefView::for_test(&type_defs)),
             Some((8, 8))
-        );
-    }
-
-    #[test]
-    fn tuple_record_constructor_signature_uses_exact_owner() {
-        let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-        let pair = TypeDef {
-            kind: TypeDefKind::Record,
-            name: "Pair".to_string(),
-            type_params: Vec::new(),
-            bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::default(),
-            field_order: Vec::new(),
-            variants: HashMap::default(),
-            implicit_variant_fields: HashMap::default(),
-            methods: HashMap::default(),
-            doc_comment: None,
-            is_indirect: false,
-        };
-        checker.test_fn_sig(
-            "left.Pair",
-            FnSig {
-                params: vec![crate::CallableParameter::borrowed(Ty::I64)],
-                return_type: Ty::named_for_test("left.Pair", Vec::new()),
-                ..FnSig::default()
-            },
-        );
-        // A legacy bare constructor entry is present too. Before exact
-        // matching, `right.Pair` could reach it through the short-name path.
-        checker.test_fn_sig(
-            "Pair",
-            FnSig {
-                params: vec![crate::CallableParameter::borrowed(Ty::Bool)],
-                return_type: Ty::named_for_test("left.Pair", Vec::new()),
-                ..FnSig::default()
-            },
-        );
-        assert_eq!(
-            checker.tuple_record_constructor_fields(
-                checker.test_named("left.Pair", vec![]).head().unwrap(),
-                &pair
-            ),
-            vec![Ty::I64],
-            "the owning package's tuple constructor remains discoverable"
-        );
-        assert!(
-            checker
-                .tuple_record_constructor_fields(
-                    checker.test_named("right.Pair", vec![]).head().unwrap(),
-                    &pair
-                )
-                .is_empty(),
-            "a same-leaf foreign constructor cannot supply left.Pair's layout"
         );
     }
 }

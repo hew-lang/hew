@@ -192,6 +192,7 @@ pub(super) fn declaration_location(
 ) -> Option<Location> {
     target_location(uri, doc, target, documents, |source, parsed| {
         hew_analysis::identity::declaration_name_span(source, parsed, target)
+            .or_else(|| hew_analysis::identity::unnamed_field_span(parsed, target))
     })
 }
 
@@ -763,9 +764,12 @@ pub(super) fn build_prepare_rename_response(
     extra_pkg_paths: &[PathBuf],
 ) -> Option<PrepareRenameResponse> {
     if doc.type_output.is_some() {
-        if let Some((span, hew_types::check::scope::Resolution::Field(_, _))) =
+        if let Some((span, hew_types::check::scope::Resolution::Field(owner, _))) =
             checked_resolution_at(doc, offset)
         {
+            if field_is_unnamed(doc, owner) {
+                return None;
+            }
             let range = offset_range_to_lsp(&doc.source, &doc.line_offsets, span.start, span.end);
             return Some(PrepareRenameResponse::Range(range));
         }
@@ -1507,6 +1511,15 @@ fn checked_field_index(index: usize, uri: &Url) -> Result<u32, hew_analysis::Ren
     })
 }
 
+/// Whether `owner` declares its fields by type alone, so that they are read by
+/// position and have no name to change.
+fn field_is_unnamed(doc: &DocumentState, owner: hew_types::NominalId) -> bool {
+    doc.type_output
+        .as_ref()
+        .and_then(|output| output.type_defs.get(&owner))
+        .is_some_and(hew_types::check::TypeDef::has_unnamed_fields)
+}
+
 /// Rename a checked field through its nominal owner and declaration index.
 /// The current compilation supplies exact uses in the root source. A request
 /// involving other source modules is refused until the workspace can prove a
@@ -1526,6 +1539,12 @@ fn plan_checked_field_rename(
         return None;
     };
     Some((|| {
+        if field_is_unnamed(doc, owner) {
+            return Err(hew_analysis::RenameError::Io {
+                path: uri.as_str().to_string(),
+                message: "this field has no name: its type declares it by position".to_string(),
+            });
+        }
         hew_analysis::rename::validate_new_name(new_name)?;
         let definition =
             output

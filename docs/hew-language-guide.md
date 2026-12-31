@@ -534,7 +534,7 @@ Use if/else as an expression to produce a value; the last expression of each blo
 
 Short conditional values use the same spelling on one line: `let sign = if x < 0 { -1 } else { 1 };`. Only the selected branch runs. The formatter keeps short, comment-free expression branches compact; statements, comments and longer expressions use expanded blocks. Hew uses this expression form instead of a separate `?:` operator.
 
-A block-like form that starts a statement — a block, `unsafe { }`, `scope`, `select`, `fork { }`, `gen { }`, `if`, `match`, a loop or `defer` — ends the statement at its closing `}`. A `.Ok(value)` on the next line is therefore the function's tail, not a method call on the block. To use such a block as an operand at the start of a statement, parenthesize it: `(unsafe { f() }) != 0`; without the parentheses the compiler reports `E_BLOCK_STATEMENT_OPERAND`. A block statement that is not the tail and has no `;` must produce `()`: a value it would drop is `E_BLOCK_STATEMENT_VALUE`, so `unsafe { f() }` followed by `- 1` on the next line fails instead of quietly returning `-1`.
+A block-like form that starts a statement — a block, `unsafe { }`, `scope`, `select`, `fork { }`, `gen { }`, `if`, `match`, a loop or `defer` — ends the statement at its closing `}`. A `.Ok(value)` on the next line is therefore the function's tail, not a method call on the block. To use such a block as an operand at the start of a statement, parenthesize it: `(unsafe { f() }) != 0`; without the parentheses the compiler reports `E_BLOCK_STATEMENT_OPERAND`. A block statement that is not the tail and has no `;` must produce `()`: a value it would drop is `E_BLOCK_STATEMENT_VALUE`, so `unsafe { f() }` followed by `- 1` on the next line fails instead of quietly returning `-1`. The branches of an `if` or `match` statement follow the same rule; write `f();` in a branch to discard what `f` returns.
 
 ### match on literals with wildcard
 
@@ -1786,6 +1786,42 @@ pub fn sequence_of(r: Receipt) -> i64 { r.sequence }
 
 Another module can use `Receipt { label: "paid", ..existing }` to change the
 label while preserving the private sequence.
+
+### Types with unnamed fields
+
+A type can list its fields by type alone. It is built, read and matched by
+position, as a tuple is, but it is a type of its own, so a `Span` and another
+pair of integers cannot be mixed up.
+
+```hew
+type Span(i64, i64);
+type Meters(i64);
+
+fn length(span: Span) -> Meters {
+    let Span(from, to) = span;
+    Meters(to - from)
+}
+
+fn main() {
+    var span = Span(2, 9);
+    span.0 = 4;
+    println(length(span).0);
+    match span {
+        Span(0, _) => println("from the start"),
+        Span(at, _) => println(f"from {at}"),
+    }
+    println(f"{span:?}");
+}
+// Output:
+// 5
+// from 4
+// Span(4, 9)
+```
+
+Write the position after a dot, `span.0`. Brackets are for an index that the
+running program computes, so `span[0]` and `pair[i]` are errors on these types
+and on tuples; use an array for that. Give the fields names once their order
+stops being obvious.
 
 ### Mutable record via var binding
 

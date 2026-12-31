@@ -1555,18 +1555,13 @@ fn check_fails(fixture: &str) -> String {
     )
 }
 
-/// Affine closure-pair, borrowed-element, and function-in-Vec ownership rules
+/// Affine closure-pair and borrowed-element ownership rules
 /// must fail closed at `hew check` time across all reject fixtures.
 #[test]
 fn check_closure_ownership_rejects_fail_closed() {
     require_codegen();
 
     let cases: &[(&str, &[&str], &[&str])] = &[
-        (
-            "tests/vertical-slice/reject/vec_of_record_with_fn_field.hew",
-            &["E_COLLECTION_ELEMENT"],
-            &[],
-        ),
         (
             "tests/vertical-slice/reject/closure_shared_across_records.hew",
             &["use of moved value `h`", "value was consumed here"],

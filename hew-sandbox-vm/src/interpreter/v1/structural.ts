@@ -96,11 +96,13 @@ export class StructuralRenderer {
         case "record": {
           if (value.kind !== "record")
             throw new Error("structural record has no fields");
+          // The fields of `type Span(i64, i64);` are named by position.
+          const named = !/^[0-9]/.test(recipe.fields[0]?.name ?? "");
           this.sequence(
-            `${recipe.name} { `,
-            " }",
+            recipe.name + (named ? " { " : "("),
+            named ? " }" : ")",
             recipe.fields.map((field, i) => [
-              `${field.name}: `,
+              ...(named ? [`${field.name}: `] : []),
               { value: value.fields[i]!, recipe: field.recipe },
             ]),
           );

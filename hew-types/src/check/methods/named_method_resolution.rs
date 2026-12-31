@@ -800,7 +800,7 @@ impl Checker {
                         span,
                         MethodCallReceiverKind::ActorInstance { head: *head },
                     );
-                    self.enforce_actor_method_send_args(args);
+                    self.enforce_actor_method_send_args(Some(handler), args);
                     return self.record_actor_method_dispatch(span, handler, ty.clone());
                 }
                 self.record_method_call_receiver_kind(

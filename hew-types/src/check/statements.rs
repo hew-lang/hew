@@ -451,6 +451,7 @@ impl Checker {
                 let key = SpanKey::in_module(span, self.current_module_idx);
                 if let Some(ty) = self.expr_types.get(&key).cloned() {
                     self.refuse_dropped_result(&ty, span);
+                    self.refuse_dropped_branch_value(&ty, span);
                 }
             }
         }
@@ -493,6 +494,28 @@ impl Checker {
             vec![
                 "wrap the block in parentheses to use its value in an expression".to_string(),
                 "discard the value deliberately with `let _ = <block>;`".to_string(),
+            ],
+        );
+    }
+
+    /// Refuse a value other than `()` that ends a branch of an `if` or `match`
+    /// statement: nothing reads the statement's value. A dropped `Result` has
+    /// its own diagnostic.
+    fn refuse_dropped_branch_value(&mut self, ty: &Ty, span: &Span) {
+        let ty = self.subst.resolve(ty);
+        if matches!(ty, Ty::Unit | Ty::Never | Ty::Error | Ty::Var(_)) || ty.as_result().is_some() {
+            return;
+        }
+        self.report_error_with_suggestions(
+            TypeErrorKind::BlockStatementValue,
+            span,
+            format!(
+                "nothing uses the value of this `if` or `match`, so the `{}` here is dropped",
+                ty.user_facing()
+            ),
+            vec![
+                "add `;` after the value to discard it, inside `{ }` in a `match` arm".to_string(),
+                "bind the whole `if` or `match` with `let` to use its value".to_string(),
             ],
         );
     }

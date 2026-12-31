@@ -1204,3 +1204,23 @@ fn an_embedded_library_body_is_checked_when_a_program_uses_it() {
         "{iteration:#?}"
     );
 }
+
+#[test]
+fn a_trait_call_in_generic_code_requests_the_bodies_it_can_select() {
+    use crate::def_table::StdBody;
+    let output = check_source(
+        r#"
+        fn show<T: Display>(value: T) -> string { f"{value}" }
+        fn main() { println(show(SendError.Closed)); }
+        "#,
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let state = output.defs.std_bodies.iter().find(|(id, _)| {
+        output
+            .defs
+            .path(**id)
+            .to_string()
+            .ends_with("Display for std.builtins.SendError>::fmt")
+    });
+    assert!(matches!(state, Some((_, StdBody::Checked))), "{state:?}");
+}

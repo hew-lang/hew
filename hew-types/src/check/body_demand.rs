@@ -2,7 +2,7 @@
 //! paths, including those produced by expansion and implicit iteration.
 //! A later round can reach another declaration through the body it just added.
 
-use super::{scope::Resolution, CallTarget, Checker, Item, Program};
+use super::{scope::Resolution, types::Dispatch, CallTarget, Checker, Item, Program};
 use crate::{def_table::StdBody, DeclarationKind, DeclarationOccurrence, DefId};
 use hew_parser::ast::{FnDecl, Param, Spanned, TraitBound, TypeExpr, TypeParam, WhereClause};
 use hew_parser::module::{Module, ModulePath};
@@ -163,7 +163,13 @@ impl Checker {
             need(*id);
         }
         self.effect_graph.obliged_declarations().for_each(&mut need);
-        let mut slots = HashSet::new();
+        // An instance selects the body that a trait call in generic code runs.
+        let mut slots: HashSet<_> = self
+            .generic_fn_instantiation_sites
+            .iter()
+            .filter(|site| site.dispatch == Dispatch::Trait)
+            .filter_map(|site| Some((self.defs.owner(site.callee)?, site.callee)))
+            .collect();
         for target in self
             .effect_graph
             .calls

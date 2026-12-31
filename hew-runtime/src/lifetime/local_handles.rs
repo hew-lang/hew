@@ -705,6 +705,7 @@ impl SupervisorControl {
 
 /// Stable access to a live supervisor, for the runtime call that took it. A
 /// pin kept past that call is a [`HeldSupervisorPin`].
+#[derive(Debug)]
 pub(crate) struct SupervisorPin(Arc<SupervisorControl>);
 
 impl SupervisorPin {

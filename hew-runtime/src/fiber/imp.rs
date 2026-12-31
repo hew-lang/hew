@@ -685,9 +685,8 @@ pub(super) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
     start(body, true)
 }
 
-/// Run a turn that has its thread to itself on a pooled stack. It parks only
-/// to wait, never to yield at a poll.
-pub(crate) fn run_waiting_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+/// The switch behind [`super::run_waiting_turn`].
+pub(super) fn run_waiting_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
     start(body, false)
 }
 

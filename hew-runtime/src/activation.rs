@@ -355,7 +355,7 @@ pub(crate) unsafe fn cancel_parked_activation_for_stop(actor: *mut HewActor) {
     clippy::too_many_lines,
     reason = "keep the activation resume and cleanup sequence together"
 )]
-unsafe fn resume_suspended_activation(actor: *mut HewActor) {
+unsafe fn resume_suspended_activation(actor: *mut HewActor, base: Option<&TurnBase>) {
     // SAFETY: caller owns `actor` via the Running CAS.
     let a = unsafe { &*actor };
 
@@ -447,8 +447,13 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     // SAFETY: the parked handle is the executor-owned frame; `resume_park`
     // enforces FG2/FG4 internally (refuses a null slot or non-Parked tag).
     let poll = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the parked handle is owned by this activation.
-        unsafe { crate::coro_exec::resume_park(a) }
+        // SAFETY: the parked handle is owned by this activation, and `base`
+        // (when present) proves no generated or foreign frames sit beneath it.
+        unsafe {
+            crate::coro_exec::resume_park_with(a, |handle| {
+                crate::cont::resume_with_base(handle, base);
+            })
+        }
     }));
     crate::observe::swap_dispatch_now(outer_dispatch);
     let poll = match poll {
@@ -690,7 +695,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
         }
         // SAFETY: `actor` is owned by this frame (we hold the Running CAS); the
         // parked handle is the executor-owned frame the suspend edge stored.
-        unsafe { resume_suspended_activation(actor) };
+        unsafe { resume_suspended_activation(actor, base) };
         return;
     }
 
@@ -1053,10 +1058,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                     (*envelope_ptr).ingress_drop = None;
                     crate::cow_envelope::release_slots_at_dispatch(envelope_ptr);
                 }
-                let dispatch_result = catch_unwind(AssertUnwindSafe(|| {
-                    let _turn_code = crate::turn_poll::TurnCode::open(base);
-                    match dispatch {
-                        DispatchTarget::User(user_dispatch) =>
+                let dispatch_result = catch_unwind(AssertUnwindSafe(|| match dispatch {
+                    DispatchTarget::User(user_dispatch) => {
+                        let _turn_code = crate::turn_poll::open_turn_code!(base);
                         // SAFETY: `user_dispatch` is the actor's registered
                         // application trampoline; the arguments come from a
                         // exclusively owned payload envelope.
@@ -1070,8 +1074,10 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                                 // Both admitted adapters own their argument fields.
                                 0,
                             )
-                        },
-                        DispatchTarget::Sys(sys_dispatch, kind) =>
+                        }
+                    }
+                    DispatchTarget::Sys(sys_dispatch, kind) => {
+                        let _turn_code = crate::turn_poll::open_turn_code!(base);
                         // SAFETY: `sys_dispatch` is the actor's registered
                         // system entry point and `kind` decoded from the system
                         // queue. A lifecycle hook that suspended returns its
@@ -1084,7 +1090,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor, base: Option<&TurnBase
                                 dispatch_data,
                                 dispatch_size,
                             )
-                        },
+                        }
                     }
                 }));
 

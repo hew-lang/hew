@@ -197,6 +197,8 @@ pub unsafe extern "C" fn hew_host_call_poll(call: *mut HewHostCall) -> i32 {
     let ready = call.readiness.state.try_begin();
     let frame = &mut call.frame;
     let status = call.execution.enter(|state| {
+        // Host polls run on the host thread, not on a fresh fiber stack, so
+        // they keep `poll_root` (`base = None`) and the full frame walk.
         // SAFETY: the invocation owns this frame/state and all typed storage.
         unsafe { poll_root(frame, state, ready) }
     });

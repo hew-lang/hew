@@ -242,7 +242,8 @@ impl TurnHot {
         turn_code: TurnCodeCall {
             holder: 0,
             parks_above: 0,
-            at_base: false,
+            #[cfg(unix)]
+            site: None,
         },
     };
 }
@@ -637,8 +638,39 @@ macro_rules! with_caller {
 }
 use with_caller;
 
+/// Return address remembered for one call site that opens a [`TurnCode`] at
+/// the base of a fiber turn (with a [`crate::fiber::TurnBase`]).
+///
+/// Each base call site keeps its own static slot instead of sharing a fixed
+/// per-thread array, so adding call sites never evicts older ones and one
+/// verified walk answers for every worker thread.
+pub(crate) struct TurnBaseSite {
+    #[cfg(unix)]
+    returns_to: std::sync::atomic::AtomicUsize,
+}
+
+impl TurnBaseSite {
+    pub(crate) const fn new() -> Self {
+        Self {
+            #[cfg(unix)]
+            returns_to: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    #[cfg(unix)]
+    fn load(&self) -> usize {
+        self.returns_to.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(unix)]
+    fn store(&self, returns_to: usize) {
+        self.returns_to
+            .store(returns_to, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The innermost open [`TurnCode`] of this thread's turn.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 #[cfg_attr(
     not(unix),
     expect(dead_code, reason = "only a turn that can park reads it")
@@ -649,21 +681,24 @@ struct TurnCodeCall {
     /// Where generated code returns to that frame, once a full frame walk
     /// found that a turn may park above it. Zero until then.
     parks_above: usize,
-    /// Whether no generated code lies beneath the holder.
-    at_base: bool,
-}
-
-/// Return addresses a thread remembers: a dispatch has one for messages and
-/// one for lifecycle hooks.
-#[cfg(unix)]
-const BASE_RETURNS: usize = 2;
-
-thread_local! {
-    /// Where generated code returns to a holder that was at the base of its
-    /// turn, as full frame walks on this thread found them.
+    /// The call site's remembered base return address, when opened with a
+    /// [`crate::fiber::TurnBase`]. Always `None` for nested callers so they
+    /// never read or populate a base site.
     #[cfg(unix)]
-    static RETURNS_TO_BASE: Cell<[usize; BASE_RETURNS]> = const { Cell::new([0; BASE_RETURNS]) };
+    site: Option<&'static TurnBaseSite>,
 }
+
+/// Open a [`TurnCode`] bound to its own static [`TurnBaseSite`] for this call
+/// site. When `$base` is `Some(&TurnBase)`, the site's verified return address
+/// is loaded straight into `HOT.turn_code` as the turn opens; when `$base` is
+/// `None`, the site is ignored and the call runs the full frame walk.
+macro_rules! open_turn_code {
+    ($base:expr) => {{
+        static SITE: $crate::turn_poll::TurnBaseSite = $crate::turn_poll::TurnBaseSite::new();
+        $crate::turn_poll::TurnCode::open_at($base, &SITE)
+    }};
+}
+pub(crate) use open_turn_code;
 
 /// Held by the turn machinery while it runs a turn's generated code, so that
 /// a park need not walk the whole stack each time.
@@ -673,8 +708,9 @@ thread_local! {
 /// holder: any other call from that function would have opened its own. What
 /// lies beneath the holder cannot change before it returns, so one walk
 /// answers for every park of the call. With a [`TurnBase`] nothing generated
-/// lies beneath it at all, and one walk that finds the return address answers
-/// for every later call.
+/// or foreign lies beneath the holder on the fiber stack, so the call site's
+/// verified return address answers immediately for every later turn on any
+/// worker thread.
 ///
 /// [`TurnBase`]: crate::fiber::TurnBase
 pub(crate) struct TurnCode {
@@ -688,12 +724,27 @@ impl TurnCode {
         reason = "the recorded address must lie in the caller's frame"
     )]
     #[inline(always)]
-    pub(crate) fn open(base: Option<&crate::fiber::TurnBase>) -> Self {
+    pub(crate) fn open_at(
+        base: Option<&crate::fiber::TurnBase>,
+        site: &'static TurnBaseSite,
+    ) -> Self {
+        #[cfg(unix)]
+        let (parks_above, site) = if base.is_some() {
+            (site.load(), Some(site))
+        } else {
+            (0, None)
+        };
+        #[cfg(not(unix))]
+        let parks_above = {
+            let _ = (base, site);
+            0
+        };
         Self {
             outer: replace_turn_code(TurnCodeCall {
                 holder: stack_pointer(),
-                parks_above: 0,
-                at_base: base.is_some(),
+                parks_above,
+                #[cfg(unix)]
+                site,
             }),
             _thread_bound: std::marker::PhantomData,
         }
@@ -745,17 +796,9 @@ fn end_of_generated_frames(
 /// Walking the whole stack answers this. What an earlier walk found about the
 /// open [`TurnCode`] usually answers it from the generated frames alone.
 #[cfg(unix)]
-fn only_generated_frames_above_the_turn(caller: Caller) -> bool {
-    let returns_to = end_of_generated_frames(
-        caller,
-        stack_pointer()..crate::signal::stack::current().high,
-        |pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1)),
-    );
+fn check_parks_above(returns_to: Option<usize>) -> bool {
     let call = get_turn_code();
-    if returns_to.is_some_and(|returns_to| {
-        returns_to == call.parks_above
-            || call.at_base && RETURNS_TO_BASE.get().contains(&returns_to)
-    }) {
+    if returns_to.is_some_and(|returns_to| returns_to == call.parks_above) {
         debug_assert!(
             walk_the_turn(call.holder).may_park,
             "a park the full walk refuses"
@@ -771,12 +814,21 @@ fn only_generated_frames_above_the_turn(caller: Caller) -> bool {
             parks_above,
             ..call
         });
-        if call.at_base {
-            let [recent, _] = RETURNS_TO_BASE.get();
-            RETURNS_TO_BASE.set([parks_above, recent]);
+        if let Some(site) = call.site {
+            site.store(parks_above);
         }
     }
     walk.may_park
+}
+
+#[cfg(unix)]
+fn only_generated_frames_above_the_turn(caller: Caller) -> bool {
+    let returns_to = end_of_generated_frames(
+        caller,
+        stack_pointer()..crate::signal::stack::current().high,
+        |pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1)),
+    );
+    check_parks_above(returns_to)
 }
 
 /// What a walk of the whole stack found.
@@ -1902,5 +1954,72 @@ mod tests {
         })
         .join()
         .expect("worker thread panicked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_base_site_is_loaded_at_base_and_ignored_when_nested() {
+        use super::{get_turn_code, TurnBaseSite, TurnCode};
+
+        static SITE: TurnBaseSite = TurnBaseSite::new();
+        SITE.store(0x1234);
+
+        // A nested caller (no TurnBase) must ignore the site and keep
+        // `parks_above == 0` so it always runs the full frame walk.
+        {
+            let _nested = TurnCode::open_at(None, &SITE);
+            let call = get_turn_code();
+            assert_eq!(call.parks_above, 0);
+            assert!(call.site.is_none());
+        }
+
+        // A caller at the base of a fiber turn loads the verified site
+        // directly when opening its TurnCode.
+        let mut observed = (0usize, false);
+        let _ = crate::fiber::run_turn(|base| {
+            let _at_base = TurnCode::open_at(Some(base), &SITE);
+            let call = get_turn_code();
+            observed = (call.parks_above, call.site.is_some());
+        });
+        assert_eq!(observed, (0x1234, true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_caller_passing_none_refuses_to_park_across_a_foreign_frame() {
+        use super::{check_parks_above, TurnBaseSite, TurnCode};
+
+        // Even if the same call site previously proved a base return address,
+        // opening with `None` ignores the remembered address and walks the
+        // stack, refusing to park when non-generated frames sit beneath it.
+        static SITE: TurnBaseSite = TurnBaseSite::new();
+        SITE.store(0x5678);
+
+        let mut may_park = true;
+        let _ = crate::fiber::run_turn(|_base| {
+            let _nested = TurnCode::open_at(None, &SITE);
+            may_park = check_parks_above(Some(0x5678));
+        });
+        assert!(!may_park);
+    }
+
+    #[cfg(all(unix, debug_assertions))]
+    #[test]
+    #[should_panic(expected = "a park the full walk refuses")]
+    fn a_nested_caller_wrongly_claiming_base_fails_the_walk_invariant() {
+        use super::{check_parks_above, TurnBaseSite, TurnCode};
+
+        // Counterfactual proof: if a nested caller wrongly passes `Some(base)`
+        // to a site whose remembered return address matches, the fast path
+        // would allow parking even though the full frame walk refuses (no
+        // generated frames / foreign frame beneath). The debug invariant catches
+        // and panics on that violation immediately.
+        static SITE: TurnBaseSite = TurnBaseSite::new();
+        SITE.store(0x9abc);
+
+        let _ = crate::fiber::run_turn(|base| {
+            let _wrongly_at_base = TurnCode::open_at(Some(base), &SITE);
+            let _ = check_parks_above(Some(0x9abc));
+        });
     }
 }

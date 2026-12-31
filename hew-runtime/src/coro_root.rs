@@ -296,17 +296,26 @@ unsafe fn drive_root(
     // cancel at its suspensions and safepoints.
     // SAFETY: as above.
     let main = unsafe { crate::program_end::MainRoot::enter(token, readiness) };
-    // The root body runs on a pooled stack, as scheduler turns do.
-    let mut frame = root_segment(state, main, readiness, || {
-        let _turn_code = crate::turn_poll::TurnCode::open(None);
+    // The root body runs on a pooled stack, as scheduler turns do. Even if a
+    // host C caller invoked `hew_coro_run_callable` or `main`, `root_segment`
+    // switches onto a fresh pooled fiber stack with no generated or foreign
+    // frames beneath `body`, so `Some(base)` is valid for both start and polls.
+    let mut frame = root_segment(state, main, readiness, |base| {
+        let _turn_code = crate::turn_poll::open_turn_code!(Some(base));
         // SAFETY: caller supplies the generated adapter and correctly typed slots.
         unsafe { start(arguments, result_out, fault_out, state) }
     });
     let mut ready = false;
     loop {
-        let polled = root_segment(state, main, readiness, || {
-            // SAFETY: this driver owns the frame/state and consumes one wake per poll.
-            unsafe { poll_root(&mut frame, state, ready) }
+        let polled = root_segment(state, main, readiness, |base| {
+            // SAFETY: this driver owns the frame/state and consumes one wake
+            // per poll; `root_segment` switched onto a fresh fiber stack so
+            // `Some(base)` proves no generated or foreign frames sit below.
+            unsafe {
+                poll::poll_root_with(&mut frame, state, ready, |handle| {
+                    crate::cont::resume_with_base(handle, Some(base));
+                })
+            }
         });
         // Each poll returns with no Hew frame live on the process thread.
         crate::stack_limit::rearm();
@@ -340,13 +349,13 @@ fn root_segment<R>(
     state: *mut HewCoroState,
     main: Option<crate::program_end::MainRoot>,
     readiness: &Readiness,
-    body: impl FnOnce() -> R,
+    body: impl FnOnce(&crate::fiber::TurnBase) -> R,
 ) -> R {
     // A synchronous body runs as the root's invocation: its polls observe
     // the root's cancellation, as a resumable body's own polls do.
-    let body = move || {
+    let body = move |base: &crate::fiber::TurnBase| {
         let outer = crate::turn_poll::publish_invocation(state);
-        let result = body();
+        let result = body(base);
         crate::turn_poll::publish_invocation(outer);
         result
     };
@@ -354,9 +363,9 @@ fn root_segment<R>(
     let yields = crate::driver::active();
     let mut result = None;
     let mut turn = if yields {
-        crate::fiber::run_turn(|_| result = Some(body()))
+        crate::fiber::run_turn(|base| result = Some(body(base)))
     } else {
-        crate::fiber::run_waiting_turn(|| result = Some(body()))
+        crate::fiber::run_waiting_turn(|base| result = Some(body(base)))
     };
     while let crate::fiber::Turn::Parked(parked) = turn {
         // SAFETY: the root driver keeps the invocation and its waker live.

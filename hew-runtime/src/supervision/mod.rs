@@ -421,9 +421,11 @@ pub(crate) enum Command {
         role: RoleIx,
         restarts: u64,
     },
-    /// `node` gave up, and its parent answers for it.
+    /// The nested supervisor `node` gave up. `answered` unless its parent leaves
+    /// it down: its role stays down, was asked to, or the parent is ending.
     Escalated {
         node: NodeId,
+        answered: bool,
     },
     /// A top-level supervisor failed, which fails the program (spec 5.9.2).
     FailProgram,

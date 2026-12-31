@@ -375,13 +375,12 @@ impl Request {
 /// excess connection is closed at once. Durations round up to whole
 /// milliseconds.
 pub fn listen(addr: string, limits: Option<Limits> = .None) -> Result<Server, net.NetError> {
-    let limits = match limits {
-        .Some(limits) => limits,
-        .None => return listen_result(unsafe {
+    let .Some(bounds) = limits else {
+        return listen_result(unsafe {
             hew_http_server_new(addr)
-        }),
+        });
     };
-    let age = match limits.max_connection_age {
+    let age = match bounds.max_connection_age {
         .Some(value) => {
             if value <= 0ns {
                 return .Err(net.NetError.InvalidArgument("HTTP connection age must be positive"));
@@ -391,7 +390,7 @@ pub fn listen(addr: string, limits: Option<Limits> = .None) -> Result<Server, ne
         .None => 0,
     };
     let server = unsafe {
-        hew_http_server_new_with_limits(addr, limits.max_connections, limits.request_timeout.millis_ceil(), age)
+        hew_http_server_new_with_limits(addr, bounds.max_connections, bounds.request_timeout.millis_ceil(), age)
     };
     listen_result(server)
 }

@@ -884,8 +884,8 @@ pub fn space(path: string) -> Space fails IoError {
 #[io_timeout]
 pub fn mkdir(dir_path: string, mode: Option<i64> = .None) fails IoError {
     let status = match mode {
-        .Some(mode) => unsafe {
-            hew_fs_mkdir_mode(dir_path, mode)?
+        .Some(bits) => unsafe {
+            hew_fs_mkdir_mode(dir_path, bits)?
         }
         .None => unsafe {
             hew_fs_mkdir(dir_path)?

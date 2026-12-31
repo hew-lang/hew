@@ -981,6 +981,7 @@ sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM
 # hew-live's component host in hew-live-node.
 dependency-policy:
 	cargo deny --all-features --locked check licenses advisories sources --deny warnings
+	scripts/check-vendored-advisories.sh
 
 # Keep the committed notice intact if licence generation fails.
 licenses:
@@ -1055,6 +1056,23 @@ sandbox-vm-test: sandbox-vm-deps
 WASM_HOST_BROWSERS ?= chromium
 WASM_HOST_CASES_DIR := $(BUILD_DIR)/wasm-host-cases
 WASM_HOST_NODE ?= node
+BROWSER_COMPILER_DIR = $(CARGO_TARGET_ROOT)/browser-compiler
+.PHONY: browser-compiler browser-compiler-test browser-compiler-cases
+browser-compiler: ## Build: compile the opt-in browser compiler and its web bindings
+	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --no-opt --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
+	cp hew-browser-compiler/package.json hew-browser-compiler/README.md "$(BROWSER_COMPILER_DIR)/"
+
+.PHONY: browser-compiler-host-test
+browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: compile and run Hew in Chromium
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
+
+browser-compiler-host-test: wasm-runtime-debug hew-native
+	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
+
+browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
+	$(PYTHON) hew-browser-compiler/test/cases.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+
 .PHONY: wasm-host-test wasm-host-cases wasm-host-browser-test
 wasm-host-test: ## Test: unit-test the browser host for compiled programs
 	node --test hew-wasm-host/test/*.test.mjs
@@ -1186,18 +1204,20 @@ fuzz-oracle-selftest:
 	$(PYTHON) scripts/fuzz/test_run_oracle.py
 
 # Differential execution of generated programs: native O0 and O2, WASI under
-# wasmtime and the sandbox VM must agree with each other and with the
+# wasmtime, the browser compiler and the sandbox VM must agree with each other and with the
 # generator's model. Seeds name the same programs on every host; a libFuzzer
 # corpus of fuzz_parity_gen inputs replays with FUZZ_PARITY_SOURCE="--corpus DIR".
 # Without wasmtime, drop wasi from FUZZ_PARITY_ENGINES.
 FUZZ_PARITY_SEEDS ?= 0..1000
 FUZZ_PARITY_SOURCE ?= --seeds $(FUZZ_PARITY_SEEDS)
-FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,vm
+FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,vm,browser
 FUZZ_PARITY_ARGS ?=
-fuzz-parity: hew-native sandbox-vm-deps $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Develop: native/WASI/sandbox-VM differential over generated programs
+fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(findstring browser,$(FUZZ_PARITY_ENGINES)),browser-compiler wasm-runtime-debug) $(if $(findstring vm,$(FUZZ_PARITY_ENGINES)),sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm)) ## Develop: compare native, WASI, browser and sandbox VM execution
+ifneq ($(findstring vm,$(FUZZ_PARITY_ENGINES)),)
 	npm --prefix hew-sandbox-vm run build
+endif
 	cargo build -p hew-parity-gen --bin parity_gen
-	$(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" $(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
 		$(FUZZ_PARITY_SOURCE) --engines $(FUZZ_PARITY_ENGINES) $(FUZZ_PARITY_ARGS)
 
 # Bounded libFuzzer smoke: nightly-only (see .github/workflows/nightly-sanitizers.yml).
@@ -1666,11 +1686,13 @@ core-safety: core-safety-build ## Test: run native ownership cases with generate
 # where one access of a race can be generated code. That std pauses at random
 # before each lock and atomic write, as CORE_RACES_SEED picks, and records the
 # order of locks (tools/race-std/std.patch). The compiler is the ordinary
-# one, placed beside the archive so that it finds it.
+# one, placed beside the archive so that it finds it. Windows has no TSan: there
+# only the pauses remain. Only Linux records the locks.
 CORE_RACES_TARGET_DIR ?= $(CARGO_TARGET_ROOT)/core-races
 CORE_RACES_DIR = $(call _abspath,$(CORE_RACES_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug
 CORE_RACES_REPEAT ?= 1
 CORE_RACES_SEED ?= 1
+CORE_RACES_RUSTFLAGS = $(if $(filter Windows_NT,$(OS)),,-Zsanitizer=thread )-Cforce-frame-pointers=yes
 .PHONY: core-races core-races-build core-races-std
 # The copy is named for its toolchain and patch, so a change to either makes
 # another.
@@ -1684,19 +1706,29 @@ core-races-std:
 	mv "$$copy" "$(CORE_RACES_STD)"; }
 
 core-races-build: hew-native core-races-std
-	@test "$$(uname -s)" = Linux || { echo "core-races requires Linux" >&2; exit 1; }
 	__CARGO_TESTS_ONLY_SRC_ROOT="$(CORE_RACES_STD)/library" \
 	CARGO_TARGET_DIR="$(call _abspath,$(CORE_RACES_TARGET_DIR))" \
-	RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes" \
+	RUSTFLAGS="$(CORE_RACES_RUSTFLAGS)" \
 	cargo +$(RUST_NIGHTLY) build --locked --target $(SANITIZER_RUST_TARGET) \
 		-Zbuild-std=std,panic_unwind -Zbuild-std-features=backtrace,panic-unwind \
 		-p hew-lib --features hew-runtime/std-locks,hew-runtime/stall-dump
-	install -m 755 "$(DEBUG_HEW)" "$(CORE_RACES_DIR)/hew"
+	install -m 755 "$(DEBUG_HEW)" "$(CORE_RACES_DIR)/hew$(EXE_SUFFIX)"
 
 core-races: core-races-build $(XTASK_PREREQ) ## Test: compiled programs on worker threads under TSan, with random pauses
 	HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite races --opt-level 0 \
-		--hew-bin "$(CORE_RACES_DIR)/hew" --repeat $(CORE_RACES_REPEAT) --seed $(CORE_RACES_SEED) \
+		--hew-bin "$(CORE_RACES_DIR)/hew$(EXE_SUFFIX)" --repeat $(CORE_RACES_REPEAT) --seed $(CORE_RACES_SEED) \
 		--timeout-seconds 240 \
+		$(CORE_ACCEPTANCE_ARGS)
+
+# The same programs with the ordinary compiler, each stopped by a signal at
+# moments that CORE_INTERRUPTS_SEED picks. A program must then end, in time and
+# not by a crash.
+CORE_INTERRUPTS_REPEAT ?= 6
+CORE_INTERRUPTS_SEED ?= 1
+.PHONY: core-interrupts
+core-interrupts: hew-native $(XTASK_PREREQ) ## Test: compiled programs stopped by a signal at random moments
+	HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite interrupts --opt-level 0 \
+		--hew-bin "$(DEBUG_HEW)" --repeat $(CORE_INTERRUPTS_REPEAT) --seed $(CORE_INTERRUPTS_SEED) \
 		$(CORE_ACCEPTANCE_ARGS)
 
 # The race run builds its runtime with the stall dump: a restart that never

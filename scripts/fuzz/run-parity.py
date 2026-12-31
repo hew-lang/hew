@@ -2,10 +2,11 @@
 """Differential execution of generated Hew programs on native and sandbox targets.
 
 Each program is compiled and run natively (O0 and O2), as a WASI module under
-wasmtime, and as a sandbox VM package. Stdout, exit status and the failure
-category must agree across every engine and with the generator's model of the
-program when it has one. A refusal on one engine is a mismatch, not a skip:
-parity means every target compiles and runs the program with the same result.
+wasmtime, through the browser compiler and host, and as a sandbox VM package.
+Stdout, exit status and the failure category must agree across every engine
+and with the generator's model of the program when it has one.
+A refusal on one engine is a mismatch, not a skip: parity means every target
+compiles and runs the program with the same result.
 
 Programs come from `parity_gen` (hew-parity-gen): a deterministic seed range,
 or a libFuzzer corpus of `fuzz_parity_gen` inputs rendered through the same
@@ -36,7 +37,10 @@ sys.modules[_spec.name] = oracle
 _spec.loader.exec_module(oracle)
 
 ROOT = Path(__file__).resolve().parents[2]
-VM_HOST = Path(__file__).with_name("parity-vm-host.mjs")
+NODE_HOSTS = {
+    "vm": Path(__file__).with_name("parity-vm-host.mjs"),
+    "browser": Path(__file__).with_name("parity-browser-host.mjs"),
+}
 SEED = "42"
 
 # ---------------------------------------------------------------------------
@@ -120,6 +124,18 @@ def _compile(hew: Path, args: list, timeout: float) -> tuple[Optional[str], str]
     return "compile-reject", combined
 
 
+def _run_guest(program: Path, timeout: float, cap: int, args: tuple[str, ...] = ()):
+    # The oracle enforces the deadline and output cap on the process group.
+    # Keep a separate hard stop if the driver itself is interrupted.
+    return oracle._run_binary(
+        Path("timeout"),
+        timeout,
+        cap,
+        None,
+        ("-k", "10", str(timeout + 1), str(program), *args),
+    )
+
+
 def run_native(
     hew: Path, src: Path, work: Path, opt: str, timeout: float, cap: int
 ) -> Outcome:
@@ -131,7 +147,7 @@ def run_native(
     if failure:
         return Outcome(engine, failure, detail=_clip(diagnostics))
     try:
-        rc, out, err, timed_out, capped = oracle._run_binary(binary, timeout, cap, None)
+        rc, out, err, timed_out, capped = _run_guest(binary, timeout, cap)
     finally:
         binary.unlink(missing_ok=True)
     return _classify_exit(engine, rc, out, err, timed_out, capped)
@@ -148,11 +164,10 @@ def run_wasi(
     if failure:
         return Outcome(engine, failure, detail=_clip(diagnostics))
     try:
-        rc, out, err, timed_out, capped = oracle._run_binary(
+        rc, out, err, timed_out, capped = _run_guest(
             Path(wasmtime),
             timeout,
             cap,
-            None,
             ("run", "--env", f"HEW_SEED={SEED}", str(module)),
         )
     finally:
@@ -160,10 +175,12 @@ def run_wasi(
     return _classify_exit(engine, rc, out, err, timed_out, capped)
 
 
-class VmHost:
+class NodeHost:
     """One persistent Node process per worker thread, replaced after a deadline."""
 
-    def __init__(self, timeout: float):
+    def __init__(self, engine: str, timeout: float, cap: int):
+        self.engine = engine
+        self.cap = cap
         self.timeout = timeout
         self.proc: Optional[subprocess.Popen] = None
 
@@ -171,7 +188,7 @@ class VmHost:
         env = _env()
         env["HEWPATH"] = str(ROOT)
         self.proc = subprocess.Popen(
-            ["node", str(VM_HOST)],
+            ["timeout", "-k", "10", "86400", "node", str(NODE_HOSTS[self.engine])],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -182,7 +199,7 @@ class VmHost:
         ready = self._read_line(120)
         if ready is None or not json.loads(ready).get("ready"):
             self.close()
-            raise RuntimeError("sandbox VM host did not start")
+            raise RuntimeError(f"{self.engine} host did not start")
 
     def _read_line(self, timeout: float) -> Optional[str]:
         result: list = []
@@ -209,20 +226,27 @@ class VmHost:
     def run(self, source: str) -> Outcome:
         if self.proc is None:
             self._start()
-        self.proc.stdin.write(json.dumps({"source": source}) + "\n")
+        request = {
+            "source": source,
+            "cap": self.cap,
+            "timeout": int(self.timeout * 1000),
+        }
+        self.proc.stdin.write(json.dumps(request) + "\n")
         self.proc.stdin.flush()
         line = self._read_line(self.timeout)
         if line is None:
             self.close()
-            return Outcome("vm", "timeout", detail="deadline exceeded")
+            return Outcome(self.engine, "timeout", detail="deadline exceeded")
         reply = json.loads(line)
         if reply["phase"] == "host":
-            return Outcome("vm", "host-error", detail=_clip(reply["error"]))
+            return Outcome(self.engine, "host-error", detail=_clip(reply["error"]))
         if reply["phase"] == "compile":
             if "error" in reply:
-                return Outcome("vm", "compile-ice", detail=_clip(reply["error"]))
+                return Outcome(self.engine, "compile-ice", detail=_clip(reply["error"]))
             return Outcome(
-                "vm", "compile-reject", detail=_clip(json.dumps(reply["diagnostics"]))
+                self.engine,
+                "compile-reject",
+                detail=_clip(json.dumps(reply["diagnostics"])),
             )
         status = reply["status"]
         stdout, stderr = reply["stdout"], reply["stderr"]
@@ -233,7 +257,7 @@ class VmHost:
         )
         if status in ("sandbox_rejected", "compile_error") or reply.get("rejections"):
             return Outcome(
-                "vm",
+                self.engine,
                 "compile-reject",
                 stdout,
                 code,
@@ -242,12 +266,12 @@ class VmHost:
             )
         if status == "budget_exhausted":
             return Outcome(
-                "vm", "timeout", stdout, None, stderr, "step budget exhausted"
+                self.engine, "timeout", stdout, None, stderr, "step budget exhausted"
             )
         if status in ("runtime_failure",) and not failure_kinds(stderr):
-            return Outcome("vm", "host-error", stdout, code, stderr, detail)
+            return Outcome(self.engine, "host-error", stdout, code, stderr, detail)
         return Outcome(
-            "vm",
+            self.engine,
             "ok" if code == 0 else "trap",
             stdout,
             code,
@@ -312,7 +336,7 @@ def evaluate(
     hew: Path,
     wasmtime: Optional[str],
     engines: list,
-    host: VmHost,
+    hosts: dict[str, NodeHost],
     work: Path,
     timeout: float,
     cap: int,
@@ -327,8 +351,8 @@ def evaluate(
             result.outcomes.append(run_native(hew, src, work, "2", timeout, cap))
         elif engine == "wasi":
             result.outcomes.append(run_wasi(hew, wasmtime, src, work, timeout, cap))
-        elif engine == "vm":
-            result.outcomes.append(host.run(src.read_text()))
+        elif engine in hosts:
+            result.outcomes.append(hosts[engine].run(src.read_text()))
     compare(result)
     return result
 
@@ -363,7 +387,7 @@ def main() -> int:
     parser.add_argument(
         "--programs", type=Path, help="an existing directory of rendered programs"
     )
-    parser.add_argument("--engines", default="native-O0,native-O2,wasi,vm")
+    parser.add_argument("--engines", default="native-O0,native-O2,wasi,vm,browser")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--output-cap", type=int, default=1024 * 1024)
@@ -371,6 +395,10 @@ def main() -> int:
     args = parser.parse_args()
 
     engines = [engine for engine in args.engines.split(",") if engine]
+    if not engines or set(engines) - {"native-O0", "native-O2", "wasi", *NODE_HOSTS}:
+        parser.error(
+            f"expected native-O0, native-O2, wasi, vm or browser, got {args.engines!r}"
+        )
     wasmtime = None
     if "wasi" in engines:
         wasmtime = shutil.which("wasmtime") or str(
@@ -398,10 +426,14 @@ def main() -> int:
 
         def task(src: Path) -> Result:
             if not hasattr(local, "host"):
-                local.host = VmHost(args.timeout)
+                local.host = {
+                    engine: NodeHost(engine, args.timeout, args.output_cap)
+                    for engine in engines
+                    if engine in NODE_HOSTS
+                }
                 local.work = Path(tempfile.mkdtemp(dir=work))
                 with hosts_lock:
-                    hosts.append(local.host)
+                    hosts.extend(local.host.values())
             return evaluate(
                 src,
                 args.hew.resolve(),

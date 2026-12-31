@@ -178,7 +178,25 @@ pub fn to_html_safe(source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::url_is_allowed;
+    use super::{to_html, to_html_safe, url_is_allowed};
+
+    /// An image wikilink copies its body into its target. If every enclosing
+    /// opener resolved, each would read all the text inside it and the work
+    /// would grow with the square of the depth (RUSTSEC-2026-0433). The image
+    /// target shows how much text was read: one character at any depth.
+    #[test]
+    fn only_the_deepest_nested_image_wikilink_reads_its_body() {
+        for depth in [2, 64, 1024] {
+            let source = format!("{}a{}", "![[".repeat(depth), "]]".repeat(depth));
+            let expected = format!(
+                "<p>{}<img src=\"a\" alt=\"a\" />{}</p>\n",
+                "![[".repeat(depth - 1),
+                "]]".repeat(depth - 1)
+            );
+            assert_eq!(to_html(&source), expected, "depth {depth}");
+            assert_eq!(to_html_safe(&source), expected, "depth {depth}");
+        }
+    }
 
     #[test]
     fn url_policy_decides_by_scheme() {

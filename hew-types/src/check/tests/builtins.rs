@@ -1178,3 +1178,49 @@ fn retired_actor_operations_name_their_replacements() {
         );
     }
 }
+
+#[test]
+fn an_embedded_library_body_is_checked_when_a_program_uses_it() {
+    use crate::def_table::StdBody;
+    let checked = |source: &str| -> Vec<String> {
+        let output = check_source(source);
+        assert!(output.errors.is_empty(), "{:#?}", output.errors);
+        let mut paths: Vec<_> = output
+            .defs
+            .std_bodies
+            .iter()
+            .filter(|(_, state)| matches!(state, StdBody::Checked))
+            .map(|(id, _)| output.defs.path(*id).to_string())
+            .collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(checked("fn main() {}"), Vec::<String>::new());
+    let iteration = checked("fn main() { for i in [1, 2] { println(i); } }");
+    assert!(
+        iteration
+            .iter()
+            .any(|path| path.ends_with("for std.builtins.VecIter<T>>::next")),
+        "{iteration:#?}"
+    );
+}
+
+#[test]
+fn a_trait_call_in_generic_code_requests_the_bodies_it_can_select() {
+    use crate::def_table::StdBody;
+    let output = check_source(
+        r#"
+        fn show<T: Display>(value: T) -> string { f"{value}" }
+        fn main() { println(show(SendError.Closed)); }
+        "#,
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let state = output.defs.std_bodies.iter().find(|(id, _)| {
+        output
+            .defs
+            .path(**id)
+            .to_string()
+            .ends_with("Display for std.builtins.SendError>::fmt")
+    });
+    assert!(matches!(state, Some((_, StdBody::Checked))), "{state:?}");
+}

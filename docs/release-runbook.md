@@ -12,14 +12,19 @@ validate ─► build ─────────────► package and pro
 
 1. **validate** checks that the tag points at the run's commit and that
    `scripts/release-identity.sh` agrees (Cargo.toml, `hew-sandbox-vm`,
-   `hew-wasm-host`, `docs/syntax-data.json`, `docs/releases/<tag>.md`), then
-   runs `make release-checks` (dependency policy, notices, installer ordering).
+   `hew-wasm-host`, `hew-browser-compiler`, `docs/syntax-data.json` and
+   `docs/releases/<tag>.md`), then runs `make release-checks` (dependency policy,
+   notices, installer ordering).
 2. **build** produces, in parallel: the portable WASI libraries, the
    cross-built FreeBSD and Windows libraries, the five current platform archives
    (Linux x86_64/aarch64, macOS arm64 signed and notarized, Windows
    x86_64, FreeBSD x86_64), and the three npm tarballs
    (`@hew-lang/wasm` from `hew-wasm`, `@hew-lang/sandbox-vm`,
-   `@hew-lang/wasm-host`).
+   `@hew-lang/wasm-host`). The same job builds `@hew-lang/browser-compiler`
+   and compiles and runs an actor with it, but the release does not include
+   that package. To release it, create it on npm with the trusted publisher
+   described below, then add it to the package lists in `release.yml`,
+   `scripts/release-assets.py` and `scripts/release-channel.py`.
 3. **package and prove**: Linux distro packages with install smoke (final
    releases only; rpm and Arch versions cannot carry `-rcN`), the Docker image
    assembled from each Linux archive and proved by the clean-room installation
@@ -422,9 +427,10 @@ for `stable` symbols, and compare `WIRE_VERSION` in
 
 ```bash
 # Bump the workspace version, every tracked Cargo lockfile, hew-sandbox-vm
-# metadata/tests, hew-wasm-host metadata, THIRD-PARTY-LICENSES,
-# docs/syntax-data.json and generated editor/baseline files together (leave
-# CARGO_BUILD_TARGET unset so xtask-tool builds for the host target).
+# metadata/tests, hew-wasm-host and hew-browser-compiler metadata,
+# THIRD-PARTY-LICENSES, docs/syntax-data.json and generated editor/baseline
+# files together (leave CARGO_BUILD_TARGET unset so xtask-tool builds for
+# the host target).
 scripts/bump-version.sh X.Y.Z
 
 # Move the entries in changes/ into CHANGELOG.md and BREAKING.md, and read
@@ -454,9 +460,9 @@ git commit -m "chore(release): prepare ${release_tag}"
 
 `scripts/release-identity.sh` prints the tag only when Cargo.toml,
 `hew-sandbox-vm/package.json`, `hew-wasm-host/package.json`,
-`docs/syntax-data.json` and `docs/releases/<tag>.md` agree, and, for a final
-release, `BREAKING.md` has its `## Hew X.Y.Z` section and no `## Unreleased`
-section.
+`hew-browser-compiler/package.json`, `docs/syntax-data.json` and
+`docs/releases/<tag>.md` agree, and, for a final release, `BREAKING.md` has
+its `## Hew X.Y.Z` section and no `## Unreleased` section.
 
 The release workflow publishes the notes through
 `scripts/release-notes-body.py`, which turns their relative links into

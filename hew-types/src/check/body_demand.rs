@@ -2,8 +2,9 @@
 //! paths, including those produced by expansion and implicit iteration.
 //! A later round can reach another declaration through the body it just added.
 
-use super::{scope::Resolution, CallTarget, Checker, Item, Program};
+use super::{scope::Resolution, types::Dispatch, CallTarget, Checker, Item, Program};
 use crate::{def_table::StdBody, DeclarationKind, DeclarationOccurrence, DefId};
+use hew_parser::ast::{FnDecl, Param, Spanned, TraitBound, TypeExpr, TypeParam, WhereClause};
 use hew_parser::module::{Module, ModulePath};
 use std::collections::{BTreeMap, HashSet};
 
@@ -48,7 +49,21 @@ impl Checker {
         let Some(owner) = self.defs.module_for_source(path) else {
             return;
         };
-        for (index, (item, span)) in module.items.iter().enumerate() {
+        self.defer_bodies(&module.id, owner, module.items.as_slice(), false);
+    }
+
+    /// Leave the ordinary functions and methods of `items` to the uses that
+    /// request them. Only tests check a program without the library's
+    /// modules. Every use of its `embedded` bodies is recorded, so there trait
+    /// methods can wait as well.
+    pub(super) fn defer_bodies(
+        &mut self,
+        module: &ModulePath,
+        owner: crate::ModuleId,
+        items: &[Spanned<Item>],
+        embedded: bool,
+    ) {
+        for (index, (item, span)) in items.iter().enumerate() {
             // Keep implicit hooks, actors, contracts, constants, defaults and
             // generated bodies in the initial set. Iteration has explicit
             // checked protocol edges, including for loops without a call.
@@ -69,7 +84,7 @@ impl Checker {
                 else {
                     continue;
                 };
-                if matches!(item, Item::Impl(imp) if imp.trait_bound.is_some()) {
+                if !embedded && matches!(item, Item::Impl(imp) if imp.trait_bound.is_some()) {
                     let slot = self
                         .fn_sigs
                         .get(&id)
@@ -97,7 +112,7 @@ impl Checker {
                 self.defs.std_bodies.insert(
                     id,
                     StdBody::Deferred {
-                        module: module.id.clone(),
+                        module: module.clone(),
                         item: index,
                     },
                 );
@@ -147,7 +162,14 @@ impl Checker {
         for (_, id) in self.effect_graph.erased_methods.keys() {
             need(*id);
         }
-        let mut slots = HashSet::new();
+        self.effect_graph.obliged_declarations().for_each(&mut need);
+        // An instance selects the body that a trait call in generic code runs.
+        let mut slots: HashSet<_> = self
+            .generic_fn_instantiation_sites
+            .iter()
+            .filter(|site| site.dispatch == Dispatch::Trait)
+            .filter_map(|site| Some((self.defs.owner(site.callee)?, site.callee)))
+            .collect();
         for target in self
             .effect_graph
             .calls
@@ -204,9 +226,9 @@ impl Checker {
     }
 
     pub(super) fn check_requested_bodies(&mut self, program: &Program) -> bool {
-        let Some(graph) = &program.module_graph else {
-            return false;
-        };
+        let embedded = self
+            .owns_embedded_builtin_bodies(program)
+            .then(|| ModulePath::new(["std", "builtins"]));
         let mut extended = false;
         let indices = std::sync::Arc::clone(&self.file_span_indices);
         loop {
@@ -216,6 +238,15 @@ impl Checker {
             }
             extended = true;
             for (module, items) in requests {
+                if embedded.as_ref() == Some(&module) {
+                    self.check_embedded_builtin_bodies(Some(&items));
+                    self.record_checked_bodies(items);
+                    continue;
+                }
+                let graph = program
+                    .module_graph
+                    .as_ref()
+                    .expect("a deferred module is in the graph");
                 if let Some(unit) = self
                     .library_unit
                     .clone()
@@ -230,25 +261,28 @@ impl Checker {
                         Some(&items),
                     );
                 }
-                for id in items.into_values().flatten() {
-                    assert!(
-                        self.effect_graph
-                            .bodies
-                            .contains_key(&super::effects::EffectBody::Declaration(id)),
-                        "requested std body was not checked: {}",
-                        self.defs.path(id)
-                    );
-                    self.defs.std_bodies.insert(id, StdBody::Checked);
-                }
+                self.record_checked_bodies(items);
             }
             self.current_module = None;
             self.current_module_idx = 0;
         }
         extended
     }
+
+    fn record_checked_bodies(&mut self, requests: Requests) {
+        for id in requests.into_values().flatten() {
+            assert!(
+                self.effect_graph
+                    .bodies
+                    .contains_key(&super::effects::EffectBody::Declaration(id)),
+                "requested std body was not checked: {}",
+                self.defs.path(id)
+            );
+            self.defs.std_bodies.insert(id, StdBody::Checked);
+        }
+    }
 }
 
-use hew_parser::ast::{FnDecl, Param, Spanned, TraitBound, TypeExpr, TypeParam, WhereClause};
 pub(super) fn signature_has_infer(function: &FnDecl) -> bool {
     callable_signature_has_infer(
         &function.params,

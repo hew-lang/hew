@@ -326,6 +326,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .into_pointer_value(),
             ),
             task_scopes: BTreeMap::new(),
+            #[cfg(feature = "llvm")]
             debug: None,
         };
         emitter.restore_loop_slots(chunk.inputs.iter().copied(), ids, record, snapshot)?;

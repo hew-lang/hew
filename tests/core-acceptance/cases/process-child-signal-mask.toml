@@ -1,0 +1,11 @@
+[[case]]
+id = "process-child-signal-mask"
+intent = "A child process started from main or from an actor's turn has SIGTERM and SIGINT unblocked, in the race build too, where runtime threads block them."
+platforms = ["linux"]
+source = "cases/process-child-signal-mask.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "main child blocks 0\nactor child blocks 0\n"
+exit = 0

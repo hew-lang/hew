@@ -1107,7 +1107,7 @@ impl<K: Hash + Eq + Clone> IntoIterator for HashSet<K> {
     }
 }
 
-/// A snapshot cursor over a string's Unicode scalars.
+/// A snapshot cursor over a string's Unicode scalars, tracking UTF-8 byte offsets.
 pub type StringIter {
     text: string;
     front: i64;
@@ -1120,8 +1120,8 @@ impl Iterator for StringIter {
         if self.front >= self.back {
             .None
         } else {
-            let value = self.text[self.front];
-            self.front += 1;
+            let (value, next) = self.text.cursor_step(self.front);
+            self.front = next;
             .Some(value)
         }
     }
@@ -1132,9 +1132,21 @@ impl DoubleEndedIterator for StringIter {
         if self.front >= self.back {
             .None
         } else {
-            self.back -= 1;
-            .Some(self.text[self.back])
+            let (value, prev) = self.text.cursor_step_back(self.back);
+            self.back = prev;
+            .Some(value)
         }
+    }
+}
+
+impl string {
+    #[extern_symbol(hew_string_cursor_step)]
+    fn cursor_step(self, offset: i64) -> (char, i64) {
+        ('\0', -1)
+    }
+    #[extern_symbol(hew_string_cursor_step_back)]
+    fn cursor_step_back(self, offset: i64) -> (char, i64) {
+        ('\0', -1)
     }
 }
 
@@ -1146,7 +1158,7 @@ impl string {
         if self.len() == 0 { .None } else { .Some(self[self.len() - 1]) }
     }
     pub fn iter(self) -> StringIter {
-        StringIter { text: self, front: 0, back: self.len() }
+        StringIter { text: self, front: 0, back: self.byte_len() }
     }
 }
 

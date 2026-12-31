@@ -880,6 +880,14 @@ const UNIT_FAMILIES = {
       fields: [charValue(scalar), int(BigInt(next))],
     };
   },
+  StringCursorStepBack: (_host, args) => {
+    const [scalar, prev] = indexed(args, 0).cursorStepBack(index(args, 1));
+    return {
+      kind: "record",
+      typeId: "",
+      fields: [charValue(scalar), int(BigInt(prev))],
+    };
+  },
   StringIndex: (_host, args) => {
     const value = indexed(args, 0);
     const at = index(args, 1);

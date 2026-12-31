@@ -6562,6 +6562,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "*const HewString, i64, ) -> HewStringCursorStep\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_string_cursor_step_back",
+     "{\"native\": \"fn hew_string_cursor_step_back( *const HewString, i64, ) "
+     "-> HewStringCursorStep\", \"wasm32-wasip1\": \"fn "
+     "hew_string_cursor_step_back( *const HewString, i64, ) -> "
+     "HewStringCursorStep\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_string_drop",
      "{\"native\": \"fn hew_string_drop( *mut HewString)\", \"wasm32-wasip1\": "
      "\"fn hew_string_drop( *mut HewString)\"}",

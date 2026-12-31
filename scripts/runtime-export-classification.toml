@@ -494,6 +494,7 @@ stable = [
   "hew_string_concat",
   "hew_string_contains",
   "hew_string_cursor_step",
+  "hew_string_cursor_step_back",
   "hew_string_drop",
   "hew_string_ends_with",
   "hew_string_equals",
@@ -1519,6 +1520,13 @@ discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_string_cursor_step"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_string_cursor_step_back"
 result = "none"
 params = ["borrow", "borrow"]
 release-symbol = ""

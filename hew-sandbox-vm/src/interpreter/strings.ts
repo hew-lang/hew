@@ -191,6 +191,20 @@ export class IndexedString {
     return [DECODER.decode(storage.bytes.subarray(byte, next)), next];
   }
 
+  cursorStepBack(end: number): [string, number] {
+    const storage = this.live();
+    if (
+      !Number.isSafeInteger(end) ||
+      end <= 0 ||
+      end > storage.byteLength ||
+      (end < storage.byteLength && (storage.bytes[end]! & 0xc0) === 0x80)
+    )
+      return ["\0", -1];
+    let start = end - 1;
+    while (start > 0 && (storage.bytes[start]! & 0xc0) === 0x80) start--;
+    return [DECODER.decode(storage.bytes.subarray(start, end)), start];
+  }
+
   at(index: number): string | undefined {
     if (index === this.scalarLength) return undefined;
     const byte = this.scalarOffset(index);

@@ -6,6 +6,9 @@ use std::path::Path;
 use std::process::Command;
 
 fn main() {
+    if !cfg!(feature = "llvm") {
+        return;
+    }
     println!("cargo:rerun-if-changed=src/partition_shim.cpp");
     println!("cargo:rerun-if-changed=src/physical_debug_shim.cpp");
     println!("cargo:rerun-if-changed=llvm_flags.rs");

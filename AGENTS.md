@@ -60,7 +60,10 @@ The compiler pipeline, in order:
 | `hew-hir`                 | Resolved HIR                                                         |
 | `hew-sir`                 | Value-oriented semantic SSA; ownership and resource effects          |
 | `hew-mir`                 | Verified physical MIR                                                |
-| `hew-codegen-rs`          | LLVM object emission (inkwell)                                       |
+| `hew-codegen-rs`          | Shared physical lowering and default LLVM object emission            |
+| `hew-wasm-ir`             | Rust SSA builder, coroutine splitting and WASI side-module emission  |
+| `hew-codegen-wasm`        | Shared physical lowering compiled against the Rust builder           |
+| `hew-browser-compiler`    | Opt-in source-to-WASI compiler for Rust hosts and browsers           |
 | `hew-compile`             | Runs the frontend pipeline                                           |
 | `hew-cli`                 | The `hew` binary: build, run, test, fmt, eval, pkg, lsp              |
 

@@ -1708,6 +1708,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hew-browser-compiler"
+version = "0.15.0-rc1"
+dependencies = [
+ "hew-analysis",
+ "hew-cabi",
+ "hew-codegen-rs",
+ "hew-compile",
+ "hew-hir",
+ "hew-mir",
+ "hew-parser",
+ "hew-types",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wasm-bindgen",
+ "wasmparser 0.262.0",
+]
+
+[[package]]
 name = "hew-cabi"
 version = "0.15.0-rc1"
 dependencies = [
@@ -1833,6 +1853,7 @@ dependencies = [
  "gimli",
  "hew-cabi",
  "hew-codec",
+ "hew-codegen-wasm",
  "hew-compile",
  "hew-debug-abi",
  "hew-hir",
@@ -1850,6 +1871,20 @@ dependencies = [
  "sha2 0.11.0",
  "shlex",
  "tempfile",
+]
+
+[[package]]
+name = "hew-codegen-wasm"
+version = "0.15.0-rc1"
+dependencies = [
+ "hew-cabi",
+ "hew-codec",
+ "hew-debug-abi",
+ "hew-mir",
+ "hew-parser",
+ "hew-runtime",
+ "hew-types",
+ "hew-wasm-ir",
 ]
 
 [[package]]
@@ -2252,6 +2287,15 @@ dependencies = [
  "ts-rs",
  "url",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "hew-wasm-ir"
+version = "0.15.0-rc1"
+dependencies = [
+ "hew-cabi",
+ "wasm-encoder 0.262.0",
+ "wasmparser 0.262.0",
 ]
 
 [[package]]

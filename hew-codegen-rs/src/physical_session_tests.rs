@@ -1,6 +1,7 @@
 //! Compiled submissions share slots in a native host with one shared runtime.
 
 use super::*;
+use std::path::Path;
 
 const SHARED_RUNTIME: &str = "libhew_native.so";
 

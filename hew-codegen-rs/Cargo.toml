@@ -10,7 +10,19 @@ readme = "../README.md"
 keywords = ["hew", "compiler", "llvm", "codegen", "wasm"]
 categories = ["compilers"]
 
+[features]
+default = ["llvm"]
+llvm = [
+  "dep:inkwell",
+  "dep:llvm-sys",
+  "dep:tempfile",
+  "dep:hew-runtime",
+  "dep:sha2",
+]
+browser = ["dep:hew-codegen-wasm"]
+
 [dependencies]
+hew-codegen-wasm = { path = "../hew-codegen-wasm", optional = true }
 hew-cabi = { path = "../hew-cabi" }
 hew-codec = { path = "../hew-codec" }
 hew-debug-abi = { path = "../hew-debug-abi" }
@@ -18,17 +30,17 @@ hew-mir = { path = "../hew-mir" }
 hew-types = { path = "../hew-types" }
 hew-parser = { path = "../hew-parser" }
 # Trap discriminants remain shared with the runtime.
-hew-runtime = { path = "../hew-runtime", default-features = false }
-inkwell = { version = "0.11", default-features = false, features = [
+hew-runtime = { optional = true, path = "../hew-runtime", default-features = false }
+inkwell = { optional = true, version = "0.11", default-features = false, features = [
   "llvm23-1",
   "target-x86",
   "target-aarch64",
   "target-webassembly",
 ] }
 # Provides the exact LLVM toolchain path to the sanitizer test build setup.
-llvm-sys = "231"
-sha2.workspace = true
-tempfile.workspace = true
+llvm-sys = { version = "231", optional = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 
 [build-dependencies]
 # Compiles the LLVM C++ shims into this crate's static archive.

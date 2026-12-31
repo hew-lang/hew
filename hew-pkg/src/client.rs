@@ -182,6 +182,8 @@ pub struct RegistryClient {
     fallback_urls: Vec<RegistryEndpoint>,
     /// CDN base URL for package downloads.
     cdn_url: Option<String>,
+    /// The registry's signing key (base64), when Hew carries it.
+    registry_key: Option<String>,
     token: Option<String>,
     /// Preserve initialization failures for the first network operation.
     http: Result<Client, reqwest::Error>,
@@ -349,6 +351,8 @@ impl RegistryClient {
             wire_names: WireNames::for_api(api_url.as_ref()),
             fallback_urls: Vec::new(),
             cdn_url: None,
+            registry_key: config::is_official(api_url.as_ref())
+                .then(|| config::OFFICIAL_REGISTRY_KEY.to_string()),
             token: None,
             http: Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(30))
@@ -408,6 +412,18 @@ impl RegistryClient {
         let wire_name =
             package_name::to_wire(name, self.wire_names).unwrap_or_else(|_| percent_encode(name));
         format!("{}/packages/{wire_name}", self.api_url)
+    }
+
+    /// The registry's signing key, when Hew carries it. It holds for every
+    /// server that answers for this registry, its mirrors included.
+    pub(crate) fn known_registry_key(&self) -> Option<&str> {
+        self.registry_key.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_known_registry_key(mut self, key: String) -> Self {
+        self.registry_key = Some(key);
+        self
     }
 
     /// Canonical source identity bound to this client's primary API URL.
@@ -1371,6 +1387,10 @@ mod tests {
         assert_eq!(client.api_url, config::DEFAULT_REGISTRY_API);
         assert_eq!(client.wire_names, WireNames::Slash);
         assert_eq!(
+            client.known_registry_key(),
+            Some(config::OFFICIAL_REGISTRY_KEY)
+        );
+        assert_eq!(
             client.cdn_url.as_deref(),
             Some(config::DEFAULT_REGISTRY_CDN)
         );
@@ -1386,6 +1406,7 @@ mod tests {
         assert_eq!(client.api_url, "https://registry.internal.example/api/v1");
         assert_eq!(client.wire_names, WireNames::Dotted);
         assert!(client.cdn_url.is_none());
+        assert!(client.known_registry_key().is_none());
         assert!(client.fallback_urls.is_empty());
     }
 

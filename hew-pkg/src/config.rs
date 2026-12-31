@@ -78,10 +78,7 @@ pub enum WireNames {
 
 impl WireNames {
     pub(crate) fn for_api(api: &str) -> Self {
-        let identity = registry_identity(api);
-        if identity == registry_identity(DEFAULT_REGISTRY_API)
-            || DEFAULT_FALLBACK_API.is_some_and(|fallback| identity == registry_identity(fallback))
-        {
+        if is_official(api) {
             Self::Slash
         } else {
             Self::Dotted
@@ -91,6 +88,39 @@ impl WireNames {
 
 /// Default registry API URL.
 pub const DEFAULT_REGISTRY_API: &str = "https://registry.hewpkg.com/api/v1";
+
+/// The Ed25519 key that the official registry counter-signs every version with.
+/// The registry has no other: replacing it there stops this Hew from installing
+/// packages published afterwards.
+pub(crate) const OFFICIAL_REGISTRY_KEY: &str = "dK5GEBTldnPua31dvn+c8lt0Wh50D0FOFTiZyJG2GQI=";
+
+/// Fingerprints of the keys that must have counter-signed any package from
+/// `registry`, an identity, or `None` when they are not known.
+pub(crate) fn known_registry_keys(registry: &str) -> Option<Vec<String>> {
+    use base64::Engine as _;
+    is_official(registry).then(|| {
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(OFFICIAL_REGISTRY_KEY)
+            .expect("the built-in registry key is base64");
+        vec![crate::signing::compute_fingerprint(&key)]
+    })
+}
+
+/// Whether `api` leads to the host of the official registry or its mirror,
+/// however its URL is spelled.
+pub(crate) fn is_official(api: &str) -> bool {
+    host(api).is_some_and(|api| {
+        [Some(DEFAULT_REGISTRY_API), DEFAULT_FALLBACK_API]
+            .into_iter()
+            .flatten()
+            .any(|official| host(official) == Some(api.clone()))
+    })
+}
+
+fn host(api: &str) -> Option<String> {
+    let url = reqwest::Url::parse(api.trim()).ok()?;
+    Some(url.host_str()?.trim_end_matches('.').to_string())
+}
 
 /// Default package CDN URL.
 pub const DEFAULT_REGISTRY_CDN: &str = "https://cdn.hewpkg.com";
@@ -471,6 +501,27 @@ fallback-api = "https://mirror.example.com/api/v1"
             reg.fallback_api.as_deref(),
             Some("https://mirror.example.com/api/v1")
         );
+    }
+
+    #[test]
+    fn the_official_registry_is_known_by_its_host() {
+        for api in [
+            DEFAULT_REGISTRY_API,
+            "https://mirror.hewpkg.com/api/v1",
+            "http://registry.hewpkg.com/api/v1/",
+            "https://REGISTRY.hewpkg.com.:443/api/v1",
+            "https://name@registry.hewpkg.com/api//v1",
+        ] {
+            assert!(is_official(api), "{api}");
+        }
+        for api in [
+            "https://hewpkg.com/api/v1",
+            "https://registry.hewpkg.com.example/api/v1",
+            "https://registry.example/registry.hewpkg.com",
+            "registry.hewpkg.com",
+        ] {
+            assert!(!is_official(api), "{api}");
+        }
     }
 
     #[test]

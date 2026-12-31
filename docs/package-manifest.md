@@ -203,6 +203,19 @@ cache generation through the final link and can be reused without registry
 access. Native C/C++/assembly sources and system library requirements still
 follow the fields below.
 
+### Checking downloads
+
+The registry counter-signs the name, version, archive checksum, publisher
+signature and publication time of every version. For the official registry, Hew
+carries the registry's public key and refuses a version without a valid
+counter-signature by it, whether the registry or a mirror sent it. For any other
+registry, Hew checks the signatures a version has against the keys that registry
+serves, and warns when a version has none.
+
+Hew downloads a package from the official registry again when the copy in its
+cache is from a version of Hew that did not check this. `--offline` cannot, and
+asks you to run `hew pkg install` online first.
+
 ### C, C++ and assembly sources
 
 | Field          | Meaning                                                                                                    |

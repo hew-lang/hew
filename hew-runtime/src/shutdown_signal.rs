@@ -7,9 +7,9 @@
 //! work remains, the request says so and what holds the program. While a
 //! program holds an `os.shutdown_signal()` stream, a signal instead delivers
 //! one `()` to every subscriber and the program decides when to stop. Its own
-//! shutdown request ends every such stream. A program that never started the
-//! actor runtime and holds no subscription keeps the platform default and
-//! ends.
+//! shutdown request ends every such stream. A program without the actor runtime
+//! reacts the same way when its `main` has cleanup to run, and otherwise keeps
+//! the platform default and ends.
 //!
 //! On Unix the handler only writes one byte to a self-pipe; a dispatcher thread
 //! reads it and feeds the subscribers' queues. Windows runs console control
@@ -90,9 +90,38 @@ pub fn install_runtime_handlers() -> Result<(), String> {
     install_report_handlers();
     install();
     #[cfg(unix)]
-    unix::ensure_dispatcher()?;
+    {
+        unix::ensure_dispatcher()?;
+        // Before the workers start, so they and every thread after them
+        // inherit the mask.
+        unix::confine_to_dispatcher(true);
+    }
     RUNTIME_HANDLES.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Give a program that never starts the actor runtime the same reaction, when
+/// its `main` has cleanup to run: the signal ends `main`, whose deferred
+/// actions and closes run. A signal the program was started with ignored, as a
+/// shell starts a background job, stays ignored. Without a dispatcher the
+/// signal keeps the platform default.
+#[no_mangle]
+pub extern "C" fn hew_main_signals_start() {
+    #[cfg(unix)]
+    {
+        if unix::ensure_dispatcher().is_err() {
+            return;
+        }
+        INSTALL.call_once(|| {
+            let heard: Vec<c_int> = [libc::SIGTERM, libc::SIGINT]
+                .into_iter()
+                .filter(|&signal| !unix::is_ignored(signal))
+                .collect();
+            // SAFETY: the handler performs only async-signal-safe operations.
+            unsafe { unix::install_handlers(&heard) };
+        });
+    }
+    RUNTIME_HANDLES.store(true, Ordering::Release);
 }
 
 /// Parse a duration spelled as a Hew literal: digits and one of `ns`, `us`,
@@ -175,6 +204,7 @@ pub(crate) fn end_as_signalled() {
 
 #[cfg(unix)]
 fn end_by_interrupt() {
+    unix::confine_to_dispatcher(false);
     platform_default(libc::SIGINT);
     // JUSTIFIED: SIGINT is blocked on this thread; report the status a shell
     // shows for it.
@@ -187,6 +217,21 @@ fn end_by_interrupt() {
     const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
     // JUSTIFIED: the default Ctrl-C reaction, taken after the orderly stop.
     std::process::exit(STATUS_CONTROL_C_EXIT.cast_signed());
+}
+
+/// Run `spawn`, which starts a child process, with SIGTERM and SIGINT as the
+/// process started with them: the race build blocks them on this thread (see
+/// `unix::confine_to_dispatcher`), and a child inherits its parent thread's
+/// mask.
+#[cfg(all(unix, hew_tsan))]
+pub(crate) fn unconfined<T>(spawn: impl FnOnce() -> T) -> T {
+    unix::unconfined(spawn)
+}
+
+/// Run `spawn`: only the race build confines termination signals.
+#[cfg(not(all(unix, hew_tsan)))]
+pub(crate) fn unconfined<T>(spawn: impl FnOnce() -> T) -> T {
+    spawn()
 }
 
 /// Withdraw signal admission before shutdown work is joined and swept.
@@ -372,19 +417,81 @@ mod unix {
         }
     }
 
+    /// Whether this process ignores `signal`.
+    pub(super) fn is_ignored(signal: c_int) -> bool {
+        // SAFETY: a null action only reads the current one into a live local.
+        unsafe {
+            let mut current: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, std::ptr::null(), &raw mut current) == 0
+                && current.sa_sigaction == libc::SIG_IGN
+        }
+    }
+
     /// Unblock `signals` on the calling thread after a runner masked them
     /// across `exec`.
     pub(super) unsafe fn unblock_signals(signals: &[c_int]) {
+        // SAFETY: valid signal numbers; the mask applies to this thread only.
+        let _ = unsafe { set_mask(libc::SIG_UNBLOCK, signals) };
+    }
+
+    /// Change the calling thread's mask of `signals` by `how`; returns the
+    /// previous mask.
+    unsafe fn set_mask(how: c_int, signals: &[c_int]) -> libc::sigset_t {
         // SAFETY: `sigset_t` is initialized via `sigemptyset` and populated
         // with valid signal numbers before `pthread_sigmask`.
         unsafe {
             let mut set: libc::sigset_t = std::mem::zeroed();
+            let mut previous: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&raw mut set);
             for &signal in signals {
                 libc::sigaddset(&raw mut set, signal);
             }
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
+            libc::pthread_sigmask(how, &raw const set, &raw mut previous);
+            previous
         }
+    }
+
+    /// In the race build, block (`true`) or unblock SIGTERM and SIGINT on the
+    /// calling thread; elsewhere do nothing.
+    ///
+    /// The thread sanitizer holds an asynchronous signal until the thread that
+    /// took it next makes a call it intercepts. Rust's futex waits make none,
+    /// so a parked thread could keep a termination request forever. In that
+    /// build only the dispatcher takes these signals, and only while it waits
+    /// in `read`, which the sanitizer intercepts, so the handler runs at once.
+    /// A shipped runtime leaves every thread's mask alone, so foreign code and
+    /// children inherit the mask the process started with.
+    pub(super) fn confine_to_dispatcher(block: bool) {
+        #[cfg(hew_tsan)]
+        {
+            let how = if block {
+                libc::SIG_BLOCK
+            } else {
+                libc::SIG_UNBLOCK
+            };
+            // SAFETY: valid signal numbers; the mask applies to this thread only.
+            let _ = unsafe { set_mask(how, &TERMINATION) };
+        }
+        #[cfg(not(hew_tsan))]
+        let _ = block;
+    }
+
+    /// The termination signals the race build confines to the dispatcher.
+    #[cfg(hew_tsan)]
+    const TERMINATION: [c_int; 2] = [libc::SIGTERM, libc::SIGINT];
+
+    /// Run `spawn` with the termination signals unblocked on this thread,
+    /// then put its mask back.
+    #[cfg(hew_tsan)]
+    pub(super) fn unconfined<T>(spawn: impl FnOnce() -> T) -> T {
+        // SAFETY: valid signal numbers; the mask applies to this thread only.
+        let previous = unsafe { set_mask(libc::SIG_UNBLOCK, &TERMINATION) };
+        let spawned = spawn();
+        // SAFETY: a mask this thread had; it applies to this thread only.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &raw const previous, std::ptr::null_mut())
+        };
+        spawned
     }
 
     fn wake(fd: c_int, byte: u8) {
@@ -472,8 +579,13 @@ mod unix {
     fn dispatch(read_fd: c_int) {
         let mut buffer = [0u8; 64];
         loop {
+            // Threads this one starts while it delivers inherit the block.
+            confine_to_dispatcher(false);
             // SAFETY: a blocking read into a live local buffer.
             let count = unsafe { libc::read(read_fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+            let interrupted = count < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+            confine_to_dispatcher(true);
             if count > 0 {
                 let bytes = &buffer[..usize::try_from(count).unwrap_or(0)];
                 if bytes.contains(&WAKE_SNAPSHOT) {
@@ -482,9 +594,7 @@ mod unix {
                 if bytes.contains(&WAKE_TERMINATE) {
                     super::deliver(LAST_SIGNAL.load(Ordering::Acquire));
                 }
-            } else if count == 0
-                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-            {
+            } else if !interrupted {
                 return;
             }
         }

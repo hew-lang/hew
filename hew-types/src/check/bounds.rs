@@ -1360,39 +1360,19 @@ impl Checker {
             ImplMethodSlot::Declared(method),
         );
         let (declaration, impl_arguments) = match candidates.as_slice() {
-            [(declaration, arguments)] => (
-                *declaration,
-                resolve_impl_arguments(arguments, receiver, trait_args)?,
-            ),
-            [] => {
-                let instance = receiver.impl_receiver_instance()?;
-                let selected_witness = |checker: &Self| {
-                    checker.structural_witnesses.iter().find_map(|witness| {
-                        (witness.self_type == instance
-                            && witness.trait_args == trait_args
-                            && (witness.declaring_trait, witness.method)
-                                == (declaring_trait, method))
-                            .then_some(witness.inherent)
-                    })
-                };
-                let declaration = selected_witness(self).or_else(|| {
-                    // A generic call may introduce a concrete receiver for
-                    // which the original body never needed a witness.
-                    self.with_trait_proof(
-                        TraitProofKind::Conformance,
-                        &receiver.to_ty(),
-                        &bound,
-                        Self::type_structurally_satisfies_bound,
-                    )
-                    .then(|| selected_witness(self))
-                    .flatten()
-                })?;
-                let args = self
+            [(declaration, arguments)] => {
+                // The type's own method takes its own block's arguments.
+                let own = self
                     .impl_method_binders
-                    .get(&declaration)?
-                    .receiver_arguments(&self.defs, declaration, receiver)
-                    .ok()?;
-                (declaration, args)
+                    .get(declaration)
+                    .filter(|binders| binders.implemented_trait.is_none());
+                let arguments = match own {
+                    Some(binders) => binders
+                        .receiver_arguments(&self.defs, *declaration, receiver)
+                        .ok()?,
+                    None => resolve_impl_arguments(arguments, receiver, trait_args)?,
+                };
+                (*declaration, arguments)
             }
             _ => return None,
         };
@@ -1898,8 +1878,7 @@ impl Checker {
     }
 
     /// Whether `ty` satisfies a bound: a compiler predicate by its structural
-    /// rule, a declared trait by an impl (or a structural match for an
-    /// argument-free trait), and a binder by its own bounds.
+    /// rule, a declared trait by an impl, and a binder by its own bounds.
     pub(in crate::check) fn type_satisfies_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
         if self.bounds_provide(&self.active_bounds_for_type(ty), bound) {
             return true;
@@ -2072,9 +2051,7 @@ impl Checker {
                 marker.is_some_and(|marker| self.registry.implements_marker(ty, marker))
             }
             Ty::Named { head, .. } => {
-                if self.type_implements_trait_ref(ty, bound)
-                    || self.type_structurally_satisfies_bound(ty, bound)
-                {
+                if self.type_implements_trait_ref(ty, bound) {
                     return true;
                 }
                 // A binder of the enclosing declaration satisfies the bound

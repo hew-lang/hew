@@ -385,7 +385,8 @@ fn llvm_defined_calls_with_lines(ir: &str) -> Vec<(Option<usize>, &str)> {
                     .chars()
                     .take_while(char::is_ascii_digit)
                     .collect();
-                if let Ok(line_no) = digits.parse::<usize>() {
+                // Line 0 marks compiler-made code, which CodeView needs.
+                if let Some(line_no) = digits.parse().ok().filter(|&line| line != 0) {
                     dbg_lines.insert(id, line_no);
                 }
             }

@@ -1,0 +1,11 @@
+[[case]]
+id = "stream-lines-bounded-buffer"
+intent = "Reading lines from a long stream keeps only the unread bytes, even when no chunk ends on a line."
+source = "cases/stream-lines-bounded-buffer.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = "32767\ntrue\n"
+exit = 0

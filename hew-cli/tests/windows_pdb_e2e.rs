@@ -9,10 +9,20 @@ use support::{hew_binary, require_codegen, run_bounded_command, tempdir};
 
 const SOURCE: &str = include_str!("../../tests/packaged-sdk/debug-failure.hew");
 
-fn build(dir: &Path) -> PathBuf {
+const VALUES: &str = "fn show(label: string, words: Vec<string>) {
+    println(label);
+    println(words.len());
+}
+
+fn main() {
+    show(\"tea\", [\"green\", \"black\"]);
+}
+";
+
+fn build(dir: &Path, program: &str) -> PathBuf {
     require_codegen();
     let source = dir.join("p.hew");
-    std::fs::write(&source, SOURCE).unwrap();
+    std::fs::write(&source, program).unwrap();
     let binary = dir.join("p.exe");
     let mut command = Command::new(hew_binary());
     command
@@ -36,7 +46,7 @@ fn build(dir: &Path) -> PathBuf {
 #[test]
 fn recorded_failure_address_resolves_through_the_generated_pdb() {
     let dir = tempdir();
-    let binary = build(dir.path());
+    let binary = build(dir.path(), SOURCE);
     let log = dir.path().join("failure.ndjson");
     let mut command = Command::new(&binary);
     command
@@ -152,35 +162,53 @@ fn imported_failure_address_resolves_to_its_own_source_in_the_pdb() {
 #[ignore = "requires the Windows Debugging Tools component (run by the release gate)"]
 fn cdb_stops_at_source_and_reads_a_live_local() {
     let dir = tempdir();
-    let binary = build(dir.path());
-    let mut command = Command::new("cdb.exe");
-    // A source line can cover several disjoint instructions. CDB defaults to
-    // rejecting those matches unless ambiguous breakpoint resolution is enabled.
-    command
-        .args([
-            "-lines",
-            "-c",
-            "dx @$debuggerRootNamespace.Debugger.Settings.EngineInitialization.ResolveAmbiguousBreakpoints = true; bu `p.hew:3`; g",
-        ])
-        .arg(binary);
-    let output = hew_testutil::run_command_bounded_with_stdin(
-        &mut command,
-        "cdb source breakpoint",
-        std::time::Duration::from_mins(5),
-        b"dv\nk\nq\n",
-    )
-    .expect("run cdb");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let binary = build(dir.path(), SOURCE);
+    let stdout = cdb(&binary, 3, "dv\nk\nq\n");
     assert!(
         stdout.contains("Breakpoint") && stdout.contains("level2"),
         "{stdout}"
     );
     assert!(stdout.lines().any(is_twelve_local), "{stdout}");
+}
+
+/// The linker embeds `scripts/debug/hew.natvis` in the PDB, so cdb needs no
+/// setup to show Hew values.
+#[test]
+#[ignore = "requires the Windows Debugging Tools component (run by the release gate)"]
+fn cdb_shows_strings_and_vectors_as_hew_values() {
+    let dir = tempdir();
+    let binary = build(dir.path(), VALUES);
+    let stdout = cdb(&binary, 2, "dx label\ndx words\nq\n");
+    for shown in ["\"tea\"", "Vec(2)", "\"green\"", "\"black\""] {
+        assert!(stdout.contains(shown), "no `{shown}` in:\n{stdout}");
+    }
+}
+
+/// What cdb prints for `commands` at a line of `p.hew`.
+fn cdb(binary: &Path, line: u32, commands: &str) -> String {
+    let mut command = Command::new("cdb.exe");
+    // A source line can cover several disjoint instructions. CDB defaults to
+    // rejecting those matches unless ambiguous breakpoint resolution is enabled.
+    command
+        .args(["-lines", "-c"])
+        .arg(format!(
+            "dx @$debuggerRootNamespace.Debugger.Settings.EngineInitialization.ResolveAmbiguousBreakpoints = true; bu `p.hew:{line}`; g"
+        ))
+        .arg(binary);
+    let output = hew_testutil::run_command_bounded_with_stdin(
+        &mut command,
+        "cdb source breakpoint",
+        std::time::Duration::from_mins(5),
+        commands.as_bytes(),
+    )
+    .expect("run cdb");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
 }
 
 fn is_twelve_local(line: &str) -> bool {

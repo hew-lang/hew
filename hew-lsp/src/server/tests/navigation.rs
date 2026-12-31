@@ -990,24 +990,48 @@ fn references_include_qualified_calls_and_methods_from_other_files() {
 /// Only shapes.hew is open: the answers in the other files come from disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn references_reach_files_that_are_not_open() {
+    check_references_in_closed_files(
+        "impl Sized for Box { fn size(self) -> i64 { self.side } }",
+        &[15],
+    )
+    .await;
+}
+
+/// An empty impl uses the type's own method, so the trait's method and its
+/// calls belong with that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn references_follow_an_own_method_that_an_impl_uses() {
+    check_references_in_closed_files(
+        "impl Box { pub fn size(self) -> i64 { self.side } } impl Sized for Box {}",
+        &[5, 67],
+    )
+    .await;
+}
+
+const CLOSED_MAIN: &str = "import app.shapes.{self, Sized};\n\
+    type Crate { size: i64; }\n\
+    fn main() { println(shapes.Box { side: 3 }.size()); }\n\
+    fn any<T: Sized>(it: T) -> i64 { it.size() + Crate { size: 1 }.size }\n";
+const CLOSED_TEST: &str = "#[test]\nfn sizes() { assert(Box { side: 2 }.size() == 2); }\n";
+
+/// `method` declares `Box.size` on one line, naming `Box` in these columns.
+async fn check_references_in_closed_files(method: &str, boxes: &[u32]) {
     use tower_lsp_server::ls_types::TextDocumentItem;
 
-    let saved = "pub type Box { side: i64; }\n\
-                 pub trait Sized { fn size(self) -> i64; }\n\
-                 impl Sized for Box { fn size(self) -> i64 { self.side } }\n";
-    let main = "import app.shapes.{self, Sized};\n\
-                type Crate { size: i64; }\n\
-                fn main() { println(shapes.Box { side: 3 }.size()); }\n\
-                fn any<T: Sized>(it: T) -> i64 { it.size() + Crate { size: 1 }.size }\n";
-    let test = "#[test]\nfn sizes() { assert(Box { side: 2 }.size() == 2); }\n";
+    let saved = &format!(
+        "pub type Box {{ side: i64; }}\n\
+         pub trait Sized {{ fn size(self) -> i64; }}\n\
+         {method}\n"
+    );
+    let size = u32::try_from(method.find("size").unwrap()).unwrap();
     let root = make_temp_workspace_dir(&[
         (
             "hew.toml",
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
         ),
         ("shapes.hew", saved),
-        ("main.hew", main),
-        ("shapes_test.hew", test),
+        ("main.hew", CLOSED_MAIN),
+        ("shapes_test.hew", CLOSED_TEST),
     ]);
     let uri = Url::from_checked_file_path(root.join("shapes.hew")).unwrap();
     let (service, _socket) = tower_lsp_server::LspService::new(|client| {
@@ -1072,7 +1096,7 @@ async fn references_reach_files_that_are_not_open() {
     ];
     // A trait's method comes with what implements it and with every call.
     let mut slot = uses.to_vec();
-    slot.extend([place("shapes", 2, 21), place("shapes", 3, 24)]);
+    slot.extend([place("shapes", 2, 21), place("shapes", 3, size)]);
     slot.sort();
     assert_eq!(references("size(self) -> i64;", true).await, slot);
     assert_eq!(references("size(self) -> i64;", false).await, uses);
@@ -1081,19 +1105,18 @@ async fn references_reach_files_that_are_not_open() {
         references("size(self) -> i64 {", true).await,
         [
             place("main", 2, 43),
-            place("shapes", 3, 24),
+            place("shapes", 3, size),
             place("shapes_test", 1, 36)
         ]
     );
-    assert_eq!(
-        references("Box", true).await,
-        [
-            place("main", 2, 27),
-            place("shapes", 1, 9),
-            place("shapes", 3, 15),
-            place("shapes_test", 1, 20)
-        ]
-    );
+    let mut uses = vec![
+        place("main", 2, 27),
+        place("shapes", 1, 9),
+        place("shapes_test", 1, 20),
+    ];
+    uses.extend(boxes.iter().map(|column| place("shapes", 3, *column)));
+    uses.sort();
+    assert_eq!(references("Box", true).await, uses);
     assert_eq!(server.documents.len(), 1, "closed files stay closed");
 }
 

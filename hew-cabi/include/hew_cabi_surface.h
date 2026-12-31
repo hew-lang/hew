@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1405u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1406u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 22u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1406] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -1251,6 +1251,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "u32, *const u8, u32, u32, ) -> bool\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_bytes_find_byte_in",
+     "{\"native\": \"fn hew_bytes_find_byte_in( *const BytesTriple, u8, i64, "
+     "i64, ) -> i64\", \"wasm32-wasip1\": \"fn hew_bytes_find_byte_in( *const "
+     "BytesTriple, u8, i64, i64, ) -> i64\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_bytes_from_str",
      "{\"native\": \"fn hew_bytes_from_str( *const u8) -> BytesTriple\", "
      "\"wasm32-wasip1\": \"fn hew_bytes_from_str( *const u8) -> BytesTriple\"}",
@@ -4528,6 +4534,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "hew_log_set_level( i32)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_main_signals_start", "{\"native\": \"fn hew_main_signals_start()\"}",
+     "native", "non-declarable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_managed_visit_actor_call",
      "{\"native\": \"fn hew_managed_visit_actor_call( *const c_void, *const "
      "hew_cabi::managed::HewManagedStorageVisitor, ) -> i32\", "

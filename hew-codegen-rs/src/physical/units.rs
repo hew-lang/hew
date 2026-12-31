@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hew_mir::physical::CallableId;
-use hew_mir::VerifiedPhysicalModule;
 use hew_types::timing::Phase;
 use inkwell::context::Context;
 use inkwell::llvm_sys::prelude::{LLVMContextRef, LLVMModuleRef};
@@ -20,6 +19,7 @@ use inkwell::targets::FileType;
 use inkwell::values::{FunctionValue, IntValue};
 use inkwell::GlobalVisibility;
 
+use super::finish::Facts;
 use super::symtab::{self, SymtabRow};
 use super::transports;
 use crate::llvm::{
@@ -36,7 +36,7 @@ const COPIED_FUNCTION_INSTRUCTIONS: u32 = 200;
 /// The objects of a divided program, removed when the last owner drops.
 #[derive(Debug)]
 pub struct NativeUnits {
-    _directory: tempfile::TempDir,
+    pub(super) _directory: tempfile::TempDir,
     pub(crate) objects: Vec<PathBuf>,
 }
 
@@ -183,14 +183,8 @@ impl Division {
 
     /// Emit every unit into a directory of its own, then the object that holds
     /// the symbol table to `path`.
-    pub(super) fn emit(
-        self,
-        verified: &VerifiedPhysicalModule,
-        triple: &str,
-        level: OptLevel,
-        node_support: Option<u8>,
-        path: &Path,
-    ) -> CodegenResult<Arc<NativeUnits>> {
+    pub(super) fn emit(self, facts: &Facts, path: &Path) -> CodegenResult<Arc<NativeUnits>> {
+        let (triple, level) = (facts.triple.as_str(), facts.opt_level);
         let phase = Phase::start("LLVM units");
         let directory = tempfile::Builder::new().prefix("hew-units-").tempdir()?;
         let objects: Vec<_> = (0..self.units)
@@ -231,10 +225,10 @@ impl Division {
                 },
             ));
         }
-        symtab::emit_symtab(&module, verified.module(), &rows)?;
+        symtab::emit_symtab(&module, &facts.symtab, &rows)?;
         if self.carrier_hook {
             let starts_node = units.iter().any(|unit| unit.starts_node);
-            transports::define_hook(&context, &module, verified, node_support, starts_node)?;
+            transports::define_hook(&context, &module, facts.carriers, starts_node)?;
         }
         super::verify_bounded(&module)?;
         machine

@@ -371,18 +371,80 @@ def _select_hew_frame(thread):
             return
 
 
-class FailingLine:
-    """Select the Hew line that failed when a stop is in the raise itself."""
+class HewStop:
+    """Keep a stop on the Hew line it belongs to.
 
-    def __init__(self, _target, _extra_args, _internal_dict):
-        pass
+    A stop in the raise of a failure selects the line that failed. A step that
+    leaves Hew code goes on to the next Hew line that runs: between any two Hew
+    functions lie the compiler's adapters and the runtime, where a step out of a
+    handler or into a closure would otherwise end.
+    """
+
+    def __init__(self, target, _extra_args, _internal_dict):
+        self.target = target
+        self.stepped_from = None
+        self.lines = None
 
     def handle_stop(self, context, _stream):
         thread = context.GetThread()
-        if thread.GetFrameAtIndex(0).GetFunctionName() != "hew_fault_raise":
-            return True
-        _select_hew_frame(thread)
+        frame = thread.GetFrameAtIndex(0)
+        started, self.stepped_from = self.stepped_from, None
+        if self.lines:
+            self.lines.SetEnabled(False)
+        in_hew = _is_hew_frame(frame)
+        if (
+            not in_hew
+            and started == thread.GetThreadID()
+            and thread.GetStopReason() == lldb.eStopReasonPlanComplete
+        ):
+            if self.lines:
+                self.target.BreakpointDelete(self.lines.GetID())
+            self.lines = _hew_lines(self.target)
+            # A closure runs on the thread that calls it. Whatever follows a
+            # handler can run on another one.
+            if "_callable_" in (frame.GetFunctionName() or ""):
+                self.lines.SetThreadID(started)
+            return False
+        if in_hew:
+            self.stepped_from = thread.GetThreadID()
+        # `step` then stops in an adapter, which has no lines, instead of
+        # passing over the closure behind it.
+        self.target.GetDebugger().HandleCommand(
+            "settings set target.process.thread.step-in-avoid-nodebug "
+            + ("false" if in_hew else "true")
+        )
+        if frame.GetFunctionName() == "hew_fault_raise":
+            _select_hew_frame(thread)
         return True
+
+
+def _hew_lines(target):
+    """A breakpoint on each line with code in the program's own files.
+
+    The line where a function that waits is declared is left out, because its
+    second half is entered there.
+    """
+    files = lldb.SBFileSpecList()
+    module = target.GetModuleAtIndex(0)
+    for unit in module.compile_units:
+        if not unit.GetFileSpec().GetFilename().endswith(".hew"):
+            continue
+        for index in range(unit.GetNumSupportFiles()):
+            file = unit.GetSupportFileAtIndex(index)
+            if (file.GetFilename() or "").endswith(".hew") and "/std/" not in (
+                f"{file.GetDirectory()}/"
+            ):
+                files.AppendIfUnique(file)
+    lines = target.BreakpointCreateBySourceRegex(".", lldb.SBFileSpecList(), files)
+    for location in lines:
+        address = location.GetAddress()
+        function = address.GetFunction()
+        start = function.GetStartAddress().GetLineEntry()
+        if (function.GetName() or "").endswith(
+            ".resume"
+        ) and address.GetLineEntry().GetLine() == start.GetLine():
+            location.SetEnabled(False)
+    return lines
 
 
 def _frame_text(frame):
@@ -669,7 +731,7 @@ def __lldb_init_module(debugger, _internal_dict):
     ):
         debugger.HandleCommand(f"type {formatter}")
 
-    debugger.HandleCommand("target stop-hook add -P hew_lldb.FailingLine")
+    debugger.HandleCommand("target stop-hook add -P hew_lldb.HewStop")
 
     commands = ["actors", "actor", "break", "break_receive", "bt"]
     names = [f"hew-{command.replace('_', '-')}" for command in commands]

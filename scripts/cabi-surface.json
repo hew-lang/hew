@@ -2881,6 +2881,31 @@
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow",
+          "borrow",
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_bytes_find_byte_in( *const BytesTriple, u8, i64, i64, ) -> i64",
+        "wasm32-wasip1": "fn hew_bytes_find_byte_in( *const BytesTriple, u8, i64, i64, ) -> i64"
+      },
+      "symbol": "hew_bytes_find_byte_in"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
         "discharge_depth": "shallow",
         "params": [
           "borrow"
@@ -12954,6 +12979,19 @@
         "wasm32-wasip1": "fn hew_log_set_level( i32)"
       },
       "symbol": "hew_log_set_level"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_main_signals_start()"
+      },
+      "symbol": "hew_main_signals_start"
     },
     {
       "availability": [

@@ -676,10 +676,14 @@ impl Parser<'_> {
         };
 
         // An import ends at its semicolon and a function at its closing brace,
-        // which debuggers and coverage read as the end of its body. Following
+        // which debuggers and coverage read as the end of its body. A type ends
+        // at its last token, after which a fix writes an impl. Following
         // whitespace and comments may extend all the way to the next
         // declaration's header.
-        let end = if matches!(item, Item::Import(_) | Item::Function(_)) {
+        let end = if matches!(
+            item,
+            Item::Import(_) | Item::Function(_) | Item::TypeDecl(_)
+        ) {
             self.last_token_end
         } else {
             self.peek_span().start

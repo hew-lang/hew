@@ -1090,6 +1090,26 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     if let Some(replaced) = replaced {
         remove_deadline_timer(replaced);
     }
+    close(origin, first);
+    end_arrived();
+    if origin == Origin::Signal && !announce_signal_stop() {
+        announce_if_the_stop_lingers();
+    }
+    // A stall the Close leaves is decided after the announcement.
+    if first {
+        lock().admission = Admission::Closed;
+    }
+    changed();
+}
+
+/// End `main` if a signal asks for the stop, and at the `first` request refuse
+/// new root work and wake what waits for that.
+fn close(origin: Origin, first: bool) {
+    if origin == Origin::Signal {
+        // Before Close: that can end an actor `main` waits for, whose reply
+        // would let `main` run on.
+        signal_ends_main();
+    }
     if first {
         crate::platform::executor::publish_shutdown_phase(Phase::Requested);
         crate::platform::executor::close_admission_for_shutdown();
@@ -1099,18 +1119,6 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         // turn's call parks once more.
         crate::lifetime::live_actors::wake_capacity_waits();
     }
-    end_arrived();
-    if origin == Origin::Signal {
-        signal_ends_main();
-        if !announce_signal_stop() {
-            announce_if_the_stop_lingers();
-        }
-    }
-    // A stall the Close leaves is decided after the announcement.
-    if first {
-        lock().admission = Admission::Closed;
-    }
-    changed();
 }
 
 /// How long a stop that found no work to announce may take before it says
@@ -2591,6 +2599,51 @@ mod tests {
 
         main.finish(true);
         assert_eq!(lock().main, MainTask::Cancelled);
+        finish_root();
+        crate::exit_status::reset_process_exit_status();
+        reset();
+        // SAFETY: the creator reference is consumed once.
+        unsafe { hew_cancel_token_release(token) };
+    }
+
+    /// Close wakes an accept loop whose actor then replies to `main`. A signal
+    /// has cancelled a waiting `main` by then, so the reply finds it ended.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_signal_ends_a_waiting_main_before_close_wakes_anything() {
+        let _runtime = crate::runtime_test_guard();
+        // SAFETY: the token is owned here until released below.
+        let token =
+            unsafe { crate::cancel_token::hew_cancel_token_new_child(std::ptr::null_mut()) };
+        let (readiness, waker) = Readiness::new();
+        // SAFETY: the token is live, and the latch outlives the root.
+        let main =
+            unsafe { MainRoot::enter(token, &readiness) }.expect("the outermost root is main");
+        let ended_at_close = std::sync::Arc::new(Mutex::new(None));
+        let seen = std::sync::Arc::clone(&ended_at_close);
+        let address = token as usize;
+        let observer = CloseObserver::new(move || {
+            let token = address as *mut HewCancellationToken;
+            // SAFETY: the token is released only after the observer is dropped.
+            let ended = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) } != 0;
+            *seen.lock_or_recover() = Some(ended);
+        });
+        // Nothing here can wake `main` but the thread below, which no idle
+        // check knows: without this, one would report `main` as stuck.
+        let moving = WakingParkedGuard::enter();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                await_main_parked();
+                close(Origin::Signal, true);
+                waker.wake();
+                drop(moving);
+            });
+            main.park(&readiness);
+        });
+        assert_eq!(*ended_at_close.lock_or_recover(), Some(true));
+
+        main.finish(true);
+        drop(observer);
         finish_root();
         crate::exit_status::reset_process_exit_status();
         reset();

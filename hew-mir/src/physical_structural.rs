@@ -198,7 +198,7 @@ impl StructuralGlue {
             return Ok(*id);
         }
         let index = u32::try_from(self.glue.len())
-            .map_err(|_| PhysicalError::new("structural recipe count exceeds u32"))?;
+            .map_err(|_| PhysicalError::limit("structural recipe count exceeds u32"))?;
         let id = PhysicalStructuralId(index);
         self.ids.insert(key.clone(), id);
         self.glue.push(None);

@@ -187,9 +187,9 @@ checks; PRs are squash-merged.
 and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
 acceptance, documentation-example, corpus and sandbox-parity jobs.
 
-A pull request runs the tests of the code it changes and the programs that
-code compiles or runs, and merges on those. A compiler or runtime change
-leaves the tests of the language server, package manager and prompt to main.
+A pull request runs the tests of the crates it changes and of every crate that
+depends on them, and the programs that code compiles or runs, and merges on
+those. A few groups of tests stay on main, each for a reason the rules state.
 The rules are in
 `hew-testutil/src/test_plan.rs`, `make test-affected` shares them, and a path
 without a rule runs everything. A new crate or top-level directory needs a

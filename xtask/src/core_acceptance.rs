@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use hew_testutil::compiler_batch::{CompilerBatch, Ended};
 use hew_testutil::schedule;
 use serde::Deserialize;
 
@@ -419,50 +421,24 @@ struct Options {
     noise: Option<u64>,
     /// Optimization profiles each run case compiles at.
     profiles: Vec<Profile>,
-    /// How every program links the runtime, or none for [`RuntimeLink::of`].
-    link: Option<RuntimeLink>,
+    /// Compile every case as a user does, and not only those that
+    /// [`compiles_alone`] picks.
+    alone: bool,
+    /// Where compiles that share a process find and keep objects.
+    object_cache: Option<PathBuf>,
     /// Where the [`RACES`] suite leaves its recordings for `lock-order` to
     /// check with those of other shards, instead of checking them itself.
     lock_order: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RuntimeLink {
-    Static,
-    Dynamic,
-}
-
-impl RuntimeLink {
-    fn parse(mode: &str) -> Result<Self> {
-        match mode {
-            "static" => Ok(Self::Static),
-            "dynamic" => Ok(Self::Dynamic),
-            _ => Err(format!("--link must be static or dynamic, got {mode:?}")),
-        }
-    }
-
-    /// Programs share the runtime, which links about twenty times faster than
-    /// copying it into each one. One case in eight still gets its own copy, as
-    /// a released program does; the safety and races suites link them all that
-    /// way. Windows has no shared runtime.
-    fn of(case: &Case) -> Self {
-        let own_copy = case.id.bytes().fold(0_u32, |hash, byte| {
-            hash.wrapping_mul(31).wrapping_add(byte.into())
-        }) % 8
-            == 0;
-        if own_copy || cfg!(windows) {
-            Self::Static
-        } else {
-            Self::Dynamic
-        }
-    }
-
-    const fn cli_mode(self) -> &'static str {
-        match self {
-            Self::Static => "static",
-            Self::Dynamic => "dynamic",
-        }
-    }
+/// Whether a case compiles as a user's program does: one level at a time, in a
+/// compiler process of its own, and with its own copy of the runtime. That
+/// takes several times as long as sharing all three, so one case in 32 does.
+/// The safety and races suites compile every case this way.
+fn compiles_alone(case: &Case) -> bool {
+    let mut hash = DefaultHasher::new();
+    case.id.hash(&mut hash);
+    hash.finish().is_multiple_of(32)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -585,6 +561,9 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         root: &root,
         run_dir: run_dir.path(),
         instrumentation,
+        batch: (instrumentation == Instrumentation::None && !options.alone)
+            .then(|| CompilerBatch::start(&options.hew_bin, &root, options.jobs))
+            .transpose()?,
     };
     let locks = runner.locks();
     if instrumentation == Instrumentation::Thread {
@@ -845,7 +824,8 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut repeat = 1;
     let mut seed = None;
     let mut profiles = Vec::new();
-    let mut link = None;
+    let mut alone = false;
+    let mut object_cache = None;
     let mut lock_order = None;
     let mut index = 0;
 
@@ -877,9 +857,11 @@ fn parse_options(args: &[String]) -> Result<Options> {
                     }
                 }
             }
-            "--link" => {
-                let mode = required_value(args, &mut index, "--link")?;
-                link = Some(RuntimeLink::parse(mode)?);
+            "--alone" => alone = true,
+            "--object-cache" => {
+                let directory = required_value(args, &mut index, "--object-cache")?;
+                object_cache =
+                    Some(std::path::absolute(directory).map_err(|error| error.to_string())?);
             }
             "--jobs" => jobs = Some(positive_value(args, &mut index, "--jobs")?),
             "--timeout-seconds" => {
@@ -953,7 +935,8 @@ fn parse_options(args: &[String]) -> Result<Options> {
         seed,
         noise,
         profiles: Profile::selected(&profiles),
-        link,
+        alone,
+        object_cache,
         lock_order,
     })
 }
@@ -1075,7 +1058,8 @@ fn usage() -> String {
         "  --repeat N                            run each case under N seeded schedules, compiling once; safety and races repeat their worker-thread rows",
         "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N; in the races suite, S picks the pauses",
         "  --opt-level 0|2                       compile run cases only at this level (repeatable; default: 0 and 2)",
-        "  --link static|dynamic                 link every program this way (default: dynamic, with a static one in eight)",
+        "  --alone                               compile every case in its own process with its own runtime (default: one in 32)",
+        "  --object-cache DIR                    reuse objects of modules compiled before, except for cases that compile alone",
         "  --lock-order DIR                      races: leave each program's lock order in DIR for `xtask lock-order`",
     ]
     .join("\n")
@@ -1424,6 +1408,8 @@ struct Runner<'a> {
     root: &'a Path,
     run_dir: &'a Path,
     instrumentation: Instrumentation,
+    /// Where cases compile, unless each has a process of its own.
+    batch: Option<CompilerBatch>,
 }
 
 impl Runner<'_> {
@@ -1442,8 +1428,9 @@ impl Runner<'_> {
                     return false;
                 }
                 let mut passed = true;
+                let together = self.compile_together(case);
                 for &profile in &self.options.profiles {
-                    if !self.run_profile(case, profile, log) {
+                    if !self.run_profile(case, profile, together.as_deref(), log) {
                         passed = false;
                     }
                 }
@@ -1496,7 +1483,7 @@ impl Runner<'_> {
             .arg("--format")
             .arg("json")
             .current_dir(self.root);
-        let result = match run_command(&mut command, self.timeout(case)) {
+        let result = match self.run_compiler(case, &mut command, self.timeout(case)) {
             Ok(result) => result,
             Err(err) => {
                 let _ = writeln!(
@@ -1616,34 +1603,42 @@ impl Runner<'_> {
         true
     }
 
-    fn run_profile(&self, case: &Case, profile: Profile, log: &mut String) -> bool {
+    /// Compile `case` at `profile`, unless `together` names the source both
+    /// profiles were compiled from, and run its rows.
+    fn run_profile(
+        &self,
+        case: &Case,
+        profile: Profile,
+        together: Option<&Path>,
+        log: &mut String,
+    ) -> bool {
         let case_dir = self.run_dir.join(&case.id);
         let emit_dir = case_dir.join(profile.label());
-        let staging = case_dir.join(format!("{}-package", profile.label()));
-        let source = match staged_case_source(self.root, case, &staging) {
-            Ok(source) => source,
-            Err(err) => {
-                let _ = writeln!(
-                    log,
-                    "FAIL {} profile={} class=environment-failure detail={err}",
-                    case.id,
-                    profile.label()
-                );
-                return false;
-            }
-        };
-        // Only a stand-in for worker threads puts a program on the driver that
-        // its case never ran there.
-        let stands_in = case.plans(self.options.seed, false) != case.plans(self.options.seed, true);
-        let (binary, needs_host) =
-            match self.compile(case, profile, &source, &emit_dir, stands_in, log) {
+        let (compiled, needs_host) = if let Some(source) = together {
+            (self.compiled(case, profile, source, &emit_dir, log), false)
+        } else {
+            let staging = case_dir.join(format!("{}-package", profile.label()));
+            let source = match staged_case_source(self.root, case, &staging) {
+                Ok(source) => source,
+                Err(err) => {
+                    let _ = writeln!(
+                        log,
+                        "FAIL {} profile={} class=environment-failure detail={err}",
+                        case.id,
+                        profile.label()
+                    );
+                    return false;
+                }
+            };
+            match self.compile(case, profile, &source, &emit_dir, self.stands_in(case), log) {
                 Compiled::NeedsHost => (
                     self.compile(case, profile, &source, &emit_dir, false, log),
                     true,
                 ),
                 compiled => (compiled, false),
-            };
-        let Compiled::Binary(binary) = binary else {
+            }
+        };
+        let Compiled::Binary(binary) = compiled else {
             return false;
         };
         let mut plans = case.plans(self.options.seed, needs_host);
@@ -1759,10 +1754,71 @@ impl Runner<'_> {
         })
     }
 
+    /// Whether `case` compiles in the process that cases share.
+    fn shares(&self, case: &Case) -> bool {
+        self.batch.is_some() && !compiles_alone(case)
+    }
+
+    /// Run a compiler command, in the process that cases share unless this one
+    /// compiles alone.
+    fn run_compiler(
+        &self,
+        case: &Case,
+        command: &mut Command,
+        timeout: Duration,
+    ) -> Result<CommandResult> {
+        let Some(batch) = self.batch.as_ref().filter(|_| self.shares(case)) else {
+            return run_command(command, timeout);
+        };
+        let started = SystemTime::now();
+        Ok(match batch.run(command, timeout)? {
+            Ended::Completed(output) => CommandResult::Completed {
+                status: output.status,
+                ended: hew_testutil::exit::describe(output.status, command.get_program(), started),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+            Ended::TimedOut { stdout, stderr } => CommandResult::TimedOut { stdout, stderr },
+        })
+    }
+
+    /// Windows has no shared runtime.
+    fn link(&self, case: &Case) -> &'static str {
+        if self.shares(case) && !cfg!(windows) {
+            "dynamic"
+        } else {
+            "static"
+        }
+    }
+
+    /// Compile both profiles of `case` in one command, which checks the
+    /// program once, and answer the source it compiled. `None` leaves each
+    /// profile to compile by itself, also after a failure, so that the report
+    /// names the profile at fault.
+    fn compile_together(&self, case: &Case) -> Option<PathBuf> {
+        if !self.shares(case) || self.options.profiles != Profile::ALL || self.stands_in(case) {
+            return None;
+        }
+        let case_dir = self.run_dir.join(&case.id);
+        let source = staged_case_source(self.root, case, &case_dir.join("package")).ok()?;
+        let mut command = self.compile_command(case, "0,2", &source, &case_dir, false);
+        let timeout = Duration::from_secs(self.options.compile_timeout_seconds);
+        match self.run_compiler(case, &mut command, timeout) {
+            Ok(CommandResult::Completed { status, .. }) if status.success() => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Whether `case` runs on the deterministic driver only as a stand-in for
+    /// worker threads, where its own rows never ran it.
+    fn stands_in(&self, case: &Case) -> bool {
+        case.plans(self.options.seed, false) != case.plans(self.options.seed, true)
+    }
+
     fn compile_command(
         &self,
         case: &Case,
-        profile: Profile,
+        levels: &str,
         source: &Path,
         emit_dir: &Path,
         deterministic: bool,
@@ -1773,7 +1829,7 @@ impl Runner<'_> {
             .arg("--emit-dir")
             .arg(emit_dir)
             .arg("--opt-level")
-            .arg(profile.cli_level())
+            .arg(levels)
             .arg(source)
             .current_dir(self.root);
         if deterministic {
@@ -1785,8 +1841,15 @@ impl Runner<'_> {
         if let Some(variable) = self.instrumentation.compiler_variable() {
             command.arg("--emit-llvm").env(variable, "1");
         } else {
-            let link = self.options.link.unwrap_or_else(|| RuntimeLink::of(case));
-            command.args(["--link", link.cli_mode()]);
+            command.args(["--link", self.link(case)]);
+            if let Some(directory) = self
+                .options
+                .object_cache
+                .as_ref()
+                .filter(|_| self.shares(case))
+            {
+                command.arg("--object-cache").arg(directory);
+            }
         }
         self.instrumentation.configure(self.root, &mut command);
         command
@@ -1810,11 +1873,12 @@ impl Runner<'_> {
             );
             return Compiled::Failed;
         }
-        let mut command = self.compile_command(case, profile, source, emit_dir, deterministic);
+        let mut command =
+            self.compile_command(case, profile.cli_level(), source, emit_dir, deterministic);
         // Compilation includes LLVM optimization and linking under concurrent
         // runner load; a fixture's execution deadline does not bound that work.
         let timeout = Duration::from_secs(self.options.compile_timeout_seconds);
-        let result = match run_command(&mut command, timeout) {
+        let result = match self.run_compiler(case, &mut command, timeout) {
             Ok(result) => result,
             Err(err) => {
                 let _ = writeln!(
@@ -1864,31 +1928,32 @@ impl Runner<'_> {
                 );
                 Compiled::Failed
             }
-            CommandResult::Completed { .. } => {
-                let binary = executable_path(emit_dir, source);
-                if let Err(error) = self.instrumentation.verify_ir(&binary.with_extension("ll")) {
-                    let _ = writeln!(
-                        log,
-                        "FAIL {} profile={} class=environment-failure detail={error}",
-                        case.id,
-                        profile.label()
-                    );
-                    return Compiled::Failed;
-                }
-                if binary.is_file() {
-                    Compiled::Binary(binary)
-                } else {
-                    let _ = writeln!(
-                        log,
-                        "FAIL {} profile={} class=environment-failure detail=compiler returned success without {}",
-                        case.id,
-                        profile.label(),
-                        binary.display()
-                    );
-                    Compiled::Failed
-                }
-            }
+            CommandResult::Completed { .. } => self.compiled(case, profile, source, emit_dir, log),
         }
+    }
+
+    /// The program a successful compile left in `emit_dir`.
+    fn compiled(
+        &self,
+        case: &Case,
+        profile: Profile,
+        source: &Path,
+        emit_dir: &Path,
+        log: &mut String,
+    ) -> Compiled {
+        let binary = executable_path(emit_dir, source);
+        let detail = match self.instrumentation.verify_ir(&binary.with_extension("ll")) {
+            Ok(()) if binary.is_file() => return Compiled::Binary(binary),
+            Ok(()) => format!("compiler returned success without {}", binary.display()),
+            Err(error) => error,
+        };
+        let _ = writeln!(
+            log,
+            "FAIL {} profile={} class=environment-failure detail={detail}",
+            case.id,
+            profile.label()
+        );
+        Compiled::Failed
     }
 
     /// Every execution starts in a directory of its own, so a program that
@@ -2390,6 +2455,7 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
         .flat_map(|level| cases.iter().map(move |&case| (case, level)))
         .collect();
 
+    let batch = CompilerBatch::start(Path::new(hew), &root, default_jobs())?;
     let next = AtomicUsize::new(0);
     let results: Vec<Result<serde_json::Value>> = thread::scope(|scope| {
         let workers: Vec<_> = (0..default_jobs())
@@ -2398,7 +2464,7 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
                     let mut done = Vec::new();
                     while let Some(&(case, level)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
                     {
-                        done.push(host_case(&root, Path::new(hew), out, case, level));
+                        done.push(host_case(&root, &batch, out, case, level));
                     }
                     done
                 })
@@ -2431,7 +2497,7 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
 
 fn host_case(
     root: &Path,
-    hew: &Path,
+    batch: &CompilerBatch,
     out: &Path,
     case: &Case,
     level: &str,
@@ -2448,7 +2514,7 @@ fn host_case(
     let staging = tempfile::tempdir_in(out).map_err(|e| format!("stage {name}: {e}"))?;
     let staged = staging.path().join(&name);
     let package = tempfile::tempdir().map_err(|e| format!("stage {name}: {e}"))?;
-    let mut command = Command::new(hew);
+    let mut command = Command::new("hew");
     command
         .arg("build")
         .arg(staged_case_source(
@@ -2465,12 +2531,12 @@ fn host_case(
             "-o",
         ])
         .arg(&staged);
-    let built = hew_testutil::run_command_bounded(
-        &mut command,
-        format!("build {} O{level}", case.id),
-        hew_testutil::DEFAULT_COMPILE_TIMEOUT,
-    )
-    .map_err(|e| e.to_string())?;
+    let built = match batch.run(&command, hew_testutil::DEFAULT_COMPILE_TIMEOUT)? {
+        Ended::Completed(output) => output,
+        Ended::TimedOut { stderr, .. } => {
+            return Err(format!("build {} O{level}: timed out\n{stderr}", case.id));
+        }
+    };
     if !built.status.success() {
         return Err(format!(
             "{} O{level}: build failed\n{}",
@@ -2579,16 +2645,15 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(windows))]
-    fn a_stable_eighth_of_the_cases_carries_its_own_runtime() {
+    fn a_stable_share_of_the_cases_compiles_alone() {
         let mut case = manifest().cases.remove(0);
-        let own_copies = (0..800)
+        let alone = (0..3200)
             .filter(|index| {
                 case.id = format!("case-{index}");
-                RuntimeLink::of(&case) == RuntimeLink::Static
+                compiles_alone(&case)
             })
             .count();
-        assert!((50..=150).contains(&own_copies), "{own_copies} of 800");
+        assert!((50..=150).contains(&alone), "{alone} of 3200");
     }
 
     #[test]
@@ -2612,7 +2677,8 @@ mod tests {
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
-            link: None,
+            alone: false,
+            object_cache: None,
             lock_order: None,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
@@ -2623,6 +2689,7 @@ mod tests {
             root: directory.path(),
             run_dir: directory.path(),
             instrumentation: Instrumentation::None,
+            batch: None,
         };
         let first = runner.prepare_inputs(&case, Profile::O0, 0).unwrap();
         assert_eq!(fs::read(first.join("input.txt")).unwrap(), bytes);
@@ -2690,7 +2757,8 @@ mod tests {
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
-            link: None,
+            alone: false,
+            object_cache: None,
             lock_order: None,
             hew_bin: binary.clone(),
             timeout_seconds: None,
@@ -2701,6 +2769,7 @@ mod tests {
             root: directory.path(),
             run_dir: directory.path(),
             instrumentation: Instrumentation::None,
+            batch: None,
         };
         let mut log = String::new();
         let passed = runner.execute_repeated(
@@ -2754,6 +2823,7 @@ mod tests {
                 root: directory.path(),
                 run_dir: directory.path(),
                 instrumentation: Instrumentation::None,
+                batch: None,
             };
             let plans = case.plans(options.seed, false);
             if options.seed.is_some() {
@@ -2866,9 +2936,13 @@ exit 1
             root: directory.path(),
             run_dir: directory.path(),
             instrumentation: Instrumentation::None,
+            batch: None,
         };
         let mut log = String::new();
-        assert!(runner.run_profile(&case, Profile::O0, &mut log), "{log}");
+        assert!(
+            runner.run_profile(&case, Profile::O0, None, &mut log),
+            "{log}"
+        );
         assert!(log.contains("UNSEEDED"), "{log}");
     }
 
@@ -2918,7 +2992,8 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
-            link: None,
+            alone: false,
+            object_cache: None,
             lock_order: None,
             hew_bin: binary.clone(),
             timeout_seconds: None,
@@ -2929,6 +3004,7 @@ exit 1
             root: directory.path(),
             run_dir: directory.path(),
             instrumentation: Instrumentation::Address,
+            batch: None,
         };
         for (report, accepted) in [
             ("ERROR: LeakSanitizer: fixture finding", false),
@@ -3579,7 +3655,8 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
-            link: None,
+            alone: false,
+            object_cache: None,
             lock_order: None,
             hew_bin: fake_hew,
             timeout_seconds: None,
@@ -3600,9 +3677,10 @@ exit 1
                 root: directory.path(),
                 run_dir: directory.path(),
                 instrumentation: Instrumentation::None,
+                batch: None,
             };
             let mut log = String::new();
-            assert!(!runner.run_profile(&case, Profile::O0, &mut log));
+            assert!(!runner.run_profile(&case, Profile::O0, None, &mut log));
             log
         };
         let log = run(&options);
@@ -3663,7 +3741,8 @@ exit 1
                 seed: None,
                 noise: None,
                 profiles: Profile::ALL.to_vec(),
-                link: None,
+                alone: false,
+                object_cache: None,
                 lock_order: None,
                 hew_bin: fake_hew,
                 timeout_seconds: None,
@@ -3674,6 +3753,7 @@ exit 1
                 root: directory.path(),
                 run_dir: directory.path(),
                 instrumentation: Instrumentation::None,
+                batch: None,
             };
             let case = make_case(
                 CaseKind::Check,
@@ -3734,7 +3814,8 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
-            link: None,
+            alone: false,
+            object_cache: None,
             lock_order: None,
             hew_bin: fake_hew,
             timeout_seconds: None,
@@ -3745,6 +3826,7 @@ exit 1
             root: directory.path(),
             run_dir: directory.path(),
             instrumentation: Instrumentation::None,
+            batch: None,
         };
 
         let correct_case = make_case(
@@ -3823,7 +3905,8 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
-            link: None,
+            alone: false,
+            object_cache: None,
             lock_order: None,
             hew_bin: hew_testutil::ensure_hew_bin_built().unwrap(),
             timeout_seconds: None,
@@ -3835,6 +3918,7 @@ exit 1
             root: directory.path(),
             run_dir: run_dir.path(),
             instrumentation: Instrumentation::None,
+            batch: None,
         };
         let case = make_case(
             CaseKind::Check,
@@ -4000,7 +4084,8 @@ exit 1
             seed: None,
             noise: None,
             profiles: Profile::ALL.to_vec(),
-            link: None,
+            alone: false,
+            object_cache: None,
             lock_order: None,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
@@ -4011,6 +4096,7 @@ exit 1
             root: directory.path(),
             run_dir: directory.path(),
             instrumentation: Instrumentation::None,
+            batch: None,
         };
         let mut case = engine_case(&format!(
             "engines = [\"threads\", \"driver\"]\n{}",

@@ -452,12 +452,10 @@ fn main() {
     );
 }
 
-/// A bare `impl T { fn name(self) -> string }` that structurally matches a
-/// trait `Named { fn name(self) -> string }` (no explicit `impl Named for T`)
-/// publishes a structural witness naming the inherent declaration, which
-/// fills the `dyn Named` slot.
+/// `impl Named for Widget {}` fills the `dyn Named` slot with the `name` that
+/// `Widget` declares itself.
 #[test]
-fn structural_impl_publishes_its_witness_for_dyn_named() {
+fn an_empty_impl_fills_the_dyn_slot_with_the_types_own_method() {
     let output = typecheck_isolated(
         r#"trait Named {
     fn name(self) -> string;
@@ -472,6 +470,8 @@ impl Widget {
         self.label
     }
 }
+
+impl Named for Widget {}
 
 fn use_named(value: dyn Named) {}
 
@@ -507,21 +507,20 @@ fn main() {
         "the inherent impl must publish a declaration identity"
     );
     let slot = &output.trait_object_layouts[&entry.target].slots[0];
+    let receiver = hew_types::ResolvedTy::from_ty(&entry.concrete_type).expect("a closed type");
     assert_eq!(
         output
-            .structural_witnesses
-            .iter()
-            .find(|witness| witness.method == slot.method)
-            .map(|witness| witness.inherent),
+            .type_fact_context
+            .select_trait_method(slot.declaring_trait, slot.method, &receiver, &[])
+            .map(|selected| selected.declaration),
         inherent,
-        "a structurally filled slot must name the inherent declaration a direct \
-         `Widget.name(..)` call targets, not a second identity"
+        "the slot must name the declaration a direct `Widget.name(..)` call targets, not a \
+         second identity"
     );
 }
 
 /// A type that provides none of the trait's methods is still refused at the
-/// coercion site, and records no side-table entry.  The structural filler only
-/// resolves a slot the structural match already admitted.
+/// coercion site, and records no side-table entry.
 #[test]
 fn type_without_the_method_is_refused_for_dyn_named() {
     let output = typecheck_isolated(
@@ -738,7 +737,7 @@ type Dog {
     tag: string;
 }
 
-impl Dog {
+impl Named for Dog {
     fn name(self) -> string {
         self.tag
     }
@@ -749,7 +748,7 @@ type Cat {
     lives: i64;
 }
 
-impl Cat {
+impl Named for Cat {
     fn name(self) -> string {
         self.tag
     }
@@ -807,7 +806,7 @@ type Dog {
     tag: string;
 }
 
-impl Dog {
+impl Named for Dog {
     fn name(self) -> string {
         self.tag
     }
@@ -818,7 +817,7 @@ type Cat {
     lives: i64;
 }
 
-impl Cat {
+impl Named for Cat {
     fn name(self) -> string {
         self.tag
     }
@@ -978,6 +977,8 @@ fn a_shadowed_clone_predicate_never_suggests_a_duplicate_bound() {
             fn snapshot(self) -> i64 { self.n }
             fn read(self) -> i64 { self.n }
         }
+        impl Clone for Count {}
+        impl Counter for Count {}
         fn main() {
             let first: dyn (Counter + Clone) = Count { n: 1 };
             let _copy = first.clone();
@@ -1075,7 +1076,7 @@ fn actor_messages_move_plain_send_boxes_and_retain_shared_ones() {
         r"
         trait Counter { fn read(self) -> i64; }
         type Count { n: i64; }
-        impl Count { fn read(self) -> i64 { self.n } }
+        impl Counter for Count { fn read(self) -> i64 { self.n } }
         actor Worker {
             receive fn take(c: dyn (Counter + Send)) -> i64 { c.read() }
             receive fn copy(c: dyn (Counter + Clone + Send)) -> i64 { c.read() }

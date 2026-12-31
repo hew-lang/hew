@@ -1,11 +1,15 @@
 //! Verify that `observe::scrape_text` samples heap metrics before allocating
 //! scrape-internal merge/output buffers under the production global allocator.
-#![cfg(all(not(target_arch = "wasm32"), not(feature = "fuzzing")))]
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::ffi::c_void;
 
 use hew_runtime::observe::{hew_observe_probe_turn, read_u64, scrape_text, set_hot_tier_enabled};
-use hew_runtime::profiler::allocator::hew_memory_bytes_live;
+use hew_runtime::profiler::allocator::{hew_memory_bytes_live, ProfilingAllocator};
+
+/// The allocator that `hew-lib` sets for native programs.
+#[global_allocator]
+static GLOBAL: ProfilingAllocator = ProfilingAllocator;
 
 fn parse_scrape_metric(scrape: &str, prefix: &str) -> u64 {
     scrape

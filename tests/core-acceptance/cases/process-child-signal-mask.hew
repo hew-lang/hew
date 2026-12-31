@@ -1,0 +1,23 @@
+// A child starts with SIGTERM and SIGINT unblocked, whether main or an
+// actor's turn starts it. The race build blocks both on every runtime thread
+// but the signal dispatcher, and a child inherits its parent thread's mask.
+// Each child prints the bits of its own mask for the two signals (0x4002).
+import std.process;
+
+const BLOCKED: string = "while read -r key value; do if [ \"$key\" = SigBlk: ]; then echo $(( 0x$value & 0x4002 )); fi; done < /proc/self/status";
+
+fn blocked() -> string {
+    process.run(BLOCKED).expect("run").stdout.trim()
+}
+
+actor Starter {
+    receive fn start() -> string {
+        blocked()
+    }
+}
+
+fn main() {
+    println(f"main child blocks {blocked()}");
+    let starter = spawn Starter;
+    println(f"actor child blocks {starter.start().expect("start")}");
+}

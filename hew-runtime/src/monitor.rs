@@ -213,11 +213,14 @@ impl MonitorState {
 mod remote {
     use super::{
         deliver_down_message, get_shard_index, terminal_monitor_reason, ActorIncarnation, Arc,
-        AtomicU64, DownReason, HashMap, HewActor, HewDownMessage, HewNotificationTarget, Location,
-        MonitorState, Mutex, NodeId, ObservationEntry, ObservationTarget, Ordering, PoisonError,
-        TerminalMonitorReason, WatcherAction, DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST,
-        DOWN_TARGET_REMOTE, DOWN_TARGET_REMOTE_ROLE,
+        AtomicBool, AtomicU64, DownReason, HashMap, HewActor, HewDownMessage,
+        HewNotificationTarget, Location, MonitorState, Mutex, NodeId, ObservationEntry,
+        ObservationTarget, Ordering, PoisonError, TerminalMonitorReason, WatcherAction,
+        DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST, DOWN_TARGET_REMOTE,
+        DOWN_TARGET_REMOTE_ROLE,
     };
+
+    use std::collections::VecDeque;
 
     pub(super) struct RemoteMonitorState {
         remote_targets: Mutex<HashMap<u64, Vec<RemoteWatcher>>>,
@@ -226,6 +229,26 @@ mod remote {
         /// suspected. Their observations wait for the peer to come back at the
         /// same session or to be declared gone (HEW-DIST-SPEC §9).
         held: Mutex<Vec<HeldOwner>>,
+        /// Whether this runtime ever linked across nodes, so that an actor's
+        /// end looks for such links only where there can be one.
+        linked: AtomicBool,
+        ended_links: Mutex<VecDeque<EndedLink>>,
+    }
+
+    /// How many ended links a runtime remembers. A peer that asks for an older
+    /// one ends it as unreachable.
+    const ENDED_LINK_LIMIT: usize = 1024;
+
+    /// This end of a cross-node link that ended or was unlinked. The notice to
+    /// the peer can be lost with the connection, and the peer then registers
+    /// its end again.
+    #[derive(Debug)]
+    struct EndedLink {
+        id: u64,
+        policy_tag: u8,
+        peer: Location,
+        authority: ObservationAuthority,
+        end: TerminalMonitorReason,
     }
 
     impl RemoteMonitorState {
@@ -234,7 +257,36 @@ mod remote {
                 remote_targets: Mutex::new(HashMap::new()),
                 remote_watchers_registered_total: AtomicU64::new(0),
                 held: Mutex::new(Vec::new()),
+                linked: AtomicBool::new(false),
+                ended_links: Mutex::new(VecDeque::new()),
             }
+        }
+
+        fn remember_ended_link(
+            &self,
+            id: u64,
+            entry: &ObservationEntry,
+            end: TerminalMonitorReason,
+        ) {
+            let (
+                ObservationTarget::Remote(peer),
+                WatcherAction::Link { policy_tag, .. },
+                Some(authority),
+            ) = (entry.target, entry.action, entry.remote.authority)
+            else {
+                return;
+            };
+            let mut ended = crate::util::MutexExt::lock_or_recover(&self.ended_links);
+            if ended.len() >= ENDED_LINK_LIMIT {
+                ended.pop_front();
+            }
+            ended.push_back(EndedLink {
+                id,
+                policy_tag,
+                peer,
+                authority,
+                end,
+            });
         }
     }
 
@@ -292,6 +344,8 @@ mod remote {
         /// For a link, the id of the peer's observation of this end, which a
         /// resumed registration names to the peer.
         pub(super) peer_ref: u64,
+        /// Keeps the grant that a resumed registration names to the peer.
+        pub(super) grant: Option<crate::hew_node::lookup::GrantHold>,
     }
 
     impl ObservationRemote {
@@ -299,6 +353,7 @@ mod remote {
             authority: None,
             completion: None,
             peer_ref: 0,
+            grant: None,
         };
     }
 
@@ -500,6 +555,9 @@ mod remote {
             authority: ObservationAuthority,
             completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
         ) {
+            if matches!(action, WatcherAction::Link { .. }) {
+                self.remote.linked.store(true, Ordering::Release);
+            }
             crate::util::MutexExt::lock_or_recover(&*self.observations).insert(
                 id,
                 ObservationEntry {
@@ -507,6 +565,7 @@ mod remote {
                         authority: Some(authority),
                         completion,
                         peer_ref: 0,
+                        grant: None,
                     },
                     target: ObservationTarget::Remote(target),
                     action,
@@ -523,6 +582,40 @@ mod remote {
         ) -> bool {
             let entries = crate::util::MutexExt::lock_or_recover(&*self.observations);
             self.reciprocal_matches(&entries, payload, publication)
+        }
+
+        /// Remember how `actor`'s cross-node links ended.
+        pub(super) fn remember_link_ends(&self, actor: u64, end: TerminalMonitorReason) {
+            if !self.remote.linked.load(Ordering::Acquire) {
+                return;
+            }
+            let entries = crate::util::MutexExt::lock_or_recover(&*self.observations);
+            for (&id, entry) in entries.iter() {
+                if entry.action.belongs_to(actor) {
+                    self.remote.remember_ended_link(id, entry, end);
+                }
+            }
+        }
+
+        /// How this end of the link that `payload` registers again ended, if it
+        /// did. The peer proves its link with the same facts as for a live one.
+        pub(crate) fn ended_link(
+            &self,
+            payload: &crate::envelope::LinkReqPayload,
+        ) -> Option<RemoteTerminal> {
+            crate::util::MutexExt::lock_or_recover(&self.remote.ended_links)
+                .iter()
+                .find(|link| {
+                    link.id == payload.reciprocal_ref
+                        && link.policy_tag == payload.policy_tag
+                        && link.peer == payload.linker
+                        && link.authority.grant == payload.grant_id
+                        && link.authority.watcher == payload.target
+                })
+                .map(|link| RemoteTerminal {
+                    reason: link.end,
+                    close_fault: None,
+                })
         }
 
         /// A held publication of the same peer session also matches: the peer
@@ -558,6 +651,19 @@ mod remote {
         pub(crate) fn observation_check(&self, id: u64) -> impl Fn() -> bool + Send + 'static {
             let observations = Arc::clone(&self.observations);
             move || crate::util::MutexExt::lock_or_recover(&*observations).contains_key(&id)
+        }
+
+        /// Keep the grant an observation was made under for as long as it lasts.
+        pub(crate) fn hold_grant(
+            &self,
+            id: u64,
+            grant: Option<crate::hew_node::lookup::GrantHold>,
+        ) {
+            if let Some(entry) =
+                crate::util::MutexExt::lock_or_recover(&*self.observations).get_mut(&id)
+            {
+                entry.remote.grant = grant;
+            }
         }
 
         /// Record the peer's observation id for the other end of a link.
@@ -687,13 +793,22 @@ mod remote {
                     .flatten()
                 })
                 .collect();
+            let mut grants = Vec::new();
             for (id, _) in &selected {
-                entries.remove(id);
+                if let Some(mut entry) = entries.remove(id) {
+                    grants.extend(entry.remote.grant.take());
+                    // To the peer an unlinked end is one that ended cleanly.
+                    self.remote
+                        .remember_ended_link(*id, &entry, TerminalMonitorReason::stopped());
+                }
             }
             crate::link::cancel_remote_exits(actor, target);
             drop(entries);
             for (id, authority) in &selected {
                 self.remove_reciprocal_target(actor, target, *id, authority.publication);
+            }
+            for grant in grants {
+                grant.release();
             }
             selected
         }
@@ -2052,6 +2167,9 @@ pub extern "C" fn hew_actor_demonitor(ref_id: u64) {
         #[cfg(not(target_arch = "wasm32"))]
         ObservationTarget::Remote(target) => {
             remote::demonitor_observation(&entry, ref_id, target);
+            if let Some(grant) = entry.remote.grant {
+                grant.release();
+            }
         }
     }
 }
@@ -2092,6 +2210,9 @@ pub(crate) fn notify_monitors_on_end(
             crate::platform::host_io::take_remote_watchers_for_actor(&state, actor_id);
         (monitors, remote_watchers)
     });
+
+    #[cfg(not(target_arch = "wasm32"))]
+    state.remember_link_ends(actor_id, reason);
 
     let claimed: Vec<_> = {
         let mut observations = state
@@ -3470,6 +3591,56 @@ mod tests {
         assert!(state.take_monitor_downs_for_owner(node, 1, 10).is_empty());
         assert_eq!(state.take_monitor_downs_for_owner(node, 1, 20).len(), 1);
         assert_eq!(state.take_monitor_downs_for_owner(node, 2, 30).len(), 1);
+    }
+
+    /// A peer that registers its end of a link again learns how this end went,
+    /// and only when it names the link it had.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_ended_link_answers_the_peer_that_held_it() {
+        let state = MonitorState::new();
+        let peer = remote_location(9, 5, 1);
+        let mut request = crate::envelope::LinkReqPayload {
+            grant_id: 6,
+            reciprocal_ref: 0,
+            linker: peer,
+            ref_id: 70,
+            target: remote_location(8, 99, 1),
+            policy_tag: 3,
+            reciprocate: 0,
+            setup_id: 1,
+        };
+        for (id, actor) in [(41, 98), (42, 99)] {
+            state.insert_admitted_observation(
+                id,
+                peer,
+                WatcherAction::Link {
+                    local_actor_id: actor,
+                    policy_tag: 3,
+                },
+                ObservationAuthority {
+                    grant: 6,
+                    publication: 10,
+                    watcher: request.target,
+                },
+                None,
+            );
+        }
+        request.reciprocal_ref = 41;
+        assert_eq!(state.ended_link(&request), None);
+        let crash =
+            TerminalMonitorReason::new(crate::internal::types::ActorEndReason::Crashed, 212);
+        state.remember_link_ends(98, crash);
+        state.remove_imported_links(99, peer);
+        let end = |request: &_| state.ended_link(request).map(|end| end.reason);
+        assert_eq!(end(&request), Some(crash));
+        request.reciprocal_ref = 42;
+        assert_eq!(end(&request), Some(TerminalMonitorReason::stopped()));
+        request.linker = remote_location(7, 5, 1);
+        assert_eq!(end(&request), None);
+        request.linker = peer;
+        request.grant_id = 7;
+        assert_eq!(end(&request), None);
     }
 
     /// A new session of the peer ends every held publication of its earlier

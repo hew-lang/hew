@@ -2799,9 +2799,7 @@ fn main() {
 }
 ```
 
-This needs the actor runtime, which a program has when it uses actors, tasks or
-library calls that wait, such as `io.read_line`. A program that only computes,
-sleeps and prints ends at once on Ctrl-C, and its `defer`s do not run.
+A program without actors stops the same way, so its `defer`s run too.
 
 When a handler calls `shutdown()` instead, `main` finishes what it is waiting
 for and ends the same way at the next new work it starts.
@@ -4299,7 +4297,29 @@ fn main() {
 } // Bob
 ```
 
-Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type. A type whose own `impl Type { ... }` declares the trait's methods with its signatures satisfies the bound too, but only `impl Trait for Type` states the intent, inherits default methods, and works for a trait with associated types, generic methods or no required method.
+Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type.
+
+A type meets a trait only through that impl. When the type already has the method, leave the body empty and the impl uses it:
+
+```hew
+trait Labelled {
+    fn label(self) -> string;
+}
+
+type Card { title: string; }
+
+impl Card {
+    fn label(self) -> string { self.title }
+}
+
+impl Labelled for Card {}
+
+fn show<T: Labelled>(item: T) { println(item.label()); }
+
+fn main() { show(Card { title: "Ace" }); } // Ace
+```
+
+Write a method in the impl when the type has none by that name or you want a different one there. The type's own method also wins over a trait's default body.
 
 ### Arithmetic traits (experimental)
 
@@ -7527,8 +7547,9 @@ runs again.
 
 Each recipient may hold 64 remote grants by default. Set
 `HEW_NODE_GRANT_LIMIT` before startup to change that limit (maximum 255 of
-256 slots). On `LookupError.AtCapacity`, release unneeded handles or retry
-when capacity becomes available. A recipient that shuts down frees its grants
+256 slots). A monitor or link keeps the grant of the handle it was made
+through, even after that handle is gone. On `LookupError.AtCapacity`, release
+unneeded handles, monitors and links, or retry when capacity becomes available. A recipient that shuts down frees its grants
 at once. One that crashes or loses its network frees them when the cluster
 forgets it, 30 seconds after declaring it dead by default; if it returns later,
 it must look its actors up again. Excluded callers receive only

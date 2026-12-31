@@ -1,0 +1,93 @@
+import std.fs;
+import std.stream;
+
+fn split_chunks(payload: bytes, width: i64, interleave_empty: bool) -> Vec<string> {
+    let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(256).expect("pipe");
+    var pos = 0;
+    while pos < payload.len() {
+        let next = if pos + width < payload.len() { pos + width } else { payload.len() };
+        output.send(payload[pos..next]).expect("send chunk");
+        if interleave_empty {
+            output.send(bytes.new()).expect("send empty");
+        }
+        pos = next;
+    }
+    output.finish();
+    var out: Vec<string> = [];
+    for line in input.lines() {
+        out.push(line);
+    }
+    output.close();
+    out
+}
+
+fn transport(chunks: Vec<bytes>) -> Stream<Result<bytes, fs.IoError>> {
+    let (output, input): (Sink<Result<bytes, fs.IoError>>, Stream<Result<bytes, fs.IoError>>) = stream.pipe(16).expect("pipe");
+    for chunk in chunks {
+        output.send(.Ok(chunk)).expect("send transport chunk");
+    }
+    output.finish();
+    output.close();
+    input
+}
+
+fn main() {
+    // Mixed CRLF, LF, empty lines, bare CR, multi-byte UTF-8, and an
+    // unterminated final line must decode identically for every chunk split.
+    let payload = "alpha\r\n\nbeta\n\r\n雪道\r\nmid\rcr\r\r\n🌍\nlast_no_nl".to_bytes();
+    let expected = [
+        "alpha",
+        "",
+        "beta",
+        "",
+        "雪道",
+        "mid\rcr\r",
+        "🌍",
+        "last_no_nl",
+    ];
+    for width in [1, 2, 3, 4, 5, 7, 13, 64, 256] {
+        assert(split_chunks(payload, width, false) == expected);
+    }
+    assert(split_chunks(payload, 3, true) == expected);
+
+    // Edge inputs: empty, single terminators, consecutive empty lines, trailing newline.
+    let empty: Vec<string> = [];
+    assert(split_chunks(b"", 4, false) == empty);
+    assert(split_chunks(b"\n", 1, false) == [""]);
+    assert(split_chunks(b"\r\n", 1, false) == [""]);
+    assert(split_chunks(b"\n\n", 2, false) == ["", ""]);
+    assert(split_chunks(b"\r\n\r\n", 1, false) == ["", ""]);
+    assert(split_chunks(b"one\ntwo\n", 3, false) == ["one", "two"]);
+    assert(split_chunks(b"solo", 2, false) == ["solo"]);
+
+    // Non-zero read offset before invalid UTF-8 on transport_lines yields the
+    // valid prefix lines, then one InvalidUtf8 error and ends.
+    var seen: Vec<string> = [];
+    var invalid_count = 0;
+    for item in transport([b"ok1\r\nok2\n\xc3\x28\nok3\n"]).lines() {
+        match item {
+            .Ok(line) => seen.push(line),
+            .Err(.InvalidUtf8(_)) => {
+                invalid_count += 1;
+            }
+            .Err(_) => panic("unexpected io error"),
+        }
+    }
+    assert(seen == ["ok1", "ok2"]);
+    assert(invalid_count == 1);
+
+    // Oversized 1 MiB line starting at a non-zero read offset inside a chunk.
+    let limit = 1024 * 1024;
+    let big = "a".repeat(limit);
+    let combined = ("lead\n" + big + "\r\nnext\n").to_bytes();
+    let (out2, in2): (Sink<bytes>, Stream<bytes>) = stream.pipe(4).expect("pipe2");
+    out2.send(combined).expect("send combined");
+    out2.finish();
+    var lens: Vec<i64> = [];
+    for line in in2.lines() {
+        lens.push(line.len());
+    }
+    out2.close();
+    assert(lens == [4, limit, 4]);
+    println("line buffer ok");
+}

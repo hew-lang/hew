@@ -147,13 +147,14 @@ fn main() { assert(echo(Fixed {}) == "BOUND"); }
 }
 
 #[test]
-fn structural_trait_calls_retain_the_exact_filler_witness() {
+fn an_empty_impl_calls_the_own_method_of_its_exact_type() {
     let (hir, checked) = checked_hir(
         r"trait Ready { fn ready(self) -> i64; }
-trait Other { fn ready(self) -> i64; }
 type Wrap<T> { value: T; }
-impl Other for Wrap<i64> { fn ready(self) -> i64 { 42 } }
-impl Other for Wrap<bool> { fn ready(self) -> i64 { 9 } }
+impl Wrap<i64> { fn ready(self) -> i64 { 42 } }
+impl Wrap<bool> { fn ready(self) -> i64 { 9 } }
+impl Ready for Wrap<i64> {}
+impl Ready for Wrap<bool> {}
 fn ready<R: Ready>(value: R) -> i64 { value.ready() }
 fn main() -> i64 { ready(Wrap { value: 7 }) + ready(Wrap { value: true }) }
 ",

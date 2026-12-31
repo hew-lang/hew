@@ -36,9 +36,12 @@ pub(super) fn impl_method_symbol_collisions(
             .and_then(|signature| signature.impl_method.as_ref());
         // An impl outside the receiver's package has its own module in the
         // path, but its linker spelling still starts with the receiver.
-        let receiver = origin
-            .and_then(|origin| origin.receiver)
-            .map_or(receiver, |declaration| defs.path(declaration));
+        let receiver = origin.and_then(|origin| origin.receiver).map_or_else(
+            // A type without a declaration, such as `string`, has the same
+            // linker spelling in the prelude as in a program.
+            || receiver.strip_prefix("std.builtins.").unwrap_or(receiver),
+            |declaration| defs.path(declaration),
+        );
         // Only a concrete specialization with receiver arguments mangles the
         // owner. A generic impl and a monomorphic impl for Boxed both use Boxed.
         let concrete_receiver = origin

@@ -685,6 +685,7 @@ impl Checker {
             || !matches!(
                 self.select_method(receiver, name),
                 super::dispatch_table::MethodSelection::Missing
+                    | super::dispatch_table::MethodSelection::Hidden(_)
             )
     }
 

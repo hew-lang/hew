@@ -57,8 +57,8 @@ fn main() -> i64 {
     }
     println(replaced);
     var iter = "Aé中🙂".iter();
-    iter.front = 1;
-    iter.back = 3;
+    println(iter.next() ?? 'X');
+    println(iter.next_back() ?? 'X');
     println(iter.next_back() ?? 'X');
     println(iter.next() ?? 'X');
     0

@@ -771,6 +771,7 @@ impl RuntimeCallFamily {
             | F::StructuralFormat
             | F::StringFind
             | F::StringCursorStep
+            | F::StringCursorStepBack
             | F::StringIndex
             | F::StringLen
             | F::StringRepeat

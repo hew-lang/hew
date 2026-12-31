@@ -954,6 +954,14 @@ impl Checker {
     ) -> bool {
         use crate::check::dispatch_table::MethodSelection;
         let settled = self.normalize_preserving_aliases(receiver_ty);
+        if required_trait.is_none()
+            && matches!(
+                self.select_method(&settled, method),
+                MethodSelection::Hidden(_)
+            )
+        {
+            return true;
+        }
         let site = method_span.unwrap_or(span);
         let probe = |checker: &mut Self| {
             let errors = checker.errors.len();
@@ -1052,7 +1060,8 @@ impl Checker {
             }
             MethodSelection::Ambiguous(methods) => methods,
             MethodSelection::Unique(MethodOwner::Inherent, ..)
-            | MethodSelection::AmbiguousExtensions(_) => Vec::new(),
+            | MethodSelection::AmbiguousExtensions(_)
+            | MethodSelection::Hidden(_) => Vec::new(),
             MethodSelection::Missing => {
                 match self.select_primitive_trait_method(receiver, method, None) {
                     Ok(Some((trait_id, signature, _))) => signature
@@ -1095,6 +1104,18 @@ impl Checker {
         // replaces the receiver that the impl lookups below see.
         let impl_receiver = target.clone().unwrap_or_else(|| receiver_ty.clone());
         let resolved = target.unwrap_or(resolved);
+        // A built-in type's private methods are not part of its surface, so a
+        // call reports them as missing below.
+        if required_trait.is_none() && Self::canonical_primitive_or_builtin_key(&resolved).is_none()
+        {
+            if let crate::check::dispatch_table::MethodSelection::Hidden(id) =
+                self.select_method(&resolved, method)
+            {
+                self.synthesize_call_arguments(args);
+                self.check_declaration_visible(id, span);
+                return Ty::Error;
+            }
+        }
         if required_trait.is_some() && Self::canonical_primitive_or_builtin_key(&resolved).is_some()
         {
             if let Some(result) = self.dispatch_primitive_trait_with_types(

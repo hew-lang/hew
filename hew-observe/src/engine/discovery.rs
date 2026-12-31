@@ -53,7 +53,7 @@ pub fn discovery_dir() -> Option<PathBuf> {
 
     candidate_dirs(uid)
         .into_iter()
-        .find(|candidate| candidate.is_dir() && validate_dir_ownership(candidate, uid))
+        .find(|candidate| validate_dir_ownership(candidate, uid))
 }
 
 /// Scan for all live profilers in the discovery directory.
@@ -180,9 +180,13 @@ fn candidate_dirs(uid: u32) -> Vec<PathBuf> {
 fn validate_dir_ownership(dir: &Path, expected_uid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    let Ok(meta) = fs::metadata(dir) else {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
         return false;
     };
+
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
 
     if meta.uid() != expected_uid {
         return false;
@@ -430,5 +434,26 @@ mod tests {
             other_sock.exists(),
             "socket belonging to a different PID must never be unlinked"
         );
+    }
+
+    #[test]
+    fn validate_dir_ownership_rejects_symlinks_and_non_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_dir = tmp.path().join("real");
+        fs::create_dir(&real_dir).unwrap();
+        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // SAFETY: getuid() has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        assert!(validate_dir_ownership(&real_dir, uid));
+
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real_dir, &link).unwrap();
+        assert!(!validate_dir_ownership(&link, uid));
+
+        let file = tmp.path().join("regular");
+        fs::write(&file, b"").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!validate_dir_ownership(&file, uid));
     }
 }

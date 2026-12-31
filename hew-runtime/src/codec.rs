@@ -393,19 +393,26 @@ pub(crate) unsafe fn finish_wire(s: *mut c_void) -> Option<Vec<u8>> {
 pub unsafe extern "C" fn hew_ser_finish_raw(s: *mut c_void, out_len: *mut usize) -> *mut u8 {
     // SAFETY: the actor encoder transfers its sole handle here.
     let Some(document) = (unsafe { finish_wire(s) }) else {
-        // SAFETY: the caller provides a writable length.
-        unsafe { out_len.write(0) };
+        if !out_len.is_null() {
+            // SAFETY: the caller provides a writable length.
+            unsafe { out_len.write(0) };
+        }
         return core::ptr::null_mut();
     };
     let buffer = crate::mem::buf_try_alloc(document.len()).cast::<u8>();
-    assert!(
-        !buffer.is_null(),
-        "hew codec: out of memory for an encoded payload"
-    );
+    if buffer.is_null() {
+        if !out_len.is_null() {
+            // SAFETY: the caller provides a writable length.
+            unsafe { out_len.write(0) };
+        }
+        return core::ptr::null_mut();
+    }
     // SAFETY: the buffer has room for the document; `out_len` is writable.
     unsafe {
         core::ptr::copy_nonoverlapping(document.as_ptr(), buffer, document.len());
-        out_len.write(document.len());
+        if !out_len.is_null() {
+            out_len.write(document.len());
+        }
     }
     buffer
 }

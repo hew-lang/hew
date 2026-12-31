@@ -26,20 +26,6 @@ use support::{describe_output, hew_binary, repo_root, require_codegen};
 fn arith_program_emits_wasm() {
     require_codegen();
 
-    // wasm-ld is needed to link the .wasm; skip the test if it's not available.
-    let wasm_ld_available = Command::new("wasm-ld")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-        || Command::new("rust-lld")
-            .args(["--version"])
-            .output()
-            .is_ok_and(|o| o.status.success());
-    if !wasm_ld_available {
-        eprintln!("skip: wasm-ld / rust-lld not available");
-        return;
-    }
-
     let fixture = repo_root().join("tests/vertical-slice/accept/01-arith.hew");
     assert!(fixture.exists(), "fixture not found: {}", fixture.display());
 

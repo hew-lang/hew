@@ -6533,7 +6533,6 @@ mod tests {
         );
 
         let actor = HewActor {
-            sched_link_next: AtomicPtr::new(ptr::null_mut()),
             id: 42,
             state: ptr::null_mut(),
             state_size: 0,
@@ -8849,7 +8848,6 @@ mod tests {
         );
 
         let actor = HewActor {
-            sched_link_next: AtomicPtr::new(ptr::null_mut()),
             id: 7,
             state: ptr::null_mut(),
             state_size: 0,

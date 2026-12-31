@@ -1,493 +1,258 @@
-//! Lock-free MPSC (Multiple Producer, Single Consumer) queue.
+//! Lock-free MPSC queue: the user and system queues of every mailbox.
 //!
-//! This is an intrusive Vyukov-style MPSC queue. Multiple threads can push
-//! concurrently (lock-free via atomic exchange), while a single consumer pops
-//! (wait-free in the common case).
-//!
-//! The queue uses a stub sentinel node to avoid null-pointer edge cases.
-//! When the consumer drains the last real node, the stub is re-injected so
-//! the tail always has a successor to advance to.
-//!
-//! # Memory ordering
-//!
-//! - **push**: `AcqRel` on exchange (makes node data visible to consumer),
-//!   `Release` on linking `prev.next`.
-//! - **pop**: `Acquire` on loading `next` (sees producer's writes).
+//! An intrusive Vyukov queue. Producers push with one atomic exchange, and a
+//! single consumer pops. `proofs/runtime_protocols` checks this source under
+//! every interleaving of a small model.
 
+use std::cell::UnsafeCell;
 use std::ptr;
 use std::sync::atomic::Ordering;
 
-use crate::runtime_sync::AtomicPtr;
+use crate::runtime_sync::{spin_loop, AtomicPtr};
 
-/// Intrusive MPSC node.
-///
-/// Embed this as the first field of your message struct so that a
-/// `*mut MpscNode` can be cast to `*mut YourMessage`.
-#[repr(C)]
-#[derive(Debug)]
-pub struct MpscNode {
-    /// Pointer to the next node in the queue.
-    pub next: AtomicPtr<MpscNode>,
-}
-
-impl MpscNode {
-    /// Creates a new node with `next` set to null.
-    #[must_use]
-    #[cfg(not(hew_protocol_host))]
-    pub const fn new() -> Self {
-        Self {
-            next: AtomicPtr::new(ptr::null_mut()),
-        }
-    }
-
-    #[cfg(hew_protocol_host)]
-    pub fn new() -> Self {
-        Self {
-            next: AtomicPtr::new(ptr::null_mut()),
-        }
-    }
-}
-
-impl Default for MpscNode {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Result of a [`MpscQueue::pop`] operation.
-#[derive(Debug, PartialEq, Eq)]
-pub enum PopResult {
-    /// Successfully dequeued a node.
-    Success(*mut MpscNode),
-    /// Queue is empty.
-    Empty,
-    /// A push is in-flight (producer has exchanged head but not yet linked
-    /// `prev.next`). The caller should retry shortly.
-    Inconsistent,
-}
-
-/// Vyukov-style lock-free MPSC queue.
-///
-/// Only the consumer thread may call [`pop`](MpscQueue::pop) or
-/// [`flush`](MpscQueue::flush). Any thread may call
-/// [`push`](MpscQueue::push).
+/// A node that a [`MpscQueue`] links through.
 ///
 /// # Safety
 ///
-/// This queue stores raw pointers. The caller is responsible for ensuring
-/// that pushed nodes remain valid until they are popped.
-pub struct MpscQueue {
-    /// Producers push here via atomic exchange.
-    head: AtomicPtr<MpscNode>,
-    /// Consumer pops from here. Only accessed by the consumer thread.
-    tail: *mut MpscNode,
-    /// Heap-allocated sentinel node. Must be on the heap so that pointers
-    /// to it remain stable when the `MpscQueue` itself is moved.
-    stub: *mut MpscNode,
+/// The type starts with an `AtomicPtr<Self>`, its link to the next node.
+pub(crate) unsafe trait Linked: Sized {
+    /// Runs between a producer's exchange and its link, where a consumer finds
+    /// the queue inconsistent.
+    #[cfg(test)]
+    fn swapped<const GAP: usize>(_queue: &MpscQueue<Self, GAP>, _node: *mut Self) {}
 }
 
-impl std::fmt::Debug for MpscQueue {
+/// The link at the start of `node`, which may be a queue's stub.
+fn link<T: Linked>(node: *mut T) -> *const AtomicPtr<T> {
+    node.cast_const().cast()
+}
+
+/// Lock-free MPSC queue using a stable-stub Vyukov-style algorithm.
+///
+/// Multiple producers enqueue via an atomic swap on `head`. A single
+/// consumer dequeues from `tail`. The stub is part of the queue, so it stays
+/// live for as long as any producer or consumer can reach the queue.
+///
+/// `GAP` bytes separate the end producers write from the end the consumer
+/// writes. The type has no cache line alignment of its own, which would round
+/// up the size of every mailbox.
+#[repr(C)]
+pub(crate) struct MpscQueue<T, const GAP: usize> {
+    head: AtomicPtr<T>,
+    /// The link of a node that is never a message. A producer writes it right
+    /// after `head`, so the two share a cache line.
+    stub: AtomicPtr<T>,
+    _gap: [u8; GAP],
+    tail: UnsafeCell<*mut T>,
+}
+
+impl<T: Linked, const GAP: usize> std::fmt::Debug for MpscQueue<T, GAP> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // SAFETY: Debug output only snapshots the consumer tail pointer; the
+        // queue itself remains responsible for single-consumer access.
+        let tail = unsafe { *self.tail.get() };
         f.debug_struct("MpscQueue")
             .field("head", &self.head.load(Ordering::Relaxed))
-            .field("tail", &self.tail)
-            .field("stub", &self.stub)
-            .finish()
+            .field("tail", &tail)
+            .field("stub", &self.stub_ptr())
+            .finish_non_exhaustive()
     }
 }
 
-impl Drop for MpscQueue {
-    fn drop(&mut self) {
-        // SAFETY: `self.stub` was allocated via `Box::into_raw` in `new()`.
-        unsafe {
-            drop(Box::from_raw(self.stub)); // ALLOCATOR-PAIRING: GlobalAlloc
-        }
-    }
+// SAFETY: Producers only touch the atomic `head` plus their own node's `next`.
+// The single consumer owns `tail` through the queue's API contract.
+unsafe impl<T: Linked, const GAP: usize> Sync for MpscQueue<T, GAP> {}
+// SAFETY: The queue may move between threads; ownership invariants are the same
+// as for `Sync`.
+unsafe impl<T: Linked, const GAP: usize> Send for MpscQueue<T, GAP> {}
+
+#[derive(Debug)]
+pub(crate) enum TryDequeueResult<T> {
+    Node(*mut T),
+    Empty,
+    Inconsistent,
 }
 
-impl MpscQueue {
-    /// Creates a new empty MPSC queue.
-    ///
-    /// The stub sentinel is heap-allocated so that pointers remain stable.
-    #[must_use]
-    pub fn new() -> Self {
-        let stub = Box::into_raw(Box::new(MpscNode::new())); // ALLOCATOR-PAIRING: GlobalAlloc
+impl<T: Linked, const GAP: usize> MpscQueue<T, GAP> {
+    /// A queue that has no address yet. [`Self::bind`] must run at its final
+    /// address before any other use.
+    pub(crate) fn unbound() -> Self {
         Self {
-            head: AtomicPtr::new(stub),
-            tail: stub,
-            stub,
+            head: AtomicPtr::new(ptr::null_mut()),
+            stub: AtomicPtr::new(ptr::null_mut()),
+            _gap: [0; GAP],
+            tail: UnsafeCell::new(ptr::null_mut()),
         }
     }
 
-    /// Returns a raw pointer to the stub sentinel.
-    fn stub_ptr(&self) -> *mut MpscNode {
-        self.stub
-    }
-
-    /// Pushes a node onto the queue.
-    ///
-    /// This is lock-free and may be called from any thread.
+    /// Make the queue empty: both ends name its own stub.
     ///
     /// # Safety
     ///
-    /// `node` must point to a valid, properly aligned `MpscNode` that will
-    /// remain live until it is popped.
-    pub unsafe fn push(&self, node: *mut MpscNode) {
-        // SAFETY: Caller guarantees `node` is valid.
-        unsafe {
-            (*node).next.store(ptr::null_mut(), Ordering::Relaxed);
-        }
+    /// No other thread may use the queue yet, and it must not move afterwards.
+    pub(crate) unsafe fn bind(&self) {
+        let stub = self.stub_ptr();
+        self.head.store(stub, Ordering::Relaxed);
+        // SAFETY: the caller has exclusive access.
+        unsafe { *self.tail.get() = stub };
+    }
 
-        // Atomically swap head to our node. AcqRel ensures:
-        //  - Release: node data visible to consumer
-        //  - Acquire: we see previous head for linking
+    /// The stub as a node pointer. Only its `next` exists: the queue links
+    /// through it and never hands it to a consumer.
+    #[inline]
+    pub(crate) fn stub_ptr(&self) -> *mut T {
+        (&raw const self.stub).cast_mut().cast()
+    }
+
+    /// Build the [`TryDequeueResult::Node`] handed back to the single consumer.
+    ///
+    /// Every success return routes through here so the stub-escape invariant
+    /// has exactly one statement instead of one per exit. The consumer
+    /// re-injects the stable stub on each drain-to-empty and must always step
+    /// over it: the caller frees what it receives, while producers hold a live
+    /// pointer to the stub for the queue's whole lifetime, so handing it out
+    /// would leave them linking through freed memory.
+    ///
+    /// `debug_assert!` rather than a release check — this is the per-message
+    /// dequeue hot path, and the algorithm already keeps the invariant by
+    /// construction (a stub tail is stepped over before any pop, and the single
+    /// consumer is the only party that re-enqueues it). The assertion exists to
+    /// catch a future edit to that algorithm, not a condition reachable today.
+    #[inline]
+    fn consumer_success(&self, node: *mut T) -> TryDequeueResult<T> {
+        debug_assert!(
+            node != self.stub_ptr(),
+            "MPSC stable stub escaped to the consumer; freeing it would leave producers linking through freed memory"
+        );
+        TryDequeueResult::Node(node)
+    }
+
+    /// Enqueue a node. Safe for concurrent producers.
+    ///
+    /// # Safety
+    ///
+    /// `node` must be valid, exclusively owned and in no queue.
+    pub(crate) unsafe fn enqueue(&self, node: *mut T) {
+        // SAFETY: `node` is valid and exclusively owned.
+        unsafe { (*link(node)).store(ptr::null_mut(), Ordering::Relaxed) };
+
         let prev = self.head.swap(node, Ordering::AcqRel);
-
-        // Link previous head to this node. Release pairs with consumer's
-        // Acquire load of `next`.
-        // SAFETY: `prev` was either the stub or a previously pushed valid node.
+        #[cfg(test)]
+        T::swapped(self, node);
+        // SAFETY: `prev` is either the stable stub or a previously-enqueued
+        // live node. Linking with Release publishes `node` to the consumer.
         unsafe {
-            (*prev).next.store(node, Ordering::Release);
+            (*link(prev)).store(node, Ordering::Release);
         }
     }
 
-    /// Pops a node from the queue (consumer only).
-    ///
-    /// # Safety
-    ///
-    /// Must only be called from the single consumer thread.
-    pub unsafe fn pop(&mut self) -> PopResult {
-        let tail = self.tail;
-        // SAFETY: `tail` is always a valid pointer (stub or a pushed node).
-        let next = unsafe { (*tail).next.load(Ordering::Acquire) };
-
+    /// Single-consumer dequeue step. Returns [`TryDequeueResult::Inconsistent`]
+    /// when a producer has exchanged `head` but not yet linked `prev.next`.
+    pub(crate) unsafe fn try_dequeue_once(&self) -> TryDequeueResult<T> {
+        // SAFETY: Single-consumer invariant grants exclusive access to `tail`.
+        let mut tail = unsafe { *self.tail.get() };
+        // SAFETY: `tail` is always the stub or a live queued node.
+        let mut next = unsafe { (*link(tail)).load(Ordering::Acquire) };
         let stub = self.stub_ptr();
 
-        // Skip past the stub sentinel.
         if tail == stub {
             if next.is_null() {
-                return PopResult::Empty;
+                if self.head.load(Ordering::Acquire) != stub {
+                    return TryDequeueResult::Inconsistent;
+                }
+                return TryDequeueResult::Empty;
             }
-            self.tail = next;
-            // SAFETY: `next` was loaded from stub.next and is a valid node.
-            return unsafe { self.pop_inner(next) };
+            // SAFETY: `next` is the first real node after the stable stub.
+            unsafe { *self.tail.get() = next };
+            tail = next;
+            // SAFETY: as above, the new tail is a live queued node.
+            next = unsafe { (*link(tail)).load(Ordering::Acquire) };
         }
 
         if !next.is_null() {
-            // Common case: tail has a successor, return tail.
-            self.tail = next;
-            return PopResult::Success(tail);
-        }
-
-        // tail.next is null. Check if a push is in-flight.
-        let head = self.head.load(Ordering::Acquire);
-        if tail != head {
-            // A producer has exchanged head but hasn't linked prev.next yet.
-            return PopResult::Inconsistent;
-        }
-
-        // tail == head: last real node. Re-inject stub as sentinel.
-        // SAFETY: stub is heap-allocated and always valid.
-        unsafe {
-            self.push(stub);
-        }
-
-        // SAFETY: tail is valid (same pointer we checked above).
-        let next = unsafe { (*tail).next.load(Ordering::Acquire) };
-        if !next.is_null() {
-            self.tail = next;
-            return PopResult::Success(tail);
-        }
-
-        // The push of stub hasn't completed linking yet.
-        PopResult::Inconsistent
-    }
-
-    /// Inner helper: after advancing past stub, retry the pop logic on the
-    /// new tail node.
-    unsafe fn pop_inner(&mut self, tail: *mut MpscNode) -> PopResult {
-        // SAFETY: `tail` is a valid node that was the stub's successor.
-        let next = unsafe { (*tail).next.load(Ordering::Acquire) };
-
-        if !next.is_null() {
-            self.tail = next;
-            return PopResult::Success(tail);
+            // SAFETY: advance consumer tail to the successor before returning
+            // the current tail node to the caller for freeing.
+            unsafe { *self.tail.get() = next };
+            return self.consumer_success(tail);
         }
 
         let head = self.head.load(Ordering::Acquire);
         if tail != head {
-            return PopResult::Inconsistent;
+            return TryDequeueResult::Inconsistent;
         }
 
-        let stub = self.stub_ptr();
-        // SAFETY: stub is heap-allocated and always valid.
-        unsafe {
-            self.push(stub);
-        }
-
-        // SAFETY: tail is still valid.
-        let next = unsafe { (*tail).next.load(Ordering::Acquire) };
+        // Queue holds a single real node. Re-inject the stable stub so the
+        // consumer can pop the last node without ever freeing the stub
+        // seen by producers.
+        // SAFETY: the stable stub stays live for the queue lifetime and may be
+        // re-enqueued by the single consumer.
+        unsafe { self.enqueue(stub) };
+        // SAFETY: `tail` is still live here; either stub linking completed or
+        // we observe an in-flight producer and retry.
+        let next = unsafe { (*link(tail)).load(Ordering::Acquire) };
         if !next.is_null() {
-            self.tail = next;
-            return PopResult::Success(tail);
+            // SAFETY: `next` is the successor just observed from the current
+            // consumer tail, so updating the tail preserves the invariant.
+            unsafe { *self.tail.get() = next };
+            return self.consumer_success(tail);
         }
 
-        PopResult::Inconsistent
+        TryDequeueResult::Inconsistent
     }
 
-    /// Drains up to `max_count` nodes into a `Vec`.
-    ///
-    /// Stops on `Empty` or `Inconsistent`. Returns the popped nodes.
+    /// Whether the node that the next dequeue returns is linked. False may
+    /// also mean that its producer is still linking it.
     ///
     /// # Safety
     ///
-    /// Must only be called from the single consumer thread.
-    pub unsafe fn flush(&mut self, max_count: usize) -> Vec<*mut MpscNode> {
-        let mut result = Vec::new();
-        for _ in 0..max_count {
-            // SAFETY: caller guarantees single-consumer access.
-            match unsafe { self.pop() } {
-                PopResult::Success(node) => result.push(node),
-                PopResult::Empty | PopResult::Inconsistent => break,
-            }
+    /// Only one thread may call this at a time (single-consumer invariant).
+    pub(crate) unsafe fn has_front(&self) -> bool {
+        // SAFETY: the single consumer has exclusive access to `tail`, which is
+        // the stub or a live queued node.
+        unsafe {
+            let tail = *self.tail.get();
+            tail != self.stub_ptr() || !(*link(tail)).load(Ordering::Acquire).is_null()
         }
-        result
     }
 
-    /// Returns `true` if the queue appears empty.
+    /// Try to dequeue a node. **Single-consumer only.**
     ///
-    /// This is approximate — a concurrent push may cause a false negative.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        let stub = self.stub_ptr();
-        let tail = self.tail;
-        if tail != stub {
-            return false;
-        }
-        // SAFETY: tail (== stub) is always valid.
-        let next = unsafe { (*tail).next.load(Ordering::Acquire) };
-        next.is_null()
-    }
-}
-
-impl Default for MpscQueue {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(all(test, not(hew_protocol_host)))]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    reason = "test indices and counts are small enough to fit in i32"
-)]
-mod tests {
-    use super::*;
-
-    /// Test node wrapping an `MpscNode` with a value.
-    #[repr(C)]
-    struct TestNode {
-        link: MpscNode,
-        value: i32,
-    }
-
-    impl TestNode {
-        fn new_boxed(value: i32) -> *mut Self {
-            Box::into_raw(Box::new(Self {
-                // ALLOCATOR-PAIRING: GlobalAlloc
-                link: MpscNode::new(),
-                value,
-            }))
-        }
-
-        unsafe fn from_mpsc(ptr: *mut MpscNode) -> *mut Self {
-            ptr.cast::<Self>()
-        }
-    }
-
-    #[test]
-    fn new_queue_is_empty() {
-        let q = MpscQueue::new();
-        assert!(q.is_empty());
-    }
-
-    #[test]
-    fn pop_empty_returns_empty() {
-        let mut q = MpscQueue::new();
-        // SAFETY: single-threaded test, we are the consumer.
-        let result = unsafe { q.pop() };
-        assert_eq!(result, PopResult::Empty);
-    }
-
-    #[test]
-    fn push_one_pop_one() {
-        let mut q = MpscQueue::new();
-        let node = TestNode::new_boxed(42);
-
-        // SAFETY: node is valid and we are single-threaded.
-        unsafe {
-            q.push(node.cast::<MpscNode>());
-        }
-        assert!(!q.is_empty());
-
-        // SAFETY: single consumer.
-        let result = unsafe { q.pop() };
-        match result {
-            PopResult::Success(ptr) => {
-                // SAFETY: we know this was our TestNode.
-                let tn = unsafe { &*TestNode::from_mpsc(ptr) };
-                assert_eq!(tn.value, 42);
-            }
-            other => panic!("expected Success, got {other:?}"),
-        }
-
-        // Now empty.
-        // SAFETY: single-threaded test, we are the consumer.
-        let result = unsafe { q.pop() };
-        assert_eq!(result, PopResult::Empty);
-
-        // SAFETY: we own the allocation.
-        unsafe {
-            drop(Box::from_raw(node)); // ALLOCATOR-PAIRING: GlobalAlloc
-        }
-    }
-
-    #[test]
-    fn fifo_ordering() {
-        let mut q = MpscQueue::new();
-        let nodes: Vec<*mut TestNode> = (0..5).map(|i| TestNode::new_boxed(i * 10)).collect();
-
-        for &node in &nodes {
-            // SAFETY: nodes are valid.
-            unsafe {
-                q.push(node.cast::<MpscNode>());
+    /// Spins briefly when a producer is mid-enqueue between `head.swap` and
+    /// `prev.next.store`, and returns [`TryDequeueResult::Inconsistent`]
+    /// instead of collapsing it to empty so draining callers can yield and
+    /// retry until the queue is genuinely [`TryDequeueResult::Empty`].
+    ///
+    /// # Safety
+    ///
+    /// Only one thread may call this at a time (single-consumer invariant).
+    pub(crate) unsafe fn try_dequeue(&self) -> TryDequeueResult<T> {
+        const SPIN_LIMIT: usize = 64;
+        for _ in 0..SPIN_LIMIT {
+            // SAFETY: try_dequeue owns the single-consumer contract for the
+            // duration of this call and delegates one dequeue step.
+            match unsafe { self.try_dequeue_once() } {
+                TryDequeueResult::Node(node) => return TryDequeueResult::Node(node),
+                TryDequeueResult::Empty => return TryDequeueResult::Empty,
+                TryDequeueResult::Inconsistent => spin_loop(),
             }
         }
-
-        for (i, _) in nodes.iter().enumerate() {
-            // SAFETY: single consumer.
-            let result = unsafe { q.pop() };
-            match result {
-                PopResult::Success(ptr) => {
-                    // SAFETY: ptr was pushed as a TestNode; cast back is valid.
-                    let tn = unsafe { &*TestNode::from_mpsc(ptr) };
-                    assert_eq!(tn.value, (i as i32) * 10);
-                }
-                other => panic!("expected Success at {i}, got {other:?}"),
-            }
-        }
-
-        for node in nodes {
-            // SAFETY: we own the allocations.
-            unsafe {
-                drop(Box::from_raw(node)); // ALLOCATOR-PAIRING: GlobalAlloc
-            }
-        }
+        TryDequeueResult::Inconsistent
     }
 
-    #[test]
-    fn interleaved_push_pop() {
-        let mut q = MpscQueue::new();
-        let n1 = TestNode::new_boxed(1);
-        let n2 = TestNode::new_boxed(2);
-        let n3 = TestNode::new_boxed(3);
-
-        // SAFETY: single-threaded.
-        unsafe {
-            q.push(n1.cast());
-            q.push(n2.cast());
-        }
-
-        // SAFETY: single-threaded test, we are the consumer.
-        let r = unsafe { q.pop() };
-        // SAFETY: ptr was pushed as a TestNode; cast back is valid.
-        assert!(matches!(r, PopResult::Success(ptr) if
-                // SAFETY: ptr was pushed as a TestNode; cast back is valid.
-                unsafe { (*TestNode::from_mpsc(ptr)).value } == 1));
-
-        // SAFETY: node is valid and we are single-threaded.
-        unsafe {
-            q.push(n3.cast());
-        }
-
-        // SAFETY: single-threaded test, we are the consumer.
-        let r = unsafe { q.pop() };
-        // SAFETY: ptr was pushed as a TestNode; cast back is valid.
-        assert!(matches!(r, PopResult::Success(ptr) if
-                // SAFETY: ptr was pushed as a TestNode; cast back is valid.
-                unsafe { (*TestNode::from_mpsc(ptr)).value } == 2));
-
-        // SAFETY: single-threaded test, we are the consumer.
-        let r = unsafe { q.pop() };
-        // SAFETY: ptr was pushed as a TestNode; cast back is valid.
-        assert!(matches!(r, PopResult::Success(ptr) if
-                // SAFETY: ptr was pushed as a TestNode; cast back is valid.
-                unsafe { (*TestNode::from_mpsc(ptr)).value } == 3));
-
-        // SAFETY: single-threaded test, we are the consumer.
-        let r = unsafe { q.pop() };
-        assert_eq!(r, PopResult::Empty);
-
-        // SAFETY: we own these.
-        unsafe {
-            drop(Box::from_raw(n1)); // ALLOCATOR-PAIRING: GlobalAlloc
-            drop(Box::from_raw(n2)); // ALLOCATOR-PAIRING: GlobalAlloc
-            drop(Box::from_raw(n3)); // ALLOCATOR-PAIRING: GlobalAlloc
-        }
-    }
-
-    #[test]
-    fn flush_drains_nodes() {
-        let mut q = MpscQueue::new();
-        let nodes: Vec<*mut TestNode> = (0..10).map(TestNode::new_boxed).collect();
-
-        for &n in &nodes {
-            // SAFETY: valid nodes.
-            unsafe {
-                q.push(n.cast());
-            }
-        }
-
-        // SAFETY: single consumer.
-        let flushed = unsafe { q.flush(100) };
-        assert_eq!(flushed.len(), 10);
-        assert!(q.is_empty());
-
-        for node in nodes {
-            // SAFETY: each node was allocated by TestNode::new_boxed (Box::into_raw).
-            unsafe {
-                drop(Box::from_raw(node)); // ALLOCATOR-PAIRING: GlobalAlloc
-            }
-        }
-    }
-
-    #[test]
-    fn stress_sequential() {
-        let mut q = MpscQueue::new();
-        let nodes: Vec<*mut TestNode> = (0..1000).map(TestNode::new_boxed).collect();
-
-        for cycle in 0..10 {
-            let start = cycle * 100;
-            for &n in &nodes[start..start + 100] {
-                // SAFETY: valid nodes.
-                unsafe {
-                    q.push(n.cast());
-                }
-            }
-
-            let mut count = 0;
-            // SAFETY: single consumer.
-            while let PopResult::Success(_) = unsafe { q.pop() } {
-                count += 1;
-            }
-            assert_eq!(count, 100);
-        }
-
-        for node in nodes {
-            // SAFETY: each node was allocated by TestNode::new_boxed (Box::into_raw).
-            unsafe {
-                drop(Box::from_raw(node)); // ALLOCATOR-PAIRING: GlobalAlloc
+    /// Dequeue one node for a terminal or teardown drain, yielding and
+    /// retrying whenever a producer is preempted between `head.swap` and
+    /// `prev.next.store`.
+    ///
+    /// # Safety
+    ///
+    /// Only one thread may call this at a time (single-consumer invariant).
+    pub(crate) unsafe fn dequeue_draining(&self) -> *mut T {
+        loop {
+            // SAFETY: caller upholds the single-consumer invariant.
+            match unsafe { self.try_dequeue() } {
+                TryDequeueResult::Node(node) => return node,
+                TryDequeueResult::Empty => return ptr::null_mut(),
+                TryDequeueResult::Inconsistent => std::thread::yield_now(),
             }
         }
     }

@@ -255,10 +255,9 @@ impl RuntimeCallFamily {
     /// True iff calling this family consumes the receiver handle (the
     /// runtime entry takes ownership; the caller MUST NOT drop the
     /// handle after the call). Mirrors `runtime_symbol_consumes_receiver`
-    /// in `hew-types/src/builtin_names.rs` for the 7-symbol set:
-    /// `hew_stream_close`, `hew_sink_close`, `hew_channel_sender_close`,
-    /// `hew_channel_receiver_close`, `hew_duplex_close`,
-    /// `hew_duplex_close_half`, plus the TLS and WebSocket active-mode
+    /// in `hew-types/src/builtin_names.rs` for `hew_stream_close`,
+    /// `hew_sink_close`, `hew_channel_sender_close` and
+    /// `hew_channel_receiver_close`, plus the TLS and WebSocket active-mode
     /// handoffs. Those are not close calls: their consume fact comes from the
     /// generated FFI contract, because the runtime becomes the stream's sole
     /// close authority.
@@ -539,8 +538,7 @@ impl RuntimeCallFamily {
     ///
     /// Source of truth: the HIR await-classifier at
     /// `hew-hir/src/lower/stmt.rs` — `is_stream_send_await`
-    /// (`c_symbol == "hew_sink_write_bytes"`) and the duplex-close
-    /// await arm (`c_symbol == "hew_duplex_close"`). The suspending
+    /// (`c_symbol == "hew_sink_write_bytes"`). The suspending
     /// channel/stream recv path rides the element-layout-witness
     /// `*_layout` symbols, which bypass `RuntimeCallFamily` entirely
     /// (HIR string-matches `hew_channel_recv_layout` /

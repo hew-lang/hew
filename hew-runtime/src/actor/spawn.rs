@@ -233,7 +233,6 @@ fn build_spawned_actor(
     init_state: *mut c_void,
 ) -> Box<HewActor> {
     Box::new(HewActor {
-        sched_link_next: AtomicPtr::new(ptr::null_mut()),
         id: identity.id,
         state: config.state,
         state_size: config.state_size,

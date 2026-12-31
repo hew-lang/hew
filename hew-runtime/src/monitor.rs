@@ -2694,7 +2694,6 @@ mod tests {
 
     fn create_test_actor(id: u64) -> HewActor {
         HewActor {
-            sched_link_next: AtomicPtr::new(std::ptr::null_mut()),
             id,
             state: std::ptr::null_mut(),
             state_size: 0,

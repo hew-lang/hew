@@ -11,6 +11,12 @@ import { Worker } from "node:worker_threads";
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const stagingRoot = resolve(sourceRoot, process.argv[2] ?? process.env.HEW_NPM_STAGE_ROOT ?? "target/npm/@hew-lang");
 
+// A tag publishes these packages. The compiler works only with the runtime
+// from the same release, so that release must have built one to test it with.
+if (process.env.GITHUB_REF_TYPE === "tag") {
+  assert.ok(process.env.HEW_TEST_RUNTIME, "a tagged release needs HEW_TEST_RUNTIME; the portable release libraries job did not succeed");
+}
+
 async function loadPackage(name, wasm = false) {
   const root = join(stagingRoot, name);
   const metadata = JSON.parse(await readFile(join(root, "package.json"), "utf8"));

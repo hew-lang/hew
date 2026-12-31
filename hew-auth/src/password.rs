@@ -98,7 +98,7 @@ impl WorkLimit {
         })?;
         if !self.permits(&params) {
             return Err(PasswordAuthError::new(
-                PasswordErrorKind::HashFailed,
+                PasswordErrorKind::InvalidCost,
                 "password hashing parameters exceed work limit",
             ));
         }
@@ -189,7 +189,7 @@ mod tests {
         let err = WorkLimit::Host
             .hash("secret", &TEST_SALT, 101)
             .expect_err("t_cost above HOST_MAX_T_COST must be rejected");
-        assert_eq!(err.kind, PasswordErrorKind::HashFailed);
+        assert_eq!(err.kind, PasswordErrorKind::InvalidCost);
         assert!(err.detail.contains("work limit"));
     }
 

@@ -2158,14 +2158,14 @@ discharge-depth = "none"
 [[ownership.contracts]]
 symbol = "hew_log_emit"
 result = "none"
-params = ["borrow", "borrow"]
+params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_log_emit_ex"
 result = "none"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

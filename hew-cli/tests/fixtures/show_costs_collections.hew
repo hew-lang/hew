@@ -46,6 +46,7 @@ fn main() {
     println(data.len());
     let f = keep<string>;
     println(f("hi"));
+    println(keep("yo"));
     let feed = spawn Feed;
     create(feed);
     let reader = feed.numbers();

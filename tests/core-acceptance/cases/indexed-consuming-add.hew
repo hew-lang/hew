@@ -24,5 +24,8 @@ fn main() {
     assert(failed);
     assert(xs[0].text == "FIRST");
     assert(alias[0].text == "FIRST");
+    // This left operand is given up, so the addition owns its parameter.
+    let sum = Label { text: "third".to_upper() } + delta;
+    assert(sum.text == "THIRD");
     println("owning add verified");
 }

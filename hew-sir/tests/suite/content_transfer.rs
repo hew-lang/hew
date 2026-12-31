@@ -349,3 +349,113 @@ fn a_kept_recursive_value_is_lent_to_a_generic_match() {
         fn main() { println(work(.Cons(1, .Nil), 3)); }";
     assert_eq!(copies(source), 0);
 }
+
+const CHECKED: &str = "enum Refused { Bad(Vec<i64>); }
+    fn work(lines: Vec<i64>) -> i64 fails Refused {
+        if lines.is_empty() { return error .Bad(lines); }
+        lines.len()
+    }
+    fn shown(result: Result<i64, Refused>) {
+        match result { .Ok(n) => println(n), .Err(_) => println(0) }
+    }\n";
+
+#[test]
+fn a_parameter_that_an_error_returns_is_borrowed_when_no_caller_gives_it_up() {
+    for main in [
+        // Read again afterwards.
+        "let kept = [1]; shown(work(kept)); println(kept.len());",
+        // An element shares its storage with the collection that keeps it.
+        "let rows = [[1], [2]]; shown(work(rows[0])); shown(work(rows[1]));",
+    ] {
+        assert_eq!(
+            passing(&format!("{CHECKED}fn main() {{ {main} }}")),
+            SemParamPassing::Borrow,
+            "{main}"
+        );
+    }
+}
+
+#[test]
+fn a_parameter_that_an_error_returns_is_owned_when_a_caller_gives_it_up() {
+    for main in [
+        "shown(work([1]));",
+        "let last = [1]; shown(work(last));",
+        "let kept = [1]; shown(work(kept)); shown(work([2])); println(kept.len());",
+    ] {
+        assert_eq!(
+            passing(&format!("{CHECKED}fn main() {{ {main} }}")),
+            SemParamPassing::Consume,
+            "{main}"
+        );
+    }
+}
+
+#[test]
+fn elements_with_an_authored_clone_keep_the_parameter_owned() {
+    assert_eq!(
+        passing(
+            "type Tag { id: i64; }
+            impl Clone for Tag { fn clone(self) -> Tag { println(self.id); Tag { id: self.id } } }
+            fn work(tags: Vec<Tag>) -> i64 {
+                var other = tags;
+                other.push(Tag { id: 7 });
+                other.len()
+            }
+            fn main() { let kept = [Tag { id: 1 }]; println(work(kept)); println(kept.len()); }"
+        ),
+        SemParamPassing::Consume
+    );
+}
+
+#[test]
+fn a_var_parameter_that_the_body_changes_is_owned_whatever_callers_do() {
+    for body in ["lines.push(1);", "lines = [lines.len()];", "lines[0] = 1;"] {
+        assert_eq!(
+            passing(&format!(
+                "fn work(var lines: Vec<i64>) -> i64 {{ {body} lines.len() }}
+                fn main() {{ let kept = [1]; println(work(kept)); println(kept.len()); }}"
+            )),
+            SemParamPassing::Consume,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_owned_parameter_can_be_given_up_in_turn() {
+    // `main` keeps its value, but `outer` has a copy that it hands to `work`.
+    assert_eq!(
+        passing(
+            "fn work(index: i64, lines: Vec<i64>) -> Vec<i64> {
+                var edited = lines;
+                edited[0] = index;
+                edited
+            }
+            fn outer(var lines: Vec<i64>) -> i64 {
+                for index in 0..3 { lines = work(index, lines); }
+                lines[0]
+            }
+            fn main() { let kept = [1]; println(outer(kept)); println(kept.len()); }"
+        ),
+        SemParamPassing::Consume
+    );
+}
+
+#[test]
+fn a_value_that_a_defer_reads_is_not_given_up() {
+    assert_eq!(
+        passing(
+            "fn work(lines: Vec<i64>) -> i64 {
+                var edited = lines;
+                edited[0] = 7;
+                edited[0]
+            }
+            fn main() {
+                let kept = [1];
+                defer println(kept.len());
+                println(work(kept));
+            }"
+        ),
+        SemParamPassing::Borrow
+    );
+}

@@ -1,0 +1,49 @@
+// The delay of `flaky` ends while the replacement of `rebuild` is still in its
+// `init`. Its restart counts then, inside the window of the first one, so the
+// budget is spent and the supervisor gives up once the `init` is over
+// (HEW-SPEC-2026 §5.4).
+import std.restart;
+
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+}
+
+actor Flaky {
+    receive fn fail() {
+        panic("fault");
+    }
+    receive fn read() -> i64 {
+        1
+    }
+}
+
+actor Rebuild {
+    init(tally: Tally) {
+        if tally.ran().expect("tally") > 1 {
+            sleep(3s);
+        }
+    }
+    receive fn fail() {
+        panic("fault");
+    }
+}
+
+supervisor Pool(t: Tally) {
+    intensity: 1 within 1s;
+    child flaky: Flaky backoff: restart.exponential(initial: 500ms, maximum: 500ms);
+    child rebuild: Rebuild { tally: t };
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let pool = spawn Pool { t: tally };
+    let _ = pool.flaky.fail();
+    let _ = pool.rebuild.fail();
+    restarted(pool.flaky);
+    println(f"{pool.flaky.read():?}");
+    println(f"{stopped(pool):?}");
+}

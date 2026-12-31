@@ -407,14 +407,31 @@ mod unix {
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         action.sa_sigaction =
             handler as extern "C" fn(c_int, *mut libc::siginfo_t, *mut std::ffi::c_void) as usize;
-        action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
         // SAFETY: caller installs handlers during runtime startup with valid pointers.
         unsafe {
             libc::sigemptyset(&raw mut action.sa_mask);
             for &signal in signals {
+                action.sa_flags = libc::SA_SIGINFO | restart(signal);
                 libc::sigaction(signal, &raw const action, std::ptr::null_mut());
             }
         }
+    }
+
+    /// `SA_RESTART`, except for SIGTERM and SIGINT in the race build.
+    ///
+    /// The thread sanitizer may hold a signal that arrives during an
+    /// intercepted blocking call, such as the dispatcher's `read`, until the
+    /// call returns. With `SA_RESTART` the kernel resumes the `read` and it
+    /// never returns, so the held handler never runs. Without it the `read`
+    /// fails with `EINTR`, the sanitizer runs the handler, and the dispatcher
+    /// reads the byte it wrote.
+    fn restart(signal: c_int) -> c_int {
+        #[cfg(hew_tsan)]
+        if signal == libc::SIGTERM || signal == libc::SIGINT {
+            return 0;
+        }
+        let _ = signal;
+        libc::SA_RESTART
     }
 
     /// Whether this process ignores `signal`.

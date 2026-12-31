@@ -1,6 +1,7 @@
 [[case]]
 id = "supervisor-terminate-ends-a-delayed-role"
 intent = "A transient role terminated during its restart delay stays gone."
+not_starved = "The terminate has to come within a restart delay of 300 ms."
 source = "cases/supervisor-terminate-ends-a-delayed-role.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

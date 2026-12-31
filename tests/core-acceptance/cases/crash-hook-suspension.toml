@@ -3,6 +3,7 @@ id = "crash-hook-suspension"
 intent = "Crash hooks suspend through helpers, drain before state cleanup and fall back to ordinary restart on deadline expiry or failure."
 source = "cases/crash-hook-suspension.hew"
 suites = ["acceptance", "safety"]
+not_starved = "Its crash hooks must begin within the tenth of a second that their children have to stop."
 timeout_seconds = 20
 
 [case.env]

@@ -20,7 +20,7 @@ fn limits() -> process.CaptureLimits {
 fn probe(program: string, options: process.SpawnOptions) -> string {
     let result = specification(program, ["probe"]).output(limits(), options).expect("probe starts");
     assert(result.status == process.ExitStatus.Exited(7));
-    assert(result.stderr.is_empty());
+    assert(result.stderr == "");
     result.stdout
 }
 

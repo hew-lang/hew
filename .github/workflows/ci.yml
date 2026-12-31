@@ -763,13 +763,32 @@ jobs:
           ref: 7ce48e4d5aa677ed61304df0f7f519934ec83ca3
           path: target/ecosystem
           persist-credentials: false
+      # A pull request reuses the objects of programs whose LLVM module it
+      # leaves alone. Main and the release branches compile everything.
+      - name: Restore objects from main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/acceptance-objects
+          key: acceptance-objects-${{ strategy.job-index }}-${{ github.sha }}
+          restore-keys: acceptance-objects-${{ strategy.job-index }}-
       - name: Run core acceptance partition
+        id: partition
         env:
           HEW_ACCEPTANCE_TIMINGS: "1"
         run: |
           make -s -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS=--list > "$RUNNER_TEMP/cases"
           cases="$(python3 scripts/ci-shards.py acceptance ${{ strategy.job-index }} "$RUNNER_TEMP/cases" --shards ${{ strategy.job-total }})"
-          make -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS="$cases"
+          objects="$RUNNER_TEMP/acceptance-objects"
+          make -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS="$cases --object-cache $objects"
+          # Named by its keys, so that a run with the same objects saves nothing.
+          echo "objects=$(cd "$objects" && find . -mindepth 2 -maxdepth 2 | sort | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Save objects for pull requests
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/acceptance-objects
+          key: acceptance-objects-${{ strategy.job-index }}-${{ steps.partition.outputs.objects }}
       - name: Run package integration
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && strategy.job-index == 0 }}
         env:

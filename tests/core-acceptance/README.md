@@ -62,6 +62,13 @@ selects one); `make core-acceptance` prints `engine=`, `workers=` and
 `cargo xtask core-acceptance --list` prints every execution a selection would
 make without running it.
 
+The runner compiles the cases in one `hew tool batch` process with the shared
+runtime. One case in 32 compiles as a user does instead, in a process of its own
+with the runtime inside the program; `--alone` does that for all of them.
+`--object-cache DIR` keeps the objects of the others by the LLVM module, options
+and code generator that made them, and reuses them in the next run. Every program
+is still linked and run. CI reuses main's objects for pull requests only.
+
 `cargo xtask core-acceptance --case ID --repeat N` compiles once and runs the
 case under `N` seeds of the deterministic driver instead of its rows. A
 `threads` row also lets the clock run up to 100 ms ahead of ready work, as a

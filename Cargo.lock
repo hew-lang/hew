@@ -1787,6 +1787,7 @@ dependencies = [
  "rustyline",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "stable_deref_trait",
  "stacker",
  "subtle",
@@ -1846,6 +1847,7 @@ dependencies = [
  "llvm-sys",
  "object 0.40.0",
  "serde_json",
+ "sha2 0.11.0",
  "shlex",
  "tempfile",
 ]

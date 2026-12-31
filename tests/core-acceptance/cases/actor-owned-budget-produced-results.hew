@@ -42,7 +42,7 @@ actor Store {
     receive fn produce(text: string) -> string {
         let parts = text.split(",");
         let lines = "x\ny".lines();
-        let joined = path.join("a", parts[0]);
+        let joined = path.join("a", parts[0]).replace("\\", "/");
         let loud = "a".repeat(3).pad_left(5, '.');
         f"{parts.len()} {lines.len()} {joined} {loud}"
     }

@@ -72,12 +72,14 @@ mod c_abi;
 mod c_export;
 mod collections;
 mod control;
+mod finish;
 mod function;
 mod helpers;
 mod loop_chunks;
 mod managed;
 mod materialize;
 mod module_emitter;
+mod objects;
 mod reload;
 mod runtime_abi;
 mod runtime_calls;
@@ -98,6 +100,7 @@ use value_emitter::*;
 
 pub use debug::DebugSource;
 pub use host::HostExport;
+pub use objects::ObjectCache;
 pub use reload::{
     key_functions, metadata_schemas, reload_slots, KeyFunctions, ReloadHandler, ReloadKind,
     ReloadPlan, ReloadRedirect, ReloadSlot,
@@ -149,7 +152,7 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::module::{Linkage, Module};
-use inkwell::targets::{FileType, TargetData, TargetMachine};
+use inkwell::targets::{TargetData, TargetMachine};
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValueEnum, FunctionValue, IntValue, PointerValue, StructValue,
@@ -305,6 +308,11 @@ pub struct ExecutableOptions<'a> {
     /// Emit code that a running program can replace. Such an image is always
     /// one object.
     pub reload: Option<&'a ReloadPlan>,
+    /// Take the program's objects from here when they were compiled before,
+    /// and keep them here otherwise. They carry no build information, which
+    /// differs between compilers that emit the same code. Ignored for debug
+    /// builds, sanitizers and `emit_llvm`.
+    pub objects: Option<&'a ObjectCache>,
 }
 
 /// Emit one native object and, when requested, diagnostic LLVM IR from
@@ -503,6 +511,13 @@ fn emit_physical_to_paths(
         }
     }
     let ctx = Context::create();
+    if ll_path.is_none() && debug_source.is_none() {
+        // Nobody reads this module, so its local names are not worth keeping.
+        // SAFETY: the context is live and owned by this function.
+        unsafe {
+            inkwell::llvm_sys::core::LLVMContextSetDiscardValueNames(ctx.raw(), 1);
+        }
+    }
     let phase = Phase::start("LLVM construction");
     let llvm_module = build_module_with_host(
         &ctx,
@@ -514,7 +529,15 @@ fn emit_physical_to_paths(
         executable.reload,
     )?;
     drop(phase);
-    if let Some(version) = build_info.filter(|_| !triple.starts_with("wasm32")) {
+    let cached = object_path.zip(executable.objects).filter(|_| {
+        host.is_none()
+            && executable.reload.is_none()
+            && debug_source.is_none()
+            && ll_path.is_none()
+            && sanitizer.is_none()
+    });
+    if let Some(version) = build_info.filter(|_| cached.is_none() && !triple.starts_with("wasm32"))
+    {
         build_info::emit_build_info(&llvm_module, version, triple);
     }
     if let (Some(dir), Some(_)) = (debug_script_dir, debug_source) {
@@ -522,66 +545,44 @@ fn emit_physical_to_paths(
     }
     let has_entry =
         verified.module().entry_callable.is_some() || !verified.module().test_entries.is_empty();
-    if let Some(path) = object_path.filter(|_| {
-        executable.link_units
+    let facts = finish::Facts {
+        triple: triple.to_owned(),
+        opt_level,
+        sanitizer,
+        symtab: symtab::SymtabFacts::of(verified.module()),
+        carriers: executable
+            .node_support
+            .unwrap_or_else(|| transports::infer(verified)),
+        divisible: executable.link_units
+            && object_path.is_some()
             && has_entry
             && host.is_none()
             && executable.reload.is_none()
             && debug_source.is_none()
             && ll_path.is_none()
             && sanitizer.is_none()
-            && !triple.starts_with("wasm")
-    }) {
-        crate::llvm::drop_unreachable(&llvm_module, &machine)?;
-        let hook = transports::call_hook(&ctx, &llvm_module)?;
-        if let Some(division) = units::divide(&llvm_module, opt_level, hook.is_some()) {
-            drop(llvm_module);
-            drop(ctx);
-            return division
-                .emit(verified, triple, opt_level, executable.node_support, path)
-                .map(Some);
-        }
-        if let Some(call) = hook {
-            call.erase_from_basic_block();
-        }
-    }
-    let phase = Phase::start("LLVM optimization");
-    crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
-    drop(phase);
-    if host.is_none() && !triple.starts_with("wasm") {
-        if executable.reload.is_some() {
-            transports::register_all(&ctx, &llvm_module)?;
-        } else {
-            transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
-        }
-    }
-    // The optimized callable order is complete here, including coroutine
-    // parts. Capture it before instrumentation adds discardable helper bodies.
-    let symbols = if triple.starts_with("wasm") {
-        None
-    } else {
-        Some(symtab::capture_layout(&llvm_module)?)
+            && !triple.starts_with("wasm"),
+        hosted: host.is_some(),
+        reloadable: executable.reload.is_some(),
     };
-    if let Some(sanitizer) = sanitizer {
-        crate::sanitizer::instrument(&llvm_module, &machine, sanitizer)
-            .map_err(CodegenError::FailClosed)?;
+    let entry = cached.map(|(path, cache)| (path, cache.entry(&llvm_module, &facts)));
+    if let Some((path, entry)) = &entry {
+        if let Some(units) = entry.load(path)? {
+            return Ok(units);
+        }
     }
-    if let Some(symbols) = symbols {
-        let rows = symtab::layout_rows(&llvm_module, verified.module(), &symbols);
-        symtab::emit_symtab(&llvm_module, verified.module(), &rows)?;
+    let division =
+        finish::emit_or_divide(&ctx, &llvm_module, &machine, &facts, ll_path, object_path)?;
+    drop(llvm_module);
+    drop(ctx);
+    let units = match division.zip(object_path) {
+        Some((division, path)) => Some(division.emit(&facts, path)?),
+        None => None,
+    };
+    if let Some((path, entry)) = &entry {
+        entry.keep(path, units.as_deref())?;
     }
-    if let Some(path) = ll_path {
-        llvm_module
-            .print_to_file(path)
-            .map_err(|error| CodegenError::unwritable(path, error))?;
-    }
-    if let Some(path) = object_path {
-        let _phase = Phase::start("LLVM object emission");
-        machine
-            .write_to_file(&llvm_module, FileType::Object, path)
-            .map_err(|error| CodegenError::unwritable(path, error))?;
-    }
-    Ok(None)
+    Ok(units)
 }
 
 fn measure_layout(target: &TargetData, ty: BasicTypeEnum<'_>) -> (u64, u32) {

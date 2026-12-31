@@ -83,20 +83,20 @@ cloneable elements. Iterator adapters consume the iterator they wrap.
 
 ## Common tasks
 
-| Task                                            | Call                                                                                      | Module                                    |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------- |
-| Hash a file                                     | `hash.digest(fs.read_bytes(path)?)`                                                       | `std.crypto.hash`, `std.fs`               |
-| Authenticate a message                          | `hash.hmac(key, data)`                                                                    | `std.crypto.hash`                         |
-| Compare a secret, token or MAC                  | `hash.constant_time_eq(a, b)`                                                             | `std.crypto.hash`                         |
-| Generate secret bytes                           | `hash.random_bytes(n)`                                                                    | `std.crypto.hash`                         |
-| Test an address for loopback or a private range | `ipnet.is_loopback(addr)`, `ipnet.is_private(addr)`                                       | `std.net.ipnet`                           |
-| Replace a file so readers never see half of it  | `fs.write_atomic(path, data)`                                                             | `std.fs`                                  |
-| Keep a secret file private                      | `fs.create_private(path, data)`, `fs.read_private(path, limit)`, `fs.mkdir_private(path)` | `std.fs`                                  |
-| Check a path's owner, mode or link              | `fs.symlink_metadata(path)`, `fs.current_owner()`                                         | `std.fs`                                  |
-| Let one process own some state                  | `fs.try_lock(path)`                                                                       | `std.fs`                                  |
-| Free space on a volume                          | `fs.space(path)`                                                                          | `std.fs`                                  |
-| Join or extend byte buffers                     | `a + b`, `buf.append(more)`                                                               | built-in `bytes`                          |
-| Encode bytes as text                            | `hex.encode(data)`, `base64.encode(data)`                                                 | `std.encoding.hex`, `std.encoding.base64` |
+| Task                                            | Call                                                                                        | Module                                    |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| Hash a file                                     | `hash.digest(fs.read_bytes(path)?)`                                                         | `std.crypto.hash`, `std.fs`               |
+| Authenticate a message                          | `hash.hmac(key, data)`                                                                      | `std.crypto.hash`                         |
+| Compare a secret, token or MAC                  | `hash.constant_time_eq(a, b)`                                                               | `std.crypto.hash`                         |
+| Generate secret bytes                           | `hash.random_bytes(n)`                                                                      | `std.crypto.hash`                         |
+| Test an address for loopback or a private range | `ipnet.is_loopback(addr)`, `ipnet.is_private(addr)`                                         | `std.net.ipnet`                           |
+| Replace a file so readers never see half of it  | `fs.write_atomic(path, data)`                                                               | `std.fs`                                  |
+| Keep a secret file private                      | `fs.create_new(path, data)`, `fs.read_private(path, limit)`, `fs.mkdir(path, .Some(0o700))` | `std.fs`                                  |
+| Check a path's owner, mode or link              | `fs.metadata(path, follow_links: false)`, `fs.current_owner()`                              | `std.fs`                                  |
+| Let one process own some state                  | `fs.try_lock(path)`                                                                         | `std.fs`                                  |
+| Free space on a volume                          | `fs.space(path)`                                                                            | `std.fs`                                  |
+| Join or extend byte buffers                     | `a + b`, `buf.append(more)`                                                                 | built-in `bytes`                          |
+| Encode bytes as text                            | `hex.encode(data)`, `base64.encode(data)`                                                   | `std.encoding.hex`, `std.encoding.base64` |
 
 `ipnet` reads literal addresses: `ipnet.is_loopback("::1")` is true, while a
 host name such as `localhost` is false until resolved with `std.net.dns`.
@@ -210,21 +210,21 @@ Every shipped module under `std/` should appear here.
 
 ### Networking
 
-| Module                                     | Import                | Use for                                                                    |
-| ------------------------------------------ | --------------------- | -------------------------------------------------------------------------- |
-| [`net`](net/net.hew)                       | `std.net`             | TCP listeners and connections                                              |
-| [`dns`](net/dns/dns.hew)                   | `std.net.dns`         | DNS hostname resolution                                                    |
-| [`server`](net/http/server.hew)            | `std.net.http.server` | HTTP server and request/response handling                                  |
-| [`router`](net/http/router/router.hew)     | `std.net.http.router` | Typed method/path routing and fallible path-parameter extraction           |
-| [`codec`](net/http/codec/codec.hew)        | `std.net.http.codec`  | Pure HTTP/1.1 request and response encoding and parsing                    |
-| [`client`](net/http/client.hew)            | `std.net.http.client` | Outbound HTTP request helpers (`request`, `request_string`, `get`, `post`) |
-| [`ipnet`](net/ipnet/ipnet.hew)             | `std.net.ipnet`       | IP address checks (loopback, private) and CIDR utilities                   |
-| [`mime`](net/mime/mime.hew)                | `std.net.mime`        | MIME type detection                                                        |
-| [`quic`](net/quic/quic.hew)                | `std.net.quic`        | QUIC transport for internode messaging                                     |
-| [`smtp`](net/smtp/smtp.hew)                | `std.net.smtp`        | SMTP client for sending email                                              |
-| [`tls`](net/tls/tls.hew)                   | `std.net.tls`         | TLS client connections with deadlines and trust                            |
-| [`url`](net/url/url.hew)                   | `std.net.url`         | URL parsing                                                                |
-| [`websocket`](net/websocket/websocket.hew) | `std.net.websocket`   | WebSocket text and binary messages, WSS and subprotocols                   |
+| Module                                     | Import                | Use for                                                          |
+| ------------------------------------------ | --------------------- | ---------------------------------------------------------------- |
+| [`net`](net/net.hew)                       | `std.net`             | TCP listeners and connections                                    |
+| [`dns`](net/dns/dns.hew)                   | `std.net.dns`         | DNS hostname resolution                                          |
+| [`server`](net/http/server.hew)            | `std.net.http.server` | HTTP server and request/response handling                        |
+| [`router`](net/http/router/router.hew)     | `std.net.http.router` | Typed method/path routing and fallible path-parameter extraction |
+| [`codec`](net/http/codec/codec.hew)        | `std.net.http.codec`  | Pure HTTP/1.1 request and response encoding and parsing          |
+| [`client`](net/http/client.hew)            | `std.net.http.client` | Outbound HTTP request helpers (`request`, `get`, `post`)         |
+| [`ipnet`](net/ipnet/ipnet.hew)             | `std.net.ipnet`       | IP address checks (loopback, private) and CIDR utilities         |
+| [`mime`](net/mime/mime.hew)                | `std.net.mime`        | MIME type detection                                              |
+| [`quic`](net/quic/quic.hew)                | `std.net.quic`        | QUIC transport for internode messaging                           |
+| [`smtp`](net/smtp/smtp.hew)                | `std.net.smtp`        | SMTP client for sending email                                    |
+| [`tls`](net/tls/tls.hew)                   | `std.net.tls`         | TLS client connections with deadlines and trust                  |
+| [`url`](net/url/url.hew)                   | `std.net.url`         | URL parsing                                                      |
+| [`websocket`](net/websocket/websocket.hew) | `std.net.websocket`   | WebSocket text and binary messages, WSS and subprotocols         |
 
 ### Text, time, and utilities
 

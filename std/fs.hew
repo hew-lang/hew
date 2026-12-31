@@ -445,27 +445,48 @@ pub fn read(file_path: string) -> string fails IoError {
     }
 }
 
-/// Write a string to a file, creating or overwriting it.
-///
-/// Returns `Ok(())` on success.
-#[io_timeout]
-pub fn write(file_path: string, content: string) -> Result<(), IoError> {
-    write_bytes(file_path, content.to_bytes())
+/// What a file can hold: text, written as UTF-8, or bytes.
+pub trait Contents {
+    /// The bytes that go into the file.
+    fn contents(self) -> bytes;
 }
 
-/// Append a string to the end of a file.
-///
-/// Creates the file if it does not exist.
+impl Contents for string {
+    fn contents(self) -> bytes {
+        self.to_bytes()
+    }
+}
+
+impl Contents for bytes {
+    fn contents(self) -> bytes {
+        self
+    }
+}
+
+/// Write text or bytes to a file, creating or overwriting it.
 #[io_timeout]
-pub fn append(file_path: string, content: string) fails IoError {
+pub fn write<T: Contents>(file_path: string, content: T) fails IoError {
     if unsafe {
-        hew_file_append(file_path, content)?
+        hew_file_write_bytes(file_path, content.contents())?
     } != 0 {
         return error last_io_error();
     }
 }
 
-/// Check whether a file exists at the given path.
+/// Append text or bytes to the end of a file.
+///
+/// Creates the file if it does not exist.
+#[io_timeout]
+pub fn append<T: Contents>(file_path: string, content: T) fails IoError {
+    if unsafe {
+        hew_file_append(file_path, content.contents())?
+    } != 0 {
+        return error last_io_error();
+    }
+}
+
+/// Check whether a file or directory exists at the given path.
+///
 /// # Examples
 ///
 /// ```
@@ -534,16 +555,6 @@ pub fn read_bytes(file_path: string) -> bytes fails IoError {
     }
 }
 
-/// Write a `bytes` value to a file, creating or overwriting it.
-#[io_timeout]
-pub fn write_bytes(file_path: string, data: bytes) fails IoError {
-    if unsafe {
-        hew_file_write_bytes(file_path, data)?
-    } != 0 {
-        return error last_io_error();
-    }
-}
-
 /// Why `write_atomic` did not prove a durable replacement.
 #[open]
 pub enum CommitError {
@@ -582,7 +593,7 @@ impl Error for CommitError {}
 /// import std.fs;
 ///
 /// fn main() {
-///     match fs.write_atomic("state.json", "{}".to_bytes()) {
+///     match fs.write_atomic("state.json", "{}") {
 ///         .Ok(()) => println("saved"),
 ///         .Err(fs.CommitError.NotCommitted(e)) => println(f"kept the old state: {e}"),
 ///         .Err(fs.CommitError.Uncertain(e)) => println(f"saved, durability unknown: {e}"),
@@ -591,9 +602,9 @@ impl Error for CommitError {}
 /// }
 /// ```
 #[io_timeout]
-pub fn write_atomic(path: string, data: bytes) fails CommitError {
+pub fn write_atomic<T: Contents>(path: string, data: T) fails CommitError {
     match unsafe {
-        hew_file_write_atomic(path, data)
+        hew_file_write_atomic(path, data.contents())
     } {
         .Ok(0) => {}
         .Ok(1) => return error CommitError.NotCommitted(last_io_error()),
@@ -628,7 +639,7 @@ pub enum FileKind {
     Other;
 }
 
-/// What `metadata` and `symlink_metadata` report about a path.
+/// What `metadata` reports about a path.
 pub type Metadata {
     kind: FileKind;
     /// Length in bytes.
@@ -678,22 +689,15 @@ fn metadata_from(raw: RawMetadata) -> Metadata fails IoError {
     Metadata { kind: kind, size: raw.size, mode: present(raw.mode), owner: present(raw.owner) }
 }
 
-/// Describe the file `path` names, following symbolic links.
-#[io_timeout]
-pub fn metadata(path: string) -> Metadata fails IoError {
-    metadata_from(unsafe {
-        hew_fs_metadata(path)?
-    })?
-}
-
-/// Describe `path` itself: for a symbolic link, the link rather than its
-/// target, so `kind` is `FileKind.Symlink`.
+/// Describe the file `path` names, following symbolic links. Without
+/// `follow_links`, describe `path` itself: for a symbolic link, `kind` is then
+/// `FileKind.Symlink`.
 ///
 /// ```hew,no_run
 /// import std.fs;
 ///
 /// fn main() {
-///     match fs.symlink_metadata("/etc/hew/key") {
+///     match fs.metadata("/etc/hew/key", follow_links: false) {
 ///         .Ok(found) => match found.kind {
 ///             fs.FileKind.Symlink => println("refusing a linked key"),
 ///             _ => println(f"private: {found.is_private()}"),
@@ -703,10 +707,17 @@ pub fn metadata(path: string) -> Metadata fails IoError {
 /// }
 /// ```
 #[io_timeout]
-pub fn symlink_metadata(path: string) -> Metadata fails IoError {
-    metadata_from(unsafe {
-        hew_fs_symlink_metadata(path)?
-    })?
+pub fn metadata(path: string, follow_links: bool = true) -> Metadata fails IoError {
+    let raw = if follow_links {
+        unsafe {
+            hew_fs_metadata(path)?
+        }
+    } else {
+        unsafe {
+            hew_fs_symlink_metadata(path)?
+        }
+    };
+    metadata_from(raw)?
 }
 
 /// The user ID that owns files this process creates, the effective user on
@@ -724,23 +735,14 @@ pub fn current_owner() -> Option<i64> {
 /// is `IoError.AlreadyExists`; a mode bit the system declines (set-group-ID
 /// for a group the user is not in) is `IoError.PermissionDenied`.
 /// `IoError.Unsupported` on Windows and WASI.
-#[io_timeout]
-pub fn create_new(path: string, data: bytes, mode: i64) fails IoError {
-    if unsafe {
-        hew_fs_create_new(path, data, mode)?
-    } != 0 {
-        return error last_io_error();
-    }
-}
-
-/// Create `path` readable and writable by its owner alone (mode `0o600`);
-/// see `create_new`.
+///
+/// The default `mode` lets the owner alone read and write the file.
 ///
 /// ```hew,no_run
 /// import std.fs;
 ///
 /// fn main() {
-///     match fs.create_private("identity.key", b"\x01\x02") {
+///     match fs.create_new("identity.key", b"\x01\x02") {
 ///         .Ok(()) => println("saved"),
 ///         .Err(fs.IoError.AlreadyExists(_)) => println("a key is already there"),
 ///         .Err(error) => println(f"cannot save: {error}"),
@@ -748,27 +750,12 @@ pub fn create_new(path: string, data: bytes, mode: i64) fails IoError {
 /// }
 /// ```
 #[io_timeout]
-pub fn create_private(path: string, data: bytes) fails IoError {
-    create_new(path, data, 0o600)?
-}
-
-/// Create the directory `path`, whose parent must exist, with exactly the
-/// permission bits `mode` whatever the umask. `IoError.Unsupported` on
-/// Windows and WASI.
-#[io_timeout]
-pub fn mkdir_mode(path: string, mode: i64) fails IoError {
+pub fn create_new<T: Contents>(path: string, data: T, mode: i64 = 0o600) fails IoError {
     if unsafe {
-        hew_fs_mkdir_mode(path, mode)?
+        hew_fs_create_new(path, data.contents(), mode)?
     } != 0 {
         return error last_io_error();
     }
-}
-
-/// Create the directory `path` usable by its owner alone (mode `0o700`); see
-/// `mkdir_mode`.
-#[io_timeout]
-pub fn mkdir_private(path: string) fails IoError {
-    mkdir_mode(path, 0o700)?
 }
 
 fn read_checked(data: bytes) -> bytes fails IoError {
@@ -890,17 +877,25 @@ pub fn space(path: string) -> Space fails IoError {
 ///
 /// Fails if any parent directory does not exist. Use `mkdir_all` to create
 /// parent directories automatically.
+///
+/// With `mode`, the directory gets exactly those permission bits whatever the
+/// umask: `fs.mkdir(path, .Some(0o700))` is usable by its owner alone. A mode
+/// is `IoError.Unsupported` on Windows and WASI.
 #[io_timeout]
-pub fn mkdir(dir_path: string) fails IoError {
-    if unsafe {
-        hew_fs_mkdir(dir_path)?
-    } != 0 {
+pub fn mkdir(dir_path: string, mode: Option<i64> = .None) fails IoError {
+    let status = match mode {
+        .Some(bits) => unsafe {
+            hew_fs_mkdir_mode(dir_path, bits)?
+        }
+        .None => unsafe {
+            hew_fs_mkdir(dir_path)?
+        }
+    };
+    if status != 0 {
         return error last_io_error();
     }
 }
 
-/// Create a directory and all its parent components.
-///
 /// Create a directory and all its parent components.
 #[io_timeout]
 pub fn mkdir_all(dir_path: string) fails IoError {
@@ -960,7 +955,14 @@ pub fn copy(from: string, to: string) fails IoError {
     }
 }
 
-/// Check whether a path is a directory.
+/// Check whether a path is a regular file, following symbolic links.
+pub fn is_file(path: string) -> bool {
+    unsafe {
+        hew_fs_is_file(path).expect("the file-system predicate runs on the blocking pool") != 0
+    }
+}
+
+/// Check whether a path is a directory, following symbolic links.
 pub fn is_dir(path: string) -> bool {
     unsafe {
         hew_fs_is_dir(path).expect("the file-system predicate runs on the blocking pool") != 0
@@ -1024,7 +1026,7 @@ extern "C" {
     #[offload]
     fn hew_file_write_bytes(path: string, data: bytes) -> i32;
     #[offload]
-    fn hew_file_append(path: string, content: string) -> i32;
+    fn hew_file_append(path: string, data: bytes) -> i32;
     #[offload]
     fn hew_file_exists(path: string) -> i32;
     #[offload]
@@ -1045,6 +1047,8 @@ extern "C" {
     fn hew_fs_copy(from: string, to: string) -> i32;
     #[offload]
     fn hew_fs_is_dir(path: string) -> i32;
+    #[offload]
+    fn hew_fs_is_file(path: string) -> i32;
     #[offload]
     fn hew_fs_metadata(path: string) -> RawMetadata;
     #[offload]

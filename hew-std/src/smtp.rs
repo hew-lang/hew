@@ -403,11 +403,6 @@ impl Mail {
     }
 
     fn send(&self, transport: &SmtpTransport, operation: Option<&LibraryOperation<Sent>>) -> Sent {
-        let call = if self.html {
-            "hew_smtp_send_html"
-        } else {
-            "hew_smtp_send"
-        };
         let message = self.build()?;
         // Connecting and preparing the message can exhaust the budget.
         if operation.is_some_and(|operation| !operation.can_start()) {
@@ -415,7 +410,7 @@ impl Mail {
         }
         transport.send(&message).map(|_| ()).map_err(|err| {
             let (kind, code) = classify_lettre_error(&err);
-            SmtpFailure::new(kind, code, format!("{call}: send failed: {err}"))
+            SmtpFailure::new(kind, code, format!("hew_smtp_send: send failed: {err}"))
         })
     }
 }
@@ -459,18 +454,25 @@ unsafe fn transport_of(conn: *const HewSmtpConn) -> Result<SmtpTransport, SmtpFa
 type Connected = Result<SmtpTransport, SmtpFailure>;
 type Sent = Result<(), SmtpFailure>;
 
-/// Start a connect that holds no scheduler thread.
+/// Connect to an SMTP server. `security` is 0 for STARTTLS and 1 for implicit
+/// TLS. `user` and `pass` may be empty for an unauthenticated connection.
 ///
 /// # Safety
 /// Every string is null or live, and `waker` is null or live, during submission.
-unsafe fn start_connect(
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_smtp_connect(
     host: *const HewString,
     port: i64,
     user: *const HewString,
     pass: *const HewString,
-    security: Security,
+    security: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
+    let security = if security == 0 {
+        Security::StartTls
+    } else {
+        Security::ImplicitTls
+    };
     // SAFETY: the caller lends its inputs through submission.
     unsafe {
         let account = Account::copy(host, port, user, pass);
@@ -482,61 +484,8 @@ unsafe fn start_connect(
     }
 }
 
-/// Connect to an SMTP server using STARTTLS. `user` and `pass` may be empty
-/// for an unauthenticated connection.
-///
-/// # Safety
-/// Every string is null or live, and `waker` is null or live, during submission.
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_smtp_connect(
-    host: *const HewString,
-    port: i64,
-    user: *const HewString,
-    pass: *const HewString,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    // SAFETY: forwarded from the caller's contract.
-    unsafe { start_connect(host, port, user, pass, Security::StartTls, waker) }
-}
-
-/// Connect to an SMTP server using implicit TLS (typically port 465).
-///
-/// # Safety
-/// As [`hew_async_smtp_connect`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_smtp_connect_tls(
-    host: *const HewString,
-    port: i64,
-    user: *const HewString,
-    pass: *const HewString,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    // SAFETY: forwarded from the caller's contract.
-    unsafe { start_connect(host, port, user, pass, Security::ImplicitTls, waker) }
-}
-
-/// Start a send on a connection the caller holds.
-///
-/// # Safety
-/// `conn` and every string are null or live, and `waker` is null or live,
-/// during submission.
-unsafe fn start_send(
-    conn: *const HewSmtpConn,
-    mail: Mail,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    // SAFETY: the caller lends its inputs through submission.
-    unsafe {
-        let transport = transport_of(conn);
-        submit_blocking_job(
-            waker,
-            OperationKind::Socket,
-            move |operation: &LibraryOperation<Sent>| mail.send(&transport?, Some(operation)),
-        )
-    }
-}
-
-/// Send a plain-text email.
+/// Send an email whose body is HTML when `html` is nonzero, and plain text
+/// otherwise.
 ///
 /// # Safety
 /// `conn` and every string are null or live, and `waker` is null or live,
@@ -548,93 +497,18 @@ pub unsafe extern "C" fn hew_async_smtp_send(
     to: *const HewString,
     subject: *const HewString,
     body: *const HewString,
+    html: i32,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
-    // SAFETY: forwarded from the caller's contract.
-    unsafe { start_send(conn, Mail::copy(from, to, subject, body, false), waker) }
-}
-
-/// Send an HTML email.
-///
-/// # Safety
-/// As [`hew_async_smtp_send`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_smtp_send_html(
-    conn: *const HewSmtpConn,
-    from: *const HewString,
-    to: *const HewString,
-    subject: *const HewString,
-    html: *const HewString,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    // SAFETY: forwarded from the caller's contract.
-    unsafe { start_send(conn, Mail::copy(from, to, subject, html, true), waker) }
-}
-
-/// Start a send on a connection of its own.
-///
-/// # Safety
-/// `waker` is null or live during submission.
-unsafe fn start_send_once(
-    account: Account,
-    mail: Mail,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    // SAFETY: the caller lends the descriptor; the job owns its inputs.
+    // SAFETY: the caller lends its inputs through submission.
     unsafe {
+        let mail = Mail::copy(from, to, subject, body, html != 0);
+        let transport = transport_of(conn);
         submit_blocking_job(
             waker,
-            OperationKind::Connect,
-            move |operation: &LibraryOperation<Sent>| {
-                mail.send(&account.connect(Security::StartTls)?, Some(operation))
-            },
+            OperationKind::Socket,
+            move |operation: &LibraryOperation<Sent>| mail.send(&transport?, Some(operation)),
         )
-    }
-}
-
-/// Connect using STARTTLS, send one plain-text email, and close the connection.
-///
-/// # Safety
-/// Every string is null or live, and `waker` is null or live, during submission.
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_smtp_send_once(
-    host: *const HewString,
-    port: i64,
-    user: *const HewString,
-    pass: *const HewString,
-    from: *const HewString,
-    to: *const HewString,
-    subject: *const HewString,
-    body: *const HewString,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    // SAFETY: forwarded from the caller's contract.
-    unsafe {
-        let mail = Mail::copy(from, to, subject, body, false);
-        start_send_once(Account::copy(host, port, user, pass), mail, waker)
-    }
-}
-
-/// Connect using STARTTLS, send one HTML email, and close the connection.
-///
-/// # Safety
-/// As [`hew_async_smtp_send_once`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_smtp_send_html_once(
-    host: *const HewString,
-    port: i64,
-    user: *const HewString,
-    pass: *const HewString,
-    from: *const HewString,
-    to: *const HewString,
-    subject: *const HewString,
-    html: *const HewString,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    // SAFETY: forwarded from the caller's contract.
-    unsafe {
-        let mail = Mail::copy(from, to, subject, html, true);
-        start_send_once(Account::copy(host, port, user, pass), mail, waker)
     }
 }
 
@@ -743,7 +617,7 @@ mod tests {
         // SAFETY: null strings mean empty inputs and the adapter matches the job.
         unsafe {
             let operation = Pending::expired(|waker| {
-                hew_async_smtp_connect(ptr::null(), 0, ptr::null(), ptr::null(), waker)
+                hew_async_smtp_connect(ptr::null(), 0, ptr::null(), ptr::null(), 0, waker)
             });
             assert!(operation
                 .take(ptr::null_mut(), hew_async_smtp_take_connect)
@@ -1035,30 +909,20 @@ mod tests {
                 let _runtime = crate::net_error_slot_test_support::NetErrorSlotRuntimeGuard::new();
                 let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
                 let port = i64::from(listener.local_addr().expect("address").port());
-                let [host, from, to, text] =
-                    ["127.0.0.1", "from@example.com", "to@example.com", "text"]
-                        .map(ManagedString::new);
-                // SAFETY: the strings outlive the submission.
+                let host = ManagedString::new("127.0.0.1");
+                // SAFETY: the string outlives the submission.
                 let pending = Pending::start(|waker| unsafe {
-                    hew_async_smtp_send_once(
-                        host.as_ptr(),
-                        port,
-                        ptr::null(),
-                        ptr::null(),
-                        from.as_ptr(),
-                        to.as_ptr(),
-                        text.as_ptr(),
-                        text.as_ptr(),
-                        waker,
-                    )
+                    hew_async_smtp_connect(host.as_ptr(), port, ptr::null(), ptr::null(), 0, waker)
                 });
                 let (mut peer, _) = listener.accept().expect("the client connects");
                 // SAFETY: the request has no preconditions, and the operation
-                // is a send.
+                // is a connect.
                 unsafe {
                     hew_shutdown_request(-1, 0, false);
                     std::io::Write::write_all(&mut peer, b"554 unavailable\r\n").unwrap();
-                    assert_eq!(pending.take(0, hew_async_smtp_take_send), -1);
+                    assert!(pending
+                        .take(ptr::null_mut(), hew_async_smtp_take_connect)
+                        .is_null());
                 }
                 assert!(!hew_smtp_was_cancelled());
                 assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_PERMANENT);

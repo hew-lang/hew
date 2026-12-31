@@ -92,7 +92,7 @@ fn loopback_handle_string_results_are_transferred_and_sources_remain_usable() {
     let bind = ManagedString::new("127.0.0.1:0");
     // SAFETY: `bind` owns a live managed address.
     let server_endpoint = unsafe { hew_quic_new_server(bind.as_ptr()) };
-    let client_endpoint = hew_quic_new_client();
+    let client_endpoint = hew_quic_new_insecure_client();
     assert!(
         !server_endpoint.is_null() && !client_endpoint.is_null(),
         "QUIC loopback endpoints must be constructed"

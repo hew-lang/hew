@@ -449,11 +449,6 @@ mod tests {
             ("hew_tcp_accept", "std.net.Connection", "hew_tcp_close"),
             ("hew_tcp_connect", "std.net.Connection", "hew_tcp_close"),
             (
-                "hew_tcp_connect_timeout",
-                "std.net.Connection",
-                "hew_tcp_close",
-            ),
-            (
                 "hew_tcp_listen",
                 "std.net.Listener",
                 "hew_tcp_listener_close",

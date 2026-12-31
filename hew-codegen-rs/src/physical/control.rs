@@ -1011,8 +1011,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             self.llvm,
             &self.builder,
             fault,
-            self.ctx.i32_type().const_int(u64::from(site), false),
+            self.fault_site_address(site)?,
         )
+    }
+
+    fn fault_site_address(&self, site: u32) -> CodegenResult<PointerValue<'ctx>> {
+        self.body_sites
+            .get_or_init(|| {
+                BodySites::of(self.llvm, &self.module.debug, self.function.callable)
+                    .expect("a fault site belongs to the body that has it")
+            })
+            .address(self.ctx, &self.builder, site)
     }
 
     fn emit_enter_defer(
@@ -1525,7 +1534,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let word = self.ctx.i32_type();
         let raise = self.value_emitter().cold_helper(
             "__hew_raise_fault",
-            &[pointer.into(), pointer.into(), word.into(), word.into()],
+            &[pointer.into(), pointer.into(), word.into(), pointer.into()],
             |values| {
                 let parameter = |index| values.value.get_nth_param(index).unwrap();
                 let code = parameter(2);
@@ -1543,7 +1552,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .builder
                     .build_store(parameter(1).into_pointer_value(), code)
                     .llvm_ctx("store raised status")?;
-                let site = parameter(3).into_int_value();
+                let site = parameter(3).into_pointer_value();
                 attach_fault_site(values.ctx, values.llvm, values.builder, fault, site)
             },
         )?;
@@ -1554,7 +1563,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.active_fault.into(),
                     self.active_status.into(),
                     code.into(),
-                    word.const_int(u64::from(site), false).into(),
+                    self.fault_site_address(site)?.into(),
                 ],
                 "",
             )
@@ -1626,16 +1635,96 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 }
 
-/// Record fault-site id `site` on `fault`, resolved against this image's
+/// The ids of the fault sites in one body, in program memory. Code refers to a
+/// site by its place there. An edit elsewhere changes the ids but not the
+/// place, so a unit's code does not follow it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BodySites<'ctx> {
+    first: u32,
+    ids: PointerValue<'ctx>,
+}
+
+impl<'ctx> BodySites<'ctx> {
+    /// `None` when `callable` has no fault site.
+    pub(super) fn of(
+        llvm: &Module<'ctx>,
+        debug: &hew_mir::physical::PhysicalDebug,
+        callable: hew_mir::physical::CallableId,
+    ) -> Option<Self> {
+        let function = debug.functions.get(&callable)?;
+        let ids = debug.fault_site_range(callable)?;
+        let first = *ids.start();
+        let file = debug
+            .files
+            .get(&function.file)
+            .map_or("", |file| file.display.as_str());
+        let word = llvm.get_context().i32_type();
+        let ids: Vec<_> = ids.map(|id| word.const_int(u64::from(id), false)).collect();
+        // The instances of a generic function share its name and its sites.
+        let name = format!("{BODY_SITES_PREFIX}{file}.{}", function.name);
+        let global = shared_constant(llvm, &name, word.const_array(&ids).into());
+        Some(Self {
+            first,
+            ids: global.as_pointer_value(),
+        })
+    }
+
+    /// Where the id of `site`, which is in this body, is.
+    pub(super) fn address(
+        self,
+        ctx: &'ctx Context,
+        builder: &Builder<'ctx>,
+        site: u32,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let word = ctx.i32_type();
+        let place = word.const_int(u64::from(site - self.first), false);
+        // SAFETY: the site is one of this body's, so its place is in the array.
+        unsafe { builder.build_in_bounds_gep(word, self.ids, &[place], "site") }
+            .llvm_ctx("find a source site's id")
+    }
+}
+
+/// Names the constants that `partition_shim.cpp` keeps out of the units that
+/// read them.
+const BODY_SITES_PREFIX: &str = "__hew_body_sites.";
+
+/// The constant called `name` that holds `value`, or a new one. Different
+/// values under one name are told apart by a number.
+pub(super) fn shared_constant<'ctx>(
+    llvm: &Module<'ctx>,
+    name: &str,
+    value: BasicValueEnum<'ctx>,
+) -> inkwell::values::GlobalValue<'ctx> {
+    let mut unique = name.to_owned();
+    for number in 1.. {
+        let Some(global) = llvm.get_global(&unique) else {
+            break;
+        };
+        if global.get_initializer() == Some(value) {
+            return global;
+        }
+        unique = format!("{name}.{number}");
+    }
+    let global = llvm.add_global(value.get_type(), None, &unique);
+    global.set_linkage(Linkage::Internal);
+    global.set_initializer(&value);
+    global.set_constant(true);
+    global
+}
+
+/// Record the fault-site id at `site` on `fault`, resolved against this image's
 /// source tables.
 pub(super) fn attach_fault_site<'ctx>(
     ctx: &'ctx Context,
     llvm: &Module<'ctx>,
     builder: &Builder<'ctx>,
     fault: BasicValueEnum<'ctx>,
-    site: IntValue<'ctx>,
+    site: PointerValue<'ctx>,
 ) -> CodegenResult<()> {
     let ptr = ctx.ptr_type(AddressSpace::default());
+    let site = builder
+        .build_load(ctx.i32_type(), site, "site")
+        .llvm_ctx("load a source site's id")?;
     let attach = get_or_declare_external(
         llvm,
         "hew_fault_set_site_in_image",

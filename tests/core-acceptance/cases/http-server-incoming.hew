@@ -12,13 +12,14 @@ extern "C" {
 }
 
 fn fetch(port: i64, path: string) -> string {
-    client.get_string(f"http://127.0.0.1:{port}{path}").expect("reply")
+    let response = client.get(f"http://127.0.0.1:{port}{path}").expect("reply");
+    response.body().expect("body")
 }
 
 fn serve_one(requests: Stream<http.Request>, port: i64, path: string) {
     let reply = fork fetch(port, path);
     let request = requests.recv().expect("a request");
-    request.respond_text(200, f"served {request.path()}").expect("respond");
+    request.respond(200, f"served {request.path()}").expect("respond");
     println(await reply);
 }
 

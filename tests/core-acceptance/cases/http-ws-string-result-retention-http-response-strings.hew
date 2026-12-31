@@ -29,7 +29,7 @@ fn main() {
             let client = spawn Client { url: f"http://127.0.0.1:{port}/retention", frames: 50, complete: 0 };
             let fetching = fork client.fetch(0);
             let request = server.accept().expect("accept connection");
-            match request.respond(200, "application/retention", "response-owner") {
+            match request.respond(200, "response-owner", .Other("application/retention")) {
                 .Ok(_) => {}
                 .Err(_) => panic("HTTP retention response failed"),
             }

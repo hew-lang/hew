@@ -1663,10 +1663,10 @@ mod tests {
             import std.net;
             import std.net.http.server as http;
             fn reply(consume full: http.Request, consume text: http.Request, consume json: http.Request, consume streamed: http.Request) {
-                let _: Result<(), net.NetError> = full.respond(200, "text/plain", "hello");
-                let _: Result<(), net.NetError> = text.respond_text(200, "hello");
-                let _: Result<(), net.NetError> = json.respond_json(200, "{}");
-                let _: Result<Sink<string>, net.NetError> = streamed.respond_stream(200, "text/plain");
+                let _: Result<(), net.NetError> = full.respond(200, "hello", .Other("text/css"));
+                let _: Result<(), net.NetError> = text.respond(200, "hello", .Text);
+                let _: Result<(), net.NetError> = json.respond(200, "{}", .Json);
+                let _: Result<Sink<string>, net.NetError> = streamed.respond_stream(200, .Text);
             }
             "#,
         );
@@ -1731,14 +1731,14 @@ mod tests {
     fn imported_network_text_reads_preserve_validation_errors() {
         // `net.Connection` no longer carries its own text-read wrappers
         // (`read_string`/`try_read_string`/`ReadStringError`) — a caller
-        // decodes the bytes of each successful read. QUIC's
-        // `recv_string` retains both transport and UTF-8 decoding failures.
+        // decodes the bytes of each successful read. A
+        // QUIC stream works the same way.
         let parsed = parse(
             r"
             import std.net.quic;
             import std.encoding.utf8;
-            fn quic_read(stream: quic.QUICStream) {
-                let _: Result<string, quic.ReadError> = stream.recv_string();
+            fn quic_read(stream: quic.QUICStream) fails dyn Error {
+                let _: string = utf8.decode(stream.recv()?)?;
             }
         ",
         );

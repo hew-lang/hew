@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-key-types"
+intent = "isize, usize, unit and records of them are map keys and set elements, named directly or through a Hash bound."
+source = "cases/generic-key-types.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+workers = [2]
+
+[case.expected]
+stdout = "5 total=8 gone=2 left=4 missing=false\n3 total=6 gone=1 left=2 missing=false\n1 total=9 gone=3 left=0 missing=false\n2 total=5 gone=2 left=1 missing=false\nseven\ntrue false 1\n"
+exit = 0

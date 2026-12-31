@@ -13,7 +13,7 @@ type Backlog {
 }
 
 fn save(orders: Vec<Order>) {
-    fs.write_atomic("inbox.json", json.encode(Backlog { orders }).to_bytes()).expect("commit inbox");
+    fs.write_atomic("inbox.json", json.encode(Backlog { orders })).expect("commit inbox");
 }
 
 // One writer owns admission and completion. The head still counts against

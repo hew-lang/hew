@@ -54,11 +54,11 @@ actor Server {
         }
         let reply = match reader.parse() {
             .Ok(.Some(req)) => match req.path() {
-                "/hello" => codec.response_text(200, "hi from hew"),
-                _ => codec.response_text(404, "nope"),
+                "/hello" => codec.build_response(200, "hi from hew"),
+                _ => codec.build_response(404, "nope"),
             }
-            .Ok(.None) => codec.response_text(400, "incomplete request"),
-            .Err(error) => codec.response_text(error.status(), "rejected"),
+            .Ok(.None) => codec.build_response(400, "incomplete request"),
+            .Err(error) => codec.build_response(error.status(), "rejected"),
         }.expect("valid response fields");
         let _ = conn.send(reply.to_bytes());
         conn.close();
@@ -75,7 +75,7 @@ actor Client {
             .Ok(conn) => conn,
             .Err(_) => panic(f"network setup failed"),
         };
-        let _ = conn.send(codec.build_get(host, parts.1).expect("valid request fields").to_bytes());
+        let _ = conn.send(codec.build_request("GET", host, parts.1).expect("valid request fields").to_bytes());
         var reader = codec.response_reader();
         var done = false;
         while !done {

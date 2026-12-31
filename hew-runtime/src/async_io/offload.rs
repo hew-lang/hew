@@ -125,14 +125,14 @@ unsafe impl Send for OffloadEnv {}
 
 impl OffloadEnv {
     pub(crate) fn run(&mut self) {
-        let previous = crate::stream_error::take_for_park();
+        let previous = crate::stream_error::take_for_offload();
         let slots = crate::parse_error_slot::capture_offload(|| {
             // SAFETY: the compiler generated this thunk for the environment.
             unsafe { (self.run)(self.env) };
         });
         self.result_live = true;
         self.error = CarriedError::capture(slots);
-        crate::stream_error::restore_after_park(previous);
+        crate::stream_error::restore_after_offload(previous);
     }
 
     /// Move the result into `out` and keep only the arguments to release.

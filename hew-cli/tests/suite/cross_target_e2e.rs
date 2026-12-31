@@ -279,7 +279,7 @@ extern void __real_hew_xnode_register_reply_codec(const void *, int, const char 
 extern void hew_ser_free_bytes(unsigned char *);
 extern void hew_actor_payload_free(void *);
 struct Ping { int64_t seq; };
-struct Message { uint8_t active; struct Ping ping; };
+struct Message { uint8_t owned; struct Ping ping; }; /* `owned` matters only to payloads with cleanup. */
 void __wrap_hew_xnode_register_codec(const void *dispatch, int id, const char *identity, Encode encode, Decode decode, Drop drop, size_t size, const void *layout, const unsigned char *contract, size_t len) {
     assert(!contract && !len); /* Local codec, no service acquisition. */
     assert(strcmp(identity, "Echo.handle") == 0);
@@ -320,7 +320,6 @@ int32_t codec_probe(void) {
             if (i) { assert(size == sizeof reply && *(int64_t *)value == reply); }
             else {
                 assert(size == sizeof message);
-                assert(((struct Message *)value)->active == 1);
                 assert(((struct Message *)value)->ping.seq == message.ping.seq);
             }
             hew_actor_payload_free(value);

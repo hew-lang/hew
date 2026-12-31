@@ -193,7 +193,8 @@ The constructor throws for an invalid runtime. For a responsive editor, load the
 compiler in its own worker. For a project, pass
 `compile_project(entry, paths, contents)` the entry path and two parallel arrays
 of relative paths and source strings. Include the entry and its text at the same
-index. The compiler checks imports against the runtime and writes its build ID
+index. The result's `used_files` names the files a compiled program imports.
+The compiler checks imports against the runtime and writes its build ID
 into the side module. The host checks the ID again before running the program.
 
 A program needs a `main`; a file with only tests or a library is refused with

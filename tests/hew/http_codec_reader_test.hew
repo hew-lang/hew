@@ -3,7 +3,7 @@ import std.net.http.codec;
 #[test]
 fn request_reader_handles_every_byte_cut_including_inside_utf8_characters() {
     let body = "café 雪 😀";
-    let msg = codec.build_request("POST", "localhost", "/notes", body, "text/plain").expect("build");
+    let msg = codec.build_request("POST", "localhost", "/notes", body, .Text).expect("build");
     let wire = msg.to_bytes();
 
     // 1. 1-byte-at-a-time stream (cuts inside every 2-, 3- and 4-byte UTF-8 scalar).
@@ -43,7 +43,7 @@ fn request_reader_handles_every_byte_cut_including_inside_utf8_characters() {
 #[test]
 fn response_reader_handles_byte_cuts_read_to_close_and_cutoff_utf8() {
     let body = "café 雪 😀";
-    let framed = codec.response_text(200, body).expect("build").to_bytes();
+    let framed = codec.build_response(200, body).expect("build").to_bytes();
     var r1 = codec.response_reader();
     for i in 0..framed.len() {
         let stop = r1.push(framed[i .. i + 1]);

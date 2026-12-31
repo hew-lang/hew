@@ -17,7 +17,19 @@ fn induce_process_error() {
     // SAFETY: null program and argv are accepted as empty; the unknown stdin
     // mode refuses the launch.
     unsafe {
-        hew_runtime::process::hew_process_start(std::ptr::null(), std::ptr::null_mut(), 9, 0, 0);
+        hew_runtime::process::hew_process_start(
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            9,
+            0,
+            0,
+            true,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            false,
+            std::ptr::null(),
+            false,
+        );
     }
 }
 

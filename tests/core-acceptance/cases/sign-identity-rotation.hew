@@ -35,7 +35,7 @@ fn main() {
             .Ok(_) => println("wrong identity loaded"),
             .Err(reason) => println(reason),
         }
-        fs.write_bytes(path, "garbage".to_bytes()).expect("corrupt");
+        fs.write(path, "garbage").expect("corrupt");
     }
     println(f"{rotate(f"{os.temp_dir()}/hew-identity-missing-{os.pid()}/key", .Ed25519).is_err()}");
     fs.delete(path).expect("clean up");

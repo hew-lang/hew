@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 rustc-hash = { workspace = true }
 inkwell = { package = "hew-wasm-ir", path = "../hew-wasm-ir" }
+sha2 = { workspace = true }
 
 hew-cabi = { path = "../hew-cabi" }
 hew-codec = { path = "../hew-codec" }

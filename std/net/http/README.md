@@ -21,7 +21,7 @@ fn main() fails net.NetError {
     let server = http.listen(":8080")?;
     println("Listening on http://localhost:8080");
     for req in server.incoming() {
-        req.respond_text(200, f"Hello from {req.path()}") handle error {
+        req.respond(200, f"Hello from {req.path()}") handle error {
             println(f"could not reply: {error}");
         };
     }
@@ -38,7 +38,7 @@ Use `server.accept()` to take one request, or to keep the server value for
 the TCP backlog. It allows 30 seconds for each request head and another 30
 seconds for its body. It sets no absolute connection age.
 
-Use `http.listen_with` to apply a policy from the first connection. A limited
+Pass `http.Limits` to `http.listen` to apply a policy from the first connection. A limited
 listener closes excess connections immediately. You can reuse the same
 `Limits` value for more than one listener.
 
@@ -52,10 +52,10 @@ fn serve_once(addr: string) fails net.NetError {
         request_timeout: 3s,
         max_connection_age: .Some(15s),
     };
-    let server = http.listen_with(addr, limits)?;
+    let server = http.listen(addr, .Some(limits))?;
     let request = server.accept()?;
     server.stop_accepting();
-    request.respond_text(200, "Finished")?;
+    request.respond(200, "Finished")?;
 }
 
 fn main() {
@@ -78,12 +78,12 @@ the handle and stops admission without forcing a cancellation.
 
 The pure Hew `std.net.http.codec` module operates on `std.net` connections:
 
-- Build a request with `build_get` or `build_request`, read chunks from
+- Build a request with `build_request`, read chunks from
   `conn.recv()` into `response_reader()`, and call `parse()`. `Response`
   exposes `status()`, `body()`, `header()` and `content_type()`.
 - Call `listener.accept()`, feed `conn.recv()` chunks into `request_reader()`
   until `push()` returns `true` or the peer closes, call `parse()`, and write a
-  response built by `response_text`, `response_json` or `build_response`.
+  response built by `build_response`.
 - `parse_request` and `parse_response` remain available for callers that
   already hold a buffered `string`.
 - A body is exactly `Content-Length` bytes. `RequestReader.parse()` and

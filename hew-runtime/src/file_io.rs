@@ -135,21 +135,38 @@ pub unsafe extern "C" fn hew_file_write(path: *const HewString, content: *const 
     }
 }
 
-/// Append a string to a file.
+/// The bytes a live value holds.
+///
+/// # Safety
+///
+/// `data` follows the `BytesTriple` invariant and outlives the view.
+unsafe fn bytes_view(data: &crate::bytes::BytesTriple) -> &[u8] {
+    if data.len == 0 || data.ptr.is_null() {
+        return &[];
+    }
+    // SAFETY: ptr + offset is valid for len bytes per the invariant.
+    unsafe { std::slice::from_raw_parts(data.ptr.add(data.offset as usize), data.len as usize) }
+}
+
+/// Append bytes to a file.
 ///
 /// Returns 0 on success, -1 on error.
 ///
 /// # Safety
 ///
-/// Both `path` and `content` must be live managed string handles (null spells empty).
+/// `path` must be a live managed string handle (null spells empty) and `data`
+/// null (empty) or a live `bytes` value.
 #[no_mangle]
-pub unsafe extern "C" fn hew_file_append(path: *const HewString, content: *const HewString) -> i32 {
+pub unsafe extern "C" fn hew_file_append(
+    path: *const HewString,
+    data: *const crate::bytes::BytesTriple,
+) -> i32 {
     // SAFETY: path is a borrowed managed handle.
     let Some(rust_path) = (unsafe { file_path(path, "hew_file_append", Access::Write) }) else {
         return -1;
     };
-    // SAFETY: content is a borrowed managed handle; null spells empty.
-    let rust_content = unsafe { string_as_str(content) };
+    // SAFETY: the caller lends the value for this call; null spells empty.
+    let data = unsafe { data.as_ref().map_or(&[][..], |data| bytes_view(data)) };
     let mut file = match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -161,7 +178,7 @@ pub unsafe extern "C" fn hew_file_append(path: *const HewString, content: *const
             return -1;
         }
     };
-    match file.write_all(rust_content.as_bytes()) {
+    match file.write_all(data) {
         Ok(()) => {
             clear_file_io_error();
             0
@@ -187,19 +204,6 @@ pub unsafe extern "C" fn hew_file_exists(path: *const HewString) -> i32 {
         return 0;
     };
     i32::from(std::path::Path::new(&rust_path).exists())
-}
-
-/// Check whether any filesystem path exists.
-///
-/// Returns 1 if the path exists, 0 if not.
-///
-/// # Safety
-///
-/// `path` must be a live managed string handle (null spells empty).
-#[no_mangle]
-pub unsafe extern "C" fn hew_path_exists(path: *const HewString) -> i32 {
-    // SAFETY: forwarded unchanged to the existing existence probe.
-    unsafe { hew_file_exists(path) }
 }
 
 /// Delete a file.
@@ -340,17 +344,8 @@ pub unsafe extern "C" fn hew_file_write_bytes(
         set_file_io_errno("hew_file_write_bytes", "null bytes pointer", libc::EINVAL);
         return -1;
     }
-    // SAFETY: caller guarantees `data` is a valid BytesTriple pointer.
-    let triple = unsafe { &*data };
-    let slice = if triple.len == 0 || triple.ptr.is_null() {
-        &[] as &[u8]
-    } else {
-        // SAFETY: triple.ptr + triple.offset is valid for triple.len bytes per BytesTriple invariant.
-        unsafe {
-            std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), triple.len as usize)
-        }
-    };
-    match std::fs::write(rust_path, slice) {
+    // SAFETY: caller guarantees `data` is a live value.
+    match std::fs::write(rust_path, unsafe { bytes_view(&*data) }) {
         Ok(()) => {
             clear_file_io_error();
             0
@@ -524,17 +519,9 @@ pub unsafe extern "C" fn hew_file_write_atomic(
         set_file_io_errno("hew_file_write_atomic", "null bytes pointer", libc::EINVAL);
         return NOT_COMMITTED;
     }
-    // SAFETY: caller guarantees `data` is a valid BytesTriple pointer.
-    let triple = unsafe { &*data };
-    let slice = if triple.len == 0 || triple.ptr.is_null() {
-        &[] as &[u8]
-    } else {
-        // SAFETY: triple.ptr + triple.offset is valid for triple.len bytes per BytesTriple invariant.
-        unsafe {
-            std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize), triple.len as usize)
-        }
-    };
-    match write_atomic(std::path::Path::new(&rust_path), slice) {
+    // SAFETY: caller guarantees `data` is a live value.
+    let data = unsafe { bytes_view(&*data) };
+    match write_atomic(std::path::Path::new(&rust_path), data) {
         Ok(()) => {
             clear_file_io_error();
             COMMITTED
@@ -738,6 +725,22 @@ pub unsafe extern "C" fn hew_fs_is_dir(path: *const HewString) -> i32 {
     i32::from(std::path::Path::new(&rust_path).is_dir())
 }
 
+/// Check whether a path is a regular file.
+///
+/// Returns 1 if the path is a regular file, 0 otherwise.
+///
+/// # Safety
+///
+/// `path` must be a live managed string handle (null spells empty).
+#[no_mangle]
+pub unsafe extern "C" fn hew_fs_is_file(path: *const HewString) -> i32 {
+    // SAFETY: path is a borrowed managed handle.
+    let Some(rust_path) = (unsafe { file_path(path, "hew_fs_is_file", Access::Read) }) else {
+        return 0;
+    };
+    i32::from(std::path::Path::new(&rust_path).is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -764,6 +767,15 @@ mod tests {
         ManagedString::new("invalid\0path")
     }
 
+    /// Lend `data` to a call as a `bytes` value.
+    fn lent(data: &[u8]) -> crate::bytes::BytesTriple {
+        crate::bytes::BytesTriple {
+            ptr: data.as_ptr().cast_mut(),
+            offset: 0,
+            len: u32::try_from(data.len()).unwrap(),
+        }
+    }
+
     /// Read and release one managed result, including the canonical empty value.
     unsafe fn read_and_free(ptr: *mut HewString) -> String {
         // SAFETY: the test owns the result until its balancing release.
@@ -782,13 +794,12 @@ mod tests {
         let dir = test_dir("managed_contents");
         let path = cpath(&dir.join("é中🙂.txt"));
         let first = ManagedString::new("A\0é中🙂");
-        let tail = ManagedString::new("\0tail");
+        let tail = lent(b"\0tail");
         // SAFETY: all inputs have live managed owners through each borrowed call.
         unsafe {
             assert_eq!(hew_file_write(path.as_ptr(), first.as_ptr()), 0);
             drop(first);
-            assert_eq!(hew_file_append(path.as_ptr(), tail.as_ptr()), 0);
-            drop(tail);
+            assert_eq!(hew_file_append(path.as_ptr(), &raw const tail), 0);
             let result = hew_file_read(path.as_ptr());
             drop(path);
             assert_eq!(read_and_free(result), "A\0é中🙂\0tail");
@@ -804,12 +815,13 @@ mod tests {
         std::fs::write(&target, "retained").unwrap();
         let path = ManagedString::new(format!("{}\0ignored", target.display()));
         let content = ManagedString::new("replacement");
+        let appended = lent(b"replacement");
         let destination = cpath(&dir.join("destination.txt"));
         // SAFETY: each input is a live managed value; the NUL must be rejected.
         unsafe {
             assert_eq!(hew_file_write(path.as_ptr(), content.as_ptr()), -1);
             assert_eq!(crate::stream_error::take_last_errno(), libc::EINVAL);
-            assert_eq!(hew_file_append(path.as_ptr(), content.as_ptr()), -1);
+            assert_eq!(hew_file_append(path.as_ptr(), &raw const appended), -1);
             assert_eq!(hew_file_delete(path.as_ptr()), -1);
             assert_eq!(hew_fs_rename(path.as_ptr(), destination.as_ptr()), -1);
             assert_eq!(hew_fs_copy(path.as_ptr(), destination.as_ptr()), -1);
@@ -1003,9 +1015,9 @@ mod tests {
         let file = dir.join("log.txt");
         std::fs::write(&file, "line1\n").unwrap();
         let p = cpath(&file);
-        let c = ManagedString::new("line2\n");
-        // SAFETY: both p and c are live managed strings.
-        let rc = unsafe { hew_file_append(p.as_ptr(), c.as_ptr()) };
+        let c = lent(b"line2\n");
+        // SAFETY: p and c are live.
+        let rc = unsafe { hew_file_append(p.as_ptr(), &raw const c) };
         assert_eq!(rc, 0);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "line1\nline2\n");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1016,9 +1028,9 @@ mod tests {
         let dir = test_dir("append_create");
         let file = dir.join("new.txt");
         let p = cpath(&file);
-        let c = ManagedString::new("first");
-        // SAFETY: both p and c are live managed strings.
-        let rc = unsafe { hew_file_append(p.as_ptr(), c.as_ptr()) };
+        let c = lent(b"first");
+        // SAFETY: p and c are live.
+        let rc = unsafe { hew_file_append(p.as_ptr(), &raw const c) };
         assert_eq!(rc, 0);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "first");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1026,9 +1038,9 @@ mod tests {
 
     #[test]
     fn append_null_path_returns_error() {
-        let c = ManagedString::new("data");
+        let c = lent(b"data");
         // SAFETY: null path is the value under test; the function handles it.
-        let rc = unsafe { hew_file_append(std::ptr::null(), c.as_ptr()) };
+        let rc = unsafe { hew_file_append(std::ptr::null(), &raw const c) };
         assert_eq!(rc, -1);
     }
 
@@ -1037,7 +1049,7 @@ mod tests {
         let dir = test_dir("append_empty_handle");
         let path = dir.join("file.txt");
         let p = cpath(&path);
-        // SAFETY: p is live and null is the canonical empty string.
+        // SAFETY: p is live and null is the canonical empty value.
         assert_eq!(unsafe { hew_file_append(p.as_ptr(), std::ptr::null()) }, 0);
         assert_eq!(std::fs::read(&path).unwrap(), b"");
         std::fs::remove_dir_all(dir).unwrap();
@@ -1046,9 +1058,9 @@ mod tests {
     #[test]
     fn append_interior_nul_path_returns_error() {
         let bad = interior_nul_path();
-        let c = ManagedString::new("data");
+        let c = lent(b"data");
         // SAFETY: bad is a live managed string with embedded NUL.
-        let rc = unsafe { hew_file_append(bad.as_ptr(), c.as_ptr()) };
+        let rc = unsafe { hew_file_append(bad.as_ptr(), &raw const c) };
         assert_eq!(rc, -1);
     }
 
@@ -1085,26 +1097,6 @@ mod tests {
         let bad = interior_nul_path();
         // SAFETY: bad is a live managed string with embedded NUL.
         assert_eq!(unsafe { hew_file_exists(bad.as_ptr()) }, 0);
-    }
-
-    // -----------------------------------------------------------------------
-    // hew_path_exists
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn path_exists_returns_one_for_existing_directory() {
-        let dir = test_dir("path_exists_dir_yes");
-        let p = cpath(&dir);
-        // SAFETY: p is a live managed string.
-        assert_eq!(unsafe { hew_path_exists(p.as_ptr()) }, 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn path_exists_returns_zero_for_missing_path() {
-        let p = ManagedString::new("/tmp/hew_path_exists_ghost");
-        // SAFETY: p is a live managed string.
-        assert_eq!(unsafe { hew_path_exists(p.as_ptr()) }, 0);
     }
 
     // -----------------------------------------------------------------------
@@ -1714,6 +1706,23 @@ mod tests {
         let t = ManagedString::new("/tmp/hew_fio_copy_dst2.txt");
         // SAFETY: both f and t are live managed strings.
         assert_eq!(unsafe { hew_fs_copy(f.as_ptr(), t.as_ptr()) }, -1);
+    }
+
+    #[test]
+    fn is_file_accepts_regular_files_only() {
+        let dir = test_dir("is_file");
+        let file = dir.join("test.txt");
+        std::fs::write(&file, "x").unwrap();
+        let nul = ManagedString::new(format!("{}\0suffix", file.display()));
+        // SAFETY: each path is a live managed string or null.
+        unsafe {
+            assert_eq!(hew_fs_is_file(cpath(&file).as_ptr()), 1);
+            assert_eq!(hew_fs_is_file(cpath(&dir).as_ptr()), 0);
+            assert_eq!(hew_fs_is_file(cpath(&dir.join("absent")).as_ptr()), 0);
+            assert_eq!(hew_fs_is_file(nul.as_ptr()), 0);
+            assert_eq!(hew_fs_is_file(std::ptr::null()), 0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // -----------------------------------------------------------------------

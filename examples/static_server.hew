@@ -34,7 +34,7 @@ fn resolve_path(root: string, url_path: string) -> string {
 fn serve_request(root: string, consume req: http.Request) {
     let request_path = req.path();
     if request_path.contains("..") {
-        match req.respond_text(403, "403 Forbidden") {
+        match req.respond(403, "403 Forbidden") {
             .Ok(_) => {}
             .Err(error) => println(f"failed to send forbidden response: {error}"),
         }
@@ -46,12 +46,12 @@ fn serve_request(root: string, consume req: http.Request) {
                 .Err(_) => panic("failed to read requested file"),
             };
             let content_type = mime.from_path(file_path);
-            match req.respond(200, content_type, body) {
+            match req.respond(200, body, .Other(content_type)) {
                 .Ok(_) => {}
                 .Err(error) => println(f"failed to send file response: {error}"),
             }
         } else {
-            match req.respond_text(404, "404 Not Found") {
+            match req.respond(404, "404 Not Found") {
                 .Ok(_) => {}
                 .Err(error) => println(f"failed to send not-found response: {error}"),
             }

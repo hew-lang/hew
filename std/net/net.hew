@@ -336,7 +336,7 @@ fn try_endpoint_port(context: string, addr: string, text: string) -> Result<i64,
 /// import std.net;
 ///
 /// fn main() {
-///     match net.parse_endpoint("net.connect_timeout", "[::1]:9000") {
+///     match net.parse_endpoint("net.connect", "[::1]:9000") {
 ///         .Ok(ep) => println(f"{ep.host} {ep.port}"),
 ///         .Err(err) => println(err),
 ///     }
@@ -714,7 +714,8 @@ pub fn listen(addr: string) -> Result<Listener, NetError> {
 
 /// Connect to a TCP server at the given address.
 ///
-/// Returns `Err(NetError)` instead of panicking on failure.
+/// The address has the form that `parse_endpoint` accepts; a malformed one is
+/// `NetError.InvalidArgument` before any name lookup.
 ///
 /// # Examples
 ///
@@ -722,7 +723,7 @@ pub fn listen(addr: string) -> Result<Listener, NetError> {
 /// import std.net;
 ///
 /// fn main() {
-///     match net.connect("localhost:9000") {
+///     match net.connect("localhost:9000", timeout: 5s) {
 ///         .Ok(conn) => { /* use conn */ }
 ///         .Err(net.NetError.ConnectionRefused(_)) => println("nothing listening"),
 ///         .Err(e) => println("connect failed"),
@@ -730,26 +731,11 @@ pub fn listen(addr: string) -> Result<Listener, NetError> {
 /// }
 /// ```
 #[io_timeout]
-pub fn connect(addr: string) -> Result<Connection, NetError> {
+pub fn connect(addr: string) -> Connection fails NetError {
+    let Endpoint { host, port } = parse_endpoint("net.connect", addr)?;
+    let target = if host.contains(":") { f"[{host}]:{port}" } else { f"{host}:{port}" };
     unsafe {
-        let conn = hew_tcp_connect(addr);
-        if hew_connection_is_valid(conn) { .Ok(conn) } else { .Err(last_stream_net_error()) }
-    }
-}
-
-/// Connect to a TCP server with a timeout, reporting invalid input and
-/// connect failure instead of fabricating a default.
-///
-/// The address is parsed by the shared endpoint authority, so an unbracketed
-/// IPv6 literal, a non-numeric port, and a missing port are all rejected
-/// before the native connect rather than becoming host `127.0.0.1` port `0`.
-/// The deadline rounds up to milliseconds and is validated against the
-/// `i32` the C ABI carries.
-pub fn connect_timeout(addr: string, timeout: duration) -> Connection fails NetError {
-    let Endpoint { host, port } = parse_endpoint("net.connect_timeout", addr)?;
-    let timeout_ms = duration_ms("net.connect_timeout", timeout)?;
-    unsafe {
-        let conn = hew_tcp_connect_timeout(host, port as i32, timeout_ms as i32); // INTERNAL-ABI: both values are range-checked above
+        let conn = hew_tcp_connect(target);
         if hew_connection_is_valid(conn) {
             conn
         } else {
@@ -778,7 +764,6 @@ extern "C" {
     fn hew_tcp_listen(addr: string) -> Listener;
     fn hew_tcp_accept(listener: Listener) -> Connection;
     fn hew_tcp_connect(addr: string) -> Connection;
-    fn hew_tcp_connect_timeout(host: string, port: i32, timeout_ms: i32) -> Connection;
     fn hew_tcp_read_stream(conn: Connection) -> Stream<Result<bytes, fs.IoError>>;
     // Returns the byte count written (>= 0) on success, or -1 on failure with
     // the OS errno recorded in the shared thread-local (read via

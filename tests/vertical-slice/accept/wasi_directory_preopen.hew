@@ -46,7 +46,7 @@ fn check_files() {
         .File => true,
         _ => false,
     });
-    let link = fs.symlink_metadata("root/contained").expect("describe the link");
+    let link = fs.metadata("root/contained", follow_links: false).expect("describe the link");
     assert(match link.kind {
         .Symlink => true,
         _ => false,
@@ -58,8 +58,8 @@ fn check_files() {
     if fs.current_owner().is_none() {
         assert(file.owner.is_none() && file.mode.is_none());
         assert(!file.is_private());
-        assert(unsupported(fs.create_private("root/new", b"content")));
-        assert(unsupported(fs.mkdir_private("root/new-dir")));
+        assert(unsupported(fs.create_new("root/new", b"content")));
+        assert(unsupported(fs.mkdir("root/new-dir", .Some(0o700))));
         assert(unsupported(fs.read_private("root/child/value", 6)));
         assert(unsupported(fs.space("root/child/value")));
         assert(match fs.try_lock("root/held") {

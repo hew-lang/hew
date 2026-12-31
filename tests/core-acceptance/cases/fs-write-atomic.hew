@@ -8,10 +8,10 @@ fn main() {
     let dir = ".";
     let name = "hew-write-atomic.key";
     let path = f"{dir}/{name}";
-    fs.write_bytes(path, "old".to_bytes()).expect("seed");
+    fs.write(path, "old").expect("seed");
     let foreign = f"{dir}/.{name}.0000000000000000.hew-tmp";
     fs.write(foreign, "another writer's staging file").expect("foreign");
-    match fs.write_atomic(path, "new\0seed".to_bytes()) {
+    match fs.write_atomic(path, "new\0seed") {
         .Ok(()) => println("committed"),
         .Err(e) => println(f"failed: {e}"),
     }
@@ -26,7 +26,7 @@ fn main() {
     }
     println(f"staging files left: {staging}");
     let missing = f"{dir}/absent/file";
-    match fs.write_atomic(missing, "x".to_bytes()) {
+    match fs.write_atomic(missing, "x") {
         .Ok(()) => println("unexpected commit"),
         .Err(fs.CommitError.NotCommitted(IoError.NotFound(_))) => println("not committed: not found"),
         .Err(e) => println(f"other: {e}"),

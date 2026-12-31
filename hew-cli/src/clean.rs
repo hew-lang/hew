@@ -20,7 +20,7 @@ pub struct CleanArgs {
     /// installs them again. They stay if Hew never installed there.
     #[arg(long)]
     pub deps: bool,
-    /// Remove the finished programs that `hew run` and `hew build` keep for
+    /// Remove the programs and machine code that `hew run` and `hew build` keep for
     /// every package, instead of this package's files. With `--dry-run`, show
     /// where they are and how much space they take.
     #[arg(long, conflicts_with_all = ["input", "deps", "package", "workspace"])]

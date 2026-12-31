@@ -294,7 +294,7 @@ fn a_changed_toolchain_is_compiled() {
 fn a_damaged_entry_is_compiled_again() {
     let project = Project::new();
     let entry = || {
-        let mut entries = std::fs::read_dir(project.path("cache/programs"))
+        let mut entries = std::fs::read_dir(project.path("cache/builds"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect::<Vec<_>>();
@@ -334,9 +334,9 @@ fn clean_shows_and_removes_the_kept_programs() {
     let cache = project.path("cache");
     let shown = project.hew(&cache, &["clean", "--cache", "--dry-run"]);
     assert!(shown.status.success(), "{}", describe_output(&shown));
-    let programs = cache.join("programs");
+    let programs = cache.join("builds");
     assert!(
-        String::from_utf8_lossy(&shown.stdout).contains("programs"),
+        String::from_utf8_lossy(&shown.stdout).contains("builds"),
         "{}",
         describe_output(&shown)
     );

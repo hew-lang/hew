@@ -1831,65 +1831,6 @@ pub extern "C" fn hew_tcp_set_write_timeout(fd: c_int, timeout_ms: c_int) -> c_i
     0
 }
 
-/// Connect to a TCP endpoint with a timeout, blocking the calling thread.
-/// The handshake gets what remains of the timeout after `getaddrinfo`.
-///
-/// Returns a positive connection handle, or -1 on error.
-///
-/// # Safety
-///
-/// `host` must be a valid, NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_tcp_connect_timeout(
-    host: *const c_char,
-    port: c_int,
-    timeout_ms: c_int,
-) -> c_int {
-    if host.is_null() || timeout_ms < 0 {
-        return -1;
-    }
-    let Ok(port) = u16::try_from(port) else {
-        return -1;
-    };
-    let Ok(timeout_ms_u64) = u64::try_from(timeout_ms) else {
-        return -1;
-    };
-    // SAFETY: caller guarantees `host` is a valid C string.
-    let Ok(host_str) = unsafe { CStr::from_ptr(host) }.to_str() else {
-        return -1;
-    };
-
-    if crate::shutdown::refuses_new_root_work() {
-        refuse_for_shutdown("hew_tcp_connect_timeout");
-        return -1;
-    }
-    let target = format!("{host_str}:{port}");
-    let start = std::time::Instant::now();
-    let total = std::time::Duration::from_millis(timeout_ms_u64);
-    let Some(addrs) = resolve_addr(&target) else {
-        return -1;
-    };
-    let Some(sock_addr) = addrs.into_iter().next() else {
-        return -1;
-    };
-    // Cleanup-all-exits: residual budget is enforced even if DNS used most
-    // of the deadline; on exhaustion we set ETIMEDOUT and bail without
-    // opening a socket.
-    let Some(remaining) = total.checked_sub(start.elapsed()) else {
-        tcp_counters().error_count.fetch_add(1, Ordering::Relaxed);
-        hew_cabi::sink::set_last_error_with_errno(
-            format!("hew_tcp_connect_timeout: deadline exhausted in DNS phase ({timeout_ms} ms)"),
-            etimedout_errno(),
-        );
-        return -1;
-    };
-    let Ok(stream) = TcpStream::connect_timeout(&sock_addr, remaining) else {
-        return -1;
-    };
-    let _ = stream.set_nodelay(true);
-    tcp_register_owned_stream(stream)
-}
-
 /// Read up to 8192 bytes from a TCP connection into a fresh `bytes` value.
 ///
 /// Returns a by-value [`crate::bytes::BytesTriple`] — the canonical `bytes`

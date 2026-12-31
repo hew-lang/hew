@@ -372,8 +372,7 @@ thread_local! {
     /// ticker, a fresh program thread before `hew_sched_init`), in which case
     /// [`rt_current`] resolves through the [`DEFAULT_RUNTIME`] fallback.
     ///
-    /// Const-init null mirrors `CURRENT_EXECUTION_CONTEXT`
-    /// (`execution_context.rs`). The pointer, when non-null, was installed by
+    /// The pointer, when non-null, was installed by
     /// `enter()` against a `RuntimeInner` that outlives the installing guard on
     /// this thread — scheduler workers `enter()` their owning runtime at loop
     /// entry, and the actor terminate body `enter()`s it beside the

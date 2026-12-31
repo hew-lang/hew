@@ -26,7 +26,12 @@ export interface Diagnostic extends DiagnosticNote {
     edits: { span: Span; new_text: string }[];
   }[];
 }
-export interface CompileResult { diagnostics: Diagnostic[]; bytes?: Uint8Array }
+export interface CompileResult {
+  diagnostics: Diagnostic[];
+  bytes?: Uint8Array;
+  /** Project files that the program imports; empty when it did not compile. */
+  used_files: string[];
+}
 "#;
 
 #[wasm_bindgen]
@@ -40,6 +45,8 @@ impl CompileResult {
         let result = js_sys::Object::new();
         let json = serde_json::to_string(&self.diagnostics).map_err(|e| e.to_string())?;
         js_sys::Reflect::set(&result, &"diagnostics".into(), &js_sys::JSON::parse(&json)?)?;
+        let used_files: js_sys::Array = self.used_files.iter().map(JsValue::from).collect();
+        js_sys::Reflect::set(&result, &"used_files".into(), &used_files)?;
         if let Some(bytes) = self.bytes {
             js_sys::Reflect::set(
                 &result,

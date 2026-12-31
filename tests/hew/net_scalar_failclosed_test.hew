@@ -86,7 +86,7 @@ fn test_port_above_abi_range_is_rejected_not_narrowed() {
 }
 
 fn expect_endpoint_rejected(addr: string) -> string {
-    match net.parse_endpoint("net.connect_timeout", addr) {
+    match net.parse_endpoint("net.connect", addr) {
         .Ok(endpoint) => {
             panic(f"expected '{addr}' to be rejected, got {endpoint.host}:{endpoint.port}");
             ""
@@ -97,28 +97,28 @@ fn expect_endpoint_rejected(addr: string) -> string {
 
 #[test]
 fn test_missing_port_is_rejected_not_defaulted_to_zero() {
-    assert(expect_endpoint_rejected("localhost") == "InvalidArgument(net.connect_timeout: invalid endpoint 'localhost' (missing ':port'))");
-    assert(expect_endpoint_rejected("") == "InvalidArgument(net.connect_timeout: invalid endpoint '' (empty address))");
+    assert(expect_endpoint_rejected("localhost") == "InvalidArgument(net.connect: invalid endpoint 'localhost' (missing ':port'))");
+    assert(expect_endpoint_rejected("") == "InvalidArgument(net.connect: invalid endpoint '' (empty address))");
 }
 
 #[test]
 fn test_non_numeric_and_out_of_range_ports_are_rejected() {
-    assert(expect_endpoint_rejected("localhost:http") == "InvalidArgument(net.connect_timeout: invalid endpoint 'localhost:http' (port 'http' is not a number))");
-    assert(expect_endpoint_rejected("localhost:") == "InvalidArgument(net.connect_timeout: invalid endpoint 'localhost:' (empty port))");
-    assert(expect_endpoint_rejected("localhost:99999") == "InvalidArgument(net.connect_timeout: invalid port 99999 (must be 0..=65535))");
+    assert(expect_endpoint_rejected("localhost:http") == "InvalidArgument(net.connect: invalid endpoint 'localhost:http' (port 'http' is not a number))");
+    assert(expect_endpoint_rejected("localhost:") == "InvalidArgument(net.connect: invalid endpoint 'localhost:' (empty port))");
+    assert(expect_endpoint_rejected("localhost:99999") == "InvalidArgument(net.connect: invalid port 99999 (must be 0..=65535))");
 }
 
 #[test]
 fn test_unbracketed_ipv6_is_rejected_not_split_at_the_first_colon() {
-    assert(expect_endpoint_rejected("::1:9000") == "InvalidArgument(net.connect_timeout: invalid endpoint '::1:9000' (unbracketed IPv6 literal; write [address]:port))");
-    assert(expect_endpoint_rejected("[::1") == "InvalidArgument(net.connect_timeout: invalid endpoint '[::1' (unterminated '[' in IPv6 literal))");
-    assert(expect_endpoint_rejected("[::1]") == "InvalidArgument(net.connect_timeout: invalid endpoint '[::1]' (missing ':port'))");
-    assert(expect_endpoint_rejected("[]:9000") == "InvalidArgument(net.connect_timeout: invalid endpoint '[]:9000' (empty bracketed host))");
-    assert(expect_endpoint_rejected("[::1]9000") == "InvalidArgument(net.connect_timeout: invalid endpoint '[::1]9000' (expected ':port' after ']'))");
+    assert(expect_endpoint_rejected("::1:9000") == "InvalidArgument(net.connect: invalid endpoint '::1:9000' (unbracketed IPv6 literal; write [address]:port))");
+    assert(expect_endpoint_rejected("[::1") == "InvalidArgument(net.connect: invalid endpoint '[::1' (unterminated '[' in IPv6 literal))");
+    assert(expect_endpoint_rejected("[::1]") == "InvalidArgument(net.connect: invalid endpoint '[::1]' (missing ':port'))");
+    assert(expect_endpoint_rejected("[]:9000") == "InvalidArgument(net.connect: invalid endpoint '[]:9000' (empty bracketed host))");
+    assert(expect_endpoint_rejected("[::1]9000") == "InvalidArgument(net.connect: invalid endpoint '[::1]9000' (expected ':port' after ']'))");
 }
 
 fn endpoint_text(addr: string) -> string {
-    match net.parse_endpoint("net.connect_timeout", addr) {
+    match net.parse_endpoint("net.connect", addr) {
         .Ok(endpoint) => f"{endpoint.host}|{endpoint.port}",
         .Err(err) => {
             panic(f"expected '{addr}' to parse: {err}");
@@ -138,22 +138,25 @@ fn test_valid_endpoints_are_preserved_exactly() {
 
 #[test]
 #[real_time]
-fn test_connect_timeout_deadline_overflow_is_rejected() {
-    for timeout in [duration.from_millis(4294967000), duration.from_millis(2147483647) + 1ns, -1ns] {
-        match net.connect_timeout("127.0.0.1:9", timeout) {
-            .Ok(_) => panic("expected an invalid deadline to be rejected"),
-            .Err(net.NetError.InvalidArgument(_)) => {}
-            .Err(err) => panic(f"invalid deadline reached the network: {err}"),
-        }
+fn test_connect_timeout_is_neither_narrowed_nor_ignored() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let addr = f"127.0.0.1:{listener.local_port()}";
+    // 2^32 ms narrows to an expired i32 budget.
+    let long = net.connect(addr, timeout: duration.from_millis(4294967296));
+    assert(long.is_ok());
+    match net.connect(addr, timeout: -1ns) {
+        .Err(net.NetError.TimedOut(_)) => {}
+        .Ok(_) => panic("a spent budget must not connect"),
+        .Err(err) => panic(f"a spent budget must time out: {err}"),
     }
 }
 
 #[test]
 #[real_time]
 fn test_connect_timeout_rejects_a_malformed_address_before_connecting() {
-    match net.connect_timeout("::1:9000", 1s) {
+    match net.connect("::1:9000", timeout: 1s) {
         .Ok(_) => panic("expected an unbracketed IPv6 address to be rejected"),
-        .Err(err) => assert(to_string(err) == "InvalidArgument(net.connect_timeout: invalid endpoint '::1:9000' (unbracketed IPv6 literal; write [address]:port))"),
+        .Err(err) => assert(to_string(err) == "InvalidArgument(net.connect: invalid endpoint '::1:9000' (unbracketed IPv6 literal; write [address]:port))"),
     }
 }
 
@@ -246,12 +249,12 @@ fn test_dns_invalid_inputs_and_timed_resolution_return_typed_results() {
 #[test]
 #[real_time]
 fn test_quic_invalid_constructors_return_invalid_argument() {
-    let bad_server = quic.new_server("not-an-address");
+    let bad_server = quic.new_server("not-an-address", .SelfSigned);
     match bad_server {
         .Err(net.NetError.InvalidArgument(detail)) => assert(detail.contains("parse failure")),
         _ => panic("expected InvalidArgument for unparsable QUIC listener address"),
     }
-    let bad_ca = quic.new_client_with_ca("not a certificate");
+    let bad_ca = quic.new_client(.Pem(b"not a certificate"));
     match bad_ca {
         .Err(net.NetError.InvalidArgument(detail)) => assert(!detail.is_empty()),
         _ => panic("expected InvalidArgument for invalid QUIC CA PEM"),

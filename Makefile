@@ -1071,6 +1071,10 @@ browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: comp
 browser-compiler-host-test: wasm-runtime-debug hew-native
 	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
 
+.PHONY: compiler-package-test
+compiler-package-test: hew wasm-runtime-release ## Test: compile Hew from inside a Hew program
+	cd packages && HEW_WASM_RUNTIME="$(abspath $(WASM_RELEASE_DIR))/hew_runtime.wasm" timeout -k 10 1200 "$(abspath $(RELEASE_LIB_DIR))/hew" test hew/compiler/tests
+
 browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
 	$(PYTHON) hew-browser-compiler/test/cases.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"

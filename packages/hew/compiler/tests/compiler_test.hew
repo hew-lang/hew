@@ -1,0 +1,149 @@
+import hew.compiler;
+
+fn limits(time: duration, memory_mb: i64) -> compiler.Limits {
+    compiler.Limits { ..compiler.default_limits(), time, memory_mb }
+}
+
+fn is_wasm(program: compiler.Program) -> bool {
+    program.wasm.len() > 8 && program.wasm[1] == 97 && program.wasm[2] == 115 && program.wasm[3] == 109
+}
+
+/// A program that takes the checker minutes and gigabytes.
+fn endless() -> string {
+    "gen fn one() -> i64 { yield 1; }\n" + "fn grow<A: Clone, B: Clone, C: Clone, D: Clone>(a: A, b: B, c: C, d: D, n: i64) -> i64 {\n" + "    var total: i64 = 0;\n    let head = a.clone();\n" + "    for v in gen { let _keep = head; yield 1; } { total += v; }\n" + "    if n > 0 {\n" + "        total += grow(b.clone(), c.clone(), d.clone(), a.clone(), n - 1);\n" + "        total += grow(b.clone(), a.clone(), c.clone(), d.clone(), n - 1);\n" + "    }\n    total\n}\n" + "fn main() { println(grow(1, true, \"a\", 1.5, 3)); }"
+}
+
+#[test]
+#[real_time]
+fn a_program_compiles() {
+    let hew = spawn compiler.Compiler;
+    match hew.compile("fn main() { println(6 * 7); }") {
+        .Ok(program) => assert(is_wasm(program)),
+        .Err(error) => panic(f"{error}"),
+    }
+}
+
+#[test]
+#[real_time]
+fn a_mistake_names_its_place() {
+    let hew = spawn compiler.Compiler;
+    match hew.compile("fn main() { println(missing); }") {
+        .Err(.Failed(.Rejected(found))) => {
+            assert(found[0].severity == "error");
+            assert(found[0].path == "main.hew");
+            assert(found[0].start == 20);
+            assert(found[0].message.contains("missing"));
+        }
+        _ => panic("the program has a mistake"),
+    }
+    assert(hew.compile("fn main() {}").is_ok());
+}
+
+#[test]
+#[real_time]
+fn files_import_each_other() {
+    let hew = spawn compiler.Compiler;
+    let files = [
+        compiler.SourceFile { path: "main.hew", text: "import game.board;\nfn main() { println(board.width()); }" },
+        compiler.SourceFile { path: "game/board.hew", text: "pub fn width() -> i64 { 8 }" },
+        compiler.SourceFile { path: "game/spare.hew", text: "this file is not imported" },
+    ];
+    match hew.compile_files("main.hew", files) {
+        .Ok(program) => assert(program.imported == ["game/board.hew"]),
+        .Err(error) => panic(f"{error}"),
+    }
+}
+
+#[test]
+#[real_time]
+fn files_outside_the_program_do_not_exist() {
+    let hew = spawn compiler.Compiler;
+    for source in [
+        "fn main() { println(include_str!(\"/etc/hostname\")); }",
+        "fn main() { println(include_str!(\"../../etc/hostname\")); }",
+        "import secrets.keys;\nfn main() {}",
+    ] {
+        match hew.compile(source) {
+            .Err(.Failed(.Rejected(_))) => {}
+            _ => panic(f"not refused: {source}"),
+        }
+    }
+}
+
+#[test]
+#[real_time]
+fn long_source_is_refused() {
+    let hew = spawn compiler.Compiler { limits: compiler.Limits { ..compiler.default_limits(), source_bytes: 10 } };
+    match hew.compile("fn main() { println(1); }") {
+        .Err(.Failed(.TooLarge(10))) => {}
+        _ => panic("the source is too long"),
+    }
+}
+
+#[test]
+#[real_time]
+fn a_large_program_is_refused() {
+    let hew = spawn compiler.Compiler { limits: compiler.Limits { ..compiler.default_limits(), program_bytes: 100 } };
+    match hew.compile("fn main() { println(1); }") {
+        .Err(.Failed(.TooLarge(100))) => {}
+        _ => panic("the program is too long"),
+    }
+}
+
+#[test]
+#[real_time]
+fn an_endless_compile_ends_and_the_next_one_works() {
+    let hew = spawn compiler.Compiler { limits: limits(1s, 4096) };
+    match hew.compile(endless()) {
+        .Err(.Failed(.TimedOut(_))) => {}
+        .Err(error) => panic(f"{error}"),
+        .Ok(_) => panic("this program cannot compile"),
+    }
+    assert(hew.compile("fn main() {}").is_ok());
+}
+
+#[test]
+#[real_time]
+fn a_compile_cannot_take_all_memory() {
+    let hew = spawn compiler.Compiler { limits: limits(60s, 200) };
+    match hew.compile(endless()) {
+        .Err(.Failed(.Stopped(reason))) => assert(reason.contains("memory")),
+        .Err(error) => panic(f"{error}"),
+        .Ok(_) => panic("this program cannot compile"),
+    }
+    assert(hew.compile("fn main() {}").is_ok());
+}
+
+#[test]
+#[real_time]
+fn packages_are_files_too() {
+    let hew = spawn compiler.Compiler;
+    let files = [
+        compiler.SourceFile { path: "main.hew", text: "import acme.shapes;\nfn main() { println(shapes.square(3)); }" },
+        compiler.SourceFile { path: ".hew/packages/acme/shapes/shapes.hew", text: "import acme.sums;\npub fn square(n: i64) -> i64 { sums.times(n, n) }" },
+        compiler.SourceFile { path: ".hew/packages/acme/shapes/hew.toml", text: "[package]\nname = \"acme.shapes\"\nversion = \"1.0.0\"\n" },
+        compiler.SourceFile { path: ".hew/packages/acme/sums/sums.hew", text: "pub fn times(a: i64, b: i64) -> i64 { a * b }" },
+    ];
+    match hew.compile_files("main.hew", files) {
+        .Ok(program) => assert(program.imported.len() == 2),
+        .Err(error) => panic(f"{error}"),
+    }
+}
+
+#[test]
+#[real_time]
+fn deep_nesting_ends_only_the_compiler() {
+    let hew = spawn compiler.Compiler { limits: limits(30s, 1024) };
+    let deep = "(".repeat(400000) + "1" + ")".repeat(400000);
+    assert(hew.compile(f"fn main() \{ println({deep}); \}").is_err());
+    assert(hew.compile("fn main() {}").is_ok());
+}
+
+#[test]
+#[real_time]
+fn a_page_finds_its_files() {
+    for name in ["index.js", "wasi.js", "worker.js", "hew_runtime.wasm"] {
+        assert(compiler.web_file(name).is_some());
+    }
+    assert(compiler.web_file("../secret").is_none());
+}

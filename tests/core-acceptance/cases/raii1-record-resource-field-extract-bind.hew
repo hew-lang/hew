@@ -6,15 +6,15 @@ type Dq {
 impl Dq {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self)
+            hew_proto_msg_free(self)
         };
         println("closed");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 type Holder {
@@ -23,7 +23,7 @@ type Holder {
 
 fn main() {
     let h = Holder { dq: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } };
     let d = h.dq;
     d.close();

@@ -1106,11 +1106,6 @@
       "required": ["to", "args"],
       "type": "object"
     },
-    "EncodingFormat": {
-      "description": "Distinct owned serde representations; no normalization between formats.",
-      "enum": ["Json", "Yaml", "Toml"],
-      "type": "string"
-    },
     "EncodingOp": {
       "enum": [
         "Parse",
@@ -1123,7 +1118,6 @@
         "GetU64",
         "GetFloat",
         "GetString",
-        "GetDatetime",
         "GetField",
         "ArrayLen",
         "ArrayGet",
@@ -1376,7 +1370,7 @@
       "type": "string"
     },
     "ManagedProvider": {
-      "enum": ["task", "stream", "sink", "json", "yaml", "toml"],
+      "enum": ["task", "stream", "sink", "data"],
       "type": "string"
     },
     "ManagedType": {
@@ -4161,46 +4155,6 @@
               "type": "null"
             },
             "family": {
-              "const": "DequePopFront"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "DequePopBack"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "DequePushFront"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "DequePushBack"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
               "const": "ProtoSetString"
             }
           }
@@ -6153,16 +6107,7 @@
         {
           "properties": {
             "detail": {
-              "properties": {
-                "format": {
-                  "$ref": "#/$defs/EncodingFormat"
-                },
-                "op": {
-                  "$ref": "#/$defs/EncodingOp"
-                }
-              },
-              "required": ["format", "op"],
-              "type": "object"
+              "$ref": "#/$defs/EncodingOp"
             },
             "family": {
               "const": "Encoding"

@@ -1,10 +1,5 @@
 # Hew Standard Library
 
-JSON, YAML and TOML expose owning values with automatic cleanup, independent
-copies, checked accessors and ordinary mutable receivers. Their format-specific
-APIs preserve exact integer access and return typed parse, access and encode
-errors.
-
 The Hew standard library provides core types, data structures, networking, encoding, and utilities.
 
 This file is the canonical index of shipped stdlib modules in this repository. Module links below go to the public `.hew` surface that Hew programs import.
@@ -30,12 +25,12 @@ All other standard library modules require an explicit import at the top of the 
 
 ```hew,no_run
 import std.fs;
-import std.encoding.json;
+import std.encoding.value;
 
 fn main() {
     let raw = fs.read("data.json").expect("read succeeds");
-    let value = json.parse(raw).expect("parse succeeds");
-    println(value.stringify().expect("encode succeeds"));
+    let document = value.parse(raw, .Json).expect("parse succeeds");
+    println(document.stringify(.Yaml).expect("encode succeeds"));
 }
 ```
 
@@ -77,7 +72,7 @@ cloneable elements. Iterator adapters consume the iterator they wrap.
 - **Streams and coordination** — [`std.stream`](stream.hew), [`std.semaphore`](semaphore.hew), [`std.concurrency`](concurrency.hew), [`std.concurrency.lifecycle`](concurrency/lifecycle.hew)
 - **Concurrent iteration** — [`std.pipeline`](pipeline/pipeline.hew): bounded prefetch and parallel mapping with input or completion order
 - **Work across nodes** — [`std.work`](work.hew): map a source on this node and on every enrolled node that joins to help
-- **Data formats and wire protocols** — [`std.encoding.json`](encoding/json/json.hew), [`std.encoding.yaml`](encoding/yaml/yaml.hew), [`std.encoding.toml`](encoding/toml/toml.hew), [`std.encoding.csv`](encoding/csv/csv.hew), [`std.encoding.xml`](encoding/xml/xml.hew)
+- **Data formats and wire protocols** — [`std.encoding.json`](encoding/json/json.hew), [`std.encoding.yaml`](encoding/yaml/yaml.hew), [`std.encoding.toml`](encoding/toml/toml.hew), [`std.encoding.value`](encoding/value/value.hew), [`std.encoding.csv`](encoding/csv/csv.hew), [`std.encoding.xml`](encoding/xml/xml.hew)
 - **Networking** — [`std.net`](net/net.hew), [`std.net.http.server`](net/http/server.hew), [`std.net.dns`](net/dns/dns.hew), [`std.net.tls`](net/tls/tls.hew), [`std.net.quic`](net/quic/quic.hew), [`std.net.url`](net/url/url.hew)
 - **Perf and observability** — [`std.bench`](bench/bench.hew), [`std.observe`](observe.hew)
 
@@ -190,13 +185,14 @@ Every shipped module under `std/` should appear here.
 | [`compress`](encoding/compress/compress.hew) | `std.encoding.compress` | Compression and decompression           |
 | [`csv`](encoding/csv/csv.hew)                | `std.encoding.csv`      | CSV parsing                             |
 | [`hex`](encoding/hex/hex.hew)                | `std.encoding.hex`      | Hexadecimal encoding and decoding       |
-| [`json`](encoding/json/json.hew)             | `std.encoding.json`     | JSON parsing and manipulation           |
+| [`json`](encoding/json/json.hew)             | `std.encoding.json`     | Typed JSON encoding and decoding        |
 | [`markdown`](encoding/markdown/markdown.hew) | `std.encoding.markdown` | Markdown to HTML conversion             |
 | [`msgpack`](encoding/msgpack/msgpack.hew)    | `std.encoding.msgpack`  | MessagePack serialization               |
 | [`protobuf`](encoding/protobuf/protobuf.hew) | `std.encoding.protobuf` | Protocol Buffers message construction   |
-| [`toml`](encoding/toml/toml.hew)             | `std.encoding.toml`     | TOML parsing and generation             |
+| [`toml`](encoding/toml/toml.hew)             | `std.encoding.toml`     | Typed TOML encoding and decoding        |
+| [`value`](encoding/value/value.hew)          | `std.encoding.value`    | JSON, YAML and TOML of any shape        |
 | [`xml`](encoding/xml/xml.hew)                | `std.encoding.xml`      | XML parsing and manipulation            |
-| [`yaml`](encoding/yaml/yaml.hew)             | `std.encoding.yaml`     | YAML parsing and generation             |
+| [`yaml`](encoding/yaml/yaml.hew)             | `std.encoding.yaml`     | Typed YAML encoding and decoding        |
 
 ### Crypto
 

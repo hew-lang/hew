@@ -1,7 +1,7 @@
-import std.encoding.json;
+import std.encoding.value;
 
 actor Holder {
-    let val: json.Value;
+    let val: value.Value;
 
     receive fn ping(unused: i64) {
         println("holder-ping");
@@ -9,7 +9,7 @@ actor Holder {
 }
 
 fn main() {
-    let val = json.from_int(1);
+    let val = value.from(1);
     let holder = spawn Holder { val: val };
     let _ = holder.ping(0);
 }

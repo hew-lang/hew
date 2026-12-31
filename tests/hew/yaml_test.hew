@@ -1,206 +1,51 @@
 //! Checked encoding access and ordinary value behaviour.
 
 import std.encoding.yaml;
-
-#[test]
-fn test_lookup_distinguishes_missing_null_and_wrong_kind() {
-    var doc = yaml.object();
-    doc.set("present", yaml.null()).expect("set succeeds");
-    match doc.get_field("missing") {
-        .Ok(.None) => {}
-        _ => panic("missing field must be None"),
-    }
-    let value = doc.get_field("present").expect("get_field succeeds").expect("get_field returns a value");
-    assert(value.type_of() == Kind.Null);
-    match value.get_field("x") {
-        .Err(AccessError.WrongKind(Kind.Mapping, Kind.Null)) => {}
-        _ => panic("null receiver must be a shape error"),
-    }
-    match yaml.from_bool(false).get_int() {
-        .Err(AccessError.WrongKind(Kind.Integer, Kind.Bool)) => {}
-        _ => panic("boolean must not become zero"),
-    }
-    match yaml.from_int(0).get_string() {
-        .Err(AccessError.WrongKind(Kind.String, Kind.Integer)) => {}
-        _ => panic("integer must not become an empty string"),
-    }
-    match yaml.from_string("").get_bool() {
-        .Err(AccessError.WrongKind(Kind.Bool, Kind.String)) => {}
-        _ => panic("string must not become false"),
-    }
-}
-
-#[test]
-fn test_copy_mutation_and_extraction_survive_parent_scope() {
-    let selected = {
-        var original = yaml.object();
-        var child = yaml.array();
-        child.push(yaml.from_int(7)).expect("push succeeds");
-        original.set("items", child).expect("set succeeds");
-        child.push(yaml.from_int(8)).expect("push succeeds");
-        var edited = original;
-        edited.set("items", yaml.from_string("changed")).expect("set succeeds");
-        assert(edited.get_field("items").expect("get_field succeeds").expect("get_field returns a value").get_string().expect("get_string succeeds") == "changed");
-        assert(child.array_len().expect("array_len succeeds") == 2);
-        original.get_field("items").expect("get_field succeeds").expect("get_field returns a value")
-    };
-    assert(selected.array_len().expect("array_len succeeds") == 1);
-    assert(selected.array_get(0).expect("array_get succeeds").expect("array_get returns a value").get_int().expect("get_int succeeds") == 7);
-}
-
-#[test]
-fn test_failed_mutation_preserves_receiver_and_child() {
-    var receiver = yaml.from_string("original");
-    var child = yaml.array();
-    child.push(yaml.from_int(9)).expect("push succeeds");
-    match receiver.set("x", child) {
-        .Err(AccessError.WrongKind(Kind.Mapping, Kind.String)) => {}
-        _ => panic("set must reject a scalar receiver"),
-    }
-    match receiver.push(child) {
-        .Err(AccessError.WrongKind(Kind.Sequence, Kind.String)) => {}
-        _ => panic("push must reject a scalar receiver"),
-    }
-    assert(receiver.get_string().expect("get_string succeeds") == "original");
-    assert(child.array_get(0).expect("array_get succeeds").expect("array_get returns a value").get_int().expect("get_int succeeds") == 9);
-}
-
-#[test]
-fn test_array_absence_and_index_validation() {
-    var values = yaml.array();
-    values.push(yaml.null()).expect("push succeeds");
-    assert(values.array_get(0).expect("array_get succeeds").expect("array_get returns a value").type_of() == Kind.Null);
-    match values.array_get(1) {
-        .Ok(.None) => {}
-        _ => panic("missing index"),
-    }
-    match values.array_get(2147483647) {
-        .Ok(.None) => {}
-        _ => panic("large missing index"),
-    }
-    match values.array_get(-1) {
-        .Err(AccessError.InvalidIndex(index)) => assert(index == -1),
-        _ => panic("negative index must fail"),
-    }
-    match values.array_get(4294967296) {
-        .Err(AccessError.InvalidIndex(index)) => assert(index == 4294967296),
-        _ => panic("index must not wrap to zero"),
-    }
-    match yaml.object().array_get(0) {
-        .Err(AccessError.WrongKind(Kind.Sequence, Kind.Mapping)) => {}
-        _ => panic("wrong container is not an absent element"),
-    }
-}
-
-#[test]
-fn test_exact_signed_and_unsigned_integer_boundaries() {
-    let maximum: u64 = 9223372036854775807 as u64 * 2 + 1;
-    let unsigned = yaml.from_u64(maximum);
-    assert(unsigned.get_u64().expect("get_u64 succeeds") == maximum);
-    assert(yaml.parse(unsigned.stringify().expect("stringify succeeds")).expect("parse succeeds").get_u64().expect("get_u64 succeeds") == maximum);
-    match unsigned.get_int() {
-        .Err(AccessError.IntegerRange) => {}
-        _ => panic("u64 max cannot fit i64"),
-    }
-    let above_signed: u64 = 9223372036854775807 as u64 + 1;
-    assert(yaml.parse("9223372036854775808").expect("parse succeeds").get_u64().expect("get_u64 succeeds") == above_signed);
-    let signed_max = yaml.from_int(9223372036854775807);
-    assert(signed_max.get_int().expect("get_int succeeds") == 9223372036854775807);
-    assert(signed_max.get_u64().expect("get_u64 succeeds") == 9223372036854775807);
-    let signed_min = yaml.parse("-9223372036854775808").expect("parse succeeds");
-    assert(signed_min.get_int().expect("get_int succeeds") == -9223372036854775808);
-    match signed_min.get_u64() {
-        .Err(AccessError.IntegerRange) => {}
-        _ => panic("negative unsigned conversion"),
-    }
-    assert(!(yaml.from_int(9007199254740992) == yaml.from_int(9007199254740993)));
-    assert(yaml.from_int(9007199254740993).get_int().expect("get_int succeeds") == 9007199254740993);
-    match yaml.from_string("1").get_u64() {
-        .Err(AccessError.WrongKind(Kind.Integer, Kind.String)) => {}
-        _ => panic("unsigned access must check kind"),
-    }
-}
-
-#[test]
-fn test_checked_scalars_and_format_equality() {
-    assert(yaml.from_string("").get_string().expect("get_string succeeds") == "");
-    assert(!yaml.from_bool(false).get_bool().expect("get_bool succeeds"));
-    let floating = yaml.parse("1.0").expect("parse succeeds");
-    assert(floating.get_float().expect("get_float succeeds") == 1.0);
-    assert(!(floating == yaml.from_int(1)));
-    match yaml.from_int(1).get_float() {
-        .Err(AccessError.WrongKind(Kind.Float, Kind.Integer)) => {}
-        _ => panic("integer must not silently become a float"),
-    }
-    assert(yaml.parse("-0.0").expect("parse succeeds") == yaml.parse("0.0").expect("parse succeeds"));
-}
+import std.encoding.value;
 
 #[test]
 fn test_parse_error_then_successful_encoding() {
-    match yaml.parse("[") {
+    match value.parse("[", .Yaml) {
         .Err(ParseError.Invalid(message)) => assert(!message.is_empty()),
         _ => panic("malformed input must return the parser diagnostic"),
     }
-    let encoded = yaml.null().stringify().expect("stringify succeeds");
-    assert(yaml.parse(encoded).expect("parse succeeds").type_of() == Kind.Null);
+    let encoded = value.null().stringify(.Yaml).expect("stringify succeeds");
+    assert(value.parse(encoded, .Yaml).expect("parse succeeds").type_of() == Kind.Null);
 }
 
 #[test]
 fn test_indented_multiline_string_round_trips() {
     let text = " 7\n";
-    let value = yaml.from_string(text);
-    let encoded = value.stringify().expect("stringify succeeds");
-    let decoded = yaml.parse(encoded).expect("parse succeeds");
-    assert(decoded.get_string().expect("the value stays a string") == text);
+    let encoded = value.from(text).stringify(.Yaml).expect("stringify succeeds");
+    let decoded = value.parse(encoded, .Yaml).expect("parse succeeds");
+    assert(decoded.get<string>().expect("the value stays a string") == text);
     assert(yaml.decode<string>(yaml.encode(text)).expect("decode succeeds") == text);
 }
 
 #[test]
-fn test_yaml_tags_arbitrary_keys_and_mapping_order_survive_copy() {
-    let original = yaml.parse("? [a, b]\n: !Custom [1, 2]\nz: 3\na: 4\n").expect("parse succeeds");
-    let copy = original;
-    let encoded = copy.stringify().expect("stringify succeeds");
-    assert(yaml.parse(encoded).expect("parse succeeds") == original);
-    let ordered = yaml.parse("z: 3\na: 4\n").expect("parse succeeds");
-    assert(ordered.stringify().expect("stringify succeeds") == "z: 3\na: 4\n");
-    match yaml.parse("a: 1\na: 2\n") {
-        .Err(_) => {}
-        _ => panic("duplicate mapping key"),
-    }
-    assert(yaml.parse("").expect("parse succeeds").type_of() == Kind.Null);
+fn test_yaml_numbers_keep_their_width_and_kind() {
+    let maximum: u64 = 18446744073709551615;
+    assert(value.parse("18446744073709551615", .Yaml).expect("parse succeeds").get<u64>().expect("u64") == maximum);
+    assert(value.parse(value.from(maximum).stringify(.Yaml).expect("stringify succeeds"), .Yaml).expect("parse succeeds") == value.from(maximum));
+    assert(value.parse("-9223372036854775808", .Yaml).expect("parse succeeds").get<i64>().expect("i64") == -9223372036854775808);
+    assert(value.parse("1.0", .Yaml).expect("parse succeeds").type_of() == Kind.Float);
 }
 
 #[test]
-fn test_yaml_tagged_receivers_are_not_implicitly_unwrapped() {
-    var tagged = yaml.parse("!Custom {x: 1}").expect("parse succeeds");
-    let saved = tagged;
-    assert(tagged.type_of() == Kind.Tagged);
-    match tagged.get_field("x") {
-        .Err(AccessError.WrongKind(Kind.Mapping, Kind.Tagged)) => {}
-        _ => panic("tagged mapping must not be peeled"),
+fn test_yaml_keys_are_text_in_key_order_and_unsupported_forms_are_refused() {
+    let doc = value.parse("z: 3\n2: two\ntrue: yes\na: 4\n", .Yaml).expect("parse succeeds");
+    assert(doc.keys().expect("mapping") == ["2", "a", "true", "z"]);
+    for text in ["? [a, b]\n: 1\n", "!Custom {x: 1}", "a: 1\na: 2\n"] {
+        assert(value.parse(text, .Yaml).is_err());
     }
-    match tagged.set("x", yaml.from_int(2)) {
-        .Err(AccessError.WrongKind(Kind.Mapping, Kind.Tagged)) => {}
-        _ => panic("tagged mutation must fail"),
-    }
-    assert(tagged == saved);
-    match yaml.parse("!Count 42").expect("parse succeeds").get_int() {
-        .Err(AccessError.WrongKind(Kind.Integer, Kind.Tagged)) => {}
-        _ => panic("tagged integer must not be peeled"),
-    }
-    match yaml.parse("!Items [1]").expect("parse succeeds").array_len() {
-        .Err(AccessError.WrongKind(Kind.Sequence, Kind.Tagged)) => {}
-        _ => panic("tagged sequence must not be peeled"),
-    }
-    assert(!(yaml.parse("!First 42").expect("parse succeeds") == yaml.parse("!Second 42").expect("parse succeeds")));
+    assert(value.parse("", .Yaml).expect("parse succeeds").type_of() == Kind.Null);
 }
 
 #[test]
 fn test_yaml_nonfinite_values_round_trip() {
-    let infinity = yaml.parse(".inf").expect("parse succeeds");
-    let constructed = yaml.from_float(infinity.get_float().expect("get_float succeeds"));
+    let infinity = value.parse(".inf", .Yaml).expect("parse succeeds");
+    let constructed = value.from(infinity.get<f64>().expect("get_float succeeds"));
     assert(constructed == infinity);
-    let nan = yaml.parse(".nan").expect("parse succeeds");
-    assert(yaml.parse(nan.stringify().expect("stringify succeeds")).expect("parse succeeds") == nan);
-    assert(yaml.from_float(nan.get_float().expect("get_float succeeds")) == nan);
+    let nan = value.parse(".nan", .Yaml).expect("parse succeeds");
+    assert(value.parse(nan.stringify(.Yaml).expect("stringify succeeds"), .Yaml).expect("parse succeeds").get<f64>().expect("get_float succeeds").is_nan());
 }

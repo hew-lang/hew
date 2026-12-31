@@ -1746,11 +1746,7 @@ impl TypeFactService {
             ResolvedTy::Named {
                 head:
                     crate::TypeHead::Builtin(
-                        BuiltinType::Rc
-                        | BuiltinType::Weak
-                        | BuiltinType::JsonValue
-                        | BuiltinType::YamlValue
-                        | BuiltinType::TomlValue,
+                        BuiltinType::Rc | BuiltinType::Weak | BuiltinType::DataValue,
                     ),
                 ..
             } => Ok(None),
@@ -3032,9 +3028,7 @@ fn main() {}"#,
                 BuiltinType::Vec | BuiltinType::HashSet | BuiltinType::HashMap => {
                     Some((ValueClass::CowValue, CloneKind::Retain))
                 }
-                BuiltinType::JsonValue | BuiltinType::YamlValue | BuiltinType::TomlValue => {
-                    Some((ValueClass::CowValue, CloneKind::DeepCopy))
-                }
+                BuiltinType::DataValue => Some((ValueClass::CowValue, CloneKind::DeepCopy)),
                 BuiltinType::HashMapIter | BuiltinType::VecIter => {
                     Some((ValueClass::CowValue, CloneKind::FieldWise))
                 }

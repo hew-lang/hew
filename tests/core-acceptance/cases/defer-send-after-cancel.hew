@@ -5,6 +5,7 @@ import std.sort;
 
 actor Leases {
     var released: Vec<i64> = Vec.new();
+    var waiting: i64 = 0;
 
     receive fn release(id: i64) {
         released.push(id);
@@ -12,6 +13,16 @@ actor Leases {
 
     receive fn all() -> Vec<i64> {
         released
+    }
+
+    // A handler that terminate ends before it starts has no deferred action, so
+    // each says when it has one.
+    receive fn wait_begins() {
+        waiting += 1;
+    }
+
+    receive fn waits() -> i64 {
+        waiting
     }
 }
 
@@ -23,6 +34,7 @@ actor Holder {
             let sent = mailbox(leases, on_full: .Reject).release(id).is_ok();
             println(f"sent {id}: {sent}");
         }
+        leases.wait_begins().expect("leases");
         sleep(1h);
     }
 
@@ -67,6 +79,7 @@ actor Delegate {
                 break;
             }
         }
+        leases.wait_begins().expect("leases");
         sleep(1h);
     }
 }
@@ -86,12 +99,16 @@ fn main() {
     brief.hold_briefly(1).expect("the deadline is handled");
     let holder = spawn Holder { leases: leases };
     let held = fork holder.hold(2);
-    sleep(10ms);
+    while leases.waits().expect("leases") < 1 {
+        sleep(1ms);
+    }
     terminate(holder);
     println(f"held: {(await held).is_ok()}");
     let delegate = spawn Delegate { leases: leases };
     let delegated = fork delegate.hold(3);
-    sleep(10ms);
+    while leases.waits().expect("leases") < 2 {
+        sleep(1ms);
+    }
     terminate(delegate);
     println(f"delegated: {(await delegated).is_ok()}");
     while leases.all().expect("leases").len() < 7 {

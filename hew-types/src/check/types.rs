@@ -4403,7 +4403,7 @@ pub struct Checker {
     pub(super) type_visibility: crate::LayeredMap<String, (Visibility, Option<String>)>,
     /// Per-module type-name uniqueness ledger. Keyed by `(defining-module, name)`
     /// so two different modules may each declare a `pub type` with the same bare
-    /// name (e.g. `json.Value` and `toml.Value`) without colliding, while a
+    /// name (e.g. `value.Value` and `server.Value`) without colliding, while a
     /// second declaration of the same name *within one module* is still a
     /// `duplicate_definition` error. `None` is the root/flat-file namespace (the
     /// user's own program and flat file imports share one module). Builtins are

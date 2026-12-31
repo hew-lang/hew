@@ -67,6 +67,35 @@ pub(crate) fn run_signalled(
     })
 }
 
+/// Run `command` like [`run_command`], but as if on a machine with no time for
+/// it: for the time `held_back` it gets less than a millisecond at a time, and
+/// then waits up to 150 ms. `random` picks both.
+#[cfg(unix)]
+pub(crate) fn run_starved(
+    command: &mut Command,
+    mut random: impl FnMut() -> f64,
+    held_back: Duration,
+    timeout: Duration,
+) -> Result<CommandResult> {
+    const TURN: Duration = Duration::from_micros(600);
+    const WAIT: std::ops::Range<f64> = 0.020..0.150;
+    let started = Instant::now();
+    run_until(command, |child| {
+        let group = -i32::try_from(child.id()).expect("a process ID fits an i32");
+        // SAFETY: the unreaped child reserves its group's identity.
+        let send = |signal| unsafe { libc::kill(group, signal) };
+        send(libc::SIGCONT);
+        if started.elapsed() < held_back {
+            thread::sleep(TURN.mul_f64(random()));
+            send(libc::SIGSTOP);
+            let wait = WAIT.start + (WAIT.end - WAIT.start) * random();
+            // The caller's own pause is part of the wait.
+            thread::sleep(Duration::from_secs_f64(wait).saturating_sub(POLL));
+        }
+        started.elapsed() >= held_back + timeout
+    })
+}
+
 fn run_until(command: &mut Command, expired: impl FnMut(&Child) -> bool) -> Result<CommandResult> {
     let output_dir =
         tempfile::tempdir().map_err(|err| format!("create command output directory: {err}"))?;
@@ -289,6 +318,33 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let _ = read_capture(&directory.path().join("missing"), "stdout")
             .expect_err("a missing capture must not read as empty output");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_starved_command_finishes_or_runs_out_of_time() {
+        let held_back = Duration::from_millis(300);
+        let run = |script, seconds| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            run_starved(
+                &mut command,
+                || 0.5,
+                held_back,
+                Duration::from_secs(seconds),
+            )
+            .unwrap()
+        };
+        let started = Instant::now();
+        let CommandResult::Completed { stdout, .. } = run("sleep 0.01; echo done", 60) else {
+            panic!("the command must finish");
+        };
+        assert_eq!(stdout, "done\n");
+        assert!(started.elapsed() > Duration::from_millis(85), "never held");
+        assert!(matches!(
+            run("exec sleep 600", 0),
+            CommandResult::TimedOut { .. }
+        ));
     }
 
     /// The descendant holds the FIFO's only write end, so its reader sees the

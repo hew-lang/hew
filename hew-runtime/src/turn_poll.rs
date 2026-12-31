@@ -1502,12 +1502,12 @@ mod tests {
         assert!(crate::hew_last_error().is_null());
         assert!(!crate::stream_error::hew_stream_has_error());
         assert_eq!(crate::stream_error::hew_stream_last_write_committed(), 0);
+        assert!(crate::parse_error_slot::get_error(
+            crate::parse_error_slot::ErrorSlotKind::DataValue
+        )
+        .is_none());
         assert!(
-            crate::parse_error_slot::get_error(crate::parse_error_slot::ErrorSlotKind::Json)
-                .is_none()
-        );
-        assert!(
-            crate::parse_error_slot::get_error(crate::parse_error_slot::ErrorSlotKind::Yaml)
+            crate::parse_error_slot::get_error(crate::parse_error_slot::ErrorSlotKind::Xml)
                 .is_none()
         );
         assert!(super::with_rare(|_| ()).is_none());
@@ -1757,7 +1757,7 @@ mod tests {
                 stream_errno: 11,
                 stream_kind: crate::stream_error::IO_ERROR_KIND_NOT_FOUND,
                 write_committed: 4096,
-                parse_kind: crate::parse_error_slot::ErrorSlotKind::Json,
+                parse_kind: crate::parse_error_slot::ErrorSlotKind::DataValue,
                 parse_errno: 41,
                 parse_msg: "turn-a-json-parse",
                 span: Span {
@@ -1780,7 +1780,7 @@ mod tests {
                 stream_errno: 22,
                 stream_kind: crate::stream_error::IO_ERROR_KIND_TIMED_OUT,
                 write_committed: 8192,
-                parse_kind: crate::parse_error_slot::ErrorSlotKind::Yaml,
+                parse_kind: crate::parse_error_slot::ErrorSlotKind::Xml,
                 parse_errno: 52,
                 parse_msg: "turn-b-yaml-parse",
                 span: Span {
@@ -1984,7 +1984,7 @@ mod tests {
             crate::hew_clear_error();
             crate::stream_error::set_last_write_committed(0);
             assert_eq!(crate::stream_error::hew_stream_last_write_committed(), 0);
-            crate::parse_error_slot::clear_error(crate::parse_error_slot::ErrorSlotKind::Json);
+            crate::parse_error_slot::clear_error(crate::parse_error_slot::ErrorSlotKind::DataValue);
             crate::execution_context::hew_context_reply_channel_swap_pop();
             crate::execution_context::reply_channel_swap_unwind();
             crate::actor::AdoptionHold::release_for_wait();

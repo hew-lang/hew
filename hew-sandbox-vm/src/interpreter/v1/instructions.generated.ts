@@ -237,7 +237,6 @@ export type DynInvocation = {
   receiver: BoundaryOperand;
 };
 export type Edge = { to: number; args: Array<number> };
-export type EncodingFormat = "Json" | "Yaml" | "Toml";
 export type EncodingOp =
   | "Parse"
   | "LastError"
@@ -249,7 +248,6 @@ export type EncodingOp =
   | "GetU64"
   | "GetFloat"
   | "GetString"
-  | "GetDatetime"
   | "GetField"
   | "ArrayLen"
   | "ArrayGet"
@@ -356,13 +354,7 @@ export type InvocationCallee =
 export type JoinDetail = { scope: number; mode: JoinMode };
 export type JoinMode = "wait" | "cancel_losers" | "propagate_fault";
 export type ManagedHandle = "actor" | "pointer" | "borrow" | "cancellation";
-export type ManagedProvider =
-  | "task"
-  | "stream"
-  | "sink"
-  | "json"
-  | "yaml"
-  | "toml";
+export type ManagedProvider = "task" | "stream" | "sink" | "data";
 export type ManagedType = {
   id: number;
   /**
@@ -781,7 +773,7 @@ export type RuntimeCallFamily =
   | { FileRead: FileReadOp }
   | { Service: ServiceOp }
   | { Tcp: TcpOp }
-  | { Encoding: { format: EncodingFormat; op: EncodingOp } }
+  | { Encoding: EncodingOp }
   | "ActorDemonitor"
   | "ActorLink"
   | "ActorMonitor"
@@ -794,10 +786,6 @@ export type RuntimeCallFamily =
   | "AutoMutexFree"
   | "AutoMutexLock"
   | "AutoMutexUnlock"
-  | "DequePopFront"
-  | "DequePopBack"
-  | "DequePushFront"
-  | "DequePushBack"
   | "ProtoSetString"
   | "ProtoSetVarint"
   | "BytesAppend"

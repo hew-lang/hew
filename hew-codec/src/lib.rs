@@ -26,11 +26,11 @@
 )]
 
 pub mod contract;
+pub mod data_value;
 mod error;
 mod formats;
 mod json;
 mod json_sink;
-pub mod json_value;
 pub mod managed_tree;
 #[cfg(feature = "markdown")]
 pub mod markdown;
@@ -55,7 +55,7 @@ pub use value::Value;
 /// The deepest container nesting any parser accepts. Every format but TOML
 /// applies the same bound, so a document is refused identically in each. It is
 /// the depth `serde_json` reads back (it refuses a 128th nested container), so
-/// a document the codec or `msgpack.to_json` accepts is one `json.parse` reads.
+/// a document the codec or `msgpack.to_json` accepts is one `value.parse` reads.
 pub const MAX_DEPTH: usize = 127;
 
 /// The most keys the TOML parser reads in one table header, and the deepest it

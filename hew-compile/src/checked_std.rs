@@ -405,6 +405,13 @@ pub(crate) struct StdFile {
 }
 
 impl StdFile {
+    pub fn new(source: Arc<str>) -> Self {
+        Self {
+            source,
+            ..Self::default()
+        }
+    }
+
     // An attribute can replace the entire declaration, including its span.
     // Its expansion belongs to the program's syntax contexts.
     fn authored_items(
@@ -443,10 +450,7 @@ impl StdFile {
 
 impl FileSlot {
     fn fixed(source: Arc<str>) -> Self {
-        Self::Fixed(Box::new(StdFile {
-            source,
-            ..StdFile::default()
-        }))
+        Self::Fixed(Box::new(StdFile::new(source)))
     }
 }
 
@@ -502,10 +506,7 @@ impl SourceSet {
                             return Some(Arc::clone(file));
                         }
                     }
-                    let file = Arc::new(StdFile {
-                        source: source.into(),
-                        ..StdFile::default()
-                    });
+                    let file = Arc::new(StdFile::new(source.into()));
                     *current = Some(Arc::clone(&file));
                     Some(file)
                 })

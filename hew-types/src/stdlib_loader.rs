@@ -159,7 +159,7 @@ fn signature_contains_registry_error_type(
 /// A C function signature extracted from an `extern` block.
 #[derive(Debug, Clone)]
 pub struct CFunction {
-    /// The C symbol name (e.g. `"hew_json_parse"`).
+    /// The C symbol name (e.g. `"hew_data_parse"`).
     pub name: String,
     /// Parameter types.
     pub params: Vec<crate::CallableParameter<RegistryTy>>,
@@ -170,11 +170,11 @@ pub struct CFunction {
 /// A handle method mapping extracted from an `impl` block.
 #[derive(Debug, Clone)]
 pub struct HandleMethod {
-    /// Fully-qualified handle type name (e.g. `"json.Value"`).
+    /// Fully-qualified handle type name (e.g. `"value.Value"`).
     pub type_name: String,
     /// Method name (e.g. `"get_string"`).
     pub method_name: String,
-    /// The C symbol the method resolves to (e.g. `"hew_json_value_get_string"`).
+    /// The C symbol the method resolves to (e.g. `"hew_data_get_string"`).
     pub c_symbol: String,
     /// Parameter types (excluding `self`).
     pub params: Vec<crate::CallableParameter<RegistryTy>>,
@@ -201,7 +201,7 @@ pub struct ModuleInfo {
     pub functions: Vec<CFunction>,
     /// Clean name mappings: (`user_name`, `c_symbol`).
     pub clean_names: Vec<(String, String)>,
-    /// Handle type names, e.g. `"json.Value"`.
+    /// Handle type names, e.g. `"value.Value"`.
     pub handle_types: Vec<String>,
     /// Handle method mappings extracted from `impl` blocks.
     pub handle_methods: Vec<HandleMethod>,
@@ -873,7 +873,7 @@ fn type_expr_to_registry_ty_with_context(
                     if let Some(builtin) = lookup_builtin_type(other) {
                         RegistryTy::builtin(builtin, args)
                     } else if other.contains('.') {
-                        // Qualified handle type like "json.Value"
+                        // Qualified handle type like "value.Value"
                         RegistryTy::named(other, args)
                     } else {
                         // Unqualified type name — qualify with module short name
@@ -1001,7 +1001,7 @@ fn type_expr_to_registry_ty_with_context(
 
 /// Extract the C function name and argument count from a wrapper function's body.
 ///
-/// Looks for a simple call expression like `hew_json_parse(s)` in the
+/// Looks for a simple call expression like `hew_data_parse(s)` in the
 /// function body and returns `(callee_name, arg_count)`.
 ///
 /// Only matches truly trivial pass-through bodies: a single call expression
@@ -1554,38 +1554,38 @@ mod tests {
     }
 
     #[test]
-    fn load_json_module() {
-        let info = load_module("std::encoding::json", &test_root());
-        assert!(info.is_some(), "should load json module");
+    fn load_value_module() {
+        let info = load_module("std::encoding::value", &test_root());
+        assert!(info.is_some(), "should load value module");
         let info = info.unwrap();
 
         // Should have extern functions
         assert!(
             !info.functions.is_empty(),
-            "json module should have functions"
+            "value module should have functions"
         );
 
-        // Should have json.Value handle type
+        // Should have value.Value handle type
         assert!(
-            info.handle_types.contains(&"json.Value".to_string()),
-            "json module should declare json.Value handle type"
+            info.handle_types.contains(&"value.Value".to_string()),
+            "value module should declare value.Value handle type"
         );
         assert!(
-            !info.drop_types.contains(&"json.Value".to_string()),
-            "json.Value uses managed value cleanup without resource registration"
+            !info.drop_types.contains(&"value.Value".to_string()),
+            "value.Value uses managed value cleanup without resource registration"
         );
         assert_eq!(
             info.drop_funcs
                 .iter()
-                .find(|(ty, _)| ty == "json.Value")
+                .find(|(ty, _)| ty == "value.Value")
                 .map(|(_, drop_fn)| drop_fn.as_str()),
             None,
-            "json.Value must not register a resource close disposer"
+            "value.Value must not register a resource close disposer"
         );
 
         // Should have clean name mapping for "parse"
         let has_parse = info.clean_names.iter().any(|(clean, _)| clean == "parse");
-        assert!(has_parse, "json module should have 'parse' clean name");
+        assert!(has_parse, "value module should have 'parse' clean name");
     }
 
     #[test]
@@ -2028,9 +2028,9 @@ mod tests {
 
     #[test]
     fn type_mapping_primitives() {
-        let info = load_module("std::encoding::json", &test_root()).unwrap();
+        let info = load_module("std::encoding::value", &test_root()).unwrap();
 
-        // json module should have functions with String params/returns
+        // value module should have functions with String params/returns
         let has_string_fn = info.functions.iter().any(|f| {
             f.params
                 .iter()
@@ -2038,7 +2038,7 @@ mod tests {
         });
         assert!(
             has_string_fn,
-            "json module should have String-typed functions"
+            "value module should have String-typed functions"
         );
     }
 

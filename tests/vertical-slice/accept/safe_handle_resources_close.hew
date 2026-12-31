@@ -2,8 +2,6 @@ import std.path;
 
 import std.semaphore;
 
-import std.deque;
-
 import std.net.url;
 
 import std.encoding.xml;
@@ -16,8 +14,6 @@ fn main() -> i64 {
     glob.close();
     let sem = semaphore.new(1).expect("valid permit count");
     sem.close();
-    let queue = deque.new();
-    queue.close();
     let parsed_url = url.parse("https://example.com").expect("valid URL");
     parsed_url.close();
     let node = match xml.parse("<root/>") {

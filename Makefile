@@ -1735,6 +1735,17 @@ core-interrupts: hew-native $(XTASK_PREREQ) ## Test: compiled programs stopped b
 		--hew-bin "$(DEBUG_HEW)" --repeat $(CORE_INTERRUPTS_REPEAT) --seed $(CORE_INTERRUPTS_SEED) \
 		$(CORE_ACCEPTANCE_ARGS)
 
+# The same programs, given less than a millisecond at a time and then none for
+# up to 150 ms, at moments that CORE_STARVED_SEED picks. Each must do what its
+# case says. They mostly wait, so more run at once than there are cores.
+CORE_STARVED_REPEAT ?= 1
+CORE_STARVED_SEED ?= 1
+.PHONY: core-starved
+core-starved: hew-native $(XTASK_PREREQ) ## Test: compiled programs given almost no processor time
+	HEW_TEST_SLOTS=24 HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite starved --opt-level 0 --jobs 24 \
+		--hew-bin "$(DEBUG_HEW)" --repeat $(CORE_STARVED_REPEAT) --seed $(CORE_STARVED_SEED) \
+		$(CORE_ACCEPTANCE_ARGS)
+
 # The race run builds its runtime with the stall dump: a restart that never
 # finishes then shows the supervisors' state after its report.
 .PHONY: test-stall-dump
@@ -1982,7 +1993,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 # processes, of about 1.5 GB each.
 MIRI_TOOLCHAIN ?= $(RUST_NIGHTLY)
 MIRI_JOBS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
-MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
+MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
 	profiler::actor_registry::tests:: profiler::allocator::tests::zeroed_growth_shrink_and_same_size_reallocation_keep_accounting_balanced \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
 	channel_core::typed::tests::accepted_writes_wake_blocked_peers_but_not_their_own_next_wait \
@@ -2142,30 +2153,12 @@ downstream-check: ## Develop: check synchronization with available local sibling
 	@echo "==> downstream-check: comparing docs/syntax-data.json against sibling repos"
 	scripts/sync-downstream.sh --check
 
+# An error is classified by its errno, never by the system's message for it.
 stdlib-errno-gate:
-	@bash -euo pipefail -c '\
-		echo "==> stdlib-errno-gate: checking for banned string-match error patterns in std/"; \
-		if rg -n --glob "*.hew" "os error" std/; then \
-			echo "error: \047os error\047 string patterns found in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		if rg -n --glob "*.hew" "contains\\(\\\"Connection refused" std/; then \
-			echo "error: OS message string \047Connection refused\047 used in .contains() in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		if rg -n --glob "*.hew" "contains\\(\\\"Permission denied" std/; then \
-			echo "error: OS message string \047Permission denied\047 used in .contains() in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		if rg -n --glob "*.hew" "contains\\(\\\"timed out" std/; then \
-			echo "error: OS message string \047timed out\047 used in .contains() in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		echo "stdlib-errno-gate passed: no banned string-match error patterns in std/."'
-
-# rg only; no artifacts.
-
-# rg over std/ only; no artifacts.
+	@if grep -rnE --include='*.hew' 'os error|contains\("(Connection refused|Permission denied|timed out)' std; then \
+		echo "error: std classifies an error by the system's message text; use its errno" >&2; \
+		exit 1; \
+	fi
 
 # ── Coverage ───────────────────────────────────────────────────────────────
 #

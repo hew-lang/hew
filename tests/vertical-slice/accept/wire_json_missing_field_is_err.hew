@@ -2,6 +2,7 @@
 // (non-optional) field returns `Err`, never a fabricated zero value. Exits 42
 // via the `Err` arm.
 import std.encoding.json;
+import std.encoding.value;
 
 #[wire]
 type Point {

@@ -137,8 +137,8 @@ fn smtp_last_error_result_is_transferred() {
 /// Managed diagnostics keep complete text after the slot changes or clears.
 fn assert_managed_error_is_transferred(
     slot: ErrorSlotKind,
-    call: extern "C" fn() -> *mut hew_cabi::string::HewString,
-    release: unsafe extern "C" fn(*mut hew_cabi::string::HewString),
+    call: impl Fn() -> *mut HewString,
+    release: impl Fn(*mut HewString),
 ) {
     use hew_runtime::parse_error_slot::clear_error;
 
@@ -170,29 +170,12 @@ fn assert_managed_error_is_transferred(
 }
 
 #[test]
-fn json_last_error_result_is_transferred() {
+fn data_value_last_error_result_is_transferred() {
     assert_managed_error_is_transferred(
-        ErrorSlotKind::Json,
-        crate::json::hew_json_last_error,
-        crate::json::hew_json_string_free,
-    );
-}
-
-#[test]
-fn toml_last_error_result_is_transferred() {
-    assert_slot_backed_result_is_transferred(
-        "hew_toml_last_error",
-        ErrorSlotKind::Toml,
-        crate::toml::hew_toml_last_error,
-    );
-}
-
-#[test]
-fn yaml_last_error_result_is_transferred() {
-    assert_managed_error_is_transferred(
-        ErrorSlotKind::Yaml,
-        crate::yaml::hew_yaml_last_error,
-        crate::yaml::hew_yaml_string_free,
+        ErrorSlotKind::DataValue,
+        crate::data_value::hew_data_last_error,
+        // SAFETY: the probe releases each owned result once.
+        |text| unsafe { string_release(text) },
     );
 }
 
@@ -242,8 +225,9 @@ fn msgpack_last_error_result_is_transferred() {
 fn http_last_error_result_is_transferred() {
     assert_managed_error_is_transferred(
         ErrorSlotKind::Http,
-        crate::http::client::hew_http_last_error,
-        hew_runtime::string::hew_string_drop,
+        || crate::http::client::hew_http_last_error(),
+        // SAFETY: the probe releases each owned result once.
+        |text| unsafe { hew_runtime::string::hew_string_drop(text) },
     );
 }
 

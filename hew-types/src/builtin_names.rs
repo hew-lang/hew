@@ -269,9 +269,7 @@ pub(crate) fn builtin_named_kind(kind: BuiltinType) -> Option<BuiltinNamedType> 
         | BuiltinType::Instant
         | BuiltinType::Timestamp
         | BuiltinType::Trap
-        | BuiltinType::JsonValue
-        | BuiltinType::YamlValue
-        | BuiltinType::TomlValue
+        | BuiltinType::DataValue
         | BuiltinType::I8
         | BuiltinType::I16
         | BuiltinType::I32

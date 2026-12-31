@@ -1,8 +1,0 @@
-// Empty pops report a checked bounds fault after releasing local resources.
-import std.deque;
-
-fn main() -> i64 {
-    let dq = deque.new();
-    let x = dq.pop_front();
-    x
-}

@@ -161,14 +161,14 @@ fn opaque_handle_field_transfer_uses_its_exact_close_identity() {
     let declarations = r#"
         #[opaque]
         type Handle {}
-        extern "C" { fn hew_deque_free(consume handle: Handle); }
+        extern "C" { fn hew_proto_msg_free(consume handle: Handle); }
         type Nested { handle: Handle; }
         #[resource]
         type Owner { nested: Nested; spare: Option<Handle>; }
         impl Owner {
             fn close(consume self) {
-                unsafe { hew_deque_free(self.nested.handle); }
-                if let .Some(handle) = self.spare { unsafe { hew_deque_free(handle); } }
+                unsafe { hew_proto_msg_free(self.nested.handle); }
+                if let .Some(handle) = self.spare { unsafe { hew_proto_msg_free(handle); } }
             }
         }
     "#;
@@ -186,7 +186,7 @@ fn opaque_handle_field_transfer_uses_its_exact_close_identity() {
             "owner.spare",
         ),
         (
-            "fn test(owner: Owner) { unsafe { hew_deque_free(owner.nested.handle); } }",
+            "fn test(owner: Owner) { unsafe { hew_proto_msg_free(owner.nested.handle); } }",
             "owner.nested.handle",
         ),
     ] {

@@ -15,7 +15,6 @@ import {
   ELEMENT_BYTES,
   meterAllocations,
 } from "../allocation.js";
-import type { EncodingFormat } from "./encoding-values.js";
 import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 /// The `hew.sandbox.bytecode.v1` executor.
 ///
@@ -396,8 +395,8 @@ interface ActorInstance {
   readonly handle: ActorHandle;
   budget?: ManagedBudget;
   stateLease?: ManagedLease;
-  /** Native encoding error slots follow actor identity across handler turns. */
-  encodingErrors?: Partial<Record<EncodingFormat, string>>;
+  /** The native encoding error slot follows actor identity across handler turns. */
+  encodingError?: string;
   rcOwner: RcOwner;
   identity: bigint;
   id: string;
@@ -1002,7 +1001,7 @@ export async function runPackageV1(
 class ExecutorV1 {
   private readonly regexes = new Map<number, CompiledRegex>();
   private readonly regexHandles = new Set<CompiledRegex>();
-  private encodingErrors: Partial<Record<EncodingFormat, string>> = {};
+  private mainErrors: { encodingError?: string } = {};
   private current: Activation;
   private readonly host: ShimHost;
   private readonly scheduler: FrameScheduler;
@@ -1200,13 +1199,10 @@ class ExecutorV1 {
       messages: new WasmOwners(),
       xmlBridge: options.xmlBridge,
       xml: new XmlHandles(),
-      encodingError: (format, message) => {
-        const actor = this.current.context.actor;
-        const errors = actor
-          ? (actor.encodingErrors ??= {})
-          : this.encodingErrors;
-        if (message !== undefined) errors[format] = message;
-        return errors[format] ?? "";
+      encodingError: (message) => {
+        const slot = this.current.context.actor ?? this.mainErrors;
+        if (message !== undefined) slot.encodingError = message;
+        return slot.encodingError ?? "";
       },
       setFileError: (message) => {
         this.current.context.fileError =
@@ -1719,8 +1715,8 @@ class ExecutorV1 {
     if (value.kind === "generator") this.generatorFor(value).managedType = type;
     if (value.kind === "encoding") {
       value.prepareMutation = budget
-        ? (replacement, detached, consumed) =>
-            budget.checkMutation(value, replacement, detached, consumed)
+        ? (replacement, consumed) =>
+            budget.checkMutation(value, replacement, false, consumed)
         : undefined;
     } else if (value.kind === "string") {
       value.prepareGrowth = budget
@@ -1930,8 +1926,7 @@ class ExecutorV1 {
         // Encoding trees cannot contain receiving stream handles. This
         // traversal changes queue ownership only; their payload accounting
         // keeps its separate canonical visitor.
-        return row.kind === "provider" &&
-          ["json", "yaml", "toml"].includes(row.provider)
+        return row.kind === "provider" && row.provider === "data"
           ? { identity: value, bytes: 0n, children: [] }
           : this.managedRetained(value, type);
       },
@@ -2072,9 +2067,7 @@ class ExecutorV1 {
     if (row.kind !== "provider")
       throw new Error("managed retained visitor received no provider");
     switch (row.provider) {
-      case "json":
-      case "yaml":
-      case "toml": {
+      case "data": {
         if (value.kind !== "encoding")
           throw new Error("managed encoding has no tree");
         const retained = encodingStorage(value);
@@ -3659,7 +3652,7 @@ class ExecutorV1 {
           this.completeShim(
             act,
             term,
-            registration.create(term.result_resource ?? null),
+            registration.create(this.host, term.result_resource ?? null),
           );
         else if (registration.kind === "directory")
           this.callDirectory(act, term, registration.operation);
@@ -6892,7 +6885,7 @@ class ExecutorV1 {
             this.closeHostResource(value);
             break;
           }
-          case "deque":
+          case "message":
           case "timer": {
             if (value.closed || value.resource == null) break;
             const resource = this.pkg.resources?.[value.resource];

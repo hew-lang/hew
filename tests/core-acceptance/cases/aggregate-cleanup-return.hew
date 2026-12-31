@@ -31,16 +31,16 @@ type Dq {
 impl Dq {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.handle)
+            hew_proto_msg_free(self.handle)
         };
         println(f"close {self.tag}");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> DqH;
-    fn hew_deque_free(consume dq: DqH);
-    fn hew_deque_len(dq: DqH) -> i64;
+    fn hew_proto_msg_new() -> DqH;
+    fn hew_proto_msg_free(consume dq: DqH);
+    fn hew_proto_msg_has_field(dq: DqH, field: i32) -> i32;
 }
 
 fn resource_return(early: bool) -> i64 {
@@ -127,7 +127,7 @@ fn hashmap_return(early: bool) -> i64 {
 
 fn opaque_return(early: bool) -> i64 {
     let h = Dq { handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, tag: 1 };
     if early {
         println("early");

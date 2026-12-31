@@ -8,13 +8,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BuiltinType {
-    /// Exact shipped `std::encoding::json::Value`, owning a boxed serde tree.
-    JsonValue,
-    /// Exact shipped `std::encoding::yaml::Value`.
-    /// Runtime values own an Arc-backed serde tree handle.
-    YamlValue,
-    /// Exact shipped `std::encoding::toml::Value`, owning a boxed TOML tree.
-    TomlValue,
+    /// Exact shipped `std::encoding::value::Value`, owning a copy-on-write tree.
+    DataValue,
     Option,
     Result,
     Vec,
@@ -207,9 +202,7 @@ macro_rules! builtin_types {
 }
 
 builtin_types! {
-    JsonValue => "std.encoding.json.Value",
-    YamlValue => "std.encoding.yaml.Value",
-    TomlValue => "std.encoding.toml.Value",
+    DataValue => "std.encoding.value.Value",
     Option => "Option",
     Result => "Result",
     Vec => "Vec",
@@ -292,12 +285,7 @@ impl BuiltinType {
     /// owner is the selected shipped source. Import bindings and catalogue
     /// lookup alone cannot grant this identity.
     pub(crate) fn from_encoding_value_source(owner: &str, leaf: &str) -> Option<Self> {
-        match (owner, leaf) {
-            ("std.encoding.json", "Value") => Some(Self::JsonValue),
-            ("std.encoding.yaml", "Value") => Some(Self::YamlValue),
-            ("std.encoding.toml", "Value") => Some(Self::TomlValue),
-            _ => None,
-        }
+        (owner == "std.encoding.value" && leaf == "Value").then_some(Self::DataValue)
     }
 
     /// Whether this discriminator names one of the built-in scalar or byte-buffer
@@ -325,10 +313,10 @@ impl BuiltinType {
         )
     }
 
-    /// Whether this discriminator owns a format-specific boxed value tree.
+    /// Whether this discriminator owns a boxed data value tree.
     #[must_use]
     pub const fn is_encoding_value(self) -> bool {
-        matches!(self, Self::JsonValue | Self::YamlValue | Self::TomlValue)
+        matches!(self, Self::DataValue)
     }
 
     /// Look up a constructor variant registered for this generic builtin enum.
@@ -579,9 +567,7 @@ impl BuiltinType {
             | Self::HashMap
             | Self::HashMapIter
             | Self::ActorFn => 2,
-            Self::JsonValue
-            | Self::YamlValue
-            | Self::TomlValue
+            Self::DataValue
             | Self::HewActor
             | Self::BoxedActor
             | Self::NodeId

@@ -1,35 +1,35 @@
-import std.encoding.json;
+import std.encoding.value;
 
 const WIDE: string = "{\"items\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20],\"o\":{\"a\":[1,2,3,4,5,6,7,8,9,10,11,12],\"long_key_that_is_over_22_bytes\":\"and a value that is over 22 bytes\"}}";
 const BIG: string = "{\"items\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]}";
 
-fn big_items() -> json.Value {
-    json.parse(BIG).expect("p").get_field("items").expect("object").expect("items")
+fn big_items() -> value.Value {
+    value.parse(BIG, .Json).expect("p").get_field("items").expect("object").expect("items")
 }
 
-// Every exact limit below was measured directly against origin/main's
-// serde_json accounting and must match to the byte on native, WASI, and VM.
+// Each actor runs at its exact limit and traps one byte below it, with the
+// same number on native, WASI, and VM.
 
 #[max_heap(1980)]
 actor ArrStrRecvExact {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         input.array_len().expect("n")
     }
 }
 
 #[max_heap(1979)]
 actor ArrStrRecvTight {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         input.array_len().expect("n")
     }
 }
 
 #[max_heap(222)]
 actor EditOwnExact {
-    receive fn go(input: json.Value) -> i64 {
-        var v = json.object();
+    receive fn go(input: value.Value) -> i64 {
+        var v = value.object();
         for i in 0..40 {
-            v.set("k", json.from_int(i)).expect("s");
+            v.set("k", i).expect("s");
             v.set("some key longer than twenty-two bytes", input).expect("s");
         }
         1
@@ -38,10 +38,10 @@ actor EditOwnExact {
 
 #[max_heap(221)]
 actor EditOwnTight {
-    receive fn go(input: json.Value) -> i64 {
-        var v = json.object();
+    receive fn go(input: value.Value) -> i64 {
+        var v = value.object();
         for i in 0..40 {
-            v.set("k", json.from_int(i)).expect("s");
+            v.set("k", i).expect("s");
             v.set("some key longer than twenty-two bytes", input).expect("s");
         }
         1
@@ -50,63 +50,63 @@ actor EditOwnTight {
 
 #[max_heap(1213)]
 actor ObjEditChildExact {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         var c = input.get_field("deep").expect("o").expect("f");
-        c.set("y", json.from_int(1)).expect("s");
+        c.set("y", 1).expect("s");
         1
     }
 }
 
 #[max_heap(1212)]
 actor ObjEditChildTight {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         var c = input.get_field("deep").expect("o").expect("f");
-        c.set("y", json.from_int(1)).expect("s");
+        c.set("y", 1).expect("s");
         1
     }
 }
 
 #[max_heap(934)]
 actor ObjRecvExact {
-    receive fn go(input: json.Value) -> i64 {
-        input.get_field("k1").expect("o").expect("f").get_int().expect("i")
+    receive fn go(input: value.Value) -> i64 {
+        input.get_field("k1").expect("o").expect("f").get<i64>().expect("i")
     }
 }
 
 #[max_heap(933)]
 actor ObjRecvTight {
-    receive fn go(input: json.Value) -> i64 {
-        input.get_field("k1").expect("o").expect("f").get_int().expect("i")
+    receive fn go(input: value.Value) -> i64 {
+        input.get_field("k1").expect("o").expect("f").get<i64>().expect("i")
     }
 }
 
-#[max_heap(1524)]
+#[max_heap(1856)]
 actor ObjSetExact {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         var v = input;
-        v.set("k1", json.from_int(5)).expect("s");
-        v.keys().expect("k").array_len().expect("n")
+        v.set("k1", 5).expect("s");
+        if v == input { 0 } else { 1 }
     }
 }
 
-#[max_heap(1523)]
+#[max_heap(1855)]
 actor ObjSetTight {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         var v = input;
-        v.set("k1", json.from_int(5)).expect("s");
-        v.keys().expect("k").array_len().expect("n")
+        v.set("k1", 5).expect("s");
+        if v == input { 0 } else { 1 }
     }
 }
 
 #[max_heap(2316)]
 actor SnapExact {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         let _ = input;
-        var v = json.array();
+        var v = value.array();
         var old = v;
         for i in 0..64 {
             old = v;
-            v.push(json.from_int(i)).expect("s");
+            v.push(i).expect("s");
         }
         old.array_len().expect("n")
     }
@@ -114,13 +114,13 @@ actor SnapExact {
 
 #[max_heap(2315)]
 actor SnapTight {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         let _ = input;
-        var v = json.array();
+        var v = value.array();
         var old = v;
         for i in 0..64 {
             old = v;
-            v.push(json.from_int(i)).expect("s");
+            v.push(i).expect("s");
         }
         old.array_len().expect("n")
     }
@@ -128,18 +128,18 @@ actor SnapTight {
 
 #[max_heap(972)]
 actor CrossPushExact {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         var v = input;
-        v.push(json.from_int(1)).expect("a");
+        v.push(1).expect("a");
         v.array_len().expect("n")
     }
 }
 
 #[max_heap(971)]
 actor CrossPushTight {
-    receive fn go(input: json.Value) -> i64 {
+    receive fn go(input: value.Value) -> i64 {
         var v = input;
-        v.push(json.from_int(1)).expect("a");
+        v.push(1).expect("a");
         v.array_len().expect("n")
     }
 }
@@ -148,7 +148,7 @@ actor CrossPushTight {
 actor DropParentExact {
     receive fn go() -> i64 {
         var items = big_items();
-        items.push(json.from_int(1)).expect("a");
+        items.push(1).expect("a");
         items.array_len().expect("n")
     }
 }
@@ -157,7 +157,7 @@ actor DropParentExact {
 actor DropParentTight {
     receive fn go() -> i64 {
         var items = big_items();
-        items.push(json.from_int(1)).expect("a");
+        items.push(1).expect("a");
         items.array_len().expect("n")
     }
 }
@@ -165,22 +165,22 @@ actor DropParentTight {
 #[max_heap(1296)]
 actor ReplaceTwiceExact {
     receive fn go() -> i64 {
-        var doc = json.parse(WIDE).expect("p");
+        var doc = value.parse(WIDE, .Json).expect("p");
         let copy = doc;
-        doc.set("items", json.null()).expect("s");
-        doc.set("o", json.null()).expect("s");
-        copy.keys().expect("k").array_len().expect("n") + doc.keys().expect("k").array_len().expect("n")
+        doc.set("items", value.null()).expect("s");
+        doc.set("o", value.null()).expect("s");
+        if copy == doc { 0 } else { 1 }
     }
 }
 
 #[max_heap(1295)]
 actor ReplaceTwiceTight {
     receive fn go() -> i64 {
-        var doc = json.parse(WIDE).expect("p");
+        var doc = value.parse(WIDE, .Json).expect("p");
         let copy = doc;
-        doc.set("items", json.null()).expect("s");
-        doc.set("o", json.null()).expect("s");
-        copy.keys().expect("k").array_len().expect("n") + doc.keys().expect("k").array_len().expect("n")
+        doc.set("items", value.null()).expect("s");
+        doc.set("o", value.null()).expect("s");
+        if copy == doc { 0 } else { 1 }
     }
 }
 
@@ -188,19 +188,19 @@ actor ReplaceTwiceTight {
 #[max_heap(65536)]
 actor DagNest {
     receive fn go(n: i64) -> i64 {
-        var v = json.array();
+        var v = value.array();
         for i in 0..n {
             let c = v;
             v.push(c).expect("p");
         }
-        v.stringify().expect("s").len()
+        v.stringify(.Json).expect("s").len()
     }
 }
 
 fn main() -> i64 {
-    var arr_str = json.array();
+    var arr_str = value.array();
     for i in 0..40 {
-        arr_str.push(json.from_string("a string longer than twenty-two bytes")).expect("s");
+        arr_str.push("a string longer than twenty-two bytes").expect("s");
     }
     let a1 = spawn ArrStrRecvExact;
     println(f"arr_str_recv {a1.go(arr_str).expect("exact")}");
@@ -212,7 +212,7 @@ fn main() -> i64 {
         _ => return 2,
     }
     stopped(a1t);
-    let small_arr = json.parse("[1,2,3]").expect("p");
+    let small_arr = value.parse("[1,2,3]", .Json).expect("p");
     let a2 = spawn EditOwnExact;
     println(f"edit_own {a2.go(small_arr).expect("exact")}");
     stop(a2);
@@ -223,10 +223,10 @@ fn main() -> i64 {
         _ => return 3,
     }
     stopped(a2t);
-    var deep_obj = json.object();
-    deep_obj.set("deep", json.parse("{\"x\":[1,2,3,4,5,6,7,8]}").expect("p")).expect("s");
+    var deep_obj = value.object();
+    deep_obj.set("deep", value.parse("{\"x\":[1,2,3,4,5,6,7,8]}", .Json).expect("p")).expect("s");
     for i in 0..40 {
-        deep_obj.set(f"k{i}", json.from_int(i)).expect("s");
+        deep_obj.set(f"k{i}", i).expect("s");
     }
     let a3 = spawn ObjEditChildExact;
     println(f"obj_edit_child {a3.go(deep_obj).expect("exact")}");
@@ -241,9 +241,9 @@ fn main() -> i64 {
     if deep_obj.get_field("deep").expect("o").expect("f").get_field("y").expect("o").is_some() {
         return 14;
     }
-    var obj40 = json.object();
+    var obj40 = value.object();
     for i in 0..40 {
-        obj40.set(f"k{i}", json.from_int(i)).expect("s");
+        obj40.set(f"k{i}", i).expect("s");
     }
     let a4 = spawn ObjRecvExact;
     println(f"obj_recv {a4.go(obj40).expect("exact")}");
@@ -265,10 +265,10 @@ fn main() -> i64 {
         _ => return 6,
     }
     stopped(a5t);
-    if obj40.get_field("k1").expect("o").expect("f").get_int().expect("i") != 1 {
+    if obj40.get_field("k1").expect("o").expect("f").get<i64>().expect("i") != 1 {
         return 15;
     }
-    let null_val = json.null();
+    let null_val = value.null();
     let a6 = spawn SnapExact;
     println(f"snap {a6.go(null_val).expect("exact")}");
     stop(a6);

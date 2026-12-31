@@ -3,7 +3,8 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hew_codec::{yaml_value, Format, Source};
+use hew_codec::data_value::{self, TextFormat};
+use hew_codec::{Format, Source};
 
 struct Counting;
 
@@ -46,7 +47,7 @@ fn recursive_aliases_are_rejected_with_bounded_heap() {
             let refused = if wire {
                 Source::new(Format::Yaml, input.as_bytes()).is_err()
             } else {
-                yaml_value::parse(input).is_err()
+                data_value::parse(input, TextFormat::Yaml).is_err()
             };
             let peak = PEAK.load(Ordering::SeqCst).saturating_sub(base);
             assert!(refused, "recursive aliases cannot form a finite tree");

@@ -1,6 +1,6 @@
 [[case]]
 id = "dual_module_same_type_name_resource_qualified"
-intent = "Accept (#2400 resource-wrapper collision, now qualified): two imported modules each define a DISTINCT type named `Server` with an `impl ServerMethods for Server` block."
+intent = "Accept (#2400 resource-wrapper collision, now qualified): two imported modules each define a DISTINCT type named `Server` with an `impl Server` block."
 source = "../vertical-slice/accept/dual_module_same_type_name_resource_qualified.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

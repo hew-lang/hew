@@ -46,12 +46,12 @@ fn yaml_base64_value_runs_natively_and_under_wasi() {
     fs::write(
         &source,
         r#"import std.encoding.utf8;
-import std.encoding.yaml;
+import std.encoding.value;
 import std.encoding.base64;
 
 fn main() {
-    let value = yaml.parse("'aGV3'").expect("valid YAML");
-    let encoded = value.get_string().expect("string");
+    let document = value.parse("'aGV3'", .Yaml).expect("valid YAML");
+    let encoded = document.get<string>().expect("string");
     let decoded = base64.decode(encoded).expect("valid base64");
     println(utf8.decode(decoded).expect("valid UTF-8"));
 }
@@ -1436,13 +1436,13 @@ fn toml_encoding_round_trips_under_wasi() {
     let source = dir.path().join("toml_wasi.hew");
     fs::write(
         &source,
-        "import std.encoding.toml;\n\
+        "import std.encoding.value;\n\
          \n\
          fn main() {\n\
-         \x20   let doc = toml.parse(\"[package]\\nname = \\\"hew\\\"\").expect(\"valid TOML\");\n\
+         \x20   let doc = value.parse(\"[package]\\nname = \\\"hew\\\"\", .Toml).expect(\"valid TOML\");\n\
          \x20   let pkg = doc.get_field(\"package\").expect(\"table\").expect(\"present\");\n\
          \x20   let name = pkg.get_field(\"name\").expect(\"table\").expect(\"present\");\n\
-         \x20   println(name.get_string().expect(\"string\"));\n\
+         \x20   println(name.get<string>().expect(\"string\"));\n\
          }\n",
     )
     .expect("write TOML WASI parity source");
@@ -1466,10 +1466,10 @@ fn json_value_implicit_close_runs_once_under_wasi() {
     let source = dir.path().join("json_implicit_close_wasi.hew");
     fs::write(
         &source,
-        r#"import std.encoding.json;
+        r#"import std.encoding.value;
 
 fn main() {
-    let value = json.null();
+    let nothing = value.null();
     println("json-implicit-close-ok");
 }
 "#,

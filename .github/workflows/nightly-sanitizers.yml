@@ -320,6 +320,13 @@ jobs:
           make -o hew-native core-acceptance \
             CORE_ACCEPTANCE_ARGS="--kind run --opt-level 0 --repeat 16 --seed $((${{ github.run_number }} * 16)) --partition $(((${{ github.run_number }} * 2 + ${{ matrix.shard }}) % 8))/8"
 
+      # A quarter of the programs, given almost no processor time: each must
+      # still do what its case says.
+      - name: Run compiled programs with almost no processor time
+        run: |
+          make -o hew-native core-starved CORE_STARVED_SEED=${{ github.run_number }} \
+            CORE_ACCEPTANCE_ARGS="--partition $(((${{ github.run_number }} * 2 + ${{ matrix.shard }}) % 8))/8"
+
   # macOS and Windows wait for sockets, timers and locks through code of their
   # own. A quarter of the programs runs there each night, chosen by the run's
   # number. Windows has no TSan, so there the pauses run alone.

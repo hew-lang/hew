@@ -99,26 +99,22 @@ fn url_results_are_transferred() {
 }
 
 /// Returned text must outlive sibling releases, later calls and its value container.
-fn assert_managed_value_results<T>(
-    from_string: unsafe extern "C" fn(*const hew_cabi::string::HewString) -> *mut T,
-    get_string: unsafe extern "C" fn(*const T) -> *mut hew_cabi::string::HewString,
-    stringify: unsafe extern "C" fn(*const T) -> *mut hew_cabi::string::HewString,
-    free_value: unsafe extern "C" fn(*mut T),
-    free_string: unsafe extern "C" fn(*mut hew_cabi::string::HewString),
-    decode: impl Fn(&str) -> String,
-) {
+fn assert_data_value_results(format_code: i32, decode: impl Fn(&str) -> String) {
+    use crate::data_value::{
+        hew_data_free, hew_data_from_string, hew_data_get_string, hew_data_stringify,
+    };
     use hew_cabi::string::string_retain;
 
     for expected in ["", "clé\0雪\0fin"] {
         let input = ManagedString::new(expected);
         // SAFETY: the input is a live managed string, borrowed by the constructor.
-        let value = unsafe { from_string(input.as_ptr()) };
+        let value = unsafe { hew_data_from_string(input.as_ptr()) };
         assert!(!value.is_null());
         drop(input);
         // SAFETY: value owns its copied contents; all text results are separate owners.
         unsafe {
-            let first = get_string(value);
-            let second = get_string(value);
+            let first = hew_data_get_string(value);
+            let second = hew_data_get_string(value);
             assert_eq!(first.is_null(), expected.is_empty());
             assert_eq!(second.is_null(), expected.is_empty());
             if !expected.is_empty() {
@@ -126,106 +122,69 @@ fn assert_managed_value_results<T>(
             }
             assert_eq!(string_as_str(first), expected);
             let retained = string_retain(first);
-            free_string(first);
+            string_release(first);
             assert_eq!(string_as_str(second), expected);
-            free_string(second);
+            string_release(second);
 
-            let serialized = stringify(value);
+            let serialized = hew_data_stringify(value, format_code);
             assert_eq!(decode(string_as_str(serialized)), expected);
-            let later_serialized = stringify(value);
+            let later_serialized = hew_data_stringify(value, format_code);
             assert_ne!(serialized, later_serialized);
-            free_string(later_serialized);
-            let third = get_string(value);
-            free_value(value);
+            string_release(later_serialized);
+            let third = hew_data_get_string(value);
+            hew_data_free(value);
 
             assert_eq!(string_as_str(retained), expected);
             assert_eq!(string_as_str(third), expected);
             assert_eq!(decode(string_as_str(serialized)), expected);
             string_release(retained);
-            free_string(third);
-            free_string(serialized);
+            string_release(third);
+            string_release(serialized);
         }
     }
 }
 
 #[test]
-fn json_managed_results_survive_value_destruction() {
-    use crate::json;
-    assert_managed_value_results(
-        json::hew_json_from_string,
-        json::hew_json_get_string,
-        json::hew_json_stringify,
-        json::hew_json_free,
-        json::hew_json_string_free,
-        |text| serde_json::from_str::<String>(text).unwrap(),
-    );
+fn data_value_results_survive_value_destruction() {
+    use hew_codec::data_value::{parse, TextFormat};
+
+    // TOML writes only a table, so its text result is covered with one below.
+    for (code, format) in [(0, TextFormat::Json), (1, TextFormat::Yaml)] {
+        assert_data_value_results(code, |text| {
+            parse(text, format).unwrap().as_str().unwrap().to_owned()
+        });
+    }
 }
 
 #[test]
-fn yaml_managed_results_survive_value_destruction() {
-    use crate::yaml;
-    assert_managed_value_results(
-        yaml::hew_yaml_from_string,
-        yaml::hew_yaml_get_string,
-        yaml::hew_yaml_stringify,
-        yaml::hew_yaml_free,
-        yaml::hew_yaml_string_free,
-        |text| {
-            hew_codec::yaml_value::parse(text)
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned()
-        },
-    );
-}
+fn data_value_toml_results_are_transferred() {
+    use crate::data_value::{
+        hew_data_free, hew_data_get_field, hew_data_get_string, hew_data_parse, hew_data_stringify,
+    };
 
-#[test]
-fn toml_results_are_transferred() {
-    let scalar = ManagedString::new("retention probe");
-
-    // SAFETY: `scalar` owns a live managed string.
-    let toml_scalar = unsafe { crate::toml::hew_toml_from_string(scalar.as_ptr()) };
-    assert_managed_transferred(
-        "hew_toml_get_string",
-        // SAFETY: `toml_scalar` stays live through the measurement.
-        || unsafe { crate::toml::hew_toml_get_string(toml_scalar) },
-        |text| assert_eq!(text, "retention probe"),
-    );
-    // SAFETY: the getter borrowed the live value.
-    unsafe { crate::toml::hew_toml_free(toml_scalar) };
-
-    let key = ManagedString::new("answer");
-    let table = crate::toml::hew_toml_object_new();
-    // SAFETY: table/key are live; the child owner transfers into the table.
-    unsafe {
-        crate::toml::hew_toml_object_set(table, key.as_ptr(), crate::toml::hew_toml_from_int(42));
+    let source = ManagedString::new("at = 1979-05-27\n");
+    let at = ManagedString::new("at");
+    // SAFETY: both strings are live, and the selected child is its own owner.
+    let (document, datetime) = unsafe {
+        let document = hew_data_parse(source.as_ptr(), 2);
+        (document, hew_data_get_field(document, at.as_ptr()))
     };
     assert_managed_transferred(
-        "hew_toml_stringify",
-        // SAFETY: `table` stays live through the measurement.
-        || unsafe { crate::toml::hew_toml_stringify(table) },
-        |text| assert_eq!(text, "answer = 42\n"),
+        "hew_data_stringify",
+        // SAFETY: `document` stays live through the measurement.
+        || unsafe { hew_data_stringify(document, 2) },
+        |text| assert_eq!(text, "at = 1979-05-27\n"),
     );
-    // SAFETY: stringify borrowed the live value.
-    unsafe { crate::toml::hew_toml_free(table) };
-
-    let datetime_source = ManagedString::new("at = 1979-05-27\n");
-    // SAFETY: `datetime_source` owns a live managed string.
-    let document = unsafe { crate::toml::hew_toml_parse(datetime_source.as_ptr()) };
-    let at = ManagedString::new("at");
-    // SAFETY: `document` is a live table; the selected child is an owner.
-    let datetime = unsafe { crate::toml::hew_toml_get_field(document, at.as_ptr()) };
     assert_managed_transferred(
-        "hew_toml_get_datetime",
+        "hew_data_get_string",
         // SAFETY: `datetime` stays live through the measurement.
-        || unsafe { crate::toml::hew_toml_get_datetime(datetime) },
+        || unsafe { hew_data_get_string(datetime) },
         |text| assert_eq!(text, "1979-05-27"),
     );
     // SAFETY: both owners are live and released once.
     unsafe {
-        crate::toml::hew_toml_free(datetime);
-        crate::toml::hew_toml_free(document);
+        hew_data_free(datetime);
+        hew_data_free(document);
     }
 }
 

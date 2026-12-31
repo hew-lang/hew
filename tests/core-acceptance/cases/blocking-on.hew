@@ -1,47 +1,47 @@
 #[opaque]
 #[resource]
-type Queue {
+type Message {
 }
 
-impl Queue {
+impl Message {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self);
+            hew_proto_msg_free(self);
         };
         println("closed");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Queue;
-    fn hew_deque_free(consume q: Queue);
+    fn hew_proto_msg_new() -> Message;
+    fn hew_proto_msg_free(consume q: Message);
     #[blocking_on(q)]
-    fn hew_deque_len(q: Queue) -> i64;
+    fn hew_proto_msg_get_varint(q: Message, field: i32, fallback: i64) -> i64;
 }
 
-fn size(q: Queue) -> i64 fails OffloadError {
+fn first(q: Message) -> i64 fails OffloadError {
     (unsafe {
-        hew_deque_len(q)
+        hew_proto_msg_get_varint(q, 1, 0)
     })?
 }
 
 fn main() {
     println("start");
     let q = unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     };
     match unsafe {
-        hew_deque_len(q, timeout: 0ns)
+        hew_proto_msg_get_varint(q, 1, 0, timeout: 0ns)
     } {
         .Err(OffloadError.TimedOut) => println("expired"),
         _ => panic("expected expiry before entry"),
     }
-    println(size(q).expect("borrow again"));
+    println(first(q).expect("borrow again"));
     let measure = unsafe {
-        hew_deque_len
+        hew_proto_msg_get_varint
     };
-    assert(measure(q).expect("indirect borrow") == 0);
-    let captured = move |queue: Queue| measure(queue).expect("captured extern");
+    assert(measure(q, 1, 0).expect("indirect borrow") == 0);
+    let captured = move |message: Message| measure(message, 1, 0).expect("captured extern");
     assert(captured(q) == 0);
     q.close();
 }

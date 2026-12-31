@@ -2,8 +2,6 @@ import std.path;
 
 import std.semaphore;
 
-import std.deque;
-
 import std.net.http.server as http;
 
 import std.net.http.client;
@@ -24,11 +22,6 @@ fn use_glob(consume value: path.GlobResult) {
 fn use_semaphore(consume value: semaphore.Semaphore) {
     value.close();
     let _ = value.count();
-}
-
-fn use_deque(consume value: deque.Deque) {
-    value.close();
-    let _ = value.len();
 }
 
 fn use_request(consume value: http.Request) {

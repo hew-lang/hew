@@ -15,10 +15,10 @@ impl Kept {
     fn close(consume self) { println(\"bye\"); }
 }
 extern \"C\" {
-    fn hew_deque_new() -> Kept;
+    fn hew_proto_msg_new() -> Kept;
 }
 fn main() {
-    let _k = unsafe { hew_deque_new() };
+    let _k = unsafe { hew_proto_msg_new() };
     println(\"made\");
 }
 ";

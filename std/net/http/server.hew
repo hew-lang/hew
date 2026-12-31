@@ -62,28 +62,6 @@ pub type Request {
 }
 
 // ── Server methods ────────────────────────────────────────────────────
-/// Methods available on an HTTP `Server`.
-pub trait ServerMethods {
-    /// Return the TCP port selected for this listener.
-    fn port(self) -> i64;
-    /// Wait until a client connects and return the next `Request`. A shutdown
-    /// request ends the wait, and refuses later ones, with `Cancelled`.
-    fn accept(self) -> Request fails net.NetError;
-
-    /// Release the listener and end pending accepts. Accepted requests and
-    /// their responses may finish. Calling this again has no effect.
-    fn stop_accepting(self);
-
-    /// Stop accepting and close all remaining client connections, including
-    /// those still reading a request or writing a response.
-    fn cancel_connections(self);
-
-    /// Set how long a client has to send each request head, and then its
-    /// body. A connection that misses the deadline is closed. The default is
-    /// 30 seconds and applies to connections opened after the call.
-    fn set_request_timeout(self, timeout: duration) fails net.NetError;
-}
-
 /// Why this actor's last call failed.
 fn last_error() -> net.NetError {
     unsafe {
@@ -98,15 +76,18 @@ fn last_error() -> net.NetError {
     }
 }
 
-impl ServerMethods for Server {
-    fn port(self) -> i64 {
+impl Server {
+    /// Return the TCP port selected for this listener.
+    pub fn port(self) -> i64 {
         unsafe {
             hew_http_server_port(self) as i64
         }
     }
-    /// Accept the next incoming HTTP request.
+
+    /// Wait until a client connects and return the next `Request`. A shutdown
+    /// request ends the wait, and refuses later ones, with `Cancelled`.
     #[io_timeout]
-    fn accept(self) -> Request fails net.NetError {
+    pub fn accept(self) -> Request fails net.NetError {
         let request = unsafe {
             hew_http_server_recv(self)
         };
@@ -118,18 +99,27 @@ impl ServerMethods for Server {
             return error last_error();
         }
     }
-    fn stop_accepting(self) {
+
+    /// Release the listener and end pending accepts. Accepted requests and
+    /// their responses may finish. Calling this again has no effect.
+    pub fn stop_accepting(self) {
         unsafe {
             hew_http_server_stop_accepting(self)
         };
     }
-    fn cancel_connections(self) {
+
+    /// Stop accepting and close all remaining client connections, including
+    /// those still reading a request or writing a response.
+    pub fn cancel_connections(self) {
         unsafe {
             hew_http_server_cancel_connections(self)
         };
     }
-    /// Set how long a client has to send each request head, and then its body.
-    fn set_request_timeout(self, timeout: duration) fails net.NetError {
+
+    /// Set how long a client has to send each request head, and then its
+    /// body. A connection that misses the deadline is closed. The default is
+    /// 30 seconds and applies to connections opened after the call.
+    pub fn set_request_timeout(self, timeout: duration) fails net.NetError {
         if timeout <= 0ns {
             return error net.NetError.InvalidArgument("HTTP request timeout must be positive");
         }

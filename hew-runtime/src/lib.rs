@@ -501,7 +501,6 @@ pub mod trait_object;
 pub mod value_walk;
 pub mod variant_walk;
 pub mod vec;
-pub mod vecdeque;
 
 pub mod bytes;
 mod channel_common;

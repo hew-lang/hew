@@ -144,9 +144,9 @@
 //!
 //! ## Modules and imports
 //!
-//! Import modules with dotted paths, for example `import std.encoding.json;`.
+//! Import modules with dotted paths, for example `import std.encoding.value;`.
 //! The module can then be used through its final path component, such as
-//! `json.parse(text)`. Use `hew check file.hew` to type-check a standalone
+//! `value.parse(text, .Json)`. Use `hew check file.hew` to type-check a standalone
 //! program before building or running it.
 //!
 //! Continue with [core concepts](language.concepts.html),

@@ -3,7 +3,7 @@ type Handle {
 }
 
 extern "C" {
-    fn hew_deque_free(consume handle: Handle);
+    fn hew_proto_msg_free(consume handle: Handle);
 }
 
 type Stored<T> {
@@ -18,7 +18,7 @@ type Owner {
 impl Owner {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.slot.handle)
+            hew_proto_msg_free(self.slot.handle)
         };
     }
 }

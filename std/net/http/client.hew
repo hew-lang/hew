@@ -116,41 +116,16 @@ fn http_error_from_parts(kind: i32, limit: i64, detail: string) -> HttpError {
 }
 
 // ── Response methods ──────────────────────────────────────────────────
-/// Methods available on an HTTP `Response`.
-pub trait ResponseMethods {
+impl Response {
     /// Return the HTTP status code (e.g. 200, 404). The response has a valid HTTP status.
-    fn status(self) -> i64;
-
-    /// Return a copy of the response body as a string.
-    fn body(self) -> string fails HttpError;
-
-    /// Look up a response header by name (case-insensitive).
-    ///
-    /// Returns `None` if the header is not present.
-    fn header(self, name: string) -> Option<string> fails HttpError;
-
-    /// Return the `Content-Type` response header.
-    ///
-    /// Returns `None` if not present.
-    fn content_type(self) -> Option<string> fails HttpError;
-
-    /// Return all response headers as a list of `(name, value)` pairs.
-    ///
-    /// The returned vector is owned by the caller; Hew frees it automatically
-    /// when it goes out of scope. Returns an error if the response handle is
-    /// invalid or header capture failed.
-    fn headers(self) -> Vec<(string, string)> fails HttpError;
-}
-
-impl ResponseMethods for Response {
-    /// Return the HTTP status code (e.g. 200, 404).
-    fn status(self) -> i64 {
+    pub fn status(self) -> i64 {
         unsafe {
             hew_http_response_status(self) as i64
         }
     }
+
     /// Return a copy of the response body as a string.
-    fn body(self) -> string fails HttpError {
+    pub fn body(self) -> string fails HttpError {
         let body = unsafe {
             hew_http_response_body(self)
         };
@@ -169,8 +144,11 @@ impl ResponseMethods for Response {
         }
         body
     }
+
     /// Look up a response header by name (case-insensitive).
-    fn header(self, name: string) -> Option<string> fails HttpError {
+    ///
+    /// Returns `None` if the header is not present.
+    pub fn header(self, name: string) -> Option<string> fails HttpError {
         let value = unsafe {
             hew_http_response_header(self, name)
         };
@@ -195,12 +173,20 @@ impl ResponseMethods for Response {
             .None
         }
     }
+
     /// Return the `Content-Type` response header.
-    fn content_type(self) -> Option<string> fails HttpError {
+    ///
+    /// Returns `None` if not present.
+    pub fn content_type(self) -> Option<string> fails HttpError {
         self.header("content-type")?
     }
+
     /// Return all response headers as a list of `(name, value)` pairs.
-    fn headers(self) -> Vec<(string, string)> fails HttpError {
+    ///
+    /// The returned vector is owned by the caller; Hew frees it automatically
+    /// when it goes out of scope. Returns an error if the response handle is
+    /// invalid or header capture failed.
+    pub fn headers(self) -> Vec<(string, string)> fails HttpError {
         let pairs = unsafe {
             hew_http_response_headers(self)
         };

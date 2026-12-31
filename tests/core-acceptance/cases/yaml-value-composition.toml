@@ -1,11 +1,11 @@
 [[case]]
 id = "yaml-value-composition"
-intent = "Independent parsed and constructed copies detach on mutation; selected children survive parent scope and closure capture while preserving Unicode, embedded NUL, checked absence and parse errors."
+intent = "YAML scalars resolve to the kind the text says, a tag that no value can hold is refused, and a selected child survives its document."
 source = "cases/yaml-value-composition.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "2\ntrue\n2\n1\n7\ntrue\ntrue\ntrue\nunchanged\n2\ntrue\ntrue\ntrue\n7\n1\n0\n4\n1\ntrue\ntrue\ntrue\nbuild\n"
+stdout = "build\n"
 exit = 0

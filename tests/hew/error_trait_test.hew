@@ -1,10 +1,8 @@
 //! Verify standard library error types implement `Error` and coerce to `dyn Error`.
 
 import std.encoding.binary;
-import std.encoding.json;
-import std.encoding.toml;
+import std.encoding.value;
 import std.encoding.utf8;
-import std.encoding.yaml;
 import std.machine.plan;
 import std.machine.watch;
 import std.metrics;
@@ -29,36 +27,16 @@ fn fail_process() -> i64 fails dyn Error {
     return error process.ProcessError.NotPiped;
 }
 
-fn fail_json_parse() -> i64 fails dyn Error {
-    return error json.ParseError.Invalid("bad json");
+fn fail_value_parse() -> i64 fails dyn Error {
+    return error value.ParseError.Invalid("bad document");
 }
 
-fn fail_json_encode() -> i64 fails dyn Error {
-    return error json.EncodeError.NonFiniteFloat;
+fn fail_value_encode() -> i64 fails dyn Error {
+    return error value.EncodeError.Invalid("bad number");
 }
 
-fn fail_json_access() -> i64 fails dyn Error {
-    return error json.AccessError.IntegerRange;
-}
-
-fn fail_toml_parse() -> i64 fails dyn Error {
-    return error toml.ParseError.Invalid("bad toml");
-}
-
-fn fail_toml_access() -> i64 fails dyn Error {
-    return error toml.AccessError.InvalidIndex(-1);
-}
-
-fn fail_yaml_parse() -> i64 fails dyn Error {
-    return error yaml.ParseError.Invalid("bad yaml");
-}
-
-fn fail_yaml_encode() -> i64 fails dyn Error {
-    return error yaml.EncodeError.Invalid("bad yaml encode");
-}
-
-fn fail_yaml_access() -> i64 fails dyn Error {
-    return error yaml.AccessError.IntegerRange;
+fn fail_value_access() -> i64 fails dyn Error {
+    return error value.AccessError.IntegerRange;
 }
 
 fn fail_utf8() -> i64 fails dyn Error {
@@ -117,14 +95,9 @@ fn test_stdlib_errors_coerce_to_dyn_error() {
     assert(format_dyn(fail_env()).len() > 0);
     assert(format_dyn(fail_path()) == "bad glob");
     assert(format_dyn(fail_process()).len() > 0);
-    assert(format_dyn(fail_json_parse()) == "bad json");
-    assert(format_dyn(fail_json_encode()).len() > 0);
-    assert(format_dyn(fail_json_access()).len() > 0);
-    assert(format_dyn(fail_toml_parse()) == "bad toml");
-    assert(format_dyn(fail_toml_access()).len() > 0);
-    assert(format_dyn(fail_yaml_parse()) == "bad yaml");
-    assert(format_dyn(fail_yaml_encode()) == "bad yaml encode");
-    assert(format_dyn(fail_yaml_access()).len() > 0);
+    assert(format_dyn(fail_value_parse()) == "bad document");
+    assert(format_dyn(fail_value_encode()).len() > 0);
+    assert(format_dyn(fail_value_access()).len() > 0);
     assert(format_dyn(fail_utf8()).contains("invalid UTF-8"));
     assert(format_dyn(fail_binary()) == "Overflow");
     assert(format_dyn(fail_watch()).len() > 0);

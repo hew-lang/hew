@@ -11,21 +11,21 @@ type Dq {
 impl Dq {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.handle)
+            hew_proto_msg_free(self.handle)
         };
         println(f"close {self.tag}");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> DqH;
-    fn hew_deque_free(consume dq: DqH);
-    fn hew_deque_len(dq: DqH) -> i64;
+    fn hew_proto_msg_new() -> DqH;
+    fn hew_proto_msg_free(consume dq: DqH);
+    fn hew_proto_msg_has_field(dq: DqH, field: i32) -> i32;
 }
 
 fn run() -> i64 {
     let h = Dq { handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, tag: 1 };
     let v: Vec<i64> = Vec.new();
     println("before trap");

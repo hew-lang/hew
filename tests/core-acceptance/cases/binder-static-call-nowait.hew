@@ -1,0 +1,66 @@
+// A static call through a bound, `T.make(..)`, waits only for the types whose
+// implementation waits, as a call on a receiver does.
+trait Make {
+    fn make(seed: i64) -> Self;
+}
+
+impl Make for string {
+    fn make(seed: i64) -> string {
+        f"made {seed}"
+    }
+}
+
+trait Build<A> {
+    fn build(source: A) -> Self;
+}
+
+impl Build<i64> for string {
+    fn build(source: i64) -> string {
+        f"built {source}"
+    }
+}
+
+type Seed {
+    value: i64;
+}
+
+impl Seed {
+    fn grow<T: Make>(self) -> T {
+        T.make(self.value)
+    }
+}
+
+fn make<T: Make>(seed: i64) -> T {
+    T.make(seed)
+}
+
+fn build<T: Build<i64>>(source: i64) -> T {
+    T.build(source)
+}
+
+#[nowait]
+fn direct() -> string {
+    make<string>(1)
+}
+
+#[nowait]
+fn inferred(seed: Seed) -> string {
+    let grown: string = seed.grow();
+    grown
+}
+
+fn captured(seed: Seed) -> fn[clone]() -> string {
+    || seed.grow<string>()
+}
+
+#[nowait]
+fn applied() -> string {
+    build<string>(4)
+}
+
+fn main() {
+    println(direct());
+    println(inferred(Seed { value: 2 }));
+    println(captured(Seed { value: 3 })());
+    println(applied());
+}

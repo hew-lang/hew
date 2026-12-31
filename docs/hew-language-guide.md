@@ -82,14 +82,16 @@ at a workspace root, for all members. Use `hew clean path/to/package --dry-run`
 to preview which files Hew would remove. `hew doctor` checks
 that the machine has what building and debugging need.
 
-Hew keeps the programs that `hew run` and `hew build` finish, so running or
-building an unchanged program again starts at once and prints the same
-warnings. A change to a source, a package, an option, the environment, the
-compiler, the runtime or the linker builds it again. Hew also keeps the machine
-code of a large program in parts, and after an edit makes only the parts that
-changed again. Hew always builds
-WebAssembly modules, programs with `[native]` code, and programs built with
-`-g`, `--link-lib` or `--emit-llvm`.
+Hew keeps the programs that `hew run`, `hew build` and `hew test` make, so
+running, building or testing an unchanged program again starts at once and
+prints the same warnings. A change to a source, a package, an option, the
+environment, the compiler, the runtime or the linker builds it again. After an
+edit, `hew test` compiles only the test files that use what changed, and still
+runs every test. Hew also keeps the machine code of a large program in parts,
+and after an edit makes only the parts that changed again. Hew always builds
+WebAssembly modules, programs with `[native]` code, programs built with `-g`,
+`--link-lib` or `--emit-llvm`, and tests run with `--coverage`, `--doc` or
+`--engine vm`.
 
 Both are in `~/.cache/hew` (`$XDG_CACHE_HOME/hew` if that is set),
 `~/Library/Caches/hew` on macOS, or `%LOCALAPPDATA%\hew` on Windows, and Hew
@@ -216,7 +218,7 @@ hew run examples/order_totals.hew -- order.json
 key or a value of the wrong type with its field path, such as `.items[0].units`.
 The reader adds the file name to those errors. The validator then checks that
 units and prices are non-negative and uses checked arithmetic for the totals.
-Resources are cleaned up even when the reader returns an error. Use `json.Value`
+Resources are cleaned up even when the reader returns an error. Use `std.encoding.value`
 for documents whose shape varies at run time.
 
 Use this straight-line reader for a single file. [Order batch](../examples/order_batch.hew)
@@ -5823,19 +5825,18 @@ time-zone or daylight-saving rules.
 ```hew
 import std.deque;
 fn main() {
-    let dq = deque.new();
-    dq.push_back(1);
-    dq.push_back(2);
-    dq.push_front(0);     // [0, 1, 2]
-    println(dq.len());    // 3
-    println(dq.pop_front());  // 0
-    println(dq.pop_back());   // 2
-    println(dq.is_empty());   // false
-    dq.close();
+    var waiting = deque.from(["ada", "grace"]);
+    waiting.push_front("first");
+    waiting.push_back("last");
+    println(waiting.len());            // 4
+    println(f"{waiting.pop_back():?}"); // Some(last)
+    while let .Some(name) = waiting.pop_front() {
+        println(name);                 // first, ada, grace
+    }
 }
 ```
 
-`deque.new()` returns a resource `Deque` handle. `push_front` / `push_back` add to either end; `pop_front` / `pop_back` remove and return the element (traps on empty). Current element type is `i64`. It closes automatically at scope exit; call `close()` to release it early.
+A `Deque<T>` is a value like `Vec<T>` and holds any type. `push_front` / `push_back` add to either end of a `var` deque; `pop_front` / `pop_back` remove an item and return it, or `None` when the deque is empty. `get(index)` counts from the front, and a `for` loop reads the items from front to back.
 
 ### Multiple stdlib imports coexisting
 
@@ -5850,17 +5851,18 @@ fn main() {
 
 Imports do not get in each other's way. An unused import warns but still compiles.
 
-### std.encoding.json — parsing and values
+### std.encoding.value — JSON, YAML and TOML documents
 
-JSON values use automatic value cleanup. There is no manual `free()` step.
-Parsing, encoding and typed access return errors explicitly; a missing field
-is distinct from accessing a field on a non-object.
+`value.parse` reads a document whose shape is not known until the program runs,
+and `stringify` writes one. The format is an argument, so a program can choose
+it while it runs or move data from one format to another. A missing field is
+distinct from asking for a field of something that is not an object.
 
 ```hew
-import std.encoding.json;
+import std.encoding.value;
 
 fn main() {
-    let document = json.parse("{\"name\": \"Hew\"}") handle error {
+    let document = value.parse("{\"name\": \"Hew\"}", .Json) handle error {
         println(f"invalid JSON: {error}");
         return;
     };
@@ -5872,19 +5874,22 @@ fn main() {
         println("name is absent");
         return;
     };
-    let text = name.get_string() handle error {
+    let text = name.get<string>() handle error {
         println(f"name is not text: {error}");
         return;
     };
     println(text);
+    println(document.stringify(.Yaml).expect("YAML can hold it"));
 }
 ```
 
-`json.parse` returns `Result<Value, ParseError>`; `get_field` returns
+`parse` returns `Result<Value, ParseError>`; `get_field` returns
 `Result<Option<Value>, AccessError>`. `stringify` returns
-`Result<string, EncodeError>`. Use `json.Value` in an explicit type annotation,
-or import `Value` by name. See the [JSON module](../std/encoding/json/json.hew)
-for constructors and collection operations.
+`Result<string, EncodeError>`, an error when the format has no way to write the
+value, such as a TOML date in JSON. See the
+[module's README](../std/encoding/value/README.md) for building values. When the
+shape is known, declare a type and use `json.decode<T>`, `yaml.decode<T>` or
+`toml.decode<T>`.
 
 ### Importing your own modules
 

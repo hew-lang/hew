@@ -431,7 +431,8 @@ The element type of `pipe` comes from use or from the binding's annotation.
 `open` reads a file as chunks of bytes. `forward` drains `from` into `to` and
 finishes `to` at EOF; it stops early once `to` is closed, and returns the
 first read or write error. Any other stream is copied with a `for` loop
-and `to.finish()`. Bytes already read are
+and `to.finish()`. A `Stream<T>` is an iterator, so the methods of §3.5 read it
+item by item as items arrive. Bytes already read are
 forwarded even if Close takes effect while either end is waiting. A deadline
 cut still aborts an unfinished transfer.
 

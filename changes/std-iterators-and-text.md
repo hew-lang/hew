@@ -1,7 +1,7 @@
 ### Added
 
 - Every type that implements `Iterator` has all the iterator methods, with no
-  import: your own types, generators and strings as well as collections and
+  import: your own types, generators, streams and strings as well as collections and
   ranges. Before, each iterator type had its own selection of them.
 - A closure passed to a method of a blanket `impl<T: Bound> Trait for T` no
   longer needs its parameter types written out.

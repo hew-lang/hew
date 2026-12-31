@@ -291,11 +291,11 @@ fn programs_sharing_std_agree_on_closures_in_library_functions() {
     for (label, source) in [
         (
             "sum.hew",
-            "import std.iter; fn main() { println(iter.sum([1, 2].into_iter())); }",
+            "fn main() { println([1, 2].into_iter().sum()); }",
         ),
         (
             "product.hew",
-            "import std.iter; fn main() { println(iter.product([1, 2].into_iter())); }",
+            "fn main() { println([1, 2].into_iter().product()); }",
         ),
         (
             "shuffle.hew",

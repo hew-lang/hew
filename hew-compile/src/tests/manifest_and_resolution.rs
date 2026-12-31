@@ -773,7 +773,7 @@ fn given_std_roots_are_the_canonical_std() {
 
     assert_eq!(
         state.typecheck_result.module_registry.std_roots(),
-        [toolchain]
+        [toolchain.canonicalize().expect("canonicalize toolchain")]
     );
     let tco = state
         .typecheck_result

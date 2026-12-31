@@ -97,7 +97,7 @@ impl Observation {
                 Answer::File(_) => Answer::file(&self.path),
                 Answer::Resolved(_) => Answer::resolved(&self.path),
                 Answer::Identity(_) => {
-                    Answer::Identity(crate::source_set::buffer_identity(&self.path))
+                    Answer::Identity(crate::source_set::disk_identity(&self.path))
                 }
                 Answer::Sources(_) => Answer::sources(&self.path),
             }

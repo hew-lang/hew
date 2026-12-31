@@ -455,6 +455,7 @@ fn main() {
 }
 "#;
 
+#[cfg(target_os = "linux")]
 const ROOT_DEEP_SOURCE: &str = r#"
 // The root recurses deeply, then waits while an actor looks at the memory.
 import std.fs;
@@ -636,10 +637,13 @@ fn deep_waiting_turns_stay_bounded_while_worker_stays_busy() {
     }
 }
 
+/// It recurses deeper than the language promises, to touch more of the stack
+/// than the root may keep. Only Linux measures that, and the frames of Windows,
+/// which has no stacks to switch, are too large for it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_deep_root_that_waits_gives_its_stack_back() {
     let stdout = run_deep("root_deep", ROOT_DEEP_SOURCE);
     assert!(stdout.contains("root "), "{stdout}");
-    #[cfg(target_os = "linux")]
     assert_deep_growth(&stdout, "growth_kb");
 }

@@ -6,9 +6,6 @@
   trait method from the type’s own package. Calls in that package still use
   the original method. Use `// hew:allow(extension_shadows_trait_method)` to
   silence the warning locally.
-- A program that replaces a prelude impl, such as `Display` for `bool`, no
-  longer changes standard library code that names the type itself. Generic
-  library code used with the type still picks the replacement.
 
 ### Changed (breaking)
 
@@ -16,3 +13,7 @@
   the module providing that method. See [the migration notes](extension-methods.breaking.md).
 - Rust hosts matching `LintId` or `MethodSelection` exhaustively need new
   arms. See [the migration notes](extension-methods.breaking.md).
+- A program that replaces a prelude impl, such as `Display` for `bool`, no
+  longer changes standard library code that names the type itself. Generic
+  library code used with the type still picks the replacement.
+  See [the migration notes](extension-methods.breaking.md).

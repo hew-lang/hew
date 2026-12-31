@@ -14,7 +14,7 @@ use hew_runtime::execution_context::{
 use hew_runtime::{hew_clear_error, hew_last_error};
 use proptest::prelude::*;
 
-// Both tests invoke the tracing cases, whose enable flag is process-wide.
+// Every test here uses tracing, whose enable flag is process-wide.
 static TRACING_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct TracingEnabledGuard {
@@ -147,25 +147,40 @@ fn run_ctx_null_reader_case(case: u8) {
             hew_runtime::tracing::hew_trace_end(11, 12);
             assert_context_not_installed_error();
         }
-        9 => {
-            let _tracing = TracingEnabledGuard::enable();
-            hew_runtime::tracing::hew_trace_lifecycle(11, hew_runtime::tracing::SPAN_STOP);
-            assert_context_not_installed_error();
-        }
         _ => unreachable!("case generator is bounded"),
     }
 }
 
 proptest! {
     #[test]
-    fn ctx_null_readers_emit_typed_error(case in 0u8..10) {
+    fn ctx_null_readers_emit_typed_error(case in 0u8..9) {
         run_ctx_null_reader_case(case);
     }
 }
 
 #[test]
 fn ctx_null_reader_catalog_covers_every_case() {
-    for case in 0..10 {
+    for case in 0..9 {
         run_ctx_null_reader_case(case);
     }
+}
+
+// An actor's end is often published after its last turn, so the event is
+// recorded rather than refused.
+#[test]
+fn lifecycle_event_without_a_context_is_recorded() {
+    let _guard = ContextResetGuard::clear_current();
+    let _tracing = TracingEnabledGuard::enable();
+    hew_runtime::tracing::hew_trace_reset(); // also switches tracing off
+    hew_runtime::tracing::hew_trace_enable(1);
+    hew_clear_error();
+
+    hew_runtime::tracing::hew_trace_lifecycle(11, hew_runtime::tracing::SPAN_STOP);
+
+    assert!(hew_last_error().is_null());
+    let events = hew_runtime::tracing::drain_events(16);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].actor_id, 11);
+    assert_eq!(events[0].event_type, hew_runtime::tracing::SPAN_STOP);
+    assert_eq!(events[0].span_id, 0);
 }

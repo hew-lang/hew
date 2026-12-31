@@ -286,6 +286,40 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Every compiled program again, uninstrumented, stopped by a signal at moments
+  # that the run's number picks. Each must end, and not by a crash.
+  interrupts:
+    name: Programs stopped at random moments (${{ matrix.shard }}/2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-ubuntu-dns
+
+      - uses: ./.github/actions/setup-native-suites
+        with:
+          cache-shared-key: native-compiler
+
+      - name: Stop compiled programs
+        run: |
+          make core-interrupts HOST_BUILD_ARGS="--config .github/ci-compiler.toml" \
+            CORE_INTERRUPTS_SEED=${{ github.run_number }} \
+            CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/2"
+
+      # A case that names no schedule expects one output, so it must print that
+      # in every order. An eighth of the cases runs in other orders each night.
+      - name: Run compiled programs in random orders
+        run: |
+          make -o hew-native core-acceptance \
+            CORE_ACCEPTANCE_ARGS="--kind run --opt-level 0 --repeat 16 --seed $((${{ github.run_number }} * 16)) --partition $(((${{ github.run_number }} * 2 + ${{ matrix.shard }}) % 8))/8"
+
   # macOS and Windows wait for sockets, timers and locks through code of their
   # own. A quarter of the programs runs there each night, chosen by the run's
   # number. Windows has no TSan, so there the pauses run alone.

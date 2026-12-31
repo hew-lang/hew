@@ -12,6 +12,9 @@ use hew_testutil::compiler_batch::{CompilerBatch, Ended};
 use hew_testutil::schedule;
 use serde::Deserialize;
 
+#[cfg(unix)]
+mod interrupts;
+
 use crate::command::{requests, run_command, CommandResult};
 use crate::lock_order;
 use crate::package_copy;
@@ -417,7 +420,8 @@ struct Options {
     /// The first seed of the schedules explored, or none for the rows as
     /// declared.
     seed: Option<u64>,
-    /// The first seed of the pauses in the [`RACES`] suite.
+    /// The first seed of the pauses in the [`RACES`] suite and of the stops in
+    /// [`INTERRUPTS`].
     noise: Option<u64>,
     /// Optimization profiles each run case compiles at.
     profiles: Vec<Profile>,
@@ -494,8 +498,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     resolve_stdout_files(&mut manifest, &root)?;
     validate_manifest(&manifest, &root)?;
     let ratchet = load_expected_failures(&root, &manifest, current_platform(), &options.cases)?;
-    let mut selected = if options.suite == RACES {
-        select_races(&manifest, &options.cases)?
+    let mut selected = if on_worker_threads(&options.suite) {
+        select_threaded(&manifest, &options)?
     } else {
         select_cases(&manifest, &options.suite, &options.cases, &options.kinds)?
     };
@@ -533,13 +537,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
     let instrumentation = Instrumentation::of_suite(&options.suite);
-    if !instrumentation.runs_on_host() {
-        return Err(format!(
-            "environment failure: the {} suite does not run on {}",
-            options.suite,
-            std::env::consts::OS
-        ));
-    }
+    instrumentation.require_host(&options.suite)?;
 
     println!(
         "core-acceptance compiler={} version={fingerprint:?} host={}-{} instrumentation-requested={}",
@@ -609,7 +607,8 @@ fn print_schedules(selected: &[&Case], options: &Options) {
         }
     } else if let Some(noise) = options.noise {
         println!(
-            "core-acceptance schedules: worker threads with random pauses from seeds {noise:#x}..={:#x}",
+            "core-acceptance schedules: worker threads, with random {} from seeds {noise:#x}..={:#x}",
+            if options.suite == RACES { "pauses" } else { "stops" },
             noise.wrapping_add(options.repeat as u64 - 1),
         );
     } else if options.repeat > 1 {
@@ -906,9 +905,9 @@ fn parse_options(args: &[String]) -> Result<Options> {
         index += 1;
     }
 
-    if !matches!(suite.as_str(), "acceptance" | "safety" | RACES) {
+    if !matches!(suite.as_str(), "acceptance" | "safety" | RACES | INTERRUPTS) {
         return Err(format!(
-            "unknown core-acceptance suite {suite:?}; expected acceptance, safety or races"
+            "unknown core-acceptance suite {suite:?}; expected acceptance, safety, races or interrupts"
         ));
     }
     let jobs = jobs.unwrap_or_else(default_jobs);
@@ -917,8 +916,9 @@ fn parse_options(args: &[String]) -> Result<Options> {
     if repeat > 1 && suite == "acceptance" {
         seed = seed.or(Some(1));
     }
-    // The races suite stays on worker threads, where a seed picks the pauses.
-    let noise = (suite == RACES).then(|| seed.take().unwrap_or(1));
+    // These suites stay on worker threads, where a seed picks the pauses or the
+    // moment of the signal.
+    let noise = on_worker_threads(&suite).then(|| seed.take().unwrap_or(1));
     if suite != RACES && lock_order.is_some() {
         return Err("--lock-order applies to the races suite".into());
     }
@@ -998,11 +998,21 @@ fn partition_cases(selected: Vec<&Case>, partition: (usize, usize)) -> Vec<&Case
 /// reach a race in the runtime.
 const RACES: &str = "races";
 
-/// The cases of [`RACES`]: every `run` case with a row on worker threads whose
-/// manifest does not name a limit of `ThreadSanitizer`.
-fn select_races<'a>(manifest: &'a Manifest, requested: &[String]) -> Result<Vec<&'a Case>> {
-    let mut selected = select_cases(manifest, "acceptance", requested, &[CaseKind::Run])?;
+/// The suite that stops the same programs with a signal at a random moment.
+const INTERRUPTS: &str = "interrupts";
+
+fn on_worker_threads(suite: &str) -> bool {
+    matches!(suite, RACES | INTERRUPTS)
+}
+
+/// Every `run` case with a row on worker threads. [`RACES`] leaves out those
+/// whose manifest names a limit of `ThreadSanitizer`.
+fn select_threaded<'a>(manifest: &'a Manifest, options: &Options) -> Result<Vec<&'a Case>> {
+    let mut selected = select_cases(manifest, "acceptance", &options.cases, &[CaseKind::Run])?;
     selected.retain(|case| case.rows().iter().any(|row| !row.driver));
+    if options.suite != RACES {
+        return Ok(selected);
+    }
     selected.retain(|case| {
         if let Some(reason) = &case.not_races {
             println!("EXCLUDED {} suite={RACES}: {reason}", case.id);
@@ -1047,7 +1057,7 @@ fn usage() -> String {
         "usage: cargo run -p xtask -- core-acceptance [options]",
         "",
         "options:",
-        "  --suite acceptance|safety|races        select a manifest suite (default: acceptance)",
+        "  --suite acceptance|safety|races|interrupts  select a manifest suite (default: acceptance)",
         "  --case ID                             run one named manifest case",
         "  --hew-bin PATH                        use a prebuilt compiler binary",
         "  --kind run,check,reject               run only cases of these kinds",
@@ -1057,8 +1067,8 @@ fn usage() -> String {
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",
         "  --list                                print the selected executions and their count, run nothing",
         "  --match TEXT                          keep only cases whose id contains TEXT (repeatable)",
-        "  --repeat N                            run each case under N seeded schedules, compiling once; safety and races repeat their worker-thread rows",
-        "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N; in the races suite, S picks the pauses",
+        "  --repeat N                            run each case under N seeded schedules, compiling once; safety and races repeat their worker-thread rows, and interrupts stops each program N times",
+        "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N; in the races suite, S picks the pauses, and in interrupts the moments",
         "  --opt-level 0|2                       compile run cases only at this level (repeatable; default: 0 and 2)",
         "  --alone                               compile every case in its own process with its own runtime (default: one in 32)",
         "  --object-cache DIR                    reuse objects of modules compiled before, except for cases that compile alone",
@@ -1644,8 +1654,9 @@ impl Runner<'_> {
             return false;
         };
         let mut plans = case.plans(self.options.seed, needs_host);
-        if self.options.suite == RACES {
-            // The driver runs a program on one thread, which cannot race.
+        if on_worker_threads(&self.options.suite) {
+            // The driver runs a program on one thread, which cannot race, and
+            // ends it between two turns.
             plans.retain(|plan| !matches!(plan, Plan::Row(row) if row.driver));
         }
         if needs_host {
@@ -1662,6 +1673,11 @@ impl Runner<'_> {
         }
         let mut passed = true;
         for plan in plans.iter().enumerate() {
+            #[cfg(unix)]
+            if let (INTERRUPTS, (index, Plan::Row(row))) = (self.options.suite.as_str(), plan) {
+                passed &= self.interrupt(case, profile, &binary, (index, row), log);
+                continue;
+            }
             passed &= self.execute_repeated(case, profile, &binary, plan, log);
         }
         passed
@@ -2000,15 +2016,14 @@ impl Runner<'_> {
         Ok(destination)
     }
 
-    fn execute(
+    /// The command that runs `row`, in a fresh copy of its inputs.
+    fn run_command_for(
         &self,
         case: &Case,
         profile: Profile,
         binary: &Path,
         (index, row): (usize, &Row),
-        row_label: &str,
-        log: &mut String,
-    ) -> Outcome {
+    ) -> Result<Command> {
         let mut command = Command::new(binary);
         command.args(&case.argv);
         for (name, value) in &case.env {
@@ -2020,19 +2035,7 @@ impl Runner<'_> {
         if let Some(schedule) = &row.schedule {
             command.env(DETERMINISTIC_VARIABLE, schedule);
         }
-        let profile_label = format!("{} {row_label}", profile.label());
-        let working_dir = match self.prepare_inputs(case, profile, index) {
-            Ok(directory) => directory,
-            Err(err) => {
-                let _ = writeln!(
-                    log,
-                    "FAIL {} profile={} class=environment-failure detail={err}",
-                    case.id, profile_label
-                );
-                return Outcome::Failed;
-            }
-        };
-        command.current_dir(working_dir);
+        command.current_dir(self.prepare_inputs(case, profile, index)?);
         self.instrumentation.configure(self.root, &mut command);
         if self.instrumentation == Instrumentation::Thread {
             let program = format!("{} {}", case.id, profile.label());
@@ -2041,7 +2044,23 @@ impl Runner<'_> {
         if let Some(seed) = row.noise {
             command.env("HEW_SCHEDULE_NOISE", seed.to_string());
         }
-        let executed = match run_command(&mut command, self.timeout(case)) {
+        Ok(command)
+    }
+
+    fn execute(
+        &self,
+        case: &Case,
+        profile: Profile,
+        binary: &Path,
+        row: (usize, &Row),
+        row_label: &str,
+        log: &mut String,
+    ) -> Outcome {
+        let profile_label = format!("{} {row_label}", profile.label());
+        let executed = match self
+            .run_command_for(case, profile, binary, row)
+            .and_then(|mut command| run_command(&mut command, self.timeout(case)))
+        {
             Ok(result) => result,
             Err(err) => {
                 let _ = writeln!(
@@ -2215,12 +2234,20 @@ impl Instrumentation {
         }
     }
 
-    fn runs_on_host(self) -> bool {
-        match self {
-            Self::None => true,
+    fn require_host(self, suite: &str) -> Result<()> {
+        let runs = match self {
+            // Windows has no signal to send.
+            Self::None => suite != INTERRUPTS || cfg!(unix),
             Self::Address => cfg!(target_os = "linux"),
             Self::Thread => cfg!(unix),
+        };
+        if runs {
+            return Ok(());
         }
+        Err(format!(
+            "environment failure: the {suite} suite does not run on {}",
+            std::env::consts::OS
+        ))
     }
 
     /// The variable that asks the compiler for this sanitizer.

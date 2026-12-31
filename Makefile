@@ -1700,6 +1700,17 @@ core-races: core-races-build $(XTASK_PREREQ) ## Test: compiled programs on worke
 		--timeout-seconds 240 \
 		$(CORE_ACCEPTANCE_ARGS)
 
+# The same programs with the ordinary compiler, each stopped by a signal at
+# moments that CORE_INTERRUPTS_SEED picks. A program must then end, in time and
+# not by a crash.
+CORE_INTERRUPTS_REPEAT ?= 6
+CORE_INTERRUPTS_SEED ?= 1
+.PHONY: core-interrupts
+core-interrupts: hew-native $(XTASK_PREREQ) ## Test: compiled programs stopped by a signal at random moments
+	HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite interrupts --opt-level 0 \
+		--hew-bin "$(DEBUG_HEW)" --repeat $(CORE_INTERRUPTS_REPEAT) --seed $(CORE_INTERRUPTS_SEED) \
+		$(CORE_ACCEPTANCE_ARGS)
+
 # The race run builds its runtime with the stall dump: a restart that never
 # finishes then shows the supervisors' state after its report.
 .PHONY: test-stall-dump

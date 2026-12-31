@@ -129,6 +129,7 @@ workflow or documented developer workflow calls it.
 | Native acceptance | `make core-acceptance`        | Retained source/ABI cases with their specified outcomes at O0 and O2                             | medium |
 | Native safety     | `make core-safety`            | Instrumented ownership and lifecycle cases                                                       | medium |
 | Races             | `make core-races`             | Acceptance programs on worker threads: TSan (not Windows), random pauses, one lock order (Linux) | long   |
+| Interrupts        | `make core-interrupts`        | Acceptance programs stopped by a signal at random moments: each must end, and not by a crash     | long   |
 | Compiler pipeline | `make test-compiler-pipeline` | Lexer through CLI and package consumers                                                          | medium |
 | Runtime (no-net)  | `make test-runtime-unit`      | `hew-runtime` unit + integration tests, without QUIC/TLS/profiler stack (~3× faster compile)     | fast   |
 | Hew test files    | `make test-hew-ratchet`       | `tests/hew/` via `hew test`, ratcheted against `tests/expected-failures.tsv` (suite `hew-suite`) | medium |

@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,6 +15,9 @@ type Result<T> = std::result::Result<T, String>;
 /// How long a command may run on once a request ended the run.
 #[cfg(unix)]
 const END_GRACE: Duration = Duration::from_secs(2);
+
+/// How often a running command is looked at.
+const POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
 pub(crate) enum CommandResult {
@@ -34,10 +37,37 @@ pub(crate) enum CommandResult {
 /// Run `command` to its end, or end its process group at `timeout`.
 pub(crate) fn run_command(command: &mut Command, timeout: Duration) -> Result<CommandResult> {
     let started = Instant::now();
-    run_until(command, || started.elapsed() >= timeout)
+    run_until(command, |_| started.elapsed() >= timeout)
 }
 
-fn run_until(command: &mut Command, expired: impl FnMut() -> bool) -> Result<CommandResult> {
+/// Run `command`, send it `signal` once `after` has passed, and again `again`
+/// later when that is set. End its process group `grace` after the last one.
+#[cfg(unix)]
+pub(crate) fn run_signalled(
+    command: &mut Command,
+    signal: i32,
+    after: Duration,
+    again: Option<Duration>,
+    grace: Duration,
+) -> Result<CommandResult> {
+    let started = Instant::now();
+    let mut moments = [Some(after), again.map(|again| after + again)]
+        .into_iter()
+        .flatten()
+        .peekable();
+    let limit = after + again.unwrap_or_default() + grace;
+    run_until(command, |child| {
+        if let Some(moment) = moments.next_if(|moment| *moment < started.elapsed() + POLL) {
+            thread::sleep(moment.saturating_sub(started.elapsed()));
+            let id = i32::try_from(child.id()).expect("a process ID fits an i32");
+            // SAFETY: the unreaped child reserves its identity.
+            unsafe { libc::kill(id, signal) };
+        }
+        started.elapsed() >= limit
+    })
+}
+
+fn run_until(command: &mut Command, expired: impl FnMut(&Child) -> bool) -> Result<CommandResult> {
     let output_dir =
         tempfile::tempdir().map_err(|err| format!("create command output directory: {err}"))?;
     let stdout_path = output_dir.path().join("stdout");
@@ -66,14 +96,14 @@ fn run_until(command: &mut Command, expired: impl FnMut() -> bool) -> Result<Com
 /// Run `command` with its output going where this process's does. `None` says a
 /// request ended it.
 pub(crate) fn run_attached(command: &mut Command) -> Result<Option<ExitStatus>> {
-    supervise(command, || false)
+    supervise(command, |_| false)
 }
 
 /// Run `command` in a process group of its own and answer how it ended, or
 /// `None` once its group was ended.
 fn supervise(
     command: &mut Command,
-    mut expired: impl FnMut() -> bool,
+    mut expired: impl FnMut(&Child) -> bool,
 ) -> Result<Option<ExitStatus>> {
     command.stdin(Stdio::null());
     hew_testutil::own_process_group(command);
@@ -92,11 +122,11 @@ fn supervise(
             return Ok(Some(status));
         }
         // The unreaped child reserves its group's identity.
-        if relay.pass_on(&child) || expired() {
+        if relay.pass_on(&child) || expired(&child) {
             hew_testutil::terminate_process_group(&mut child, "core-acceptance command")?;
             return Ok(None);
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(POLL);
     }
 }
 
@@ -287,7 +317,7 @@ mod tests {
         command
             .args(["-c", "(printf x; exec sleep 600) >\"$0\" & wait"])
             .arg(&fifo);
-        let result = run_until(&mut command, || descendant.try_recv().is_ok()).unwrap();
+        let result = run_until(&mut command, |_| descendant.try_recv().is_ok()).unwrap();
         assert!(matches!(result, CommandResult::TimedOut { .. }));
         assert_eq!(reader.join().unwrap(), 0);
     }

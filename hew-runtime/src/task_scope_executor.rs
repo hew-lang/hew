@@ -4,7 +4,7 @@ use super::{
     checked, complete, release_discarded, release_task_ref, CheckedTaskInvocation, HewTask,
 };
 use crate::actor_native::wait_graph::{self, TaskWait};
-use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
+use crate::cont::{hew_cont_destroy, hew_cont_done};
 use crate::coro_state::{
     hew_coro_state_free, hew_coro_state_private_status, hew_coro_state_status, new_sharing_token,
     CoroStatus, HewCoroState,
@@ -234,6 +234,24 @@ impl TaskExecution {
 
 impl ReadyWork for TaskExecution {
     fn poll(self: Arc<Self>) {
+        // Direct callers outside a worker fiber (`finish_queued_work`, test
+        // harness `poll_one_task`) may sit under arbitrary runtime or foreign
+        // frames and must keep the full stack walk.
+        self.poll_with_base(None);
+    }
+
+    fn poll_at_base(self: Arc<Self>, base: &crate::fiber::TurnBase) {
+        // `scheduler::worker_loop` and `driver` enter `fiber::run_turn`,
+        // switching onto a fresh pooled fiber stack with no generated or
+        // foreign frames beneath `TaskExecution::poll_at_base`. Passing
+        // `Some(base)` lets the task's `TurnCode` remember its base return
+        // site across turns instead of unwinding on every task poll.
+        self.poll_with_base(Some(base));
+    }
+}
+
+impl TaskExecution {
+    fn poll_with_base(self: Arc<Self>, base: Option<&crate::fiber::TurnBase>) {
         if !self.phase.try_begin() {
             return;
         }
@@ -259,7 +277,7 @@ impl ReadyWork for TaskExecution {
             POLLING_TASK.replace(((&raw mut context) as usize, driver.task as usize));
         let finished = crate::fault::with_owning_actor(driver.actor_turn, || {
             // SAFETY: this worker exclusively drives the retained continuation.
-            unsafe { driver.poll(&self) }
+            unsafe { driver.poll(&self, base) }
         });
         POLLING_TASK.set(previous_task);
         let _ = set_current_context(previous);
@@ -371,12 +389,16 @@ impl Driver {
         }
     }
 
-    unsafe fn poll(&mut self, execution: &Arc<TaskExecution>) -> bool {
+    unsafe fn poll(
+        &mut self,
+        execution: &Arc<TaskExecution>,
+        base: Option<&crate::fiber::TurnBase>,
+    ) -> bool {
         // SAFETY: the phase protocol serializes access to frame and outputs.
         unsafe {
             if self.state.is_null() {
                 let start = self.prepare_start(execution);
-                let _turn_code = crate::turn_poll::TurnCode::open(None);
+                let _turn_code = crate::turn_poll::open_turn_code!(base);
                 self.frame = (start.invoke)(
                     start.environment,
                     start.arguments,
@@ -385,7 +407,7 @@ impl Driver {
                     self.state.cast(),
                 );
             } else {
-                hew_cont_resume(self.frame);
+                crate::cont::resume_with_base(self.frame, base);
             }
             let status = hew_coro_state_status(self.state);
             if status == CoroStatus::Pending as i32 {

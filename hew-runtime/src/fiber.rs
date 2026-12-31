@@ -23,9 +23,7 @@
 mod imp;
 
 #[cfg(hew_stack_switch)]
-pub(crate) use imp::{
-    can_park, can_yield, current_run, park, parked_stack, run_waiting_turn, ParkedTurn, Turn,
-};
+pub(crate) use imp::{can_park, can_yield, current_run, park, parked_stack, ParkedTurn, Turn};
 
 /// Passed to the body of a turn, which runs at the base of its stack with only
 /// the runtime's own frames beneath it. A function that takes one was called
@@ -39,6 +37,13 @@ pub(crate) struct TurnBase(());
 /// A panic in `body` unwinds out of whichever call drove the run last.
 pub(crate) fn run_turn<'a, F: FnOnce(&TurnBase) + 'a>(body: F) -> Turn<'a> {
     imp::run_turn(move || body(&TurnBase(())))
+}
+
+/// Run a turn that has its thread to itself on a pooled stack. It parks only
+/// to wait, never to yield at a poll. Like [`run_turn`], the body starts at
+/// the base of its pooled stack with no generated or foreign frames beneath it.
+pub(crate) fn run_waiting_turn<'a, F: FnOnce(&TurnBase) + 'a>(body: F) -> Turn<'a> {
+    imp::run_waiting_turn(move || body(&TurnBase(())))
 }
 
 #[cfg(not(hew_stack_switch))]
@@ -90,7 +95,7 @@ mod imp {
     }
 
     /// Run a turn on the current stack.
-    pub(crate) fn run_waiting_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+    pub(super) fn run_waiting_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
         body();
         Turn::Finished
     }
@@ -117,6 +122,4 @@ mod imp {
 }
 
 #[cfg(not(hew_stack_switch))]
-pub(crate) use imp::{
-    can_park, can_yield, current_run, park, parked_stack, run_waiting_turn, ParkedTurn, Turn,
-};
+pub(crate) use imp::{can_park, can_yield, current_run, park, parked_stack, ParkedTurn, Turn};

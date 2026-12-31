@@ -1327,6 +1327,25 @@ pub unsafe extern "C" fn hew_dispatch_state_cleanup_prepare_transfer(
     true
 }
 
+/// Resume a suspended continuation from a known base or nested caller.
+///
+/// Callers directly on a fresh fiber stack (`task_scope_executor`,
+/// `coro_root`, `activation`/`coro_exec`) pass `Some(base)`; every nested
+/// caller (`hew_cont_resume` FFI, `generator_checked`, `callable`,
+/// `release_walker`, `supervisor`) passes `None` so it keeps the full stack
+/// walk.
+///
+/// # Safety
+/// Same as [`hew_cont_resume`].
+pub(crate) unsafe fn resume_with_base(handle: *mut c_void, base: Option<&crate::fiber::TurnBase>) {
+    if handle.is_null() {
+        return;
+    }
+    let _turn_code = crate::turn_poll::open_turn_code!(base);
+    // SAFETY: handle is a live, suspended coroutine frame per the fn contract.
+    unsafe { coro_resume(handle) };
+}
+
 /// Resume a suspended continuation through its frame entry.
 ///
 /// Runs the coroutine body from its current suspend point to the next suspend
@@ -1343,12 +1362,11 @@ pub unsafe extern "C" fn hew_dispatch_state_cleanup_prepare_transfer(
 /// compiler's emission and the executor's [`ResumePoll`] discipline prevent.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_cont_resume(handle: *mut c_void) {
-    if handle.is_null() {
-        return;
-    }
-    let _turn_code = crate::turn_poll::TurnCode::open(None);
-    // SAFETY: handle is a live, suspended coroutine frame per the fn contract.
-    unsafe { coro_resume(handle) };
+    // Public C-unwind entry may be nested under generated or foreign frames
+    // (generators, erased callables, release walker, supervisor, FFI), so it
+    // never claims a TurnBase.
+    // SAFETY: forwarded from this function's contract.
+    unsafe { resume_with_base(handle, None) };
 }
 
 /// Report whether a continuation has reached its terminal state.

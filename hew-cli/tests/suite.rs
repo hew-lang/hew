@@ -288,6 +288,8 @@ mod supervisor_init_args_e2e;
 mod symbolize_e2e;
 #[path = "suite/task_entry_composite_cancel_e2e.rs"]
 mod task_entry_composite_cancel_e2e;
+#[path = "suite/task_turn_base_e2e.rs"]
+mod task_turn_base_e2e;
 #[path = "suite/test_runner_e2e.rs"]
 mod test_runner_e2e;
 #[path = "suite/transport_reads.rs"]

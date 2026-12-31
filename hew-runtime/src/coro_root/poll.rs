@@ -16,6 +16,20 @@ pub(crate) unsafe fn poll_root(
     state: *mut HewCoroState,
     ready: bool,
 ) -> Option<i32> {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { poll_root_with(frame, state, ready, |handle| hew_cont_resume(handle)) }
+}
+
+/// Internal variant of [`poll_root`] that lets a fiber-base root driver pass a
+/// base-aware resume function without coupling `poll.rs` to `fiber`.
+/// # Safety
+/// Same as [`poll_root`]; `resume` must drive the suspended handle once.
+pub(crate) unsafe fn poll_root_with(
+    frame: &mut *mut c_void,
+    state: *mut HewCoroState,
+    ready: bool,
+    resume: impl FnOnce(*mut c_void),
+) -> Option<i32> {
     // SAFETY: the owning driver retains its live invocation state.
     if unsafe { hew_coro_state_status(state) } == CoroStatus::Pending as i32 {
         // SAFETY: a non-null frame is still owned by this invocation.
@@ -27,7 +41,7 @@ pub(crate) unsafe fn poll_root(
             return None;
         }
         // SAFETY: frame is live, suspended and exclusively driven here.
-        unsafe { hew_cont_resume(*frame) };
+        resume(*frame);
         // SAFETY: a pending invocation retains its suspended frame and state.
         if unsafe { hew_coro_state_status(state) } == CoroStatus::Pending as i32 {
             return None;

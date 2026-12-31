@@ -2796,6 +2796,101 @@ fn main() {
     }
 }
 
+/// A signal ends a `main` that keeps calling its actors or waits at a prompt.
+/// What its deferred action and its resource then send still arrives.
+#[test]
+fn the_cleanup_of_a_main_that_a_signal_ends_can_send() {
+    require_codegen();
+    let source = r#"
+import std.io;
+
+actor Log {
+    receive fn tick() {}
+
+    receive fn note(name: string) {
+        println(name);
+    }
+}
+
+#[resource]
+type Session {
+    log: Log;
+}
+
+impl Session {
+    fn close(consume self) {
+        mailbox(self.log, on_full: .Reject).note("CLOSED").expect("the log takes it");
+    }
+}
+
+fn main() {
+    let log = spawn Log;
+    let _session = Session { log: log };
+    defer {
+        mailbox(log, on_full: .Reject).note("DEFERRED").expect("the log takes it");
+    }
+    println("READY");
+    loop {
+        STEP
+    }
+}
+"#;
+    for step in [
+        r#"log.tick().expect("tick"); sleep(1ms);"#,
+        "let _ = io.read_line();",
+    ] {
+        let source = source.replace("STEP", step);
+        for opt_level in [0, 2] {
+            let (status, stdout, stderr) = run_until_signalled(&source, opt_level);
+            assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
+            assert_eq!(
+                stdout,
+                ["READY", "DEFERRED", "CLOSED"],
+                "O{opt_level} {step} {stderr}"
+            );
+        }
+    }
+}
+
+/// A signal at a prompt cancels `main` at once. The deadline still bounds what
+/// the cleanup of `main` starts.
+#[test]
+fn the_deadline_cuts_what_cleanup_at_a_prompt_starts() {
+    require_codegen();
+    let source = r#"
+import std.io;
+
+actor Log {
+    receive fn note() {
+        println("NOTED");
+        sleep(1h);
+        println("LATE");
+    }
+}
+
+fn main() {
+    let log = spawn Log;
+    defer { mailbox(log, on_full: .Reject).note().expect("note"); }
+    println("READY");
+    let _ = io.read_line();
+}
+"#;
+    let dir = support::tempdir();
+    let binary = compile_fixture(source, dir.path(), 0);
+    let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "1s")]);
+    wait_for_line(&fixture.lines, "READY");
+    let pid = i32::try_from(fixture.child.0.id()).expect("child PID fits pid_t");
+    // SAFETY: this live child belongs to the test.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert_eq!(stdout, ["READY", "NOTED"], "{stderr}");
+    assert!(
+        stderr.contains("shutdown deadline (1s) reached; cancelled 1 actor"),
+        "{stderr}"
+    );
+}
+
 /// A `for` loop over a listener's incoming stream ends when shutdown closes
 /// listener admission; it never traps or fabricates a connection.
 #[test]

@@ -3,6 +3,7 @@ id = "tls-connect-failures"
 intent = "`tls.connect` reports each failure as a typed NetError: a loopback listener that never speaks TLS is TimedOut inside a 300 ms handshake deadline, a closed port is refused, and bad trust PEM, port or duration are InvalidArgument before any socket opens."
 source = "cases/tls-connect-failures.hew"
 suites = ["acceptance"]
+not_starved = "The program expects its handshake deadline to end the connection within two seconds."
 timeout_seconds = 30
 
 [case.expected]

@@ -1735,6 +1735,17 @@ core-interrupts: hew-native $(XTASK_PREREQ) ## Test: compiled programs stopped b
 		--hew-bin "$(DEBUG_HEW)" --repeat $(CORE_INTERRUPTS_REPEAT) --seed $(CORE_INTERRUPTS_SEED) \
 		$(CORE_ACCEPTANCE_ARGS)
 
+# The same programs, given less than a millisecond at a time and then none for
+# up to 150 ms, at moments that CORE_STARVED_SEED picks. Each must do what its
+# case says. They mostly wait, so more run at once than there are cores.
+CORE_STARVED_REPEAT ?= 1
+CORE_STARVED_SEED ?= 1
+.PHONY: core-starved
+core-starved: hew-native $(XTASK_PREREQ) ## Test: compiled programs given almost no processor time
+	HEW_TEST_SLOTS=24 HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite starved --opt-level 0 --jobs 24 \
+		--hew-bin "$(DEBUG_HEW)" --repeat $(CORE_STARVED_REPEAT) --seed $(CORE_STARVED_SEED) \
+		$(CORE_ACCEPTANCE_ARGS)
+
 # The race run builds its runtime with the stall dump: a restart that never
 # finishes then shows the supervisors' state after its report.
 .PHONY: test-stall-dump

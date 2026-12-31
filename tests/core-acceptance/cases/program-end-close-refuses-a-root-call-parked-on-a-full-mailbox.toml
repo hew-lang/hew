@@ -1,6 +1,7 @@
 [[case]]
 id = "program-end-close-refuses-a-root-call-parked-on-a-full-mailbox"
 intent = "Close ends main at its parked call while the relay's parked calls deliver."
+not_starved = "`main` has to end within half of a call that takes one second."
 source = "cases/program-end-close-refuses-a-root-call-parked-on-a-full-mailbox.hew"
 suites = ["acceptance"]
 timeout_seconds = 20

@@ -3,6 +3,7 @@ id = "supervisor-stop-of-a-role-waiting-with-a-delay"
 intent = "A stop of a transient role that waits along with a failed sibling's restart delay leaves it down at once."
 source = "cases/supervisor-stop-of-a-role-waiting-with-a-delay.hew"
 suites = ["acceptance", "safety"]
+not_starved = "The program must send its stop within the one-second delay of a restart."
 timeout_seconds = 30
 engines = ["threads", "driver", "wasi", "vm"]
 

@@ -15,6 +15,8 @@ use serde::Deserialize;
 #[cfg(unix)]
 mod interrupts;
 
+#[cfg(unix)]
+use crate::command::run_starved;
 use crate::command::{requests, run_command, CommandResult};
 use crate::lock_order;
 use crate::package_copy;
@@ -45,6 +47,9 @@ struct Case {
     /// Why the `races` suite leaves the program out: what `ThreadSanitizer`
     /// cannot do.
     not_races: Option<String>,
+    /// Why the `starved` suite leaves the program out: a time limit of its own
+    /// that no program can keep there.
+    not_starved: Option<String>,
     timeout_seconds: u64,
     /// A case without a `kind` is `run`: compile and execute at O0 and O2.
     #[serde(default)]
@@ -420,8 +425,8 @@ struct Options {
     /// The first seed of the schedules explored, or none for the rows as
     /// declared.
     seed: Option<u64>,
-    /// The first seed of the pauses in the [`RACES`] suite and of the stops in
-    /// [`INTERRUPTS`].
+    /// The first seed of the pauses in the [`RACES`] and [`STARVED`] suites and
+    /// of the stops in [`INTERRUPTS`].
     noise: Option<u64>,
     /// Optimization profiles each run case compiles at.
     profiles: Vec<Profile>,
@@ -608,7 +613,7 @@ fn print_schedules(selected: &[&Case], options: &Options) {
     } else if let Some(noise) = options.noise {
         println!(
             "core-acceptance schedules: worker threads, with random {} from seeds {noise:#x}..={:#x}",
-            if options.suite == RACES { "pauses" } else { "stops" },
+            if options.suite == INTERRUPTS { "stops" } else { "pauses" },
             noise.wrapping_add(options.repeat as u64 - 1),
         );
     } else if options.repeat > 1 {
@@ -905,9 +910,12 @@ fn parse_options(args: &[String]) -> Result<Options> {
         index += 1;
     }
 
-    if !matches!(suite.as_str(), "acceptance" | "safety" | RACES | INTERRUPTS) {
+    if !matches!(
+        suite.as_str(),
+        "acceptance" | "safety" | RACES | INTERRUPTS | STARVED
+    ) {
         return Err(format!(
-            "unknown core-acceptance suite {suite:?}; expected acceptance, safety, races or interrupts"
+            "unknown core-acceptance suite {suite:?}; expected acceptance, safety, races, interrupts or starved"
         ));
     }
     let jobs = jobs.unwrap_or_else(default_jobs);
@@ -1001,23 +1009,33 @@ const RACES: &str = "races";
 /// The suite that stops the same programs with a signal at a random moment.
 const INTERRUPTS: &str = "interrupts";
 
+/// The suite that gives the same programs almost no processor time. Between any
+/// two steps every timer may then have run out, and the program must still do
+/// what its case says.
+const STARVED: &str = "starved";
+
+/// How long a program of [`STARVED`] is held back before it may run freely.
+const STARVED_FOR: Duration = Duration::from_secs(10);
+
 fn on_worker_threads(suite: &str) -> bool {
-    matches!(suite, RACES | INTERRUPTS)
+    matches!(suite, RACES | INTERRUPTS | STARVED)
 }
 
-/// Every `run` case with a row on worker threads. [`RACES`] leaves out those
-/// whose manifest names a limit of `ThreadSanitizer`.
+/// Every `run` case with a row on worker threads, without those whose manifest
+/// says why they can't run in this suite.
 fn select_threaded<'a>(manifest: &'a Manifest, options: &Options) -> Result<Vec<&'a Case>> {
     let mut selected = select_cases(manifest, "acceptance", &options.cases, &[CaseKind::Run])?;
     selected.retain(|case| case.rows().iter().any(|row| !row.driver));
-    if options.suite != RACES {
-        return Ok(selected);
-    }
     selected.retain(|case| {
-        if let Some(reason) = &case.not_races {
-            println!("EXCLUDED {} suite={RACES}: {reason}", case.id);
+        let excluded = match options.suite.as_str() {
+            RACES => &case.not_races,
+            STARVED => &case.not_starved,
+            _ => &None,
+        };
+        if let Some(reason) = excluded {
+            println!("EXCLUDED {} suite={}: {reason}", case.id, options.suite);
         }
-        case.not_races.is_none()
+        excluded.is_none()
     });
     Ok(selected)
 }
@@ -1057,7 +1075,7 @@ fn usage() -> String {
         "usage: cargo run -p xtask -- core-acceptance [options]",
         "",
         "options:",
-        "  --suite acceptance|safety|races|interrupts  select a manifest suite (default: acceptance)",
+        "  --suite acceptance|safety|races|interrupts|starved  select a manifest suite (default: acceptance)",
         "  --case ID                             run one named manifest case",
         "  --hew-bin PATH                        use a prebuilt compiler binary",
         "  --kind run,check,reject               run only cases of these kinds",
@@ -1067,8 +1085,8 @@ fn usage() -> String {
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",
         "  --list                                print the selected executions and their count, run nothing",
         "  --match TEXT                          keep only cases whose id contains TEXT (repeatable)",
-        "  --repeat N                            run each case under N seeded schedules, compiling once; safety and races repeat their worker-thread rows, and interrupts stops each program N times",
-        "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N; in the races suite, S picks the pauses, and in interrupts the moments",
+        "  --repeat N                            run each case under N seeded schedules, compiling once; safety, races and starved repeat their worker-thread rows, and interrupts stops each program N times",
+        "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N; in the races and starved suites, S picks the pauses, and in interrupts the moments",
         "  --opt-level 0|2                       compile run cases only at this level (repeatable; default: 0 and 2)",
         "  --alone                               compile every case in its own process with its own runtime (default: one in 32)",
         "  --object-cache DIR                    reuse objects of modules compiled before, except for cases that compile alone",
@@ -2041,10 +2059,22 @@ impl Runner<'_> {
             let program = format!("{} {}", case.id, profile.label());
             command.env("HEW_LOCK_ORDER", self.locks().join(program));
         }
-        if let Some(seed) = row.noise {
+        if let Some(seed) = row.noise.filter(|_| self.options.suite == RACES) {
             command.env("HEW_SCHEDULE_NOISE", seed.to_string());
         }
         Ok(command)
+    }
+
+    fn run_row(&self, case: &Case, row: &Row, command: &mut Command) -> Result<CommandResult> {
+        let timeout = self.timeout(case);
+        #[cfg(unix)]
+        if let (STARVED, Some(seed)) = (self.options.suite.as_str(), row.noise) {
+            let mut random = interrupts::Random::new(seed, &case.id);
+            return run_starved(command, || random.fraction(), STARVED_FOR, timeout);
+        }
+        #[cfg(not(unix))]
+        let _ = row;
+        run_command(command, timeout)
     }
 
     fn execute(
@@ -2059,7 +2089,7 @@ impl Runner<'_> {
         let profile_label = format!("{} {row_label}", profile.label());
         let executed = match self
             .run_command_for(case, profile, binary, row)
-            .and_then(|mut command| run_command(&mut command, self.timeout(case)))
+            .and_then(|mut command| self.run_row(case, row.1, &mut command))
         {
             Ok(result) => result,
             Err(err) => {
@@ -2237,7 +2267,7 @@ impl Instrumentation {
     fn require_host(self, suite: &str) -> Result<()> {
         let runs = match self {
             // Windows has no signal to send.
-            Self::None => suite != INTERRUPTS || cfg!(unix),
+            Self::None => !matches!(suite, INTERRUPTS | STARVED) || cfg!(unix),
             Self::Address => cfg!(target_os = "linux"),
             Self::Thread => cfg!(unix),
         };
@@ -3346,6 +3376,7 @@ exit 1
             suites: suites.iter().map(ToString::to_string).collect(),
             platforms: Vec::new(),
             not_races: None,
+            not_starved: None,
             // These cases run a stub compiler that returns at once. The budget
             // is generous so a loaded host cannot turn an expectation-matching
             // test into a stopwatch.

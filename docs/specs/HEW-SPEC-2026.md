@@ -163,6 +163,10 @@ obscure per-operation work:
   `/proc/self/smaps_rollup` `Anonymous:`, which accounts for resident fiber
   stacks and heap pages while excluding clean file-backed code pages).
 
+Until it sleeps, a worker thread may also hold stack pages of the 32 turns that
+parked last: at most 16 KB for each from Hew code, and whatever native library
+code used below that depth before the turn parked.
+
 **Cost model (normative).** Each operation below has a fixed cost, stated in
 terms of `N`, the number of elements in the collection the operation touches.
 A cost that does not mention `N` does not grow with it. The costs follow from
@@ -8783,8 +8787,10 @@ whether to save, so its reads of standard input still wait. So does a read
 after a `shutdown()` that the program itself requested.
 
 Listeners stop admitting connections everywhere and their `incoming` streams
-end. Every `main` may spawn an actor and submit its first handler turn after
-Close.
+end. A client that arrives after Close, or that waited and was never accepted,
+is refused at once, even while the program finishes other work. A stopped
+listener keeps its handle and still reports its port. Every `main` may still spawn an actor, which is no work until something
+calls it.
 
 **Observing Close.** `os.wait_for_shutdown() -> ()` suspends until Close takes
 effect. All observers wake, including for a program's own `shutdown()`.

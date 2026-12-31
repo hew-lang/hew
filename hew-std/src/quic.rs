@@ -473,6 +473,7 @@ fn build_client_endpoint(
     });
     endpoint.map(|endpoint| {
         Box::into_raw(Box::new(HewQuicEndpoint {
+            _admission: None,
             rt,
             observation: Mutex::new(EndpointObservationState {
                 local_addr: endpoint_local_addr_string(&endpoint),
@@ -496,6 +497,7 @@ fn build_server_endpoint(
             (kind, errno, format!("failed to bind server socket: {err}"))
         })?;
     Ok(Box::into_raw(Box::new(HewQuicEndpoint {
+        _admission: Some(refuse_clients_after_close(&rt, &endpoint)),
         rt,
         observation: Mutex::new(EndpointObservationState {
             local_addr: endpoint_local_addr_string(&endpoint),
@@ -504,6 +506,22 @@ fn build_server_endpoint(
         endpoint,
         events: Arc::new(EventQueue::default()),
     })))
+}
+
+/// Answer the clients that wait for an accept when the program starts to stop,
+/// and any that come later, with a refusal. The connections it already accepted
+/// share the socket, so it stays open.
+fn refuse_clients_after_close(rt: &Runtime, endpoint: &Endpoint) -> library::CloseObserver {
+    let handle = rt.handle().clone();
+    let endpoint = endpoint.clone();
+    library::CloseObserver::new(move || {
+        let endpoint = endpoint.clone();
+        handle.spawn(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                incoming.refuse();
+            }
+        });
+    })
 }
 
 fn endpoint_local_addr_string(endpoint: &Endpoint) -> String {
@@ -643,6 +661,8 @@ fn new_conn_handle(rt: &Arc<Runtime>, conn: Connection, local_addr: String) -> *
 
 #[derive(Debug)]
 pub struct HewQuicEndpoint {
+    /// Refuses clients once the program starts to stop.
+    _admission: Option<library::CloseObserver>,
     rt: Arc<Runtime>,
     endpoint: Endpoint,
     events: Arc<EventQueue>,

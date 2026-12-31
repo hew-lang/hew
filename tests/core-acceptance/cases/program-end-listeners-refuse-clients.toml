@@ -1,0 +1,10 @@
+[[case]]
+id = "program-end-listeners-refuse-clients"
+intent = "Close stops every listener at once: while accepted work still runs, TCP, HTTP, WebSocket and QUIC listeners refuse new clients and turn away one that nobody accepted, a listener opened later never accepts one, and a stopped listener still knows its port."
+source = "cases/program-end-listeners-refuse-clients.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+
+[case.expected]
+stdout = "waiting client: turned away\ntcp refuses: true\nport still known: true\nlate listener refuses: true\nhttp refuses: true\nwebsocket refuses: true\nquic: refused\nmain ended\n"
+exit = 0

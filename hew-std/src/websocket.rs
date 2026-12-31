@@ -1629,13 +1629,15 @@ pub unsafe extern "C" fn hew_ws_attach_native(
 /// them to WebSocket via tungstenite. Must be closed with [`hew_ws_server_close`].
 #[derive(Debug)]
 pub struct HewWsServer {
+    /// Stops the listener when the program starts to stop.
+    _admission: library::CloseObserver,
     inner: Arc<HewWsServerInner>,
 }
 
 #[derive(Debug)]
 struct HewWsServerInner {
     runtime: &'static tokio::runtime::Runtime,
-    listener: TcpListener,
+    listener: library::Listener,
     cancel: AtomicBool,
     active_accepts: ActiveAcceptState,
     active_handshakes: AtomicUsize,
@@ -1712,14 +1714,17 @@ impl Drop for ActiveAcceptGuard<'_> {
 impl HewWsServer {
     fn new(listener: TcpListener) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
+        let inner = Arc::new(HewWsServerInner {
+            runtime: crate::network_runtime::runtime()?,
+            listener: library::Listener::new(listener),
+            cancel: AtomicBool::new(false),
+            active_accepts: ActiveAcceptState::default(),
+            active_handshakes: AtomicUsize::new(0),
+        });
+        let stopping = Arc::clone(&inner);
         Ok(Self {
-            inner: Arc::new(HewWsServerInner {
-                runtime: crate::network_runtime::runtime()?,
-                listener,
-                cancel: AtomicBool::new(false),
-                active_accepts: ActiveAcceptState::default(),
-                active_handshakes: AtomicUsize::new(0),
-            }),
+            _admission: library::CloseObserver::new(move || stopping.listener.stop()),
+            inner,
         })
     }
 
@@ -1734,7 +1739,7 @@ impl Drop for HewWsServer {
     fn drop(&mut self) {
         self.close_handle();
         // An accept that just ended may still hold the listener.
-        library::stop_listening(&self.inner.listener);
+        self.inner.listener.stop();
     }
 }
 
@@ -1766,7 +1771,10 @@ fn accept_connection(
             return abort;
         }
 
-        match inner.listener.accept() {
+        let Some(listener) = inner.listener.socket() else {
+            return HewWsAcceptResult::Cancelled;
+        };
+        match listener.accept() {
             Ok((stream, _addr)) => {
                 if let Some(abort) = check_accept_abort(inner, request) {
                     return abort;
@@ -1969,10 +1977,8 @@ pub unsafe extern "C" fn hew_ws_server_port(server: *const HewWsServer) -> i32 {
         return -1;
     }
     // SAFETY: Caller guarantees `server` is a valid pointer returned by hew_ws_server_new.
-    match (unsafe { &*server }).inner.listener.local_addr() {
-        Ok(addr) => i32::from(addr.port()),
-        Err(_) => -1,
-    }
+    let address = unsafe { &*server }.inner.listener.address();
+    address.map_or(-1, |address| i32::from(address.port()))
 }
 
 /// Accept one WebSocket connection. Blocks until a client connects and

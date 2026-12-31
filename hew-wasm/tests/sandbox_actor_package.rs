@@ -3856,13 +3856,11 @@ fn main() {
 }
 
 #[test]
-fn main_can_give_a_new_actor_its_first_turn_after_close() {
-    // Main can hand off an accepted session. Its next call to an actor it
-    // already owned ends it.
+fn a_main_that_spawns_after_close_ends_at_its_call() {
     let trace = execute(include_str!(
-        "../../tests/core-acceptance/cases/program-end-main-first-turn.hew"
+        "../../tests/core-acceptance/cases/program-end-main-spawns-after-close.hew"
     ));
-    ends(&trace, "served\nmain ended at its second call\n", "", 0);
+    ends(&trace, "spawned\nmain ended\nsession stopped\n", "", 0);
     assert_native_manifest("actor-stream-shutdown", hew_compile::SourceSet::in_memory());
 }
 

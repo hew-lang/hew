@@ -469,10 +469,6 @@ pub struct CommonBuildArgs {
     /// Print at most N errors and N warnings; 0 prints them all.
     #[arg(long, value_name = "N", default_value_t = crate::diagnostic::DEFAULT_ERROR_LIMIT)]
     pub error_limit: usize,
-    /// Skip type checking for a syntax and import check. Commands that
-    /// compile a program require type checking.
-    #[arg(long)]
-    pub no_typecheck: bool,
     /// Override package search directory (default: .hew/packages/). With it,
     /// missing dependencies are not installed.
     #[arg(long, value_name = "DIR")]
@@ -534,7 +530,6 @@ impl CommonBuildArgs {
     pub(crate) fn options_before_overlays(&self) -> crate::compile::CompileOptions {
         crate::diagnostic::set_error_limit(self.error_limit);
         crate::compile::CompileOptions {
-            no_typecheck: self.no_typecheck,
             werror: self.werror,
             pkg_path: self.pkg_path.clone(),
             lint_levels: resolve_lint_levels(&self.allow, &self.warn, &self.deny),
@@ -742,6 +737,9 @@ pub struct CheckArgs {
     /// Set by `hew query cow`: report ownership at sends and codec calls.
     #[arg(skip)]
     pub explain_cow: bool,
+    /// Skip type checking for a syntax and import check.
+    #[arg(long)]
+    pub no_typecheck: bool,
     /// Show verified per-line waits, copies and closes chosen by the compiler.
     #[arg(long = "show-costs")]
     pub show_costs: bool,
@@ -793,6 +791,7 @@ impl FixArgs {
             watch: false,
             input: self.input.clone(),
             explain_cow: false,
+            no_typecheck: false,
             show_costs: false,
             target: self.target.clone(),
             members: self.members.clone(),
@@ -806,6 +805,7 @@ impl FixArgs {
 impl CheckArgs {
     pub fn to_compile_options(&self) -> crate::compile::CompileOptions {
         crate::compile::CompileOptions {
+            no_typecheck: self.no_typecheck,
             target: self.target.clone(),
             ..self.common.base_compile_options()
         }
@@ -939,6 +939,7 @@ impl BuildArgs {
             watch: false,
             input: self.input.clone(),
             explain_cow: false,
+            no_typecheck: false,
             show_costs: false,
             target: self.target.clone(),
             members: MemberArgs::default(),

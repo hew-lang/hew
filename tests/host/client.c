@@ -1,3 +1,7 @@
+/* `readlinkat` and `dirfd` are outside strict C11. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "config_policy.h"
 #include "copy_component.h"
 #include "hew_host.h"
@@ -9,6 +13,7 @@
 #include <string.h>
 #ifdef __linux__
 #include <dirent.h>
+#include <unistd.h>
 #endif
 
 typedef hew_result_orders_open_input ReadDir;
@@ -27,6 +32,31 @@ static int descriptor_count(void) {
 #else
   return 0;
 #endif
+}
+
+/* Report what each open descriptor names when their number is not `expected`. */
+static void expect_descriptors(int expected, int line) {
+  int count = descriptor_count();
+  if (count == expected)
+    return;
+  fprintf(stderr, "line %d: %d descriptors, expected %d\n", line, count,
+          expected);
+#ifdef __linux__
+  DIR *directory = opendir("/proc/self/fd");
+  assert(directory);
+  struct dirent *entry;
+  while ((entry = readdir(directory))) {
+    char target[256];
+    ssize_t length = readlinkat(dirfd(directory), entry->d_name, target,
+                                sizeof(target) - 1);
+    if (length < 0)
+      continue;
+    target[length] = '\0';
+    fprintf(stderr, "  %s: %s\n", entry->d_name, target);
+  }
+  closedir(directory);
+#endif
+  abort();
 }
 
 static HewText *path_text(const char *path) {
@@ -90,9 +120,9 @@ static void compiled_component(const char *source, const char *destination,
   /* Early release requests stop. Runtime shutdown joins the retiring actor. */
   hew_runtime_shutdown(runtime);
   hew_runtime_release(runtime);
-  assert(descriptor_count() == retired);
+  expect_descriptors(retired, __LINE__);
   runtime = hew_runtime_new();
-  assert(descriptor_count() == idle);
+  expect_descriptors(idle, __LINE__);
   open_directories(source, destination, &input, &output);
   assert(orders_create_failed(&input, &output, &instance, &error) ==
          HEW_LOGICAL_FAULT);
@@ -100,7 +130,7 @@ static void compiled_component(const char *source, const char *destination,
   error_contains(error, "host constructor failed");
   hew_host_error_release(error);
   error = NULL;
-  assert(descriptor_count() == idle);
+  expect_descriptors(idle, __LINE__);
   open_directories(missing, destination, &input, &output);
   assert(orders_create(&input, &output, &instance, &error) == HEW_OK &&
          !input && !output);
@@ -113,7 +143,7 @@ static void compiled_component(const char *source, const char *destination,
   assert(orders_add(20, 22, &count, &error) == HEW_OK && count == 42 && !error);
   error_contains(retained, "read orders");
   hew_host_error_release(retained);
-  assert(descriptor_count() == idle);
+  expect_descriptors(idle, __LINE__);
   HewText *path = path_text(marker);
   HewOwned_FaultingOwner *faulting = NULL;
   assert(orders_faulting_owner(path, &faulting, &error) == HEW_OK && faulting &&
@@ -131,7 +161,7 @@ static void compiled_component(const char *source, const char *destination,
   hew_host_error_release(error);
   error = NULL;
   hew_host_text_release(path);
-  assert(descriptor_count() == idle);
+  expect_descriptors(idle, __LINE__);
   open_directories(source, destination, &input, &output);
   assert(HewOwned_std_24mfs_24mReadDir_release(&input, &error) == HEW_OK &&
          !input && !error);
@@ -144,7 +174,7 @@ static void compiled_component(const char *source, const char *destination,
   assert(orders_unit_echo(&count, &error) == HEW_OK && count == 41 && !error);
   hew_runtime_shutdown(runtime);
   hew_runtime_release(runtime);
-  assert(descriptor_count() == retired);
+  expect_descriptors(retired, __LINE__);
 }
 
 static void text_is(const HewText *text, const unsigned char *expected,

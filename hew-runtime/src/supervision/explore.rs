@@ -1481,10 +1481,10 @@ fn explore(case: &Case) {
             }));
             let Ok(steps) = checked else {
                 let mut names = vec![LAST.with_borrow(Clone::clone)];
-                let mut at = trace;
+                let mut at = &trace;
                 while let Some(trace) = at {
                     names.push(trace.step.clone());
-                    at = trace.before.clone();
+                    at = &trace.before;
                 }
                 names.reverse();
                 panic!(

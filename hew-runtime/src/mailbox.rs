@@ -1743,9 +1743,6 @@ const USER_QUEUE_GAP: usize = if cfg!(target_arch = "aarch64") {
 /// (`Block`, `DropOld`, `Coalesce`).
 #[derive(Debug)]
 pub struct HewMailbox {
-    /// An actor published by main during Finish may take its first handler
-    /// submission from main. User messages sent by any producer consume it.
-    first_turn: AtomicU8,
     /// Lock-free user message queue (used when `!needs_slow_path`).
     user_fast: MpscQueue<USER_QUEUE_GAP>,
     /// Lock-free system message queue. Its messages are rare, so its two ends
@@ -1813,10 +1810,6 @@ pub struct HewMailbox {
     /// Whether this mailbox uses the slow (mutex) path for user messages.
     use_slow_path: bool,
 }
-
-const FIRST_TURN_UNSENT: u8 = 0;
-const FIRST_TURN_FROM_MAIN: u8 = 1;
-const FIRST_TURN_SENT: u8 = 2;
 
 const ADMISSION_CLOSED: usize = 1 << (usize::BITS - 1);
 const ADMISSION_TERMINATED: usize = 1 << (usize::BITS - 2);
@@ -2068,26 +2061,6 @@ impl HewMailbox {
         drop(queue);
         Self::wake_promoted(&promoted);
         self.notify_capacity_ready();
-    }
-
-    pub(crate) fn allow_first_main_turn(&self) {
-        // A producer may already have sent to the actor during construction.
-        let _ = self.first_turn.compare_exchange(
-            FIRST_TURN_UNSENT,
-            FIRST_TURN_FROM_MAIN,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-    }
-
-    pub(crate) fn allows_first_main_turn(&self) -> bool {
-        self.first_turn.load(Ordering::Acquire) == FIRST_TURN_FROM_MAIN
-    }
-
-    fn publishing_user_message(&self) {
-        if self.first_turn.load(Ordering::Relaxed) != FIRST_TURN_SENT {
-            self.first_turn.store(FIRST_TURN_SENT, Ordering::Release);
-        }
     }
 
     pub(crate) fn record_timer_loss(&self, actor: u64, message: i32, rejected: bool) {
@@ -2365,7 +2338,6 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
 /// A `capacity` of zero makes an unbounded mailbox.
 fn new_mailbox(capacity: u32, policy: OverflowPolicy) -> *mut HewMailbox {
     let mailbox = Arc::new_cyclic(|weak| HewMailbox {
-        first_turn: AtomicU8::new(FIRST_TURN_UNSENT),
         user_fast: MpscQueue::unbound(),
         sys_queue: MpscQueue::unbound(),
         slow_path: InlineMutex::new(SlowPathQueue {
@@ -2802,7 +2774,6 @@ fn enqueue_bounded_slow_path_node(mb: &HewMailbox, q: &mut SlowPathQueue, node: 
     debug_assert!(mb.capacity() > 0);
 
     mb.count.fetch_add(1, Ordering::Release);
-    mb.publishing_user_message();
     q.user_queue.push_back(node);
 }
 
@@ -2813,7 +2784,6 @@ fn enqueue_bounded_slow_path_node(mb: &HewMailbox, q: &mut SlowPathQueue, node: 
 /// `node` must be a valid, exclusively-owned [`HewMsgNode`] with
 /// `node.next == null`. Ownership transfers into the queue.
 unsafe fn link_user_node(mb: &HewMailbox, node: *mut HewMsgNode) {
-    mb.publishing_user_message();
     if mb.use_slow_path {
         let mut q = mb.slow_path.lock();
         q.user_queue.push_back(node);
@@ -2852,7 +2822,6 @@ unsafe fn enqueue_user_node_inner(
 /// `node` must be a valid, exclusively-owned [`HewMsgNode`] with
 /// `node.next == null`, and the caller must own one capacity reservation.
 unsafe fn enqueue_reserved_fast_user_node(mb: &HewMailbox, node: *mut HewMsgNode) {
-    mb.publishing_user_message();
     debug_assert!(mb.capacity() > 0);
     debug_assert!(!mb.use_slow_path);
 
@@ -3004,7 +2973,6 @@ impl NativeReservation<'_> {
     /// The caller has committed ownership and keeps the mailbox pinned.
     pub(crate) unsafe fn publish(mut self) -> SendOutcome {
         let mb = self.mailbox;
-        mb.publishing_user_message();
         let node = self.node;
         if mb.use_slow_path {
             let mut queue = mb.slow_path.lock();

@@ -804,7 +804,7 @@ pub unsafe extern "C" fn hew_async_http_send(
                 tokio::select! {
                     biased;
                     () = interrupted.notified() => {}
-                    answer = execute_request(outbound, MAX_BODY_BYTES, Some(DEFAULT_REQUEST_TIMEOUT)) => operation.complete(answer),
+                    answer = execute_request(outbound, MAX_BODY_BYTES, None) => operation.complete(answer),
                 }
             });
         })

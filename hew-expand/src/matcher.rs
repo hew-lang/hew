@@ -137,7 +137,7 @@ impl Pattern {
             captures: HashMap::default(),
             repetitions: 0,
         };
-        pattern.elements = pattern.compile_sequence(children, None, ")")?;
+        pattern.elements = pattern.compile_sequence(children, None, &[Some(")")])?;
         Ok(pattern)
     }
 
@@ -197,7 +197,7 @@ impl Pattern {
         &mut self,
         trees: &[TokenTree],
         repetition: Option<usize>,
-        closing: &str,
+        closing: &[Option<&str>],
     ) -> Result<Vec<Element>, ExpansionError> {
         let mut elements = Vec::new();
         let mut cursor = 0;
@@ -218,7 +218,11 @@ impl Pattern {
                         ..
                     } => Element::Group(
                         *delimiter,
-                        self.compile_sequence(children, repetition, delimiters(*delimiter).1)?,
+                        self.compile_sequence(
+                            children,
+                            repetition,
+                            &[Some(delimiters(*delimiter).1)],
+                        )?,
                     ),
                 });
                 cursor += 1;
@@ -239,11 +243,13 @@ impl Pattern {
                 let (separator, kind, consumed) = repetition_suffix(&trees[cursor + 2..], next)?;
                 let id = self.repetitions;
                 self.repetitions += 1;
-                let body = self.compile_sequence(
-                    children,
-                    Some(id),
-                    separator.as_deref().unwrap_or(closing),
-                )?;
+                let mut follow = first_tokens(&trees[cursor + 2 + consumed..], closing);
+                match (&separator, kind) {
+                    (Some(separator), _) => follow.push(Some(separator)),
+                    (None, RepeatKind::Optional) => {}
+                    (None, _) => follow.extend(first_tokens(children, &[])),
+                }
+                let body = self.compile_sequence(children, Some(id), &follow)?;
                 if body.is_empty() {
                     return Err(error(next, "a repeated macro pattern must consume input"));
                 }
@@ -280,8 +286,8 @@ impl Pattern {
                     ))
                 }
             };
-            let follow = trees.get(cursor + 4).map_or(Some(closing), spelling);
-            if !valid_follow(kind, follow) {
+            let follow = first_tokens(&trees[cursor + 4..], closing);
+            if !follow.iter().all(|token| valid_follow(kind, *token)) {
                 return Err(error(
                     kind_tree,
                     "this token cannot follow the captured fragment",
@@ -302,6 +308,35 @@ impl Pattern {
         }
         Ok(elements)
     }
+}
+
+/// The tokens that can come first in input matching `trees`, then `closing`.
+/// `None` stands for a capture or a group, whose first token is not fixed.
+fn first_tokens<'a>(trees: &'a [TokenTree], closing: &[Option<&'a str>]) -> Vec<Option<&'a str>> {
+    let Some(tree) = trees.first() else {
+        return closing.to_vec();
+    };
+    if spelling(tree) == Some("$") {
+        let Some(
+            group @ TokenTree::Group {
+                delimiter: Delimiter::Parenthesis,
+                children,
+                ..
+            },
+        ) = trees.get(1)
+        else {
+            return vec![None];
+        };
+        let mut first = first_tokens(children, &[]);
+        // A malformed suffix is reported where the repetition is compiled.
+        if let Ok((_, kind, consumed)) = repetition_suffix(&trees[2..], group) {
+            if !matches!(kind, RepeatKind::OneOrMore) {
+                first.extend(first_tokens(&trees[2 + consumed..], closing));
+            }
+        }
+        return first;
+    }
+    vec![spelling(tree)]
 }
 
 fn valid_follow(kind: FragmentKind, follow: Option<&str>) -> bool {
@@ -562,5 +597,47 @@ fn error(tree: &TokenTree, message: &str) -> ExpansionError {
     ExpansionError {
         message: message.to_string(),
         span: tree.span().clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pattern;
+    use hew_parser::ast::Item;
+
+    fn compiles(pattern: &str) -> bool {
+        let parsed = hew_parser::parse(&format!("macro m {{ {pattern} => expr {{ 0 }} }}"));
+        assert!(parsed.errors.is_empty(), "{pattern}: {:?}", parsed.errors);
+        let Item::Macro(decl) = &parsed.program.items[0].0 else {
+            panic!("{pattern} is not a macro");
+        };
+        Pattern::compile(&decl.rules[0].pattern).is_ok()
+    }
+
+    /// What can come after a capture may be the start of the next repetition,
+    /// its separator, or what stands behind it.
+    #[test]
+    fn follow_tokens_are_checked_through_repetitions() {
+        for accepted in [
+            "($value:expr)",
+            "($($value:expr),*)",
+            "($($value:expr);* ; $name:ident)",
+            "($value:expr $(, $more:expr)?)",
+            "($value:expr $(, $more:expr)* ; $last:expr)",
+            "($($name:ident)*)",
+            "([$($value:expr),+] $name:ident)",
+        ] {
+            assert!(compiles(accepted), "{accepted}");
+        }
+        for refused in [
+            "($value:expr $name:ident)",
+            "($($value:expr)*)",
+            "($($value:expr),* $name:ident)",
+            "($value:expr $(plus $more:expr)?)",
+            "($value:expr $(, $more:expr)* plus)",
+            "($($value:expr)? $name:ident)",
+        ] {
+            assert!(!compiles(refused), "{refused}");
+        }
     }
 }

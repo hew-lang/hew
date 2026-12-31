@@ -13,7 +13,7 @@
 // the import order, and the Send `replysend.Reply` ask is accepted.
 //
 // Harness verb: hew check
-// Expected: rejected; the only error is E_DUPLEX_NON_SEND on the non-Send ask.
+// Expected: rejected; the only error is E_NOT_SEND on the non-Send handler's reply.
 import hew.replysend;
 
 import hew.replynonsend;

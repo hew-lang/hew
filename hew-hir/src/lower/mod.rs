@@ -805,10 +805,6 @@ struct LowerCtx<'checked> {
     >,
     resolved_annotation_types: &'checked hew_types::LayeredMap<SpanKey, ResolvedTy>,
     associated_type_schemas: &'checked hew_types::AssociatedTypeSchemas,
-    /// Checker-authoritative RHS spans for accepted `lhs is TypeName`
-    /// patterns. When present, the RHS identifier is a type pattern, not a
-    /// value expression to lower through lexical bindings.
-    is_type_patterns: &'checked HashMap<SpanKey, Ty>,
     /// Checker-authoritative general-closure capture facts keyed by closure
     /// literal span. HIR consumes this ledger fail-closed when materializing
     /// `HirExprKind::Closure`; it does not infer capture legality from syntax.

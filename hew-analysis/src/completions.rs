@@ -50,10 +50,6 @@ pub fn complete(
         return items;
     }
 
-    if let Some(items) = try_is_type_pattern_completions(source, type_output, offset) {
-        return items;
-    }
-
     if let Some(tc) = type_output.filter(|_| expects_type(source, offset)) {
         return type_completions(tc, parse_result);
     }
@@ -369,55 +365,6 @@ fn visible_type_labels(tc: &TypeCheckOutput, path: &str) -> Vec<String> {
         }
     }
     labels
-}
-
-fn try_is_type_pattern_completions(
-    source: &str,
-    type_output: Option<&TypeCheckOutput>,
-    offset: usize,
-) -> Option<Vec<CompletionItem>> {
-    let offset = crate::util::clamp_char_boundary(source, offset);
-    let before = &source[..offset];
-    let trimmed = before.trim_end();
-    if !trimmed.ends_with(" is") {
-        return None;
-    }
-    let tc = type_output?;
-    let mut items: Vec<_> = tc
-        .type_defs
-        .keys()
-        .filter(|id| visible_from_root(tc, id.declaration()))
-        .flat_map(|id| visible_type_labels(tc, tc.defs.path(id.declaration())))
-        .map(|label| CompletionItem {
-            label,
-            kind: CompletionKind::Type,
-            detail: None,
-            documentation: None,
-            insert_text: None,
-            insert_text_is_snippet: false,
-            sort_text: None,
-        })
-        .collect();
-    // Builtin primitive type names: the `is` type-pattern resolver admits
-    // them via `Ty::from_name`, so completion offers them even though the
-    // checker later rejects primitives with `E_IS_VALUE_TYPE`.
-    for (canonical, _aliases) in hew_types::ty::PRIMITIVE_ALIASES {
-        if *canonical == "()" || *canonical == "!" {
-            continue;
-        }
-        items.push(CompletionItem {
-            label: (*canonical).to_string(),
-            kind: CompletionKind::Type,
-            detail: Some("builtin primitive type".to_string()),
-            documentation: None,
-            insert_text: None,
-            insert_text_is_snippet: false,
-            sort_text: None,
-        });
-    }
-    items.sort_by(|a, b| a.label.cmp(&b.label));
-    items.dedup_by(|a, b| a.label == b.label);
-    (!items.is_empty()).then_some(items)
 }
 
 /// A `.retry()` or `.to(actor)` call the checker typed on a receiver.
@@ -995,7 +942,8 @@ pub(crate) fn record_literal(
             )
         }
     };
-    (!type_def.fields.is_empty()).then_some((brace_pos, type_def, nominal))
+    (!type_def.fields.is_empty() && !type_def.has_unnamed_fields())
+        .then_some((brace_pos, type_def, nominal))
 }
 
 fn try_struct_init_completions(

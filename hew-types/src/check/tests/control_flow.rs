@@ -1438,7 +1438,7 @@ fn a_result_that_ends_a_discarded_branch_is_dropped() {
         ("let s = spawn Store; scope { fork s.save(1); }", 1),
         ("let s = spawn Store; scope { fork s.show(1); }", 0),
         ("if true { let _ = save(1); }", 0),
-        ("if true { save(1) handle _ { 0 } }", 0),
+        ("if true { save(1) handle _ { 0 }; }", 0),
         (
             "let n = if true { save(1) } else { save(2) }; let _ = n;",
             0,
@@ -1463,4 +1463,30 @@ fn a_deferred_dropped_result_suggests_what_a_deferred_action_accepts() {
           deliberately with `defer { let _ = <expr>; }`"
         ]
     );
+}
+
+/// Only a branch of an `if` or `match` statement may not drop a plain value:
+/// a loop body and a deferred action drop it as `count();` does.
+#[test]
+fn a_plain_value_is_refused_only_where_a_branch_drops_it() {
+    for (body, count) in [
+        ("defer count();", 0),
+        ("defer { count() }", 0),
+        ("for _ in 0..2 { count() }", 0),
+        ("scope { fork count(); }", 0),
+        ("defer { if true { count() } }", 1),
+        ("for _ in 0..2 { if true { count() } }", 1),
+        ("if true { count() } else { count() }", 2),
+        ("match 1 { 1 => count(), _ => count() }", 2),
+    ] {
+        let source = format!("fn count() -> i64 {{ 1 }} fn main() {{ {body} println(0); }}");
+        let errors = check_source(&source).errors;
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.kind == TypeErrorKind::BlockStatementValue),
+            "{body}: {errors:#?}"
+        );
+        assert_eq!(errors.len(), count, "{body}: {errors:#?}");
+    }
 }

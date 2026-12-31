@@ -388,22 +388,29 @@ impl Parser<'_> {
             let key = *key;
             let start = self.peek_span().start;
             let field = match key {
-                "capacity" => MailboxField::Capacity,
-                "waiters" => MailboxField::Waiters,
-                "overflow" => MailboxField::Overflow,
-                "fallback" => MailboxField::Fallback,
+                "capacity" => Some(MailboxField::Capacity),
+                "waiters" => Some(MailboxField::Waiters),
+                "overflow" => Some(MailboxField::Overflow),
+                "fallback" => Some(MailboxField::Fallback),
                 _ => {
                     self.error_with_hint(
                         format!("unknown mailbox field `{key}`"),
                         "valid fields: capacity, waiters, overflow, fallback",
                     );
-                    return None;
+                    None
                 }
             };
-            if fields.iter().any(|(seen, _)| *seen == field) {
-                self.error(format!("duplicate mailbox field `{key}`"));
-                return None;
-            }
+            let Some(field) = field.filter(|field| {
+                let repeated = fields.iter().any(|(seen, _)| seen == field);
+                if repeated {
+                    self.error(format!("duplicate mailbox field `{key}`"));
+                }
+                !repeated
+            }) else {
+                self.skip_to_body_member(start, |token| *token == Token::Semicolon);
+                self.eat(&Token::Semicolon);
+                continue;
+            };
             self.advance_contextual_keyword();
             self.expect(&Token::Colon)?;
             match field {

@@ -43,8 +43,8 @@ pub use diagnostics::{
 };
 pub use frontend_options::{declaration_name, FrontendOptions, HostAdmission};
 pub use manifest::{
-    compiler_supports, default_edition, validate_manifest_text, DepSpec, DepTable,
-    COMPILER_VERSION, DEFAULT_EDITION, SUPPORTED_EDITIONS,
+    compiler_is_past, compiler_supports, default_edition, earlier_series, validate_manifest_text,
+    DepSpec, DepTable, COMPILER_VERSION, DEFAULT_EDITION, SUPPORTED_EDITIONS,
 };
 pub use module_graph::{attach_prelude_std_modules, build_module_graph, inject_implicit_imports};
 pub use module_loader::{

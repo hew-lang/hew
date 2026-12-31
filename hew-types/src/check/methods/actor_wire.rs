@@ -35,7 +35,33 @@ impl Checker {
     /// program already has an error at that arg) we skip the boundary record
     /// for that arg rather than re-synthesize. Codegen's fail-closed lookup
     /// is gated to non-error programs.
-    pub(super) fn enforce_actor_method_send_args(&mut self, args: &[CallArg]) {
+    ///
+    /// A parameter type that the handler's own declaration is refused for is
+    /// not reported again here.
+    pub(super) fn enforce_actor_method_send_args(
+        &mut self,
+        handler: Option<crate::DefId>,
+        args: &[CallArg],
+    ) {
+        let signature = handler.and_then(|handler| self.fn_sigs.get(&handler));
+        let refused_at_declaration: Vec<bool> = args
+            .iter()
+            .enumerate()
+            .map(|(position, arg)| {
+                signature.is_some_and(|signature| {
+                    let index = match arg {
+                        CallArg::Positional(_) => Some(position),
+                        CallArg::Named { name, .. } => signature
+                            .param_names
+                            .iter()
+                            .position(|parameter| parameter == name.0.name.as_str()),
+                    };
+                    index
+                        .and_then(|index| signature.params.get(index))
+                        .is_some_and(|parameter| self.message_type_is_refused(&parameter.ty))
+                })
+            })
+            .collect();
         // Snapshot per-arg types from `expr_types` first; calling
         // `enforce_actor_boundary_send` mutates `self`, so we cannot hold a
         // borrow into `self.expr_types` across the call.
@@ -48,9 +74,9 @@ impl Checker {
                     .cloned()
             })
             .collect();
-        for (arg, ty_opt) in args.iter().zip(arg_types) {
+        for ((arg, ty_opt), refused) in args.iter().zip(arg_types).zip(refused_at_declaration) {
             let (expr, sp) = arg.expr();
-            if let Some(ty) = ty_opt {
+            if let Some(ty) = ty_opt.filter(|_| !refused) {
                 self.enforce_actor_boundary_send(expr, sp, sp, &ty);
             }
         }

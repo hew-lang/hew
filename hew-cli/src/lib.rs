@@ -1403,7 +1403,7 @@ pub(crate) fn intermediate_dir(output: &Path) -> Result<Intermediates, DiagChann
         .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
         .map(Path::to_path_buf)
         .collect::<Vec<_>>();
-    std::fs::create_dir_all(parent).map_err(|error| {
+    process::create_build_parent(parent).map_err(|error| {
         output_error(
             output,
             format_args!("cannot create directory {}: {error}", parent.display()),

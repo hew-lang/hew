@@ -1,12 +1,12 @@
 [[case]]
 id = "ask_reply_non_send"
-intent = "Reject fixture: E_DUPLEX_NON_SEND on a declared-actor ask reply type."
+intent = "Reject fixture: E_NOT_SEND on a declared-actor ask reply type."
 source = "../vertical-slice/reject/ask_reply_non_send.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "E_DUPLEX_NON_SEND"
-line = 26
-column = 15
+code = "E_NOT_SEND"
+line = 18
+column = 26

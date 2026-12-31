@@ -1,17 +1,17 @@
-// Reject fixture: E_DUPLEX_NON_SEND on a declared-actor ask reply type.
+// Reject fixture: E_NOT_SEND on a declared-actor ask reply type.
 //
 // An ask-shaped `receive fn` returns a value that crosses the actor boundary
 // back to the caller, so the reply type must be `Send`. The lambda-actor reply
 // gate already enforced this; declared actors previously gated only the message
 // arguments, letting a non-Send reply slip past the checker and surface only
 // later at codegen (where the #1739 reply-drop classifier fails closed on it
-// with a far less actionable diagnostic). `record_actor_method_dispatch` now
-// rejects it at the call with a clean type error.
+// with a far less actionable diagnostic). The handler's declaration is refused
+// instead.
 //
 // `Rc<i64>` is reference-counted and single-threaded — explicitly NOT Send.
 //
 // Harness verb: hew check
-// Expected: rejected with "E_DUPLEX_NON_SEND".
+// Expected: rejected with "E_NOT_SEND".
 
 actor Producer {
     let n: i64;

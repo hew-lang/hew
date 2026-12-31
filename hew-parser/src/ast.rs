@@ -1087,6 +1087,42 @@ pub enum NominalPatternPayload {
     },
 }
 
+impl Pattern {
+    /// The fields this pattern names or lists by position, with the type or
+    /// variant in front of them or without it.
+    #[must_use]
+    pub fn record_fields(&self) -> Option<std::borrow::Cow<'_, [PatternField]>> {
+        match self {
+            Self::RecordShorthand { fields, .. } => Some(fields.as_slice().into()),
+            Self::NominalPath { payload, .. }
+            | Self::ContextVariant(ContextVariantPattern { payload, .. }) => {
+                payload.as_ref().map(NominalPatternPayload::record_fields)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl NominalPatternPayload {
+    /// The payload as record fields. Unnamed fields are named by position, so
+    /// `Span(a, b)` reads as the fields `0` and `1`.
+    #[must_use]
+    pub fn record_fields(&self) -> std::borrow::Cow<'_, [PatternField]> {
+        match self {
+            Self::Record { fields, .. } => fields.as_slice().into(),
+            Self::Tuple(patterns) => patterns
+                .iter()
+                .enumerate()
+                .map(|(index, pattern)| PatternField {
+                    name: Ident::new(&index.to_string()),
+                    name_span: pattern.1.clone(),
+                    pattern: Some(pattern.clone()),
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextVariantPattern {
     pub name: Ident,

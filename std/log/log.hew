@@ -123,10 +123,6 @@ pub fn field<T: Display>(key: string, value: T) -> string {
     sanitize_key(key) + "=" + encoded
 }
 
-fn compose(msg: string, fields: Vec<string>) -> string {
-    if fields.is_empty() { msg } else { msg + " " + fields.join(" ") }
-}
-
 // ── The program's logger ──────────────────────────────────────────────
 /// Set the least severe level that the program's logger writes.
 pub fn set_level(level: Level) {
@@ -167,7 +163,7 @@ pub fn get_format() -> Format {
 
 fn emit(level: Level, msg: string, fields: Vec<string>) {
     unsafe {
-        hew_log_emit(level_code(level), compose(msg, fields))
+        hew_log_emit(level_code(level), msg, fields.join(" "))
     };
 }
 
@@ -207,7 +203,7 @@ pub type Logger {
 impl Logger {
     fn emit(self, level: Level, msg: string, fields: Vec<string>) {
         unsafe {
-            hew_log_emit_ex(level_code(level), level_code(self.level), format_code(self.format), compose(msg, fields))
+            hew_log_emit_ex(level_code(level), level_code(self.level), format_code(self.format), msg, fields.join(" "))
         };
     }
 
@@ -239,8 +235,8 @@ impl Logger {
 
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
-    fn hew_log_emit(level: i32, msg: string);
-    fn hew_log_emit_ex(level: i32, min_level: i32, format: i32, msg: string);
+    fn hew_log_emit(level: i32, msg: string, fields: string);
+    fn hew_log_emit_ex(level: i32, min_level: i32, format: i32, msg: string, fields: string);
     fn hew_log_get_level() -> i32;
     fn hew_log_set_level(level: i32);
     fn hew_log_set_format(format: i32);

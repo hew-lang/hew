@@ -175,9 +175,10 @@ pub(crate) fn zeroize_string(text: &mut String) {
 
 /// Open a secret file without following symlinks or reparse points, verifying
 /// it is a regular disk file. On Unix, when `strict_mode` is true, group- or
-/// world-accessible files are rejected; on Windows, the same applies to files
-/// lacking a protected current-user-only DACL. Otherwise a warning is printed
-/// to stderr.
+/// world-accessible files are rejected; otherwise a warning is printed to
+/// stderr. Windows treats a file that others may read the same way, except that
+/// one owned by the current user is restricted to them first: Hew up to 0.14
+/// wrote its files with the permissions of their directory.
 pub(crate) fn read_secret_file(path: &Path, strict_mode: bool) -> std::io::Result<String> {
     use std::io::Read as _;
 
@@ -191,6 +192,15 @@ pub(crate) fn read_secret_file(path: &Path, strict_mode: bool) -> std::io::Resul
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        }
+        if path.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "secret file `{}` is a symbolic link; put the file itself there",
+                    path.display()
+                ),
+            ));
         }
         let file = options.open(path)?;
         let metadata = file.metadata()?;
@@ -209,13 +219,13 @@ pub(crate) fn read_secret_file(path: &Path, strict_mode: bool) -> std::io::Resul
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         format!(
-                            "secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                            "secret file `{}` has overly permissive mode {mode:04o}; run `chmod 600` on it",
                             path.display()
                         ),
                     ));
                 }
                 eprintln!(
-                    "warning: secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                    "warning: secret file `{}` has overly permissive mode {mode:04o}; run `chmod 600` on it",
                     path.display()
                 );
             }
@@ -477,6 +487,24 @@ mod tests {
         let fake_sig = format!("ed25519:{}", "00".repeat(64));
         let err = verify(b"msg", &fake_sig, &identity).unwrap_err();
         assert!(matches!(err, SignError::InvalidKey(msg) if msg.contains("weak")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_with_its_directorys_permissions_is_restricted_and_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let keypair = KeyPair::generate();
+        save_keypair(dir.path(), &keypair).unwrap();
+        let secret_path = dir.path().join("id_ed25519");
+        let secret = std::fs::read(&secret_path).unwrap();
+        // Earlier versions of Hew created the file this way.
+        std::fs::remove_file(&secret_path).unwrap();
+        std::fs::write(&secret_path, &secret).unwrap();
+
+        load_keypair(dir.path()).unwrap();
+        assert_eq!(std::fs::read(&secret_path).unwrap(), secret);
+        crate::atomic_fs::verify_owner_only_dacl(&std::fs::File::open(&secret_path).unwrap())
+            .unwrap();
     }
 
     #[cfg(unix)]

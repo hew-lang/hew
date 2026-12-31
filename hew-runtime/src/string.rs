@@ -336,15 +336,10 @@ pub unsafe extern "C" fn hew_string_is_empty(s: *const HewString) -> bool {
 /// Called from compiled Hew programs via C ABI. No preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn hew_int_to_string(n: i32) -> *mut HewString {
-    let mut buf = [0u8; 32];
-    let len = {
-        use std::io::Write;
-        let mut w: &mut [u8] = &mut buf;
-        let _ = write!(w, "{n}");
-        32 - w.len()
-    };
-    // SAFETY: buf contains len valid UTF-8 bytes from write!.
-    unsafe { string_alloc_utf8_unchecked(buf.as_ptr(), len) }
+    let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_i64(i64::from(n), &mut buf);
+    // SAFETY: `fmt_decimal_i64` writes valid ASCII decimal bytes.
+    unsafe { string_from_ascii_unchecked(bytes) }
 }
 
 /// Convert a `u8` to its decimal string representation. Caller must free the result with `hew_string_drop`.
@@ -354,15 +349,10 @@ pub unsafe extern "C" fn hew_int_to_string(n: i32) -> *mut HewString {
 /// Called from compiled Hew programs via C ABI. No preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn hew_u8_to_string(n: u8) -> *mut HewString {
-    let mut buf = [0u8; 4]; // max 3 digits for 0..=255
-    let len = {
-        use std::io::Write;
-        let mut w: &mut [u8] = &mut buf;
-        let _ = write!(w, "{n}");
-        4 - w.len()
-    };
-    // SAFETY: buf contains len valid UTF-8 bytes from write!.
-    unsafe { string_alloc_utf8_unchecked(buf.as_ptr(), len) }
+    let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_u64(u64::from(n), &mut buf);
+    // SAFETY: `fmt_decimal_u64` writes valid ASCII decimal bytes.
+    unsafe { string_from_ascii_unchecked(bytes) }
 }
 
 /// Convert a `u32` to its decimal string representation. Caller must free the result with `hew_string_drop`.
@@ -372,15 +362,10 @@ pub unsafe extern "C" fn hew_u8_to_string(n: u8) -> *mut HewString {
 /// Called from compiled Hew programs via C ABI. No preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn hew_uint_to_string(n: u32) -> *mut HewString {
-    let mut buf = [0u8; 32];
-    let len = {
-        use std::io::Write;
-        let mut w: &mut [u8] = &mut buf;
-        let _ = write!(w, "{n}");
-        32 - w.len()
-    };
-    // SAFETY: buf contains len valid UTF-8 bytes from write!.
-    unsafe { string_alloc_utf8_unchecked(buf.as_ptr(), len) }
+    let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_u64(u64::from(n), &mut buf);
+    // SAFETY: `fmt_decimal_u64` writes valid ASCII decimal bytes.
+    unsafe { string_from_ascii_unchecked(bytes) }
 }
 
 /// Convert an `i64` to its decimal string representation. Caller must free the result with `hew_string_drop`.
@@ -390,15 +375,10 @@ pub unsafe extern "C" fn hew_uint_to_string(n: u32) -> *mut HewString {
 /// Called from compiled Hew programs via C ABI. No preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn hew_i64_to_string(n: i64) -> *mut HewString {
-    let mut buf = [0u8; 32];
-    let len = {
-        use std::io::Write;
-        let mut w: &mut [u8] = &mut buf;
-        let _ = write!(w, "{n}");
-        32 - w.len()
-    };
-    // SAFETY: buf contains len valid UTF-8 bytes from write!.
-    unsafe { string_alloc_utf8_unchecked(buf.as_ptr(), len) }
+    let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_i64(n, &mut buf);
+    // SAFETY: `fmt_decimal_i64` writes valid ASCII decimal bytes.
+    unsafe { string_from_ascii_unchecked(bytes) }
 }
 
 /// Convert a `u64` to its decimal string representation. Caller must free the result with `hew_string_drop`.
@@ -408,15 +388,10 @@ pub unsafe extern "C" fn hew_i64_to_string(n: i64) -> *mut HewString {
 /// Called from compiled Hew programs via C ABI. No preconditions.
 #[no_mangle]
 pub unsafe extern "C" fn hew_u64_to_string(n: u64) -> *mut HewString {
-    let mut buf = [0u8; 32];
-    let len = {
-        use std::io::Write;
-        let mut w: &mut [u8] = &mut buf;
-        let _ = write!(w, "{n}");
-        32 - w.len()
-    };
-    // SAFETY: buf contains len valid UTF-8 bytes from write!.
-    unsafe { string_alloc_utf8_unchecked(buf.as_ptr(), len) }
+    let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_u64(n, &mut buf);
+    // SAFETY: `fmt_decimal_u64` writes valid ASCII decimal bytes.
+    unsafe { string_from_ascii_unchecked(bytes) }
 }
 
 fn parse_strict_i64(bytes: &[u8]) -> i64 {
@@ -1111,8 +1086,9 @@ pub unsafe extern "C" fn hew_string_append_i64_checked(
 ) -> *mut HewString {
     cabi_guard!(out_status.is_null(), core::ptr::null_mut());
     let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_i64(number, &mut buf);
     // SAFETY: the caller transfers the receiver and lends the status.
-    unsafe { append_text_checked(value, render_decimal(&mut buf, number), out_status) }
+    unsafe { append_text_checked(value, str::from_utf8_unchecked(bytes), out_status) }
 }
 
 /// Append a decimal unsigned integer to an interpolation accumulator.
@@ -1126,8 +1102,9 @@ pub unsafe extern "C" fn hew_string_append_u64_checked(
 ) -> *mut HewString {
     cabi_guard!(out_status.is_null(), core::ptr::null_mut());
     let mut buf = [0u8; 20];
+    let bytes = fmt_decimal_u64(number, &mut buf);
     // SAFETY: the caller transfers the receiver and lends the status.
-    unsafe { append_text_checked(value, render_decimal(&mut buf, number), out_status) }
+    unsafe { append_text_checked(value, str::from_utf8_unchecked(bytes), out_status) }
 }
 
 /// Append a float, rendered as `hew_float_to_string` renders it.
@@ -1180,14 +1157,6 @@ pub unsafe extern "C" fn hew_string_append_literal_checked(
     };
     // SAFETY: the caller transfers the receiver and lends the status.
     unsafe { append_text_checked(value, text, out_status) }
-}
-
-fn render_decimal(buf: &mut [u8; 20], number: impl std::fmt::Display) -> &str {
-    use std::io::Write;
-    let mut cursor: &mut [u8] = buf;
-    let _ = write!(cursor, "{number}");
-    let len = 20 - cursor.len();
-    std::str::from_utf8(&buf[..len]).unwrap_or_default()
 }
 
 /// Consume the string's semantic owner and return the canonical empty handle.
@@ -3295,6 +3264,52 @@ mod tests {
     }
 
     #[test]
+    fn integer_to_string_matches_core_fmt_across_widths_and_bounds() {
+        for n in [
+            i32::MIN,
+            i32::MIN + 1,
+            -1000,
+            -100,
+            -99,
+            -10,
+            -9,
+            -1,
+            0,
+            1,
+            9,
+            10,
+            99,
+            100,
+            1000,
+            i32::MAX - 1,
+            i32::MAX,
+        ] {
+            // SAFETY: `hew_int_to_string` returns an owned managed handle.
+            unsafe {
+                let s = hew_int_to_string(n);
+                assert_eq!(string_as_str(s), n.to_string());
+                hew_string_drop(s);
+            }
+        }
+        for n in [0u8, 1, 9, 10, 99, 100, 254, u8::MAX] {
+            // SAFETY: `hew_u8_to_string` returns an owned managed handle.
+            unsafe {
+                let s = hew_u8_to_string(n);
+                assert_eq!(string_as_str(s), n.to_string());
+                hew_string_drop(s);
+            }
+        }
+        for n in [0u32, 1, 9, 10, 99, 100, 999_999, u32::MAX - 1, u32::MAX] {
+            // SAFETY: `hew_uint_to_string` returns an owned managed handle.
+            unsafe {
+                let s = hew_uint_to_string(n);
+                assert_eq!(string_as_str(s), n.to_string());
+                hew_string_drop(s);
+            }
+        }
+    }
+
+    #[test]
     fn cursor_step_forward_and_back_cover_utf8_and_invalid_offsets() {
         let sample = "aé中🙂z";
         let hs = ManagedString::new(sample);
@@ -3339,6 +3354,83 @@ mod tests {
                 ),
                 (-1, -1)
             );
+        }
+    }
+
+    #[test]
+    fn integer_append_checked_matches_core_fmt_across_bounds() {
+        for n in [
+            i64::MIN,
+            i64::MIN + 1,
+            -1_000_000_000_000_000_000,
+            -100,
+            -99,
+            -10,
+            -9,
+            -1,
+            0,
+            1,
+            9,
+            10,
+            99,
+            100,
+            999,
+            1_000_000_000_000_000_000,
+            i64::MAX - 1,
+            i64::MAX,
+        ] {
+            // SAFETY: owned handles are released in this loop.
+            unsafe {
+                let s = hew_i64_to_string(n);
+                assert_eq!(string_as_str(s), n.to_string());
+                hew_string_drop(s);
+
+                let mut status = -1;
+                let from_empty =
+                    hew_string_append_i64_checked(std::ptr::null_mut(), n, &raw mut status);
+                assert_eq!(status, 0);
+                assert_eq!(string_as_str(from_empty), n.to_string());
+                hew_string_drop(from_empty);
+
+                let base = string_from_str("café:");
+                let appended = hew_string_append_i64_checked(base, n, &raw mut status);
+                assert_eq!(status, 0);
+                assert_eq!(string_as_str(appended), format!("café:{n}"));
+                hew_string_drop(appended);
+            }
+        }
+        for n in [
+            0u64,
+            1,
+            9,
+            10,
+            99,
+            100,
+            999,
+            1_000_000_000_000_000_000,
+            9_999_999_999_999_999_999,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
+            // SAFETY: owned handles are released in this loop.
+            unsafe {
+                let s = hew_u64_to_string(n);
+                assert_eq!(string_as_str(s), n.to_string());
+                hew_string_drop(s);
+
+                let mut status = -1;
+                let from_empty =
+                    hew_string_append_u64_checked(std::ptr::null_mut(), n, &raw mut status);
+                assert_eq!(status, 0);
+                assert_eq!(string_as_str(from_empty), n.to_string());
+                hew_string_drop(from_empty);
+
+                let base = string_from_str("key-");
+                let appended = hew_string_append_u64_checked(base, n, &raw mut status);
+                assert_eq!(status, 0);
+                assert_eq!(string_as_str(appended), format!("key-{n}"));
+                hew_string_drop(appended);
+            }
         }
     }
 

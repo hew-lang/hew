@@ -1,0 +1,27 @@
+// Each mistake with a type of unnamed fields, or with a tuple's position,
+// gets one error that says what to write.
+type Span(i64, i64);
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn main() {
+    let span = Span(1, 2);
+    let pair = (1, "two");
+    let point = Point { x: 1, y: 2 };
+    let i = 1;
+    println(span[0]);
+    println(span[i]);
+    println(pair[0]);
+    println(pair[i]);
+    println(span.2);
+    let Span(only) = span;
+    let Span { from, to } = span;
+    let Point(x, y) = point;
+    let Span(1, _) = span;
+    match span {
+        Span(0, _) => println("zero"),
+    }
+}

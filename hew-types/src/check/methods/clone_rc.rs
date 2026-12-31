@@ -379,23 +379,6 @@ impl Checker {
                                 return Some(blocker);
                             }
                         }
-                        for (index, field_ty) in self
-                            .tuple_record_constructor_fields(*head, type_def)
-                            .iter()
-                            .enumerate()
-                        {
-                            let field_ty = self.instantiate_type_def_member(
-                                field_ty,
-                                &type_def.type_params,
-                                args,
-                            );
-                            let member = Self::clone_member_path(path, &index.to_string());
-                            if let Some(blocker) =
-                                self.structural_clone_blocker_on_graph(&field_ty, &member, walk)
-                            {
-                                return Some(blocker);
-                            }
-                        }
                         let mut variant_names: Vec<&String> = type_def.variants.keys().collect();
                         variant_names.sort();
                         for variant_name in variant_names {

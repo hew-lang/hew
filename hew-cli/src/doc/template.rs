@@ -548,6 +548,9 @@ fn render_header(config: &DocSiteConfig, reference_current: &str) -> String {
         "<a href=\"index.html\"{reference_current}>Reference</a>"
     );
     for link in &config.nav_links {
+        if !super::is_safe_doc_url(&link.url) {
+            continue;
+        }
         let _ = writeln!(
             header,
             "<a href=\"{}\">{}</a>",
@@ -564,6 +567,9 @@ fn render_header(config: &DocSiteConfig, reference_current: &str) -> String {
 fn render_mobile_links(config: &DocSiteConfig) -> String {
     let mut links = String::from("<nav class=\"mobile-site-nav\" aria-label=\"Project links\">\n");
     for link in &config.nav_links {
+        if !super::is_safe_doc_url(&link.url) {
+            continue;
+        }
         let _ = writeln!(
             links,
             "<a href=\"{}\">{}</a>",
@@ -581,12 +587,14 @@ fn render_footer(config: &DocSiteConfig) -> String {
         html_escape(&config.expand_version(&config.footer_text))
     );
     if let (Some(label), Some(url)) = (&config.footer_link_label, &config.footer_link_url) {
-        let _ = write!(
-            footer,
-            "<a href=\"{}\">{}</a>",
-            html_escape(url),
-            html_escape(label)
-        );
+        if super::is_safe_doc_url(url) {
+            let _ = write!(
+                footer,
+                "<a href=\"{}\">{}</a>",
+                html_escape(url),
+                html_escape(label)
+            );
+        }
     }
     footer
 }
@@ -676,5 +684,34 @@ mod tests {
         let out = highlight_signature("pub fn add(a: i32)");
         assert!(out.contains("pub</span>"));
         assert!(out.contains("fn</span>"));
+    }
+
+    #[test]
+    fn unsafe_site_config_urls_are_omitted() {
+        let config = DocSiteConfig {
+            nav_links: vec![
+                super::super::config::NavLink {
+                    label: "Safe".to_string(),
+                    url: "https://example.com".to_string(),
+                },
+                super::super::config::NavLink {
+                    label: "EvilJS".to_string(),
+                    url: "javascript:alert(1)".to_string(),
+                },
+                super::super::config::NavLink {
+                    label: "EvilData".to_string(),
+                    url: "data:text/html,<script>alert(1)</script>".to_string(),
+                },
+            ],
+            footer_link_label: Some("EvilFooter".to_string()),
+            footer_link_url: Some("vbscript:msgbox(1)".to_string()),
+            ..DocSiteConfig::default()
+        };
+        let html = wrap_page_with_sidebar(&config, "Index", "", None, "");
+        assert!(html.contains("https://example.com"));
+        assert!(!html.contains("javascript:"));
+        assert!(!html.contains("data:text/html"));
+        assert!(!html.contains("vbscript:"));
+        assert!(!html.contains("EvilFooter"));
     }
 }

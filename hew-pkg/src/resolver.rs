@@ -1598,6 +1598,8 @@ pub struct ResolvedEntry {
     pub key_fp: String,
     /// Registry counter-signature.
     pub registry_sig: Option<String>,
+    /// Fingerprint or key ID of the registry signing key.
+    pub registry_key_fp: Option<String>,
     /// Timestamp when the registry accepted the publish.
     pub published_at: Option<String>,
 }
@@ -1674,6 +1676,7 @@ fn resolved_entry(version: String, entry: &IndexEntry) -> ResolvedEntry {
         sig: entry.sig.clone(),
         key_fp: entry.key_fp.clone(),
         registry_sig: entry.registry_sig.clone(),
+        registry_key_fp: entry.registry_key_fp.clone(),
         published_at: entry.published_at.clone(),
     }
 }

@@ -798,6 +798,46 @@ fn source_directory(path: &Path) -> String {
         .into_owned()
 }
 
+/// Wrap a live LLVM `DIFile` metadata node created outside `inkwell`.
+///
+/// `inkwell` 0.11.0 exposes no public `DIFile` constructor from an
+/// `LLVMMetadataRef` and does not wrap `LLVMDIBuilderCreateFileWithChecksum`,
+/// but defines `DIFile<'ctx>` as `#[repr(transparent)]` over
+/// `NonNull<LLVMOpaqueMetadata>` with a `PhantomData<&'ctx Context>` marker
+/// (verified by `inkwell::debug_info::DIFile`).
+///
+/// # Safety
+///
+/// When non-null, `file` must be a live `llvm::DIFile` node belonging to the
+/// LLVM context tied to `'ctx`.
+unsafe fn di_file_from_raw<'ctx>(
+    file: inkwell::llvm_sys::prelude::LLVMMetadataRef,
+) -> Option<DIFile<'ctx>> {
+    use inkwell::llvm_sys::LLVMOpaqueMetadata;
+    use std::ptr::NonNull;
+
+    const {
+        assert!(
+            std::mem::size_of::<DIFile<'static>>()
+                == std::mem::size_of::<NonNull<LLVMOpaqueMetadata>>()
+        );
+        assert!(
+            std::mem::align_of::<DIFile<'static>>()
+                == std::mem::align_of::<NonNull<LLVMOpaqueMetadata>>()
+        );
+        assert!(
+            std::mem::size_of::<Option<DIFile<'static>>>()
+                == std::mem::size_of::<Option<NonNull<LLVMOpaqueMetadata>>>()
+        );
+    }
+
+    let file = NonNull::new(file)?;
+    // SAFETY: `DIFile<'ctx>` is `#[repr(transparent)]` over
+    // `NonNull<LLVMOpaqueMetadata>` in `inkwell` 0.11.0, and the caller
+    // guarantees `file` points to a live `DIFile` node in `'ctx`.
+    Some(unsafe { std::mem::transmute::<NonNull<LLVMOpaqueMetadata>, DIFile<'ctx>>(file) })
+}
+
 /// The compile unit's file, carrying the MD5 of the text compiled. The shim
 /// installs it as the unit's own file; imported files get separate entries.
 ///
@@ -837,14 +877,8 @@ fn checksummed_file<'ctx>(
             text.len(),
         )
     };
-    if file.is_null() {
-        return unit.get_file();
-    }
-    // SAFETY: inkwell offers no constructor for a `DIFile` from a node made
-    // outside it. `DIFile` is a `Copy` wrapper whose only sized field is the
-    // metadata reference (the transmute checks the sizes), and `file` is a
-    // live `DIFile` node of this context.
-    unsafe { std::mem::transmute::<LLVMMetadataRef, DIFile<'ctx>>(file) }
+    // SAFETY: when non-null, the shim returned a live `DIFile` node in `'ctx`.
+    unsafe { di_file_from_raw(file) }.unwrap_or_else(|| unit.get_file())
 }
 
 /// An imported file uses the checksum and path recorded when its source was read.
@@ -882,11 +916,8 @@ fn imported_checksummed_file<'ctx>(
             hex.as_ptr().cast(),
         )
     };
-    if file.is_null() {
-        return None;
-    }
-    // SAFETY: the shim returned a live DIFile node in this context.
-    Some(unsafe { std::mem::transmute::<LLVMMetadataRef, DIFile<'ctx>>(file) })
+    // SAFETY: when non-null, the shim returned a live `DIFile` node in `'ctx`.
+    unsafe { di_file_from_raw(file) }
 }
 
 impl<'ctx> FunctionDebug<'ctx> {
@@ -1006,5 +1037,38 @@ mod shim_tests {
         module
             .verify()
             .expect("LLVM header constants must produce a valid module");
+    }
+
+    #[test]
+    fn di_file_from_raw_rejects_null_and_roundtrips_live_node() {
+        // SAFETY: null is handled by returning `None`.
+        assert!(unsafe { di_file_from_raw::<'_>(std::ptr::null_mut()) }.is_none());
+
+        let ctx = Context::create();
+        let module = ctx.create_module("di_file_roundtrip");
+        let (builder, unit) = module.create_debug_info_builder(
+            false,
+            DWARFSourceLanguage::C11,
+            "probe.hew",
+            ".",
+            "hew test",
+            false,
+            "",
+            0,
+            "",
+            DWARFEmissionKind::Full,
+            0,
+            false,
+            false,
+            "",
+            "",
+        );
+        let original = unit.get_file();
+        // SAFETY: `original.as_mut_ptr()` is a live `DIFile` node belonging to `ctx`.
+        let wrapped = unsafe { di_file_from_raw(original.as_mut_ptr()) }
+            .expect("non-null live DIFile wraps cleanly");
+        assert_eq!(wrapped.as_mut_ptr(), original.as_mut_ptr());
+        assert_eq!(wrapped, original);
+        builder.finalize();
     }
 }

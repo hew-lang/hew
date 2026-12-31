@@ -638,27 +638,21 @@ fn bootstrap_linux_cross_target_library(target: &str) -> Result<(), String> {
 /// native ELF binary for the cross arch rather than falling through to the
 /// "can emit objects" rejection path.
 ///
-/// The test skips when the cross-arch sysroot (`/usr/<arch-tuple>`) is absent
-/// so that CI hosts without `gcc-<arch>-linux-gnu` installed do not fail
-/// mysteriously.  When the sysroot is present, the test fully proves the lane:
-///   1. `hew build` exits 0 with a cross-arch ELF output.
-///   2. The output is parseable as ELF with the correct architecture.
-///   3. The build did not fall back to the `--emit-obj` rejection path.
+/// The test is ignored by default because standard CI and `dev-setup.sh`
+/// environments do not install `gcc-<arch>-linux-gnu` multiarch sysroots; run
+/// with `--ignored` on a host provisioned with the cross sysroot, where an
+/// absent sysroot fails loudly instead of reporting green.
 #[cfg(target_os = "linux")]
+#[ignore = "requires Linux cross-arch sysroot (gcc-aarch64-linux-gnu or gcc-x86-64-linux-gnu); run with --ignored on a provisioned host"]
 #[test]
 fn native_link_linux_cross_arch_produces_foreign_elf_binary() {
     let (cross_target, expected_arch) = linux_cross_target();
 
-    // Skip when the cross sysroot is absent — install gcc-<arch>-linux-gnu to
-    // enable this test in a local or CI environment.
-    if linux_cross_sysroot_path(cross_target).is_none() {
-        eprintln!(
-            "SKIP native_link_linux_cross_arch_produces_foreign_elf_binary: \
-             cross sysroot for {cross_target} not found; \
-             install gcc-aarch64-linux-gnu or gcc-x86-64-linux-gnu to run"
-        );
-        return;
-    }
+    assert!(
+        linux_cross_sysroot_path(cross_target).is_some(),
+        "cross sysroot for {cross_target} not found; install gcc-aarch64-linux-gnu or \
+         gcc-x86-64-linux-gnu before running ignored cross-arch link tests"
+    );
 
     require_linux_cross_target_library(cross_target);
 

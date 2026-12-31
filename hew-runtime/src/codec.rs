@@ -84,32 +84,70 @@ impl Writer for hew_codec::JsonSink<'_> {
     }
 }
 
+const SIZE_REFUSAL: &str = "cannot encode: document exceeds the bytes length limit";
+
+/// Lower bound on the encoded byte length of a length-prefixed string or byte
+/// sequence across binary wire formats (CBOR and `MessagePack`).
+fn min_len_prefixed_bytes(len: usize) -> u64 {
+    let len = len as u64;
+    let header: u64 = if len <= 31 {
+        1
+    } else if u8::try_from(len).is_ok() {
+        2
+    } else if u16::try_from(len).is_ok() {
+        3
+    } else {
+        5
+    };
+    header.saturating_add(len)
+}
+
 // Nested callbacks share one encoder. Latch the first refusal until the
 // outermost walk can unwind without publishing a partial document.
 struct Encoder<T> {
     writer: T,
-    unknown_variant: bool,
+    refusal: Option<&'static str>,
+    encoded_bytes: u64,
+    max_bytes: Option<u64>,
 }
 
 impl<T: Writer> Encoder<T> {
-    fn start(writer: T) -> *mut c_void {
+    fn start(writer: T, max_bytes: Option<u64>) -> *mut c_void {
         Box::into_raw(Box::new(Self {
             writer,
-            unknown_variant: false,
+            refusal: None,
+            encoded_bytes: 0,
+            max_bytes,
         }))
         .cast()
     }
 
+    fn refuse(&mut self, message: &'static str) {
+        if self.refusal.is_none() && self.writer.refusal().is_none() {
+            self.refusal = Some(message);
+        }
+    }
+
     fn refuse_variant(&mut self) {
-        self.unknown_variant |= self.writer.refusal().is_none();
+        self.refuse("cannot encode an unknown wire variant");
+    }
+
+    /// Account for a guaranteed lower bound of `bytes` in the encoded output.
+    /// Returns `false` once the byte limit has been exceeded.
+    fn charge(&mut self, bytes: u64) -> bool {
+        let Some(limit) = self.max_bytes else {
+            return true;
+        };
+        self.encoded_bytes = self.encoded_bytes.saturating_add(bytes);
+        if self.encoded_bytes > limit {
+            self.refuse(SIZE_REFUSAL);
+            return false;
+        }
+        true
     }
 
     fn refusal(&self) -> Option<&'static str> {
-        if self.unknown_variant {
-            Some("cannot encode an unknown wire variant")
-        } else {
-            self.writer.refusal()
-        }
+        self.refusal.or_else(|| self.writer.refusal())
     }
 }
 
@@ -143,12 +181,7 @@ pub unsafe extern "C" fn hew_ser_take_fault(
             refusal
         }
     };
-    refusal.map_or(core::ptr::null_mut(), |message| {
-        Box::into_raw(Box::new(crate::fault::HewFault::with_message(
-            crate::internal::types::HEW_TRAP_USER_PANIC,
-            message.into(),
-        )))
-    })
+    refusal.map_or(core::ptr::null_mut(), encode_fault)
 }
 
 /// Whether the walk has refused its value. The callback of a type that contains
@@ -174,9 +207,16 @@ pub unsafe extern "C" fn hew_json_ser_refused(s: *const c_void) -> i8 {
 
 /// # Safety
 /// `sink` is a live handle from `hew_ser_new`.
+unsafe fn encoder<'a>(sink: *mut c_void) -> &'a mut General {
+    // SAFETY: the caller supplies the live, exclusively owned handle.
+    unsafe { &mut *sink.cast::<General>() }
+}
+
+/// # Safety
+/// `sink` is a live handle from `hew_ser_new`.
 unsafe fn sink<'a>(sink: *mut c_void) -> &'a mut Sink<'static> {
     // SAFETY: the caller supplies the live, exclusively owned handle.
-    unsafe { &mut (*sink.cast::<General>()).writer }
+    unsafe { &mut encoder(sink).writer }
 }
 
 /// # Safety
@@ -188,7 +228,9 @@ unsafe fn table(table: *const Table<'static>) -> Table<'static> {
 
 #[no_mangle]
 pub extern "C" fn hew_ser_new(format_code: i32) -> *mut c_void {
-    General::start(Sink::new(format(format_code)))
+    let format = format(format_code);
+    let max_bytes = (!format.is_text()).then_some(u64::from(u32::MAX));
+    General::start(Sink::new(format), max_bytes)
 }
 
 /// # Safety
@@ -204,7 +246,9 @@ pub unsafe extern "C" fn hew_ser_null(s: *mut c_void) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_bool(s: *mut c_void, value: i8) {
     // SAFETY: per contract.
-    unsafe { sink(s) }.bool(value != 0);
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    enc.writer.bool(value != 0);
 }
 
 /// # Safety
@@ -212,7 +256,9 @@ pub unsafe extern "C" fn hew_ser_bool(s: *mut c_void, value: i8) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_i64(s: *mut c_void, value: i64) {
     // SAFETY: per contract.
-    unsafe { sink(s) }.i64(value);
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    enc.writer.i64(value);
 }
 
 /// # Safety
@@ -220,7 +266,9 @@ pub unsafe extern "C" fn hew_ser_i64(s: *mut c_void, value: i64) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_u64(s: *mut c_void, value: u64) {
     // SAFETY: per contract.
-    unsafe { sink(s) }.u64(value);
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    enc.writer.u64(value);
 }
 
 /// # Safety
@@ -228,7 +276,9 @@ pub unsafe extern "C" fn hew_ser_u64(s: *mut c_void, value: u64) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_f64(s: *mut c_void, value: f64) {
     // SAFETY: per contract.
-    unsafe { sink(s) }.f64(value);
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    enc.writer.f64(value);
 }
 
 /// A `char` is a string of one scalar.
@@ -238,8 +288,15 @@ pub unsafe extern "C" fn hew_ser_f64(s: *mut c_void, value: f64) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_char(s: *mut c_void, value: u32) {
     let ch = char::from_u32(value).expect("hew codec: a char is a Unicode scalar");
+    let mut buf = [0; 4];
+    let text = ch.encode_utf8(&mut buf);
     // SAFETY: per contract.
-    unsafe { sink(s) }.str(ch.encode_utf8(&mut [0; 4]));
+    let enc = unsafe { encoder(s) };
+    if enc.charge(min_len_prefixed_bytes(text.len())) {
+        enc.writer.str(text);
+    } else {
+        enc.writer.null();
+    }
 }
 
 /// # Safety
@@ -247,7 +304,14 @@ pub unsafe extern "C" fn hew_ser_char(s: *mut c_void, value: u32) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_str(s: *mut c_void, value: *const HewString) {
     // SAFETY: per contract.
-    unsafe { sink(s).str(string_as_str(value)) };
+    let enc = unsafe { encoder(s) };
+    // SAFETY: per contract.
+    let text = unsafe { string_as_str(value) };
+    if enc.charge(min_len_prefixed_bytes(text.len())) {
+        enc.writer.str(text);
+    } else {
+        enc.writer.null();
+    }
 }
 
 /// # Safety
@@ -255,7 +319,14 @@ pub unsafe extern "C" fn hew_ser_str(s: *mut c_void, value: *const HewString) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_bytes(s: *mut c_void, value: *const BytesTriple) {
     // SAFETY: per contract.
-    unsafe { sink(s).bytes(bytes_of(value)) };
+    let enc = unsafe { encoder(s) };
+    // SAFETY: per contract.
+    let bytes = unsafe { bytes_of(value) };
+    if enc.charge(min_len_prefixed_bytes(bytes.len())) {
+        enc.writer.bytes(bytes);
+    } else {
+        enc.writer.null();
+    }
 }
 
 /// # Safety
@@ -263,7 +334,9 @@ pub unsafe extern "C" fn hew_ser_bytes(s: *mut c_void, value: *const BytesTriple
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_seq_begin(s: *mut c_void, len: i64) {
     // SAFETY: per contract.
-    unsafe { sink(s) }.seq_begin(usize::try_from(len).unwrap_or(0));
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    enc.writer.seq_begin(usize::try_from(len).unwrap_or(0));
 }
 
 /// # Safety
@@ -271,7 +344,9 @@ pub unsafe extern "C" fn hew_ser_seq_begin(s: *mut c_void, len: i64) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_set_begin(s: *mut c_void, len: i64) {
     // SAFETY: per contract.
-    unsafe { sink(s) }.set_begin(usize::try_from(len).unwrap_or(0));
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    enc.writer.set_begin(usize::try_from(len).unwrap_or(0));
 }
 
 /// # Safety
@@ -287,7 +362,10 @@ pub unsafe extern "C" fn hew_ser_seq_end(s: *mut c_void) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_map_begin(s: *mut c_void, len: i64, string_keys: i8) {
     // SAFETY: per contract.
-    unsafe { sink(s) }.map_begin(usize::try_from(len).unwrap_or(0), string_keys != 0);
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    enc.writer
+        .map_begin(usize::try_from(len).unwrap_or(0), string_keys != 0);
 }
 
 /// # Safety
@@ -303,7 +381,10 @@ pub unsafe extern "C" fn hew_ser_map_end(s: *mut c_void) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_ser_record_begin(s: *mut c_void, t: *const Table<'static>) {
     // SAFETY: per contract.
-    unsafe { sink(s).record_begin(table(t)) };
+    let enc = unsafe { encoder(s) };
+    let _ = enc.charge(1);
+    // SAFETY: per contract.
+    enc.writer.record_begin(unsafe { table(t) });
 }
 
 /// # Safety
@@ -329,7 +410,8 @@ pub unsafe extern "C" fn hew_ser_variant(s: *mut c_void, t: *const Table<'static
     // SAFETY: per contract.
     unsafe {
         let table = table(t);
-        let encoder = &mut *s.cast::<General>();
+        let encoder = encoder(s);
+        let _ = encoder.charge(1);
         if table.open && index as usize == table.members().len() {
             // Complete one slot so enclosing containers can finish normally.
             // No bytes from this walk will be returned.
@@ -358,18 +440,52 @@ unsafe fn finish(s: *mut c_void) -> Vec<u8> {
         .finish()
 }
 
-/// Consume the sink and write its binary document to `out`.
+/// Consume the sink and write its binary document to `out`. A document longer
+/// than `bytes` can hold leaves `out` empty and returns a fault; any other
+/// document returns null.
 ///
 /// # Safety
 /// `s` is a live sink holding one complete value, transferred here; `out` is
 /// writable `BytesTriple` storage.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ser_finish_bytes(s: *mut c_void, out: *mut BytesTriple) {
-    // SAFETY: per contract.
-    let document = unsafe { finish(s) };
-    let value = owned_bytes(&document).expect("hew codec: document exceeds the bytes length limit");
+pub unsafe extern "C" fn hew_ser_finish_bytes(
+    s: *mut c_void,
+    out: *mut BytesTriple,
+) -> *mut crate::fault::HewFault {
+    // SAFETY: the caller transfers its sole handle here.
+    let encoder = unsafe { Box::from_raw(s.cast::<General>()) };
+    let result = encoder.refusal().map_or_else(
+        || {
+            let limit = encoder.max_bytes;
+            let document = encoder.writer.finish();
+            if limit.is_some_and(|limit| document.len() as u64 > limit) {
+                return Err(SIZE_REFUSAL);
+            }
+            owned_bytes(&document).ok_or(SIZE_REFUSAL)
+        },
+        Err,
+    );
+    let (value, fault) = match result {
+        Ok(value) => (value, core::ptr::null_mut()),
+        Err(message) => (
+            BytesTriple {
+                ptr: core::ptr::null_mut(),
+                offset: 0,
+                len: 0,
+            },
+            encode_fault(message),
+        ),
+    };
     // SAFETY: `out` is writable and receives the sole owner.
     unsafe { out.write(value) };
+    fault
+}
+
+fn encode_fault(message: &str) -> *mut crate::fault::HewFault {
+    Box::into_raw(Box::new(crate::fault::HewFault::with_message(
+        crate::internal::types::HEW_TRAP_USER_PANIC,
+        message.into(),
+    )))
 }
 
 /// Take the encoded CBOR value unless the schema walk refused it.
@@ -378,7 +494,17 @@ pub unsafe extern "C" fn hew_ser_finish_bytes(s: *mut c_void, out: *mut BytesTri
 pub(crate) unsafe fn finish_wire(s: *mut c_void) -> Option<Vec<u8>> {
     // SAFETY: the caller transfers its sole handle here.
     let encoder = unsafe { Box::from_raw(s.cast::<General>()) };
-    encoder.refusal().is_none().then(|| encoder.writer.finish())
+    if encoder.refusal().is_some() {
+        return None;
+    }
+    let document = encoder.writer.finish();
+    if encoder
+        .max_bytes
+        .is_some_and(|limit| document.len() as u64 > limit)
+    {
+        return None;
+    }
+    Some(document)
 }
 
 /// Consume the sink and return its document in a runtime buffer (freed by
@@ -391,19 +517,26 @@ pub(crate) unsafe fn finish_wire(s: *mut c_void) -> Option<Vec<u8>> {
 pub unsafe extern "C" fn hew_ser_finish_raw(s: *mut c_void, out_len: *mut usize) -> *mut u8 {
     // SAFETY: the actor encoder transfers its sole handle here.
     let Some(document) = (unsafe { finish_wire(s) }) else {
-        // SAFETY: the caller provides a writable length.
-        unsafe { out_len.write(0) };
+        if !out_len.is_null() {
+            // SAFETY: the caller provides a writable length.
+            unsafe { out_len.write(0) };
+        }
         return core::ptr::null_mut();
     };
     let buffer = crate::mem::buf_try_alloc(document.len()).cast::<u8>();
-    assert!(
-        !buffer.is_null(),
-        "hew codec: out of memory for an encoded payload"
-    );
+    if buffer.is_null() {
+        if !out_len.is_null() {
+            // SAFETY: the caller provides a writable length.
+            unsafe { out_len.write(0) };
+        }
+        return core::ptr::null_mut();
+    }
     // SAFETY: the buffer has room for the document; `out_len` is writable.
     unsafe {
         core::ptr::copy_nonoverlapping(document.as_ptr(), buffer, document.len());
-        out_len.write(document.len());
+        if !out_len.is_null() {
+            out_len.write(document.len());
+        }
     }
     buffer
 }
@@ -428,7 +561,7 @@ unsafe fn json_sink<'a>(sink: *mut c_void) -> &'a mut hew_codec::JsonSink<'stati
 
 #[no_mangle]
 pub extern "C" fn hew_json_ser_new() -> *mut c_void {
-    Json::start(hew_codec::JsonSink::new())
+    Json::start(hew_codec::JsonSink::new(), None)
 }
 
 /// # Safety
@@ -1090,7 +1223,8 @@ mod tests {
             len: 0,
         };
         // SAFETY: the sink is complete and transferred; `out` is writable.
-        unsafe { hew_ser_finish_bytes(encode(CBOR), &raw mut out) };
+        let fault = unsafe { hew_ser_finish_bytes(encode(CBOR), &raw mut out) };
+        assert!(fault.is_null());
         // SAFETY: `out` holds the fresh document.
         assert_eq!(unsafe { bytes_of(&raw const out) }, [0xa1, 0x01, 0x07]);
         // SAFETY: the test owns the fresh buffer.
@@ -1134,5 +1268,70 @@ mod tests {
                 Some("Syntax: line 1, column 6: unexpected end of input".into())
             )
         );
+    }
+
+    #[test]
+    fn binary_encode_exceeding_byte_limit_latches_fault_and_finishes_without_panic() {
+        let payload = b"0123456789abcdef";
+        let bytes = BytesTriple {
+            ptr: payload.as_ptr().cast_mut(),
+            offset: 0,
+            len: u32::try_from(payload.len()).unwrap(),
+        };
+
+        // 1. Mid-walk size limit breach latches a refusal reported via `hew_ser_take_fault`.
+        let s = General::start(Sink::new(Format::Cbor), Some(8));
+        // SAFETY: `s` is a live encoder and `bytes` borrows `payload` for the call.
+        unsafe {
+            hew_ser_bytes(s, &raw const bytes);
+            assert_eq!(hew_ser_refused(s), 1);
+            let fault = hew_ser_take_fault(s, 0);
+            assert!(!fault.is_null(), "oversized encode must report a HewFault");
+            let fault = Box::from_raw(fault);
+            assert_eq!(fault.code(), crate::internal::types::HEW_TRAP_USER_PANIC);
+            assert_eq!(fault.message(), SIZE_REFUSAL);
+        }
+
+        // 2. Finishing a refused encoder reports the same fault.
+        let s = General::start(Sink::new(Format::Cbor), Some(8));
+        let mut out = BytesTriple {
+            ptr: core::ptr::null_mut(),
+            offset: 99,
+            len: 99,
+        };
+        // SAFETY: `s` is transferred to `hew_ser_finish_bytes`; `out` is writable.
+        unsafe {
+            hew_ser_bytes(s, &raw const bytes);
+            assert_eq!(hew_ser_refused(s), 1);
+            let fault = Box::from_raw(hew_ser_finish_bytes(s, &raw mut out));
+            assert_eq!(fault.message(), SIZE_REFUSAL);
+        }
+        assert!(out.ptr.is_null());
+        assert_eq!(out.offset, 0);
+        assert_eq!(out.len, 0);
+
+        // 3. The walk counts a lower bound, so only the finished document shows
+        //    that this one is too long.
+        //    `{x: 7}` encodes to 3 bytes `[0xa1, 0x01, 0x07]`, while the lower
+        //    bound charges 2 bytes (record header + i64).
+        let s = General::start(Sink::new(Format::Cbor), Some(2));
+        let mut out = BytesTriple {
+            ptr: core::ptr::null_mut(),
+            offset: 77,
+            len: 77,
+        };
+        // SAFETY: `s` is transferred to `hew_ser_finish_bytes`; `out` is writable.
+        unsafe {
+            hew_ser_record_begin(s, &raw const POINT);
+            hew_ser_field(s, 0);
+            hew_ser_i64(s, 7);
+            hew_ser_record_end(s);
+            assert_eq!(hew_ser_refused(s), 0);
+            let fault = Box::from_raw(hew_ser_finish_bytes(s, &raw mut out));
+            assert_eq!(fault.message(), SIZE_REFUSAL);
+        }
+        assert!(out.ptr.is_null());
+        assert_eq!(out.offset, 0);
+        assert_eq!(out.len, 0);
     }
 }

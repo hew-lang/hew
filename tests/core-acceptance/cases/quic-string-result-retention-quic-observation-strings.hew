@@ -14,7 +14,7 @@ actor Client {
     var complete: i64;
 
     receive fn run(unused: i64) {
-        let endpoint = quic.new_client().expect("QUIC client endpoint");
+        let endpoint = quic.new_insecure_client().expect("QUIC client endpoint");
         let connection = endpoint.connect(address, "localhost").expect("QUIC connection");
         let stream = connection.open_stream().expect("open stream");
         require_ok(stream.send_string("client-probe"));

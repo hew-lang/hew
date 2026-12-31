@@ -229,14 +229,39 @@ impl<D: Read> Read for WholeInput<D> {
 /// block-padded file; anything else after a member must be another member.
 struct GzipMembers<'a> {
     member: GzDecoder<&'a [u8]>,
+    saw_member: bool,
+}
+
+impl<'a> GzipMembers<'a> {
+    fn new(slice: &'a [u8]) -> Self {
+        Self {
+            member: GzDecoder::new(slice),
+            saw_member: false,
+        }
+    }
 }
 
 impl Read for GzipMembers<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.saw_member && self.member.get_ref().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "empty gzip stream",
+            ));
+        }
         loop {
             let count = self.member.read(buf)?;
+            if self.member.header().is_some() {
+                self.saw_member = true;
+            }
             if count > 0 || buf.is_empty() {
                 return Ok(count);
+            }
+            if !self.saw_member {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "corrupt gzip stream missing header",
+                ));
             }
             let rest = *self.member.get_ref();
             if rest.iter().all(|&byte| byte == 0) {
@@ -330,9 +355,7 @@ unsafe fn hew_gzip_decompress_with_limit(
     unsafe {
         read_to_malloc(
             // The output limit covers the members' sum.
-            GzipMembers {
-                member: GzDecoder::new(slice),
-            },
+            GzipMembers::new(slice),
             out_len,
             max_output_len,
             ReadMode::Decompress,
@@ -1030,6 +1053,34 @@ mod tests {
             hew_compress_free(compressed);
             hew_compress_free(decompressed);
         }
+    }
+
+    #[test]
+    fn empty_input_decompress_returns_corrupt_input() {
+        let mut out_len: usize = 99;
+        // SAFETY: empty slice is valid for length 0.
+        let gzip_res = unsafe {
+            hew_gzip_decompress([].as_ptr(), 0, &raw mut out_len, DEFAULT_MAX_OUTPUT_LEN)
+        };
+        assert!(gzip_res.is_null(), "empty gzip input must fail");
+        assert_eq!(out_len, 0);
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_CORRUPT_INPUT);
+
+        let empty_triple = BytesTriple {
+            ptr: std::ptr::null_mut(),
+            offset: 0,
+            len: 0,
+        };
+        // SAFETY: empty_triple is a valid zero-length BytesTriple.
+        let triple_res = unsafe {
+            hew_gzip_decompress_hew(
+                &raw const empty_triple,
+                i64::try_from(DEFAULT_MAX_OUTPUT_LEN).unwrap(),
+            )
+        };
+        assert!(triple_res.ptr.is_null());
+        assert_eq!(triple_res.len, 0);
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_CORRUPT_INPUT);
     }
 
     #[test]

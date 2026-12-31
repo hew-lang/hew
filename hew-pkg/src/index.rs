@@ -186,9 +186,29 @@ impl From<std::io::Error> for IndexError {
 ///
 /// Dotted package names are valid path components and map directly to files.
 /// `"alice.router"` → `"alice.router"`.
+///
+/// # Panics
+///
+/// Panics if `package_name` is not a valid package name. Callers handling
+/// untrusted input should use [`checked_index_path`] or validate with
+/// `package_name::is_valid` first.
 #[must_use]
 pub fn index_path(package_name: &str) -> PathBuf {
-    PathBuf::from(package_name)
+    checked_index_path(package_name).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Validate `package_name` and return its index file path relative to the root.
+///
+/// # Errors
+///
+/// Returns [`IndexError::Parse`] if `package_name` is invalid or attempts path traversal.
+pub fn checked_index_path(package_name: &str) -> Result<PathBuf, IndexError> {
+    if !crate::package_name::is_valid(package_name) {
+        return Err(IndexError::Parse(crate::package_name::invalid_message(
+            package_name,
+        )));
+    }
+    Ok(PathBuf::from(package_name))
 }
 
 /// Return the package-level deprecation sidecar beside its index file.
@@ -196,9 +216,28 @@ pub fn index_path(package_name: &str) -> PathBuf {
 /// `Path::with_extension` cannot be used for dotted package names because it
 /// would turn `alice.router` into `alice.deprecated`, discarding the final
 /// namespace segment. The sidecar appends its suffix instead.
+///
+/// # Panics
+///
+/// Panics if `package_name` is not a valid package name. Callers handling
+/// untrusted input should use [`checked_deprecation_path`] first.
 #[must_use]
 pub fn deprecation_path(package_name: &str) -> PathBuf {
-    PathBuf::from(format!("{package_name}.deprecated"))
+    checked_deprecation_path(package_name).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Validate `package_name` and return its deprecation sidecar path.
+///
+/// # Errors
+///
+/// Returns [`IndexError::Parse`] if `package_name` is invalid or attempts path traversal.
+pub fn checked_deprecation_path(package_name: &str) -> Result<PathBuf, IndexError> {
+    if !crate::package_name::is_valid(package_name) {
+        return Err(IndexError::Parse(crate::package_name::invalid_message(
+            package_name,
+        )));
+    }
+    Ok(PathBuf::from(format!("{package_name}.deprecated")))
 }
 
 // ── Reading / writing ───────────────────────────────────────────────────────
@@ -208,13 +247,13 @@ pub fn deprecation_path(package_name: &str) -> PathBuf {
 /// # Errors
 ///
 /// Returns [`IndexError::Io`] if the file cannot be read, or
-/// [`IndexError::Parse`] if a JSON line is malformed.
+/// [`IndexError::Parse`] if the package name or a JSON line is malformed.
 pub fn read_index_entries(
     index_root: &Path,
     package_name: &str,
 ) -> Result<Vec<IndexEntry>, IndexError> {
     validate_index_root(index_root)?;
-    let path = index_root.join(index_path(package_name));
+    let path = index_root.join(checked_index_path(package_name)?);
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -273,7 +312,7 @@ pub fn parse_index_lines(content: &str) -> Result<Vec<IndexEntry>, IndexError> {
 pub fn append_index_entry(index_root: &Path, entry: &IndexEntry) -> Result<(), IndexError> {
     use std::io::Write as _;
 
-    let path = index_root.join(index_path(&entry.name));
+    let path = index_root.join(checked_index_path(&entry.name)?);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -380,6 +419,16 @@ mod tests {
     #[test]
     fn index_path_single_segment() {
         assert_eq!(index_path("mypackage"), PathBuf::from("mypackage"));
+    }
+
+    #[test]
+    fn checked_paths_reject_traversal() {
+        for bad in ["../../etc/passwd", "../evil", "a/b", "a\\b", "", ".hidden"] {
+            assert!(checked_index_path(bad).is_err(), "{bad}");
+            assert!(checked_deprecation_path(bad).is_err(), "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_index_entries(dir.path(), "../../etc/passwd").is_err());
     }
 
     #[test]

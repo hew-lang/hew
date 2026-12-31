@@ -956,6 +956,45 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   or not its newline has arrived. A longer line used to be accepted, and one
   that never ended was buffered without limit. Use `LengthPrefixed` or your
   own codec for longer records.
+- **`quic.new_client()` checks the server's certificate.** It verifies the
+  certificate against the bundled public authorities, where it used to accept
+  any. For a private authority, use `quic.new_client_with_ca(pem)`, and give the
+  server a certificate that this authority issued: a certificate marked as an
+  authority itself, as `openssl req -x509` makes by default, is refused as a
+  server's. For a local test server that made its own certificate with `quic.new_server`, use
+  `quic.new_insecure_client()`, which accepts any server.
+- **The HTTP client refuses a redirect from `https://` to `http://`.** The
+  request fails instead of sending its headers over a connection that anyone on
+  the path can read. Request the final address directly if a server you trust
+  still redirects this way.
+- **`std.crypto.password` refuses extreme costs.** `password.hash_custom`
+  returns `PasswordError.InvalidCost` for a cost above 100, and
+  `password.verify` fails for a stored hash that asks for more than 1 GiB of
+  memory, 100 iterations or 16 lanes. Lower the cost before upgrading if a
+  program uses more, and hash those passwords again.
+- **`ipnet.is_private()` and `ipnet.is_loopback()` cover more ranges.**
+  `is_private()` also returns `true` for IPv4 link-local (`169.254.0.0/16`),
+  this host (`0.0.0.0/8`), carrier-grade NAT (`100.64.0.0/10`), protocol
+  assignments (`192.0.0.0/24`) and benchmarking (`198.18.0.0/15`), and for IPv6
+  `::`, unique local (`fc00::/7`), link-local (`fe80::/10`), site-local
+  (`fec0::/10`) and local NAT64 (`64:ff9b:1::/48`). Both functions look at the
+  IPv4 address inside an IPv4-mapped, IPv4-compatible, NAT64 or 6to4 IPv6
+  address. To mean only RFC 1918, test its three ranges with
+  `ipnet.cidr_contains`.
+- **A log message stays text.** With JSON output, `key=value` words inside the
+  message used to become fields of their own; only the values passed as fields
+  do now, so pass `log.info_with("done", [log.field_int("id", id)])` instead of
+  writing `id=7` into the message. With text output, a line break or other
+  control character in a message prints as an escape such as `\n`, and a field
+  value that needs quotes keeps them: `user="John Doe"`. Spaces, `=`, quotes and
+  control characters in a field's key become `_`. Update searches and
+  dashboards that look for the old text.
+- **`std.text.template` nests blocks at most 64 deep.** A template with more
+  nested `{{if}}` and `{{range}}` blocks fails with
+  `TemplateError.MaxDepthExceeded`.
+- **An empty input is no longer a valid gzip stream.** Decompressing zero bytes
+  as `Format.Gzip` returns `CompressError.CorruptInput`; it returned empty bytes
+  before. Check for empty input first where it is expected.
 
 #### Command line and packages
 
@@ -1079,6 +1118,37 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   worker offers a job's profile. Once a worker connects, jobs pinned to
   unavailable workers share the backlog with movable jobs that have no
   matching profile. Retry with the same sequence.
+- **`hew pkg install` refuses a package without signatures.** A package from a
+  registry needs its publisher's signature and the registry's; a missing one
+  used to give a warning. For a registry that does not sign packages, pass
+  `--allow-unsigned` to `hew pkg install`, also with `--locked`, and to
+  `hew update` and `hew pkg publish`. `hew build` and `hew run` then use the packages
+  that were installed. The official registry's own signature is always needed.
+  An unsigned package that you accepted once stays in this computer's cache, so
+  `hew build` and installs with `--locked` or `--offline` take it from there in
+  other projects too.
+- **Package downloads from an HTTPS registry use HTTPS.** Hew refuses an
+  `http://` download address, or a redirect to one, except on the local machine.
+  Give a private registry an `https://` address in its index's `dl`.
+- **`hew pkg publish` reads its key only from a private file of its own.** It refuses
+  an `id_ed25519` that other accounts can read, or that is a symbolic link, and a
+  `credentials.toml` that is a symbolic link. Run `chmod 600` on the key, and put
+  the files themselves in Hew's directory. On Windows, Hew restricts the files
+  that an earlier version wrote the first time it reads them.
+- **`[native]` takes compiler flags from a known list.** `cflags`, `cxxflags` and
+  `asflags` accept `-std=`, `-O`, `-g`, `-W<name>`, `-D`, `-U`, `-I`, `-isystem`,
+  `-pthread`, `-m<feature>` and the `-f` flags that only change how the package's
+  own sources compile; [the manifest reference](docs/package-manifest.md) has the
+  list. A build stops at any other flag and names it. Name libraries in
+  `link-libs` and their directories in `lib-dirs` instead of passing linker flags.
+  A `pkg-config` entry is the name of an installed package, not the path of a
+  `.pc` file.
+- **A package archive holds only file names that every system can store.** An
+  install refuses an archive whose paths contain a backslash, a control
+  character or any of `:<>"|?*`, end in a dot or a space, differ only in case, or
+  use a name that Windows reserves, such as `aux.hew` or `com0`.
+  `hew pkg publish` refuses to make one. Rename the file and publish a new
+  version.
 
 ### Native, ABI and wire changes
 
@@ -1283,6 +1353,11 @@ bound`. Rebuild it with this release.
   longer include `supervisor_circuit_open`, `supervisor_circuit_half_open` and
   `supervisor_circuit_close`, which nothing could emit. Drop them from any
   `switch` over event types.
+- `hew_log_emit` and `hew_log_emit_ex` take the entry's fields as a last
+  argument, a managed string of `key=value` pairs or null.
+- `hew_ser_finish_bytes` returns a fault, or null, in place of nothing.
+- `hew_quic_new_client` verifies the server's certificate.
+  `hew_quic_new_insecure_client` accepts any.
 
 #### Rust crates using Hew's libraries
 

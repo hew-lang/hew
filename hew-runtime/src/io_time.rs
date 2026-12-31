@@ -63,13 +63,13 @@ mod platform {
     };
     use std::ffi::c_int;
     use std::io;
-    use std::os::fd::RawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
     /// Epoll set plus the eventfd that interrupts a wait.
     #[derive(Debug)]
     pub(crate) struct Poller {
-        epfd: RawFd,
-        wake: RawFd,
+        epfd: OwnedFd,
+        wake: OwnedFd,
     }
 
     fn check(rc: c_int) -> io::Result<c_int> {
@@ -110,19 +110,16 @@ mod platform {
 
     impl Poller {
         pub(crate) fn new() -> io::Result<Self> {
-            // SAFETY: no pointer arguments.
-            let epfd = check(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
-            // SAFETY: no pointer arguments.
-            let wake =
-                match check(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) }) {
-                    Ok(fd) => fd,
-                    Err(error) => {
-                        // SAFETY: closing the epoll fd this constructor created.
-                        unsafe { libc::close(epfd) };
-                        return Err(error);
-                    }
-                };
-            let poller = Self { epfd, wake };
+            // SAFETY: no pointer arguments; `check` ensures a non-negative owned fd.
+            let epfd =
+                unsafe { OwnedFd::from_raw_fd(check(libc::epoll_create1(libc::EPOLL_CLOEXEC))?) };
+            // SAFETY: no pointer arguments; `check` ensures a non-negative owned fd.
+            let wake = unsafe {
+                OwnedFd::from_raw_fd(check(libc::eventfd(
+                    0,
+                    libc::EFD_CLOEXEC | libc::EFD_NONBLOCK,
+                ))?)
+            };
             // The wake source stays level-triggered: a pending count keeps the
             // next wait from sleeping until the reactor drains it.
             let mut event = libc::epoll_event {
@@ -130,8 +127,16 @@ mod platform {
                 u64: WAKE_TOKEN,
             };
             // SAFETY: both fds are live and the event is a valid local.
-            check(unsafe { libc::epoll_ctl(epfd, libc::EPOLL_CTL_ADD, wake, &raw mut event) })?;
-            Ok(poller)
+            // If `epoll_ctl` fails, `epfd` and `wake` close automatically on drop.
+            check(unsafe {
+                libc::epoll_ctl(
+                    epfd.as_raw_fd(),
+                    libc::EPOLL_CTL_ADD,
+                    wake.as_raw_fd(),
+                    &raw mut event,
+                )
+            })?;
+            Ok(Self { epfd, wake })
         }
 
         /// Arm one readiness report for `fd`. `added` says whether `fd` is
@@ -153,14 +158,22 @@ mod platform {
                 libc::EPOLL_CTL_ADD
             };
             // SAFETY: fd is a live socket owned by the caller's slot.
-            check(unsafe { libc::epoll_ctl(self.epfd, op, fd, &raw mut event) }).map(|_| ())
+            check(unsafe { libc::epoll_ctl(self.epfd.as_raw_fd(), op, fd, &raw mut event) })
+                .map(|_| ())
         }
 
         /// Remove `fd` before its slot closes it. A later report for the old
         /// token is ignored because the slot no longer exists.
         pub(crate) fn remove(&self, fd: RawFd) {
             // SAFETY: fd is still open; failure only means it was never added.
-            unsafe { libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+            unsafe {
+                libc::epoll_ctl(
+                    self.epfd.as_raw_fd(),
+                    libc::EPOLL_CTL_DEL,
+                    fd,
+                    std::ptr::null_mut(),
+                )
+            };
         }
 
         /// Interrupt a wait. The count persists until drained, so a wake sent
@@ -168,7 +181,7 @@ mod platform {
         pub(crate) fn wake(&self) {
             let one: u64 = 1;
             // SAFETY: writes eight bytes from a local to the eventfd.
-            unsafe { libc::write(self.wake, (&raw const one).cast(), 8) };
+            unsafe { libc::write(self.wake.as_raw_fd(), (&raw const one).cast(), 8) };
         }
 
         /// Wait up to `timeout_ms` (negative: no limit) and append readiness
@@ -202,7 +215,7 @@ mod platform {
                 count = unsafe {
                     libc::syscall(
                         libc::SYS_epoll_pwait2,
-                        self.epfd,
+                        self.epfd.as_raw_fd(),
                         events.as_mut_ptr(),
                         MAX_EVENTS as c_int,
                         spec_ptr,
@@ -226,7 +239,7 @@ mod platform {
                 // SAFETY: buffer holds MAX_EVENTS entries.
                 count = check(unsafe {
                     libc::epoll_wait(
-                        self.epfd,
+                        self.epfd.as_raw_fd(),
                         events.as_mut_ptr(),
                         MAX_EVENTS as c_int,
                         timeout_ms,
@@ -237,7 +250,7 @@ mod platform {
                 if event.u64 == WAKE_TOKEN {
                     let mut drained: u64 = 0;
                     // SAFETY: reads eight bytes into a local; EAGAIN is benign.
-                    unsafe { libc::read(self.wake, (&raw mut drained).cast(), 8) };
+                    unsafe { libc::read(self.wake.as_raw_fd(), (&raw mut drained).cast(), 8) };
                     continue;
                 }
                 out.push(Event {
@@ -266,12 +279,12 @@ mod platform {
     };
     use std::ffi::c_int;
     use std::io;
-    use std::os::fd::RawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
     /// Kqueue plus a user event that interrupts a wait.
     #[derive(Debug)]
     pub(crate) struct Poller {
-        kq: RawFd,
+        kq: OwnedFd,
     }
 
     fn change(
@@ -298,7 +311,7 @@ mod platform {
             // SAFETY: changes is a valid slice; no event list is requested.
             let rc = unsafe {
                 libc::kevent(
-                    self.kq,
+                    self.kq.as_raw_fd(),
                     changes.as_ptr(),
                     changes.len() as c_int,
                     std::ptr::null_mut(),
@@ -319,9 +332,14 @@ mod platform {
             if kq < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: kq is the descriptor just created.
-            unsafe { libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC) };
+            // SAFETY: `kq` is the non-negative descriptor just created.
+            let kq = unsafe { OwnedFd::from_raw_fd(kq) };
+            // SAFETY: `kq` is a live owned descriptor.
+            if unsafe { libc::fcntl(kq.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
             let poller = Self { kq };
+            // If `apply` fails, `poller` (and its `kq`) closes automatically on drop.
             poller.apply(&[change(
                 0,
                 libc::EVFILT_USER,
@@ -395,7 +413,7 @@ mod platform {
             // SAFETY: the buffer holds MAX_EVENTS entries.
             let count = unsafe {
                 libc::kevent(
-                    self.kq,
+                    self.kq.as_raw_fd(),
                     std::ptr::null(),
                     0,
                     events.as_mut_ptr(),
@@ -952,6 +970,16 @@ mod platform {
                 }
             }
             Ok(())
+        }
+    }
+
+    impl Drop for Poller {
+        fn drop(&mut self) {
+            // SAFETY: `Poller` owns both handles for its lifetime.
+            unsafe {
+                CloseHandle(self.afd);
+                CloseHandle(self.iocp);
+            }
         }
     }
 }

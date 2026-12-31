@@ -135,7 +135,7 @@ fn scan(root: &Path, recursive: bool, include_markdown: bool, sources: &mut Sour
             if recursive || entry.depth() == 0 {
                 sources.entry(path.to_path_buf()).or_insert(None);
             }
-        } else if is_source(path, include_markdown) {
+        } else if entry.file_type().is_file() && is_source(path, include_markdown) {
             if let Some(stamp) = entry
                 .metadata()
                 .ok()
@@ -684,5 +684,25 @@ mod tests {
             changed(false, false, &["main.hew", "src/lib.hew"]),
             below(&["main.hew"])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sources_behind_symlinks_are_watched() {
+        let directory = tempfile::tempdir().unwrap();
+        let watched = directory.path().join("project");
+        let shared = directory.path().join("shared");
+        std::fs::create_dir_all(&watched).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(watched.join("main.hew"), "fn main() {}\n").unwrap();
+        std::fs::write(shared.join("shape.hew"), "fn area() {}\n").unwrap();
+        std::os::unix::fs::symlink(&shared, watched.join("linked_dir")).unwrap();
+        std::os::unix::fs::symlink(shared.join("shape.hew"), watched.join("linked.hew")).unwrap();
+
+        let mut sources = Sources::new();
+        scan(&watched, true, false, &mut sources);
+        assert!(sources.contains_key(&watched.join("main.hew")));
+        assert!(sources.contains_key(&watched.join("linked_dir/shape.hew")));
+        assert!(sources.contains_key(&watched.join("linked.hew")));
     }
 }

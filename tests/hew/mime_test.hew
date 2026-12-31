@@ -1,0 +1,24 @@
+//! Tests for std.net.mime — case-insensitive extension lookup and path-separator boundaries.
+
+import std.net.mime;
+
+#[test]
+fn test_from_ext_is_case_insensitive() {
+    assert(mime.from_ext("html") == "text/html");
+    assert(mime.from_ext("HTML") == "text/html");
+    assert(mime.from_ext("Html") == "text/html");
+    assert(mime.from_ext("JPG") == "image/jpeg");
+    assert(mime.from_ext("Json") == "application/json");
+    assert(mime.from_ext("WASM") == "application/wasm");
+    assert(mime.from_ext("UNKNOWN") == "application/octet-stream");
+}
+
+#[test]
+fn test_from_path_stops_at_directory_separators() {
+    assert(mime.from_path("dir.html/readme") == "application/octet-stream");
+    assert(mime.from_path("dir.json\\readme") == "application/octet-stream");
+    assert(mime.from_path("a.txt/b.css/file") == "application/octet-stream");
+    assert(mime.from_path("v1.0/photo.PNG") == "image/png");
+    assert(mime.from_path("a.b\\c.d\\style.CSS") == "text/css");
+    assert(mime.from_path("archive.tar.GZ") == "application/gzip");
+}

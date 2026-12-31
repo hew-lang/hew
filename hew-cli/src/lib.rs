@@ -509,17 +509,19 @@ pub(crate) fn session_target(target: &target::TargetSpec) -> hew_compile::Sessio
     hew_compile::SessionTarget::for_codegen(hir_arch, target.linker_triple())
 }
 
-/// `true` when `input` is a compiler-owned, import-only stdlib substrate in a
-/// Hew source checkout. Recognized by canonical path shape plus an enclosing
-/// checkout root, so lookalike external paths cannot skip deep gates.
-fn is_embedded_stdlib_substrate(input: &str, source: &str) -> bool {
-    let Ok(path) = std::path::Path::new(input).canonicalize() else {
+/// `true` when `input` is a compiler-owned, import-only stdlib substrate under
+/// one of the active `std_roots`. Comparing canonical paths against the active
+/// standard-library roots prevents lookalike external files (such as an
+/// unrelated `.../std/builtins.hew`) from skipping deep verification gates.
+fn is_embedded_stdlib_substrate(input: &str, source: &str, std_roots: &[PathBuf]) -> bool {
+    let Ok(path) = Path::new(input).canonicalize() else {
         return false;
     };
-    if !path.ends_with(source) {
-        return false;
-    }
-    hew_types::module_registry::find_enclosing_hew_root(&path).is_some()
+    std_roots.iter().any(|root| {
+        root.join(source)
+            .canonicalize()
+            .is_ok_and(|canonical| canonical == path)
+    })
 }
 
 enum CheckOutcome {
@@ -569,8 +571,9 @@ fn collect_check_deep_gates(
     // imports are consumed by later user programs. Their type-check above is
     // authoritative, so do not lower their imported implementation bodies as
     // though they belonged to a standalone executable.
-    if is_embedded_stdlib_substrate(input, "std/builtins.hew")
-        || is_embedded_stdlib_substrate(input, "std/prelude.hew")
+    let std_roots = state.typecheck_result.module_registry.std_roots();
+    if is_embedded_stdlib_substrate(input, "std/builtins.hew", std_roots)
+        || is_embedded_stdlib_substrate(input, "std/prelude.hew", std_roots)
     {
         return Ok(None);
     }
@@ -3139,7 +3142,7 @@ fn cmd_fmt(a: &args::FmtArgs) {
                         needs_formatting = true;
                     }
                 } else if formatted != source {
-                    if let Err(e) = std::fs::write(path, &formatted) {
+                    if let Err(e) = replace_file(path, &formatted) {
                         status = status.max(failure::report(&Failure::new(
                             Kind::File,
                             format!("cannot write {file}: {e}"),
@@ -3611,17 +3614,30 @@ mod embedded_stdlib_tests {
             .parent()
             .expect("hew-cli is in the workspace root")
             .to_path_buf();
+        let std_roots = [root.clone()];
         assert!(is_embedded_stdlib_substrate(
             &root.join("std/builtins.hew").display().to_string(),
-            "std/builtins.hew"
+            "std/builtins.hew",
+            &std_roots
         ));
         assert!(is_embedded_stdlib_substrate(
             &root.join("std/prelude.hew").display().to_string(),
-            "std/prelude.hew"
+            "std/prelude.hew",
+            &std_roots
         ));
         assert!(!is_embedded_stdlib_substrate(
             &root.join("std/prelude.hew").display().to_string(),
-            "std/builtins.hew"
+            "std/builtins.hew",
+            &std_roots
+        ));
+        let elsewhere = tempfile::tempdir().expect("create temp directory");
+        std::fs::create_dir(elsewhere.path().join("std")).expect("create std directory");
+        let lookalike = elsewhere.path().join("std/builtins.hew");
+        std::fs::write(&lookalike, "fn main() {}\n").expect("write builtins.hew");
+        assert!(!is_embedded_stdlib_substrate(
+            &lookalike.display().to_string(),
+            "std/builtins.hew",
+            &std_roots
         ));
     }
 }
@@ -3731,5 +3747,37 @@ mod intermediate_dir_tests {
         drop(first);
         assert!(!first_path.exists());
         assert!(second.path().is_dir());
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    #[test]
+    fn replace_file_rewrites_atomically_and_preserves_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.hew");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+
+        super::replace_file(&file, "fn main() {\n    println(1);\n}\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "fn main() {\n    println(1);\n}\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640);
+        }
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
     }
 }

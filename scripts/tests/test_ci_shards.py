@@ -74,6 +74,17 @@ class Shards(unittest.TestCase):
                     self.invoke(group, str(index), source, *size)
                 self.assertIn(f"invalid {group} shard", failure.exception.stderr)
 
+    def test_a_runner_with_other_gates_still_gets_a_case(self):
+        self.weights.write_text(
+            json.dumps({"acceptance total": 100, "acceptance 0": 500, "kind run": 2})
+        )
+        rows = self.root / "rows"
+        rows.write_text("".join(f"ROW c{i} profile=O0\n" for i in range(9)))
+        for index in range(3):
+            self.assertTrue(
+                self.invoke("acceptance", str(index), rows, "--shards", "3")
+            )
+
     def test_the_runner_count_follows_the_measured_work(self):
         self.weights.write_text(json.dumps({"slow": 4000, "slower": 12000}))
         matched = {"ignored": False, "filter-match": {"status": "matches"}}
@@ -94,6 +105,26 @@ class Shards(unittest.TestCase):
             self.assertEqual(
                 json.loads(self.invoke("nextest-shards", inventory)), expected
             )
+
+    def test_files_of_the_cli_suite_stay_whole(self):
+        self.weights.write_text(json.dumps({"hew-cli::suite a::": 900}))
+        matched = {"ignored": False, "filter-match": {"status": "matches"}}
+        tests = {name: matched for name in ("a::x", "a::nested::y", "ab::x")}
+        inventory = self.root / "inventory"
+        inventory.write_text(
+            json.dumps({"rust-suites": {"hew-cli::suite": {"testcases": tests}}})
+        )
+        filters = [
+            self.invoke("nextest", str(shard), inventory, "--shards", "2")
+            for shard in (1, 2)
+        ]
+        self.assertCountEqual(
+            filters,
+            [
+                "(binary_id(=hew-cli::suite) & (test(/^a::/)))",
+                "(binary_id(=hew-cli::suite) & (test(/^ab::/)))",
+            ],
+        )
 
     def test_part_of_a_binary_costs_that_part(self):
         self.weights.write_text(json.dumps({"slow": 12000}))

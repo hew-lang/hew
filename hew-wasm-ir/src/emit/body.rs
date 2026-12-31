@@ -1,5 +1,5 @@
-//! Every edge assigns its phi operands in parallel and jumps back to a
-//! br_table dispatcher. No dominance or reducibility assumption is needed.
+//! Emit structured wasm from the control plan and transfer phis in parallel.
+use super::control::{Control, Step};
 use super::*;
 use w::BlockType::Empty;
 use I::*;
@@ -7,6 +7,7 @@ use I::*;
 pub(super) struct FunctionBody<'a> {
     pub plan: &'a ModulePlan<'a>,
     pub function: w::Function,
+    control: Control,
     pc: u32,
     pub base: u32,
     frame: u32,
@@ -20,6 +21,110 @@ pub(super) struct FunctionBody<'a> {
     edges: HashMap<(Id, Id), Vec<(Id, Id)>>,
 }
 impl ModulePlan<'_> {
+    // An alloca is a mutable wasm local only when every use accesses the
+    // exact scalar type. Any derived address, alias or partial write vetoes
+    // promotion. In a coroutine also require a store in the same block before
+    // each load, proving the old contents dead on every re-entry.
+    fn plan_locals(&mut self, s: &Symbol, control: &Control, coroutine: bool) {
+        let ir = self.ir;
+        for &b in &s.blocks {
+            for &v in &ir.blocks[b].inst {
+                if let Op::Alloca(t) = ir.nodes[v].op {
+                    self.slots[v].promoted = self.lanes[t].len() == 1
+                        && matches!(
+                            ir.types[t].shape,
+                            Shape::Int(_) | Shape::Float(_) | Shape::Ptr
+                        );
+                }
+            }
+        }
+        for &b in &s.blocks {
+            for &v in &ir.blocks[b].inst {
+                let n = &ir.nodes[v];
+                let unused = self.slots[v].uses == 0;
+                for (i, &x) in n.args.iter().enumerate() {
+                    let value = &ir.nodes[x];
+                    let slot = &mut self.slots[x];
+                    if let Op::Alloca(t) = value.op {
+                        if !slot.promoted {
+                            continue;
+                        }
+                        let write = match n.op {
+                            Op::Store if i == 0 && ir.nodes[n.args[1]].ty == t => true,
+                            // The memcpy result aliases the destination.
+                            Op::Copy
+                                if i == 0
+                                    && unused
+                                    && matches!(ir.nodes[n.args[2]].op, Op::Bits(bytes) if bytes == u128::from(ir.types[t].size))
+                                    && self.lanes[t][0].bits >= 8 =>
+                            {
+                                true
+                            }
+                            Op::Load if i == 0 && n.ty == t => false,
+                            _ => {
+                                slot.promoted = false;
+                                continue;
+                            }
+                        };
+                        // Allocas have no function index. Use it here as a
+                        // one-based block number for the last direct store.
+                        if write {
+                            slot.index = b as u32 + 1;
+                        } else if coroutine && slot.index != b as u32 + 1 {
+                            slot.promoted = false;
+                        }
+                    } else if coroutine && slot.cross {
+                        if let Some(def) = value.block {
+                            let read = if let Op::Phi(pred) = &n.op {
+                                pred[i]
+                            } else {
+                                b
+                            };
+                            slot.live_across_suspend |= control.segment[ir.blocks[def].index]
+                                != control.segment[ir.blocks[read].index];
+                        }
+                    }
+                }
+            }
+        }
+        // Only fold an adjacent, single-use result when its consumer reads
+        // that operand first and exactly once. No instruction is reordered.
+        for &b in &s.blocks {
+            let inst = &ir.blocks[b].inst;
+            for (&v, &next) in inst.iter().zip(inst.iter().skip(1)) {
+                let n = &ir.nodes[v];
+                let consumer = &ir.nodes[next];
+                if self.slots[v].cross
+                    || self.slots[v].uses != 1
+                    || self.lanes[n.ty].len() != 1
+                    || matches!(n.op, Op::Phi(_) | Op::Alloca(_))
+                    || ir.intrinsic(v) == Some("llvm.coro.begin")
+                {
+                    continue;
+                }
+                let first = match consumer.op {
+                    Op::Cond(..) | Op::Return | Op::Gep(..) => true,
+                    Op::ICmp(_)
+                    | Op::Binary(_)
+                    | Op::Unary(
+                        Unary::Cast(_)
+                        | Unary::ToFloat(_)
+                        | Unary::FNeg
+                        | Unary::Not
+                        | Unary::BitCast,
+                    ) => !matches!(ir.types[consumer.ty].shape, Shape::Int(128)),
+                    Op::Load => self.lanes[consumer.ty].len() == 1,
+                    Op::Store if self.slots[consumer.args[0]].promoted => {
+                        self.slots[v].stacked = consumer.args[1] == v;
+                        continue;
+                    }
+                    _ => false,
+                };
+                self.slots[v].stacked = first && consumer.args.first() == Some(&v);
+            }
+        }
+    }
+
     pub(super) fn body(
         &mut self,
         id: Id,
@@ -28,6 +133,8 @@ impl ModulePlan<'_> {
     ) -> EmitResult<()> {
         let ir = self.ir;
         let s = ir.symbol(id);
+        let control = Control::new(ir, &s.blocks)?;
+        self.plan_locals(s, &control, callback_base.is_some());
         let index = self.slots[id].index;
         let args = ir.sig(ir.nodes[id].ty)?.0;
         let frame = args.len() as u32;
@@ -65,8 +172,6 @@ impl ModulePlan<'_> {
             _ => unreachable!(),
         };
         let mut locals = vec![I32, I32, I32, I32, I32, I64, I64, I64];
-        // An address can escape through a derived pointer or an out-parameter.
-        // Keep coroutine storage in the frame, including allocas after coro.begin.
         // Reserve a shadow-stack marker for each segment that reads stacksave.
         let mut stack = if callback_base.is_some()
             && s.blocks
@@ -106,6 +211,7 @@ impl ModulePlan<'_> {
                     && !slot.cross
                     && value.block.is_some()
                     && !matches!(value.op, Op::Alloca(_))
+                    && !slot.stacked
                     && fields.len() == 1
                 {
                     free[class(fields[0].kind)].push(slot.local);
@@ -113,6 +219,11 @@ impl ModulePlan<'_> {
             }
             let slot = &mut self.slots[v];
             if let Op::Alloca(t) = n.op {
+                if slot.promoted {
+                    slot.local = params + locals.len() as u32;
+                    locals.push(self.lanes[t][0].kind);
+                    continue;
+                }
                 let l = &ir.types[t];
                 let heap = callback_base.is_some();
                 slot.offset = reserve(
@@ -127,6 +238,9 @@ impl ModulePlan<'_> {
                     edges.entry((b, n.block.unwrap())).or_default().push((v, a));
                 }
             }
+            if slot.stacked {
+                continue;
+            }
             if !matches!(n.op, Op::Param) {
                 let fields = &self.lanes[n.ty];
                 slot.local = if !slot.cross && fields.len() == 1 {
@@ -140,10 +254,10 @@ impl ModulePlan<'_> {
                     first
                 }
             }
-            // Block-local SSA temporaries cannot survive a suspend. Preserve all
-            // other values conservatively, including the invocation parameters.
+            // Preserve invocation parameters and any SSA value whose uses
+            // might be reached through a different coroutine invocation.
             if callback_base.is_some()
-                && (slot.cross || matches!(n.op, Op::Param))
+                && (slot.live_across_suspend || matches!(n.op, Op::Param))
                 && ir.intrinsic(v) != Some("llvm.coro.begin")
             {
                 let l = &ir.types[n.ty];
@@ -161,6 +275,7 @@ impl ModulePlan<'_> {
         }
         let mut b = FunctionBody {
             plan: self,
+            control,
             function: w::Function::new_with_locals_types(locals),
             pc,
             base,
@@ -218,17 +333,40 @@ impl ModulePlan<'_> {
             }
             b.ins(End);
         }
-        let count = s.blocks.len() as u32;
-        b.ins(Loop(Empty));
-        for _ in &s.blocks {
-            b.ins(Block(Empty))
-        }
-        b.seq([
-            LocalGet(pc),
-            BrTable(Cow::Owned((0..count).collect()), count - 1),
-        ]);
-        for (i, &block) in s.blocks.iter().enumerate() {
-            b.ins(End);
+        for step in std::mem::take(&mut b.control.steps) {
+            let (block, depth) = match step {
+                Step::Open {
+                    repeat,
+                    reset,
+                    blocks,
+                    table,
+                } => {
+                    if reset {
+                        b.seq([I32Const(0), LocalSet(pc)])
+                    }
+                    if repeat {
+                        b.ins(Loop(Empty))
+                    }
+                    for _ in 0..blocks {
+                        b.ins(Block(Empty))
+                    }
+                    match table.as_slice() {
+                        [] => {}
+                        // Skip disconnected blocks ordered before the entry.
+                        [entry] => b.ins(Br(*entry)),
+                        _ => {
+                            let entry = table[0];
+                            b.seq([LocalGet(pc), BrTable(Cow::Owned(table), entry)]);
+                        }
+                    }
+                    continue;
+                }
+                Step::End => {
+                    b.ins(End);
+                    continue;
+                }
+                Step::Body(block, depth) => (block, depth),
+            };
             let inst = &ir.blocks[block].inst;
             let mut terminated = false;
             for (k, &v) in inst.iter().enumerate() {
@@ -240,7 +378,7 @@ impl ModulePlan<'_> {
                     if k + 2 != inst.len() {
                         return Err("unsupported coro.suspend continuation".into());
                     }
-                    b.suspend(v, sw, count - i as u32 - 1)?;
+                    b.suspend(v, sw, depth)?;
                     terminated = true;
                     break;
                 }
@@ -251,14 +389,14 @@ impl ModulePlan<'_> {
                     n.op,
                     Op::Return | Op::Unreachable | Op::Br(_) | Op::Cond(..) | Op::Switch(..)
                 );
-                b.instruction(v, n, block, count - i as u32 - 1)
+                b.instruction(v, n, block, depth)
                     .inspect_err(|_| self.context.site.set(n.site))?;
             }
             if !terminated {
-                return Err(format!("unterminated block {i}"));
+                return Err(format!("unterminated block {block}"));
             }
         }
-        b.seq([End, Unreachable, End]);
+        b.seq([Unreachable, End]);
         code.function(&b.function);
         if callback_base.is_some() {
             for offset in [8, 12] {
@@ -310,6 +448,9 @@ impl FunctionBody<'_> {
     pub(super) fn get_range(&mut self, v: Id, start: u32, len: u32) -> EmitResult<()> {
         let p = self.plan;
         let n = &p.ir.nodes[v];
+        if p.slots[v].stacked {
+            return Ok(());
+        }
         let end = start.saturating_add(len);
         match &n.op {
             Op::Address(s) => self.seq([
@@ -322,6 +463,9 @@ impl FunctionBody<'_> {
                 I32Add,
             ]),
             Op::Alloca(_) => {
+                if p.slots[v].promoted {
+                    return Err("address of promoted alloca".into());
+                }
                 let base = if self.callback_base.is_some() {
                     self.frame
                 } else {
@@ -391,11 +535,18 @@ impl FunctionBody<'_> {
     fn set(&mut self, v: Id) {
         let p = self.plan;
         let n = &p.ir.nodes[v];
+        // Comparisons already yield 0 or 1, including the overflow test.
+        // Extracted fields retain the producer's normalized bit pattern.
         for (i, l) in p.lanes[n.ty].iter().enumerate().rev() {
-            if l.bits < 32 {
+            if l.bits < 32
+                && !matches!(n.op, Op::ICmp(_) | Op::FCmp(_) | Op::Extract(_))
+                && !(matches!(n.op, Op::Load) && l.bits >= 8)
+            {
                 self.seq([I32Const((1 << l.bits) - 1), I32And])
             }
-            self.ins(LocalSet(p.slots[v].local + i as u32))
+            if !p.slots[v].stacked {
+                self.ins(LocalSet(p.slots[v].local + i as u32))
+            }
         }
         if p.slots[v].spill.is_some() && n.block != Some(self.entry) {
             self.ins(LocalGet(self.frame));
@@ -404,7 +555,7 @@ impl FunctionBody<'_> {
             self.ins(End)
         }
     }
-    fn edge(&mut self, b: Id, d: Id, depth: u32) -> EmitResult<()> {
+    fn transfer(&mut self, b: Id, d: Id) -> EmitResult<()> {
         if let Some(moves) = self.edges.get(&(b, d)).cloned() {
             for &(_, a) in &moves {
                 self.get(a)?
@@ -413,11 +564,39 @@ impl FunctionBody<'_> {
                 self.set(v)
             }
         }
-        self.seq([
-            I32Const(self.plan.ir.blocks[d].index as i32),
-            LocalSet(self.pc),
-            Br(depth),
-        ]);
+        Ok(())
+    }
+    fn edge(&mut self, b: Id, d: Id, depth: u32) -> EmitResult<()> {
+        self.transfer(b, d)?;
+        let blocks = &self.plan.ir.blocks;
+        let (b, d) = (blocks[b].index, blocks[d].index);
+        if !self.control.next(b, d) {
+            let (relative, case) = self.control.branch(b, d, depth)?;
+            if let Some(pc) = case {
+                self.seq([I32Const(pc as i32), LocalSet(self.pc)])
+            }
+            self.ins(Br(relative));
+        }
+        Ok(())
+    }
+
+    // A direct conditional branch consumes its condition on the stack. An
+    // edge with phi copies or a dispatch index needs its own instruction arm.
+    fn conditional(&mut self, b: Id, d: Id, depth: u32) -> EmitResult<()> {
+        let blocks = &self.plan.ir.blocks;
+        let (relative, case) = self
+            .control
+            .branch(blocks[b].index, blocks[d].index, depth)?;
+        if case.is_none() && !self.edges.contains_key(&(b, d)) {
+            self.ins(BrIf(relative));
+        } else {
+            self.ins(If(Empty));
+            self.transfer(b, d)?;
+            if let Some(pc) = case {
+                self.seq([I32Const(pc as i32), LocalSet(self.pc)])
+            }
+            self.seq([Br(relative + 1), End]);
+        }
         Ok(())
     }
     fn restore(&mut self) {
@@ -450,7 +629,7 @@ impl FunctionBody<'_> {
             }
             self.seq([
                 LocalGet(frame),
-                I32Const(ir.blocks[dest].index as i32),
+                I32Const(self.control.resume(ir.blocks[dest].index) as i32),
                 I32Store(mem(off)),
             ]);
         }
@@ -493,6 +672,19 @@ impl FunctionBody<'_> {
         let lanes = &p.lanes[n.ty];
         match &n.op {
             Op::Phi(_) | Op::Alloca(_) => return Ok(()),
+            Op::Load if p.slots[a[0]].promoted => self.ins(LocalGet(p.slots[a[0]].local)),
+            Op::Store if p.slots[a[0]].promoted => {
+                self.get(a[1])?;
+                self.ins(LocalSet(p.slots[a[0]].local));
+            }
+            Op::Copy if p.slots[a[0]].promoted => {
+                let Op::Alloca(t) = ir.nodes[a[0]].op else {
+                    unreachable!()
+                };
+                self.get(a[1])?;
+                self.seq([p.lanes[t][0].load(0), LocalSet(p.slots[a[0]].local)]);
+                return Ok(());
+            }
             Op::Load => {
                 for l in lanes {
                     self.get(a[0])?;
@@ -571,9 +763,12 @@ impl FunctionBody<'_> {
             Op::Br(d) => return self.edge(b, *d, depth),
             Op::Cond(y, z) => {
                 self.get(a[0])?;
-                self.ins(If(Empty));
-                self.edge(b, *y, depth + 1)?;
-                self.ins(End);
+                if self.control.next(ir.blocks[b].index, ir.blocks[*y].index) {
+                    self.ins(I32Eqz);
+                    self.conditional(b, *z, depth)?;
+                    return self.edge(b, *y, depth);
+                }
+                self.conditional(b, *y, depth)?;
                 return self.edge(b, *z, depth);
             }
             Op::Switch(d, arms) => {
@@ -584,9 +779,7 @@ impl FunctionBody<'_> {
                         1..=32 => self.seq([I32Const(x as i32), I32Eq]),
                         _ => return Err("unsupported switch width".into()),
                     }
-                    self.ins(If(Empty));
-                    self.edge(b, d, depth + 1)?;
-                    self.ins(End)
+                    self.conditional(b, d, depth)?
                 }
                 return self.edge(b, *d, depth);
             }

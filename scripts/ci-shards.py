@@ -23,6 +23,7 @@ from statistics import median
 WEIGHTS = Path(__file__).with_name("ci-shards.json")
 WASI = "hew-cli::wasi_run_e2e"
 LSP = "hew-cli::lsp_protocol"
+SUITE = "hew-cli::suite"
 # Each nextest runner spends about three minutes on setup.
 SHARD_SECONDS = 300
 MAX_SHARDS = 8
@@ -30,10 +31,13 @@ PASS = re.compile(r"PASS\s+\[\s*([\d.]+)s\] \( *\d+/\d+\) (\S+) (.+)")
 
 
 def unit(binary, test):
-    # The two large independent workloads can fan out. Other binaries
-    # stay together, in particular those sharing compiled fixtures.
+    # The two large independent workloads can fan out. Other binaries, and
+    # the files of the hew-cli suite, stay together: some share compiled
+    # fixtures.
     if binary in (WASI, LSP):
         return f"{binary} {test}"
+    if binary == SUITE:
+        return f"{binary} {test.partition('::')[0]}::"
     return binary
 
 
@@ -126,8 +130,13 @@ def refresh(files, timings):
 def balance(costs, loads, category=lambda _: 0):
     """Longest processing time first, with stable ties on case ID and shard."""
     assignments = {}
-    for key in sorted(costs, key=lambda k: (category(k), -costs[k], k)):
-        index = min(range(len(loads)), key=loads.__getitem__)
+    idle = set(range(len(loads)))
+    for done, key in enumerate(sorted(costs, key=lambda k: (category(k), -costs[k], k))):
+        # An empty selection would run everything, so the last units go to the
+        # runners that other gates have kept from getting one.
+        runners = idle if len(costs) - done <= len(idle) else range(len(loads))
+        index = min(sorted(runners), key=loads.__getitem__)
+        idle.discard(index)
         loads[index] += costs[key]
         assignments[key] = index
     print(
@@ -180,7 +189,9 @@ def filterset(assignment, shard):
         if index != shard:
             continue
         binary, _, test = key.partition(" ")
-        if test:
+        if test.endswith("::"):
+            by_binary[binary].append(f"test(/^{test}/)")
+        elif test:
             by_binary[binary].append(f"test(={test})")
         else:
             terms.append(f"binary_id(={binary})")

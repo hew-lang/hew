@@ -6,7 +6,7 @@
 // sides of the wire by construction — there is no second file to drift out of
 // sync.
 //
-// Driven by the Rust harness in hew-cli/tests/distributed_two_process_e2e.rs.
+// Driven by the Rust harness in hew-cli/tests/suite/distributed_two_process_e2e.rs.
 // Configuration is read from the environment so new scenarios can be added by
 // the harness without changing the program's command-line shape:
 //

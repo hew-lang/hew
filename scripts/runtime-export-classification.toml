@@ -173,6 +173,7 @@ non-declarable-stdlib = [
   "hew_async_ws_take_send",
   "hew_encrypt_seal",
   "hew_peer_session_close",
+  "hew_publication_close",
   "hew_quic_stream_recv_timeout",
   "hew_quic_stream_send_timeout",
   "hew_random_bytes",
@@ -184,7 +185,6 @@ non-declarable-stdlib = [
   "hew_regex_group_text",
   "hew_regex_match",
   "hew_service_export_close",
-  "hew_publication_close",
 ]
 
 # jit: stable — handle-oriented/user-visible runtime surface that JIT
@@ -209,8 +209,8 @@ stable = [
   "hew_bytes_drop",
   "hew_bytes_eq",
   "hew_bytes_find_byte_in",
-  "hew_bytes_hash",
   "hew_bytes_from_str",
+  "hew_bytes_hash",
   "hew_bytes_index",
   "hew_bytes_new",
   "hew_bytes_pop",
@@ -382,11 +382,11 @@ stable = [
   "hew_node_enable_unix",
   "hew_node_snapshot_count",
   "hew_node_snapshot_current",
+  "hew_node_snapshot_filter_count",
+  "hew_node_snapshot_filter_event",
   "hew_node_snapshot_free",
   "hew_node_snapshot_local",
   "hew_node_snapshot_member",
-  "hew_node_snapshot_filter_count",
-  "hew_node_snapshot_filter_event",
   "hew_node_snapshot_registration",
   "hew_node_snapshot_valid",
   "hew_node_start",
@@ -433,6 +433,9 @@ stable = [
   "hew_rc_set",
   "hew_rc_strong_count",
   "hew_rc_weak_count",
+  "hew_render_walk",
+  "hew_render_walk_member",
+  "hew_render_walk_text",
   "hew_reply_channel_cancel",
   "hew_reply_channel_free",
   "hew_reply_channel_new",
@@ -555,9 +558,6 @@ stable = [
   "hew_u64_to_string",
   "hew_u8_to_string",
   "hew_uint_to_string",
-  "hew_render_walk",
-  "hew_render_walk_member",
-  "hew_render_walk_text",
   "hew_value_walk",
   "hew_value_walk_enter",
   "hew_variant_free_walk",
@@ -622,6 +622,16 @@ stable-stdlib = [
   "hew_compress_last_error_kind",
   "hew_compress_last_error_limit",
   "hew_constant_time_eq_hew",
+  "hew_data_array_len",
+  "hew_data_clone",
+  "hew_data_eq",
+  "hew_data_free",
+  "hew_data_get_bool",
+  "hew_data_get_float",
+  "hew_data_get_int",
+  "hew_data_get_u64",
+  "hew_data_int_status",
+  "hew_data_type",
   "hew_dns_last_errno",
   "hew_dns_last_error",
   "hew_dns_last_error_kind",
@@ -659,17 +669,6 @@ stable-stdlib = [
   "hew_http_server_port",
   "hew_http_server_set_request_timeout_ms",
   "hew_http_server_stop_accepting",
-  "hew_json_array_len",
-  "hew_json_clone",
-  "hew_json_eq",
-  "hew_json_free",
-  "hew_json_get_bool",
-  "hew_json_get_float",
-  "hew_json_get_int",
-  "hew_json_get_u64",
-  "hew_json_int_status",
-  "hew_json_type",
-  "hew_json_unrepresentable_int_count",
   "hew_jwt_decode_hew",
   "hew_jwt_decode_insecure",
   "hew_jwt_decode_with_policy_hew",
@@ -779,14 +778,6 @@ stable-stdlib = [
   "hew_tls_last_error_kind",
   "hew_tls_read_result",
   "hew_tls_write_result",
-  "hew_toml_array_len",
-  "hew_toml_clone",
-  "hew_toml_eq",
-  "hew_toml_free",
-  "hew_toml_get_bool",
-  "hew_toml_get_float",
-  "hew_toml_get_int",
-  "hew_toml_type",
   "hew_url_fragment",
   "hew_url_free",
   "hew_url_host",
@@ -825,17 +816,6 @@ stable-stdlib = [
   "hew_xml_last_error",
   "hew_xml_parse",
   "hew_xml_to_string",
-  "hew_yaml_array_len",
-  "hew_yaml_clone",
-  "hew_yaml_eq",
-  "hew_yaml_free",
-  "hew_yaml_get_bool",
-  "hew_yaml_get_float",
-  "hew_yaml_get_int",
-  "hew_yaml_get_u64",
-  "hew_yaml_int_status",
-  "hew_yaml_type",
-  "hew_yaml_unrepresentable_int_count",
 ]
 
 # jit: non-declarable — symbols the Hew compiler emits into generated IR for
@@ -855,9 +835,6 @@ non-declarable = [
   "hew_actor_call_take",
   "hew_actor_construct_native",
   "hew_actor_coro_bind_stream",
-  "hew_actor_stream_poll_release",
-  "hew_actor_stream_request",
-  "hew_actor_stream_result",
   "hew_actor_coro_finish",
   "hew_actor_coro_state_new",
   "hew_actor_dispatch_set_fault",
@@ -888,6 +865,9 @@ non-declarable = [
   "hew_actor_send_wait_new_inline",
   "hew_actor_send_wait_poll",
   "hew_actor_stop_native",
+  "hew_actor_stream_poll_release",
+  "hew_actor_stream_request",
+  "hew_actor_stream_result",
   "hew_actor_submit_init_in_place",
   "hew_actor_submit_init_inline",
   "hew_actor_submit_native",
@@ -973,13 +953,10 @@ non-declarable = [
   "hew_bytes_push_checked",
   "hew_bytes_push_owned",
   "hew_bytes_set_checked",
-  "hew_call_trace",
-  "hew_meta_register",
-  "hew_meta_get",
-  "hew_meta_set",
   "hew_call_caller",
   "hew_call_refusal_log",
   "hew_call_set_stage",
+  "hew_call_trace",
   "hew_callable_clone",
   "hew_callable_drop",
   "hew_callable_env_alloc",
@@ -1042,7 +1019,6 @@ non-declarable = [
   "hew_coro_sleep_until_new",
   "hew_coro_state_cancel_code",
   "hew_coro_state_cleanup_child",
-  "hew_coro_state_tail_cleanup_child",
   "hew_coro_state_enter_token",
   "hew_coro_state_finish",
   "hew_coro_state_free",
@@ -1056,9 +1032,29 @@ non-declarable = [
   "hew_coro_state_sender",
   "hew_coro_state_set_cleanup_fault",
   "hew_coro_state_status",
+  "hew_coro_state_tail_cleanup_child",
   "hew_coro_state_token",
   "hew_coro_state_waker",
   "hew_coverage_hit",
+  "hew_data_array_get_checked",
+  "hew_data_array_new_checked",
+  "hew_data_array_push_checked",
+  "hew_data_clone_checked",
+  "hew_data_free_managed",
+  "hew_data_from_bool_checked",
+  "hew_data_from_float_checked",
+  "hew_data_from_int_checked",
+  "hew_data_from_null_checked",
+  "hew_data_from_string_checked",
+  "hew_data_from_u64_checked",
+  "hew_data_get_field_checked",
+  "hew_data_get_string_checked",
+  "hew_data_last_error_checked",
+  "hew_data_object_keys_checked",
+  "hew_data_object_new_checked",
+  "hew_data_object_set_checked",
+  "hew_data_parse_checked",
+  "hew_data_stringify_checked",
   "hew_de_bool",
   "hew_de_bytes",
   "hew_de_char",
@@ -1165,10 +1161,10 @@ non-declarable = [
   "hew_hashmap_clear_checked",
   "hew_hashmap_clear_release",
   "hew_hashmap_clone_layout_checked",
+  "hew_hashmap_cursor_next_layout",
   "hew_hashmap_entries_layout_checked",
   "hew_hashmap_keys_layout_checked",
   "hew_hashmap_new_with_layout_checked",
-  "hew_hashmap_cursor_next_layout",
   "hew_hashmap_probe_begin",
   "hew_hashmap_probe_ready",
   "hew_hashmap_probe_contains",
@@ -1176,21 +1172,21 @@ non-declarable = [
   "hew_hashmap_probe_get_borrow",
   "hew_hashmap_probe_get_clone",
   "hew_hashmap_probe_get_clone_checked",
+  "hew_hashmap_probe_hash_state",
   "hew_hashmap_probe_insert_clone",
   "hew_hashmap_probe_insert_clone_checked",
-  "hew_hashmap_probe_insert_take_entry",
   "hew_hashmap_probe_insert_take_checked",
+  "hew_hashmap_probe_insert_take_entry",
   "hew_hashmap_probe_left",
   "hew_hashmap_probe_open_slot_checked_layout",
-  "hew_hashmap_refill_slot_layout",
-  "hew_hashmap_probe_remove_take_checked",
   "hew_hashmap_probe_remove_take",
-  "hew_hashmap_probe_hash_state",
+  "hew_hashmap_probe_remove_take_checked",
   "hew_hashmap_probe_right",
   "hew_hashmap_probe_step",
   "hew_hashmap_probe_submit_eq",
   "hew_hashmap_probe_submit_hash",
   "hew_hashmap_probe_value",
+  "hew_hashmap_refill_slot_layout",
   "hew_hashmap_release_begin",
   "hew_hashmap_values_layout_checked",
   "hew_hashset_clear_release",
@@ -1200,8 +1196,8 @@ non-declarable = [
   "hew_hashset_probe_insert_clone_checked",
   "hew_hashset_probe_insert_take",
   "hew_hashset_probe_insert_take_checked",
-  "hew_hashset_probe_remove_checked",
   "hew_hashset_probe_remove",
+  "hew_hashset_probe_remove_checked",
   "hew_hashset_release_begin",
   "hew_hashset_to_vec_layout_checked",
   "hew_host_call_arguments",
@@ -1223,25 +1219,7 @@ non-declarable = [
   "hew_io_deadline_enter",
   "hew_io_deadline_enter_at",
   "hew_io_deadline_leave",
-  "hew_json_array_get_checked",
-  "hew_json_array_new_checked",
-  "hew_json_array_push_checked",
-  "hew_json_clone_checked",
   "hew_json_de_new",
-  "hew_json_free_managed",
-  "hew_json_from_bool_checked",
-  "hew_json_from_float_checked",
-  "hew_json_from_int_checked",
-  "hew_json_from_null_checked",
-  "hew_json_from_string_checked",
-  "hew_json_from_u64_checked",
-  "hew_json_get_field_checked",
-  "hew_json_get_string_checked",
-  "hew_json_last_error_checked",
-  "hew_json_object_keys_checked",
-  "hew_json_object_new_checked",
-  "hew_json_object_set_checked",
-  "hew_json_parse_checked",
   "hew_json_ser_bool",
   "hew_json_ser_bytes",
   "hew_json_ser_char",
@@ -1263,7 +1241,6 @@ non-declarable = [
   "hew_json_ser_u64",
   "hew_json_ser_variant",
   "hew_json_ser_variant_end",
-  "hew_json_stringify_checked",
   "hew_link_probe_terminal_state",
   "hew_live_output_flush",
   "hew_live_slot_changed",
@@ -1278,20 +1255,21 @@ non-declarable = [
   "hew_location_display",
   "hew_location_incarnation",
   "hew_location_node_id",
+  "hew_main_signals_start",
   "hew_managed_visit_actor_call",
   "hew_managed_visit_backing",
   "hew_managed_visit_bytes",
   "hew_managed_visit_callable",
+  "hew_managed_visit_data",
   "hew_managed_visit_dynamic",
-  "hew_managed_visit_shared_dynamic",
   "hew_managed_visit_generator",
   "hew_managed_visit_invocation",
-  "hew_managed_visit_json",
   "hew_managed_visit_map",
   "hew_managed_visit_release_driver_slot",
   "hew_managed_visit_scope_wait",
   "hew_managed_visit_set",
   "hew_managed_visit_shared",
+  "hew_managed_visit_shared_dynamic",
   "hew_managed_visit_sink",
   "hew_managed_visit_stream",
   "hew_managed_visit_stream_operation",
@@ -1299,24 +1277,24 @@ non-declarable = [
   "hew_managed_visit_task",
   "hew_managed_visit_task_scope",
   "hew_managed_visit_task_wait",
-  "hew_managed_visit_toml",
   "hew_managed_visit_vector",
-  "hew_managed_visit_yaml",
+  "hew_meta_get",
+  "hew_meta_register",
+  "hew_meta_set",
   "hew_msg_envelope_release_begin",
   "hew_native_actor_observe_free",
   "hew_native_actor_observe_new",
   "hew_native_actor_observe_poll",
   "hew_native_actor_observe_take",
   "hew_native_actor_unlink",
-  "hew_main_signals_start",
   "hew_native_runtime_finish",
   "hew_node_api_connect_string",
   "hew_node_api_id",
-  "hew_node_lookup_new",
-  "hew_node_publish",
   "hew_node_id_display",
   "hew_node_last_error",
+  "hew_node_lookup_new",
   "hew_node_peer_new",
+  "hew_node_publish",
   "hew_process_exit_byte",
   "hew_rc_check",
   "hew_rc_clone_managed",
@@ -1330,16 +1308,16 @@ non-declarable = [
   "hew_release_driver_fault",
   "hew_release_driver_free",
   "hew_release_driver_new",
-  "hew_release_leave",
-  "hew_release_value_begin",
   "hew_release_driver_poll",
   "hew_release_fault_begin",
   "hew_release_fault_end",
   "hew_release_finish",
   "hew_release_layout",
+  "hew_release_leave",
   "hew_release_next",
   "hew_release_poll",
   "hew_release_sync",
+  "hew_release_value_begin",
   "hew_reload_start",
   "hew_remote_call_failure",
   "hew_remote_call_free",
@@ -1449,24 +1427,6 @@ non-declarable = [
   "hew_test_seed",
   "hew_test_selected",
   "hew_test_settle",
-  "hew_toml_array_get_checked",
-  "hew_toml_array_new_checked",
-  "hew_toml_array_push_checked",
-  "hew_toml_clone_checked",
-  "hew_toml_free_managed",
-  "hew_toml_from_bool_checked",
-  "hew_toml_from_float_checked",
-  "hew_toml_from_int_checked",
-  "hew_toml_from_string_checked",
-  "hew_toml_get_datetime_checked",
-  "hew_toml_get_field_checked",
-  "hew_toml_get_string_checked",
-  "hew_toml_last_error_checked",
-  "hew_toml_object_keys_checked",
-  "hew_toml_object_new_checked",
-  "hew_toml_object_set_checked",
-  "hew_toml_parse_checked",
-  "hew_toml_stringify_checked",
   "hew_trace_live_execution",
   "hew_trait_object_release_begin",
   "hew_turn_sleeps",
@@ -1477,10 +1437,10 @@ non-declarable = [
   "hew_vec_get_clone_managed",
   "hew_vec_is_unique",
   "hew_vec_make_unique",
-  "hew_vec_open_slot",
-  "hew_vec_refill_slot",
   "hew_vec_make_unique_managed",
+  "hew_vec_open_slot",
   "hew_vec_push_managed",
+  "hew_vec_refill_slot",
   "hew_vec_release_begin",
   "hew_vec_set_managed",
   "hew_vec_set_owned_move_release",
@@ -1491,25 +1451,6 @@ non-declarable = [
   "hew_xnode_register_codec",
   "hew_xnode_register_reply_codec",
   "hew_xnode_unregister_code",
-  "hew_yaml_array_get_checked",
-  "hew_yaml_array_new_checked",
-  "hew_yaml_array_push_checked",
-  "hew_yaml_clone_checked",
-  "hew_yaml_free_managed",
-  "hew_yaml_from_bool_checked",
-  "hew_yaml_from_float_checked",
-  "hew_yaml_from_int_checked",
-  "hew_yaml_from_null_checked",
-  "hew_yaml_from_string_checked",
-  "hew_yaml_from_u64_checked",
-  "hew_yaml_get_field_checked",
-  "hew_yaml_get_string_checked",
-  "hew_yaml_last_error_checked",
-  "hew_yaml_object_keys_checked",
-  "hew_yaml_object_new_checked",
-  "hew_yaml_object_set_checked",
-  "hew_yaml_parse_checked",
-  "hew_yaml_stringify_checked",
 ]
 
 [ownership]
@@ -4845,191 +4786,148 @@ resource-param-types = ["std.net.quic.QUICStream", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# JSON values — hew-std/src/json.rs. Every value producer (parse, from_*,
-# object_new/array_new, get_field/array_get/object_keys — the getters clone
-# the sub-value) returns a Box'd HewJsonValue released by hew_json_free,
-# which drops the whole serde tree (deep). Setters/pushes borrow the target
-# and copy scalar/string operands; get_string/stringify return fresh strings.
+# Data values — hew-std/src/data_value.rs. Every value producer, the getters
+# that copy a child out included, returns a boxed HewDataValue whose whole tree
+# hew_data_free releases (deep). An edit borrows its target and consumes the
+# child; the text producers return fresh managed strings.
 [[ownership.contracts]]
-symbol = "hew_json_array_get"
+symbol = "hew_data_array_get"
 result = "fresh"
 params = ["borrow", "borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_array_len"
+symbol = "hew_data_array_len"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_array_new"
+symbol = "hew_data_array_new"
 result = "fresh"
 params = []
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_array_push"
+symbol = "hew_data_array_push"
 result = "none"
 params = ["borrow", "consume"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_array_push_bool"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_array_push_float"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_array_push_int"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_array_push_null"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_array_push_string"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_clone"
+symbol = "hew_data_clone"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_eq"
+symbol = "hew_data_eq"
 result = "none"
 params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_free"
+symbol = "hew_data_free"
 result = "none"
 params = ["consume"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_from_bool"
+symbol = "hew_data_from_bool"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_from_float"
+symbol = "hew_data_from_float"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_from_int"
+symbol = "hew_data_from_int"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_from_null"
+symbol = "hew_data_from_null"
 result = "fresh"
 params = []
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_from_string"
+symbol = "hew_data_from_string"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_from_u64"
+symbol = "hew_data_from_u64"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_get_bool"
+symbol = "hew_data_get_bool"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_get_field"
+symbol = "hew_data_get_field"
 result = "fresh"
 params = ["borrow", "borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_get_float"
+symbol = "hew_data_get_float"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_int_status"
+symbol = "hew_data_int_status"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_unrepresentable_int_count"
+symbol = "hew_data_get_int"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_get_int"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_get_string"
+symbol = "hew_data_get_string"
 result = "fresh"
 params = ["borrow"]
 release-symbol = "hew_string_drop"
@@ -5037,14 +4935,14 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_get_u64"
+symbol = "hew_data_get_u64"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_last_error"
+symbol = "hew_data_last_error"
 result = "fresh"
 params = []
 release-symbol = "hew_string_drop"
@@ -5052,556 +4950,46 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_object_keys"
+symbol = "hew_data_object_keys"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_object_new"
+symbol = "hew_data_object_new"
 result = "fresh"
 params = []
-release-symbol = "hew_json_free"
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_object_set"
+symbol = "hew_data_object_set"
 result = "none"
 params = ["borrow", "borrow", "consume"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_json_object_set_bool"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_object_set_float"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_object_set_int"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_object_set_null"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_object_set_string"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_json_parse"
+symbol = "hew_data_parse"
 result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_json_free"
+params = ["borrow", "borrow"]
+release-symbol = "hew_data_free"
 discharge-depth = "deep"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_stringify"
+symbol = "hew_data_stringify"
 result = "fresh"
-params = ["borrow"]
+params = ["borrow", "borrow"]
 release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_json_type"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# TOML values — hew-std/src/toml.rs. Same shape as the JSON family: every
-# value producer (parse, from_*, object_new/array_new, clone, and the
-# get_field/array_get/object_keys clone-outs) returns a Box'd HewTomlValue
-# released by hew_toml_free, which drops the whole tree (deep). Setters and
-# pushes borrow the target and consume the transferred Value child;
-# get_string/get_datetime/stringify return fresh strings.
-[[ownership.contracts]]
-symbol = "hew_toml_array_get"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_array_len"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_array_new"
-result = "fresh"
-params = []
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_array_push"
-result = "none"
-params = ["borrow", "consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_clone"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_eq"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_free"
-result = "none"
-params = ["consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_from_bool"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_from_float"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_from_int"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_from_string"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_get_bool"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_get_datetime"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_get_field"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_get_float"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_get_int"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_get_string"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_last_error"
-result = "fresh"
-params = []
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_object_keys"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_object_new"
-result = "fresh"
-params = []
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_object_set"
-result = "none"
-params = ["borrow", "borrow", "consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_toml_parse"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_toml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_stringify"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_toml_type"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# YAML values — hew-std/src/yaml.rs. Same shape as the JSON family: value
-# producers return Box'd HewYamlValue handles released by hew_yaml_free
-# (deep); setters/pushes borrow the target, copy scalar/string operands, and
-# consume transferred Value children; get_string/stringify return fresh strings.
-[[ownership.contracts]]
-symbol = "hew_yaml_array_get"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_len"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_new"
-result = "fresh"
-params = []
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_push"
-result = "none"
-params = ["borrow", "consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_push_bool"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_push_float"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_push_int"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_push_null"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_array_push_string"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_clone"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_eq"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_free"
-result = "none"
-params = ["consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_from_bool"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_from_float"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_from_int"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_from_null"
-result = "fresh"
-params = []
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_from_string"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_from_u64"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_get_bool"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_get_field"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_get_float"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_int_status"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_unrepresentable_int_count"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_get_int"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_get_string"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_get_u64"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_last_error"
-result = "fresh"
-params = []
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_keys"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_new"
-result = "fresh"
-params = []
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_set"
-result = "none"
-params = ["borrow", "borrow", "consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_set_bool"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_set_float"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_set_int"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_set_null"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_object_set_string"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_parse"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_yaml_free"
-discharge-depth = "deep"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_stringify"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_yaml_type"
+symbol = "hew_data_type"
 result = "none"
 params = ["borrow"]
 release-symbol = ""

@@ -1,6 +1,6 @@
 [[case]]
 id = "vec-element-json-value"
-intent = "An owning encoding value is a collection element by its value class, not by a hand-written allowlist: `Vec<json.Value>` and `HashMap<string, json.Value>` push, index, clone, iterate and remove, and every element is released once."
+intent = "An owning encoding value is a collection element by its value class, not by a hand-written allowlist: `Vec<value.Value>` and `HashMap<string, value.Value>` push, index, clone, iterate and remove, and every element is released once."
 source = "cases/vec-element-json-value.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60

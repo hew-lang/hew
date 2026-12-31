@@ -296,10 +296,10 @@ import std.math;
   assert.equal(hostOnly.bytecode, null);
 });
 
-for (const format of ['json', 'yaml', 'toml']) {
-  test(`${format} Value stdlib cases execute with the native format engine`, async () => {
-    const source = readFileSync(new URL(`../../tests/hew/${format}_test.hew`, import.meta.url), 'utf8');
-    const output = JSON.parse(compiler.compileTestsToSandboxBytecode(source, `${format}_test.hew`));
+for (const name of ['value', 'yaml', 'toml']) {
+  test(`std ${name} cases execute with the native format engine`, async () => {
+    const source = readFileSync(new URL(`../../tests/hew/${name}_test.hew`, import.meta.url), 'utf8');
+    const output = JSON.parse(compiler.compileTestsToSandboxBytecode(source, `${name}_test.hew`));
     assert.ok(!output.diagnostics.some(d => d.severity === 'error'), JSON.stringify(output.diagnostics));
     assert.ok(output.tests.length > 0);
     for (const selected of output.tests) {
@@ -334,12 +334,12 @@ test('JSON Value Wasm parsing refuses numbers beyond f64 and rounds underflow to
 
 test('JSON parsing errors and recovery execute in separate actors', async () => {
   const source = `
-import std.encoding.json;
+import std.encoding.value;
 actor Parser {
     receive fn parse(text: string) -> string {
-        match json.parse(text) {
+        match value.parse(text, .Json) {
             .Ok(_) => "",
-            .Err(json.ParseError.Invalid(message)) => message,
+            .Err(value.ParseError.Invalid(message)) => message,
             .Err(_) => panic("unexpected JSON parse error"),
         }
     }

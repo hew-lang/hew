@@ -4,7 +4,7 @@ use encoding_fixture as fixture;
 fn physical(semantic: &SemModule) -> PhysicalModule {
     let mut target = super::tests::target_for_inventory(semantic);
     for ty in physical_type_inventory(semantic).types() {
-        if encoding_format(ty).is_some() {
+        if is_encoding_value(ty) {
             target.insert_layout(
                 ty.clone(),
                 PhysicalLayout {
@@ -39,54 +39,35 @@ fn physical(semantic: &SemModule) -> PhysicalModule {
 fn encoding_operations_lower_through_shared_ownership_contracts() {
     for family in hew_types::runtime_call::all_runtime_call_families()
         .into_iter()
-        .filter(|family| family.encoding_format().is_some())
+        .filter(|family| matches!(family, RuntimeCallFamily::Encoding(_)))
     {
         physical(&fixture::operation(family));
     }
-    for format in [
-        EncodingFormat::Json,
-        EncodingFormat::Yaml,
-        EncodingFormat::Toml,
-    ] {
-        physical(&fixture::copy(format));
-        physical(&fixture::local_copy(format));
-    }
+    physical(&fixture::copy());
+    physical(&fixture::local_copy());
 }
 
 #[test]
-fn encoding_recipes_reject_bitwise_copy_and_cross_format_glue() {
-    for format in [
-        EncodingFormat::Json,
-        EncodingFormat::Yaml,
-        EncodingFormat::Toml,
-    ] {
-        let other = if format == EncodingFormat::Json {
-            EncodingFormat::Toml
-        } else {
-            EncodingFormat::Json
+fn encoding_recipes_reject_bitwise_copy_and_foreign_glue() {
+    for action in [CloneAction::Bitwise, CloneAction::StringRetain] {
+        let mut module = physical(&fixture::copy());
+        let PhysicalOp::Clone { action: actual, .. } = &mut module.functions[0].blocks[0].ops[0]
+        else {
+            panic!("copy")
         };
-        for action in [CloneAction::Bitwise, CloneAction::Encoding(other)] {
-            let mut module = physical(&fixture::copy(format));
-            let PhysicalOp::Clone { action: actual, .. } =
-                &mut module.functions[0].blocks[0].ops[0]
-            else {
-                panic!("copy")
-            };
-            *actual = action;
-            let error = verify_physical_module(&module).unwrap_err();
-            assert!(error.message.contains("clone action"), "{error:?}");
-        }
-        let mut module = physical(&fixture::operation(RuntimeCallFamily::Encoding {
-            format,
-            op: EncodingOp::Type,
-        }));
-        let PhysicalOp::Destroy { action, .. } = &mut module.functions[0].blocks[1].ops[0] else {
-            panic!("drop")
-        };
-        *action = DestroyAction::Encoding(other);
+        *actual = action;
         let error = verify_physical_module(&module).unwrap_err();
-        assert!(error.message.contains("destroy action"), "{error:?}");
+        assert!(error.message.contains("clone action"), "{error:?}");
     }
+    let mut module = physical(&fixture::operation(RuntimeCallFamily::Encoding(
+        EncodingOp::Type,
+    )));
+    let PhysicalOp::Destroy { action, .. } = &mut module.functions[0].blocks[1].ops[0] else {
+        panic!("drop")
+    };
+    *action = DestroyAction::StringRelease;
+    let error = verify_physical_module(&module).unwrap_err();
+    assert!(error.message.contains("destroy action"), "{error:?}");
 }
 
 #[test]
@@ -98,19 +79,13 @@ fn encoding_calls_reject_scalar_contract_drift_even_at_equal_widths() {
         (EncodingOp::GetInt, EncodingOp::GetU64),
         (EncodingOp::GetFloat, EncodingOp::GetInt),
     ] {
-        let mut module = physical(&fixture::operation(RuntimeCallFamily::Encoding {
-            format: EncodingFormat::Json,
-            op: original,
-        }));
+        let mut module = physical(&fixture::operation(RuntimeCallFamily::Encoding(original)));
         let PhysicalTerminator::RuntimeCall { action, .. } =
             &mut module.functions[0].blocks[0].terminator
         else {
             panic!("runtime call")
         };
-        *action = PhysicalRuntimeAction::direct(RuntimeCallFamily::Encoding {
-            format: EncodingFormat::Json,
-            op: changed,
-        });
+        *action = PhysicalRuntimeAction::direct(RuntimeCallFamily::Encoding(changed));
         assert!(
             verify_physical_module(&module).is_err(),
             "{original:?} changed to {changed:?}"
@@ -121,18 +96,15 @@ fn encoding_calls_reject_scalar_contract_drift_even_at_equal_widths() {
 #[test]
 fn encoding_mutation_rejects_wrong_transfers_missing_receiver_result_and_failure_edges() {
     for op in [EncodingOp::ObjectSet, EncodingOp::ArrayPush] {
-        let base = physical(&fixture::operation(RuntimeCallFamily::Encoding {
-            format: EncodingFormat::Json,
-            op,
-        }));
-        for mutation in 0..5 {
+        let base = physical(&fixture::operation(RuntimeCallFamily::Encoding(op)));
+        for mutation in 0..4 {
             let mut module = base.clone();
             let PhysicalTerminator::RuntimeCall {
-                action,
                 args,
                 result,
                 normal,
                 failure,
+                ..
             } = &mut module.functions[0].blocks[0].terminator
             else {
                 panic!("runtime call")
@@ -151,17 +123,11 @@ fn encoding_mutation_rejects_wrong_transfers_missing_receiver_result_and_failure
                     };
                     *last = ArgumentTransfer::Clone {
                         source,
-                        action: CloneAction::Encoding(EncodingFormat::Json),
+                        action: CloneAction::Encoding,
                     };
                 }
                 2 => *result = None,
                 3 => *failure = Some(normal.clone()),
-                4 => {
-                    *action = PhysicalRuntimeAction::direct(RuntimeCallFamily::Encoding {
-                        format: EncodingFormat::Yaml,
-                        op,
-                    });
-                }
                 _ => unreachable!(),
             }
             assert!(

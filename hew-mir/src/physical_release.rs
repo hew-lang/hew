@@ -236,7 +236,7 @@ impl Tables {
 
     fn holds(&self, action: DestroyAction) -> Effects {
         match action {
-            DestroyAction::Encoding(_)
+            DestroyAction::Encoding
             | DestroyAction::StringRelease
             | DestroyAction::BytesRelease => Effects::default(),
             DestroyAction::EndHandle

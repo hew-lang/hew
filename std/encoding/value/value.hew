@@ -1,0 +1,443 @@
+//! One data value for JSON, YAML and TOML documents.
+//!
+//! `parse` reads text in the format it is given and `stringify` writes it, so
+//! a program can choose the format while it runs and move a document from one
+//! format to another. For data with a known shape, prefer the typed `decode`
+//! and `encode` of `std.encoding.json`, `std.encoding.yaml` and
+//! `std.encoding.toml`.
+//!
+//! Inspect a value with checked accessors. Mutate a `var` value with `set` or
+//! `push`; supplied children remain usable and independent. An object keeps
+//! its fields in key order, and the last of several equal keys wins.
+//!
+//! # Examples
+//!
+//! ```
+//! import std.encoding.value;
+//!
+//! fn main() {
+//!     let doc = value.parse("name: hew\nport: 8080\n", .Yaml).expect("valid YAML");
+//!     let port = doc.get_field("port").expect("the document is an object")
+//!         .expect("port is present");
+//!     assert(port.get<i64>().expect("port is an integer") == 8080);
+//!     println(doc.stringify(.Json).expect("JSON can hold it")); // {"name":"hew","port":8080}
+//! }
+//! ```
+
+/// A text format that `parse` reads and `Value.stringify` writes.
+pub enum Format {
+    Json;
+    Yaml;
+    Toml;
+}
+
+/// What a value is.
+pub enum Kind {
+    Null;
+    Bool;
+    Integer;
+    Float;
+    String;
+    Array;
+    Object;
+    /// A date, a time or both. Only TOML has them.
+    Datetime;
+}
+
+/// The text is not a document of the format, or says something a `Value`
+/// cannot hold: a YAML tag, or a YAML key that is a sequence or a mapping.
+/// Carries the parser's message.
+#[open]
+pub enum ParseError {
+    Invalid(string);
+}
+
+impl Display for ParseError {
+    fn fmt(self) -> string {
+        match self {
+            ParseError.Invalid(message) => message,
+        }
+    }
+}
+
+impl Error for ParseError {}
+
+/// The format cannot say what the value holds. JSON has no NaN and no
+/// infinity, only TOML has dates, and TOML has no null, no integer above
+/// `i64`'s range and no document that is not an object.
+#[open]
+pub enum EncodeError {
+    Invalid(string);
+}
+
+impl Display for EncodeError {
+    fn fmt(self) -> string {
+        match self {
+            EncodeError.Invalid(message) => message,
+        }
+    }
+}
+
+impl Error for EncodeError {}
+
+/// A checked access or mutation failed without changing the value.
+#[open]
+pub enum AccessError {
+    /// Expected kind, followed by the actual kind.
+    WrongKind(Kind, Kind);
+    /// The integer does not fit the requested signed or unsigned type.
+    IntegerRange;
+    /// The index is negative.
+    InvalidIndex(i64);
+}
+
+impl Display for AccessError {
+    fn fmt(self) -> string {
+        match self {
+            AccessError.WrongKind(expected, actual) => f"value: expected {expected:?}, found {actual:?}",
+            AccessError.IntegerRange => "value: integer outside the requested range",
+            AccessError.InvalidIndex(index) => f"value: negative array index {index}",
+        }
+    }
+}
+
+impl Error for AccessError {}
+
+/// An owning data value. Assignment and extraction produce independent values.
+/// Cleanup is automatic; the representation remains private.
+///
+/// `from` makes one from a `bool`, `i64`, `u64`, `f64` or `string`, and
+/// `object`, `array` and `null` make the others.
+#[opaque]
+pub type Value {
+}
+
+impl Eq for Value {
+    fn eq(self, other: Value) -> bool {
+        unsafe {
+            hew_data_eq(self, other) == 1
+        }
+    }
+}
+
+/// A type that `Value.get` can read. Implement it to read your own.
+pub trait FromValue {
+    /// Read `source`, or say how it differs from what this type holds.
+    fn from_value(source: Value) -> Result<Self, AccessError>;
+}
+
+/// A type that `from`, `Value.set` and `Value.push` can store. Implement it to
+/// store your own.
+pub trait ToValue {
+    /// The value that stands for this one in a document.
+    fn to_value(self) -> Value;
+}
+
+fn require_kind(actual: Kind, expected: Kind) -> Result<(), AccessError> {
+    if actual == expected { .Ok(()) } else { .Err(AccessError.WrongKind(expected, actual)) }
+}
+
+impl Value {
+    /// The kind of value this is.
+    pub fn type_of(self) -> Kind {
+        match unsafe {
+            hew_data_type(self)
+        } {
+            0 => Kind.Null,
+            1 => Kind.Bool,
+            2 => Kind.Integer,
+            3 => Kind.Float,
+            4 => Kind.String,
+            5 => Kind.Array,
+            6 => Kind.Object,
+            7 => Kind.Datetime,
+            _ => panic("value: invalid internal value"),
+        }
+    }
+
+    /// Write the value as a document in `format`.
+    pub fn stringify(self, format: Format) -> string fails EncodeError {
+        let text = unsafe {
+            hew_data_stringify(self, format_code(format))
+        };
+        // Success clears the message, and an empty object is empty TOML text.
+        let reason = if text.is_empty() {
+            unsafe {
+                hew_data_last_error()
+            }
+        } else {
+            ""
+        };
+        if !reason.is_empty() {
+            return error EncodeError.Invalid(reason);
+        }
+        text
+    }
+
+    /// Read a `bool`, `i64`, `u64`, `f64`, `string` or any other `FromValue`
+    /// type. The kind must match: an integer is not read as a float.
+    pub fn get<T: FromValue>(self) -> Result<T, AccessError> {
+        T.from_value(self)
+    }
+
+    /// Read a date-time as its RFC 3339 text.
+    pub fn get_datetime(self) -> string fails AccessError {
+        require_kind(self.type_of(), Kind.Datetime)?;
+        unsafe {
+            hew_data_get_string(self)
+        }
+    }
+
+    /// Missing keys return None; an explicit null returns Some(value).
+    pub fn get_field(self, key: string) -> Option<Value> fails AccessError {
+        require_kind(self.type_of(), Kind.Object)?;
+        present(unsafe {
+            hew_data_get_field(self, key)
+        })
+    }
+
+    /// The object's keys, in order.
+    pub fn keys(self) -> Vec<string> fails AccessError {
+        require_kind(self.type_of(), Kind.Object)?;
+        let names = unsafe {
+            hew_data_object_keys(self)
+        };
+        var keys: Vec<string> = [];
+        for index in 0 .. unsafe {
+            hew_data_array_len(names)
+        } {
+            keys.push(unsafe {
+                hew_data_get_string(hew_data_array_get(names, index))
+            });
+        }
+        keys
+    }
+
+    pub fn array_len(self) -> i64 fails AccessError {
+        require_kind(self.type_of(), Kind.Array)?;
+        unsafe {
+            hew_data_array_len(self)
+        }
+    }
+
+    /// An index past the end returns None; a negative one is an InvalidIndex.
+    pub fn array_get(self, index: i64) -> Option<Value> fails AccessError {
+        require_kind(self.type_of(), Kind.Array)?;
+        if index < 0 {
+            return error AccessError.InvalidIndex(index);
+        }
+        present(unsafe {
+            hew_data_array_get(self, index)
+        })
+    }
+
+    /// Set a field, preserving the supplied child: `doc.set("port", 8080)`.
+    pub fn set<T: ToValue>(var self, key: string, child: T) fails AccessError {
+        require_kind(self.type_of(), Kind.Object)?;
+        let owned_child = child.to_value();
+        unsafe {
+            hew_data_object_set(self, key, owned_child)
+        };
+    }
+
+    /// Append an independent copy of the child.
+    pub fn push<T: ToValue>(var self, child: T) fails AccessError {
+        require_kind(self.type_of(), Kind.Array)?;
+        let owned_child = child.to_value();
+        unsafe {
+            hew_data_array_push(self, owned_child)
+        };
+    }
+}
+
+/// Parse a document, retaining the parser's diagnostic on failure.
+pub fn parse(text: string, format: Format) -> Value fails ParseError {
+    let parsed = unsafe {
+        hew_data_parse(text, format_code(format))
+    };
+    if unsafe {
+        hew_data_type(parsed)
+    } < 0 {
+        return error ParseError.Invalid(unsafe {
+            hew_data_last_error()
+        });
+    }
+    parsed
+}
+
+/// Create an empty object.
+pub fn object() -> Value {
+    unsafe {
+        hew_data_object_new()
+    }
+}
+
+/// Create an empty array.
+pub fn array() -> Value {
+    unsafe {
+        hew_data_array_new()
+    }
+}
+
+/// Create a null, which TOML cannot write.
+pub fn null() -> Value {
+    unsafe {
+        hew_data_from_null()
+    }
+}
+
+/// Make a value from a `bool`, `i64`, `u64`, `f64`, `string` or any other
+/// `ToValue` type.
+pub fn from<T: ToValue>(source: T) -> Value {
+    source.to_value()
+}
+
+impl ToValue for Value {
+    fn to_value(self) -> Value {
+        self
+    }
+}
+
+impl ToValue for bool {
+    fn to_value(self) -> Value {
+        unsafe {
+            hew_data_from_bool(self as i32)
+        }
+    }
+}
+
+impl ToValue for i64 {
+    fn to_value(self) -> Value {
+        unsafe {
+            hew_data_from_int(self)
+        }
+    }
+}
+
+impl ToValue for u64 {
+    fn to_value(self) -> Value {
+        unsafe {
+            hew_data_from_u64(self)
+        }
+    }
+}
+
+impl ToValue for f64 {
+    fn to_value(self) -> Value {
+        unsafe {
+            hew_data_from_float(self)
+        }
+    }
+}
+
+impl ToValue for string {
+    fn to_value(self) -> Value {
+        unsafe {
+            hew_data_from_string(self)
+        }
+    }
+}
+
+impl FromValue for bool {
+    fn from_value(source: Value) -> bool fails AccessError {
+        require_kind(source.type_of(), Kind.Bool)?;
+        unsafe {
+            hew_data_get_bool(source) == 1
+        }
+    }
+}
+
+impl FromValue for i64 {
+    fn from_value(source: Value) -> i64 fails AccessError {
+        require_kind(source.type_of(), Kind.Integer)?;
+        if unsafe {
+            hew_data_int_status(source)
+        } != 1 {
+            return error AccessError.IntegerRange;
+        }
+        unsafe {
+            hew_data_get_int(source)
+        }
+    }
+}
+
+impl FromValue for u64 {
+    fn from_value(source: Value) -> u64 fails AccessError {
+        require_kind(source.type_of(), Kind.Integer)?;
+        // An integer that `i64` cannot hold is above its range, never below.
+        if unsafe {
+            hew_data_get_int(source)
+        } < 0 {
+            return error AccessError.IntegerRange;
+        }
+        unsafe {
+            hew_data_get_u64(source)
+        }
+    }
+}
+
+impl FromValue for f64 {
+    fn from_value(source: Value) -> f64 fails AccessError {
+        require_kind(source.type_of(), Kind.Float)?;
+        unsafe {
+            hew_data_get_float(source)
+        }
+    }
+}
+
+impl FromValue for string {
+    fn from_value(source: Value) -> string fails AccessError {
+        require_kind(source.type_of(), Kind.String)?;
+        unsafe {
+            hew_data_get_string(source)
+        }
+    }
+}
+
+fn format_code(format: Format) -> i32 {
+    match format {
+        Format.Json => 0,
+        Format.Yaml => 1,
+        Format.Toml => 2,
+    }
+}
+
+// The runtime answers a missing child with an invalid value of kind -1.
+fn present(child: Value) -> Option<Value> {
+    if unsafe {
+        hew_data_type(child)
+    } < 0 {
+        .None
+    } else {
+        .Some(child)
+    }
+}
+
+// Runtime tags, private copies and consuming child insertion stay behind the API.
+extern "C" {
+    fn hew_data_parse(text: string, format: i32) -> Value;
+    fn hew_data_last_error() -> string;
+    fn hew_data_stringify(val: Value, format: i32) -> string;
+    fn hew_data_type(val: Value) -> i32;
+    fn hew_data_eq(lhs: Value, rhs: Value) -> i32;
+    fn hew_data_get_bool(val: Value) -> i32;
+    fn hew_data_get_int(val: Value) -> i64;
+    fn hew_data_get_u64(val: Value) -> u64;
+    fn hew_data_int_status(val: Value) -> i32;
+    fn hew_data_get_float(val: Value) -> f64;
+    fn hew_data_get_string(val: Value) -> string;
+    fn hew_data_get_field(val: Value, key: string) -> Value;
+    fn hew_data_array_len(val: Value) -> i64;
+    fn hew_data_array_get(val: Value, index: i64) -> Value;
+    fn hew_data_object_keys(val: Value) -> Value;
+    fn hew_data_object_new() -> Value;
+    fn hew_data_array_new() -> Value;
+    fn hew_data_object_set(obj: Value, key: string, consume child: Value);
+    fn hew_data_array_push(arr: Value, consume child: Value);
+    fn hew_data_from_int(val: i64) -> Value;
+    fn hew_data_from_u64(val: u64) -> Value;
+    fn hew_data_from_float(val: f64) -> Value;
+    fn hew_data_from_string(val: string) -> Value;
+    fn hew_data_from_bool(val: i32) -> Value;
+    fn hew_data_from_null() -> Value;
+}

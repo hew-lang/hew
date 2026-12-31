@@ -4,19 +4,19 @@ use super::{
     actor_value_recipes, callable, capability, check_physical_module, collection_type_arguments,
     debug_field, debug_variant_field, physical_value_recipe, sequence_element_type,
     shared_handle_payload, structural, suspend, AggregateShapeRef, BTreeMap, BTreeSet, BlockId,
-    BuiltinType, CallResult, CloneAction, CloneKind, DestroyAction, EncodingFormat, OwnKind,
-    ParamCarrier, PhysicalAggregateDescriptor, PhysicalAggregateGlue, PhysicalAggregateId,
-    PhysicalBlock, PhysicalCallSignature, PhysicalCallable, PhysicalClosure, PhysicalDebug,
-    PhysicalDebugFunction, PhysicalDebugLocal, PhysicalDebugSite, PhysicalDebugVariant,
-    PhysicalEnvironmentGlue, PhysicalError, PhysicalFunction, PhysicalLayout,
-    PhysicalMapDescriptor, PhysicalMapGlue, PhysicalMapId, PhysicalModule, PhysicalOffload,
-    PhysicalOffloadSlot, PhysicalRepr, PhysicalResourceDescriptor, PhysicalResourceId,
-    PhysicalSetDescriptor, PhysicalSetGlue, PhysicalSetId, PhysicalSharedDescriptor,
-    PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage, PhysicalTarget, PhysicalTerminator,
-    PhysicalTypeInventory, PhysicalVariantCase, PhysicalVariantDescriptor, PhysicalVariantGlue,
-    PhysicalVariantId, PhysicalVectorDescriptor, PhysicalVectorGlue, PhysicalVectorId,
-    PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot, ReleaseEffects, ResolvedTy, SemFunction,
-    SemModule, SemTerminator, StorageId, StorageOrigin, ValueId, VerifiedPhysicalModule,
+    BuiltinType, CallResult, CloneAction, CloneKind, DestroyAction, OwnKind, ParamCarrier,
+    PhysicalAggregateDescriptor, PhysicalAggregateGlue, PhysicalAggregateId, PhysicalBlock,
+    PhysicalCallSignature, PhysicalCallable, PhysicalClosure, PhysicalDebug, PhysicalDebugFunction,
+    PhysicalDebugLocal, PhysicalDebugSite, PhysicalDebugVariant, PhysicalEnvironmentGlue,
+    PhysicalError, PhysicalFunction, PhysicalLayout, PhysicalMapDescriptor, PhysicalMapGlue,
+    PhysicalMapId, PhysicalModule, PhysicalOffload, PhysicalOffloadSlot, PhysicalRepr,
+    PhysicalResourceDescriptor, PhysicalResourceId, PhysicalSetDescriptor, PhysicalSetGlue,
+    PhysicalSetId, PhysicalSharedDescriptor, PhysicalSharedGlue, PhysicalSharedId, PhysicalStorage,
+    PhysicalTarget, PhysicalTerminator, PhysicalTypeInventory, PhysicalVariantCase,
+    PhysicalVariantDescriptor, PhysicalVariantGlue, PhysicalVariantId, PhysicalVectorDescriptor,
+    PhysicalVectorGlue, PhysicalVectorId, PhysicalVtable, PhysicalVtableId, PhysicalVtableSlot,
+    ReleaseEffects, ResolvedTy, SemFunction, SemModule, SemTerminator, StorageId, StorageOrigin,
+    ValueId, VerifiedPhysicalModule,
 };
 
 /// An immutable semantic input and its exact demanded physical types.
@@ -882,9 +882,7 @@ pub(crate) fn clone_action_for_type(
         CloneKind::Retain if ty.is_shared_trait_object() => CloneAction::TraitObjectRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Rc) => CloneAction::RcRetain,
         CloneKind::Retain if ty.is_builtin(BuiltinType::Weak) => CloneAction::WeakRetain,
-        CloneKind::DeepCopy if encoding_format(ty).is_some() => {
-            CloneAction::Encoding(encoding_format(ty).expect("checked encoding receiver"))
-        }
+        CloneKind::DeepCopy if is_encoding_value(ty) => CloneAction::Encoding,
         CloneKind::DeepCopy | CloneKind::FieldWise
             if matches!(
                 ty.callable_body(),
@@ -934,7 +932,7 @@ pub(crate) fn destroy_action_for_type(
             is_opaque: true,
             ..
         } => Some(DestroyAction::EndHandle),
-        _ if encoding_format(ty).is_some() => encoding_format(ty).map(DestroyAction::Encoding),
+        _ if is_encoding_value(ty) => Some(DestroyAction::Encoding),
         ResolvedTy::GenericCallable { .. }
         | ResolvedTy::Function { .. }
         | ResolvedTy::Closure { .. } => Some(DestroyAction::Callable),
@@ -964,17 +962,10 @@ pub(crate) fn destroy_action_for_type(
     }
 }
 
-/// Resolve an encoding carrier through the shared canonical receiver contract.
+/// Whether a type is the owning `std.encoding.value` carrier.
 #[must_use]
-pub fn encoding_format(ty: &ResolvedTy) -> Option<EncodingFormat> {
-    match ty {
-        ResolvedTy::Named {
-            head: hew_types::TypeHead::Builtin(builtin),
-            args,
-            ..
-        } if args.is_empty() => EncodingFormat::of_builtin(*builtin),
-        _ => None,
-    }
+pub fn is_encoding_value(ty: &ResolvedTy) -> bool {
+    ty.is_builtin(BuiltinType::DataValue)
 }
 
 /// Collect the concrete semantic types that the physical module must realize.

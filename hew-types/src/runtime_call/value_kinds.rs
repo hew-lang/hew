@@ -1284,39 +1284,7 @@ impl SetValueOp {
     }
 }
 
-/// Distinct owned serde representations; no normalization between formats.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum EncodingFormat {
-    #[default]
-    Json,
-    Yaml,
-    Toml,
-}
-
-impl EncodingFormat {
-    #[must_use]
-    pub const fn builtin(self) -> BuiltinType {
-        match self {
-            Self::Json => BuiltinType::JsonValue,
-            Self::Yaml => BuiltinType::YamlValue,
-            Self::Toml => BuiltinType::TomlValue,
-        }
-    }
-
-    /// The format whose owning value this builtin carrier is, if any.
-    #[must_use]
-    pub const fn of_builtin(builtin: BuiltinType) -> Option<Self> {
-        match builtin {
-            BuiltinType::JsonValue => Some(Self::Json),
-            BuiltinType::YamlValue => Some(Self::Yaml),
-            BuiltinType::TomlValue => Some(Self::Toml),
-            _ => None,
-        }
-    }
-}
-
-// One closed list owns the common operation vocabulary and exact C endpoints.
+// One closed list owns the operations on a data value and their C endpoints.
 macro_rules! encoding_operations {
     ($($(#[$attr:meta])* $op:ident => $suffix:literal),+ $(,)?) => {
         #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
@@ -1325,27 +1293,9 @@ pub enum EncodingOp { $($(#[$attr])* $op),+ }
 
         impl EncodingOp {
             #[must_use]
-            pub const fn c_symbol(self, format: EncodingFormat) -> &'static str {
-                match (format, self) {
-                    $((EncodingFormat::Json, Self::$op) => concat!("hew_json_", $suffix),
-                      (EncodingFormat::Yaml, Self::$op) => concat!("hew_yaml_", $suffix),
-                      (EncodingFormat::Toml, Self::$op) => concat!("hew_toml_", $suffix)),+
-                }
-            }
-
-            /// Whether `format` implements this operation. TOML has no null and
-            /// only signed integers; only TOML has a datetime kind. This is the
-            /// one authority over which (format, op) runtime families exist.
-            #[must_use]
-            pub const fn supported(self, format: EncodingFormat) -> bool {
-                match format {
-                    EncodingFormat::Json | EncodingFormat::Yaml => {
-                        !matches!(self, Self::GetDatetime)
-                    }
-                    EncodingFormat::Toml => !matches!(
-                        self,
-                        Self::GetU64 | Self::IntStatus | Self::FromU64 | Self::FromNull
-                    ),
+            pub const fn c_symbol(self) -> &'static str {
+                match self {
+                    $(Self::$op => concat!("hew_data_", $suffix)),+
                 }
             }
         }
@@ -1364,7 +1314,6 @@ encoding_operations! {
     GetU64 => "get_u64",
     GetFloat => "get_float",
     GetString => "get_string",
-    GetDatetime => "get_datetime",
     GetField => "get_field",
     ArrayLen => "array_len",
     ArrayGet => "array_get",
@@ -1384,106 +1333,55 @@ encoding_operations! {
     Free => "free",
 }
 
-// Instantiate one semantic table for each canonical format. The operand slices
-// are static descriptor data, not a second registry of managed values.
-macro_rules! encoding_contract {
-    ($builtin:ident, $op:expr) => {{
+impl EncodingOp {
+    pub(super) const fn contract(self) -> RuntimeSemanticContract {
         use RuntimeArgumentEffect::{Borrow, Copy, Move};
         use RuntimeResultEffect::{BitCopy, FreshOwned, Unit, UpdatedReceiver};
         use RuntimeValueKind::{Receiver, String, F64, I32, I64, U64};
-        const VALUE: RuntimeValueKind = Receiver(BuiltinType::$builtin);
-        const READ: RuntimeArgumentContract = RuntimeArgumentContract {
-            ty: VALUE,
-            effect: Borrow,
-        };
-        const WRITE: RuntimeArgumentContract = RuntimeArgumentContract {
-            ty: VALUE,
-            effect: Move,
-        };
-        const TEXT: RuntimeArgumentContract = RuntimeArgumentContract {
-            ty: String,
-            effect: Borrow,
-        };
-        const INT: RuntimeArgumentContract = RuntimeArgumentContract {
-            ty: I32,
-            effect: Copy,
-        };
-        match $op {
-            EncodingOp::Parse | EncodingOp::FromString => {
-                runtime_semantic_contract(&[TEXT], FreshOwned(VALUE), &[])
-            }
-            EncodingOp::LastError => runtime_semantic_contract(&[], FreshOwned(String), &[]),
-            EncodingOp::Stringify | EncodingOp::GetString | EncodingOp::GetDatetime => {
-                runtime_semantic_contract(&[READ], FreshOwned(String), &[])
-            }
-            EncodingOp::Type
-            | EncodingOp::IntStatus
-            | EncodingOp::GetBool
-            | EncodingOp::ArrayLen => runtime_semantic_contract(&[READ], BitCopy(I32), &[]),
-            EncodingOp::GetInt => runtime_semantic_contract(&[READ], BitCopy(I64), &[]),
-            EncodingOp::GetU64 => runtime_semantic_contract(&[READ], BitCopy(U64), &[]),
-            EncodingOp::GetFloat => runtime_semantic_contract(&[READ], BitCopy(F64), &[]),
-            EncodingOp::GetField => {
-                runtime_semantic_contract(&[READ, TEXT], FreshOwned(VALUE), &[])
-            }
-            EncodingOp::ArrayGet => runtime_semantic_contract(&[READ, INT], FreshOwned(VALUE), &[]),
-            EncodingOp::ObjectNew | EncodingOp::ArrayNew | EncodingOp::FromNull => {
-                runtime_semantic_contract(&[], FreshOwned(VALUE), &[])
-            }
-            EncodingOp::FromBool => runtime_semantic_contract(&[INT], FreshOwned(VALUE), &[]),
-            EncodingOp::FromInt => runtime_semantic_contract(
-                &[RuntimeArgumentContract {
-                    ty: I64,
-                    effect: Copy,
-                }],
-                FreshOwned(VALUE),
-                &[],
-            ),
-            EncodingOp::FromU64 => runtime_semantic_contract(
-                &[RuntimeArgumentContract {
-                    ty: U64,
-                    effect: Copy,
-                }],
-                FreshOwned(VALUE),
-                &[],
-            ),
-            EncodingOp::FromFloat => runtime_semantic_contract(
-                &[RuntimeArgumentContract {
-                    ty: F64,
-                    effect: Copy,
-                }],
-                FreshOwned(VALUE),
-                &[],
-            ),
-            EncodingOp::Eq => runtime_semantic_contract(&[READ, READ], BitCopy(I32), &[]),
-            EncodingOp::ObjectSet => {
-                runtime_semantic_contract(&[WRITE, TEXT, WRITE], UpdatedReceiver(VALUE), &[])
-            }
-            EncodingOp::ArrayPush => {
-                runtime_semantic_contract(&[WRITE, WRITE], UpdatedReceiver(VALUE), &[])
-            }
-            EncodingOp::Clone | EncodingOp::ObjectKeys => {
-                runtime_semantic_contract(&[READ], FreshOwned(VALUE), &[])
-            }
-            EncodingOp::Free => runtime_semantic_contract(&[WRITE], Unit, &[]),
+        const VALUE: RuntimeValueKind = Receiver(BuiltinType::DataValue);
+        const fn argument(
+            ty: RuntimeValueKind,
+            effect: RuntimeArgumentEffect,
+        ) -> RuntimeArgumentContract {
+            RuntimeArgumentContract { ty, effect }
         }
-    }};
-}
+        const READ: RuntimeArgumentContract = argument(VALUE, Borrow);
+        const WRITE: RuntimeArgumentContract = argument(VALUE, Move);
+        const TEXT: RuntimeArgumentContract = argument(String, Borrow);
+        /// A format code or a C truth value.
+        const CODE: RuntimeArgumentContract = argument(I32, Copy);
+        const INT: RuntimeArgumentContract = argument(I64, Copy);
+        const UINT: RuntimeArgumentContract = argument(U64, Copy);
+        const FLOAT: RuntimeArgumentContract = argument(F64, Copy);
 
-impl EncodingOp {
-    pub(super) const fn contract(self, format: EncodingFormat) -> RuntimeSemanticContract {
-        let mut contract = match format {
-            EncodingFormat::Json => encoding_contract!(JsonValue, self),
-            EncodingFormat::Yaml => encoding_contract!(YamlValue, self),
-            EncodingFormat::Toml => encoding_contract!(TomlValue, self),
+        let (arguments, result): (&'static [RuntimeArgumentContract], _) = match self {
+            Self::Parse => (&[TEXT, CODE], FreshOwned(VALUE)),
+            Self::FromString => (&[TEXT], FreshOwned(VALUE)),
+            Self::LastError => (&[], FreshOwned(String)),
+            Self::Stringify => (&[READ, CODE], FreshOwned(String)),
+            Self::GetString => (&[READ], FreshOwned(String)),
+            Self::Type | Self::IntStatus | Self::GetBool => (&[READ], BitCopy(I32)),
+            Self::GetInt | Self::ArrayLen => (&[READ], BitCopy(I64)),
+            Self::GetU64 => (&[READ], BitCopy(U64)),
+            Self::GetFloat => (&[READ], BitCopy(F64)),
+            Self::GetField => (&[READ, TEXT], FreshOwned(VALUE)),
+            Self::ArrayGet => (&[READ, INT], FreshOwned(VALUE)),
+            Self::ObjectNew | Self::ArrayNew | Self::FromNull => (&[], FreshOwned(VALUE)),
+            Self::FromBool => (&[CODE], FreshOwned(VALUE)),
+            Self::FromInt => (&[INT], FreshOwned(VALUE)),
+            Self::FromU64 => (&[UINT], FreshOwned(VALUE)),
+            Self::FromFloat => (&[FLOAT], FreshOwned(VALUE)),
+            Self::Eq => (&[READ, READ], BitCopy(I32)),
+            Self::ObjectSet => (&[WRITE, TEXT, WRITE], UpdatedReceiver(VALUE)),
+            Self::ArrayPush => (&[WRITE, WRITE], UpdatedReceiver(VALUE)),
+            Self::Clone | Self::ObjectKeys => (&[READ], FreshOwned(VALUE)),
+            Self::Free => (&[WRITE], Unit),
         };
-        if matches!(
-            contract.result,
-            RuntimeResultEffect::FreshOwned(_) | RuntimeResultEffect::UpdatedReceiver(_)
-        ) {
-            contract.failures = &[RuntimeLogicalFailure::HeapExceeded];
-        }
-        contract
+        let failures: &'static [RuntimeLogicalFailure] = match result {
+            FreshOwned(_) | UpdatedReceiver(_) => &[RuntimeLogicalFailure::HeapExceeded],
+            _ => &[],
+        };
+        runtime_semantic_contract(arguments, result, failures)
     }
 }
 

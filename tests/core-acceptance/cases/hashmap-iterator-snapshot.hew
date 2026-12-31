@@ -1,4 +1,4 @@
-import std.encoding.json;
+import std.encoding.value;
 
 type Stock {
     name: string;
@@ -14,19 +14,19 @@ fn stock() -> HashMap<string, Stock> {
 }
 
 fn opaque_values() {
-    var values: HashMap<string, json.Value> = HashMap.new();
-    values.insert("entry", json.from_string("original"));
+    var values: HashMap<string, value.Value> = HashMap.new();
+    values.insert("entry", value.from("original"));
     var snapshot = values.into_iter();
-    values.insert("entry", json.from_string("replacement"));
+    values.insert("entry", value.from("replacement"));
     match snapshot.next() {
         .Some(item) => {
             let (key, value) = item;
             assert(key == "entry");
-            assert(value.get_string().expect("string value") == "original");
+            assert(value.get<string>().expect("string value") == "original");
         }
         .None => assert(false),
     }
-    assert(values["entry"].get_string().expect("string value") == "replacement");
+    assert(values["entry"].get<string>().expect("string value") == "replacement");
 }
 
 fn main() {

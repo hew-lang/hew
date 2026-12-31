@@ -755,11 +755,11 @@ fn given_std_roots_are_the_canonical_std() {
     let input = write_source(
         &project_dir,
         "main.hew",
-        "import std.math;\nimport std.encoding.json;\n\nfn main() {\n    \
+        "import std.math;\nimport std.encoding.value;\n\nfn main() {\n    \
          let values = [1, 2, 3];\n    var total = 0;\n    \
-         for value in values {\n        total = total + value;\n    }\n    \
+         for item in values {\n        total = total + item;\n    }\n    \
          println(f\"{total} {math.sqrt(16.0)}\");\n    \
-         match json.parse(\"[1]\") {\n        .Ok(_) => println(\"parsed\"),\n        \
+         match value.parse(\"[1]\", .Json) {\n        .Ok(_) => println(\"parsed\"),\n        \
          .Err(_) => println(\"invalid\"),\n    }\n}\n",
     );
     let options = FrontendOptions {
@@ -785,7 +785,7 @@ fn given_std_roots_are_the_canonical_std() {
             .contains(&hew_parser::module::ModulePath::new(["std", "builtins"])),
         "the given std's builtins are the canonical builtins"
     );
-    for module in [["std", "math"].as_slice(), &["std", "encoding", "json"]] {
+    for module in [["std", "math"].as_slice(), &["std", "encoding", "value"]] {
         assert!(
             tco.canonical_std_modules
                 .contains(&hew_parser::module::ModulePath::new(module.iter().copied())),

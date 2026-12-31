@@ -1,8 +1,8 @@
-import std.encoding.json;
+import std.encoding.value;
 
 fn main() -> i32 {
     for _ in 0 .. 50 {
-        let n = match json.parse("{") {
+        let n = match value.parse("{", .Json) {
             .Ok(_) => {
                 return 1;
             }

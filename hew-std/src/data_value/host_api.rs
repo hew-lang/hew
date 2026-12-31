@@ -1,11 +1,12 @@
-//! Checked public host JSON operations over the existing serde value authority.
+//! Checked public host JSON operations for C embedders, whose public name for
+//! the opaque value is `HewJsonValue`.
 //! Inputs are borrowed; copies and extracted text are independent owners.
 
 use hew_cabi::host_error::{publish, publish_unit, read_utf8, HewError, HewText, HostErrorCode};
 use hew_cabi::string::{string_as_str, string_from_str_nonnull};
 
-use super::{boxed_value, hew_json_free, HewJsonValue};
-use hew_codec::json_value::{parse as parse_json, to_string as stringify_json, JsonStr, JsonValue};
+use super::{boxed, hew_data_free, HewDataValue};
+use hew_codec::data_value::{parse, to_string, DataStr, DataValue, TextFormat};
 
 /// Copy and parse a borrowed UTF-8 document, returning an owned error directly.
 /// Unlike the package ABI, this boundary needs no ambient last-error slot.
@@ -16,14 +17,14 @@ use hew_codec::json_value::{parse as parse_json, to_string as stringify_json, Js
 pub unsafe extern "C" fn hew_host_json_parse(
     data: *const u8,
     len: usize,
-    out: *mut *mut HewJsonValue,
+    out: *mut *mut HewDataValue,
     error: *mut *mut HewError,
 ) -> i32 {
     // SAFETY: the caller supplies a live byte range for this borrow.
     let result = unsafe { read_utf8(data, len) }.and_then(|text| {
-        parse_json(text)
-            .map(boxed_value)
-            .map_err(|err| HewError::new(HostErrorCode::InvalidJson, err.to_string()))
+        parse(text, TextFormat::Json)
+            .map(boxed)
+            .map_err(|err| HewError::new(HostErrorCode::InvalidJson, err))
     });
     // SAFETY: the caller supplies distinct writable empty pointer slots.
     unsafe { publish(result, out, error) }
@@ -35,12 +36,12 @@ pub unsafe extern "C" fn hew_host_json_parse(
 /// `value` is live and non-null; distinct empty outputs obey `publish`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_host_json_copy(
-    value: *const HewJsonValue,
-    out: *mut *mut HewJsonValue,
+    value: *const HewDataValue,
+    out: *mut *mut HewDataValue,
     error: *mut *mut HewError,
 ) -> i32 {
     // SAFETY: the caller borrows a live value and supplies distinct empty slots.
-    unsafe { publish(Ok(boxed_value((*value).inner.clone())), out, error) }
+    unsafe { publish(Ok(boxed((*value).inner.clone())), out, error) }
 }
 
 /// Extract an independent text owner from an object field.
@@ -50,7 +51,7 @@ pub unsafe extern "C" fn hew_host_json_copy(
 /// `value` is live and non-null; key bytes obey `read_utf8`, outputs `publish`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_host_json_get_text(
-    value: *const HewJsonValue,
+    value: *const HewDataValue,
     key: *const u8,
     key_len: usize,
     out: *mut *mut HewText,
@@ -82,7 +83,7 @@ pub unsafe extern "C" fn hew_host_json_get_text(
 /// host text. Key bytes obey `read_utf8`; the empty error slot is disjoint.
 #[no_mangle]
 pub unsafe extern "C" fn hew_host_json_set_text(
-    value: *mut HewJsonValue,
+    value: *mut HewDataValue,
     key: *const u8,
     key_len: usize,
     text: *const HewText,
@@ -91,14 +92,14 @@ pub unsafe extern "C" fn hew_host_json_set_text(
     // SAFETY: the caller supplies a live key byte range.
     let result = unsafe { read_utf8(key, key_len) }.and_then(|key| {
         // SAFETY: the caller exclusively borrows the live JSON value.
-        let JsonValue::Object(object) = &mut unsafe { &mut *value }.inner else {
+        let DataValue::Object(object) = &mut unsafe { &mut *value }.inner else {
             return Err(HewError::new(
                 HostErrorCode::WrongKind,
                 "json: expected an object",
             ));
         };
         // SAFETY: the caller supplies a live borrowed managed string.
-        let replacement = JsonValue::String(JsonStr::new(unsafe { string_as_str(text) }));
+        let replacement = DataValue::String(DataStr::new(unsafe { string_as_str(text) }));
         object.insert_unbounded(key, replacement);
         Ok(())
     });
@@ -112,14 +113,14 @@ pub unsafe extern "C" fn hew_host_json_set_text(
 /// `value` is live and non-null; distinct empty outputs obey `publish`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_host_json_encode(
-    value: *const HewJsonValue,
+    value: *const HewDataValue,
     out: *mut *mut HewText,
     error: *mut *mut HewError,
 ) -> i32 {
     // SAFETY: the caller borrows a live JSON value.
-    let result = stringify_json(&unsafe { &*value }.inner)
+    let result = to_string(&unsafe { &*value }.inner, TextFormat::Json)
         .map(|text| string_from_str_nonnull(&text))
-        .map_err(|err| HewError::new(HostErrorCode::EncodeError, err.to_string()));
+        .map_err(|err| HewError::new(HostErrorCode::EncodeError, err));
     // SAFETY: the caller supplies distinct writable empty pointer slots.
     unsafe { publish(result, out, error) }
 }
@@ -129,10 +130,10 @@ pub unsafe extern "C" fn hew_host_json_encode(
 /// # Safety
 /// A non-null value transfers one unique owner with no outstanding borrows.
 #[no_mangle]
-pub unsafe extern "C" fn hew_host_json_release(value: *mut HewJsonValue) {
+pub unsafe extern "C" fn hew_host_json_release(value: *mut HewDataValue) {
     // SAFETY: the caller transfers one live JSON owner or null.
     unsafe {
-        hew_json_free(value);
+        hew_data_free(value);
     }
 }
 
@@ -144,7 +145,7 @@ mod tests {
 
     #[test]
     fn copy_mutation_and_extraction_preserve_independent_owners() {
-        let initial_owners = super::super::live_value_boxes();
+        let initial_owners = super::super::tests::live_boxes();
         // SAFETY: pointers name live owners, all output slots begin empty and
         // disjoint; each borrow ends before the corresponding release.
         unsafe {
@@ -194,12 +195,12 @@ mod tests {
             assert!(error.is_null());
             hew_host_error_release(error);
         }
-        assert_eq!(super::super::live_value_boxes(), initial_owners);
+        assert_eq!(super::super::tests::live_boxes(), initial_owners);
     }
 
     #[test]
     fn invalid_key_and_wrong_parent_preserve_json_and_error_owners() {
-        let initial_owners = super::super::live_value_boxes();
+        let initial_owners = super::super::tests::live_boxes();
         // SAFETY: inputs are valid slices/owners and all outputs are distinct
         // empty slots. Errors are retained independently across subsequent calls.
         unsafe {
@@ -254,6 +255,6 @@ mod tests {
             }
             hew_host_text_release(text);
         }
-        assert_eq!(super::super::live_value_boxes(), initial_owners);
+        assert_eq!(super::super::tests::live_boxes(), initial_owners);
     }
 }

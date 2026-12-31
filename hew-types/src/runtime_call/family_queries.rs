@@ -271,8 +271,9 @@ impl RuntimeCallFamily {
     #[must_use]
     pub fn consumes_receiver(self) -> bool {
         if let Some(contract) = self.collection_semantic_contract().or_else(|| {
-            self.encoding_format()
-                .and_then(|_| self.semantic_contract())
+            matches!(self, Self::Encoding(_))
+                .then(|| self.semantic_contract())
+                .flatten()
         }) {
             return matches!(
                 contract.arguments.first(),
@@ -330,8 +331,9 @@ impl RuntimeCallFamily {
     #[must_use]
     pub fn arg_consume_verdict(self, index: usize) -> ConsumeVerdict {
         if let Some(contract) = self.collection_semantic_contract().or_else(|| {
-            self.encoding_format()
-                .and_then(|_| self.semantic_contract())
+            matches!(self, Self::Encoding(_))
+                .then(|| self.semantic_contract())
+                .flatten()
         }) {
             return match contract.arguments.get(index) {
                 Some(RuntimeArgumentContract {
@@ -575,7 +577,7 @@ impl RuntimeCallFamily {
             | F::Vector(_)
             | F::Map(_)
             | F::Set(_)
-            | F::Encoding { .. }
+            | F::Encoding(_)
             | F::StreamClose
             // Wrapping a source stream in an adaptor is a pointer handoff.
             | F::StreamTake

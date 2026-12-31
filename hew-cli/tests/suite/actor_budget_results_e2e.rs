@@ -28,7 +28,7 @@ enum Probe {
 }
 
 fn family_probe(family: F) -> Option<Probe> {
-    use hew_types::runtime_call::{AsyncIoOp, EncodingFormat as Format, EncodingOp, FileReadOp};
+    use hew_types::runtime_call::{AsyncIoOp, EncodingOp, FileReadOp};
     use Probe::{NeedsPeer, Run};
     Some(match family {
         F::AsyncIo(
@@ -49,22 +49,9 @@ fn family_probe(family: F) -> Option<Probe> {
             // WASI has no preopened directory: the refusal carries a message.
             r#"n = n + match fs.read("probe.txt") { .Ok(text) => text.len(), .Err(e) => f"{e}".len() };"#,
         ),
-        F::Encoding {
-            format: Format::Json,
-            op: EncodingOp::LastError | EncodingOp::Stringify | EncodingOp::GetString,
-        } => Run("n = n + json_probe(i);"),
-        F::Encoding {
-            format: Format::Yaml,
-            op: EncodingOp::LastError | EncodingOp::Stringify | EncodingOp::GetString,
-        } => Run("n = n + yaml_probe(i);"),
-        F::Encoding {
-            format: Format::Toml,
-            op:
-                EncodingOp::LastError
-                | EncodingOp::Stringify
-                | EncodingOp::GetString
-                | EncodingOp::GetDatetime,
-        } => Run("n = n + toml_probe(i);"),
+        F::Encoding(EncodingOp::LastError | EncodingOp::Stringify | EncodingOp::GetString) => {
+            Run("n = n + value_probe(i);")
+        }
         F::BytesConcat => Run(r#"n = n + (f"a{i}".to_bytes() + "b".to_bytes()).len();"#),
         F::BytesDecodeUtf8 => Run("n = n + decode_probe(i);"),
         F::BytesDecodeUtf8Lossy => Run(r#"n = n + utf8.decode_lossy(f"a{i}".to_bytes()).len();"#),
@@ -107,7 +94,6 @@ fn family_probe(family: F) -> Option<Probe> {
     })
 }
 
-/// Encoding producers reached through each document model.
 const HELPERS: &str = r#"
 fn stdin_probe() -> i64 {
     let line = io.read_line() handle refused { return f"{refused}".len(); };
@@ -121,43 +107,16 @@ fn decode_probe(i: i64) -> i64 {
     let text = utf8.decode(f"a{i}".to_bytes()) handle refused { return refused.fmt().len(); };
     text.len()
 }
-fn json_probe(i: i64) -> i64 {
-    var n = match json.parse("[") { .Ok(_) => 0, .Err(e) => f"{e}".len() };
-    match json.parse(f"\{\"s\":\"v{i}\"}") {
-        .Ok(doc) => {
-            n = n + match doc.stringify() { .Ok(text) => text.len(), .Err(_) => 0 };
-            n = n + match doc.get_field("s") {
-                .Ok(.Some(field)) => match field.get_string() { .Ok(text) => text.len(), .Err(_) => 0 },
-                _ => 0,
-            };
-        }
-        .Err(_) => {}
-    }
-    n
-}
 
-fn yaml_probe(i: i64) -> i64 {
-    var n = match yaml.parse("[") { .Ok(_) => 0, .Err(e) => f"{e}".len() };
-    match yaml.parse(f"s: v{i}") {
+fn value_probe(i: i64) -> i64 {
+    var n = match value.parse("[", .Json) { .Ok(_) => 0, .Err(e) => f"{e}".len() };
+    match value.parse(f"s = \"v{i}\"\nd = 1979-05-27T07:32:00Z", .Toml) {
         .Ok(doc) => {
-            n = n + match doc.stringify() { .Ok(text) => text.len(), .Err(_) => 0 };
+            for format in [value.Format.Json, value.Format.Yaml, value.Format.Toml] {
+                n = n + match doc.stringify(format) { .Ok(text) => text.len(), .Err(e) => f"{e}".len() };
+            }
             n = n + match doc.get_field("s") {
-                .Ok(.Some(field)) => match field.get_string() { .Ok(text) => text.len(), .Err(_) => 0 },
-                _ => 0,
-            };
-        }
-        .Err(_) => {}
-    }
-    n
-}
-
-fn toml_probe(i: i64) -> i64 {
-    var n = match toml.parse("[") { .Ok(_) => 0, .Err(e) => f"{e}".len() };
-    match toml.parse(f"s = \"v{i}\"\nd = 1979-05-27T07:32:00Z") {
-        .Ok(doc) => {
-            n = n + match doc.stringify() { .Ok(text) => text.len(), .Err(_) => 0 };
-            n = n + match doc.get_field("s") {
-                .Ok(.Some(field)) => match field.get_string() { .Ok(text) => text.len(), .Err(_) => 0 },
+                .Ok(.Some(field)) => match field.get<string>() { .Ok(text) => text.len(), .Err(_) => 0 },
                 _ => 0,
             };
             n = n + match doc.get_field("d") {
@@ -205,9 +164,8 @@ fn program(probes: &[&str]) -> String {
     format!(
         r#"import std.encoding.cbor;
 import std.encoding.json;
-import std.encoding.toml;
 import std.encoding.utf8;
-import std.encoding.yaml;
+import std.encoding.value;
 import std.fs;
 import std.io;
 import std.os;

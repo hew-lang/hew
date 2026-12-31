@@ -1,11 +1,11 @@
 [[case]]
 id = "yaml-mapping-keys"
-intent = "Checked mapping enumeration preserves exact ordered string keys, null and nested fields, rejects all non-string key kinds without mutation, and returns independent strings surviving the mapping."
+intent = "Keys come back as text in key order and outlive their mapping, scalar YAML keys included; a value without fields is refused with its kind, and a YAML key or tag that no value can hold is a parse error."
 source = "cases/yaml-mapping-keys.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "ok\n"
+stdout = "0\n[a, b]\ntrue\nOk([c])\n2 3\ntrue\nOk([1.5, 2, null, true])\nvalue: expected Object, found Null\nvalue: expected Object, found Array\nvalue: expected Object, found Integer\ntrue\ntrue\ntrue\ntrue\n"
 exit = 0

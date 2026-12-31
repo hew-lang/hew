@@ -1,4 +1,5 @@
 import std.encoding.json;
+import std.encoding.value;
 import std.encoding.cbor;
 import std.encoding.yaml;
 import std.encoding.toml;

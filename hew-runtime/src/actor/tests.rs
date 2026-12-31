@@ -6928,16 +6928,16 @@ fn hew_actor_free_clears_parse_error_slots() {
                 "XML error",
             );
             crate::parse_error_slot::set_error(
-                crate::parse_error_slot::ErrorSlotKind::Yaml,
-                "yaml error",
+                crate::parse_error_slot::ErrorSlotKind::DataValue,
+                "data value error",
             );
             crate::parse_error_slot::set_error(
-                crate::parse_error_slot::ErrorSlotKind::Toml,
-                "toml error",
+                crate::parse_error_slot::ErrorSlotKind::Compress,
+                "compress error",
             );
             crate::parse_error_slot::set_error(
-                crate::parse_error_slot::ErrorSlotKind::Json,
-                "json error",
+                crate::parse_error_slot::ErrorSlotKind::Msgpack,
+                "msgpack error",
             );
 
             assert_eq!(
@@ -6952,9 +6952,9 @@ fn hew_actor_free_clears_parse_error_slots() {
 
             for kind in [
                 crate::parse_error_slot::ErrorSlotKind::Xml,
-                crate::parse_error_slot::ErrorSlotKind::Yaml,
-                crate::parse_error_slot::ErrorSlotKind::Toml,
-                crate::parse_error_slot::ErrorSlotKind::Json,
+                crate::parse_error_slot::ErrorSlotKind::DataValue,
+                crate::parse_error_slot::ErrorSlotKind::Compress,
+                crate::parse_error_slot::ErrorSlotKind::Msgpack,
             ] {
                 assert_eq!(
                     crate::parse_error_slot::get_error(kind),

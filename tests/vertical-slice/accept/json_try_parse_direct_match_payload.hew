@@ -1,4 +1,4 @@
-//! Local `json.parse` matches own their fresh Result payloads.
+//! Local `value.parse` matches own their fresh Result payloads.
 //!
 //! Both arms bind heap-owning payloads: `Ok(doc)` is an owning JSON value and
 //! `Err(ParseError.Invalid(message))` carries the parser's native string detail.
@@ -6,16 +6,17 @@
 //! in both directions rather than only literal-backed values.
 
 import std.encoding.json;
+import std.encoding.value;
 
 fn report_line(line: string) -> string {
-    let parsed = json.parse(line);
+    let parsed = value.parse(line, .Json);
     match parsed {
         .Ok(doc) => {
             let owned_doc = doc;
             if owned_doc.type_of() != Kind.Object {
                 return "";
             }
-            let number = owned_doc.get_field("N").expect("get_field succeeds").expect("get_field returns a value").get_int().expect("get_int succeeds");
+            let number = owned_doc.get_field("N").expect("get_field succeeds").expect("get_field returns a value").get<i64>().expect("get_int succeeds");
             if number != 1 {
                 return "";
             }

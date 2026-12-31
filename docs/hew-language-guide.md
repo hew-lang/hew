@@ -216,7 +216,7 @@ hew run examples/order_totals.hew -- order.json
 key or a value of the wrong type with its field path, such as `.items[0].units`.
 The reader adds the file name to those errors. The validator then checks that
 units and prices are non-negative and uses checked arithmetic for the totals.
-Resources are cleaned up even when the reader returns an error. Use `json.Value`
+Resources are cleaned up even when the reader returns an error. Use `std.encoding.value`
 for documents whose shape varies at run time.
 
 Use this straight-line reader for a single file. [Order batch](../examples/order_batch.hew)
@@ -5850,17 +5850,18 @@ fn main() {
 
 Imports do not get in each other's way. An unused import warns but still compiles.
 
-### std.encoding.json — parsing and values
+### std.encoding.value — JSON, YAML and TOML documents
 
-JSON values use automatic value cleanup. There is no manual `free()` step.
-Parsing, encoding and typed access return errors explicitly; a missing field
-is distinct from accessing a field on a non-object.
+`value.parse` reads a document whose shape is not known until the program runs,
+and `stringify` writes one. The format is an argument, so a program can choose
+it while it runs or move data from one format to another. A missing field is
+distinct from asking for a field of something that is not an object.
 
 ```hew
-import std.encoding.json;
+import std.encoding.value;
 
 fn main() {
-    let document = json.parse("{\"name\": \"Hew\"}") handle error {
+    let document = value.parse("{\"name\": \"Hew\"}", .Json) handle error {
         println(f"invalid JSON: {error}");
         return;
     };
@@ -5872,19 +5873,22 @@ fn main() {
         println("name is absent");
         return;
     };
-    let text = name.get_string() handle error {
+    let text = name.get<string>() handle error {
         println(f"name is not text: {error}");
         return;
     };
     println(text);
+    println(document.stringify(.Yaml).expect("YAML can hold it"));
 }
 ```
 
-`json.parse` returns `Result<Value, ParseError>`; `get_field` returns
+`parse` returns `Result<Value, ParseError>`; `get_field` returns
 `Result<Option<Value>, AccessError>`. `stringify` returns
-`Result<string, EncodeError>`. Use `json.Value` in an explicit type annotation,
-or import `Value` by name. See the [JSON module](../std/encoding/json/json.hew)
-for constructors and collection operations.
+`Result<string, EncodeError>`, an error when the format has no way to write the
+value, such as a TOML date in JSON. See the
+[module's README](../std/encoding/value/README.md) for building values. When the
+shape is known, declare a type and use `json.decode<T>`, `yaml.decode<T>` or
+`toml.decode<T>`.
 
 ### Importing your own modules
 

@@ -28,8 +28,8 @@ impl Value {{
 }}
 
 extern "C" {{
-    fn hew_json_from_null() -> Value;
-    fn hew_json_free(consume value: Value);
+    fn hew_data_from_null() -> Value;
+    fn hew_data_free(consume value: Value);
 }}
 "#
     );
@@ -48,7 +48,7 @@ fn opaque_close_that_consumes_self_twice_is_rejected() {
         .expect("tempdir");
     let root = write_fixture(
         dir.path(),
-        "unsafe { hew_json_free(self) };\n        unsafe { hew_json_free(self) };",
+        "unsafe { hew_data_free(self) };\n        unsafe { hew_data_free(self) };",
     );
 
     let output = Command::new(hew_binary())

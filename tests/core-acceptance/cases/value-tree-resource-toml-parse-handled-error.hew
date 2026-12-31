@@ -1,8 +1,8 @@
-import std.encoding.toml;
+import std.encoding.value;
 
 fn main() -> i32 {
     for _ in 0..50 {
-        let n = match toml.parse("=") {
+        let n = match value.parse("=", .Toml) {
             .Ok(_) => {
                 return 1;
             }

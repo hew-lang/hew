@@ -1312,26 +1312,26 @@ fn bool_does_not_coerce_to_i32() {
 #[test]
 fn handle_type_does_not_coerce_to_string() {
     let (errors, _warnings) = parse_and_check_with_stdlib(
-        "import std.encoding.json;\nfn foo(value: json.Value) -> string { value }",
+        "import std.encoding.value;\nfn foo(item: value.Value) -> string { item }",
     );
     assert!(
         errors
             .iter()
             .any(|error| matches!(error.kind, TypeErrorKind::Mismatch { .. })),
-        "json.Value where string expected must be rejected: {errors:?}"
+        "value.Value where string expected must be rejected: {errors:?}"
     );
 }
 
 #[test]
 fn string_does_not_coerce_to_handle_type() {
     let (errors, _warnings) = parse_and_check_with_stdlib(
-        "import std.encoding.json;\nfn foo(text: string) -> json.Value { text }",
+        "import std.encoding.value;\nfn foo(text: string) -> value.Value { text }",
     );
     assert!(
         errors
             .iter()
             .any(|error| matches!(error.kind, TypeErrorKind::Mismatch { .. })),
-        "string where json.Value expected must be rejected: {errors:?}"
+        "string where value.Value expected must be rejected: {errors:?}"
     );
 }
 

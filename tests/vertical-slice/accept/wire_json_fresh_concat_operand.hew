@@ -7,6 +7,7 @@
 // result, exit 7) — while the named `let joined = a + b` sibling worked.
 // Exit 42 proves the full round-trip.
 import std.encoding.json;
+import std.encoding.value;
 
 #[wire]
 type Packet {

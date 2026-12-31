@@ -3,6 +3,7 @@
 // truncated or wrapped value. The CBOR decode walk's range check is the
 // fail-closed gate; the bridge surfaces its failure as `Err`. Exits 42 via Err.
 import std.encoding.json;
+import std.encoding.value;
 
 #[wire]
 type Narrow {

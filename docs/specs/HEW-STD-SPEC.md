@@ -28,7 +28,7 @@ The surface of these modules is normative:
   (language spec §4.11.3).
 - System and I/O: `std.fs`, `std.io`, `std.path`, `std.os`, `std.time`.
 - Formatting: `std.fmt`.
-- Encoding: `std.encoding.json`, `std.encoding.cbor`.
+- Encoding: `std.encoding.json`, `std.encoding.cbor`, `std.encoding.value`.
 - HTTP: `std.net.http.server` and `std.net.http.client`, at the
   request/response level.
 - Utilities: `std.math`.
@@ -781,6 +781,14 @@ the library's format modules produce.
   round once.
 - `toml.encode` and `toml.decode` refuse a non-record root and a `#[wire]`
   record with a required `Option` field (`E_FORMAT_CANNOT_REPRESENT`).
+- `std.encoding.value` holds a JSON, YAML or TOML document whose shape is not
+  known at compile time. `value.parse(text, format)` and `stringify(format)`
+  take the format as an argument, and one `Value` type serves all three. An
+  object's keys are strings, kept in key order. `stringify` returns an
+  `EncodeError` for what a format cannot say: NaN and infinity in JSON, a date
+  outside TOML, and in TOML a null, an integer above `i64`'s range or a
+  document that is not an object. A YAML tag, or a YAML key that is a sequence
+  or a mapping, is a `ParseError`; a number, bool or null key becomes its text.
 
 Encoding:
 
@@ -1118,9 +1126,8 @@ clients.
 
 ### 8.5 YAML
 
-`std.encoding.yaml` is shipped for parsing, constructing, inspecting, and
-stringifying YAML values. Wire types can also serialize to and from YAML using
-`yaml.encode` and `yaml.decode<T>` (§8.1).
+Wire types serialize to and from YAML using `yaml.encode` and
+`yaml.decode<T>` (§8.1).
 
 YAML follows the JSON mapping and the same required/optional presence table in
 §8.2. Missing required fields and null for bare required fields are errors; an

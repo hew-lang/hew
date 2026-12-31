@@ -100,9 +100,7 @@ fn builtin_named_type_from_builtin(builtin: Option<BuiltinType>) -> Option<Built
             | BuiltinType::Instant
             | BuiltinType::Timestamp
             | BuiltinType::Trap
-            | BuiltinType::JsonValue
-            | BuiltinType::YamlValue
-            | BuiltinType::TomlValue
+            | BuiltinType::DataValue
             | BuiltinType::I8
             | BuiltinType::I16
             | BuiltinType::I32

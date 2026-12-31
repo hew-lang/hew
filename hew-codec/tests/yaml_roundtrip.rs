@@ -1,4 +1,5 @@
-use hew_codec::{yaml_value, Format, Sink, Source, Value, MAX_DEPTH};
+use hew_codec::data_value::{self, TextFormat};
+use hew_codec::{Format, Sink, Source, Value, MAX_DEPTH};
 
 fn assert_writer_fixed_point(input: &[u8]) -> Value {
     let value = Source::new(Format::Yaml, input)
@@ -31,12 +32,13 @@ fn indented_root_strings_keep_their_leading_space() {
             "{document:?}"
         );
 
-        for tag in ["", "!Label "] {
-            let input = format!("{tag}{document}");
-            let value = yaml_value::parse(&input).unwrap();
-            let output = yaml_value::to_string(&value).unwrap();
-            assert_eq!(yaml_value::parse(&output).unwrap(), value, "{input:?}");
-        }
+        let value = data_value::parse(document, TextFormat::Yaml).unwrap();
+        let output = data_value::to_string(&value, TextFormat::Yaml).unwrap();
+        assert_eq!(
+            data_value::parse(&output, TextFormat::Yaml).unwrap(),
+            value,
+            "{document:?}"
+        );
     }
 }
 

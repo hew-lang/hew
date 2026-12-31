@@ -1,33 +1,33 @@
-import std.encoding.json;
+import std.encoding.value;
 
-fn total(values: Vec<json.Value>) -> i64 {
+fn total(values: Vec<value.Value>) -> i64 {
     var sum = 0;
     for value in values {
-        sum = sum + value.get_int().expect("integer");
+        sum = sum + value.get<i64>().expect("integer");
     }
     sum
 }
 
-fn named() -> HashMap<string, json.Value> {
-    var index: HashMap<string, json.Value> = HashMap.new();
-    index.insert("count", json.from_int(2));
-    index.insert("name", json.from_string("south"));
+fn named() -> HashMap<string, value.Value> {
+    var index: HashMap<string, value.Value> = HashMap.new();
+    index.insert("count", value.from(2));
+    index.insert("name", value.from("south"));
     index
 }
 
 fn main() {
-    let values = [json.from_int(7), json.from_string("north")];
-    println(values[0].get_int().expect("integer"));
-    println(values[1].get_string().expect("text"));
+    let values = [value.from(7), value.from("north")];
+    println(values[0].get<i64>().expect("integer"));
+    println(values[1].get<string>().expect("text"));
     println(values.len());
-    println(total([json.from_int(4), json.from_int(5)]));
+    println(total([value.from(4), value.from(5)]));
     let index = named();
     match index.get("count") {
-        .Some(count) => println(count.get_int().expect("count")),
+        .Some(count) => println(count.get<i64>().expect("count")),
         .None => println("missing"),
     }
     match index.get("name") {
-        .Some(name) => println(name.get_string().expect("name")),
+        .Some(name) => println(name.get<string>().expect("name")),
         .None => println("missing"),
     }
     println(index.len());

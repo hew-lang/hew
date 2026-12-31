@@ -2,7 +2,7 @@
 
 import std.encoding.msgpack;
 
-import std.encoding.json;
+import std.encoding.value;
 
 // ── from_json / to_json round-trip ────────────────────────────────────
 #[test]
@@ -13,11 +13,11 @@ fn test_from_json_to_json_round_trip_int_field() {
     assert(packed.len() > 0);
     let recovered = msgpack.to_json(packed).expect("to_json succeeds");
     // The recovered JSON must re-parse successfully and contain the field
-    let r = json.parse(recovered);
+    let r = value.parse(recovered, .Json);
     match r {
         .Ok(val) => {
             let field = val.get_field("n").expect("get_field succeeds").expect("get_field returns a value");
-            assert(field.get_int().expect("get_int succeeds") == 42);
+            assert(field.get<i64>().expect("get_int succeeds") == 42);
         }
         .Err(_) => panic("msgpack round-trip produced unparseable JSON"),
     }
@@ -121,11 +121,11 @@ fn test_try_to_json_valid_ok() {
     let result = msgpack.to_json(packed);
     match result {
         .Ok(recovered) => {
-            let r = json.parse(recovered);
+            let r = value.parse(recovered, .Json);
             match r {
                 .Ok(val) => {
                     let field = val.get_field("n").expect("get_field succeeds").expect("get_field returns a value");
-                    assert(field.get_int().expect("get_int succeeds") == 42);
+                    assert(field.get<i64>().expect("get_int succeeds") == 42);
                 }
                 .Err(_) => panic("try_to_json round-trip produced unparseable JSON"),
             }
@@ -142,10 +142,10 @@ fn test_string_root_round_trip() {
     let packed = msgpack.from_json("\"hello\"").expect("from_json succeeds");
     assert(packed.len() > 0);
     let recovered = msgpack.to_json(packed).expect("to_json succeeds");
-    let r = json.parse(recovered);
+    let r = value.parse(recovered, .Json);
     match r {
         .Ok(val) => {
-            assert(val.get_string().expect("get_string succeeds") == "hello");
+            assert(val.get<string>().expect("get_string succeeds") == "hello");
         }
         .Err(_) => panic("msgpack string round-trip produced unparseable JSON"),
     }
@@ -158,7 +158,7 @@ fn test_array_round_trip_length() {
     let packed = msgpack.from_json("[1, 2, 3]").expect("from_json succeeds");
     assert(packed.len() > 0);
     let recovered = msgpack.to_json(packed).expect("to_json succeeds");
-    let r = json.parse(recovered);
+    let r = value.parse(recovered, .Json);
     match r {
         .Ok(val) => {
             assert(val.array_len().expect("array_len succeeds") == 3);
@@ -172,13 +172,13 @@ fn test_array_round_trip_elements() {
     // Verify individual array element values survive the round-trip.
     let packed = msgpack.from_json("[10, 20, 30]").expect("from_json succeeds");
     let recovered = msgpack.to_json(packed).expect("to_json succeeds");
-    let r = json.parse(recovered);
+    let r = value.parse(recovered, .Json);
     match r {
         .Ok(val) => {
             let e0 = val.array_get(0).expect("array_get succeeds").expect("array_get returns a value");
             let e2 = val.array_get(2).expect("array_get succeeds").expect("array_get returns a value");
-            assert(e0.get_int().expect("get_int succeeds") == 10);
-            assert(e2.get_int().expect("get_int succeeds") == 30);
+            assert(e0.get<i64>().expect("get_int succeeds") == 10);
+            assert(e2.get<i64>().expect("get_int succeeds") == 30);
         }
         .Err(_) => panic("msgpack array element round-trip produced unparseable JSON"),
     }
@@ -192,12 +192,12 @@ fn test_nested_object_round_trip() {
     let packed = msgpack.from_json("{\"a\": {\"b\": 7}}").expect("from_json succeeds");
     assert(packed.len() > 0);
     let recovered = msgpack.to_json(packed).expect("to_json succeeds");
-    let r = json.parse(recovered);
+    let r = value.parse(recovered, .Json);
     match r {
         .Ok(val) => {
             let a_val = val.get_field("a").expect("get_field succeeds").expect("get_field returns a value");
             let b_val = a_val.get_field("b").expect("get_field succeeds").expect("get_field returns a value");
-            assert(b_val.get_int().expect("get_int succeeds") == 7);
+            assert(b_val.get<i64>().expect("get_int succeeds") == 7);
         }
         .Err(_) => panic("msgpack nested object round-trip produced unparseable JSON"),
     }
@@ -223,11 +223,11 @@ fn test_unicode_string_field_round_trip() {
     let packed = msgpack.from_json("{\"k\": \"h\\u00e9llo\"}").expect("from_json succeeds");
     assert(packed.len() > 0);
     let recovered = msgpack.to_json(packed).expect("to_json succeeds");
-    let r = json.parse(recovered);
+    let r = value.parse(recovered, .Json);
     match r {
         .Ok(val) => {
             let field = val.get_field("k").expect("get_field succeeds").expect("get_field returns a value");
-            let s = field.get_string().expect("get_string succeeds");
+            let s = field.get<string>().expect("get_string succeeds");
             assert(s == "héllo");
             // `.len()` is the Unicode scalar count (5: h, é, l, l, o);
             // `.byte_len()` is the encoded UTF-8 byte count this case means
@@ -268,10 +268,10 @@ fn test_encode_int_zero_round_trip() {
     let packed = msgpack.from_json("0").expect("from_json succeeds");
     assert(packed.len() > 0);
     let recovered = msgpack.to_json(packed).expect("to_json succeeds");
-    let r = json.parse(recovered);
+    let r = value.parse(recovered, .Json);
     match r {
         .Ok(val) => {
-            assert(val.get_int().expect("get_int succeeds") == 0);
+            assert(val.get<i64>().expect("get_int succeeds") == 0);
         }
         .Err(_) => panic("msgpack integer 0 round-trip produced unparseable JSON"),
     }

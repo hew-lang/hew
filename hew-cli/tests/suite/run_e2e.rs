@@ -1756,14 +1756,14 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "ada\n99\n");
 }
 
-/// `import std::encoding::json` then using the imported `#[opaque]` `Value`
+/// `import std.encoding.value` then using the imported `#[opaque]` `Value`
 /// handle. Guards the regression where an imported opaque type reached the
-/// LLVM emitter under its module-qualified name (`json.Value`) while the
+/// LLVM emitter under its module-qualified name (`value.Value`) while the
 /// opaque-name set was keyed by the bare decl name (`Value`), tripping the D10
-/// fail-closed sentinel ("Named/user type `json.Value` reached the LLVM
+/// fail-closed sentinel ("Named/user type `value.Value` reached the LLVM
 /// emitter"). The fix matches the short name in codegen's opaque-ptr decision
 /// (`hew-codegen-rs/src/llvm.rs`). Exercises a trivial pass-through handle
-/// method (`get_int`) and the implicit close, asserting the runtime round-trip.
+/// method (`get<i64>`) and the implicit close, asserting the runtime round-trip.
 #[test]
 fn run_imports_json_opaque_handle_round_trips() {
     require_codegen();
@@ -1772,11 +1772,11 @@ fn run_imports_json_opaque_handle_round_trips() {
     let hew_src = dir.path().join("json_opaque.hew");
     std::fs::write(
         &hew_src,
-        "import std.encoding.json;\n\
+        "import std.encoding.value;\n\
          \n\
          fn main() -> i32 {\n\
-         \x20   let v = json.from_int(42);\n\
-         \x20   let n = match v.get_int() { .Ok(value) => value, .Err(_) => return 1, };\n\
+         \x20   let v = value.from(42);\n\
+         \x20   let n = match v.get<i64>() { .Ok(n) => n, .Err(_) => return 1, };\n\
          \x20   println(f\"n={n}\");\n\
          \x20   0\n\
          }\n",
@@ -1794,7 +1794,7 @@ fn run_imports_json_opaque_handle_round_trips() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "n=42\n");
 }
 
-/// `import std.encoding.json` then building an object and an array through the
+/// `import std.encoding.value` then building an object and an array through the
 /// mutating `set` / `push` methods. Guards the regression where non-trivial
 /// imported impl methods (a void C call plus a status result) were absent from
 /// `fn_registry` and the lowered item list because imported impl-method
@@ -1812,7 +1812,7 @@ fn run_imports_json_fluent_builders_round_trip() {
     let hew_src = dir.path().join("json_builders.hew");
     std::fs::write(
         &hew_src,
-        "import std.encoding.json;\n\nfn main() -> i32 {\n    var obj = json.object();\n    match obj.set(\"name\", json.from_string(\"Hew\")) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match obj.set(\"version\", json.from_int(1)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    let s = match obj.stringify() {\n        .Ok(text) => text,\n        .Err(_) => return 1,\n    };\n    println(s);\n    let parsed = match json.parse(s) {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    let field = match parsed.get_field(\"version\") {\n        .Ok(.Some(value)) => value,\n        .Ok(.None) => return 1,\n        .Err(_) => return 1,\n    };\n    let version = match field.get_int() {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    println(f\"version={version}\");\n    var arr = json.array();\n    match arr.push(json.from_int(1)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match arr.push(json.from_int(2)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match arr.push(json.from_int(3)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    let len = match arr.array_len() {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    println(f\"len={len}\");\n    0\n}\n",
+        "import std.encoding.value;\n\nfn main() -> i32 {\n    var obj = value.object();\n    match obj.set(\"name\", \"Hew\") {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match obj.set(\"version\", 1) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    let s = match obj.stringify(.Json) {\n        .Ok(text) => text,\n        .Err(_) => return 1,\n    };\n    println(s);\n    let parsed = match value.parse(s, .Json) {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    let field = match parsed.get_field(\"version\") {\n        .Ok(.Some(value)) => value,\n        .Ok(.None) => return 1,\n        .Err(_) => return 1,\n    };\n    let version = match field.get<i64>() {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    println(f\"version={version}\");\n    var arr = value.array();\n    match arr.push(1) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match arr.push(2) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match arr.push(3) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    let len = match arr.array_len() {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    println(f\"len={len}\");\n    0\n}\n",
     )
     .unwrap();
 

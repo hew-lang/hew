@@ -47,23 +47,23 @@ fn stdlib_docs_invariants() {
         "private helper leaked into std::time::datetime HTML",
     );
 
-    let json = read_module(out_dir, "std.encoding.json.html");
+    let value = read_module(out_dir, "std.encoding.value.html");
 
     // Enum variants render in stdlib docs.
     assert!(
-        json.contains("Invalid"),
-        "ParseError::Invalid variant missing from std::encoding::json HTML",
+        value.contains("Invalid"),
+        "ParseError::Invalid variant missing from std::encoding::value HTML",
     );
     assert!(
-        json.contains("Variants"),
-        "Variants section missing from std::encoding::json HTML",
+        value.contains("Variants"),
+        "Variants section missing from std::encoding::value HTML",
     );
 
-    // Trait method docstrings render in stdlib docs. `ValueMethods::get_float`
+    // Trait method docstrings render in stdlib docs. `ToValue::to_value`
     // carries its docstring inside the trait body; verify it reaches the
     // rendered HTML, which nothing outside the trait declaration supplies.
     assert!(
-        json.contains("Read a float without coercing an integer to a float."),
-        "trait method docstring missing from std::encoding::json HTML",
+        value.contains("The value that stands for this one in a document."),
+        "trait method docstring missing from std::encoding::value HTML",
     );
 }

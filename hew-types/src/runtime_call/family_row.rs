@@ -81,10 +81,10 @@ impl RuntimeCallFamily {
                 c_return: RuntimeCReturn::Storage,
                 physical: RuntimePhysicalForm::Direct,
             },
-            Self::Encoding { format, op } => RuntimeOpRow {
+            Self::Encoding(op) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
-                symbol: op.c_symbol(format),
-                contract: Some(op.contract(format)),
+                symbol: op.c_symbol(),
+                contract: Some(op.contract()),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 c_return: match op {

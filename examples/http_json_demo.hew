@@ -3,7 +3,7 @@
 
 // HTTP + JSON pipeline demo.
 //
-// Demonstrates `std.net.http.client` and `std.encoding.json`
+// Demonstrates `std.net.http.client` and `std.encoding.value`
 // working together: fetch a JSON payload over HTTP, navigate a nested
 // object, extract typed fields, and count an array.
 //
@@ -26,7 +26,7 @@
 //
 import std.net.http.client;
 
-import std.encoding.json.{self, Value};
+import std.encoding.value.{self, Value};
 
 // Fetch a URL and preserve transport or body-decoding errors.
 fn fetch(url: string) -> string fails client.HttpError {
@@ -45,7 +45,7 @@ fn required_field(obj: Value, key: string) -> Result<Value, string> {
 
 fn print_field(obj: Value, key: string) fails string {
     let child = required_field(obj, key)?;
-    match child.get_string() {
+    match child.get<string>() {
         .Ok(value) => {
             println(f"{key}:  {value}");
         }
@@ -72,7 +72,7 @@ fn main() {
     println(f"Fetching {url}...");
     match fetch(url) {
         .Ok(body) => {
-            match json.parse(body) {
+            match value.parse(body, .Json) {
                 .Ok(root) => {
                     match print_slideshow(root) {
                         .Ok(()) => {}

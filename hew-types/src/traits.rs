@@ -123,7 +123,7 @@ pub struct TraitRegistry {
     negative_impls: HashMap<crate::TypeHead, HashSet<MarkerTrait>>,
     /// Actor definitions (actors are always Send)
     actors: HashSet<crate::TypeHead>,
-    /// Opaque handle types from loaded modules (e.g. "json.Value", "net.Connection").
+    /// Opaque handle types from loaded modules (e.g. "value.Value", "net.Connection").
     handle_types: HashSet<crate::TypeHead>,
     /// Foreign handles admitted only as owned actor construction inputs.
     pub(crate) user_handles: HashSet<crate::NominalId>,
@@ -338,7 +338,7 @@ impl TraitRegistry {
         self.actors.insert(name);
     }
 
-    /// Register an opaque handle type (e.g. "json.Value").
+    /// Register an opaque handle type (e.g. "value.Value").
     pub fn register_handle_type(&mut self, name: crate::TypeHead) {
         self.handle_types.insert(name);
     }

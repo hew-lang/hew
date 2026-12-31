@@ -434,7 +434,7 @@ impl<'t> Source<'t> {
         self.finish_read(bytes)
     }
 
-    /// Any value, for a dynamic target (`json.Value` and its peers).
+    /// Any value, for a dynamic target (`value.Value`).
     ///
     /// # Errors
     /// Never.

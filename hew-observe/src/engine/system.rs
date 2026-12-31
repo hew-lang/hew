@@ -2,6 +2,7 @@
 //! and rates.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use hew_observe_protocol::{
     actor_serial, ActorActivity, ActorIdentity, ActorInfo, ActorOrigin, CrashEntry, SupervisorRow,
@@ -232,6 +233,78 @@ fn crash_role(crash: &CrashEntry) -> Option<(&str, u64, &str)> {
     Some((name, serial.parse().ok()?, role))
 }
 
+/// Where a role is, whichever incarnations of the supervisors below the root
+/// hold it: the root's serial, the types of the supervisors below it, the role.
+type RolePath<'a> = (u64, Vec<&'a str>, &'a str);
+
+/// The place of a crash's `Shop#4/Billing#3/payments`. A supervisor that is
+/// still being rebuilt has no serial: `Shop#4/Billing/payments`.
+fn crash_path(crash: &CrashEntry) -> Option<RolePath<'_>> {
+    let mut supervisors = crash.supervisor.as_deref()?.split('/');
+    let role = supervisors.next_back()?;
+    let (_, root) = supervisors.next()?.rsplit_once('#')?;
+    let below = supervisors
+        .map(|name| name.rsplit_once('#').map_or(name, |(name, _)| name))
+        .collect();
+    Some((root.parse().ok()?, below, role))
+}
+
+/// The roles that the program's supervisors have now.
+#[derive(Default)]
+struct Roles<'a> {
+    /// Who holds each role, by its supervisor's serial and its name.
+    holders: BTreeMap<(u64, &'a str), Option<ActorKey>>,
+    /// The role at each place, or none where several share it.
+    places: BTreeMap<RolePath<'a>, Option<(u64, &'a str)>>,
+}
+
+impl<'a> Roles<'a> {
+    fn read(rows: &'a [SupervisorRow]) -> Self {
+        let mut roles = Self::default();
+        let mut above: Vec<(u16, u64, Option<&str>)> = Vec::new();
+        for row in rows {
+            let Some(details) = &row.details else {
+                continue;
+            };
+            let actor = details.actor.as_ref();
+            above.retain(|(depth, ..)| *depth < row.depth);
+            if details.kind == "supervisor" {
+                let serial = actor.map_or(0, |actor| actor_serial(actor.actor_id));
+                let name = actor.and_then(|actor| actor.actor_type.as_deref());
+                above.push((row.depth, serial, name));
+                continue;
+            }
+            let (Some(owner), Some(role)) = (&details.owner, details.role.as_deref()) else {
+                continue;
+            };
+            let held = (actor_serial(owner.actor_id), role);
+            roles.holders.insert(held, actor.map(Into::into));
+            let Some(((_, root, _), below)) = above.split_first() else {
+                continue;
+            };
+            if let Some(below) = below.iter().map(|(.., name)| *name).collect() {
+                roles
+                    .places
+                    .entry((*root, below, role))
+                    .and_modify(|shared| *shared = None)
+                    .or_insert(Some(held));
+            }
+        }
+        roles
+    }
+
+    /// The role a crash belongs to: the one it names, else the one in its place
+    /// since a supervisor on the way was replaced.
+    fn of<'b>(&'b self, crash: &'b CrashEntry) -> Option<(u64, &'b str)> {
+        let named = crash_role(crash)
+            .and_then(|(_, supervisor, role)| self.holders.get_key_value(&(supervisor, role)));
+        match named {
+            Some((held, _)) => Some(*held),
+            None => *self.places.get(&crash_path(crash)?)?,
+        }
+    }
+}
+
 impl System {
     /// Join one reading with the previous one, `elapsed_s` seconds older.
     #[must_use]
@@ -262,7 +335,19 @@ impl System {
             .enumerate()
             .map(|(index, actor)| (actor.key, index))
             .collect();
-        let placed = Self::assign_crashes(&mut actors, &mut index, rows, crashes);
+        let roles = Roles::read(rows);
+        Self::assign_crashes(&mut actors, &mut index, &roles, crashes);
+        let placed = rows.iter().filter_map(|row| {
+            let details = row.details.as_ref()?;
+            let actor = details.actor.as_ref()?;
+            details.owner.as_ref()?;
+            let placement = Placement {
+                name: actor_name(actor),
+                role: Some(details.role.clone()?),
+                restarts: details.restarts,
+            };
+            Some((ActorKey::from(actor), placement))
+        });
         for (key, placement) in placed {
             if let Some(&index) = index.get(&key) {
                 actors[index].name = placement.name;
@@ -292,7 +377,7 @@ impl System {
             cycles: find_cycles(&actors),
             actors,
         };
-        system.tree = system.build_tree(rows, crashes, &index);
+        system.tree = system.build_tree(rows, crashes, &roles, &index);
         // The runtime gives a supervisor's own actor no type.
         for node in &system.tree {
             if let Node::Supervisor { name, actor, .. } = node {
@@ -356,48 +441,42 @@ impl System {
     fn assign_crashes(
         actors: &mut Vec<Actor>,
         index: &mut BTreeMap<ActorKey, usize>,
-        rows: &[SupervisorRow],
+        roles: &Roles,
         crashes: &[CrashEntry],
-    ) -> Vec<(ActorKey, Placement)> {
-        let mut roles: BTreeMap<(u64, &str), Option<ActorKey>> = BTreeMap::new();
-        let mut placed = Vec::new();
-        for details in rows.iter().filter_map(|row| row.details.as_ref()) {
-            let (Some(owner), Some(role)) = (&details.owner, details.role.as_deref()) else {
-                continue;
-            };
-            let actor = details.actor.as_ref();
-            roles.insert((actor_serial(owner.actor_id), role), actor.map(Into::into));
-            if let Some(actor) = actor {
-                placed.push((
-                    actor.into(),
-                    Placement {
-                        name: actor_name(actor),
-                        role: Some(role.to_owned()),
-                        restarts: details.restarts,
-                    },
-                ));
-            }
-        }
+    ) {
+        // The latest actor gone from each place that no supervisor has now.
+        let mut gone: BTreeMap<RolePath, usize> = BTreeMap::new();
         for crash in crashes {
-            let own = ActorKey {
+            let path = crash_path(crash);
+            let mut own = ActorKey {
                 id: crash.actor_id,
                 serial: crash.spawn_serial,
             };
-            let holder =
-                crash_role(crash).and_then(|(_, supervisor, role)| roles.get(&(supervisor, role)));
-            let key = match holder {
-                Some(Some(holder)) => *holder,
-                // The vacant role shows the crash.
-                Some(None) => continue,
-                None => own,
-            };
-            let at = *index.entry(key).or_insert_with(|| {
-                actors.push(Self::gone(own, crash));
-                actors.len() - 1
+            let mut at = None;
+            if let Some(role) = roles.of(crash) {
+                match roles.holders[&role] {
+                    Some(holder) => own = holder,
+                    // The vacant role shows the crash.
+                    None => continue,
+                }
+            } else if crash.actor_id == 0 {
+                // It failed in its `init`, before it was an actor.
+                at = path.as_ref().and_then(|path| gone.get(path)).copied();
+                let mut place = DefaultHasher::new();
+                path.hash(&mut place);
+                own.serial = Some(place.finish());
+            }
+            let at = at.unwrap_or_else(|| {
+                *index.entry(own).or_insert_with(|| {
+                    actors.push(Self::gone(own, crash));
+                    actors.len() - 1
+                })
             });
+            if let Some(path) = path {
+                gone.insert(path, at);
+            }
             actors[at].crashes.push(crash.clone());
         }
-        placed
     }
 
     fn gone(key: ActorKey, crash: &CrashEntry) -> Actor {
@@ -417,13 +496,18 @@ impl System {
             }),
             ..ActorInfo::default()
         };
-        Self::sample(info, &BTreeMap::new(), 0.0)
+        let mut actor = Self::sample(info, &BTreeMap::new(), 0.0);
+        if let (0, Some(role)) = (key.id, &crash.supervisor) {
+            actor.name.clone_from(role);
+        }
+        actor
     }
 
     fn build_tree(
         &self,
         rows: &[SupervisorRow],
         crashes: &[CrashEntry],
+        roles: &Roles,
         index: &BTreeMap<ActorKey, usize>,
     ) -> Vec<Node> {
         let names: BTreeMap<u64, &str> = crashes
@@ -462,15 +546,12 @@ impl System {
                 let owner = details
                     .owner
                     .as_ref()
-                    .map(|owner| actor_serial(owner.actor_id));
-                let own = |crash: &&CrashEntry| {
-                    crash_role(crash)
-                        .is_some_and(|(_, serial, name)| Some(serial) == owner && name == role)
-                };
+                    .map(|owner| (actor_serial(owner.actor_id), role.as_str()));
+                let own = |crash: &&CrashEntry| owner.is_some() && roles.of(crash) == owner;
                 tree.push(Node::Vacant {
                     depth,
                     crashes: crashes.iter().filter(own).cloned().collect(),
-                    role,
+                    role: role.clone(),
                     state: row.state.to_lowercase(),
                     restarts: details.restarts,
                 });
@@ -793,5 +874,63 @@ mod tests {
             })
             .collect();
         assert_eq!(shown, ["Shop#4", "Payments#9", "mailer vacant", "Loose#7"]);
+    }
+
+    /// A replacement that failed in its `init` has no identity.
+    fn init_crash(supervisor: &str) -> CrashEntry {
+        CrashEntry {
+            actor_id: 0,
+            spawn_serial: Some(0),
+            time_s: 1.0,
+            ..crash(0, "", Some(supervisor))
+        }
+    }
+
+    #[test]
+    fn a_crash_stays_with_its_role_when_a_supervisor_above_is_replaced() {
+        let mut worker = row(2, "actor", Some("worker"), Some(identity(15, "Worker")));
+        worker.details.as_mut().unwrap().owner = Some(identity(16, "Inner"));
+        let rows = [
+            row(0, "supervisor", None, Some(identity(4, "Shop"))),
+            row(1, "supervisor", None, Some(identity(16, "Inner"))),
+            worker,
+        ];
+        let crashes = [
+            crash(7, "Worker", Some("Shop#4/Inner#8/worker")),
+            init_crash("Shop#4/Inner/worker"),
+        ];
+        let read = |rows: &[SupervisorRow]| {
+            let infos = vec![info(15, "Worker", &[])];
+            System::read(infos, rows, &crashes, &System::default(), 0.0)
+        };
+        let system = read(&rows);
+        assert_eq!(system.actors.len(), 1);
+        assert_eq!(system.actors[0].crashes.len(), 2);
+
+        // Two supervisors of one type share the place, so it names neither.
+        let mut twin = rows[2].clone();
+        twin.details.as_mut().unwrap().owner = Some(identity(17, "Inner"));
+        twin.details.as_mut().unwrap().actor = None;
+        let other = row(1, "supervisor", None, Some(identity(17, "Inner")));
+        let system = read(&[&rows[..], &[other, twin]].concat());
+        assert!(system.actors[0].crashes.is_empty());
+        assert_eq!(names(&system, &[1]), ["Worker#7"]);
+        assert_eq!(system.actors[1].crashes.len(), 2);
+    }
+
+    #[test]
+    fn failed_replacements_of_ended_supervisors_are_listed_by_role() {
+        let crashes = [
+            init_crash("Shop#4/payments"),
+            init_crash("Shop#4/mailer"),
+            init_crash("Shop#4/payments"),
+        ];
+        let system = System::read(Vec::new(), &[], &crashes, &System::default(), 0.0);
+        assert_eq!(
+            names(&system, &[0, 1]),
+            ["Shop#4/payments", "Shop#4/mailer"]
+        );
+        assert_eq!(system.actors[0].crashes.len(), 2);
+        assert_ne!(system.actors[0].key, system.actors[1].key);
     }
 }

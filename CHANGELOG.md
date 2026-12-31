@@ -267,6 +267,11 @@
 - When thousands of dynamic children crash and are all stopped while a slow
   `init` holds up their restarts, stopping them takes time that grows with
   the square of their number: about 35 s for 4,000.
+- When a supervisor is stopped while it rebuilds a nested supervisor that
+  failed, children still starting in the rebuild are cut without their stop
+  hooks, though they report `Stopped`.
+- A stop of a supervisor whose children keep crashing can wait until its
+  restart budget runs out.
 - A generator stays tied to the cancellation of whoever read it first. If the
   first read is inside `scope within 10ms { ... }` and that time later runs
   out, the next read outside the scope fails with a Deadline fault: in an

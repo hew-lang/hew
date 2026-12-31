@@ -85,6 +85,9 @@
     group restart that takes both.
   - When a shutdown cancelled one restart of a group, another that was still to
     run left the children both take down, and counted their crashes as recovered.
+- A `stop` during the rebuild of a supervisor that gave up without a crash runs
+  the stop hooks of the new children that have already started. They used to end
+  without them.
 - When a program cannot finish, or its shutdown deadline passes, `main` and the
   waiting handlers are cancelled before the children they wait for read as gone.
   Code after a `restarted` could run although the program was already ending.
@@ -290,9 +293,6 @@
 - When thousands of dynamic children crash and are all stopped while a slow
   `init` holds up their restarts, stopping them takes time that grows with
   the square of their number: about 35 s for 4,000.
-- When a supervisor is stopped while it rebuilds a nested supervisor that
-  failed, children still starting in the rebuild are cut without their stop
-  hooks, though they report `Stopped`.
 - A stop of a supervisor whose children keep crashing can wait until its
   restart budget runs out.
 - In the browser sandbox, overlapping failures of one supervisor can go

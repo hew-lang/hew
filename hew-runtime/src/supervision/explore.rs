@@ -478,6 +478,7 @@ impl World {
                 }
             }
             Command::EndNode { node, request, .. } => {
+                self.check_discard(node, request);
                 if let Some((parent, role)) = self.sups.get(&node).and_then(|sup| sup.parent) {
                     if self.delivered(parent, role, request) {
                         self.asked_sups.insert(node);
@@ -565,6 +566,34 @@ impl World {
             self.failing.insert((node, role));
         }
         owed
+    }
+
+    /// A supervisor that no role holds ends with its stop hooks, unless a
+    /// terminate reached it. One whose construction failed also does: it asks
+    /// for a terminate, but stops what it started gracefully.
+    fn check_discard(&self, node: NodeId, request: Request) {
+        let sup = &self.sups[&node];
+        let Some((parent, role)) = sup.parent else {
+            return;
+        };
+        let slot = self.forest.role(parent, role);
+        let held = slot.is_some_and(|slot| slot.occupant == Some(Occupant::Supervisor(node)));
+        assert!(
+            held || request == Request::Stop
+                || sup.failed
+                || self.asked_nodes.contains(&(node, request))
+                || self.is_terminated(parent),
+            "a rebuild nothing waits for ends without its stop hooks"
+        );
+    }
+
+    /// Whether a terminate reached `node` or a supervisor above it.
+    fn is_terminated(&self, node: NodeId) -> bool {
+        std::iter::successors(Some(node), |at| Some(self.sups.get(at)?.parent?.0)).any(|at| {
+            self.sups
+                .get(&at)
+                .is_some_and(|sup| sup.asked == Some(Request::Terminate))
+        })
     }
 
     /// Whether the strategy restarts `role` for `failed`, a role that ended. A

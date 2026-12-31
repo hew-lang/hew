@@ -1,0 +1,77 @@
+// A permanent child stops itself, so Inner gives up and Root rebuilds it: a
+// restart that answers no crash. stop(root) arrives while the new y is in its
+// `init` and does not wait for the rebuild: that `init` is cancelled, and the
+// new x, which has started, runs its stop hook.
+
+actor Gate {
+    var tries: i64 = 0;
+    var open: bool = false;
+    receive fn attempt() -> i64 {
+        tries += 1;
+        tries
+    }
+    receive fn attempts() -> i64 {
+        tries
+    }
+    receive fn release() {
+        open = true;
+    }
+    receive fn is_open() -> bool {
+        open
+    }
+}
+
+actor W {
+    let name: string;
+
+    init(n: string, gate: Gate) {
+        name = n;
+        if n == "y" && gate.attempt().expect("gate") > 1 {
+            while !gate.is_open().expect("gate") {
+                sleep(1ms);
+            }
+        }
+        println(f"init {n}");
+    }
+
+    receive fn quit() {
+        stop(self);
+    }
+
+    #[on(stop)]
+    fn finish() {
+        println(f"stop {name}");
+    }
+}
+
+supervisor Inner(gate: Gate) {
+    strategy: one_for_all;
+    intensity: 0 within 60s;
+    child x: W { n: "x", gate: gate };
+    child y: W { n: "y", gate: gate };
+}
+
+supervisor Root(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child inner: Inner { gate: gate } restart: permanent;
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let root = spawn Root { gate: gate };
+    let _ = root.inner.x.quit();
+    var waited = 0;
+    while gate.attempts().expect("gate") < 2 {
+        sleep(1ms);
+        waited += 1;
+        if waited > 5000 {
+            panic("the rebuild never began");
+        }
+    }
+    println("== stop root during the rebuild");
+    stop(root);
+    let _ = gate.release();
+    println(f"root {stopped(root):?}");
+    println(f"x {stopped(root.inner.x):?} y {stopped(root.inner.y):?} inner {stopped(root.inner):?}");
+}

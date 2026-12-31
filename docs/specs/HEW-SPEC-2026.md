@@ -8528,7 +8528,10 @@ own bound (§5.5). A member start that a replacement's `init` waits on does not
 keep the restart from settling, because the held stop answers it `Stopping`
 (§5.1). A restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
-unrecovered. A shutdown request or a termination signal (§5.9) does not
+unrecovered. A replacement that a stop overtakes when no crash holds the stop,
+such as one that answers a requested end, stops like its siblings: its stop
+hook runs once it has started. An `init` still running is cancelled, and what
+it still returns never runs. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
 `init` is cancelled, which leaves its crash unrecovered. A restart still
 stopping siblings is not cut: they finish within their own bounds and the

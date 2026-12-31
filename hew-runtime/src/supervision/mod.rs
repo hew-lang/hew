@@ -246,6 +246,8 @@ struct Node {
     heir: Option<Heir>,
     /// A stop waiting for the crashes below to be answered.
     held: bool,
+    /// A terminate ended it, or cut the end already under way.
+    terminated: bool,
     roles: Roles,
 }
 
@@ -479,6 +481,7 @@ impl Forest {
                         end: None,
                         heir: None,
                         held: false,
+                        terminated: false,
                         roles: Roles::default(),
                     },
                 );
@@ -692,7 +695,7 @@ impl Forest {
             .role(node, role)
             .is_some_and(|slot| slot.state == State::Vacant && slot.occupant.is_none());
         if ending || !vacant {
-            self.discard(occupant);
+            self.discard(node, occupant);
             return;
         }
         if let Some(state) = self.nodes.get_mut(&node) {
@@ -724,12 +727,25 @@ impl Forest {
         }
     }
 
-    /// End a replacement no role waits for.
-    fn discard(&mut self, occupant: Occupant) {
-        match occupant {
-            Occupant::Actor(actor) => self.commands.push(Command::DiscardActor { actor }),
-            Occupant::Supervisor(node) => self.begin_end(node, End::Asked(Request::Terminate)),
-        }
+    /// End a replacement that no role waits for any more. The children of a
+    /// supervisor have started, so only a terminate leaves out their stop hooks.
+    fn discard(&mut self, node: NodeId, occupant: Occupant) {
+        let below = match occupant {
+            Occupant::Actor(actor) => {
+                self.commands.push(Command::DiscardActor { actor });
+                return;
+            }
+            Occupant::Supervisor(below) => below,
+        };
+        let terminated = self
+            .upward(node)
+            .any(|at| self.nodes.get(&at).is_some_and(|state| state.terminated));
+        let request = if terminated {
+            Request::Terminate
+        } else {
+            Request::Stop
+        };
+        self.begin_end(below, End::Asked(request));
     }
 
     fn crashed(
@@ -976,6 +992,7 @@ impl Forest {
             Some(_) => return,
         }
         state.held = false;
+        state.terminated |= request == Request::Terminate;
         let failed = state.end == Some(End::GaveUp);
         self.commands.push(Command::EndNode {
             node,

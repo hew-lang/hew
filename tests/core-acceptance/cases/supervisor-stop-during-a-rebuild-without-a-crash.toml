@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-stop-during-a-rebuild-without-a-crash"
+intent = "A stop requested of a supervisor while it rebuilds a nested one for no crash applies at once. The child whose init is still running is cancelled, and the one that had started runs its stop hook."
+source = "cases/supervisor-stop-during-a-rebuild-without-a-crash.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "init x\ninit y\nstop x\nstop y\ninit x\n== stop root during the rebuild\nstop x\nroot Stopped\nx Stopped y Stopped inner Crashed(Fault)\n"
+exit = 0

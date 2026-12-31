@@ -1632,6 +1632,10 @@ unsafe extern "C-unwind" {
 // Rust-only fixtures above use C callbacks. Compiled-program acceptance uses
 // these LLVM operations, which call real coroutine outlines with fastcc.
 #[cfg(not(test))]
+#[expect(
+    clippy::inline_always,
+    reason = "generated code must return to the caller, which holds the turn's record"
+)]
 #[inline(always)]
 unsafe fn coro_resume(handle: *mut c_void) {
     // SAFETY: the caller supplies a live suspended LLVM coroutine.

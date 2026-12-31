@@ -8,9 +8,9 @@ mod emit;
 pub mod types;
 pub mod values;
 pub use emit::Runtime;
+use rustc_hash::FxHashMap as HashMap;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     ffi::CStr,
 };
 pub use types::*;

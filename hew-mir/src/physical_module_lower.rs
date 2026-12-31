@@ -1422,7 +1422,10 @@ fn lower_function(
     // A runtime family whose contract result is a loan names argument zero as
     // the owner the result depends on. The dependency travels to the normal
     // successor's parameter, which is the loan the body reads.
-    let mut blocks_by_id = std::collections::HashMap::with_capacity(function.blocks.len());
+    let mut blocks_by_id = rustc_hash::FxHashMap::with_capacity_and_hasher(
+        function.blocks.len(),
+        rustc_hash::FxBuildHasher,
+    );
     for block in &function.blocks {
         blocks_by_id.entry(block.id).or_insert(block);
     }

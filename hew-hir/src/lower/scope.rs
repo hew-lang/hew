@@ -468,9 +468,9 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn push_scope(&mut self) {
-        self.binding_scopes.push(HashMap::new());
-        self.checked_scopes.push(HashMap::new());
-        self.checked_field_scopes.push(HashMap::new());
+        self.binding_scopes.push(HashMap::default());
+        self.checked_scopes.push(HashMap::default());
+        self.checked_field_scopes.push(HashMap::default());
     }
 
     pub(super) fn pop_scope(&mut self) {

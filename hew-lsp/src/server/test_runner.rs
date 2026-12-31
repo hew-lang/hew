@@ -1,6 +1,6 @@
 //! CLI test invocation, event streaming, and test diagnostic publication.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -137,7 +137,7 @@ impl HewLanguageServer {
             .map_or(test_name, |(file, _)| file);
         let target_uri = Url::from_checked_file_path(Path::new(file))
             .map(|uri| open_document_uri(&uri, &self.documents));
-        let mut affected = HashSet::new();
+        let mut affected = HashSet::default();
         let run_version = target_uri.as_ref().map(|uri| {
             let mut version = self.test_run_versions.entry(uri.clone()).or_insert(0);
             *version += 1;

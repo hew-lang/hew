@@ -16,11 +16,11 @@ fn fault_record_ids_never_alias_or_become_none() {
     let first = authority.open_record();
     let second = authority.open_record();
     assert!(
-        first.is_some() || authority.terminal.load(Ordering::Relaxed),
+        first.is_some() || authority.unrecovered.load(Ordering::Relaxed) != 0,
         "fault: ID exhaustion disappeared as successful recovery"
     );
     assert!(
-        second.is_some() || authority.terminal.load(Ordering::Relaxed),
+        second.is_some() || authority.unrecovered.load(Ordering::Relaxed) != 0,
         "fault: ID exhaustion returned NONE without terminal failure"
     );
     if first.is_some() && second.is_some() {
@@ -110,7 +110,7 @@ fn fault_table_exhaustion_cannot_report_recovery() {
         "fault: full table admitted an untracked fault"
     );
     assert!(
-        authority.terminal.load(Ordering::Relaxed),
+        authority.unrecovered.load(Ordering::Relaxed) != 0,
         "fault: full table silently dropped failure"
     );
     assert_eq!(

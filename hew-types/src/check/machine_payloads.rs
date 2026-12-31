@@ -1,6 +1,7 @@
 //! Check authored machine fields independently of step evaluation and purity.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 
 use super::machine_normalize::{MachinePayloads, PayloadField};
 use super::types::GenericRequirementKind;
@@ -37,7 +38,7 @@ impl Checker {
                 .get(&id)
                 .is_some_and(|def| !def.type_params.is_empty())
             {
-                let mut owners = HashSet::from([id]);
+                let mut owners = HashSet::from_iter([id]);
                 for field in &machine.fields {
                     if let Some(&(variant, _)) = self.machine_variant_ids.get(&field.variant) {
                         if let Some(owner) = self.defs.owner(variant) {
@@ -52,7 +53,7 @@ impl Checker {
                     .chain(self.annotation_types.iter().map(|(key, (ty, _))| (key, ty)))
                     .collect();
                 sites.sort_unstable_by_key(|(key, _)| *key);
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 for (site, ty) in sites
                     .into_iter()
                     .map(|(key, ty)| (Some(key), ty))
@@ -186,7 +187,7 @@ impl Checker {
             .associated_types
             .instantiate_resolved_member(&ty, &def.type_params, args)
             .ok()?;
-        let (forbidden, reason) = self.forbidden_payload(&concrete, &mut HashSet::new())?;
+        let (forbidden, reason) = self.forbidden_payload(&concrete, &mut HashSet::default())?;
         let path = if concrete == forbidden {
             String::new()
         } else {

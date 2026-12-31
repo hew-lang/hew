@@ -2088,8 +2088,8 @@ mod tests {
     #[test]
     fn callable_keys_preserve_capabilities_and_capture_storage() {
         use crate::CallableCallMode::{Once, Read, Var};
-        let mut keys = std::collections::HashSet::new();
-        let mut canonical = std::collections::HashSet::new();
+        let mut keys = rustc_hash::FxHashSet::default();
+        let mut canonical = rustc_hash::FxHashSet::default();
         let mut functions = Vec::new();
         for ownership in [
             crate::ParameterOwnership::Borrow,

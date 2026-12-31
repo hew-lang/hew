@@ -220,7 +220,7 @@ impl Checker {
             .keys()
             .any(|name| root_function_name(name) == Some("main"));
 
-        let mut reachable = HashSet::new();
+        let mut reachable = HashSet::default();
         let mut queue = std::collections::VecDeque::new();
 
         for fn_name in self.fn_def_spans.keys() {

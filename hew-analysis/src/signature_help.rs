@@ -624,56 +624,56 @@ mod tests {
     use super::*;
     use hew_types::check::{SpanKey, TypeDef, TypeDefKind};
     use hew_types::Ty;
-    use std::collections::{HashMap, HashSet};
+    use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
     fn make_tc_with_fn_sigs(fn_sigs: HashMap<String, FnSig>) -> TypeCheckOutput {
         let fn_sig_parts = hew_types::check::FnSigFixture::new(fn_sigs).into_parts();
         TypeCheckOutput {
-            expr_types: HashMap::new(),
+            expr_types: HashMap::default(),
             resolved_expr_types: hew_types::LayeredMap::new(),
             resolved_binding_types: hew_types::LayeredMap::new(),
-            is_type_patterns: HashMap::new(),
-            assign_target_kinds: HashMap::new(),
-            assign_target_shapes: HashMap::new(),
+            is_type_patterns: HashMap::default(),
+            assign_target_kinds: HashMap::default(),
+            assign_target_shapes: HashMap::default(),
             errors: vec![],
             warnings: vec![],
             type_defs: hew_types::LayeredMap::new(),
             fn_sigs: fn_sig_parts.0,
             defs: fn_sig_parts.1,
-            root_value_bindings: HashSet::new(),
-            handle_bearing_structs: std::collections::HashSet::new(),
-            resource_close: HashMap::new(),
-            linear_abandon: HashMap::new(),
+            root_value_bindings: HashSet::default(),
+            handle_bearing_structs: rustc_hash::FxHashSet::default(),
+            resource_close: HashMap::default(),
+            linear_abandon: HashMap::default(),
             opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
-            cycle_capable_actors: HashSet::new(),
-            user_modules: HashSet::new(),
-            call_type_args: HashMap::new(),
-            record_init_type_args: HashMap::new(),
-            intrinsic_declarations: HashMap::new(),
+            cycle_capable_actors: HashSet::default(),
+            user_modules: HashSet::default(),
+            call_type_args: HashMap::default(),
+            record_init_type_args: HashMap::default(),
+            intrinsic_declarations: HashMap::default(),
             stack_hints: Vec::new(),
-            actor_handler_state_guards: HashMap::new(),
-            supervisor_child_slots: HashMap::new(),
-            children_sites: HashMap::new(),
-            dyn_trait_coercions: HashMap::new(),
-            error_conversions: HashMap::new(),
-            dyn_trait_method_calls: HashMap::new(),
-            closure_capture_facts: std::collections::HashMap::new(),
-            closure_escape_facts: std::collections::HashMap::new(),
-            method_call_receiver_kinds: HashMap::new(),
-            lowering_facts: HashMap::new(),
-            method_call_rewrites: HashMap::new(),
-            width_cast_lowerings: HashMap::new(),
-            try_width_cast_lowerings: HashMap::new(),
-            actor_method_dispatch: HashMap::new(),
-            actor_protocol_descriptors: HashMap::new(),
-            machine_method_dispatch: HashMap::new(),
-            tail_ok_coercions: std::collections::HashSet::new(),
-            pattern_resolutions: HashMap::new(),
-            pattern_plans: HashMap::new(),
+            actor_handler_state_guards: HashMap::default(),
+            supervisor_child_slots: HashMap::default(),
+            children_sites: HashMap::default(),
+            dyn_trait_coercions: HashMap::default(),
+            error_conversions: HashMap::default(),
+            dyn_trait_method_calls: HashMap::default(),
+            closure_capture_facts: rustc_hash::FxHashMap::default(),
+            closure_escape_facts: rustc_hash::FxHashMap::default(),
+            method_call_receiver_kinds: HashMap::default(),
+            lowering_facts: HashMap::default(),
+            method_call_rewrites: HashMap::default(),
+            width_cast_lowerings: HashMap::default(),
+            try_width_cast_lowerings: HashMap::default(),
+            actor_method_dispatch: HashMap::default(),
+            actor_protocol_descriptors: HashMap::default(),
+            machine_method_dispatch: HashMap::default(),
+            tail_ok_coercions: rustc_hash::FxHashSet::default(),
+            pattern_resolutions: HashMap::default(),
+            pattern_plans: HashMap::default(),
             lang_items: hew_types::LangItemRegistry::new(),
-            resolved_calls: HashMap::new(),
+            resolved_calls: HashMap::default(),
             user_clone_record_seeds: vec![],
-            import_type_name_aliases: HashMap::new(),
+            import_type_name_aliases: HashMap::default(),
             ..TypeCheckOutput::default()
         }
     }
@@ -693,7 +693,7 @@ mod tests {
             return_type: ret,
             ..FnSig::default()
         };
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = HashMap::default();
         fn_sigs.insert(name.to_string(), sig);
         make_tc_with_fn_sigs(fn_sigs)
     }
@@ -1082,7 +1082,7 @@ fn probe(mat: Matcher, s: string) {
     fn method_call_sig_help_does_not_fall_back_to_unrelated_top_level_function() {
         let source = "value.foo(";
 
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = HashMap::default();
         fn_sigs.insert(
             "foo".to_string(),
             FnSig {
@@ -1093,7 +1093,7 @@ fn probe(mat: Matcher, s: string) {
             },
         );
 
-        let mut type_defs = HashMap::new();
+        let mut type_defs = HashMap::default();
         type_defs.insert(
             hew_types::NominalId::for_test("Widget"),
             TypeDef {
@@ -1101,17 +1101,17 @@ fn probe(mat: Matcher, s: string) {
                 name: "Widget".to_string(),
                 type_params: vec![],
                 bounds: hew_types::check::ParamBounds::default(),
-                fields: HashMap::new(),
+                fields: HashMap::default(),
                 field_order: vec![],
-                variants: HashMap::new(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 is_indirect: false,
             },
         );
 
-        let mut expr_types = HashMap::new();
+        let mut expr_types = HashMap::default();
         expr_types.insert(
             SpanKey {
                 start: 0,
@@ -1154,7 +1154,7 @@ fn probe(mat: Matcher, s: string) {
             doc_comment: Some("Returns the square of x.".to_string()),
             ..FnSig::default()
         };
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = HashMap::default();
         fn_sigs.insert("square".to_string(), sig);
         let tc = make_tc_with_fn_sigs(fn_sigs);
         let source = "square(";

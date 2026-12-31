@@ -13,9 +13,9 @@ pub(super) fn collect_imported_private_fn_closure(
     test_entries: &[hew_types::TestEntryPlan],
     declaration_uses: &[(&SpanKey, &hew_types::DefId)],
 ) -> HashSet<usize> {
-    let mut private = HashMap::new();
+    let mut private = HashMap::default();
     let mut roots = Vec::new();
-    let mut reachable = HashSet::new();
+    let mut reachable = HashSet::default();
     for (ordinal, (item, span)) in module.items.iter().enumerate() {
         let index = indices.item_index(&module.id, ordinal).unwrap_or_default();
         match item {
@@ -53,7 +53,7 @@ pub(super) fn collect_builtin_private_fn_closure(
     builtin_item_index: impl Fn(usize) -> u32,
     declaration_uses: &[(&SpanKey, &hew_types::DefId)],
 ) -> HashSet<usize> {
-    let mut private = HashMap::new();
+    let mut private = HashMap::default();
     let mut roots = Vec::new();
     let saved_index = ctx.current_module_idx;
     let saved_ordinal = ctx.current_item_ordinal;
@@ -74,7 +74,7 @@ pub(super) fn collect_builtin_private_fn_closure(
     }
     ctx.current_module_idx = saved_index;
     ctx.current_item_ordinal = saved_ordinal;
-    close_private_fn_uses(ctx, &private, roots, HashSet::new(), declaration_uses)
+    close_private_fn_uses(ctx, &private, roots, HashSet::default(), declaration_uses)
 }
 
 fn close_private_fn_uses<'a>(

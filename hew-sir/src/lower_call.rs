@@ -2944,7 +2944,7 @@ impl Builder<'_, '_> {
         let [input] = args else {
             return Err("`abandon` takes exactly one value".into());
         };
-        let live_before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
+        let live_before: rustc_hash::FxHashSet<_> = self.owned_live.keys().copied().collect();
         let value =
             lower_initial_value_transfer(self, input, "abandoned value", OwnedBindingUse::Move)?;
         if self.owned_live.contains_key(&value) && !live_before.contains(&value) {

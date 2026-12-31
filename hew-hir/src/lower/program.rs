@@ -277,7 +277,7 @@ pub fn lower_program(
     // Register imported modules' `pub fn`s under their qualified,
     // symbol-safe key (`greeting$hello`) for module-qualified calls.
     let preferred_modules = preferred_package_module_ids(program);
-    let mut private_functions = HashMap::new();
+    let mut private_functions = HashMap::default();
     if let Some(ref mg) = program.module_graph {
         for mod_id in &mg.topo_order {
             if *mod_id == mg.root || selected_builtin_graph_module == Some(mod_id) {
@@ -569,12 +569,12 @@ pub fn lower_program(
         // Count bare names; a count above one is ambiguous. Builtin variant
         // names (`Some`, `Ok`, …) are added afterwards only where no user
         // variant has the name, so a user declaration shadows the builtin.
-        let mut bare_counts: HashMap<String, usize> = HashMap::new();
-        let mut surface_ctor_counts: HashMap<String, usize> = HashMap::new();
+        let mut bare_counts: HashMap<String, usize> = HashMap::default();
+        let mut surface_ctor_counts: HashMap<String, usize> = HashMap::default();
         // Accumulate user-declared variant names from root `program.items` so
         // the builtin registration pass can honour local-shadows-global.
-        let mut user_declared_variant_names: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
+        let mut user_declared_variant_names: rustc_hash::FxHashSet<String> =
+            rustc_hash::FxHashSet::default();
         for (item, _) in &program.items {
             match item {
                 Item::Machine(md) => {
@@ -938,8 +938,8 @@ pub fn lower_program(
     // Second pass: lower type declarations, which function bodies depend on
     // through their markers. They are cached for the source-order pass.
     let mut type_decl_cache: HashMap<*const hew_parser::ast::TypeDecl, HirTypeDecl> =
-        HashMap::new();
-    let mut diagnostic_source_modules: HashMap<ItemId, String> = HashMap::new();
+        HashMap::default();
+    let mut diagnostic_source_modules: HashMap<ItemId, String> = HashMap::default();
     for (item_idx, (item, span)) in program.items.iter().enumerate() {
         ctx.current_item_ordinal = item_idx;
         if let Item::TypeDecl(decl) = item {
@@ -1180,7 +1180,7 @@ pub fn lower_program(
     let builtin_method_demands = BuiltinMethodDemands::for_program(type_check_output);
     // Only reached impls need a symbol owner and a body emission plan.
     // Carry that decision by source ordinal, independent of linker spelling.
-    let mut builtin_impls = HashMap::new();
+    let mut builtin_impls = HashMap::default();
     // Register executable std builtins.hew impl methods only after all user
     // item IDs have been preallocated. This makes builtin bodies visible to
     // source-body lowering without perturbing stable user `ItemId`s. Ordinary

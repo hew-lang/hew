@@ -22,7 +22,7 @@ impl Checker {
     pub(super) fn emit_unused_imports(&self, warnings: &mut Vec<TypeError>) {
         // Absence of a use proves nothing in a file with deferred bodies.
         // Its own std check visits every body and diagnoses unused imports.
-        let partial: std::collections::HashSet<_> = self
+        let partial: rustc_hash::FxHashSet<_> = self
             .defs
             .std_bodies
             .iter()

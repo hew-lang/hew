@@ -13,7 +13,7 @@ mod property;
 pub mod runner;
 pub mod vm;
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,7 +289,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     let mut all_tests = Vec::new();
     let mut discovered_files = 0usize;
     let mut had_parse_errors = false;
-    let mut seen_files = HashSet::new();
+    let mut seen_files = HashSet::default();
     let mut discovery = discovery::Discovery::default();
     for path in &paths {
         if Path::new(path).extension().is_some_and(|ext| ext == "md") {

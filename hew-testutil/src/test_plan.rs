@@ -129,7 +129,7 @@ struct Group {
     programs: &'static str,
     /// Pattern for the files of `hew-cli/tests/suite/`, which are modules of
     /// one program.
-    modules: Option<&'static str>,
+    modules: &'static str,
 }
 
 /// Tests of the commands and the editor support around the compiler. They link
@@ -137,31 +137,23 @@ struct Group {
 const TOOLS: Group = Group {
     programs: "package(hew-lsp) | package(hew-pkg) \
      | package(hew-cli) & (kind(lib) | kind(bin) | binary(lsp_protocol) | binary(eval_prompt))",
-    modules: Some("eval_e2e|eval_lines|pkg_\\w+|cli_contract_e2e"),
+    modules: "eval_e2e|eval_lines|pkg_\\w+|cli_contract_e2e",
 };
 /// Long-running programs that test the runtime's transports, reloads and
 /// shutdown. A compiler change reaches them through the acceptance programs.
 const SERVICES: Group = Group {
     programs: "package(hew-live) | binary(live_reload) | binary(wasi_run_e2e)",
-    modules: Some(
-        "distributed_two_process_e2e|cluster_scale_e2e|work_share_e2e|transport_reads\
+    modules: "distributed_two_process_e2e|cluster_scale_e2e|work_share_e2e|transport_reads\
      |server_end_e2e|shutdown_drain_e2e|closed_worker|native_tcp_e2e|stdin_wait_e2e|watch_saves",
-    ),
 };
 /// Tests of what the compiler accepts, reports and lowers to.
 const COMPILER_STAGES: Group = Group {
     programs: "package(hew-types) | package(hew-hir) | package(hew-sir) \
      | package(hew-mir) | package(hew-compile) | package(hew-analysis)",
-    modules: Some("error_pages_e2e"),
-};
-/// Checks every refused program twice, about twelve minutes of machine time.
-const REPEATS: Group = Group {
-    programs: "binary(diagnostic_determinism)",
-    modules: None,
+    modules: "error_pages_e2e",
 };
 
-const COMPILER_TESTS: Tests = Tests::OwnerExcept(&[SERVICES, REPEATS]);
-const PROGRAM_TESTS: Tests = Tests::OwnerExcept(&[REPEATS]);
+const COMPILER_TESTS: Tests = Tests::OwnerExcept(&[SERVICES]);
 
 const fn rule(prefix: &'static str, lanes: &'static [Lane], tests: Tests) -> Rule {
     Rule {
@@ -182,11 +174,11 @@ const RULES: &[Rule] = &[
     rule("hew-sir/", FRONTEND, COMPILER_TESTS),
     rule("hew-mir/", FRONTEND, COMPILER_TESTS),
     rule("hew-compile/", FRONTEND, COMPILER_TESTS),
-    rule("hew-codegen-rs/", BACKEND, PROGRAM_TESTS),
+    rule("hew-codegen-rs/", BACKEND, Tests::Owner),
     rule("hew-codegen-wasm/", &[WasmHost], Tests::Owner),
     rule("hew-wasm-ir/", &[WasmHost], Tests::Owner),
     rule("hew-browser-compiler/", &[WasmHost], Tests::Owner),
-    rule("hew-debug-abi/", BACKEND, PROGRAM_TESTS),
+    rule("hew-debug-abi/", BACKEND, Tests::Owner),
     rule("hew-cli/", &[Acceptance, Suites, Docs], Tests::Owner),
     // Runtime and libraries.
     rule("hew-runtime/fuzz/", &[], Tests::None),
@@ -196,13 +188,13 @@ const RULES: &[Rule] = &[
         Tests::OwnerExcept(&[TOOLS, COMPILER_STAGES]),
     ),
     rule("hew-std/fuzz/", &[], Tests::None),
-    rule("hew-std/", BACKEND, PROGRAM_TESTS),
+    rule("hew-std/", BACKEND, Tests::Owner),
     rule("hew-lib/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
     rule("hew-native/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
-    rule("std/", FRONTEND, PROGRAM_TESTS),
+    rule("std/", FRONTEND, Tests::Owner),
     rule("hew-cabi/", SHARED, Tests::Owner),
     rule("hew-codec/fuzz/", &[], Tests::None),
-    rule("hew-codec/", SHARED, PROGRAM_TESTS),
+    rule("hew-codec/", SHARED, Tests::Owner),
     rule("hew-calendar/", SHARED, Tests::Owner),
     rule("hew-auth/", SHARED, Tests::Owner),
     // Tools. The CLI links each one; select the CLI tests that use it.
@@ -531,16 +523,11 @@ impl Plan {
             }
             Tests::OwnerExcept(groups) => {
                 let programs: Vec<_> = groups.iter().map(|group| group.programs).collect();
-                let modules: Vec<_> = groups.iter().filter_map(|group| group.modules).collect();
-                let tests = if modules.is_empty() {
-                    String::new()
-                } else {
-                    let modules = modules.join("|");
-                    format!(" - (binary_id(hew-cli::suite) & test(/^({modules})::/))")
-                };
+                let modules: Vec<_> = groups.iter().map(|group| group.modules).collect();
+                let modules = modules.join("|");
                 self.filters.insert(Selection {
                     programs: format!("rdeps({}) - ({})", owner(path), programs.join(" | ")),
-                    tests,
+                    tests: format!(" - (binary_id(hew-cli::suite) & test(/^({modules})::/))"),
                 });
             }
             Tests::Filter(filter) => {
@@ -806,7 +793,7 @@ mod tests {
             assert!(!tests(path).contains(TOOLS.programs), "{path}");
         }
         assert!(tests("hew-sir/src/lower.rs").contains("(rdeps(hew-sir) - ("));
-        assert!(tests("std/string.hew").contains("(rdeps(hew-types) - ("));
+        assert!(tests("std/string.hew").contains("rdeps(hew-types)"));
         let runtime = tests("hew-runtime/src/actor.rs");
         assert!(runtime.contains(TOOLS.programs) && !runtime.contains(SERVICES.programs));
         assert!(tests("hew-cli/src/main.rs").starts_with("((rdeps(hew-cli)))"));

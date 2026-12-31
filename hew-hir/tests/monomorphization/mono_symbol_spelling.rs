@@ -14,7 +14,7 @@ fn sample_resolved_tys() -> Vec<Vec<ResolvedTy>> {
         vec![ResolvedTy::named_for_test("Vec", vec![ResolvedTy::Bool])],
     );
     let module_qualified = ResolvedTy::named_for_test(
-        "std::collections::HashMap",
+        "rustc_hash::FxHashMap",
         vec![ResolvedTy::String, ResolvedTy::I64],
     );
     vec![
@@ -92,7 +92,7 @@ fn class_tag_uniqueness() {
 
     for name in sample_origin_names() {
         for type_args in sample_resolved_tys() {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = rustc_hash::FxHashSet::default();
             for class in classes {
                 let mangled = mangle_instantiation(class, name, &type_args, &[]);
                 assert!(

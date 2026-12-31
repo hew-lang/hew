@@ -5,7 +5,8 @@
 //! an empty impl depends on methods it does not write. Only a trait that
 //! declares a method with that name does this.
 
-use std::collections::{BTreeMap, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hew_analysis::RenameError;
@@ -30,7 +31,7 @@ pub(super) fn declare_method(
             paths: HashSet<PathBuf>,
             declared: bool,
         }
-        let mut paths = HashSet::new();
+        let mut paths = HashSet::default();
         let mut declared = false;
         for root in options.std_roots() {
             // A root that is not there holds no traits.

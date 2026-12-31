@@ -1,6 +1,6 @@
 //! Module membership, package/stdlib anchor resolution, and recursive file import loading.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -371,8 +371,8 @@ pub fn resolve_module_import(
     };
     let std_roots = options.std_roots();
     let ctx = ImportResolutionContext {
-        in_progress_imports: HashSet::new(),
-        resolved_imports: HashMap::new(),
+        in_progress_imports: HashSet::default(),
+        resolved_imports: HashMap::default(),
         manifest_deps: manifest_deps.as_deref(),
         extra_pkg_path: options.pkg_path.as_deref(),
         locked_versions: locked_versions.as_deref(),

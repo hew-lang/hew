@@ -1,6 +1,7 @@
 //! Module-graph assembly, prelude module attachment, cycle reporting, and macro expansion.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,8 +38,8 @@ pub(crate) fn resolve_imports_internal(
         &options.documents,
     );
     let mut import_ctx = ImportResolutionContext {
-        in_progress_imports: HashSet::new(),
-        resolved_imports: HashMap::new(),
+        in_progress_imports: HashSet::default(),
+        resolved_imports: HashMap::default(),
         manifest_deps: project.manifest_deps.as_deref(),
         extra_pkg_path: options.pkg_path.as_deref(),
         locked_versions: project.locked_versions.as_deref(),
@@ -181,7 +182,7 @@ pub fn inject_implicit_imports(items: &mut Vec<Spanned<Item>>, source: &str) {
         }
     }
 
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for path in needed {
         let key = path.join("::");
         if seen.insert(key) {
@@ -449,8 +450,8 @@ fn build_module_graph_with_diagnostics(
 
     let root_id = module_id_from_file(source_dir, &input_canonical);
     let mut graph = ModuleGraph::new(root_id.clone());
-    let mut seen_ids: HashSet<ModulePath> = HashSet::from([root_id.clone()]);
-    let mut ids_by_source = HashMap::from([(input_canonical.clone(), root_id.clone())]);
+    let mut seen_ids: HashSet<ModulePath> = HashSet::from_iter([root_id.clone()]);
+    let mut ids_by_source = HashMap::from_iter([(input_canonical.clone(), root_id.clone())]);
 
     let root_imports = extract_module_info(
         items,
@@ -618,7 +619,7 @@ fn check_ambiguous_module_import_bindings(
     graph: &hew_parser::module::ModuleGraph,
 ) -> Result<(), String> {
     for (owner_id, module) in &graph.modules {
-        let mut seen = HashMap::new();
+        let mut seen = HashMap::default();
         for (index, (item, _)) in module.items.iter().enumerate() {
             let Item::Import(import) = item else {
                 continue;
@@ -664,7 +665,7 @@ fn check_duplicate_actor_layout_names(
         let Some(module) = graph.modules.get(mod_id) else {
             continue;
         };
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: HashSet<&str> = HashSet::default();
         for (item, _) in module.items.iter() {
             let Item::Actor(actor) = item else { continue };
             if !seen.insert(actor.name.name.as_str()) {

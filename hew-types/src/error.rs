@@ -3494,7 +3494,7 @@ mod tests {
     /// when wrapped by the checker.
     #[test]
     fn test_supervisor_subkind_kind_strings_are_distinct() {
-        use std::collections::HashSet;
+        use rustc_hash::FxHashSet as HashSet;
 
         let all = SupervisorErrorKind::ALL;
         let via_subkind: HashSet<&'static str> = all.iter().map(|s| s.as_kind_str()).collect();
@@ -3518,11 +3518,11 @@ mod tests {
 
     #[test]
     fn every_type_error_kind_has_canonical_code_channel_and_doc_summary() {
-        use std::collections::HashSet;
+        use rustc_hash::FxHashSet as HashSet;
 
-        let mut channel_names = HashSet::new();
-        let mut channel_json = HashSet::new();
-        let mut channel_exits = HashSet::new();
+        let mut channel_names = HashSet::default();
+        let mut channel_json = HashSet::default();
+        let mut channel_exits = HashSet::default();
         for &channel in DiagChannel::ALL {
             assert!(channel_names.insert(channel.name()));
             assert!(channel_json.insert(channel.as_json_str()));
@@ -3535,7 +3535,7 @@ mod tests {
             DiagChannel::Internal
         );
         let variants = TypeErrorKind::all_sample_variants();
-        let mut codes = HashSet::new();
+        let mut codes = HashSet::default();
         let mut const_initializer_count = 0usize;
         for kind in &variants {
             let code = kind.as_kind_str();

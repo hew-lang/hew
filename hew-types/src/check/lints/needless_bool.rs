@@ -84,7 +84,7 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
 #[derive(Default)]
 struct NeedlessBool {
     hits: Vec<(Span, Span, bool, bool)>,
-    chained: std::collections::HashSet<usize>,
+    chained: rustc_hash::FxHashSet<usize>,
 }
 
 impl NodeVisitor for NeedlessBool {

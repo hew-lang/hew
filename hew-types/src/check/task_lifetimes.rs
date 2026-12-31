@@ -7,7 +7,8 @@ use super::{
 };
 use crate::env::TypeBindingId;
 use hew_parser::ast::{Block, Expr, Span, Spanned};
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::VecDeque;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskLifetime {
@@ -209,8 +210,8 @@ impl OriginGraph {
             self.identities.insert(query.clone(), id);
             self.nodes.push(OriginNode {
                 query,
-                origins: HashSet::new(),
-                dependents: HashSet::new(),
+                origins: HashSet::default(),
+                dependents: HashSet::default(),
                 queued: true,
                 incomplete: false,
             });
@@ -233,7 +234,7 @@ impl OriginGraph {
         values: &[OriginEnvironment],
     ) -> RecursiveCall {
         let mut pending: VecDeque<_> = self.nodes[current].dependents.iter().copied().collect();
-        let mut seen = HashSet::from([current]);
+        let mut seen = HashSet::from_iter([current]);
         while let Some(id) = pending.pop_front() {
             if !seen.insert(id) {
                 continue;
@@ -314,7 +315,7 @@ impl OriginGraph {
         // Only a dependency cycle may widen a projection. Distinct finite field
         // selections at independent call sites retain their exact paths.
         let mut pending = vec![current];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(id) = pending.pop() {
             if shorter.contains(&id) {
                 return true;
@@ -373,7 +374,7 @@ impl OriginEnvironments {
 
     fn contains(&self, current: usize, previous: usize) -> bool {
         let mut pending = vec![current];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(id) = pending.pop() {
             if id == previous {
                 return true;
@@ -449,7 +450,7 @@ impl Checker {
     ) -> OriginEnvironments {
         let mut environments = OriginEnvironments::default();
         Self::seed_value_sources(flows, &mut environments);
-        environments.intern(Actuals::new(), HashMap::new(), None);
+        environments.intern(Actuals::default(), HashMap::default(), None);
         environments
     }
 
@@ -754,7 +755,7 @@ impl Checker {
                 .or_default()
                 .push(flow.candidates.clone());
         }
-        let actuals = environments.intern(Actuals::new(), HashMap::new(), None);
+        let actuals = environments.intern(Actuals::default(), HashMap::default(), None);
         let mut escapes = std::mem::take(&mut self.task_lifetimes.escapes);
         let recorded_escapes = escapes.len();
         // Library bodies settled their own escapes without an
@@ -848,10 +849,10 @@ impl Checker {
         if let Some(carries) = known.get(&root) {
             return *carries;
         }
-        let mut dependents: HashMap<crate::Ty, Vec<crate::Ty>> = HashMap::new();
-        let mut carries = HashSet::new();
-        let mut expanded = HashSet::new();
-        let mut active: HashMap<crate::NominalId, crate::Ty> = HashMap::new();
+        let mut dependents: HashMap<crate::Ty, Vec<crate::Ty>> = HashMap::default();
+        let mut carries = HashSet::default();
+        let mut expanded = HashSet::default();
+        let mut active: HashMap<crate::NominalId, crate::Ty> = HashMap::default();
         let mut pending = vec![(root.clone(), false)];
         while let Some((ty, leaving)) = pending.pop() {
             let nominal = match &ty {
@@ -925,7 +926,7 @@ impl Checker {
         let effects = session.is_some();
         if session.is_some_and(|session| {
             session
-                .cleanup_type_targets(ty, &HashMap::new(), true)
+                .cleanup_type_targets(ty, &HashMap::default(), true)
                 .iter()
                 .any(|target| {
                     matches!(
@@ -1015,13 +1016,13 @@ impl Checker {
             ..OriginEnvironments::default()
         };
         Self::seed_value_sources(flows, &mut environments);
-        let actuals = environments.intern(Actuals::new(), HashMap::new(), None);
+        let actuals = environments.intern(Actuals::default(), HashMap::default(), None);
         self.value_marker(
             ty,
             candidates,
             marker,
             actuals,
-            &mut HashSet::new(),
+            &mut HashSet::default(),
             &mut environments,
             graph,
         )
@@ -1165,7 +1166,7 @@ impl Checker {
             return false;
         }
         let mut pending = self.solve_task_origins(candidates, actuals, environments, None);
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(origin) = pending.pop() {
             if !seen.insert(origin.clone()) {
                 continue;
@@ -1296,7 +1297,7 @@ impl Checker {
             .iter()
             .flat_map(|candidate| Self::read_origins(candidate, projections, actuals, environments))
             .collect();
-        let mut unique = HashSet::new();
+        let mut unique = HashSet::default();
         origins.retain(|origin| unique.insert(origin.clone()));
         origins
     }
@@ -1935,7 +1936,7 @@ impl Checker {
     /// set of arguments. A declaration's parameters are symbolic until a
     /// call binds them in the value graph.
     pub(super) fn generator_environments(&self) -> OriginEnvironments {
-        let mut environments = Self::value_environments(&HashMap::new());
+        let mut environments = Self::value_environments(&HashMap::default());
         environments.generator_send = true;
         for call in self.pending_callable_arguments.values() {
             let PendingCallableTarget::Indirect(targets) = &call.callee else {
@@ -2044,7 +2045,7 @@ impl CleanupSession<'_> {
             if source.candidates.known.is_empty() && !source.candidates.may_be_unknown {
                 source.actuals = 0;
             }
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             while let [CallableCandidate::Formal(formal)] = source.candidates.known.as_slice() {
                 if source.candidates.may_be_unknown || !seen.insert((*formal, source.actuals)) {
                     break;

@@ -1,6 +1,6 @@
 //! Exact checked test entries for one compiled dispatcher.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use hew_types::{DefId, TestEntryPlan};
 
@@ -23,7 +23,7 @@ pub fn install_test_entry_plans(
     if module.entry_exit_plan.is_some() {
         return Err("test dispatcher conflicts with a selected process entry".into());
     }
-    let mut seen = HashSet::<DefId>::new();
+    let mut seen = HashSet::<DefId>::default();
     for plan in plans {
         if !seen.insert(plan.entry) {
             return Err(format!("duplicate checked test entry {:?}", plan.entry));

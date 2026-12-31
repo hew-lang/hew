@@ -22,6 +22,7 @@ llvm = [
 browser = ["dep:hew-codegen-wasm"]
 
 [dependencies]
+rustc-hash = { workspace = true }
 hew-codegen-wasm = { path = "../hew-codegen-wasm", optional = true }
 hew-cabi = { path = "../hew-cabi" }
 hew-codec = { path = "../hew-codec" }

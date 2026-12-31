@@ -2,7 +2,7 @@
 
 use crate::type_facts::ValueCapability;
 use crate::ResolvedTy;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 type Key = (ResolvedTy, ValueCapability);
 
@@ -35,7 +35,7 @@ pub(crate) struct CapabilityEntry {
 impl<R> Default for CapabilityWalk<R> {
     fn default() -> Self {
         Self {
-            states: HashMap::new(),
+            states: HashMap::default(),
             active: Vec::new(),
             completed: Vec::new(),
             reads_rows: false,

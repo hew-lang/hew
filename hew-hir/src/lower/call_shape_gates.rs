@@ -44,8 +44,8 @@ pub(super) fn check_call_shape_gates(items: &[HirItem], diagnostics: &mut Vec<Hi
 /// declaration: runtime bridges and stdlib catalog entries, which have no
 /// `DefId`.
 pub(super) struct CallShapeTargets {
-    pub(super) names: std::collections::HashSet<String>,
-    pub(super) declarations: std::collections::HashSet<hew_types::DefId>,
+    pub(super) names: rustc_hash::FxHashSet<String>,
+    pub(super) declarations: rustc_hash::FxHashSet<hew_types::DefId>,
 }
 
 /// Build what the MIR `Expr::Call` dispatch chain accepts.
@@ -63,8 +63,8 @@ pub(super) struct CallShapeTargets {
 ///    Generic origins are declarations; SIR requests their exact instances.
 /// 3. Every `HirItem::ExternFn` name.
 pub(super) fn build_callable_set(items: &[HirItem]) -> CallShapeTargets {
-    let mut declarations: std::collections::HashSet<hew_types::DefId> =
-        std::collections::HashSet::new();
+    let mut declarations: rustc_hash::FxHashSet<hew_types::DefId> =
+        rustc_hash::FxHashSet::default();
     for item in items {
         match item {
             HirItem::Function(f) => {
@@ -87,7 +87,7 @@ pub(super) fn build_callable_set(items: &[HirItem]) -> CallShapeTargets {
             _ => {}
         }
     }
-    let mut set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut set: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
     for entry in stdlib_catalog::entries() {
         // Layout descriptors are statics, not callables.
         if matches!(

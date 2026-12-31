@@ -270,3 +270,139 @@ fn main() {
     assert_eq!(identity.actor_type.as_deref(), Some("Shop"));
     assert_eq!(actor(&recording, "Shop").id, identity.actor_id);
 }
+
+/// Meets every supervisor decision, link, monitor and kind of end once.
+const EVERY_END: &str = r#"
+import std.link_monitor.{DownNotification, MonitorRef};
+import std.restart;
+
+actor Plain {
+    receive fn ping() {}
+    receive fn fail() { panic("plain"); }
+}
+
+actor Hooked {
+    receive fn ping() {}
+    receive fn fail() { panic("hooked"); }
+    #[on(stop)]
+    fn bye() {}
+}
+
+actor Linked {
+    receive fn arm(peer: Plain) { link(peer).expect("linked"); }
+}
+
+actor Watcher {
+    var downs: i64 = 0;
+    var watching: Vec<MonitorRef> = [];
+    receive fn arm(peer: Hooked) { watching.push(monitor(peer).expect("monitored")); }
+    receive fn seen() -> i64 { downs }
+    #[on(down)]
+    fn down(_note: DownNotification) { downs = downs + 1; }
+}
+
+supervisor Inner {
+    intensity: 0 within 60s;
+    child plain: Plain;
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    backoff: restart.exponential(initial: 10ms, maximum: 10ms);
+    child first: Hooked;
+    child second: Hooked;
+}
+
+supervisor Outer {
+    child inner: Inner;
+    child group: Group;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    let _ = outer.group.first.fail();
+    restarted(outer.group.first);
+    outer.group.second.ping().expect("the group is back");
+    let _ = outer.inner.plain.fail();
+    restarted(outer.inner);
+    outer.inner.plain.ping().expect("the subtree is back");
+
+    let linked = spawn Linked;
+    let peer = spawn Plain;
+    linked.arm(peer).expect("armed");
+    let _ = peer.fail();
+    stopped(linked);
+
+    let watcher = spawn Watcher;
+    let watched = spawn Hooked;
+    watcher.arm(watched).expect("armed");
+    stop(watched);
+    stopped(watched);
+    while watcher.seen().expect("the watcher runs") == 0 { sleep(1ms); }
+
+    stop(watcher);
+    stopped(watcher);
+    stop(outer);
+    stopped(outer);
+}
+"#;
+
+/// Every event that supervisors, links, monitors and ending actors record. The
+/// program meets each kind once, so an event that goes missing or is recorded
+/// twice changes the list.
+#[test]
+fn every_end_and_supervisor_decision_is_traced() {
+    let (code, recording) = record(EVERY_END);
+    assert_eq!(code, Some(1), "two crashes had no supervisor");
+    let mut traced: Vec<String> = recording
+        .traces
+        .iter()
+        .flat_map(|batch| &batch.events)
+        .filter(|event| {
+            !matches!(
+                event.event_type.as_str(),
+                "send" | "begin" | "end" | "spawn"
+            )
+        })
+        .map(|event| {
+            let actor = event
+                .subject
+                .as_ref()
+                .and_then(|subject| subject.actor.as_ref());
+            let name = actor.and_then(|actor| actor.actor_type.as_deref());
+            format!("{} {}", event.event_type, name.unwrap_or("?"))
+        })
+        .collect();
+    traced.sort();
+    let mut expected = vec![
+        // The group restart, which stops the second child.
+        "crash Hooked",
+        "supervisor_backoff Group",
+        "supervisor_restart Group",
+        "stop Hooked",
+        // The inner supervisor gives up, and the outer one replaces it.
+        "crash Plain",
+        "supervisor_max_restarts Inner",
+        "supervisor_escalate Inner",
+        "stop Inner",
+        "supervisor_restart Outer",
+        // The link and the monitor.
+        "link_created Linked",
+        "crash Plain",
+        "link_exit Linked",
+        "crash Linked",
+        "monitor_created Hooked",
+        "stop Hooked",
+        "monitor_down Watcher",
+        "stop Watcher",
+        // The stop of the whole tree.
+        "stop Outer",
+        "stop Inner",
+        "stop Plain",
+        "stop Group",
+        "stop Hooked",
+        "stop Hooked",
+    ];
+    expected.sort_unstable();
+    assert_eq!(traced, expected);
+}

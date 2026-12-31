@@ -876,7 +876,7 @@ fn assert_distinct_method_symbols(opts: &FrontendOptions) {
     let hir = Session::from_frontend_options(opts)
         .lower_hir_program(&state.program, &facts)
         .unwrap();
-    let symbols: std::collections::HashSet<_> = hir
+    let symbols: rustc_hash::FxHashSet<_> = hir
         .items
         .iter()
         .filter_map(|item| {

@@ -247,11 +247,11 @@ impl Checker {
         // For each call, freshen any unresolved type variables in the signature
         // to make generic builtins like println work with different types each call.
         // Use a shared mapping so params and return type share the same fresh vars.
-        let mut mapping: HashMap<u32, Ty> = HashMap::new();
+        let mut mapping: HashMap<u32, Ty> = HashMap::default();
         // Receiver arguments already belong to the caller's inference graph.
         // Freshening them would detach `factory().expect(...)` from later
         // constraints on the extracted value.
-        let mut receiver_vars = HashSet::new();
+        let mut receiver_vars = HashSet::default();
         for argument in receiver_type_args.iter().chain(impl_arguments) {
             collect_unresolved_inference_vars(&self.subst.resolve(argument), &mut receiver_vars);
         }
@@ -1303,7 +1303,7 @@ impl Checker {
     ) -> Option<Vec<DynLayoutSlot>> {
         let mut layout = Vec::new();
         let mut closure = Vec::new();
-        let mut visited = std::collections::HashSet::new();
+        let mut visited = rustc_hash::FxHashSet::default();
         for (bound, trait_object_bound) in traits.iter().enumerate() {
             let Some(trait_id) = trait_object_bound.trait_id else {
                 continue;
@@ -1342,7 +1342,7 @@ impl Checker {
         &self,
         trait_id: crate::DefId,
         bound: usize,
-        visited: &mut std::collections::HashSet<crate::DefId>,
+        visited: &mut rustc_hash::FxHashSet<crate::DefId>,
         closure: &mut Vec<crate::DefId>,
         layout: &mut Vec<DynLayoutSlot>,
     ) -> Result<(), String> {

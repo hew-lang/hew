@@ -29,7 +29,7 @@ use solve::{Graph, Relation};
 /// bindings. All other values (including aggregates) retain invariant types.
 #[derive(Clone, Debug, Default)]
 pub(super) struct LiteralInference {
-    pub(super) bindings: std::collections::HashSet<crate::env::TypeBindingId>,
+    pub(super) bindings: rustc_hash::FxHashSet<crate::env::TypeBindingId>,
     reads: std::collections::BTreeMap<SpanKey, Vec<LiteralRead>>,
     relations: Vec<Relation>,
     pub(super) methods: methods::DeferredMethods,
@@ -486,7 +486,7 @@ impl Checker {
     /// Report every literal whose value does not fit the type its uses settled
     /// on.
     pub(super) fn report_literal_misfits(&mut self) {
-        let mut reported = std::collections::HashSet::new();
+        let mut reported = rustc_hash::FxHashSet::default();
         for literal in std::mem::take(&mut self.open_literals) {
             let ty = self
                 .subst
@@ -917,7 +917,7 @@ fn probe_method_receiver(open: &Ty, instance: &crate::ReceiverInstance) -> Optio
             || ty.any_child(&|child| changes_width(child, subst))
     }
 
-    let pattern = open_parameters(&instance.to_resolved_ty().to_ty(), &mut HashMap::new());
+    let pattern = open_parameters(&instance.to_resolved_ty().to_ty(), &mut HashMap::default());
     let mut subst = Substitution::new();
     crate::unify::unify(&mut subst, open, &pattern).ok()?;
     Some((subst.resolve(open), changes_width(open, &subst)))

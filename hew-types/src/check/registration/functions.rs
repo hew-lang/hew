@@ -489,7 +489,7 @@ impl Checker {
                                     impl_params: impl_parameters,
                                     method_params: method_parameters,
                                     obligations,
-                                    checked_receivers: HashSet::new(),
+                                    checked_receivers: HashSet::default(),
                                     implemented_trait: Some(trait_ref.clone()),
                                     default_bindings: Vec::new(),
                                 };
@@ -1264,7 +1264,7 @@ impl Checker {
         else {
             return Vec::new();
         };
-        let mut bindings: HashMap<crate::ParamHead, Ty> = HashMap::new();
+        let mut bindings: HashMap<crate::ParamHead, Ty> = HashMap::default();
         if declaring == implemented.trait_id {
             if let Some(info) = self.trait_info(declaring) {
                 bindings.extend(
@@ -1520,7 +1520,7 @@ impl Checker {
                 obligations: self.value_bound_obligations(&registered.bounds),
                 impl_params: impl_parameters,
                 method_params: method_parameters,
-                checked_receivers: HashSet::new(),
+                checked_receivers: HashSet::default(),
                 implemented_trait: implemented_trait_ref.clone(),
                 default_bindings: Vec::new(),
             },
@@ -2073,7 +2073,7 @@ impl Checker {
         actor_name: &str,
         rf: &ReceiveFnDecl,
     ) {
-        let mut generic_bindings = std::collections::HashMap::new();
+        let mut generic_bindings = rustc_hash::FxHashMap::default();
         for parameter in
             self.source_parameter_heads(rf.type_params.as_deref().unwrap_or_default(), &rf.span)
         {

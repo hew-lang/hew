@@ -5,7 +5,8 @@
 //! [`ModuleGraph`].  The graph carries a topological ordering so that
 //! downstream passes can process modules in dependency order.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -100,7 +101,7 @@ pub struct Module {
 /// sources the chain covers rather than each re-deriving a one-level answer.
 #[must_use]
 pub fn file_import_chain_sources(items: &[Spanned<Item>]) -> HashSet<PathBuf> {
-    let mut sources = HashSet::new();
+    let mut sources = HashSet::default();
     collect_file_import_chain_sources(items, &mut sources);
     sources
 }
@@ -378,7 +379,7 @@ impl ModuleGraph {
             modules: BTreeMap::new(),
             root,
             topo_order: Vec::new(),
-            item_sources: HashMap::new(),
+            item_sources: HashMap::default(),
         }
     }
 
@@ -566,7 +567,7 @@ impl ModuleGraph {
             Ok(())
         }
 
-        let mut marks: HashMap<ModulePath, Mark> = HashMap::new();
+        let mut marks: HashMap<ModulePath, Mark> = HashMap::default();
         let mut order: Vec<ModulePath> = Vec::new();
 
         // Collect keys up-front to avoid borrow issues. `modules` is ordered,

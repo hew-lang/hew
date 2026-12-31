@@ -176,7 +176,7 @@ impl Checker {
     }
 
     pub(super) fn check_settled_literal_patterns(&mut self) {
-        let mut reported = HashSet::new();
+        let mut reported = HashSet::default();
         for pattern in std::mem::take(&mut self.deferred_literal_patterns) {
             let scrutinee = self
                 .subst
@@ -1073,7 +1073,7 @@ impl Checker {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut invalid = false;
         for field in fields {
             if !self.check_record_field_visible(*head, field.name.name.as_str(), &field.name_span) {
@@ -1384,7 +1384,7 @@ impl Checker {
                 .map(|(_, id)| id)
                 .collect()
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         if matches!(
             pattern,
@@ -2224,7 +2224,7 @@ impl Checker {
         let payload_tys = self
             .lookup_variant_types(name, scrutinee_ty, patterns.len())
             .unwrap_or_else(|| vec![Ty::Error; patterns.len()]);
-        let mut ctor_field_idxs = HashSet::new();
+        let mut ctor_field_idxs = HashSet::default();
         let mut payload_variant_patterns = Vec::new();
         for (field_idx, (sub_pattern, sub_span)) in patterns.iter().enumerate() {
             let payload_ty = payload_tys.get(field_idx).cloned().unwrap_or(Ty::Error);
@@ -2481,7 +2481,7 @@ impl Checker {
                             } else {
                                 vec![]
                             };
-                            let ftm: std::collections::HashMap<String, Ty> = td
+                            let ftm: rustc_hash::FxHashMap<String, Ty> = td
                                 .fields
                                 .iter()
                                 .map(|(fname, fty)| {
@@ -2504,10 +2504,10 @@ impl Checker {
                             };
                             (ftm, Some(order))
                         } else {
-                            (std::collections::HashMap::new(), None)
+                            (rustc_hash::FxHashMap::default(), None)
                         }
                     } else {
-                        (std::collections::HashMap::new(), None)
+                        (rustc_hash::FxHashMap::default(), None)
                     };
 
                 // Compute field_idx using declaration order. Missing-field
@@ -2517,7 +2517,7 @@ impl Checker {
                     names.sort();
                     names
                 });
-                let mut ctor_field_idxs: HashSet<usize> = HashSet::new();
+                let mut ctor_field_idxs: HashSet<usize> = HashSet::default();
                 let mut payload_variant_patterns: Vec<PayloadVariantPattern> = Vec::new();
                 for pf in fields {
                     let Some((sub_pat, sub_span)) = &pf.pattern else {
@@ -2629,7 +2629,7 @@ impl Checker {
                 } else {
                     vec![Ty::Error; pats.len()]
                 };
-                let mut ctor_field_idxs: HashSet<usize> = HashSet::new();
+                let mut ctor_field_idxs: HashSet<usize> = HashSet::default();
                 let mut payload_variant_patterns: Vec<PayloadVariantPattern> = Vec::new();
                 for (field_idx, (sub_pat, sub_span)) in pats.iter().enumerate() {
                     let elem_ty = elem_tys.get(field_idx).cloned().unwrap_or(Ty::Error);

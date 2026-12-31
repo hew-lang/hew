@@ -3,7 +3,7 @@
 use super::{collect_program_actors, Checker, Program, TypeDef, TypeDefKind, VariantDef};
 use crate::{DeclarationKind, NominalId};
 use hew_parser::ast::Symbol;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 impl Checker {
     pub(super) fn interceptor_view_field(
@@ -295,7 +295,7 @@ impl Checker {
                 else {
                     continue;
                 };
-                let mut variants = HashMap::new();
+                let mut variants = HashMap::default();
                 for (receive, handler) in actor.receive_fns.iter().zip(&protocol.handlers) {
                     let variant = if kind == DeclarationKind::ActorRequestType {
                         VariantDef::Struct(
@@ -324,11 +324,11 @@ impl Checker {
                     name: self.defs.path(declaration).to_string(),
                     type_params: actor_def.type_params.clone(),
                     bounds: actor_def.bounds.clone(),
-                    fields: HashMap::new(),
+                    fields: HashMap::default(),
                     field_order: Vec::new(),
                     variants,
                     implicit_variant_fields: HashMap::default(),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     is_indirect: false,
                 };

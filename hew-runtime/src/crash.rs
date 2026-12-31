@@ -6,7 +6,7 @@
 //! and counted in the labelled crash metric.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::failure_record::{copy_name, FailureRecord};
 use crate::lifetime::PoisonSafe;
@@ -44,10 +44,6 @@ impl StoredCrash {
 
 /// Maximum number of crashes to keep in the ring.
 const MAX_CRASH_LOG_SIZE: usize = 64;
-
-/// Actor crashes no supervisor recovered: unsupervised crashes plus children a
-/// supervisor gave up on.
-static UNRECOVERED_CRASHES: AtomicU64 = AtomicU64::new(0);
 
 fn push_crash_to(log: &PoisonSafe<VecDeque<StoredCrash>>, record: &FailureRecord) {
     fn owned_text(source: *const std::ffi::c_char) -> Option<std::sync::Arc<std::ffi::CString>> {
@@ -96,14 +92,26 @@ fn push_crash_to(log: &PoisonSafe<VecDeque<StoredCrash>>, record: &FailureRecord
 /// The construction a turn drives, a spawned actor's field initializers and
 /// `init` and those of a spawned supervisor's children, runs under a context
 /// of its own with no actor. Its fault ends the turn that spawned, so the
-/// record names that turn (spec §5.8).
+/// record names that turn (spec §5.8). A replacement answers a restart and no
+/// turn asked for it, so its record names the role it was made for.
 pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
+    let is_construction = |context: &crate::execution_context::HewExecutionContext| {
+        context.actor.is_null() && context.task_scope.is_null()
+    };
     let mut context = crate::execution_context::current_context();
+    // SAFETY: the installed context is live until its matching restore.
+    if unsafe { context.as_ref() }.is_some_and(is_construction) {
+        if let Some(role) = crate::actor::AdoptionHold::role_under_replacement() {
+            copy_name(&mut record.supervisor, &role.path());
+            record.worker_id = crate::observe::current_worker_id();
+            return;
+        }
+    }
     // SAFETY: the installed context, and each one it replaced, is live until
     // its matching restore.
     while let Some(current) = unsafe { context.as_ref() } {
         // A task carries its owner; whatever this thread ran before is not it.
-        if !current.actor.is_null() || !current.task_scope.is_null() {
+        if !is_construction(current) {
             break;
         }
         context = current.prev_context;
@@ -279,16 +287,17 @@ pub(crate) fn record_injected_crash(actor_id: u64) {
     push_crash_to(&RECENT_CRASHES, &record);
 }
 
-/// Count an unsupervised actor crash or a root supervisor giving up.
-pub(crate) fn note_unrecovered_crash() {
-    UNRECOVERED_CRASHES.fetch_add(1, Ordering::Relaxed);
+/// Record the crash of a role whose replacement failed before it was an actor.
+pub(crate) fn record_role_crash(record: &FailureRecord) {
+    crate::observe::record_actor_crash(record.kind_name(), "");
+    push_crash_to(&RECENT_CRASHES, record);
 }
 
 /// Say why the process exits with status 1, once, when unrecovered actor
 /// crashes decided it.
 pub(crate) fn report_unrecovered_exit() {
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    let count = UNRECOVERED_CRASHES.load(Ordering::Relaxed);
+    let count = crate::exit_status::unrecovered_crashes();
     if count == 0 || REPORTED.swap(true, Ordering::AcqRel) {
         return;
     }

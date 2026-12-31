@@ -1,6 +1,6 @@
 use crate::common;
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use hew_types::check::dispatch::{ImplId, TyPattern};
 use hew_types::check::MethodCallRewrite;
@@ -76,7 +76,7 @@ fn main() {
         .collect();
     assert_eq!(
         methods,
-        HashSet::from([
+        HashSet::from_iter([
             "insert".to_string(),
             "contains".to_string(),
             "remove".to_string(),

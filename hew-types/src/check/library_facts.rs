@@ -24,7 +24,7 @@ pub(super) struct LibraryFacts {
     pub(super) generics: super::types::GenericRequirementMemo,
     /// Task escapes the dependencies settled, and the scope results they proved.
     pub(super) task_escapes: usize,
-    pub(super) task_scope_results: std::collections::HashSet<super::SpanKey>,
+    pub(super) task_scope_results: rustc_hash::FxHashSet<super::SpanKey>,
 }
 
 #[derive(Debug, Default)]

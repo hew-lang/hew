@@ -1,7 +1,7 @@
 //! Help for programs that name something Hew spells another way: the method
 //! or function another language has, and how to print a value without `Display`.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use hew_parser::ast::{CallArg, Expr, Ident, Literal, Span};
 
@@ -198,7 +198,7 @@ impl Checker {
     /// Drop reports that only repeat or follow from another one, so each
     /// mistake is reported once.
     pub(super) fn settle_errors(&mut self) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.errors.retain(|error| {
             seen.insert((
                 error.source_module.clone(),
@@ -286,7 +286,7 @@ impl Checker {
     /// Give up on the parts of `ty` that the refused annotation of its binding
     /// was there to say, so they are not reported as unknown too.
     pub(super) fn settle_unknown_parts(&mut self, ty: &Ty) {
-        let mut unknown = HashSet::new();
+        let mut unknown = HashSet::default();
         super::collect_unresolved_inference_vars(&self.subst.resolve(ty), &mut unknown);
         for var in unknown {
             // An unbound variable accepts any type.
@@ -344,7 +344,7 @@ impl Checker {
             return None;
         }
         let mut text = String::with_capacity(rest.len());
-        let mut bindings = HashSet::new();
+        let mut bindings = HashSet::default();
         let mut types = Vec::new();
         let mut values = extra.iter();
         while let Some((before, tail)) = rest.split_once('{') {
@@ -740,7 +740,7 @@ pub(super) fn machine_names(program: &hew_parser::ast::Program) -> HashSet<Strin
         .iter()
         .flat_map(|graph| graph.modules.values())
         .flat_map(|module| module.items.iter());
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     for (item, _) in program.items.iter().chain(imported) {
         let hew_parser::ast::Item::Machine(machine) = item else {
             continue;

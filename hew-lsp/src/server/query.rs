@@ -4,7 +4,8 @@
 //! analysis, so the command line and the editor agree. Lines and columns are
 //! 1-based and count characters, as compiler diagnostics do.
 
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -432,7 +433,7 @@ impl Session {
     fn callers(&self, callable: &Callable) -> (Vec<CallPeer>, Vec<Place>) {
         let uses = self.uses_of(callable.name_position.clone(), false);
         let mut unresolved = places(&[uses.guesses, uses.unresolved].concat());
-        let mut by_file: HashMap<Uri, Vec<Location>> = HashMap::new();
+        let mut by_file: HashMap<Uri, Vec<Location>> = HashMap::default();
         for location in uses.references {
             by_file
                 .entry(location.uri.clone())
@@ -552,7 +553,7 @@ impl Session {
 }
 
 fn places(locations: &[Location]) -> Vec<Place> {
-    let mut files: HashMap<&Uri, Option<Opened>> = HashMap::new();
+    let mut files: HashMap<&Uri, Option<Opened>> = HashMap::default();
     let mut places: Vec<Place> = locations
         .iter()
         .filter_map(|location| {

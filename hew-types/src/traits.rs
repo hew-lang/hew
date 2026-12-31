@@ -5,8 +5,9 @@
 
 use crate::ty::Ty;
 use crate::BuiltinType;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Built-in marker traits that are automatically derived.
 #[derive(
@@ -204,7 +205,7 @@ fn marker_type_contains(ty: &Ty, needle: &Ty) -> bool {
 impl<'a> MarkerDerivation<'a> {
     fn new(type_param_bound: &'a dyn Fn(&Ty, MarkerTrait) -> bool) -> Self {
         Self {
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             queries: Vec::new(),
             pending: VecDeque::new(),
             current: None,
@@ -232,7 +233,7 @@ impl<'a> MarkerDerivation<'a> {
                 proven: true,
                 queued: false,
                 parent: self.current,
-                users: HashSet::new(),
+                users: HashSet::default(),
             });
             id
         });

@@ -352,8 +352,25 @@ impl World {
     }
 
     fn event(&mut self, case: &Case, event: Event) {
+        let settled: Vec<_> = self
+            .sups
+            .iter()
+            .filter(|(_, sup)| sup.parent.is_some())
+            .map(|(node, sup)| (*node, sup.path.iter().copied().map(ix).collect()))
+            .filter(|(node, path): &(NodeId, Vec<RoleIx>)| {
+                let role = (ROOT, path.clone());
+                self.forest.supervisor_at(&role) == Some(*node) && !self.forest.is_settling(&role)
+            })
+            .map(|(node, _)| node)
+            .collect();
         let commands = self.forest.apply(event, self.now);
         for command in commands {
+            if let Command::Escalated { node } = command {
+                assert!(
+                    !settled.contains(&node),
+                    "gives up with nothing below it to settle"
+                );
+            }
             self.command(case, &command);
         }
         self.check_requests();

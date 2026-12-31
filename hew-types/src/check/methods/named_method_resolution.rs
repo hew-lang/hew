@@ -366,7 +366,7 @@ impl Checker {
         owners.sort_unstable();
         owners.dedup();
         let mut candidates = Vec::new();
-        let mut bindings = HashMap::new();
+        let mut bindings = HashMap::default();
         for owner in owners {
             match self.select_trait_method_by_name(receiver, owner, method) {
                 MethodSelection::Unique(_, declaration, _)

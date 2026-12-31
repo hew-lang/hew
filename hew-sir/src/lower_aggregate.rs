@@ -982,7 +982,7 @@ impl Builder<'_, '_> {
         )?;
         let transfer_only = self.update_base_transfers(aggregate_ty, shape, carried)?;
         let provenance = Provenance::Site(base.site);
-        let live_before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
+        let live_before: rustc_hash::FxHashSet<_> = self.owned_live.keys().copied().collect();
         let mut loans = Vec::new();
         let source = if transfer_only {
             let value = lower_initial_value_transfer(

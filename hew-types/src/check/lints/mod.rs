@@ -34,7 +34,7 @@
 //! [`Severity::Warning`]. The diagnostic carries its originating lint id on
 //! [`TypeErrorKind::Lint`] so suppression, `--Werror`, and docs can key off it.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use hew_parser::ast::{
@@ -305,7 +305,8 @@ impl LintLevels {
     /// Build a level map seeded with every lint's [`LintId::default_level`].
     #[must_use]
     pub fn from_defaults() -> Self {
-        let mut levels = HashMap::with_capacity(LintId::ALL.len());
+        let mut levels =
+            HashMap::with_capacity_and_hasher(LintId::ALL.len(), rustc_hash::FxBuildHasher);
         for id in LintId::ALL.iter().copied() {
             levels.insert(id, id.default_level());
         }
@@ -1124,7 +1125,7 @@ fn scan_item_for_regex_literal(item: &hew_parser::ast::Item, finder: &mut RegexL
 #[must_use]
 pub(in crate::check) fn program_contains_regex_literal(
     program: &hew_parser::ast::Program,
-    checked: &std::collections::HashSet<hew_parser::module::ModulePath>,
+    checked: &rustc_hash::FxHashSet<hew_parser::module::ModulePath>,
 ) -> bool {
     let mut finder = RegexLiteralFinder { found: false };
     for (item, _) in &program.items {

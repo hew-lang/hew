@@ -52,7 +52,7 @@ pub(super) fn expand_arm_binding_leaf(
     name: &str,
     ty: &ResolvedTy,
     span: &Span,
-    by_source: &std::collections::HashMap<BindingId, &[HirDestructureField]>,
+    by_source: &rustc_hash::FxHashMap<BindingId, &[HirDestructureField]>,
     out: &mut Vec<(String, BindingId, ResolvedTy, Span)>,
 ) {
     if let Some(fields) = by_source.get(&id) {
@@ -104,8 +104,8 @@ pub(super) fn expand_arm_bindings(
     nested: &[HirPayloadVariantPredicate],
     prelude: &[HirStmt],
 ) -> Vec<(String, BindingId, ResolvedTy, Span)> {
-    let mut by_source: std::collections::HashMap<BindingId, &[HirDestructureField]> =
-        std::collections::HashMap::new();
+    let mut by_source: rustc_hash::FxHashMap<BindingId, &[HirDestructureField]> =
+        rustc_hash::FxHashMap::default();
     for stmt in prelude {
         if let HirStmtKind::Destructure { value, fields } = &stmt.kind {
             if let HirExprKind::BindingRef {

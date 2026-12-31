@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::{Path, PathBuf};
 
 use dashmap::DashMap;
@@ -153,7 +153,7 @@ pub(super) fn collect_project_workspace_symbols(
     query: &str,
 ) -> Vec<SymbolInformation> {
     let mut symbols = Vec::new();
-    let mut seen_paths = HashSet::new();
+    let mut seen_paths = HashSet::default();
 
     for path in workspace_symbol_paths(documents, workspace_roots) {
         if !seen_paths.insert(normalize_workspace_path(&path)) {
@@ -211,7 +211,7 @@ pub(super) fn test_inventory(
         .map(|root| normalize_workspace_path(root))
         .collect();
     let mut inventory = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for spelled in paths {
         let path = normalize_workspace_path(&spelled);
         if !seen.insert(path.clone()) {
@@ -495,7 +495,7 @@ where
     E: From<(PathBuf, std::io::Error)>,
     F: FnMut(&Path) -> Result<(), E>,
 {
-    use std::collections::HashSet as VisitedSet;
+    use rustc_hash::FxHashSet as VisitedSet;
 
     // Canonicalize the root once so we can detect cycles by canonical inode.
     // If canonicalization fails (e.g., root doesn't exist), use the original
@@ -503,7 +503,7 @@ where
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
     let mut stack = vec![root.to_path_buf()];
-    let mut visited: VisitedSet<std::path::PathBuf> = VisitedSet::new();
+    let mut visited: VisitedSet<std::path::PathBuf> = VisitedSet::default();
     visited.insert(canonical_root.clone());
     let mut first = true;
 

@@ -41,11 +41,11 @@ fn root_enum_shadows_generated_delivery_type_member() {
             name: "Delivery".to_string(),
             type_params: vec![],
             bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
+            fields: HashMap::default(),
             field_order: vec![],
-            variants: HashMap::from([(String::from("Idle"), VariantDef::Unit)]),
+            variants: HashMap::from_iter([(String::from("Idle"), VariantDef::Unit)]),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         },
@@ -69,11 +69,11 @@ fn source_owned_bare_variant_surface_matches_full_scrutinee_owner_only() {
             name: "ParseError".to_string(),
             type_params: vec![],
             bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
+            fields: HashMap::default(),
             field_order: vec![],
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         },
@@ -102,11 +102,11 @@ fn private_imported_result_cannot_rename_the_builtin_in_another_module() {
             name: "Result".to_string(),
             type_params: vec![],
             bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
+            fields: HashMap::default(),
             field_order: vec![],
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         },
@@ -2092,7 +2092,7 @@ mod warning_source_attribution {
             unused
         );
 
-        let owners: std::collections::HashSet<Option<&str>> =
+        let owners: rustc_hash::FxHashSet<Option<&str>> =
             unused.iter().map(|w| w.source_module.as_deref()).collect();
         assert!(
             owners.contains(&Some("mod_a")),

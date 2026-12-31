@@ -5,7 +5,7 @@
 //! generation.
 
 use logos::Logos;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 pub mod symbol;
 
@@ -417,8 +417,8 @@ impl<'b> InterpolationScan<'b> {
     fn new(bytes: &'b [u8]) -> Self {
         Self {
             bytes,
-            bodies: HashMap::new(),
-            interpolations: HashMap::new(),
+            bodies: HashMap::default(),
+            interpolations: HashMap::default(),
         }
     }
 

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::PathBuf;
 
 use dashmap::DashMap;
@@ -504,7 +504,7 @@ fn build_named_importer_index(
     documents: &DashMap<Url, DocumentState>,
     extra_pkg_paths: &[PathBuf],
 ) -> NamedImporterIndex {
-    let mut index: NamedImporterIndex = HashMap::new();
+    let mut index: NamedImporterIndex = HashMap::default();
 
     for entry in documents {
         let importer_uri = entry.key().clone();
@@ -858,7 +858,7 @@ pub(super) fn workspace_edit_from_changes(
         return Ok(None);
     }
 
-    let mut lsp_changes = HashMap::new();
+    let mut lsp_changes = std::collections::HashMap::new();
     for (target_uri, edits) in changes {
         let text_edits = if target_uri == *uri {
             edits
@@ -1059,7 +1059,7 @@ pub(super) fn build_workspace_edit(
         documents,
         workspace_index.extra_pkg_paths(),
     ) {
-        let mut changes: HashMap<Url, Vec<hew_analysis::RenameEdit>> = HashMap::new();
+        let mut changes: HashMap<Url, Vec<hew_analysis::RenameEdit>> = HashMap::default();
         let mut importer_edits: Vec<_> = usage_spans
             .into_iter()
             .map(|span| hew_analysis::RenameEdit {
@@ -1185,7 +1185,7 @@ pub(super) fn build_workspace_edit(
         return workspace_edit_from_changes(uri, doc, documents, changes);
     }
 
-    let mut changes: HashMap<Url, Vec<hew_analysis::RenameEdit>> = HashMap::new();
+    let mut changes: HashMap<Url, Vec<hew_analysis::RenameEdit>> = HashMap::default();
     let local_edits = collect_local_rename_edits(doc, offset, new_name)?;
     if !local_edits.is_empty() {
         changes.insert(uri.clone(), local_edits);
@@ -1447,7 +1447,7 @@ pub(super) fn plan_workspace_rename(
             uri,
             doc,
             documents,
-            HashMap::from([(uri.clone(), edits)]),
+            HashMap::from_iter([(uri.clone(), edits)]),
         );
     }
 
@@ -1604,7 +1604,12 @@ fn plan_checked_field_rename(
         spans.dedup();
         let shorthand: Vec<_> = shorthand.into_iter().map(|(_, span)| span).collect();
         let edits = checked_field_rename_edits(uri, doc, spans, shorthand, old_name, new_name)?;
-        workspace_edit_from_changes(uri, doc, documents, HashMap::from([(uri.clone(), edits)]))
+        workspace_edit_from_changes(
+            uri,
+            doc,
+            documents,
+            HashMap::from_iter([(uri.clone(), edits)]),
+        )
     })())
 }
 
@@ -1824,7 +1829,7 @@ pub(super) fn find_cross_file_definition(
 ) -> Option<(Url, Range)> {
     const MAX_TRANSITIVE_IMPORT_HOPS: usize = 1;
 
-    let mut seen = HashSet::from([current_uri.clone()]);
+    let mut seen = HashSet::from_iter([current_uri.clone()]);
     find_cross_file_definition_impl(
         current_uri,
         imports,
@@ -1973,7 +1978,7 @@ pub(super) fn find_stdlib_definition(
 
     // Exclude the current file and any files already searched by the
     // import-gated path so we do not return a duplicate target.
-    let mut excluded_keys: HashSet<Url> = HashSet::from([source_file_key(current_uri)]);
+    let mut excluded_keys: HashSet<Url> = HashSet::from_iter([source_file_key(current_uri)]);
     for import in imports {
         if let Some(target_uri) = compute_import_uri(
             current_uri,
@@ -2134,7 +2139,7 @@ mod tests {
             parse_result: hew_parser::parse(source),
             type_output: None,
             dependency_uris: None,
-            diagnostics_by_uri: HashMap::new(),
+            diagnostics_by_uri: HashMap::default(),
             cost_report: None,
         }
     }

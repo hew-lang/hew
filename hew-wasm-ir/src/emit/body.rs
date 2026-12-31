@@ -195,7 +195,7 @@ impl ModulePlan<'_> {
         // their saved successor block numbers at 8 and 12 respectively.
         let mut size = 16;
         let mut saves = vec![];
-        let mut edges = HashMap::<_, Vec<_>>::new();
+        let mut edges = HashMap::<_, Vec<_>>::default();
         for &v in s
             .params
             .iter()

@@ -1117,7 +1117,7 @@ impl Checker {
         // including the supertraits whose slots this bound publishes.
         let layout = self.dyn_layout(std::slice::from_ref(bound), span)?;
         let declaring: Vec<crate::DefId> = {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = rustc_hash::FxHashSet::default();
             std::iter::once(trait_id)
                 .chain(layout.into_iter().map(|slot| slot.trait_id))
                 .filter(|id| seen.insert(*id))
@@ -1550,7 +1550,7 @@ impl Checker {
     fn declared_from_impl(&mut self, target: &Ty, source: &Ty) -> Option<(crate::DefId, Vec<Ty>)> {
         let rows = self.from_impls.clone();
         rows.into_iter().find_map(|row| {
-            let opened = std::cell::RefCell::new(HashMap::new());
+            let opened = std::cell::RefCell::new(HashMap::default());
             let row_target = open_type_params(&row.target, &opened);
             let row_source = open_type_params(&row.source, &opened);
             let snapshot = self.subst.snapshot();

@@ -13,6 +13,7 @@ categories = ["compilers", "parser-implementations"]
 workspace = true
 
 [dependencies]
+rustc-hash = { workspace = true }
 regex-syntax = "0.8"
 hew-lexer = { path = "../hew-lexer" }
 serde = { workspace = true, features = ["rc"] }

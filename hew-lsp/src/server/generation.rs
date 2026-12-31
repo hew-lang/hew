@@ -1,6 +1,6 @@
 //! Read-only generation diagnostics. Only an explicit command runs a generator.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::{Path, PathBuf};
 
 use tower_lsp_server::ls_types::{Diagnostic, DiagnosticSeverity, NumberOrString};

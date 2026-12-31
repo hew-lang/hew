@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::PathBuf;
 
 use hew_parser::ast::{Item, Program, Span, Spanned};
@@ -333,7 +333,7 @@ fn resolve_imports(program: &mut Program, resolved: &HashMap<String, Vec<Spanned
 fn module_program(root_source: &str, sources: &[(&str, &str)]) -> Program {
     let root_id = ModulePath::root();
     let mut graph = ModuleGraph::new(root_id.clone());
-    let mut resolved = HashMap::new();
+    let mut resolved = HashMap::default();
     for &(name, source) in sources {
         let mut program = common::parse_program(source);
         resolve_imports(&mut program, &resolved);

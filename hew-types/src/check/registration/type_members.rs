@@ -44,7 +44,7 @@ impl Checker {
 
         self.handle_bearing_structs = struct_ids
             .into_iter()
-            .filter(|name| self.type_contains_owned_handle(*name, &mut HashSet::new()))
+            .filter(|name| self.type_contains_owned_handle(*name, &mut HashSet::default()))
             .collect();
     }
 
@@ -416,7 +416,7 @@ impl Checker {
             }
         }
         // Root 2: Trait shells.
-        let mut valid_traits = std::collections::HashSet::new();
+        let mut valid_traits = rustc_hash::FxHashSet::default();
         for (item_ordinal, (item, span)) in program.items.iter().enumerate() {
             if let Item::Trait(td) = item {
                 self.current_item_ordinal = item_ordinal;
@@ -586,7 +586,7 @@ impl Checker {
         let previous_module = self.current_module.clone();
         let previous_index = self.current_module_idx;
         let aliases = self.type_aliases.values().cloned().collect::<Vec<_>>();
-        let mut resolved = HashMap::new();
+        let mut resolved = HashMap::default();
         for mut alias in aliases {
             self.current_module.clone_from(&alias.source_module);
             self.current_module_idx = alias.file_index;
@@ -711,7 +711,7 @@ impl Checker {
         nominals.extend(self.opaque_type_ids.iter().copied());
 
         // Collect inherent impl methods grouped by receiver declaration once.
-        let mut inherent_by_receiver: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
+        let mut inherent_by_receiver: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::default();
         for (&def_id, sig) in &self.fn_sigs {
             let Some(origin) = &sig.impl_method else {
                 continue;
@@ -1298,7 +1298,7 @@ impl Checker {
 
         // Reject duplicate type parameter names — same check as `register_type_decl`.
         {
-            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut seen: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
             for parameter in td.type_params.as_deref().unwrap_or_default() {
                 let name = parameter.name;
                 if !seen.insert(name.name.as_str()) {
@@ -1314,9 +1314,9 @@ impl Checker {
             }
         }
 
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         let mut field_order: Vec<String> = Vec::new();
-        let mut variants = HashMap::new();
+        let mut variants = HashMap::default();
         let mut hole_vars = Vec::new();
         let enum_return_args: Vec<Ty> = type_param_names
             .iter()
@@ -1416,7 +1416,7 @@ impl Checker {
             field_order,
             variants,
             implicit_variant_fields: Self::implicit_variant_fields(td),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: td.doc_comment.clone(),
             is_indirect: td.is_indirect,
         };
@@ -1595,9 +1595,9 @@ impl Checker {
             TypeDeclKind::Enum => TypeDefKind::Enum,
         };
 
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         let mut field_order: Vec<String> = Vec::new();
-        let mut variants = HashMap::new();
+        let mut variants = HashMap::default();
         let mut variant_order = Vec::new();
         let mut hole_vars = Vec::new();
         let type_param_names = if td.type_params.as_ref().is_none_or(Vec::is_empty) {
@@ -1610,7 +1610,7 @@ impl Checker {
         // The parser cannot catch this because `parse_type_params` has no
         // seen-name accumulator; the checker is the authoritative gatekeeper.
         {
-            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut seen: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
             for parameter in td.type_params.as_deref().unwrap_or_default() {
                 let name = parameter.name;
                 if !seen.insert(name.name.as_str()) {
@@ -1730,7 +1730,7 @@ impl Checker {
             field_order,
             variants,
             implicit_variant_fields: Self::implicit_variant_fields(td),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: td.doc_comment.clone(),
             is_indirect: td.is_indirect,
         };
@@ -1822,7 +1822,7 @@ impl Checker {
         let head = self.head_of_declaration(nominal);
         let return_type = Ty::named_head(head, enum_return_args);
 
-        let mut fields: HashMap<String, Ty> = HashMap::new();
+        let mut fields: HashMap<String, Ty> = HashMap::default();
         let mut field_order: Vec<String> = Vec::new();
         let mut hole_vars = Vec::new();
         // Positional field types for tuple records, collected for marker
@@ -1873,9 +1873,9 @@ impl Checker {
             bounds: type_param_bounds,
             fields,
             field_order,
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: rd.doc_comment.clone(),
             is_indirect: false,
         };
@@ -1939,15 +1939,15 @@ impl Checker {
         // defaults without re-walking the parser AST. We also enforce
         // here that const-param names do not shadow type-param names.
         if !md.const_params.is_empty() {
-            let type_param_names: std::collections::HashSet<&str> = md
+            let type_param_names: rustc_hash::FxHashSet<&str> = md
                 .type_params
                 .iter()
                 .map(|p| p.name.name.as_str())
                 .collect();
             let mut const_param_decls: Vec<super::types::MachineConstParamDecl> =
                 Vec::with_capacity(md.const_params.len());
-            let mut seen_const_names: std::collections::HashSet<&str> =
-                std::collections::HashSet::new();
+            let mut seen_const_names: rustc_hash::FxHashSet<&str> =
+                rustc_hash::FxHashSet::default();
             for cp in &md.const_params {
                 if type_param_names.contains(cp.name.name.as_str()) {
                     self.errors.push(crate::error::TypeError::new(
@@ -2012,7 +2012,7 @@ impl Checker {
         let event_head = self.head_of_declaration(event);
         let event_ty = Ty::named_head(event_head, machine_generic_args.clone());
 
-        let mut variants = HashMap::new();
+        let mut variants = HashMap::default();
         let mut machine_hole_vars = Vec::new();
         for state in &md.states {
             if state.fields.is_empty() {
@@ -2054,11 +2054,11 @@ impl Checker {
             name: md.name.to_string(),
             type_params: type_param_names.clone(),
             bounds: type_param_bounds.clone(),
-            fields: HashMap::new(),
+            fields: HashMap::default(),
             field_order: vec![],
             variants,
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         };
@@ -2080,7 +2080,7 @@ impl Checker {
         self.known_types.insert(md.name.to_string());
         self.known_types.insert(machine_identity.clone());
 
-        let mut event_variants = HashMap::new();
+        let mut event_variants = HashMap::default();
         let mut event_hole_vars = Vec::new();
         for event in &md.events {
             if event.fields.is_empty() {
@@ -2104,11 +2104,11 @@ impl Checker {
             name: event_type_name.clone(),
             type_params: type_param_names.clone(),
             bounds: type_param_bounds.clone(),
-            fields: HashMap::new(),
+            fields: HashMap::default(),
             field_order: vec![],
             variants: event_variants,
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         };

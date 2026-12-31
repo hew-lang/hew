@@ -2,9 +2,9 @@
 
 use super::discovery::{TestCase, TestClock};
 use hew_pkg::cli::shell_word;
-use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,7 +49,7 @@ fn physical_core_count() -> Option<usize> {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").ok()?;
     let mut physical_id = None;
     let mut core_id = None;
-    let mut cores = HashSet::new();
+    let mut cores = HashSet::default();
     for line in cpuinfo.lines().chain(std::iter::once("")) {
         if let Some((key, value)) = line.split_once(':') {
             match key.trim() {
@@ -493,7 +493,7 @@ fn compile_task(
 }
 
 fn run_tasks(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSummary {
-    let mut indices = std::collections::HashMap::new();
+    let mut indices = rustc_hash::FxHashMap::default();
     let mut tasks = Vec::<Vec<(usize, &TestCase)>>::new();
     for (index, test) in tests.iter().enumerate() {
         let root = test

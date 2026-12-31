@@ -1,12 +1,12 @@
 //! Generic substitution reaches borrow pointees and trait-object arguments.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_hir::lower::substitute_ty;
 use hew_types::{ResolvedTraitBound, ResolvedTy};
 
 fn concrete_subst(name: &str) -> HashMap<hew_types::ParamHead, ResolvedTy> {
-    HashMap::from([(hew_types::ParamHead::for_test(name), ResolvedTy::I64)])
+    HashMap::from_iter([(hew_types::ParamHead::for_test(name), ResolvedTy::I64)])
 }
 
 fn parameter(name: &str) -> ResolvedTy {

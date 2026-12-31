@@ -113,7 +113,7 @@ fn check_and_lower(path: &str) -> Vec<MachineSource> {
     }
 
     let mut machines = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = rustc_hash::FxHashSet::default();
     let package = package_of(Path::new(path));
     if let Some(graph) = &state.program.module_graph {
         for id in &graph.topo_order {

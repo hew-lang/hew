@@ -4,8 +4,8 @@ use crate::ty::{Substitution, Ty, TypeVar};
 use crate::unify::{unify, unify_exact, UnifyError};
 use crate::{CallableParameter, ParamHead, ParameterOwnership, ResolvedTy};
 use proptest::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use std::array;
-use std::collections::HashMap;
 
 fn primitive() -> impl Strategy<Value = Ty> {
     prop::sample::select(vec![
@@ -277,7 +277,7 @@ proptest! {
         ([pattern, expected], [first, second]) in substitutions(),
     ) {
         let [a, b, _] = parameters();
-        let map = HashMap::from([(a, first.clone()), (b, second.clone())]);
+        let map = HashMap::from_iter([(a, first.clone()), (b, second.clone())]);
         let parallel = pattern.substitute_type_params_parallel(&map);
         let sequential = pattern.substitute_type_param(a, &first).substitute_type_param(b, &second);
         prop_assert_eq!(&parallel, &sequential);

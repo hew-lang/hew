@@ -44,7 +44,7 @@ url = "2"
 # Host + WASI deps (excluded only on bare wasm32-unknown-unknown where getrandom
 # requires a custom JS/host entropy backend).
 [target.'cfg(any(not(target_family = "wasm"), target_os = "wasi"))'.dependencies]
-aes-gcm = { version = "0.10.3", default-features = false, features = [
+aes-gcm = { version = "0.11.1", default-features = false, features = [
   "aes",
   "alloc",
   "zeroize",

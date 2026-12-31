@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use hew_parser::ast::{
     condition_exprs, Block, Expr, FnDecl, Item, MatchArm, Param, Spanned, Stmt, StringPart,
@@ -53,7 +53,7 @@ pub fn source_contains_non_builtin_attribute(text: &str) -> bool {
 /// `Expr::MacroCall`).
 #[must_use]
 pub fn graph_has_macro_syntax(graph: &ModuleGraph) -> bool {
-    let mut seen_resolved = HashSet::new();
+    let mut seen_resolved = HashSet::default();
     graph.modules.values().any(|module| {
         module
             .items
@@ -66,7 +66,7 @@ pub fn graph_has_macro_syntax(graph: &ModuleGraph) -> bool {
 /// non-builtin macro invocation (`Item::MacroCall` or `Expr::MacroCall`).
 #[must_use]
 pub fn item_contains_macro_syntax(item: &Item) -> bool {
-    let mut seen_resolved = HashSet::new();
+    let mut seen_resolved = HashSet::default();
     item_contains_macro_syntax_inner(item, &mut seen_resolved)
 }
 

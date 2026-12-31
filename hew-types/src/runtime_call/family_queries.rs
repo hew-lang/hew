@@ -44,11 +44,11 @@ impl RuntimeCallFamily {
     #[must_use]
     pub fn from_c_symbol(sym: &str) -> Option<Self> {
         static BY_SYMBOL: std::sync::OnceLock<
-            std::collections::HashMap<&'static str, Option<RuntimeCallFamily>>,
+            rustc_hash::FxHashMap<&'static str, Option<RuntimeCallFamily>>,
         > = std::sync::OnceLock::new();
         BY_SYMBOL
             .get_or_init(|| {
-                let mut symbols = std::collections::HashMap::new();
+                let mut symbols = rustc_hash::FxHashMap::default();
                 for family in all_runtime_call_families() {
                     symbols
                         .entry(family.row().symbol)

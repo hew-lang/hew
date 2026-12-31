@@ -1,6 +1,6 @@
 //! Editor providers over the shared, checked document snapshot.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use tower_lsp_server::jsonrpc::{Error, Result};
 use tower_lsp_server::ls_types::request::{
     GotoImplementationParams, GotoImplementationResponse, GotoTypeDefinitionParams,
@@ -173,7 +173,7 @@ pub(crate) async fn diagnostic(
     let _analysis = server.checked(uri, super::super::Need::Soon).await;
     let mut items = super::super::analysis::published_diagnostics(
         &server.documents,
-        HashSet::from([uri.clone()]),
+        HashSet::from_iter([uri.clone()]),
         &server.outdated(),
     )
     .pop()

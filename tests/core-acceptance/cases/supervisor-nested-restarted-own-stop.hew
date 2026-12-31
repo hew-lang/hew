@@ -1,0 +1,45 @@
+// A group restart stops a child whose turn waits for the supervisor that is
+// stopping it. The wait would never end, so the child is cut at once.
+actor Worker {
+    receive fn fail() {
+        panic("boom");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Peer {
+    receive fn watch(app: App) -> i64 {
+        let _ = app.inner.worker.fail();
+        restarted(app.inner);
+        1
+    }
+
+    receive fn ping() -> i64 {
+        2
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_all;
+    intensity: 3 within 60s;
+    child worker: Worker;
+    child peer: Peer;
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 100 within 60s;
+    child inner: Inner;
+}
+
+fn main() {
+    let app = spawn App;
+    println(f"watch cut {app.inner.peer.watch(app).is_err()}");
+    restarted(app.inner);
+    println(f"{app.inner.worker.ping():?} {app.inner.peer.ping():?}");
+    stop(app);
+    println(f"{stopped(app):?}");
+}

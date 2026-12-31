@@ -13,6 +13,7 @@ categories = ["compilers", "development-tools"]
 workspace = true
 
 [dependencies]
+rustc-hash = { workspace = true }
 sha2.workspace = true
 hew-lexer = { path = "../hew-lexer" }
 hew-parser = { path = "../hew-parser" }

@@ -3319,8 +3319,7 @@ fn hashset_unresolved_element_type_fails_closed_at_boundary() {
     );
     // No two InferenceFailed at the same span — finalize_hashset_admission
     // must not fire alongside the lowering-fact finalizer.
-    let mut span_counts: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
+    let mut span_counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
     for e in output
         .errors
         .iter()
@@ -3475,7 +3474,7 @@ fn collection_annotation_infer_holes_single_error_per_span() {
                 );
             }
         }
-        let mut seen_spans: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_spans: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
         for e in inference_failed {
             let key = format!("{:?}", e.span);
             assert!(
@@ -3511,7 +3510,7 @@ fn unresolved_collection_multiple_method_calls_single_lowering_error() {
             "expected exactly one {needle} InferenceFailed, got: {:#?}",
             output.errors
         );
-        let mut seen_spans: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_spans: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
         for e in output
             .errors
             .iter()

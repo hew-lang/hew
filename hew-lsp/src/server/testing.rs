@@ -1,6 +1,6 @@
 //! Map the CLI test event stream back to editor locations.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use dashmap::DashMap;
@@ -64,7 +64,7 @@ impl TestFailureBatch {
                     parsed = hew_parser::parse(source);
                     &parsed.program
                 };
-                let mut offsets = HashMap::new();
+                let mut offsets = HashMap::default();
                 for test in hew_analysis::test_discovery::discover_tests(program) {
                     offsets.entry(test.name).or_insert(test.span.start);
                 }

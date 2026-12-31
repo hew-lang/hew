@@ -1483,11 +1483,15 @@ impl<'a> Formatter<'a> {
     }
 
     /// The attribute at `span` with canonical spacing and its source
-    /// spelling (`#[timeout(1000ms)]` stays in milliseconds).
+    /// spelling (`#[timeout(1000ms)]` stays in milliseconds). [`Self::write`]
+    /// puts its comments in place, doc comments included.
     fn attribute_text(&self, span: &Span) -> String {
         let mut out = String::new();
         let mut previous: Option<&str> = None;
-        for (_, token) in hew_lexer::lex(&self.source[span.clone()]) {
+        for (kind, token) in hew_lexer::lex(&self.source[span.clone()]) {
+            if is_doc_comment(&kind) {
+                continue;
+            }
             let text = &self.source[span.start + token.start..span.start + token.end];
             if let Some(previous) = previous {
                 let tight = matches!(previous, "#[" | "(" | ".")
@@ -8331,6 +8335,15 @@ impl Display for Foo {
             "doc comment on an impl block must survive formatting; got:\n{formatted}"
         );
         assert_eq!(roundtrip(&formatted), formatted);
+    }
+
+    /// A comment in the attribute of a macro item ends its line there too.
+    #[test]
+    fn comments_in_a_macro_items_attribute_keep_their_line() {
+        for comment in ["// one", "/// one"] {
+            let src = format!("#[note(a, {comment}\n    b)]\nnamed!()\n");
+            assert_eq!(roundtrip_source(&src), src);
+        }
     }
 
     /// A comment after a raw macro item belongs to the gap before the next

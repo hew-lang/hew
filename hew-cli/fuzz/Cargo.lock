@@ -1277,6 +1277,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "signature",
  "stable_deref_trait",
  "stacker",
  "subtle",

@@ -4626,6 +4626,7 @@ mod vec_owned_tests {
             assert!(leaf_vector_kind(custom).is_none());
             let s = hew_cabi::string::string_from_str("spy");
             hew_vec_push_owned(&raw mut custom, (&raw const s).cast());
+            crate::string::hew_string_drop_managed(s);
             hew_vec_free(custom);
         }
         assert_eq!(CUSTOM_DROPS.load(Ordering::SeqCst), 1);

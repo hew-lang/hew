@@ -43,7 +43,7 @@ actor Holder {
 fn main() {
     let holder = spawn Holder;
     let plain = spawn Plain;
-    let _ = mailbox(plain).go();
+    plain.go().expect("plain is running");
     stop(holder);
     sleep(1s);
     println("main done");

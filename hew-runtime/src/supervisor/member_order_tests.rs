@@ -327,13 +327,21 @@ impl Tree {
 
     /// A tree whose `named` role is built by `named`.
     fn spawn_with(strategy: c_int, named: HewNativeChildSpawnFn) -> Self {
+        Self::spawn_sized(strategy, named, 4)
+    }
+
+    /// One whose set takes up to `max` members.
+    fn spawn_sized(strategy: c_int, named: HewNativeChildSpawnFn, max: i64) -> Self {
         *BUILT.lock_or_recover() = [const { Vec::new() }; 2];
         RELEASED.store(0, Ordering::Release);
         CONSTRUCTED.store(0, Ordering::Release);
         OPEN.store(false, Ordering::Release);
         let roles = [
             role_of(ROLE_KIND_ACTOR, 0, Some(named)),
-            role_of(ROLE_KIND_SET, 1, None),
+            HewNativeChildSpec {
+                member_max: max,
+                ..role_of(ROLE_KIND_SET, 1, None)
+            },
         ];
         let mut fault = ptr::null_mut();
         // SAFETY: the descriptors are readable for the call and no config is
@@ -371,8 +379,8 @@ impl Tree {
         let roster = unsafe { &(*self.sup).roster }.lock_or_recover();
         roster.declarations[SET as usize]
             .slots
-            .iter()
-            .filter_map(|&slot| roster.children.get(slot).copied())
+            .values()
+            .filter_map(|slot| roster.children.get(*slot).copied())
             .filter(|actor| !actor.is_null())
             // SAFETY: the roster holds its occupants.
             .map(|actor| unsafe { (*actor).id })
@@ -461,6 +469,33 @@ fn a_waiting_member_init_holds_neither_starts_nor_restarts() {
     tree.stop();
     wait_all_released();
     crate::exit_status::reset_process_exit_status();
+}
+
+/// Starting a member takes the same work in a large set as in a small one.
+#[test]
+fn a_start_does_not_look_at_the_other_members() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let tree = Tree::spawn_sized(STRATEGY_ONE_FOR_ONE, spawn_named, 200);
+    let start = || {
+        crate::supervision::LOOKS.set(0);
+        let start = tree.start(spawn_quick);
+        assert!(start.poll(), "a quick start does not wait");
+        let (outcome, token) = start.take();
+        assert_eq!(outcome, 0);
+        local_handles::hew_actor_handle_release(token);
+        crate::supervision::LOOKS.get()
+    };
+    let costs: Vec<_> = (0..200).map(|_| start()).collect();
+    assert_eq!(costs[199], costs[1]);
+    assert_eq!(tree.members(), 200);
+
+    let refused = tree.start(spawn_quick);
+    assert!(refused.poll());
+    let (outcome, _) = refused.take();
+    assert_eq!(outcome, 1, "the set is full");
+    tree.stop();
+    wait_all_released();
 }
 
 /// (a) A stop that arrives after a member's `init` returned and before its

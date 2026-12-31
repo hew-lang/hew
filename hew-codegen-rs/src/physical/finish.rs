@@ -48,10 +48,17 @@ pub(super) fn emit<'ctx>(
     kept: Option<(&Store, &str)>,
 ) -> CodegenResult<Option<Arc<NativeUnits>>> {
     let wasm = facts.triple.starts_with("wasm");
+    if facts.reloadable {
+        transports::register_all(ctx, module)?;
+    }
     if let Some(path) = object_path.filter(|_| facts.divisible) {
         let _phase = Phase::start("LLVM units");
         crate::llvm::drop_unreachable(module, machine)?;
-        let hook = transports::call_hook(ctx, module)?;
+        let hook = if facts.reloadable {
+            None
+        } else {
+            transports::call_hook(ctx, module)?
+        };
         if let Some(units) = units::emit(module, facts, hook.is_some(), path, kept)? {
             return Ok(Some(units));
         }
@@ -63,12 +70,8 @@ pub(super) fn emit<'ctx>(
     let phase = Phase::start("LLVM optimization");
     crate::llvm::run_module_pipeline(module, machine, facts.opt_level)?;
     drop(phase);
-    if !facts.hosted && !wasm {
-        if facts.reloadable {
-            transports::register_all(ctx, module)?;
-        } else {
-            transports::register(ctx, module, facts.carriers)?;
-        }
+    if !facts.hosted && !facts.reloadable && !wasm {
+        transports::register(ctx, module, facts.carriers)?;
     }
     // The optimized callable order is complete here, including coroutine
     // parts. Capture it before instrumentation adds discardable helper bodies.

@@ -3067,10 +3067,9 @@ fn print_debug_config(
         // has to wait for its symbols (`-f`).
         let mut setup = vec!["-gdb-set auto-load python-scripts off".to_owned()];
         if let Some(script) = find_debug_script("hew-gdb.py") {
-            setup.push(format!(
-                "-interpreter-exec console {}",
-                debugger::quoted_argument(&format!("source {script}"))
-            ));
+            if let Some(command) = gdb_source_command(&script) {
+                setup.push(command);
+            }
         }
         setup.extend(
             [
@@ -3088,6 +3087,24 @@ fn print_debug_config(
             "setupCommands": setup})
     };
     println!("{config}");
+}
+
+fn gdb_source_command(script: &str) -> Option<String> {
+    if script.is_empty() || script.contains(['\r', '\n', '\0']) {
+        return None;
+    }
+    // GDB's `source` command reads the rest of the line as a literal path
+    // (double quotes would be treated as part of the filename), but treats
+    // leading `-s`/`-v` flags or leading whitespace specially.
+    let path = if script.starts_with('-') || script.starts_with(char::is_whitespace) {
+        format!("./{script}")
+    } else {
+        script.to_owned()
+    };
+    Some(format!(
+        "-interpreter-exec console {}",
+        debugger::quoted_argument(&format!("source {path}"))
+    ))
 }
 
 fn resolve_debug_target(requested: Option<&str>) -> target::ExecutionTarget {
@@ -3223,7 +3240,7 @@ fn cmd_fmt(a: &args::FmtArgs) {
                         needs_formatting = true;
                     }
                 } else if formatted != source {
-                    if let Err(e) = std::fs::write(path, &formatted) {
+                    if let Err(e) = replace_file(path, &formatted) {
                         status = status.max(failure::report(&Failure::new(
                             Kind::File,
                             format!("cannot write {file}: {e}"),
@@ -3825,5 +3842,57 @@ mod intermediate_dir_tests {
         drop(first);
         assert!(!first_path.exists());
         assert!(second.path().is_dir());
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    #[test]
+    fn gdb_source_command_guards_control_chars_and_leading_flags() {
+        assert_eq!(super::gdb_source_command(""), None);
+        assert_eq!(super::gdb_source_command("/tmp/hew-gdb.py\nshell id"), None);
+        assert_eq!(super::gdb_source_command("/tmp/hew-gdb.py\rshell id"), None);
+        assert_eq!(super::gdb_source_command("/tmp/hew-gdb.py\0"), None);
+        assert_eq!(
+            super::gdb_source_command("-v/hew-gdb.py").as_deref(),
+            Some("-interpreter-exec console \"source ./-v/hew-gdb.py\"")
+        );
+        assert_eq!(
+            super::gdb_source_command(" dir/hew-gdb.py").as_deref(),
+            Some("-interpreter-exec console \"source ./ dir/hew-gdb.py\"")
+        );
+        assert_eq!(
+            super::gdb_source_command("/opt/my \"hew\"/hew-gdb.py").as_deref(),
+            Some("-interpreter-exec console \"source /opt/my \\\"hew\\\"/hew-gdb.py\"")
+        );
+    }
+
+    #[test]
+    fn replace_file_rewrites_atomically_and_preserves_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.hew");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+
+        super::replace_file(&file, "fn main() {\n    println(1);\n}\n").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "fn main() {\n    println(1);\n}\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o640);
+        }
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
     }
 }

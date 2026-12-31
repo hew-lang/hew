@@ -1182,7 +1182,6 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_task_free", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
     ("hew_task_scope_cancel_token", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_tcp_accept", Some(Abi::Scalar("ii", "")), None),
-    ("hew_tcp_broadcast_except", Some(Abi::Scalar("ipi", "")), None),
     ("hew_tcp_close", Some(Abi::Scalar("ii", "")), None),
     ("hew_tcp_connect", Some(Abi::Scalar("pi", "")), None),
     ("hew_tcp_incoming", Some(Abi::Scalar("ip", "")), None),

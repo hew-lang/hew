@@ -8,8 +8,25 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use hew_pkg::signing::KeyPair;
 use hew_pkg::tarball::PackResult;
 use support::hew_command;
+
+const PUBLISHED_AT: &str = "2026-01-02T03:04:05Z";
+
+struct Signers {
+    publisher: KeyPair,
+    registry: KeyPair,
+}
+
+impl Signers {
+    fn new() -> Self {
+        Self {
+            publisher: KeyPair::generate(),
+            registry: KeyPair::generate(),
+        }
+    }
+}
 
 struct Published {
     name: String,
@@ -31,9 +48,16 @@ impl Registry {
         let address = listener.local_addr().unwrap();
         let packages = Arc::new(Mutex::new(Vec::new()));
         let listed = Arc::clone(&packages);
+        let signers = Arc::new(Signers::new());
+        let server_signers = Arc::clone(&signers);
         let server = std::thread::spawn(move || {
             for stream in listener.incoming() {
-                if !answer(stream.unwrap(), address, &listed.lock().unwrap()) {
+                if !answer(
+                    stream.unwrap(),
+                    address,
+                    &listed.lock().unwrap(),
+                    &server_signers,
+                ) {
                     break;
                 }
             }
@@ -82,7 +106,12 @@ impl Drop for Registry {
 }
 
 /// Answer one request; `false` if the connection carried none.
-fn answer(mut stream: TcpStream, address: SocketAddr, packages: &[Published]) -> bool {
+fn answer(
+    mut stream: TcpStream,
+    address: SocketAddr,
+    packages: &[Published],
+    signers: &Signers,
+) -> bool {
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     while !request.windows(4).any(|end| end == b"\r\n\r\n") {
@@ -93,33 +122,69 @@ fn answer(mut stream: TcpStream, address: SocketAddr, packages: &[Published]) ->
     }
     let request = String::from_utf8_lossy(&request);
     let path = request.split_whitespace().nth(1).unwrap();
-    let archive = packages
-        .iter()
-        .find(|package| path == format!("/archives/{}-{}", package.name, package.version));
-    let versions: Vec<_> = packages
-        .iter()
-        .filter(|package| path.ends_with(&format!("/packages/{}", package.name)))
-        .map(|package| {
-            serde_json::json!({
-                "name": package.name,
-                "vers": package.version,
-                "yanked": package.yanked,
-                "cksum": package.archive.checksum,
-                "sig": "",
-                "key_fp": "",
-                "dl": format!("http://{address}/archives/{}-{}", package.name, package.version),
-            })
-        })
-        .collect();
-    let (status, body) = match archive {
-        Some(package) => ("200 OK", package.archive.data.clone()),
-        None if versions.is_empty() => ("404 Not Found", br#"{"error":"not found"}"#.to_vec()),
-        None => (
+    let publisher_fp = signers.publisher.fingerprint();
+    let (status, body) = if path.ends_with("/registry-key") {
+        (
             "200 OK",
-            serde_json::json!({ "versions": versions })
-                .to_string()
-                .into_bytes(),
-        ),
+            serde_json::json!({
+                "key_id": "fixture-registry",
+                "public_key": signers.registry.public_key_base64(),
+                "algorithm": "ed25519",
+            })
+            .to_string()
+            .into_bytes(),
+        )
+    } else if path.contains("/keys/") {
+        (
+            "200 OK",
+            serde_json::json!({
+                "fingerprint": publisher_fp,
+                "public_key": signers.publisher.public_key_base64(),
+                "key_type": "ed25519",
+                "github_user": "fixture",
+                "github_id": 1,
+            })
+            .to_string()
+            .into_bytes(),
+        )
+    } else {
+        let archive = packages
+            .iter()
+            .find(|package| path == format!("/archives/{}-{}", package.name, package.version));
+        let versions: Vec<_> = packages
+            .iter()
+            .filter(|package| path.ends_with(&format!("/packages/{}", package.name)))
+            .map(|package| {
+                let sig = signers.publisher.sign(package.archive.checksum.as_bytes());
+                let canonical = format!(
+                    "registry:v1:{}@{}:{}:{sig}:{PUBLISHED_AT}",
+                    package.name, package.version, package.archive.checksum
+                );
+                let registry_sig = signers.registry.sign(canonical.as_bytes());
+                serde_json::json!({
+                    "name": package.name,
+                    "vers": package.version,
+                    "yanked": package.yanked,
+                    "cksum": package.archive.checksum,
+                    "sig": sig,
+                    "key_fp": publisher_fp,
+                    "registry_sig": registry_sig,
+                    "registry_key_fp": "fixture-registry",
+                    "published_at": PUBLISHED_AT,
+                    "dl": format!("http://{address}/archives/{}-{}", package.name, package.version),
+                })
+            })
+            .collect();
+        match archive {
+            Some(package) => ("200 OK", package.archive.data.clone()),
+            None if versions.is_empty() => ("404 Not Found", br#"{"error":"not found"}"#.to_vec()),
+            None => (
+                "200 OK",
+                serde_json::json!({ "versions": versions })
+                    .to_string()
+                    .into_bytes(),
+            ),
+        }
     };
     write!(
         stream,

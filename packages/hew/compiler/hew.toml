@@ -1,0 +1,12 @@
+[package]
+name = "hew.compiler"
+version = "0.1.0"
+edition = "2026"
+description = "Compile Hew source to WebAssembly while a program runs"
+authors = ["Hew Contributors"]
+license = "MIT OR Apache-2.0"
+keywords = ["compiler", "wasm", "browser"]
+repository = "https://github.com/hew-lang/hew"
+
+[native]
+crate = "."

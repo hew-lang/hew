@@ -1125,9 +1125,11 @@ fn read_back(
         sig: record.sig.clone(),
         key_fp: record.key_fp.clone(),
         registry_sig: record.registry_sig.clone(),
+        registry_key_fp: record.registry_key_fp.clone(),
         published_at: record.published_at.clone(),
     };
-    crate::cli::verify_supplied_package_signatures(api_client, name, &entry).map_err(fail)?;
+    crate::cli::verify_supplied_package_signatures(api_client, name, &entry, false)
+        .map_err(fail)?;
 
     let dl = record
         .dl

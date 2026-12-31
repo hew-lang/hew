@@ -117,7 +117,11 @@ fn pin_owner(owner: HewLocalPidId) -> Option<SupervisorPin> {
 pub extern "C" fn hew_supervisor_children_len(owner: HewLocalPidId, declaration: u32) -> i64 {
     // The handle leases the incarnation's role book, even after teardown
     // closes the construction route. Never touch a closing allocation.
-    role::supervisor_owner(owner).map_or(0, |hop| hop.book.member_count(declaration as usize))
+    role::supervisor_owner(owner).map_or(0, |hop| {
+        let count =
+            |forest: &crate::supervision::Forest| forest.member_count(hop.book.node, declaration);
+        i64::try_from(hop.book.tree.read(count)).unwrap_or(i64::MAX)
+    })
 }
 
 /// Keep one initial member's evaluated constructor arguments for restart.
@@ -260,10 +264,14 @@ impl HewMemberStart {
             .get_mut(self.declaration)
             .filter(|entry| entry.spec.role_kind == ROLE_KIND_SET)
             .ok_or(Outcome::Stopping)?;
-        if entry.spec.unbounded == 0
-            && sup.book.member_count(self.declaration) + entry.reserved >= entry.spec.member_max
-        {
-            return Err(Outcome::Full);
+        if entry.spec.unbounded == 0 {
+            let left = usize::try_from(entry.spec.member_max - entry.reserved).unwrap_or(0);
+            let set = u32::try_from(self.declaration).expect("a declaration index fits");
+            let full =
+                |forest: &crate::supervision::Forest| forest.has_members(sup.book.node, set, left);
+            if sup.book.tree.read(full) {
+                return Err(Outcome::Full);
+            }
         }
         entry.reserved += 1;
         drop(roster);

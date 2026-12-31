@@ -21,7 +21,10 @@ use windows_sys::Win32::Foundation::{
     EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_STACK_OVERFLOW, GENERIC_WRITE, HANDLE,
     INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, MiniDumpWithIndirectlyReferencedMemory, MiniDumpWithThreadInfo,
     MiniDumpWriteDump, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
@@ -220,13 +223,17 @@ unsafe extern "system" fn fatal_exception_handler(info: *mut EXCEPTION_POINTERS)
 }
 
 mod minidump {
+    use std::sync::Arc;
+
     use super::{
         AtomicBool, AtomicPtr, AtomicU32, CloseHandle, CreateEventW, CreateFileW,
-        GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
-        MiniDumpWithIndirectlyReferencedMemory, MiniDumpWithThreadInfo, MiniDumpWriteDump,
-        OnceLock, Ordering, SetEvent, WaitForSingleObject, CREATE_ALWAYS, EXCEPTION_POINTERS,
-        FILE_ATTRIBUTE_NORMAL, GENERIC_WRITE, HANDLE, INFINITE, INVALID_HANDLE_VALUE,
-        MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_WAIT_MS, WAIT_OBJECT_0,
+        GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetFileInformationByHandle,
+        MaybeUninit, MiniDumpWithIndirectlyReferencedMemory, MiniDumpWithThreadInfo,
+        MiniDumpWriteDump, OnceLock, Ordering, SetEvent, WaitForSingleObject,
+        BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, EXCEPTION_POINTERS, FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, GENERIC_WRITE, HANDLE,
+        INFINITE, INVALID_HANDLE_VALUE, MINIDUMP_EXCEPTION_INFORMATION, MINIDUMP_WAIT_MS,
+        WAIT_OBJECT_0,
     };
 
     struct Config {
@@ -238,12 +245,22 @@ mod minidump {
         done: HANDLE,
     }
 
+    impl Drop for Config {
+        fn drop(&mut self) {
+            // SAFETY: `Config` owns both non-null event handles for its lifetime.
+            unsafe {
+                CloseHandle(self.request);
+                CloseHandle(self.done);
+            }
+        }
+    }
+
     // SAFETY: event handles are process-global kernel handles.
     unsafe impl Send for Config {}
     // SAFETY: as above; the handles are only signalled and waited on.
     unsafe impl Sync for Config {}
 
-    static CONFIG: OnceLock<Config> = OnceLock::new();
+    static CONFIG: OnceLock<Arc<Config>> = OnceLock::new();
     static EXCEPTION: AtomicPtr<EXCEPTION_POINTERS> = AtomicPtr::new(std::ptr::null_mut());
     static THREAD: AtomicU32 = AtomicU32::new(0);
     static WRITTEN: AtomicBool = AtomicBool::new(false);
@@ -272,24 +289,37 @@ mod minidump {
             )
         };
         if request.is_null() || done.is_null() {
+            // SAFETY: close whichever event handle succeeded before returning.
+            unsafe {
+                if !request.is_null() {
+                    CloseHandle(request);
+                }
+                if !done.is_null() {
+                    CloseHandle(done);
+                }
+            }
             return;
         }
-        let config = Config {
+        let config = Arc::new(Config {
             wide_path,
             display: path.display().to_string().into_bytes(),
             request,
             done,
-        };
-        if CONFIG.set(config).is_err() {
+        });
+        let helper_config = Arc::clone(&config);
+        // Spawn the helper before publishing `CONFIG` so a spawn failure
+        // leaves `CONFIG` unset instead of stalling crash exit for 60 s.
+        if std::thread::Builder::new()
+            .name("hew-minidump".into())
+            .spawn(move || helper(&helper_config))
+            .is_err()
+        {
             return;
         }
-        let _ = std::thread::Builder::new()
-            .name("hew-minidump".into())
-            .spawn(helper);
+        let _ = CONFIG.set(config);
     }
 
-    fn helper() {
-        let Some(config) = CONFIG.get() else { return };
+    fn helper(config: &Config) {
         // SAFETY: the events live for the process; MiniDumpWriteDump receives
         // the faulting thread's exception pointers, valid while it waits.
         unsafe {
@@ -302,25 +332,30 @@ mod minidump {
                 0,
                 std::ptr::null(),
                 CREATE_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
                 std::ptr::null_mut(),
             );
             if file != INVALID_HANDLE_VALUE {
-                let exception = MINIDUMP_EXCEPTION_INFORMATION {
-                    ThreadId: THREAD.load(Ordering::Acquire),
-                    ExceptionPointers: EXCEPTION.load(Ordering::Acquire),
-                    ClientPointers: 0,
-                };
-                let ok = MiniDumpWriteDump(
-                    GetCurrentProcess(),
-                    GetCurrentProcessId(),
-                    file,
-                    MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo,
-                    &raw const exception,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                );
-                WRITTEN.store(ok != 0, Ordering::Release);
+                let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+                let regular = GetFileInformationByHandle(file, info.as_mut_ptr()) != 0
+                    && info.assume_init().dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+                if regular {
+                    let exception = MINIDUMP_EXCEPTION_INFORMATION {
+                        ThreadId: THREAD.load(Ordering::Acquire),
+                        ExceptionPointers: EXCEPTION.load(Ordering::Acquire),
+                        ClientPointers: 0,
+                    };
+                    let ok = MiniDumpWriteDump(
+                        GetCurrentProcess(),
+                        GetCurrentProcessId(),
+                        file,
+                        MiniDumpWithIndirectlyReferencedMemory | MiniDumpWithThreadInfo,
+                        &raw const exception,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    );
+                    WRITTEN.store(ok != 0, Ordering::Release);
+                }
                 CloseHandle(file);
             }
             SetEvent(config.done);

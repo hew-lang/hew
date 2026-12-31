@@ -246,12 +246,13 @@ impl Compiler {
         lowered: &Lowered,
         output: &Path,
         plan: &ReloadPlan,
-    ) -> Result<PathBuf, DiagChannel> {
+    ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
         let name = output
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("program");
-        let artefacts = crate::emit_module_for_target(
+        let store = crate::program_cache::store();
+        crate::emit_module_for_target(
             &lowered.physical,
             name,
             output.parent().unwrap_or_else(|| Path::new(".")),
@@ -263,20 +264,19 @@ impl Compiler {
             Some(&self.input),
             None,
             ExecutableOptions {
-                link_units: false,
+                link_units: true,
                 node_support: self.options.node_support.mask(),
                 reload: Some(plan),
                 objects: None,
-                units: None,
+                units: store
+                    .as_ref()
+                    .map(|store| (store, env!("HEW_EMITTER_IDENTITY"))),
             },
-        )?;
-        artefacts.native_obj_path.ok_or_else(|| {
-            failure::report_channel(&command_failure("the compiler produced no object"))
-        })
+        )
     }
 
     fn program(&self, lowered: &Lowered, output: &Path) -> Result<Native, DiagChannel> {
-        let object = self.emit(lowered, output, &ReloadPlan::default())?;
+        let artefacts = self.emit(lowered, output, &ReloadPlan::default())?;
         let native =
             crate::link_program_native(&lowered.inputs, &self.target, false, self.opt_level)?;
         let mut libraries = native.libraries(&[]);
@@ -288,7 +288,7 @@ impl Compiler {
             failure::report_channel(&Failure::new(Kind::File, "output path is not valid UTF-8"))
         })?;
         link::link_executable_with_hew_lib(
-            &[object],
+            &crate::native_objects(&artefacts)?,
             output,
             &self.target,
             &libraries,
@@ -316,9 +316,15 @@ impl Compiler {
         plan: &ReloadPlan,
         has_native_code: bool,
     ) -> Result<(), DiagChannel> {
-        let object = self.emit(lowered, output, plan)?;
-        link::link_reload_patch(&object, output, &self.target, has_native_code)
-            .map_err(|error| failure::report_channel(&error))
+        let artefacts = self.emit(lowered, output, plan)?;
+        let _phase = hew_types::timing::Phase::start("link");
+        link::link_reload_patch(
+            &crate::native_objects(&artefacts)?,
+            output,
+            &self.target,
+            has_native_code,
+        )
+        .map_err(|error| failure::report_channel(&error))
     }
 }
 
@@ -437,14 +443,7 @@ impl<'a> Session<'a> {
             Failure::new(Kind::File, format!("cannot create temp dir: {error}"))
         })?;
         // The address of a socket holds about 100 bytes of path.
-        let sockets = if directory.path().as_os_str().len() > 80 {
-            let short = crate::run_temp::create_in(Path::new("/tmp"), "live");
-            Some(short.map_err(|error| {
-                Failure::new(Kind::File, format!("cannot create temp dir: {error}"))
-            })?)
-        } else {
-            None
-        };
+        let sockets = fallback_socket_dir(directory.path(), &std::env::temp_dir())?;
         let (sender, events) = mpsc::channel();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -623,7 +622,11 @@ impl<'a> Session<'a> {
         let sockets = self.sockets.as_ref().unwrap_or(&self.directory);
         let socket = sockets.path().join(format!("c{}", self.builds));
         let listener = UnixListener::bind(&socket)
-            .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+            .and_then(|listener| {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+                listener.set_nonblocking(true).map(|()| listener)
+            })
             .map_err(|error| {
                 Failure::new(
                     Kind::File,
@@ -971,6 +974,26 @@ fn seconds(started: Instant) -> String {
     format!("{:.2} s", started.elapsed().as_secs_f64())
 }
 
+fn fallback_socket_dir(
+    primary: &Path,
+    preferred_temp_dir: &Path,
+) -> Result<Option<crate::run_temp::RunTempDir>, Failure> {
+    if primary.as_os_str().len() <= 80 {
+        return Ok(None);
+    }
+    let tmp = Path::new("/tmp");
+    if preferred_temp_dir != tmp {
+        if let Ok(candidate) = crate::run_temp::create_in(preferred_temp_dir, "live") {
+            if candidate.path().as_os_str().len() <= 80 {
+                return Ok(Some(candidate));
+            }
+        }
+    }
+    crate::run_temp::create_in(tmp, "live")
+        .map(Some)
+        .map_err(|error| Failure::new(Kind::File, format!("cannot create temp dir: {error}")))
+}
+
 fn join(items: &[String]) -> String {
     join_with(items, "and")
 }
@@ -1027,5 +1050,31 @@ mod tests {
         let mut child =
             LiveChild::spawn(&mut std::process::Command::new("true")).expect("start program");
         accept(&listener, &mut child).expect("the program may end at any time");
+    }
+
+    #[test]
+    fn fallback_socket_dir_prefers_short_temp_dir_before_slash_tmp() {
+        let short_primary = Path::new("/tmp/hew-live-short");
+        assert!(fallback_socket_dir(short_primary, Path::new("/var/tmp"))
+            .unwrap()
+            .is_none());
+
+        let long_primary = PathBuf::from(format!("/{}/hew-live-long", "x".repeat(90)));
+        let short_parent = tempfile::tempdir().unwrap();
+        let chosen = fallback_socket_dir(&long_primary, short_parent.path())
+            .unwrap()
+            .expect("long primary triggers fallback");
+        if short_parent.path().as_os_str().len() + "/hew-live-XXXXXX".len() <= 80 {
+            assert_eq!(chosen.path().parent(), Some(short_parent.path()));
+        } else {
+            assert_eq!(chosen.path().parent(), Some(Path::new("/tmp")));
+        }
+
+        let long_parent = short_parent.path().join("x".repeat(90));
+        std::fs::create_dir_all(&long_parent).unwrap();
+        let chosen = fallback_socket_dir(&long_primary, &long_parent)
+            .unwrap()
+            .expect("long temp_dir falls back to /tmp");
+        assert_eq!(chosen.path().parent(), Some(Path::new("/tmp")));
     }
 }

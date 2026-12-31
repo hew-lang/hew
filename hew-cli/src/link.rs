@@ -1310,7 +1310,7 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
 /// Code from native packages stays in the program, which exports it.
 #[cfg(unix)]
 pub(crate) fn link_reload_patch(
-    object: &Path,
+    objects: &[PathBuf],
     output: &Path,
     target: &TargetSpec,
     has_native_code: bool,
@@ -1339,7 +1339,7 @@ pub(crate) fn link_reload_patch(
             cmd.arg("-Wl,-z,defs");
         }
     }
-    cmd.arg(object)
+    cmd.args(objects)
         .arg(&runtime)
         .args(target.native_link_plan().platform_libs)
         .arg("-o")
@@ -1471,12 +1471,14 @@ fn runtime_search_path_flags(target: &TargetSpec, search: &[String]) -> Vec<Stri
             flags.push("-Wl,-z,origin".to_string());
         }
     }
-    flags.extend(
-        search
-            .iter()
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| format!("-Wl,-rpath,{dir}")),
-    );
+    flags.extend(search.iter().filter(|dir| !dir.is_empty()).flat_map(|dir| {
+        [
+            "-Xlinker".to_string(),
+            "-rpath".to_string(),
+            "-Xlinker".to_string(),
+            dir.clone(),
+        ]
+    }));
     flags
 }
 
@@ -2702,8 +2704,14 @@ mod tests {
             runtime_search_path_flags(&spec("x86_64-unknown-linux-gnu"), &search),
             [
                 "-Wl,--enable-new-dtags",
-                "-Wl,-rpath,$ORIGIN",
-                "-Wl,-rpath,/opt/hew/lib"
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "$ORIGIN",
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "/opt/hew/lib"
             ]
         );
         assert_eq!(
@@ -2711,8 +2719,14 @@ mod tests {
             [
                 "-Wl,--enable-new-dtags",
                 "-Wl,-z,origin",
-                "-Wl,-rpath,$ORIGIN",
-                "-Wl,-rpath,/opt/hew/lib"
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "$ORIGIN",
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "/opt/hew/lib"
             ]
         );
         assert_eq!(
@@ -2720,7 +2734,22 @@ mod tests {
                 &spec("aarch64-apple-darwin"),
                 &["@executable_path".to_string()]
             ),
-            ["-Wl,-rpath,@executable_path"]
+            ["-Xlinker", "-rpath", "-Xlinker", "@executable_path"]
+        );
+    }
+
+    #[test]
+    fn search_path_flags_preserve_commas_in_rpath() {
+        let search = vec!["/tmp/a,b".to_string()];
+        assert_eq!(
+            runtime_search_path_flags(&spec("x86_64-unknown-linux-gnu"), &search),
+            [
+                "-Wl,--enable-new-dtags",
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "/tmp/a,b"
+            ]
         );
     }
 

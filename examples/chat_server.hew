@@ -1,4 +1,4 @@
-//! Status: runnable (local TCP; distributed Node API remains roadmap)
+//! Status: runnable (local TCP)
 //! Description: TCP Chat Server — idiomatic Hew actor-based design.
 
 // TCP Chat Server — idiomatic Hew actor-based design.

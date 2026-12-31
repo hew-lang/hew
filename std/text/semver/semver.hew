@@ -386,6 +386,7 @@ fn compare_text(a: string, b: string) -> i64 {
 fn matches_req(v: Version, req: string) -> bool {
     // Process comma-separated constraints
     var pos = 0;
+    var saw_constraint = false;
     let rlen = req.len();
     while pos <= rlen {
         // Find next comma
@@ -400,6 +401,7 @@ fn matches_req(v: Version, req: string) -> bool {
         }
         let part = req[pos..end].trim();
         if part.len() > 0 {
+            saw_constraint = true;
             if !matches_single(v, part) {
                 return false;
             }
@@ -409,7 +411,7 @@ fn matches_req(v: Version, req: string) -> bool {
         }
         pos = end + 1;
     }
-    true
+    saw_constraint
 }
 
 /// Test whether a version satisfies a single version constraint.

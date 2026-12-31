@@ -52,7 +52,9 @@ struct Summary {
 
 #[derive(Default)]
 struct Uses {
-    pending: Vec<Slot>,
+    /// Parameters a body changes in place through a mutable call.
+    changed: Vec<Slot>,
+    copied: Vec<Slot>,
     forwards: HashMap<Slot, Vec<Slot>>,
     has_private_slots: bool,
     rewritten: Vec<Slot>,
@@ -60,6 +62,8 @@ struct Uses {
     content_forwards: HashMap<Slot, Vec<(Slot, ValueId)>>,
     /// Arguments that some call is the last use of.
     finished: HashSet<(CallableId, ValueId, Slot)>,
+    /// Parameters of types whose copies a program cannot observe.
+    silent: HashSet<Slot>,
     given: Vec<Slot>,
     given_forwards: HashMap<Slot, Vec<Slot>>,
 }
@@ -147,6 +151,39 @@ impl Origins {
         }
         false
     }
+}
+
+/// The element copies of indexed reads, also after a move or a jump.
+fn element_copies(function: &SemFunction) -> HashSet<ValueId> {
+    let mut elements = HashSet::new();
+    let mut from: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+    let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
+    for block in &function.blocks {
+        elements.extend(crate::element_loans::copied_element(&block.terminator).map(|v| v.id));
+        for op in block.operations() {
+            if let SemOpKind::Move { source } = &op.kind {
+                from.entry(op.results[0].id).or_default().push(source.value);
+            }
+        }
+        block.terminator.visit_successors(|edge| {
+            for (arg, param) in edge.args.iter().zip(&blocks[&edge.target].args) {
+                from.entry(param.value).or_default().push(arg.value);
+            }
+        });
+    }
+    let mut grew = !elements.is_empty();
+    while grew {
+        let before = elements.len();
+        from.retain(|value, sources| {
+            let copied = sources.iter().all(|source| elements.contains(source));
+            if copied {
+                elements.insert(*value);
+            }
+            !copied
+        });
+        grew = elements.len() > before;
+    }
+    elements
 }
 
 /// How contents move between the holders of one body.
@@ -267,6 +304,9 @@ impl Uses {
                 }
             }
         }
+        // An element read shares its storage with the collection, which keeps
+        // it, and is lent instead where the callee borrows.
+        let elements = element_copies(function);
         let mut uses = None;
         for block in &function.blocks {
             let calls = block
@@ -293,6 +333,9 @@ impl Uses {
                     }
                     let uses = uses.get_or_insert_with(|| LastUses::new(function));
                     let value = arg.operand.value;
+                    if elements.contains(&value) {
+                        continue;
+                    }
                     let contents = uses.contents(value);
                     let source = match contents.owner {
                         Owner::Value(value) => params.get(&value),
@@ -357,12 +400,14 @@ impl Uses {
         }
     }
 
-    /// The parameters to own: those with an owning use, and those that a body
-    /// rewrites and some caller gives up.
+    /// The parameters to own: those that a body copies or rewrites and some
+    /// caller gives up.
     ///
-    /// Without such a caller each call would copy the part anyway, and owning
-    /// would add a retain for every other part. A recursive component without
-    /// an owning use remains borrowed.
+    /// Without such a caller every call would copy its argument first, also
+    /// on the paths that only read it, and a rewrite would add a retain for
+    /// every other part. A recursive component without an owning use remains
+    /// borrowed. Where a program can count copies, a copied parameter is owned
+    /// whatever its callers do.
     fn owned(
         mut self,
         functions: &[SemFunction],
@@ -382,7 +427,14 @@ impl Uses {
             edges
         };
         let every = forwards(&|_, _, _| true);
-        let candidates = reached(self.rewritten.iter().copied(), &every);
+        // An owning use travels to every caller. A rewrite only goes as far as
+        // it saves a copy.
+        let owning = reached(
+            self.changed.iter().chain(&self.copied).copied(),
+            &self.forwards,
+        );
+        let mut candidates = reached(self.rewritten.iter().copied(), &every);
+        candidates.extend(owning.iter().copied());
         for function in functions {
             self.collect_given(function, borrowed, &candidates, implicit(function.callable));
         }
@@ -390,19 +442,14 @@ impl Uses {
         let last =
             forwards(&|caller, value, target| self.finished.contains(&(caller, value, target)));
         let rewritten = reached(self.rewritten.drain(..), &last);
-        // An owning use travels to every caller. A rewrite already went as far
-        // as it saves a copy.
-        let mut owned = reached(self.pending.iter().copied(), &self.forwards);
-        let given = reached(
-            owned.iter().copied().chain(self.given.drain(..)),
-            &self.given_forwards,
-        );
-        owned.extend(
-            rewritten
-                .into_iter()
-                .filter(|slot| borrowed.contains(slot) && given.contains(slot)),
-        );
-        owned
+        let given = reached(self.given.drain(..), &self.given_forwards);
+        let gains = |slot: &Slot| given.contains(slot) || !self.silent.contains(slot);
+        owning
+            .into_iter()
+            .chain(rewritten)
+            .filter(|slot| borrowed.contains(slot) && gains(slot))
+            .chain(self.changed.iter().copied())
+            .collect()
     }
 
     fn collect(
@@ -452,12 +499,17 @@ impl Uses {
                 | SemOpKind::LoadCopy { place }
                 | SemOpKind::StoreAssign { place, .. } => {
                     if let Some(&slot) = private.get(&place) {
-                        self.pending.push(slot);
+                        self.copied.push(slot);
                     }
                 }
                 _ => {}
             }
         }
+        let mut record = |decision, slot| match decision {
+            BoundaryDecision::Borrow => {}
+            BoundaryDecision::BorrowMut => self.changed.push(slot),
+            _ => self.copied.push(slot),
+        };
         let mut forward = |target, first: usize, args: &[BoundaryOperand]| {
             for (index, arg) in args.iter().enumerate() {
                 if let Some(&source) = params.get(&arg.operand.value) {
@@ -476,7 +528,7 @@ impl Uses {
                             if op.provenance != Provenance::Synthesized
                                 || !private.values().any(|&v| v == slot)
                             {
-                                self.pending.push(slot);
+                                record(BoundaryDecision::Copy, slot);
                             }
                         }
                     }
@@ -484,10 +536,8 @@ impl Uses {
                     // its receiver and arguments carry their own decisions.
                     SemOpKind::TaskInvoke { callee, args, .. } => {
                         for arg in callee.receiver().into_iter().chain(args) {
-                            if arg.decision != BoundaryDecision::Borrow {
-                                if let Some(&slot) = params.get(&arg.operand.value) {
-                                    self.pending.push(slot);
-                                }
+                            if let Some(&slot) = params.get(&arg.operand.value) {
+                                record(arg.decision, slot);
                             }
                         }
                         match callee {
@@ -504,10 +554,8 @@ impl Uses {
                 forward(*callee, 0, args);
             }
             block.terminator.visit_boundary_operands(|_, arg| {
-                if arg.decision != BoundaryDecision::Borrow {
-                    if let Some(&slot) = params.get(&arg.operand.value) {
-                        self.pending.push(slot);
-                    }
+                if let Some(&slot) = params.get(&arg.operand.value) {
+                    record(arg.decision, slot);
                 }
             });
         }
@@ -646,6 +694,7 @@ impl<'a> InstanceService<'a> {
                 params.insert(arg.value, slot);
                 borrowed.insert(slot);
                 if silent.contains(&arg.ty) {
+                    graph.silent.insert(slot);
                     held.push((arg.value, slot));
                 }
             }

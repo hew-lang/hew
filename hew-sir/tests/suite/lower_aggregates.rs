@@ -361,6 +361,7 @@ fn main() {
     let returned = echo(original);
     keep_text(original.label);
     keep_text(returned.label);
+    keep_text(echo(Packet { label: "given", payload: b"B" }).label);
 }
 "#,
     );

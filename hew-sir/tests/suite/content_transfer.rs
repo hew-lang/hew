@@ -349,3 +349,60 @@ fn a_kept_recursive_value_is_lent_to_a_generic_match() {
         fn main() { println(work(.Cons(1, .Nil), 3)); }";
     assert_eq!(copies(source), 0);
 }
+
+const CHECKED: &str = "enum Refused { Bad(Vec<i64>); }
+    fn work(lines: Vec<i64>) -> i64 fails Refused {
+        if lines.is_empty() { return error .Bad(lines); }
+        lines.len()
+    }
+    fn shown(result: Result<i64, Refused>) {
+        match result { .Ok(n) => println(n), .Err(_) => println(0) }
+    }\n";
+
+#[test]
+fn a_parameter_that_an_error_returns_is_borrowed_when_no_caller_gives_it_up() {
+    for main in [
+        // Read again afterwards.
+        "let kept = [1]; shown(work(kept)); println(kept.len());",
+        // An element shares its storage with the collection that keeps it.
+        "let rows = [[1], [2]]; shown(work(rows[0])); shown(work(rows[1]));",
+    ] {
+        assert_eq!(
+            passing(&format!("{CHECKED}fn main() {{ {main} }}")),
+            SemParamPassing::Borrow,
+            "{main}"
+        );
+    }
+}
+
+#[test]
+fn a_parameter_that_an_error_returns_is_owned_when_a_caller_gives_it_up() {
+    for main in [
+        "shown(work([1]));",
+        "let last = [1]; shown(work(last));",
+        "let kept = [1]; shown(work(kept)); shown(work([2])); println(kept.len());",
+    ] {
+        assert_eq!(
+            passing(&format!("{CHECKED}fn main() {{ {main} }}")),
+            SemParamPassing::Consume,
+            "{main}"
+        );
+    }
+}
+
+#[test]
+fn elements_with_an_authored_clone_keep_the_parameter_owned() {
+    assert_eq!(
+        passing(
+            "type Tag { id: i64; }
+            impl Clone for Tag { fn clone(self) -> Tag { println(self.id); Tag { id: self.id } } }
+            fn work(tags: Vec<Tag>) -> i64 {
+                var other = tags;
+                other.push(Tag { id: 7 });
+                other.len()
+            }
+            fn main() { let kept = [Tag { id: 1 }]; println(work(kept)); println(kept.len()); }"
+        ),
+        SemParamPassing::Consume
+    );
+}

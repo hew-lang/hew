@@ -1344,7 +1344,7 @@ fn indexed_add_keeps_the_original_live_across_an_inferred_consuming_call() {
                 |b| matches!(b.terminator, SemTerminator::Call { callee, .. } if callee == add.id)
             )
             .count(),
-        2
+        3
     );
 
     // Recreate the bad transfer. Recovery must never refill from a moved owner.

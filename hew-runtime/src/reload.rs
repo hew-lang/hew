@@ -323,17 +323,17 @@ fn peer_euid(stream: &UnixStream) -> Result<u32, String> {
     target_os = "dragonfly"
 ))]
 fn peer_euid(stream: &UnixStream) -> Result<u32, String> {
-    let mut euid: libc::uid_t = 0;
-    let mut egid: libc::gid_t = 0;
+    let mut user_id: libc::uid_t = 0;
+    let mut group_id: libc::gid_t = 0;
     // SAFETY: `stream` owns a live Unix socket fd and both pointers are writable.
-    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut euid, &raw mut egid) };
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut user_id, &raw mut group_id) };
     if rc != 0 {
         return Err(format!(
             "getpeereid failed: {}",
             std::io::Error::last_os_error()
         ));
     }
-    Ok(euid)
+    Ok(user_id)
 }
 
 #[cfg(not(any(

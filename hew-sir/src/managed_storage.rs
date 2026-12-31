@@ -124,9 +124,6 @@ impl ManagedStorageShape {
     ) -> bool {
         match self {
             Self::Scalar | Self::Handle(_) | Self::Shared { weak: true, .. } => false,
-            Self::Array { element, length } => {
-                *length > 0 && Self::ty_has_managed_children(element, lookup, seen)
-            }
             Self::Aggregate { fields } => fields
                 .iter()
                 .any(|field| Self::ty_has_managed_children(field, lookup, seen)),
@@ -139,8 +136,10 @@ impl ManagedStorageShape {
                         .flatten()
                         .any(|field| Self::ty_has_managed_children(field, lookup, seen))
             }
+            // A fixed array owns a sequence backing, whatever its elements.
             Self::String
             | Self::Bytes
+            | Self::Array { .. }
             | Self::Vector { .. }
             | Self::Slice { .. }
             | Self::Map { .. }
@@ -775,19 +774,9 @@ mod tests {
         assert!(shapes[&indirect_list].has_managed_children(&lookup));
         assert!(!shapes[&cyclic_inline].has_managed_children(&lookup));
         assert!(shapes[&stream_msg].has_managed_children(&lookup));
-        assert!(!ManagedStorageShape::Array {
+        assert!(ManagedStorageShape::Array {
             element: plain_outer,
             length: 4,
-        }
-        .has_managed_children(&lookup));
-        assert!(ManagedStorageShape::Array {
-            element: enum_with_string,
-            length: 2,
-        }
-        .has_managed_children(&lookup));
-        assert!(!ManagedStorageShape::Array {
-            element: ResolvedTy::String,
-            length: 0,
         }
         .has_managed_children(&lookup));
     }

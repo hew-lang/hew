@@ -1,6 +1,6 @@
 //! End-to-end tests for plain composite managed-child analysis, untimed
-//! one-way sends without `RequestState`, void one-way handlers skipping reply
-//! setup, and lazy `tracing::for_send` (O0 and O2).
+//! one-way sends without `RequestState`, and void one-way handlers skipping
+//! reply setup (O0 and O2).
 
 use crate::support;
 
@@ -325,4 +325,68 @@ fn main() {
 "#;
     let out = run_both_opts("cancelled_blocked_send", source);
     assert_eq!(out, "recovered=1 count=1\n");
+}
+
+/// A fixed array looks plain but owns storage of its own, which has to be
+/// charged to the actor that receives it.
+#[test]
+fn arrays_in_messages_are_charged_to_the_receiver() {
+    let source = r#"type Cell {
+    grid: [i64; 64];
+}
+
+#[max_heap(1500)]
+actor Roomy {
+    var last: Option<Cell>;
+
+    receive fn sum(xs: [i64; 3]) -> i64 {
+        xs[0] + xs[1] + xs[2]
+    }
+
+    receive fn swap(c: Cell) -> Option<Cell> {
+        let old = last;
+        last = .Some(c);
+        old
+    }
+}
+
+fn main() {
+    let roomy = spawn Roomy { last: .None };
+    let sum = roomy.sum([1, 2, 3]).expect("sum");
+    println(f"sum {sum}");
+    for i in 0..20 {
+        match roomy.swap(Cell { grid: [i; 64] }).expect("swap") {
+            .Some(cell) => assert(cell.grid[63] == i - 1),
+            .None => println("first"),
+        }
+    }
+}
+"#;
+    assert_eq!(run_both_opts("message_arrays", source), "sum 6\nfirst\n");
+
+    let source = r#"type Cell {
+    grid: [i64; 64];
+}
+
+#[max_heap(96)]
+actor Small {
+    var last: Option<Cell>;
+
+    receive fn keep(c: Cell) -> i64 {
+        last = .Some(c);
+        1
+    }
+}
+
+fn main() {
+    let small = spawn Small { last: .None };
+    match small.keep(Cell { grid: [7; 64] }) {
+        .Ok(_) => println("kept"),
+        .Err(_) => println("refused"),
+    }
+}
+"#;
+    let (stdout, stderr) = run_both_opts_expect_status("message_array_over_limit", source, false);
+    assert_eq!(stdout, "refused\n");
+    assert!(stderr.contains("HeapExceeded"), "{stderr}");
 }

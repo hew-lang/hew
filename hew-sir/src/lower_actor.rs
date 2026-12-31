@@ -1298,7 +1298,8 @@ impl Builder<'_, '_> {
                 .is_some() =>
             {
                 let ty = self.ty(&expression.ty);
-                let id = match self.supervised_spawn_role(expression) {
+                let role = self.supervised_spawn_role(expression);
+                let id = match role {
                     Some(crate::SemSupervisedRole::Supervisor(id)) => id,
                     Some(crate::SemSupervisedRole::Actor(_)) => {
                         return Err("supervisor spawn has an actor child role".into())
@@ -1323,7 +1324,10 @@ impl Builder<'_, '_> {
                     .collect::<Result<Vec<_>, SirLoweringError>>()?;
                 let values: Vec<_> = args.iter().map(|(_, value)| value.clone()).collect();
                 Ok((
-                    crate::ActorOperation::SupervisorSpawn(id),
+                    crate::ActorOperation::SupervisorSpawn {
+                        supervisor: id,
+                        nested: role.is_some(),
+                    },
                     values,
                     argument_order,
                 ))
@@ -1534,7 +1538,7 @@ impl Builder<'_, '_> {
         // its `(initial, maximum)` pair in declaration order, and every child
         // with an evaluated stop bound its bound.
         let (backoff, child_backoffs, stop_bounds) = match &operation {
-            crate::ActorOperation::SupervisorSpawn(id) => {
+            crate::ActorOperation::SupervisorSpawn { supervisor: id, .. } => {
                 let supervisor = &self.service.supervisors[id.0 as usize];
                 (
                     supervisor.backoff,
@@ -1551,14 +1555,16 @@ impl Builder<'_, '_> {
             _ => (None, Vec::new(), Vec::new()),
         };
         let sizes: Vec<_> = match &operation {
-            crate::ActorOperation::SupervisorSpawn(id) => self.service.supervisors[id.0 as usize]
-                .children
-                .iter()
-                .filter(|c| c.is_set)
-                // The declaration distinguishes an omitted maximum from an
-                // explicit expression that evaluates to the zero placeholder.
-                .flat_map(|c| [(c.count, -1), (c.max, 0)])
-                .collect(),
+            crate::ActorOperation::SupervisorSpawn { supervisor: id, .. } => {
+                self.service.supervisors[id.0 as usize]
+                    .children
+                    .iter()
+                    .filter(|c| c.is_set)
+                    // The declaration distinguishes an omitted maximum from an
+                    // explicit expression that evaluates to the zero placeholder.
+                    .flat_map(|c| [(c.count, -1), (c.max, 0)])
+                    .collect()
+            }
             _ => Vec::new(),
         };
         let mailbox = match &operation {
@@ -1570,7 +1576,7 @@ impl Builder<'_, '_> {
             _ => None,
         };
         let intensity = match &operation {
-            crate::ActorOperation::SupervisorSpawn(id) => {
+            crate::ActorOperation::SupervisorSpawn { supervisor: id, .. } => {
                 let supervisor = &self.service.supervisors[id.0 as usize];
                 Some((supervisor.max_restarts, supervisor.window_ns))
             }

@@ -163,7 +163,7 @@ fn supervisor() {
                 if pins.try_pin() {
                     accesses.fetch_add(1, Ordering::SeqCst);
                     assert!(
-                        !pins.is_closed_and_drained(),
+                        pins.has_pins(),
                         "lifecycle: supervisor reported drained with a live pin"
                     );
                     assert_eq!(
@@ -193,7 +193,7 @@ fn supervisor() {
                     !closing.try_pin(),
                     "lifecycle: closed supervisor admitted new access"
                 );
-                if closing.is_closed_and_drained() {
+                if !closing.has_pins() {
                     assert_eq!(
                         live.load(Ordering::SeqCst),
                         0,
@@ -221,7 +221,7 @@ fn supervisor() {
             "lifecycle: supervisor close had zero or multiple winners"
         );
         assert!(
-            pins.is_closed_and_drained(),
+            !pins.has_pins(),
             "lifecycle: supervisor never drained after pin release"
         );
         if destroyed.load(Ordering::SeqCst) == 0 {

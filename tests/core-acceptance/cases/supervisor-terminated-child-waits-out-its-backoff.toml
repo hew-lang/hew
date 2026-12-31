@@ -1,0 +1,15 @@
+[[case]]
+id = "supervisor-terminated-child-waits-out-its-backoff"
+intent = "A transient child's restart after a terminate waits out its backoff, as after a crash."
+source = "cases/supervisor-terminated-child-waits-out-its-backoff.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+steady waited: false, Ok(7)
+failing waited: true, Ok(7)
+Stopped
+"""
+exit = 0

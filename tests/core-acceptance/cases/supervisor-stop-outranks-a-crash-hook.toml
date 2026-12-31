@@ -1,0 +1,20 @@
+[[case]]
+id = "supervisor-stop-outranks-a-crash-hook"
+intent = "A crash hook's GiveUp and Escalate count for a crash that follows a stop, unless the stop already leaves the role gone."
+source = "cases/supervisor-stop-outranks-a-crash-hook.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+gives: Err(Dead: the destination actor is gone and will not come back)
+stays: Ok(1)
+stays: Err(Dead: the destination actor is gone and will not come back)
+gives: Err(Dead: the destination actor is gone and will not come back)
+ends: Ok(1)
+gives: Ok(1)
+stays: Ok(1)
+Stopped
+"""
+exit = 1

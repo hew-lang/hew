@@ -151,23 +151,16 @@
     "summary": "No semantic preservation proof maintained."
   },
   {
-    "id": "supervision",
-    "subsystem": "Supervision",
+    "id": "role_calls",
+    "subsystem": "Role calls",
     "suite": "tla",
     "rules": [
-      "Restarts charged to one supervisor incarnation stay within its intensity over any inclusive window.",
-      "A supervisor incarnation escalates at most once.",
-      "Each fault record is settled by one ruling, and an open record always has an authority that will rule on it.",
-      "A supervisor whose stop has begun publishes no replacement, and every role below a stopping root reads Gone.",
-      "one_for_one, one_for_all and rest_for_one restart exactly the roles spec 5.3 names; temporary and stopped roles do not come back.",
-      "A replacement that faults in init is charged to the intensity like a crash, and a permanent nested supervisor stopped by request is restarted.",
-      "Under weak fairness every record settles, a crashed role is ruled Live or Gone, and shutdown ends every incarnation.",
       "A call through a restarting role never answers Dead, runs at most once, only in the incarnation that admitted it, and is always answered."
     ],
-    "basis": "TLC on Supervision.tla and RoleSend.tla: flat and nested trees of up to four roles, three crashes, two role stops, crash hooks and root stop; mutation witnesses for each rule the runtime keeps",
-    "confidence": "Bounded protocol model; seven properties fail against the runtime",
-    "missing": "Findings A-F, with B's stuck-record part and E unconfirmed at runtime,, with B's stuck-record part and E unconfirmed at runtime, (proofs/supervision/README.md) are open runtime defects: false Dead answers, a second fault record for a detached crashing child, double hook escalation, temporary and stopped siblings rebuilt by group restarts, and a nested stop racing its own restart. Backoff, pools, stop bounds, links and monitors are not modelled.",
-    "summary": "Restart budgets, strategies, escalation, teardown and role calls, checked against the runtime's own steps."
+    "basis": "TLC on RoleSend.tla with two callers, two crashes or subtree ends and a mutation witness for each rule",
+    "confidence": "Bounded model of the caller's side; no counterexample against the runtime",
+    "missing": "The supervisor's own decisions are not proved here: the supervision::explore tests run the runtime's decision function through every ordering of small trees. Children sets, stop bounds, links and monitors are not part of this model.",
+    "summary": "Calls made while a role restarts or its supervisor gives up."
   },
   {
     "id": "distributed",

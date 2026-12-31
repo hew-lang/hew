@@ -371,13 +371,31 @@ pub(crate) unsafe fn close_admission(actor: *mut HewActor, cause: crate::actor_n
 pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
     cabi_guard!(actor.is_null());
     // SAFETY: Caller guarantees `actor` is live throughout this request.
-    unsafe { record_end_cause(&*actor, cause) };
-    // The role's ruling follows the request before admission closes.
-    // SAFETY: as above; a supervised actor's supervisor outlives it.
-    unsafe { crate::supervisor::record_end_request(actor, cause) };
+    let a = unsafe { &*actor };
+    let began = record_end_cause(a, cause);
+    let seat = a
+        .native_completion()
+        .and_then(|completion| completion.seat.get());
+    let mut cause = cause;
+    if let Some(seat) = seat {
+        if began {
+            // The role's ruling follows the request before admission closes.
+            seat.end_begun(cause.request());
+        }
+        // `stop: 0s` ends a child at once, whoever asks.
+        if cause == crate::actor_native::EndCause::Stop && seat.stop_ns == 0 {
+            cause = crate::actor_native::EndCause::Bound;
+            record_end_cause(a, cause);
+        }
+    }
     match cause {
         // SAFETY: as above.
-        crate::actor_native::EndCause::Stop => unsafe { request_stop(actor) },
+        crate::actor_native::EndCause::Stop => unsafe {
+            if let (Some(seat), Some(completion)) = (seat, a.native_completion()) {
+                seat.bound(completion, live_actors::ActorIncarnation::of(actor));
+            }
+            request_stop(actor);
+        },
         crate::actor_native::EndCause::Terminate
         | crate::actor_native::EndCause::OwnStop
         | crate::actor_native::EndCause::Bound
@@ -390,27 +408,32 @@ pub(crate) unsafe fn begin_end(actor: *mut HewActor, cause: crate::actor_native:
     }
 }
 
-/// The first steps of [`begin_end`], which run no actor code: record `cause`
-/// on the completion and close admission. A role's book takes them under its
-/// lock when a request applies, so no reader woken by that write is admitted.
+/// The first steps of [`begin_end`]: record `cause` on the completion and
+/// refuse later sends. A supervisor's tree takes them under its lock as it
+/// decides the end, so no reader woken by that decision is admitted. They only
+/// set flags: waking a sender or cancelling a timer there could wait for a
+/// thread that waits for the tree.
 ///
 /// # Safety
 ///
 /// `actor` is live throughout this call.
-pub(crate) unsafe fn close_for_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
+pub(crate) unsafe fn shut_for_end(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
     // SAFETY: forwarded from this function's contract.
     unsafe {
         record_end_cause(&*actor, cause);
-        close_admission(actor, cause);
+        mailbox::mailbox_shut(
+            (*actor).mailbox.cast(),
+            cause.end() == crate::internal::types::ActorEndReason::Terminated,
+        );
     }
 }
 
 /// Record `cause` on the incarnation's completion. A fault that came first is
 /// recorded before it, so a stop of an actor that has already faulted is not
-/// the request its ruling follows.
-fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) {
+/// the request its ruling follows. True when this request began the end.
+fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) -> bool {
     let Some(completion) = a.native_completion() else {
-        return;
+        return false;
     };
     let state = a.actor_state.load(Ordering::Acquire);
     if state == HewActorState::Crashing as i32
@@ -419,7 +442,7 @@ fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) {
     {
         completion.begin(crate::actor_native::EndCause::Crash);
     }
-    completion.begin(cause);
+    completion.begin(cause)
 }
 
 /// A graceful stop: closing admission preserves every queued message and the
@@ -524,7 +547,7 @@ pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
         return;
     };
     // SAFETY: the pin keeps the actor live for the whole request.
-    unsafe { crate::supervisor::request_end(pin.as_ptr(), crate::actor_native::EndCause::Stop) };
+    unsafe { begin_end(pin.as_ptr(), crate::actor_native::EndCause::Stop) };
 }
 
 /// An idle actor whose end no worker can run ends here: a runtime without
@@ -563,9 +586,7 @@ pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
         return;
     };
     // SAFETY: the pin keeps the actor live for the whole request.
-    unsafe {
-        crate::supervisor::request_end(pin.as_ptr(), crate::actor_native::EndCause::Terminate);
-    };
+    unsafe { begin_end(pin.as_ptr(), crate::actor_native::EndCause::Terminate) };
 }
 
 /// A cut: admission closes immediately, queued messages are discarded by the

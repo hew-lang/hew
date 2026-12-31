@@ -44,7 +44,7 @@ fn fault_rulings_preserve_pending_and_terminal_ownership() {
     for _ in 0..3 {
         let which: u8 = kani::any();
         let action: u8 = kani::any();
-        kani::assume(which < 3 && action < 5);
+        kani::assume(which < 3 && action < 3);
         let record = if which < 2 {
             records[which as usize]
         } else {
@@ -52,14 +52,11 @@ fn fault_rulings_preserve_pending_and_terminal_ownership() {
         };
         let ruling = match action {
             0 => FaultRuling::Handled,
-            1 => FaultRuling::Escalated,
-            2 => FaultRuling::ArmedForRestart,
-            3 => FaultRuling::Accepted,
+            1 => FaultRuling::Accepted,
             _ => FaultRuling::Unrecovered,
         };
-        terminal |= action == 4 && which < 2;
-        let settles = matches!(action, 0 | 3 | 4);
-        let expected = which < 2 && pending[which as usize] && settles;
+        let expected = which < 2 && pending[which as usize];
+        terminal |= action == 2 && expected;
         assert_eq!(
             authority.settle(record, ruling),
             expected,
@@ -251,16 +248,6 @@ pub(crate) fn verify(selection: Option<&str>) {
             FaultRuling::Handled,
             FaultRuling::Unrecovered,
         ),
-        (
-            "effective_recovery",
-            FaultRuling::Escalated,
-            FaultRuling::Handled,
-        ),
-        (
-            "provisional_escrow",
-            FaultRuling::Escalated,
-            FaultRuling::ArmedForRestart,
-        ),
     ] {
         models.push(crate::models::model(name, move || {
             let mut builder = loom::model::Builder::new();
@@ -276,21 +263,21 @@ pub(crate) fn verify(selection: Option<&str>) {
                 let one = thread::spawn(move || a.settle(record, first));
                 let a = authority.clone();
                 let two = thread::spawn(move || a.settle(record, second));
-                let settled = usize::from(one.join().unwrap()) + usize::from(two.join().unwrap());
-                let final_ruling = matches!(first, FaultRuling::Handled | FaultRuling::Unrecovered)
-                    || matches!(second, FaultRuling::Handled | FaultRuling::Unrecovered);
-                assert_eq!(
-                    settled,
-                    usize::from(final_ruling),
+                let (one, two) = (one.join().unwrap(), two.join().unwrap());
+                assert!(
+                    one != two,
                     "fault: racing rulings lost or duplicated settlement authority"
                 );
-                let terminal =
-                    first == FaultRuling::Unrecovered || second == FaultRuling::Unrecovered;
-                assert_eq!(
-                    authority.faulted(),
-                    terminal || !final_ruling,
-                    "fault: provisional plans or unrelated recovery masked failure"
-                );
+                let applied = if one { first } else { second };
+                if applied == FaultRuling::Unrecovered {
+                    assert!(authority.faulted(), "fault: recovery masked failure");
+                }
+                if first == second {
+                    assert!(
+                        !authority.faulted(),
+                        "fault: a recovered crash stayed failing"
+                    );
+                }
             });
         }));
     }

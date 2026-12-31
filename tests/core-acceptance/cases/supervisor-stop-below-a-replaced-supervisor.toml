@@ -1,0 +1,19 @@
+[[case]]
+id = "supervisor-stop-below-a-replaced-supervisor"
+intent = "A stop of a role whose supervisor is being replaced reaches the incarnation that returns, and stopped waits for it."
+source = "cases/supervisor-stop-below-a-replaced-supervisor.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+leaf 1
+leaf 1 stops
+leaf 2 stops
+Stopped
+leaves: 2
+Err(Dead: the destination actor is gone and will not come back)
+Stopped
+"""
+exit = 0

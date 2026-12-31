@@ -11,70 +11,35 @@ use std::time::{Duration, Instant};
 use crate::util::MutexExt;
 
 /// Where a thread can be held. `who` is the supervisor's address, or the
-/// actor's id at [`Point::ActorEnd`].
+/// actor's id at [`Point::ActorEnd`] and [`Point::TurnOver`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
-    /// A failure is about to take the supervisor's group restart.
-    Take,
-    /// A pass holds the group and is about to put it back in the roster.
-    GroupReturning,
-    /// The group is about to build its next replacement.
+    /// A restart of this supervisor is about to build a replacement.
     Constructing,
-    /// Every incarnation the group took has ended and no longer counts as
-    /// taken; the group has not yet started their replacements.
-    Rebuild,
-    /// Every replacement is built; the events deferred meanwhile are still
-    /// buffered.
-    Built,
-    /// A nested supervisor's escalation was handed to this parent.
-    EscalationSent,
-    /// A pass of the group took one role and has not yet looked whether
-    /// the stop it began there ended.
-    RoleTaken,
-    /// This parent's group began a nested supervisor's stop.
-    NestedStopBegun,
-    /// This supervisor's teardown is about to look at what it waits on.
-    TeardownPoll,
-    /// This supervisor's teardown finished.
-    TeardownDone,
     /// This actor's cleanup is over and its end is about to be published.
     ActorEnd,
     /// A set member's `init` returned; its start is about to ask for
     /// publication.
     MemberBuilt,
-    /// A set member's start was refused publication and has not yet stopped
-    /// the member it built.
-    StartRefused,
-    /// This supervisor's turn took its held stop and has not yet begun it.
-    HeldStopTaken,
-    /// This supervisor's teardown took a nested role's slot and has not yet
-    /// claimed the nested supervisor's teardown.
-    NestedSlotTaken,
-    /// A nested supervisor's teardown was claimed and its parent link cut;
-    /// it is not yet stopping. `who` is the nested supervisor.
-    NestedDetached,
-    /// A sweep of settled hand-overs read one of its two tables and is about
-    /// to read the other. `who` is [`thread_mark`].
-    HandOverSweep,
+    /// This supervisor's tree admitted a set member that has yet to be told its
+    /// place.
+    MemberAdmitted,
+    /// A set member may run, and what its joining left to do is not yet done.
+    MemberReleased,
     /// The last pin of this closing supervisor was released; the edge that
     /// says so is not yet raised.
     PinsDrained,
-}
-
-/// A value that names the calling thread, for points that no supervisor or
-/// actor names.
-pub(crate) fn thread_mark() -> usize {
-    thread_local!(static MARK: u8 = const { 0 });
-    MARK.with(|mark| std::ptr::from_ref(mark) as usize)
+    /// This supervisor's teardown found workers to run it and is about to be
+    /// queued for them.
+    TeardownQueueing,
+    /// This actor's turn is over and its worker is about to release it.
+    TurnOver,
 }
 
 #[derive(Debug, Default)]
 struct Hold {
     who: usize,
     held: usize,
-    steps: usize,
-    /// How many held threads a step has let go.
-    stepped: usize,
 }
 
 struct Hooks {
@@ -150,13 +115,7 @@ pub(crate) fn hit(point: Point, who: usize) {
     }
     loop {
         match guard.as_mut().and_then(|hooks| hooks.holds.get_mut(&point)) {
-            Some(hold) if hold.who == who && hold.steps == 0 => {}
-            Some(hold) if hold.who == who => {
-                hold.steps -= 1;
-                hold.held -= 1;
-                hold.stepped += 1;
-                break;
-            }
+            Some(hold) if hold.who == who => {}
             _ => break,
         }
         guard = wait(guard);
@@ -189,48 +148,12 @@ pub(crate) fn wait_held(point: Point) {
     }));
 }
 
-/// Let the thread held at `point` go on; the hold stays armed for the next.
-pub(crate) fn step(point: Point) {
-    let mut guard = HOOKS.lock_or_recover();
-    let hold = guard
-        .as_mut()
-        .and_then(|hooks| hooks.holds.get_mut(&point))
-        .expect("the point is held");
-    assert!(hold.held > 0, "a thread is held at the point");
-    let gone = hold.stepped + 1;
-    let who = hold.who;
-    hold.steps += 1;
-    MOVED.notify_all();
-    // The same thread may be back at the point before this returns.
-    drop(wait_for(guard, point, Some(who), |hooks| {
-        hooks
-            .holds
-            .get(&point)
-            .is_some_and(|hold| hold.stepped < gone)
-    }));
-}
-
 /// Disarm the hold at `point` and let every thread held there go on.
 pub(crate) fn release(point: Point) {
     if let Some(hooks) = HOOKS.lock_or_recover().as_mut() {
         hooks.holds.remove(&point);
     }
     MOVED.notify_all();
-}
-
-/// Wait until `who` has reached `point` `count` times.
-pub(crate) fn wait_hits(point: Point, who: usize, count: usize) {
-    drop(wait_for(
-        HOOKS.lock_or_recover(),
-        point,
-        Some(who),
-        |hooks| {
-            hooks
-                .hits
-                .get(&(point, who))
-                .is_none_or(|hits| *hits < count)
-        },
-    ));
 }
 
 /// Installs the hooks, and releases and removes them however the test ends.
@@ -255,24 +178,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_wait_for_a_hit_that_never_comes_fails_naming_it() {
+    fn a_wait_for_a_thread_that_never_comes_fails_naming_it() {
         let _rt = crate::runtime_test_guard();
         let _hooks = Reset::install();
-        hit(Point::Take, 7);
+        hit(Point::Constructing, 7);
+        hold(Point::MemberBuilt, 3);
         HOOKS
             .lock_or_recover()
             .as_mut()
             .expect("installed")
             .deadline = Duration::from_millis(20);
         let failure =
-            std::panic::catch_unwind(|| wait_hits(Point::Built, 3, 1)).expect_err("the wait fails");
+            std::panic::catch_unwind(|| wait_held(Point::MemberBuilt)).expect_err("the wait fails");
         let message = failure
             .downcast_ref::<String>()
             .expect("the failure names the wait");
         assert!(
-            message.contains("no thread reached Built for Some(3)"),
+            message.contains("no thread reached MemberBuilt for Some(3)"),
             "{message}"
         );
-        assert!(message.contains("(Take, 7): 1"), "{message}");
+        assert!(message.contains("(Constructing, 7): 1"), "{message}");
     }
 }

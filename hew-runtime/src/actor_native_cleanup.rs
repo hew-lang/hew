@@ -298,9 +298,10 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 Releasing::Crash => {
                     let context = work.crash.take().expect("owned crash hook context");
                     let action = if failed { 0 } else { context.action };
-                    native.crash_action.store(action, Ordering::Release);
-                    // SAFETY: the crashing actor retains its supervisor.
-                    unsafe { crate::supervisor::record_taken_crash_answer(actor, action) };
+                    let _ = native
+                        .completion
+                        .answer
+                        .set(crate::supervisor::answer_of(action));
                 }
                 Releasing::Stop | Releasing::State | Releasing::Rc => {}
             }
@@ -325,8 +326,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 if let Some(start) = native.crash {
                     let code = actor.error_code.load(Ordering::Acquire);
                     work.failure = Some(native.crash_snapshot(code));
-                    // SAFETY: terminal ownership retains this incarnation and tree.
-                    let stop_ns = unsafe { crate::supervisor::actor_stop_budget(actor) };
+                    let stop_ns = native.completion.seat.get().map_or(-1, |seat| seat.stop_ns);
                     work.crash = Some(HewNativeCrashContext {
                         state: actor.state,
                         kind: crate::internal::types::ExitReason::from_error_code(code)

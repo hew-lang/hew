@@ -58,15 +58,12 @@ impl PinState {
     pub(crate) fn pin_count(&self) -> usize {
         self.access.load(Ordering::Acquire) & PINS
     }
-    pub(crate) fn is_closed_and_drained(&self) -> bool {
-        self.access.load(Ordering::Acquire) == CLOSING
-    }
     pub(crate) fn claim_teardown(&self) -> bool {
         self.teardown
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
-    #[cfg(all(test, not(target_arch = "wasm32")))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn accepts_pins(&self) -> bool {
         self.access.load(Ordering::Acquire) & CLOSING == 0
     }

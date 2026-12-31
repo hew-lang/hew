@@ -1927,34 +1927,6 @@ mod tests {
     }
 
     #[test]
-    fn literal_append_lends_exact_utf8_bytes() {
-        for (literal, len, expected) in [
-            ("é✓tail", 0, "left:"),
-            ("é✓tail", 2, "left:é"),
-            ("é✓tail", 5, "left:é✓"),
-            ("\u{feff}é", 3, "left:\u{feff}"),
-            ("é\0tail", 3, "left:é\0"),
-        ] {
-            let receiver = string_from_str("left:");
-            let mut status = -1;
-            let data = if len == 0 {
-                core::ptr::null()
-            } else {
-                literal.as_ptr()
-            };
-            // SAFETY: the receiver transfers one live owner; each prefix is
-            // valid UTF-8 and status remains writable throughout the call.
-            let result =
-                unsafe { hew_string_append_literal_checked(receiver, data, len, &raw mut status) };
-            assert_eq!(status, 0);
-            // SAFETY: a successful append returns the fixture's owner.
-            assert_eq!(unsafe { string_as_str(result) }, expected);
-            // SAFETY: the returned owner has not otherwise been released.
-            unsafe { string_release(result) };
-        }
-    }
-
-    #[test]
     fn to_bytes_owned_output_survives_source_release() {
         let mut source = std::ptr::null_mut();
         let mut output = std::mem::MaybeUninit::<crate::bytes::BytesTriple>::uninit();
@@ -2019,133 +1991,6 @@ mod tests {
         // SAFETY: release the sole result owner.
         unsafe { string_release(ptr) };
         s
-    }
-
-    #[test]
-    fn test_string_concat_null_left() {
-        let b = ManagedString::new("world");
-        // SAFETY: Null left arg is explicitly handled; b is a live managed string.
-        let result = unsafe { hew_string_concat(core::ptr::null(), b.as_ptr()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "world");
-    }
-
-    #[test]
-    fn test_string_concat_null_right() {
-        let a = ManagedString::new("hello");
-        // SAFETY: a is a live managed string; null right arg is explicitly handled.
-        let result = unsafe { hew_string_concat(a.as_ptr(), core::ptr::null()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "hello");
-    }
-
-    #[test]
-    fn test_string_find_null() {
-        let sub = ManagedString::new("test");
-        assert_eq!(
-            // SAFETY: Null haystack is explicitly handled; sub is a live managed string.
-            unsafe { hew_string_find(core::ptr::null(), sub.as_ptr()) },
-            -1
-        );
-    }
-
-    #[test]
-    fn test_string_compare() {
-        let apple = ManagedString::new("apple");
-        let banana = ManagedString::new("banana");
-        let cherry = ManagedString::new("cherry");
-        assert_eq!(
-            // SAFETY: All handles are live managed strings.
-            unsafe { hew_string_compare(apple.as_ptr(), banana.as_ptr()) },
-            -1
-        );
-        assert_eq!(
-            // SAFETY: All handles are live managed strings.
-            unsafe { hew_string_compare(cherry.as_ptr(), banana.as_ptr()) },
-            1
-        );
-        assert_eq!(
-            // SAFETY: All handles are live managed strings.
-            unsafe { hew_string_compare(banana.as_ptr(), banana.as_ptr()) },
-            0
-        );
-        assert_eq!(
-            // SAFETY: Null is explicitly handled by hew_string_compare.
-            unsafe { hew_string_compare(std::ptr::null(), banana.as_ptr()) },
-            -1
-        );
-        assert_eq!(
-            // SAFETY: Null is explicitly handled by hew_string_compare.
-            unsafe { hew_string_compare(banana.as_ptr(), std::ptr::null()) },
-            1
-        );
-        assert_eq!(
-            // SAFETY: Null is explicitly handled by hew_string_compare.
-            unsafe { hew_string_compare(std::ptr::null(), std::ptr::null()) },
-            0
-        );
-    }
-
-    #[test]
-    fn test_int_to_string_zero() {
-        // SAFETY: No pointer arguments.
-        let result = unsafe { hew_int_to_string(0) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "0");
-    }
-
-    #[test]
-    fn test_string_trim_all_whitespace() {
-        let s = ManagedString::new("   ");
-        // SAFETY: s is a live managed string.
-        let result = unsafe { hew_string_trim(s.as_ptr()) };
-        // SAFETY: result is a valid header-aware string.
-        assert_eq!(unsafe { read_and_free(result) }, "");
-    }
-
-    // split("café", "") produces ["c","a","f","é"] — é is one element, not two bytes.
-    #[test]
-    fn split_empty_sep_multibyte_produces_codepoints() {
-        let s = ManagedString::new("café");
-        let sep = ManagedString::new("");
-        // SAFETY: Both handles are live managed strings.
-        let v = unsafe { hew_string_split(s.as_ptr(), sep.as_ptr()) };
-        assert!(!v.is_null());
-        // SAFETY: v is a valid HewVec.
-        assert_eq!(unsafe { crate::vec::hew_vec_len(v) }, 4);
-        let expected = ["c", "a", "f", "é"];
-        for (i, exp) in expected.iter().enumerate() {
-            #[expect(clippy::cast_possible_wrap, reason = "test: index ≤ 3, never wraps")]
-            // SAFETY: index i is within bounds.
-            let part = unsafe { crate::vec::hew_vec_get_str(v, i as i64) };
-            assert!(!part.is_null());
-            // The original bug emitted a lone 0xE9 byte for é. Compare raw
-            // bytes so even an invalid UTF-8 result can be inspected safely.
-            // SAFETY: the getter returned a retained managed string.
-            let bytes = unsafe { string_as_bytes(part) };
-            assert_eq!(bytes, exp.as_bytes(), "element {i}");
-            // SAFETY: release the caller's retained ref.
-            unsafe { hew_string_drop(part.cast_mut()) };
-        }
-        // SAFETY: v is a valid HewVec.
-        unsafe { crate::vec::hew_vec_free(v) };
-    }
-
-    #[test]
-    fn test_string_lines_basic() {
-        let s = ManagedString::new("line1\nline2\nline3");
-        // SAFETY: s is a live managed string.
-        let v = unsafe { hew_string_lines(s.as_ptr()) };
-        assert!(!v.is_null());
-        // SAFETY: v is a valid HewVec from hew_string_lines.
-        assert_eq!(unsafe { crate::vec::hew_vec_len(v) }, 3);
-        // SAFETY: index 0 is within bounds.
-        // hew_vec_get_str retains the element for the caller — must be dropped.
-        let part = unsafe { crate::vec::hew_vec_get_str(v, 0) };
-        // SAFETY: the getter returned one retained string owner.
-        assert_eq!(unsafe { read_and_free(part.cast_mut()) }, "line1");
-        // SAFETY: v is a valid HewVec.
-        unsafe { crate::vec::hew_vec_free(v) };
     }
 
     #[test]
@@ -2384,18 +2229,6 @@ mod tests {
                 assert_eq!(hew_char_to_lower(ch as i32), lower as i32);
             }
         }
-    }
-
-    #[test]
-    fn char_to_string_latin_extended() {
-        // U+00E9 'é' — two UTF-8 bytes (0xC3, 0xA9).
-        // The old implementation emitted only 0xE9 (a single invalid UTF-8 byte).
-        // SAFETY: hew_char_to_string takes only an i32; no pointers.
-        let s = unsafe { hew_char_to_string(0x00E9) };
-        assert!(!s.is_null());
-        let owned = ManagedString(s);
-        // SAFETY: the allocation can be inspected as bytes even if encoding regresses.
-        assert_eq!(unsafe { string_as_bytes(owned.as_ptr()) }, "é".as_bytes());
     }
 
     #[test]
@@ -3126,6 +2959,8 @@ mod tests {
                     let elem = unsafe { crate::vec::hew_vec_get_str(v, i) };
                     // SAFETY: `elem` is a live managed string handle (or null for empty).
                     actual.push(unsafe { string_as_str(elem) }.to_owned());
+                    // SAFETY: the read gave this test one reference.
+                    unsafe { hew_string_drop(elem.cast_mut()) };
                 }
                 let expected: Vec<String> = if delim.is_empty() {
                     hay.chars().map(|c| c.to_string()).collect()

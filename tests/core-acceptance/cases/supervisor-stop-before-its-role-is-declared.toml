@@ -1,0 +1,18 @@
+[[case]]
+id = "supervisor-stop-before-its-role-is-declared"
+intent = "A stop of a role reaches its next incarnation when the supervisor being built for it has not started that role yet."
+source = "cases/supervisor-stop-before-its-role-is-declared.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+leaf 1 stops
+leaf 2 stops
+Stopped
+leaves: 2
+Err(Dead: the destination actor is gone and will not come back)
+Stopped
+"""
+exit = 0

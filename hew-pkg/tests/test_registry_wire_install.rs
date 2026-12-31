@@ -15,7 +15,7 @@ use clap::Parser;
 use hew_pkg::client::RegistryClient;
 use hew_pkg::config::{self, WireNames};
 use hew_pkg::registry::Registry;
-use hew_pkg::signing::{self, KeyPair};
+use hew_pkg::signing;
 use hew_pkg::tarball;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -597,16 +597,42 @@ fn encode_path(text: &str) -> String {
     encoded
 }
 
+/// A key as publishers and registries had before Hew 0.16.
+struct Ed25519Key(ed25519_dalek::SigningKey);
+
+impl Ed25519Key {
+    fn generate() -> Self {
+        use rand::RngExt as _;
+        let mut secret = [0; 32];
+        rand::rng().fill(&mut secret);
+        Self(ed25519_dalek::SigningKey::from_bytes(&secret))
+    }
+
+    fn sign(&self, message: &[u8]) -> String {
+        use ed25519_dalek::Signer as _;
+        format!("ed25519:{:x}", self.0.sign(message))
+    }
+
+    fn fingerprint(&self) -> String {
+        signing::compute_fingerprint(self.0.verifying_key().as_bytes())
+    }
+
+    fn public_key_base64(&self) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(self.0.verifying_key())
+    }
+}
+
 struct Signers {
-    publisher: KeyPair,
-    registry: KeyPair,
+    publisher: Ed25519Key,
+    registry: Ed25519Key,
 }
 
 impl Signers {
     fn new() -> Self {
         Self {
-            publisher: KeyPair::generate(),
-            registry: KeyPair::generate(),
+            publisher: Ed25519Key::generate(),
+            registry: Ed25519Key::generate(),
         }
     }
 
@@ -660,12 +686,6 @@ impl SignedPackage {
         .unwrap();
         let packed = tarball::pack(directory.path(), &[], &[]).unwrap();
         let signature = signers.publisher.sign(packed.checksum.as_bytes());
-        signing::verify(
-            packed.checksum.as_bytes(),
-            &signature,
-            &signers.publisher.public_key_bytes(),
-        )
-        .unwrap();
         Self {
             name: name.to_owned(),
             manifest,

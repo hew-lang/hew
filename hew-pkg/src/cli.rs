@@ -284,7 +284,7 @@ pub enum IndexAction {
 
 #[derive(Debug, Subcommand)]
 pub enum KeyAction {
-    /// Generate a new Ed25519 signing keypair
+    /// Generate a signing key that uses ML-DSA-65 and Ed25519 together
     Generate,
     /// Register the existing local signing key with the registry
     Register {
@@ -537,6 +537,9 @@ fn make_client(registry_name: Option<&str>) -> client::RegistryClient {
             let mut c = client::RegistryClient::with_url(remote.api);
             if let Some(mode) = remote.wire_names {
                 c = c.with_wire_names(mode);
+            }
+            if let Some(keys) = remote.signing_keys {
+                c = c.with_signing_keys(keys);
             }
             if let Some(fallback) = remote.fallback_api {
                 c = if let Some(mode) = remote.fallback_wire_names {
@@ -2524,7 +2527,7 @@ fn fetch_packages(
         let version = &resolved.version;
 
         validate_registry_identity(name, version)?;
-        verify_supplied_package_signatures(&api_client, name, &resolved)?;
+        crate::trust::verify_source(&api_client, name, &resolved)?;
         if let Some(verified) =
             registry.verified_online_cache_entry(registry_id, name, version, &resolved.checksum)?
         {
@@ -2754,114 +2757,6 @@ fn validate_registry_identity(name: &str, version: &str) -> Result<(), String> {
     semver::Version::parse(version)
         .map(|_| ())
         .map_err(|error| format!("invalid registry version `{version}` for `{name}`: {error}"))
-}
-
-/// Verify an Ed25519 signature over a checksum by fetching the public key
-/// from the registry.
-pub(crate) fn verify_supplied_package_signatures(
-    api_client: &client::RegistryClient,
-    name: &str,
-    entry: &resolver::ResolvedEntry,
-) -> Result<(), String> {
-    match (entry.sig.is_empty(), entry.key_fp.is_empty()) {
-        (true, true) => {
-            hew_compile::errln!("warning: package {name}@{} is unsigned", entry.version);
-        }
-        (false, false) => {
-            verify_package_signature(api_client, &entry.checksum, &entry.sig, &entry.key_fp)?;
-        }
-        _ => {
-            return Err(format!(
-                "incomplete publisher signature for {name}@{}",
-                entry.version
-            ))
-        }
-    }
-    match (&entry.registry_sig, &entry.published_at) {
-        (None, None) => {}
-        (Some(signature), Some(timestamp)) => verify_registry_signature(
-            api_client,
-            &entry.registry_name,
-            &entry.version,
-            &entry.checksum,
-            &entry.sig,
-            timestamp,
-            signature,
-        )?,
-        _ => {
-            return Err(format!(
-                "incomplete registry signature for {name}@{}",
-                entry.version
-            ))
-        }
-    }
-    Ok(())
-}
-
-/// Verify the publisher's checksum signature using the registered public key.
-pub(crate) fn verify_package_signature(
-    api_client: &client::RegistryClient,
-    checksum: &str,
-    signature: &str,
-    key_fingerprint: &str,
-) -> Result<(), String> {
-    use base64::Engine as _;
-
-    let key_record = api_client
-        .get_public_key(key_fingerprint)
-        .map_err(|e| format!("could not fetch signing key {key_fingerprint}: {e}"))?;
-
-    let pub_bytes = base64::engine::general_purpose::STANDARD
-        .decode(&key_record.public_key)
-        .map_err(|e| format!("invalid public key encoding: {e}"))?;
-
-    let pub_arr: [u8; 32] = pub_bytes
-        .try_into()
-        .map_err(|_| "public key is not 32 bytes".to_string())?;
-
-    signing::verify(checksum.as_bytes(), signature, &pub_arr)
-        .map_err(|e| format!("signature invalid: {e}"))
-}
-
-/// Verify the registry's counter-signature over a published package.
-fn verify_registry_signature(
-    api_client: &client::RegistryClient,
-    name: &str,
-    version: &str,
-    checksum: &str,
-    publisher_sig: &str,
-    published_at: &str,
-    registry_sig: &str,
-) -> Result<(), String> {
-    let canonical =
-        format!("registry:v1:{name}@{version}:{checksum}:{publisher_sig}:{published_at}");
-    verify_registry_message(api_client, &canonical, registry_sig, None)
-}
-
-pub(crate) fn verify_registry_message(
-    api_client: &client::RegistryClient,
-    canonical: &str,
-    registry_sig: &str,
-    key_fingerprint: Option<&str>,
-) -> Result<(), String> {
-    use base64::Engine as _;
-
-    let key_resp = api_client
-        .get_registry_key()
-        .map_err(|e| format!("could not fetch registry key: {e}"))?;
-    if key_fingerprint.is_some_and(|fingerprint| fingerprint != key_resp.key_id) {
-        return Err("registry signing key fingerprint mismatch".to_string());
-    }
-    let pub_bytes = base64::engine::general_purpose::STANDARD
-        .decode(&key_resp.public_key)
-        .map_err(|e| format!("invalid registry public key encoding: {e}"))?;
-
-    let pub_arr: [u8; 32] = pub_bytes
-        .try_into()
-        .map_err(|_| "registry public key is not 32 bytes".to_string())?;
-
-    signing::verify(canonical.as_bytes(), registry_sig, &pub_arr)
-        .map_err(|e| format!("registry signature invalid: {e}"))
 }
 
 fn cmd_publish(
@@ -3131,7 +3026,6 @@ fn publish_local_packages(
         }
         return Ok(());
     }
-    let keypair = load_publish_keypair()?;
     for package in packages {
         let published = publish::publish_local_package(
             registry,
@@ -3147,11 +3041,6 @@ fn publish_local_packages(
             published.path().display()
         );
         hew_compile::outln!("Checksum: {}", package.archive.checksum);
-        hew_compile::outln!(
-            "Signature: {}",
-            keypair.sign(package.archive.checksum.as_bytes())
-        );
-        hew_compile::outln!("Key: {}", keypair.fingerprint());
     }
     Ok(())
 }
@@ -3199,8 +3088,7 @@ impl PublishTally {
                 hew_compile::outln!("Skipped {}@{}{native}: {skip}", item.name(), item.version());
             }
             publish::Outcome::Published {
-                signature,
-                key_fingerprint,
+                key_fingerprint, ..
             } => {
                 self.published += 1;
                 hew_compile::outln!(
@@ -3209,7 +3097,6 @@ impl PublishTally {
                     item.version()
                 );
                 hew_compile::outln!("Checksum: {}", item.checksum());
-                hew_compile::outln!("Signature: {signature}");
                 hew_compile::outln!("Key: {key_fingerprint}");
                 hew_compile::outln!(
                     "Verified: stored record, publisher and registry signatures, and served archive"
@@ -4068,21 +3955,24 @@ fn cmd_logout() {
 
 fn cmd_key_generate() {
     let key_dir = signing::default_key_dir();
-    let secret_path = key_dir.join("id_ed25519");
+    let secret_path = key_dir.join(signing::KEY_FILE);
 
     if secret_path.exists() {
         Failure::new(Kind::Command, format!("key already exists at {}",
             secret_path.display())).help("run `hew pkg key register` to register it with the registry, or remove it first to generate another").exit();
     }
 
-    let keypair = signing::KeyPair::generate();
+    let keypair = signing::KeyPair::generate().unwrap_or_else(|e| failure::exit(Kind::File, e));
     if let Err(e) = signing::save_keypair(&key_dir, &keypair) {
         failure::exit(Kind::File, e);
     }
 
-    hew_compile::outln!("Generated Ed25519 signing key:");
+    hew_compile::outln!("Generated ML-DSA-65 and Ed25519 signing key:");
     hew_compile::outln!("  Private: {}", secret_path.display());
-    hew_compile::outln!("  Public:  {}", key_dir.join("id_ed25519.pub").display());
+    hew_compile::outln!(
+        "  Public:  {}",
+        key_dir.join(signing::PUBLIC_KEY_FILE).display()
+    );
     hew_compile::outln!("  Fingerprint: {}", keypair.fingerprint());
 
     // Try to register the key with the registry. A generated key is usable
@@ -4127,7 +4017,7 @@ fn register_signing_key(
 
 /// Register the signing key already on disk with the registry.
 ///
-/// Publishing signs with `~/.hew/keys/id_ed25519`, and the registry rejects a
+/// Publishing signs with `~/.hew/keys/id_mldsa65_ed25519`, and the registry rejects a
 /// signature from a key it does not know; generating a new key instead would
 /// invalidate every signature the old key made.
 fn cmd_key_register(registry_name: Option<&str>) {
@@ -4160,7 +4050,7 @@ fn cmd_key_register(registry_name: Option<&str>) {
 
 fn cmd_key_list() {
     let key_dir = signing::default_key_dir();
-    let pub_path = key_dir.join("id_ed25519.pub");
+    let pub_path = key_dir.join(signing::PUBLIC_KEY_FILE);
 
     if !pub_path.exists() {
         hew_compile::outln!("No signing keys found.");
@@ -4170,7 +4060,7 @@ fn cmd_key_list() {
 
     match signing::load_keypair(&key_dir) {
         Ok(kp) => {
-            hew_compile::outln!("Ed25519 signing key:");
+            hew_compile::outln!("ML-DSA-65 and Ed25519 signing key:");
             hew_compile::outln!("  Path:        {}", key_dir.display());
             hew_compile::outln!("  Fingerprint: {}", kp.fingerprint());
             hew_compile::outln!("  Public key:  {}", kp.public_key_base64());
@@ -4189,6 +4079,17 @@ fn cmd_registry_key() {
             hew_compile::outln!("  Key ID:     {}", key.key_id);
             hew_compile::outln!("  Algorithm:  {}", key.algorithm);
             hew_compile::outln!("  Public key: {}", key.public_key);
+            if let Some(proof_key) = key.proof_key {
+                let trust = match api_client.signing_keys() {
+                    Some(keys) if keys.contains(&proof_key.key_id) => "trusted by this hew",
+                    Some(_) => "NOT trusted by this hew",
+                    None => "this hew knows no keys for this registry",
+                };
+                hew_compile::outln!("Registry proof key:");
+                hew_compile::outln!("  Key ID:     {} ({trust})", proof_key.key_id);
+                hew_compile::outln!("  Algorithm:  {}", proof_key.algorithm);
+                hew_compile::outln!("  Public key: {}", proof_key.public_key);
+            }
         }
         Err(e) => {
             failure::exit(Kind::from(&e), e);

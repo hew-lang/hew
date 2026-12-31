@@ -324,6 +324,7 @@ class CandidateGuards(unittest.TestCase):
             "docs/releases/v1.2.3.md": "Release notes\n",
             "changes/README.md": "# Change entries\n",
             "BREAKING.md": "# Breaking changes\n\n## Hew 1.2.3\n\nNo breaking changes.\n",
+            "hew-pkg/src/trust.rs": '    "SHA256:in-use",\n    "SHA256:spare",\n',
         }
         for name, content in files.items():
             path = self.repo / name
@@ -429,6 +430,16 @@ class CandidateGuards(unittest.TestCase):
         result = self.release_identity(released)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("changes/format.md", result.stderr)
+        result = self.release_identity(released, RELEASE_NOTES_OPTIONAL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_identity_requires_the_registry_key_and_its_spare(self) -> None:
+        keys = self.repo / "hew-pkg/src/trust.rs"
+        keys.write_text(keys.read_text().replace('    "SHA256:spare",\n', ""))
+        released = "## Hew 1.2.3\n"
+        result = self.release_identity(released)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lists 1 official registry keys", result.stderr)
         result = self.release_identity(released, RELEASE_NOTES_OPTIONAL="1")
         self.assertEqual(result.returncode, 0, result.stderr)
 

@@ -9,6 +9,7 @@ use crate::client::{ApiError, RegistryClient};
 use crate::manifest::HewManifest;
 use crate::native::{build_rust_crate, embedded_rustc_identity, is_library_file};
 use crate::registry::Registry;
+use crate::trust::{NativeSubject, Subject};
 
 const DESCRIPTOR: &str = "native.json";
 
@@ -66,11 +67,16 @@ pub struct NativeDescriptor {
     pub library: String,
 }
 
-/// Publisher and registry proofs for one qualified native archive.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// One qualified native archive and what vouches for it: `proof`, or on a
+/// registry that makes none, the publisher and registry signatures beside it.
+#[derive(Debug, Clone, Deserialize)]
 pub struct NativeRecord {
     pub cksum: String,
+    #[serde(default)]
+    pub proof: Option<crate::trust::Proof>,
+    #[serde(default)]
     pub sig: String,
+    #[serde(default)]
     pub key_fp: String,
     #[serde(default)]
     pub source_checksum: String,
@@ -258,6 +264,9 @@ fn package_artifact(
         if let Some(mode) = remote.wire_names {
             client = client.with_wire_names(mode);
         }
+        if let Some(keys) = &remote.signing_keys {
+            client = client.with_signing_keys(keys.clone());
+        }
     } else if registry == crate::config::default_registry_identity() {
         client = RegistryClient::new_with_config(&config);
         if client.registry_identity() != registry {
@@ -331,17 +340,17 @@ pub(crate) fn fetch(
             Err(ApiError::Server { status: 404, .. }) => return Ok(None),
             Err(error) => return Err(format!("cannot fetch native artifact record: {error}")),
         };
-    if record.sig.is_empty() || record.key_fp.is_empty() {
-        return Err("native artifact requires a publisher signature".to_string());
-    }
-    crate::cli::verify_package_signature(client, &record.cksum, &record.sig, &record.key_fp)?;
-    client.verify_native_registry_signature(
-        &manifest.package.name,
-        &manifest.package.version,
-        source_checksum,
+    let native = NativeSubject {
         identity,
-        &record,
-    )?;
+        source_checksum,
+    };
+    let subject = Subject {
+        name: &manifest.package.name,
+        version: &manifest.package.version,
+        checksum: &record.cksum,
+        native: Some(native),
+    };
+    crate::trust::verify_native(client, &subject, &native, &record)?;
     let (cache, namespace) = cache_location(client.registry_identity(), source_checksum, identity)?;
     let name = &manifest.package.name;
     let version = &manifest.package.version;

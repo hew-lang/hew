@@ -52,7 +52,8 @@ fn publish_fixture(home: &Path, package: &Path) {
     std::fs::write(manifest_path, toml::to_string(&manifest).unwrap()).unwrap();
     let keys = home.join(".hew/keys");
     if !keys.exists() {
-        hew_pkg::signing::save_keypair(&keys, &hew_pkg::signing::KeyPair::generate()).unwrap();
+        hew_pkg::signing::save_keypair(&keys, &hew_pkg::signing::KeyPair::generate().unwrap())
+            .unwrap();
     }
     let output = run_pkg_bounded(
         home,

@@ -122,6 +122,17 @@ pub struct RegistryKeyResponse {
     pub key_id: String,
     pub public_key: String,
     pub algorithm: String,
+    /// The key that signs proofs, on a registry that makes them.
+    #[serde(default)]
+    pub proof_key: Option<ProofKeyResponse>,
+}
+
+/// The registry's proof key.
+#[derive(Debug, Deserialize)]
+pub struct ProofKeyResponse {
+    pub key_id: String,
+    pub public_key: String,
+    pub algorithm: String,
 }
 
 /// Publish request body.
@@ -180,6 +191,7 @@ pub struct RegistryClient {
     api_url: String,
     wire_names: WireNames,
     fallback_urls: Vec<RegistryEndpoint>,
+    signing_keys: Option<Vec<String>>,
     /// CDN base URL for package downloads.
     cdn_url: Option<String>,
     token: Option<String>,
@@ -228,42 +240,30 @@ impl RegistryClient {
         ))
     }
 
-    pub(crate) fn verify_native_registry_signature(
-        &self,
-        name: &str,
-        version: &str,
-        source_checksum: &str,
-        identity: &crate::native_prebuilt::NativeIdentity,
-        record: &crate::native_prebuilt::NativeRecord,
-    ) -> Result<(), String> {
-        if record.registry_sig.is_empty()
-            || record.registry_key_fp.is_empty()
-            || record.published_at.is_empty()
-        {
-            return Err(
-                "native artifact requires a complete registry countersignature".to_string(),
-            );
-        }
-        if record.source_checksum != source_checksum {
-            return Err("native registry source checksum mismatch".to_string());
-        }
-        let name = package_name::to_wire(name, self.wire_names)?;
-        let canonical = format!(
-            "registry:native:v1:{name}@{version}:{}:{}:{}:{}:{source_checksum}:{}:{}:{}",
-            identity.target,
-            identity.hew,
-            identity.rustc_release,
-            identity.rustc_host,
-            record.cksum,
-            record.sig,
-            record.published_at,
-        );
-        crate::cli::verify_registry_message(
-            self,
-            &canonical,
-            &record.registry_sig,
-            Some(&record.registry_key_fp),
-        )
+    /// The registry's proof for one published version.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Server`] with status 404 when the version has no
+    /// proof, and [`ApiError`] on other HTTP or parse failures.
+    pub fn get_proof(&self, name: &str, version: &str) -> Result<crate::trust::Proof, ApiError> {
+        validate_version(version)?;
+        self.try_with_fallback(|base_url, mode| {
+            let name = package_name::to_wire(name, mode).map_err(ApiError::Parse)?;
+            let response = self
+                .http()?
+                .get(format!("{base_url}/packages/{name}/{version}/proof"))
+                .send()?;
+            if response.status().as_u16() != 200 {
+                return Err(self.parse_error_response(response));
+            }
+            read_registry_json(response)
+        })
+    }
+
+    /// `name` as this registry spells it.
+    pub(crate) fn wire_name(&self, name: &str) -> Result<String, String> {
+        package_name::to_wire(name, self.wire_names)
     }
 
     /// Publish a signed native archive through the ordinary publisher grant.
@@ -329,6 +329,13 @@ impl RegistryClient {
         {
             client = client.with_wire_names(mode);
         }
+        if let Some(keys) = cfg
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.signing_keys.clone())
+        {
+            client = client.with_signing_keys(keys);
+        }
         client.cdn_url = endpoints.cdn;
         if let Some(url) = fallback_api {
             let mode = cfg
@@ -347,6 +354,7 @@ impl RegistryClient {
         Self {
             api_url: config::registry_identity(api_url.as_ref()),
             wire_names: WireNames::for_api(api_url.as_ref()),
+            signing_keys: official_signing_keys(api_url.as_ref()),
             fallback_urls: Vec::new(),
             cdn_url: None,
             token: None,
@@ -375,6 +383,19 @@ impl RegistryClient {
     pub fn with_wire_names(mut self, mode: WireNames) -> Self {
         self.wire_names = mode;
         self
+    }
+
+    /// Trust proofs signed with these registry keys, and no others.
+    #[must_use]
+    pub fn with_signing_keys(mut self, fingerprints: Vec<String>) -> Self {
+        self.signing_keys = Some(fingerprints);
+        self
+    }
+
+    /// The fingerprints this registry must sign its proofs with, when known.
+    #[must_use]
+    pub fn signing_keys(&self) -> Option<&[String]> {
+        self.signing_keys.as_deref()
     }
 
     /// Add an explicitly selected mirror and its independent wire-name mode.
@@ -781,7 +802,7 @@ impl RegistryClient {
 
         let body = serde_json::json!({
             "public_key": public_key_b64,
-            "key_type": "ed25519",
+            "key_type": crate::signing::KEY_TYPE,
         });
 
         let resp = self
@@ -1083,6 +1104,13 @@ impl Default for RegistryClient {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The keys Hew carries for the official registry and its mirror.
+fn official_signing_keys(api_url: &str) -> Option<Vec<String>> {
+    let keys = crate::trust::OFFICIAL_REGISTRY_KEYS;
+    (config::is_official(api_url) && !keys.is_empty())
+        .then(|| keys.iter().map(ToString::to_string).collect())
 }
 
 /// Historical metadata may retain an authored descriptive spelling. Bind it

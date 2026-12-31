@@ -15,8 +15,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::client::ApiError;
+use crate::trust::{NativeSubject, Proof, Subject};
 use crate::workspace::{self, Workspace};
-use crate::{client, index, manifest, native_prebuilt, registry, resolver, signing, tarball};
+use crate::{client, index, manifest, native_prebuilt, registry, signing, tarball, trust};
 
 /// Delays between attempts to download a just-published archive, absorbing
 /// CDN and object-store visibility lag after the record is readable.
@@ -161,6 +162,16 @@ impl PackedPackage {
     #[must_use]
     pub fn version(&self) -> &str {
         &self.manifest.package.version
+    }
+
+    /// What its publisher signs.
+    fn subject(&self) -> Subject<'_> {
+        Subject {
+            name: self.name(),
+            version: self.version(),
+            checksum: &self.archive.checksum,
+            native: None,
+        }
     }
 }
 
@@ -851,7 +862,8 @@ fn upload(
     auth: &mut dyn Auth,
     sleep: &dyn Fn(Duration),
 ) -> Result<Outcome, PublishError> {
-    let signature = keypair.sign(package.archive.checksum.as_bytes());
+    let subject = package.subject();
+    let signature = sign(keypair, &subject)?;
     let key_fingerprint = keypair.fingerprint();
     let request = publish_request(package, signature.clone(), key_fingerprint.clone());
     let put = |api_client: &client::RegistryClient| {
@@ -874,11 +886,17 @@ fn upload(
         Err(error) => return Err(PublishError::Remote(error)),
     }
 
-    read_back(api_client, package, &signature, &key_fingerprint, sleep)?;
+    read_back(api_client, package, &subject, &signature, sleep)?;
     Ok(Outcome::Published {
         signature,
         key_fingerprint,
     })
+}
+
+fn sign(keypair: &signing::KeyPair, subject: &Subject) -> Result<String, PublishError> {
+    keypair
+        .sign(subject.publisher_context(), &subject.publisher_message())
+        .map_err(|error| PublishError::Auth(error.to_string()))
 }
 
 fn upload_with_refresh(
@@ -939,17 +957,14 @@ fn verify_native_record(
         version: descriptor.version.clone(),
         detail,
     };
-    crate::cli::verify_package_signature(api_client, &record.cksum, &record.sig, &record.key_fp)
-        .map_err(fail)?;
-    api_client
-        .verify_native_registry_signature(
-            &descriptor.name,
-            &descriptor.version,
-            &descriptor.source_checksum,
-            &descriptor.identity,
-            record,
-        )
-        .map_err(fail)?;
+    let native = native_subject(descriptor);
+    let subject = Subject {
+        name: &descriptor.name,
+        version: &descriptor.version,
+        checksum: &record.cksum,
+        native: Some(native),
+    };
+    trust::verify_native(api_client, &subject, &native, record).map_err(fail)?;
     let mut delays = READBACK_DOWNLOAD_BACKOFF.iter();
     let served = loop {
         match api_client.download_tarball(&record.dl) {
@@ -974,6 +989,13 @@ fn verify_native_record(
     Ok(served)
 }
 
+fn native_subject(descriptor: &native_prebuilt::NativeDescriptor) -> NativeSubject<'_> {
+    NativeSubject {
+        identity: &descriptor.identity,
+        source_checksum: &descriptor.source_checksum,
+    }
+}
+
 fn upload_native(
     api_client: &mut client::RegistryClient,
     archive: &NativeArchive,
@@ -981,9 +1003,17 @@ fn upload_native(
     auth: &mut dyn Auth,
     sleep: &dyn Fn(Duration),
 ) -> Result<Outcome, PublishError> {
-    let signature = keypair.sign(archive.checksum.as_bytes());
-    let key_fingerprint = keypair.fingerprint();
     let descriptor = &archive.descriptor;
+    let signature = sign(
+        keypair,
+        &Subject {
+            name: &descriptor.name,
+            version: &descriptor.version,
+            checksum: &archive.checksum,
+            native: Some(native_subject(descriptor)),
+        },
+    )?;
+    let key_fingerprint = keypair.fingerprint();
     let put = |api_client: &client::RegistryClient| {
         api_client.publish_native(descriptor, &archive.data, &signature, &key_fingerprint)
     };
@@ -1001,13 +1031,12 @@ fn upload_native(
         .get_native(&descriptor.name, &descriptor.version, &descriptor.identity)
         .map_err(|error| PublishError::Query(error.to_string()))?;
     if record.cksum != archive.checksum
-        || record.sig != signature
-        || record.key_fp != key_fingerprint
+        || record.proof.as_ref().map(|proof| &proof.publisher_sig) != Some(&signature)
     {
         return Err(PublishError::Readback {
             name: descriptor.name.clone(),
             version: descriptor.version.clone(),
-            detail: "native stored checksum, signature or signing key differs from upload".into(),
+            detail: "native stored checksum or signature differs from upload".into(),
         });
     }
     verify_native_record(api_client, archive, &record, sleep)?;
@@ -1077,13 +1106,13 @@ fn compare_with_registry(
 }
 
 /// Read the stored record back and require that it is the upload: same
-/// identity, checksum, key and signature, a valid publisher signature and
-/// registry counter-signature, and served bytes that hash to the checksum.
+/// identity and checksum, a valid registry proof that carries this very
+/// signature, and served bytes that hash to the checksum.
 fn read_back(
     api_client: &client::RegistryClient,
     package: &PackedPackage,
+    subject: &Subject,
     signature: &str,
-    key_fingerprint: &str,
     sleep: &dyn Fn(Duration),
 ) -> Result<(), PublishError> {
     let (name, version) = (package.name(), package.version());
@@ -1103,31 +1132,15 @@ fn read_back(
     if record.cksum != *local {
         return Err(mismatch("cksum", local, &record.cksum));
     }
-    if record.key_fp != key_fingerprint {
-        return Err(mismatch("key_fp", key_fingerprint, &record.key_fp));
+    let proof: Proof = api_client
+        .get_proof(name, version)
+        .map_err(|error| fail(format!("cannot read the registry's proof: {error}")))?;
+    if proof.publisher_sig != signature {
+        return Err(fail("the proof is for another signature".to_string()));
     }
-    if record.sig != signature {
-        return Err(mismatch("sig", signature, &record.sig));
-    }
-    if record.registry_sig.is_none() || record.published_at.is_none() {
-        return Err(fail(
-            "the record has no registry counter-signature".to_string(),
-        ));
-    }
-    let entry = resolver::ResolvedEntry {
-        registry_name: record
-            .registry_name
-            .clone()
-            .unwrap_or_else(|| record.name.clone()),
-        version: record.vers.clone(),
-        checksum: record.cksum.clone(),
-        dl: record.dl.clone(),
-        sig: record.sig.clone(),
-        key_fp: record.key_fp.clone(),
-        registry_sig: record.registry_sig.clone(),
-        published_at: record.published_at.clone(),
-    };
-    crate::cli::verify_supplied_package_signatures(api_client, name, &entry).map_err(fail)?;
+    proof
+        .verify(subject, api_client.signing_keys())
+        .map_err(fail)?;
 
     let dl = record
         .dl

@@ -20,6 +20,7 @@ pub mod registry;
 pub mod resolver;
 pub mod signing;
 pub mod tarball;
+pub mod trust;
 pub mod trusted;
 pub mod workspace;
 

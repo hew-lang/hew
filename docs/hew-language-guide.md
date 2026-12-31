@@ -7300,8 +7300,8 @@ Review `store/hew.toml` before publishing. Set the version, `authors` and
 just as `hew init` does. The generated `include` list limits the archive to
 the manifest, public module, README and contract metadata.
 
-To try the handoff locally, run `hew pkg publish --local` from `store/` with
-a local signing key. In a separate project using the same local registry,
+To try the handoff locally, run `hew pkg publish --local` from
+`store/`. In a separate project using the same local registry,
 add `store = "0.1.0"` under `[dependencies]`, using your chosen version.
 Run `hew pkg install --offline` to create the lock file. You can install the
 locked version again with `hew pkg install --locked --offline` and build without

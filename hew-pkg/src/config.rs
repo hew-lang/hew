@@ -45,6 +45,10 @@ pub struct RegistryConfig {
     /// Package-name encoding at the explicitly selected fallback API.
     #[serde(default, rename = "fallback-wire-names")]
     pub fallback_wire_names: Option<WireNames>,
+    /// Fingerprints of the keys this registry signs its proofs with. When set,
+    /// a package without a proof from one of them is refused.
+    #[serde(default, rename = "signing-keys")]
+    pub signing_keys: Option<Vec<String>>,
 }
 
 /// A named remote registry.
@@ -63,6 +67,10 @@ pub struct RemoteRegistry {
     /// Package-name encoding at this source's fallback API.
     #[serde(default, rename = "fallback-wire-names")]
     pub fallback_wire_names: Option<WireNames>,
+    /// Fingerprints of the keys this registry signs its proofs with. When set,
+    /// a package without a proof from one of them is refused.
+    #[serde(default, rename = "signing-keys")]
+    pub signing_keys: Option<Vec<String>>,
 }
 
 /// Package-name encoding at a registry protocol boundary.
@@ -78,15 +86,19 @@ pub enum WireNames {
 
 impl WireNames {
     pub(crate) fn for_api(api: &str) -> Self {
-        let identity = registry_identity(api);
-        if identity == registry_identity(DEFAULT_REGISTRY_API)
-            || DEFAULT_FALLBACK_API.is_some_and(|fallback| identity == registry_identity(fallback))
-        {
+        if is_official(api) {
             Self::Slash
         } else {
             Self::Dotted
         }
     }
+}
+
+/// Whether `api` is the official registry or its mirror.
+pub(crate) fn is_official(api: &str) -> bool {
+    let identity = registry_identity(api);
+    identity == registry_identity(DEFAULT_REGISTRY_API)
+        || DEFAULT_FALLBACK_API.is_some_and(|fallback| identity == registry_identity(fallback))
 }
 
 /// Default registry API URL.

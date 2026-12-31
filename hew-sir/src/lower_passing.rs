@@ -9,7 +9,10 @@ use super::{
     TypeCheckOutput,
 };
 use crate::last_uses::{LastUses, Owner};
-use crate::{BoundaryDecision, BoundaryOperand, InvocationCallee, SemFunction, ValueId};
+use crate::{
+    BlockId, BoundaryDecision, BoundaryOperand, CallUnwind, InvocationCallee, RuntimeVariantRole,
+    SemFunction, SemVariantShape, SuspendKind, ValueId,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Slot = (CallableId, usize);
@@ -159,7 +162,7 @@ struct ContentFlow {
 }
 
 impl ContentFlow {
-    fn new(function: &SemFunction) -> Self {
+    fn new(function: &SemFunction, failure_only: &HashSet<BlockId>) -> Self {
         let mut graph = Self::default();
         for place in &function.places {
             if let crate::PlaceOrigin::Aggregate {
@@ -173,6 +176,12 @@ impl ContentFlow {
         let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
         let origins = Origins::new(function);
         for block in &function.blocks {
+            // A copy or consuming forward that is only reachable on paths ending
+            // in a failing return should not force callers to clone on the
+            // normal path; the cold failure block copies the borrowed parameter.
+            if failure_only.contains(&block.id) {
+                continue;
+            }
             for op in block.operations() {
                 match &op.kind {
                     SemOpKind::StoreInit { place, value }
@@ -243,6 +252,170 @@ impl ContentFlow {
             slots.push((target, index));
         }
     }
+}
+
+/// SSA values in `function` proven to hold a `Result::Err` variant (or a dual
+/// return aggregate whose field 0 holds one).
+fn proven_err_values(
+    function: &SemFunction,
+    variant_shapes: &[SemVariantShape],
+    callable: &SemCallable,
+) -> HashSet<ValueId> {
+    let mut err_values: HashSet<ValueId> = HashSet::new();
+    let mut err_places: HashSet<crate::PlaceId> = HashSet::new();
+    let mut incoming: HashMap<(BlockId, usize), Vec<ValueId>> = HashMap::new();
+    let mut place_stores: HashMap<crate::PlaceId, Vec<ValueId>> = HashMap::new();
+    for block in &function.blocks {
+        for op in block.operations() {
+            if let SemOpKind::StoreInit { place, value } | SemOpKind::StoreAssign { place, value } =
+                &op.kind
+            {
+                place_stores.entry(*place).or_default().push(value.value);
+            }
+        }
+        block.terminator.visit_successors(|edge| {
+            for (index, arg) in edge.args.iter().enumerate() {
+                incoming
+                    .entry((edge.target, index))
+                    .or_default()
+                    .push(arg.value);
+            }
+        });
+    }
+    let dual_return = callable.signature.hands_back_receiver();
+    let return_ty = &callable.signature.return_ty;
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (&place, stores) in &place_stores {
+            if !err_places.contains(&place)
+                && !stores.is_empty()
+                && stores.iter().all(|v| err_values.contains(v))
+            {
+                changed |= err_places.insert(place);
+            }
+        }
+        for block in &function.blocks {
+            for (index, param) in block.args.iter().enumerate() {
+                if !err_values.contains(&param.value)
+                    && incoming.get(&(block.id, index)).is_some_and(|sources| {
+                        !sources.is_empty() && sources.iter().all(|v| err_values.contains(v))
+                    })
+                {
+                    changed |= err_values.insert(param.value);
+                }
+            }
+            for op in block.operations() {
+                match &op.kind {
+                    SemOpKind::VariantMake { shape, variant, .. }
+                        if variant_shapes
+                            .get(shape.0 as usize)
+                            .and_then(|desc| desc.runtime_tag(RuntimeVariantRole::ResultErr))
+                            == Some(*variant) =>
+                    {
+                        changed |= err_values.insert(op.results[0].id);
+                    }
+                    SemOpKind::Move { source } | SemOpKind::CopyValue { source }
+                        if err_values.contains(&source.value) =>
+                    {
+                        changed |= err_values.insert(op.results[0].id);
+                    }
+                    SemOpKind::LoadTake { place } | SemOpKind::LoadCopy { place }
+                        if err_places.contains(place) =>
+                    {
+                        changed |= err_values.insert(op.results[0].id);
+                    }
+                    SemOpKind::AggregateMake { fields, .. }
+                        if dual_return
+                            && op.results.first().is_some_and(|r| &r.ty == return_ty)
+                            && fields
+                                .first()
+                                .is_some_and(|field| err_values.contains(&field.value)) =>
+                    {
+                        changed |= err_values.insert(op.results[0].id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    err_values
+}
+
+/// Blocks of `function` from which only a failing exit (a proven `Result::Err`
+/// return, unwind, trap, diverging call or unreachable) is reachable.
+///
+/// Computed by well-founded backward induction from failing exits, so cycles
+/// (such as loops that may run forever or exit normally) and generator yields
+/// are never marked failure-only.
+fn failure_only_blocks(
+    function: &SemFunction,
+    variant_shapes: &[SemVariantShape],
+    callable: &SemCallable,
+) -> HashSet<BlockId> {
+    let err_values = proven_err_values(function, variant_shapes, callable);
+
+    let mut failure_only: HashSet<BlockId> = HashSet::new();
+    for block in &function.blocks {
+        let is_failing_exit = match &block.terminator {
+            SemTerminator::Return { value: Some(ret) } => err_values.contains(&ret.operand.value),
+            SemTerminator::ResumeUnwind { .. }
+            | SemTerminator::Trap { .. }
+            | SemTerminator::Unreachable
+            | SemTerminator::Call {
+                normal: None,
+                unwind: CallUnwind::NotApplicable,
+                ..
+            }
+            | SemTerminator::IndirectCall {
+                normal: None,
+                unwind: CallUnwind::NotApplicable,
+                ..
+            }
+            | SemTerminator::DynCall {
+                normal: None,
+                unwind: CallUnwind::NotApplicable,
+                ..
+            } => true,
+            _ => false,
+        };
+        if is_failing_exit {
+            failure_only.insert(block.id);
+        }
+    }
+
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for block in &function.blocks {
+            if failure_only.contains(&block.id) {
+                continue;
+            }
+            if matches!(
+                block.terminator,
+                SemTerminator::Return { .. }
+                    | SemTerminator::Suspend {
+                        kind: SuspendKind::Yield,
+                        ..
+                    }
+            ) {
+                continue;
+            }
+            let mut has_successor = false;
+            let mut all_fail = true;
+            block.terminator.visit_successors(|edge| {
+                has_successor = true;
+                if !failure_only.contains(&edge.target) {
+                    all_fail = false;
+                }
+            });
+            if has_successor && all_fail {
+                grew |= failure_only.insert(block.id);
+            }
+        }
+    }
+    failure_only
 }
 
 impl Uses {
@@ -326,8 +499,9 @@ impl Uses {
         function: &SemFunction,
         params: &[(ValueId, Slot)],
         ordinary: &impl Fn(&ResolvedTy) -> bool,
+        failure_only: &HashSet<BlockId>,
     ) {
-        let graph = ContentFlow::new(function);
+        let graph = ContentFlow::new(function, failure_only);
         for &(value, slot) in params {
             let mut seen = HashSet::new();
             let mut pending = vec![Holder::Value(value)];
@@ -410,6 +584,7 @@ impl Uses {
         function: &SemFunction,
         mut params: HashMap<ValueId, Slot>,
         implicit: usize,
+        failure_only: &HashSet<BlockId>,
     ) {
         let mut private = HashMap::new();
         for &slot @ (_, index) in params.values() {
@@ -469,6 +644,12 @@ impl Uses {
             }
         };
         for block in &function.blocks {
+            // A copy or consuming forward that is only reachable on paths ending
+            // in a failing return should not force callers to clone on the
+            // normal path; the cold failure block copies the borrowed parameter.
+            if failure_only.contains(&block.id) {
+                continue;
+            }
             for op in block.operations() {
                 match &op.kind {
                     SemOpKind::CopyValue { source } => {
@@ -649,9 +830,19 @@ impl<'a> InstanceService<'a> {
                     held.push((arg.value, slot));
                 }
             }
-            graph.collect_rewrites(function, &held, &|ty| self.copyable_value(ty));
+            let failure_only = if !held.is_empty() || !params.is_empty() {
+                failure_only_blocks(function, &self.variant_shapes, header)
+            } else {
+                HashSet::new()
+            };
+            graph.collect_rewrites(
+                function,
+                &held,
+                &|ty| self.copyable_value(ty),
+                &failure_only,
+            );
             if !params.is_empty() {
-                graph.collect(function, params, implicit(function.callable));
+                graph.collect(function, params, implicit(function.callable), &failure_only);
             }
         }
         let mut plan = Plan {

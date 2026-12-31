@@ -45,6 +45,13 @@ inputs:
       for; elsewhere the restore costs disk space for little time.
     required: false
     default: "false"
+  cache-crates:
+    description: >
+      Compile through sccache, which takes a crate from main's last run when
+      its sources, dependencies and flags are all the same. For the jobs that
+      build Hew's own crates.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -82,3 +89,38 @@ runs:
         cache-all-crates: "false"
         cache-workspace-crates: "false"
         cache-bin: "false"
+
+    - name: Install sccache
+      if: inputs.cache-crates == 'true'
+      uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      with:
+        tool: sccache
+
+    - name: Keep compiled crates for later runs
+      if: inputs.cache-crates == 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: crates-${{ inputs.cache-shared-key }}-${{ hashFiles('**/*.rs', '**/Cargo.toml', 'Cargo.lock', 'std/**') }}
+        restore-keys: crates-${{ inputs.cache-shared-key }}-
+
+    - name: Restore compiled crates from main
+      if: inputs.cache-crates == 'true' && github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: crates-${{ inputs.cache-shared-key }}-${{ hashFiles('**/*.rs', '**/Cargo.toml', 'Cargo.lock', 'std/**') }}
+        restore-keys: crates-${{ inputs.cache-shared-key }}-
+
+    # Set last: rust-cache takes RUST* variables into its key.
+    - name: Compile through sccache
+      if: inputs.cache-crates == 'true'
+      shell: bash
+      run: |
+        {
+          echo "RUSTC_WRAPPER=sccache"
+          echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
+          echo "SCCACHE_CACHE_SIZE=600M"
+          # A broken cache must not fail a build.
+          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+        } >> "$GITHUB_ENV"

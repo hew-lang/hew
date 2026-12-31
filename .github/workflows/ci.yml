@@ -125,6 +125,7 @@ jobs:
           components: "clippy, rustfmt"
           targets: x86_64-pc-windows-gnu
           cache-shared-key: lint
+          cache-crates: "true"
           cache-dependencies: "true"
 
       - name: Install LLVM
@@ -236,6 +237,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           cache-shared-key: playground-wasm
+          cache-crates: "true"
       - name: Install wasm-pack and Binaryen
         uses: ./.github/actions/setup-wasm-pack
       - run: make wasm
@@ -273,6 +275,7 @@ jobs:
         with:
           tools: nextest@0.9.120
           cache-shared-key: browser-tests
+          cache-crates: "true"
           cache-dependencies: "true"
       - name: Build browser comparison tests
         run: >-
@@ -383,6 +386,7 @@ jobs:
         with:
           targets: wasm32-wasip1
           cache-shared-key: compiled-hew-linux
+          cache-crates: "true"
           cache-dependencies: "true"
 
       - name: Build compiler, native archive, WASI runtime and xtask once
@@ -942,6 +946,7 @@ jobs:
           tools: nextest@0.9.120
           cache-shared-key: nextest
           cache-dependencies: "true"
+          cache-crates: "true"
       - name: Build workspace tests
         env:
           NEXTEST_ARCHIVE_PROGRAMS: ${{ needs.plan.outputs.archive }}
@@ -1148,6 +1153,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           cache-shared-key: browser-compiler
+          cache-crates: "true"
       - uses: ./.github/actions/setup-wasm-pack
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -1,0 +1,24 @@
+[[case]]
+id = "generator-cut-by-reader"
+intent = "A deadline of the reader's scope is not reported by later reads, and one in the generator's body is."
+source = "cases/generator-cut-by-reader.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+reader 1
+reader handled Deadline
+reader again -1
+reader again -1
+body 1
+body handled Deadline
+body fault Deadline
+body fault Deadline
+try 1
+try handled Deadline
+try again -1
+recv again -1
+"""
+exit = 0

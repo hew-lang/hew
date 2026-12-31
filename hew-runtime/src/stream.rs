@@ -2881,21 +2881,25 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
             return 0;
         }
         if let Some(generator) = (*stream).inner.generator() {
-            let (status, item) = generator.poll(ptr::null_mut(), layout);
-            if status == 3 {
-                crate::generator_checked::hew_checked_generator_take_fault(
-                    generator.generator,
-                    fault_out,
-                );
-                return 0;
+            // The item moves as it is, with what it is charged to the reader.
+            match generator.poll_native(ptr::null_mut()) {
+                1 => {
+                    let took = generator.take_native(out);
+                    debug_assert!(took);
+                    (*stream).received();
+                    return 1;
+                }
+                3 => {
+                    crate::generator_checked::hew_checked_generator_take_fault(
+                        generator.generator,
+                        fault_out,
+                    );
+                }
+                _ => {}
             }
-            if item.is_some() {
-                (*stream).received();
-            }
-            item
-        } else {
-            (*stream).try_next(layout)
+            return 0;
         }
+        (*stream).try_next(layout)
     };
     // SAFETY: out points to one writable element slot per caller contract.
     unsafe {

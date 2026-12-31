@@ -21,7 +21,7 @@ slow again 7
 g 8
 lost
 after select
-slow 20
+gated 20
 h 20
 i -1
 drop

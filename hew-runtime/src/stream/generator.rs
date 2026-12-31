@@ -148,34 +148,6 @@ impl GeneratorStream {
                 .map(|(slot, layout)| ReleaseItem::Value { slot, layout }),
         );
     }
-
-    pub(super) unsafe fn poll(
-        &mut self,
-        parent: *mut HewCoroState,
-        layout: &HewValueLayout,
-    ) -> (i32, Option<Item>) {
-        // SAFETY: this foreign content helper holds the unique Stream loan.
-        let status = unsafe { self.poll_native(parent) };
-        if status == 1 {
-            let allocation = std::alloc::Layout::from_size_align(layout.size.max(1), layout.align)
-                .unwrap_or_else(|_| std::process::abort());
-            // SAFETY: the exact checked item layout determines this temporary transfer slot.
-            let slot = unsafe { std::alloc::alloc(allocation) }.cast::<c_void>();
-            if slot.is_null() {
-                std::alloc::handle_alloc_error(allocation);
-            }
-            // SAFETY: one published yield transfers into this exact slot, then into its envelope.
-            let item = unsafe {
-                self.take_native(slot);
-                let item =
-                    crate::channel_common::move_elem_envelope(slot, layout, "generator stream");
-                std::alloc::dealloc(slot.cast(), allocation);
-                item
-            };
-            return (1, Some(item));
-        }
-        (status, None)
-    }
 }
 
 impl StreamBacking for GeneratorStream {
@@ -199,13 +171,11 @@ impl StreamBacking for GeneratorStream {
         )
     }
 
-    fn try_next(&mut self, layout: &HewValueLayout) -> Option<Item> {
-        // SAFETY: this exclusive stream retains its polling state across single polls.
-        let (status, item) = unsafe { self.poll(ptr::null_mut(), layout) };
-        if status == 3 {
-            std::process::abort();
-        }
-        item
+    fn try_next(&mut self, _layout: &HewValueLayout) -> Option<Item> {
+        crate::channel_common::abort_elem_witness(
+            "generator stream",
+            "receives require the checked poll path",
+        )
     }
 
     fn close(&mut self) {

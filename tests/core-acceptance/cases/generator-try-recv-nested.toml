@@ -1,0 +1,34 @@
+[[case]]
+id = "generator-try-recv-nested"
+intent = "A try_recv gets an item that a nested generator has at once, and a nested body that waits runs only for a read."
+source = "cases/generator-try-recv-nested.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+in
+10
+in again
+20
+-1
+1
+-7
+-7
+2
+-1
+slow 0
+try -1
+slept
+slow 1
+try -1
+slept
+slow 2
+pass
+try 5
+slept
+in
+picked 1
+"""
+exit = 0

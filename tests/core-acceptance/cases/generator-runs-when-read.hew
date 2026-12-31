@@ -17,6 +17,12 @@ gen fn slow(n: i64) -> i64 {
     yield n + 1;
 }
 
+gen fn gated(consume gate: stream.Stream<i64>) -> i64 {
+    let first = gate.recv() ?? -1;
+    println(f"gated {first}");
+    yield first;
+}
+
 fn boom() {
     panic("cleanup");
 }
@@ -46,11 +52,13 @@ fn main() {
     println(f"f {s.try_recv() ?? -1}");
     sleep(50ms);
     println(f"g {s.recv() ?? -1}");
-    let l = stream.from_generator(slow(20));
+    let (open, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let l = stream.from_generator(gated(gate));
     select {
         x from l.recv() => println(f"no {x ?? -1}"),
         after 1ms => println("lost"),
     };
+    let _ = open.send(20);
     sleep(50ms);
     println("after select");
     println(f"h {l.recv() ?? -1}");

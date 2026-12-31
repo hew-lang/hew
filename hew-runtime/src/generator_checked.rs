@@ -8,11 +8,12 @@ use crate::actor_native::wait_graph::{Alternatives, Waiter};
 use crate::callable::HewCallableValue;
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
-    hew_coro_state_cancel, hew_coro_state_free, hew_coro_state_new, hew_coro_state_resume_yield,
-    hew_coro_state_status, hew_coro_state_token, hew_coro_state_waker, CoroStatus, HewCoroState,
+    cancel_requested, hew_coro_state_cancel, hew_coro_state_free, hew_coro_state_new,
+    hew_coro_state_resume_yield, hew_coro_state_status, hew_coro_state_token, hew_coro_state_waker,
+    CoroStatus, HewCoroState,
 };
 use crate::execution_context::{current_context, set_current_context, HewExecutionContext};
-use crate::fault::{hew_fault_drop, HewFault};
+use crate::fault::{hew_fault_drop, HewFault, HEW_FAULT_CANCELLED, HEW_FAULT_DEADLINE};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
 use crate::util::MutexExt;
@@ -105,6 +106,8 @@ pub struct HewCheckedGenerator {
     producer_fault: *mut HewFault,
     /// The fault its reader took. A later read reports it again.
     reported: Option<HewFault>,
+    /// Whether the body ended after its last reader's scope had.
+    cut: bool,
     closed: bool,
     release: Option<Box<ReleaseDriver>>,
     /// The actors its pending body waits on, when a selection or a `try_recv`
@@ -229,6 +232,7 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         fault: ptr::null_mut(),
         producer_fault: ptr::null_mut(),
         reported: None,
+        cut: false,
         closed: false,
         release: None,
         parked: None,
@@ -320,6 +324,9 @@ pub unsafe extern "C" fn hew_managed_visit_generator(
         );
         if status == 0 && (*visitor).kind == hew_cabi::managed::HewManagedWalkKind::CommitTransfer {
             generator.value_owner = crate::owned_value_budget::transfer::destination_owner(visitor);
+            // Its wait was registered in the turn it left. A reader that moves
+            // with it, a task, would otherwise count it as registered here.
+            generator.registered = None;
         }
         status
     }
@@ -542,6 +549,8 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
                 std::mem::take(&mut generator.producer_fault),
             )
         };
+        // SAFETY: the terminal state still belongs to its last reader's scope.
+        generator.cut = unsafe { cancel_requested(generator.state) };
         if closing {
             // SAFETY: terminal output remains owned through recursive cleanup.
             if !unsafe { generator.release_owned(parent, false) } {
@@ -604,7 +613,12 @@ pub unsafe extern "C" fn hew_checked_generator_take_fault(
         let generator = &mut *generator;
         *output = std::mem::replace(&mut generator.fault, ptr::null_mut());
         let fault = (*output).as_ref();
-        if !generator.closed {
+        // The last reader's own deadline or cancellation concerns no later one.
+        let cut = generator.cut
+            && fault.is_some_and(|fault| {
+                matches!(fault.code(), HEW_FAULT_CANCELLED | HEW_FAULT_DEADLINE)
+            });
+        if !generator.closed && !cut {
             generator.reported = fault.cloned();
         }
         fault.map_or(0, HewFault::code)

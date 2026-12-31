@@ -1,0 +1,52 @@
+// A deadline of the reader's own scope ends the body that computes for it, but
+// concerns no later read: that finds no item. A deadline in the body is the
+// body's fault, which each later read reports.
+import std.stream;
+
+gen fn spins() -> i64 {
+    yield 1;
+    var n = 0;
+    loop {
+        n = (n + 1) % 1000;
+    }
+}
+
+gen fn limits_itself() -> i64 {
+    yield 1;
+    var n = 0;
+    scope within 20ms {
+        loop {
+            n = (n + 1) % 1000;
+        }
+    };
+}
+
+fn read(label: string, consume items: Generator<i64, ()>, limit: duration) {
+    println(f"{label} {items.next() ?? -1}");
+    scope within limit {
+        println(f"{label} read {items.next() ?? -1}");
+    } handle fault {
+        println(f"{label} handled {fault}");
+    };
+    for _ in 0..2 {
+        scope {
+            println(f"{label} again {items.next() ?? -1}");
+        } handle fault {
+            println(f"{label} fault {fault}");
+        };
+    }
+}
+
+fn main() {
+    read("reader", spins(), 50ms);
+    read("body", limits_itself(), 1h);
+    let items = stream.from_generator(spins());
+    println(f"try {items.try_recv() ?? -1}");
+    scope within 50ms {
+        println(f"try read {items.try_recv() ?? -1}");
+    } handle fault {
+        println(f"try handled {fault}");
+    };
+    println(f"try again {items.try_recv() ?? -1}");
+    println(f"recv again {items.recv() ?? -1}");
+}

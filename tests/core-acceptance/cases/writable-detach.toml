@@ -4,7 +4,7 @@ intent = "Repeated vector, record field and map writes preserve snapshots across
 source = "cases/writable-detach.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.env]
 HEW_OBSERVE = "hot"

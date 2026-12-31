@@ -25,8 +25,6 @@ mod imported_iter_adapter_dispatch;
 mod index_trait_lowering;
 #[path = "lowering_core/invalid_constructor_diagnostics.rs"]
 mod invalid_constructor_diagnostics;
-#[path = "lowering_core/is_type_pattern_lowering.rs"]
-mod is_type_pattern_lowering;
 #[path = "lowering_core/let_wildcard_discard.rs"]
 mod let_wildcard_discard;
 #[path = "lowering_core/loop_break_continue_lower.rs"]

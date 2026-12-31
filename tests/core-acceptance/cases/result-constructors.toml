@@ -1,0 +1,11 @@
+[[case]]
+id = "result-constructors"
+intent = "Ok and Err are constructed and matched."
+source = "cases/result-constructors.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "20\ndivision by zero\n"
+exit = 0

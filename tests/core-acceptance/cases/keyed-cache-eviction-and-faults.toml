@@ -4,7 +4,7 @@ intent = "Index-linked cache preserves FIFO/LRU eviction order, resource close o
 source = "cases/keyed-cache-eviction-and-faults.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "A Vec or fixed array repeat runs Clone once per element, or once fewer
 source = "cases/array-repeat-copies.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

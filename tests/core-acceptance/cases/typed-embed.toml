@@ -1,7 +1,7 @@
 [[case]]
 id = "typed-embed"
 source = "cases/typed-embed.hew"
-intent = "Typed JSON, YAML and TOML inputs become ordinary records, variants and collections with matching native and sandbox values."
+intent = "Typed JSON, YAML and TOML inputs become ordinary records, variants and collections with matching native and WASI values."
 suites = ["acceptance"]
 timeout_seconds = 30
 

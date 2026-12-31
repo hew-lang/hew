@@ -158,7 +158,6 @@ struct DeadlineTcp {
     write_timeout: Option<Duration>,
     deadline: Option<Instant>,
     session: Option<Arc<PlMutex<Session>>>,
-    server_permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 impl DeadlineTcp {
@@ -169,7 +168,6 @@ impl DeadlineTcp {
             socket: CancellableTcp::new(socket)?,
             deadline: None,
             session: None,
-            server_permit: None,
         })
     }
 
@@ -180,7 +178,6 @@ impl DeadlineTcp {
             write_timeout: self.write_timeout,
             deadline: None,
             session: None,
-            server_permit: self.server_permit.clone(),
         })
     }
 
@@ -1637,7 +1634,8 @@ pub struct HewWsServer {
     inner: Arc<HewWsServerInner>,
 }
 
-const MAX_CONNECTIONS: usize = 1024;
+/// Clients beyond this many unfinished handshakes wait in the listen queue.
+const MAX_PENDING_HANDSHAKES: usize = 1024;
 
 #[derive(Debug)]
 struct OwnedCallGuard(Arc<AtomicUsize>);
@@ -1682,7 +1680,7 @@ struct HewWsServerInner {
     cancel: AtomicBool,
     active_accepts: ActiveAcceptState,
     active_handshakes: Arc<AtomicUsize>,
-    connections: Arc<tokio::sync::Semaphore>,
+    max_pending_handshakes: usize,
     pending_handshakes: Mutex<VecDeque<PendingHandshake>>,
 }
 
@@ -1756,10 +1754,13 @@ impl Drop for ActiveAcceptGuard<'_> {
 
 impl HewWsServer {
     fn new(listener: TcpListener) -> io::Result<Self> {
-        Self::new_with_max_connections(listener, MAX_CONNECTIONS)
+        Self::with_max_pending_handshakes(listener, MAX_PENDING_HANDSHAKES)
     }
 
-    fn new_with_max_connections(listener: TcpListener, max_connections: usize) -> io::Result<Self> {
+    fn with_max_pending_handshakes(
+        listener: TcpListener,
+        max_pending_handshakes: usize,
+    ) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let inner = Arc::new(HewWsServerInner {
             runtime: crate::network_runtime::runtime()?,
@@ -1767,7 +1768,7 @@ impl HewWsServer {
             cancel: AtomicBool::new(false),
             active_accepts: ActiveAcceptState::default(),
             active_handshakes: Arc::new(AtomicUsize::new(0)),
-            connections: Arc::new(tokio::sync::Semaphore::new(max_connections)),
+            max_pending_handshakes,
             pending_handshakes: Mutex::new(VecDeque::new()),
         });
         let stopping = Arc::clone(&inner);
@@ -1831,33 +1832,26 @@ fn admit_pending_sockets(
 ) -> AdmitOutcome {
     use tungstenite::handshake::HandshakeError;
 
-    loop {
-        let Ok(permit) = Arc::clone(&inner.connections).try_acquire_owned() else {
-            return AdmitOutcome::Drained;
-        };
+    while inner.active_handshakes.load(Ordering::Acquire) < inner.max_pending_handshakes {
         let Some(listener) = inner.listener.socket() else {
-            drop(permit);
             clear_pending_handshakes(inner);
             return AdmitOutcome::Accepted(HewWsAcceptResult::Cancelled);
         };
         match listener.accept() {
             Ok((stream, _addr)) => {
                 if let Some(abort) = check_accept_abort(inner, request) {
-                    drop(permit);
                     clear_pending_handshakes(inner);
                     return AdmitOutcome::Accepted(abort);
                 }
                 let mut stream = match DeadlineTcp::new(stream) {
                     Ok(stream) => stream,
                     Err(error) => {
-                        drop(permit);
                         return AdmitOutcome::Accepted(HewWsAcceptResult::Error(
                             ws_io_errno(&error),
                             format!("websocket.accept: failed to prepare socket: {error}"),
                         ));
                     }
                 };
-                stream.server_permit = Some(Arc::new(permit));
                 if let Err(err) = stream.socket.set_nonblocking(true) {
                     return AdmitOutcome::Accepted(HewWsAcceptResult::Error(
                         ws_io_errno(&err),
@@ -1903,11 +1897,9 @@ fn admit_pending_sockets(
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                drop(permit);
                 return AdmitOutcome::Drained;
             }
             Err(err) => {
-                drop(permit);
                 if let Some(abort) = check_accept_abort(inner, request) {
                     clear_pending_handshakes(inner);
                     return AdmitOutcome::Accepted(abort);
@@ -1919,6 +1911,7 @@ fn admit_pending_sockets(
             }
         }
     }
+    AdmitOutcome::Drained
 }
 
 fn step_pending_handshakes(
@@ -3671,59 +3664,53 @@ mod tests {
     }
 
     #[test]
-    fn server_enforces_max_connections_and_reclaims_permit_on_close() {
-        assert_eq!(MAX_CONNECTIONS, 1024);
+    fn server_limits_unfinished_handshakes_but_not_open_connections() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let server = Box::into_raw(Box::new(
-            HewWsServer::new_with_max_connections(listener, 2).expect("server"),
+            HewWsServer::with_max_pending_handshakes(listener, 1).expect("server"),
         ));
+        // SAFETY: the server is live until its close below.
         let inner = unsafe { &*server }.inner.clone();
-
         let accept_one = || {
-            let server_addr = server as usize;
+            let server = server as usize;
+            // SAFETY: the server outlives each accept, which is joined below.
             std::thread::spawn(move || unsafe {
-                hew_ws_server_accept(server_addr as *mut HewWsServer) as usize
+                hew_ws_server_accept(server as *mut HewWsServer) as usize
             })
         };
+        let connect = move || {
+            connect_with_config(format!("ws://127.0.0.1:{port}"), None, 3)
+                .expect("client connects")
+                .0
+        };
 
-        let t1 = accept_one();
-        let (mut c1, _) = connect_with_config(format!("ws://127.0.0.1:{port}"), None, 3).unwrap();
-        let s1 = t1.join().unwrap() as *mut HewWsConn;
-        assert!(!s1.is_null());
+        // More open connections than the limit on unfinished handshakes.
+        let mut open = Vec::new();
+        for _ in 0..3 {
+            let accept = accept_one();
+            open.push((connect(), accept.join().expect("accept") as *mut HewWsConn));
+        }
+        assert!(open.iter().all(|(_, conn)| !conn.is_null()));
 
-        let t2 = accept_one();
-        let (mut c2, _) = connect_with_config(format!("ws://127.0.0.1:{port}"), None, 3).unwrap();
-        let s2 = t2.join().unwrap() as *mut HewWsConn;
-        assert!(!s2.is_null());
-        assert_eq!(inner.connections.available_permits(), 0);
+        // A silent client fills the limit, so the next one waits its turn.
+        let silent = TcpStream::connect(("127.0.0.1", port)).expect("silent client");
+        let accept = accept_one();
+        wait_until(|| inner.active_handshakes.load(Ordering::Acquire) == 1);
+        let waiting = std::thread::spawn(connect);
+        std::thread::sleep(READER_WAIT_POLL * 5);
+        assert_eq!(inner.active_handshakes.load(Ordering::Acquire), 1);
+        assert!(!waiting.is_finished());
 
-        // A third client waits until one of the two open connections closes.
-        let t3 = accept_one();
-        let (c3_tx, c3_rx) = mpsc::channel();
-        let client3 = std::thread::spawn(move || {
-            let res = connect_with_config(format!("ws://127.0.0.1:{port}"), None, 3);
-            let _ = c3_tx.send(res);
-        });
-        assert!(
-            c3_rx.recv_timeout(Duration::from_millis(120)).is_err(),
-            "third connection must not be admitted while MAX_CONNECTIONS permits are exhausted"
-        );
-
-        let _ = c1.close(None);
-        unsafe { hew_ws_close(s1) };
-        let (mut c3, _) = c3_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("third client admitted once permit freed")
-            .expect("third client handshake succeeds");
-        let s3 = t3.join().unwrap() as *mut HewWsConn;
-        assert!(!s3.is_null());
-        client3.join().unwrap();
-
-        let _ = c2.close(None);
-        let _ = c3.close(None);
-        unsafe { hew_ws_close(s2) };
-        unsafe { hew_ws_close(s3) };
+        drop(silent);
+        let client = waiting.join().expect("waiting client");
+        open.push((client, accept.join().expect("accept") as *mut HewWsConn));
+        for (mut client, conn) in open {
+            let _ = client.close(None);
+            // SAFETY: each accepted connection is closed exactly once.
+            unsafe { hew_ws_close(conn) };
+        }
+        // SAFETY: no accept is using the server.
         unsafe { hew_ws_server_close(server) };
     }
 

@@ -3,7 +3,7 @@ id = "actor-interceptor-fault"
 intent = "Faults before, inside and after the handler release the owned request or reply, report Trapped and restart the child with fresh state."
 source = "cases/actor-interceptor-fault.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 30
 
 workers = [1]

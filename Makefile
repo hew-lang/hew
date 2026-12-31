@@ -28,7 +28,7 @@
 # line; scripts/make-help.py renders them and refuses a malformed annotation.
 # ============================================================================
 
-.PHONY: all build bootstrap install-hooks pre-push help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
+.PHONY: all build bootstrap install-hooks pre-push help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
 .PHONY: test test-strict test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-build-harness core-acceptance
 .PHONY: test-packaged-sdk
 .PHONY: stdlib-user-build-clean
@@ -96,8 +96,7 @@ prove-request-deadline: ## Prove: verify full-width deadline composition, arithm
 prove-linear-cleanup: ## Prove: kernel-check exactly-once finalization of linear values across actors and the cleanup reserve bound
 	cd proofs/linear_cleanup && lean -DwarningAsError=true LinearCleanup.lean
 
-prove-linear-conformance: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Prove: run each linear cleanup rule as a program on native O0/O2 and the sandbox VM
-	npm --prefix hew-sandbox-vm run build
+prove-linear-conformance: hew-native ## Prove: run each linear cleanup rule as a program at O0 and O2
 	python3 proofs/linear_cleanup/run.py --hew "$(call _abspath,$(DEBUG_HEW))"
 
 prove-pipeline: hew-native wasm-runtime ## Prove: check compiled timer, mailbox, restart and cleanup histories
@@ -963,19 +962,6 @@ LINT_GATES += editor-syntax-check
 editor-syntax-check: ## Check: verify editor syntax definitions match docs/syntax-data.json
 	$(PYTHON) scripts/check-editor-syntax.py
 
-sandbox-fixtures: $(XTASK_PREREQ)
-	"$(XTASK)" sandbox-fixtures
-
-sandbox-fixtures-check: $(XTASK_PREREQ) ## Check: verify sandbox VM fixture sources compile
-	"$(XTASK)" sandbox-fixtures --check
-
-# Regenerate fixture bytecode and its golden trace by running the VM. Goldens
-# are never hand-edited; a review reads the trace family sequence and the final
-# state. The recorder runs bridged calls with the browser WebAssembly package.
-sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Generate: regenerate sandbox fixture bytecode and golden traces
-	npm --prefix hew-sandbox-vm run build
-	"$(XTASK)" sandbox-fixtures --record
-
 # Release dependency tools: cargo-deny 0.19.6 and cargo-about 0.9.0.
 # Duplicate crate versions are not a release defect. Enforce only actionable
 # licence, advisory and source policy, with no non-blocking warning backlog.
@@ -1003,9 +989,9 @@ release-checks: dependency-policy licenses-check test-install-version-resolution
 # Deterministic generated repository artifacts. Behavioural ratchets remain
 # owned by their named test targets; they are intentionally not re-recorded by
 # a generic command from observed compiler output.
-baselines: node-protocol editor-syntax diagnostics-docs sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface ## Generate: regenerate all deterministic generated metadata
+baselines: node-protocol editor-syntax diagnostics-docs wasm-capability playground-manifest licenses cabi-surface ## Generate: regenerate all deterministic generated metadata
 
-baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check editor-syntax-check diagnostics-docs-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
+baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check editor-syntax-check diagnostics-docs-check wasm-capability-check playground-manifest-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
 
 
 # Check every tracked lock containing a local workspace package.
@@ -1028,28 +1014,6 @@ toolchain-pins-check: ## Check: verify workflow tool versions match tools/toolch
 	$(PYTHON) scripts/check-toolchain-pins.py
 
 LINT_GATES += toolchain-pins-check
-
-# Install hew-sandbox-vm's npm dependencies, skipping the install when
-# node_modules already matches package-lock.json (hash-stamped). Split out
-# from sandbox-parity as its own reusable prerequisite.
-sandbox-vm-deps: ## Build: install hew-sandbox-vm npm dependencies (hash-stamped)
-	@set -e; \
-	lock_hash=$$($(PYTHON) -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("hew-sandbox-vm/package-lock.json").read_bytes()).hexdigest())'); \
-	stamp=hew-sandbox-vm/node_modules/.package-lock.sha256; \
-	if [ ! -d hew-sandbox-vm/node_modules ] || [ ! -f "$$stamp" ] || [ "$$lock_hash" != "$$(cat "$$stamp")" ]; then \
-		echo "npm --prefix hew-sandbox-vm ci"; \
-		npm --prefix hew-sandbox-vm ci; \
-		printf '%s\n' "$$lock_hash" > "$$stamp"; \
-	else \
-		echo "hew-sandbox-vm dependencies are fresh; skipping install"; \
-	fi
-
-HEW_NATIVE_BIN ?= $(DEBUG_HEW)
-SANDBOX_VM_TEST_ARGS ?=
-
-sandbox-vm-test: sandbox-vm-deps
-	npm --prefix hew-sandbox-vm run build
-	HEW_NATIVE_BIN="$(HEW_NATIVE_BIN)" node --test $(SANDBOX_VM_TEST_ARGS) hew-sandbox-vm/test/*.test.mjs
 
 # The browser host for compiled programs: unit tests (run in `preflight`),
 # then every `wasi` acceptance case as a side module in real browsers
@@ -1106,36 +1070,10 @@ wasm-host-browser-test: wasm-host-cases ## Test: run every wasi acceptance case 
 			--cases $(WASM_HOST_CASES_DIR)/cases.json --browser $$browser; \
 	done
 
-# The tests of the browser compiler package need Node and the built VM. The
-# generic nextest runs leave its integration tests out and these targets own
-# them. CI builds the programs once with `browser-tests-archive` and points
-# BROWSER_TESTS_ARCHIVE at the result.
-BROWSER_TESTS_ARCHIVE ?=
-BROWSER_TESTS_FROM = $(if $(BROWSER_TESTS_ARCHIVE),--archive-file "$(BROWSER_TESTS_ARCHIVE)" --extract-to "$(CURDIR)" --extract-overwrite --workspace-remap "$(CURDIR)",-p hew-wasm $(HOST_BUILD_ARGS))
-RUN_BROWSER_TESTS = $(TEST_RUN_ENV) cargo nextest run --profile browser $(BROWSER_TESTS_FROM) --no-fail-fast --no-tests fail
-.PHONY: browser-tests-archive
-browser-tests-archive:
-	$(TEST_RUN_ENV) cargo nextest archive --profile browser -p hew-wasm $(HOST_BUILD_ARGS) --archive-file "$(BROWSER_TESTS_ARCHIVE)"
-
-# Tests that need no native Hew.
-PLAYGROUND_TESTS := kind(lib) | binary(v05_wasm_coverage) | binary(sandbox_actor_package) \
-	| binary(sandbox_embedded_std) | binary(sandbox_spread_profile) | binary(sandbox_project)
-
-# Native Hew <-> sandbox VM parity harness. The local browser package supplies
-# the same codec bridge used by the VM.
-SANDBOX_PARITY_SKIP_PLAYGROUND ?= 0
-SANDBOX_PARITY_TESTS = $(if $(filter 1,$(SANDBOX_PARITY_SKIP_PLAYGROUND)),not ($(PLAYGROUND_TESTS)),all())
-SANDBOX_PARITY_ARGS ?=
-sandbox-parity: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Test: native `hew run` against sandbox VM parity harness
-	npm --prefix hew-sandbox-vm run build
-	$(RUN_BROWSER_TESTS) --filterset '$(SANDBOX_PARITY_TESTS)' $(SANDBOX_PARITY_ARGS)
-
-# Browser analysis and source-to-VM execution need Node and the built VM, but
-# not LLVM. Native comparisons run with the complete package in sandbox-parity.
-playground-check: playground-manifest-check sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Build: test and build the playground package
-	npm --prefix hew-sandbox-vm run build
-	$(RUN_BROWSER_TESTS) --filterset '$(PLAYGROUND_TESTS)'
-	node --test hew-wasm/tests/project_wasm.mjs
+# The built editor package, tested through its JavaScript exports. The crate's
+# Rust tests run with the workspace.
+playground-check: playground-manifest-check $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Build: test and build the editor package
+	node --test hew-wasm/tests/*.test.mjs
 
 # Run the curated examples through the actual WASI runner. Fail if the
 # selector ever stops matching the test that consumes the manifest.
@@ -1185,7 +1123,7 @@ ci-shard-2: libhew-link-race-test test \
 	stdlib-user-build-clean stdlib-errno-gate \
 	test-extern-bytes test-host-client
 
-ci-shard-3: mqtt-broker-e2e sandbox-vm-test sandbox-parity \
+ci-shard-3: mqtt-broker-e2e \
 	test-package-install \
 	hew-check-all
 
@@ -1199,7 +1137,7 @@ ci-shard-3: mqtt-broker-e2e sandbox-vm-test sandbox-parity \
 #   make ci-local-linux CI_LINUX_HOST=user@host                   # full Linux job
 #   make ci-local-linux CI_LINUX_HOST=user@host STEP=core-acceptance
 #   STEP ∈ { all preflight lint ci-shard-1 ci-shard-2 ci-shard-3
-#            core-acceptance test-pkg-import test-hew-ratchet sandbox-parity }
+#            core-acceptance test-pkg-import test-hew-ratchet }
 #
 # The host must provide CI's toolchain (LLVM via LLVM_SYS_<ver>_PREFIX, the pinned
 # Rust toolchain, cargo-nextest, wasmtime). Override the remote LLVM prefix with
@@ -1223,18 +1161,15 @@ fuzz-oracle-selftest:
 	$(PYTHON) scripts/fuzz/test_run_oracle.py
 
 # Differential execution of generated programs: native O0 and O2, WASI under
-# wasmtime, the browser compiler and the sandbox VM must agree with each other and with the
+# wasmtime and the browser compiler must agree with each other and with the
 # generator's model. Seeds name the same programs on every host; a libFuzzer
 # corpus of fuzz_parity_gen inputs replays with FUZZ_PARITY_SOURCE="--corpus DIR".
 # Without wasmtime, drop wasi from FUZZ_PARITY_ENGINES.
 FUZZ_PARITY_SEEDS ?= 0..1000
 FUZZ_PARITY_SOURCE ?= --seeds $(FUZZ_PARITY_SEEDS)
-FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,vm,browser
+FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,browser
 FUZZ_PARITY_ARGS ?=
-fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(or $(findstring browser,$(FUZZ_PARITY_ENGINES)),$(findstring side,$(FUZZ_PARITY_ENGINES))),browser-compiler wasm-runtime-debug) $(if $(findstring vm,$(FUZZ_PARITY_ENGINES)),sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm)) ## Develop: compare native, WASI, browser and sandbox VM execution
-ifneq ($(findstring vm,$(FUZZ_PARITY_ENGINES)),)
-	npm --prefix hew-sandbox-vm run build
-endif
+fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(or $(findstring browser,$(FUZZ_PARITY_ENGINES)),$(findstring side,$(FUZZ_PARITY_ENGINES))),browser-compiler wasm-runtime-debug) ## Develop: compare native, WASI and browser execution
 	cargo build -p hew-parity-gen --bin parity_gen
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" $(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
 		$(FUZZ_PARITY_SOURCE) --engines $(FUZZ_PARITY_ENGINES) $(FUZZ_PARITY_ARGS)
@@ -1242,16 +1177,13 @@ endif
 # Replay compiled behaviour with the same public web package used by the editor.
 .PHONY: browser-parity browser-parity-run
 BROWSER_PARITY_PROOF ?= full
-browser-parity: hew-native wasm-runtime-debug browser-compiler $(if $(filter full,$(BROWSER_PARITY_PROOF)),sandbox-vm-deps wasm) ## Test: compare generated and existing Hew programs across engines
+browser-parity: hew-native wasm-runtime-debug browser-compiler ## Test: compare generated and existing Hew programs across engines
 	cargo build -p hew-parity-gen --bin parity_gen
 	npm --prefix hew-wasm-host ci --ignore-scripts
 	$(MAKE) browser-parity-run
 
 BROWSER_PARITY_ARGS ?=
 browser-parity-run:
-ifeq ($(BROWSER_PARITY_PROOF),full)
-	npm --prefix hew-sandbox-vm run build
-endif
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 5400 $(PYTHON) scripts/fuzz/run-parity.py \
 		--hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" --proof $(BROWSER_PARITY_PROOF) \
 		--json "$(CARGO_TARGET_ROOT)/browser-parity.json" $(if $(filter full,$(BROWSER_PARITY_PROOF)),--chromium "$(CARGO_TARGET_ROOT)/browser-parity-cases.json") $(BROWSER_PARITY_ARGS)
@@ -1515,7 +1447,7 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 
 .PHONY: nextest-archive nextest-plan-inventory test-weighted
 # The programs that the archive holds, as a nextest filterset without tests.
-NEXTEST_ARCHIVE_PROGRAMS ?= not (package(hew-wasm) - kind(lib))
+NEXTEST_ARCHIVE_PROGRAMS ?= all()
 nextest-archive:
 	@mkdir -p "$(CARGO_TARGET_ROOT)"
 	$(TEST_RUN_ENV) cargo nextest archive $(NEXTEST_BUILD_ARGS) $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_ARCHIVE_PROGRAMS)' --archive-file "$(NEXTEST_ARCHIVE)"
@@ -2427,17 +2359,6 @@ clean: ## Develop: remove generated build and test artifacts
 	rm -rf -- "$(BUILD_DIR)"
 	cargo clean
 	rm -rf -- "$(COV_DIR)" "$(CURDIR)/.tmp"
-
-
-.PHONY: sandbox-bytecode sandbox-bytecode-check
-LINT_GATES += sandbox-bytecode-check
-sandbox-bytecode: sandbox-vm-deps $(XTASK_PREREQ) ## Generate: Rust-owned sandbox instruction types and schema
-	"$(XTASK)" sandbox-bytecode --write
-	node hew-sandbox-vm/scaffolding/scripts/generate-bytecode-validator.mjs --write
-
-sandbox-bytecode-check: sandbox-vm-deps $(XTASK_PREREQ) ## Check: generated sandbox instruction types and schema
-	"$(XTASK)" sandbox-bytecode --check
-	node hew-sandbox-vm/scaffolding/scripts/generate-bytecode-validator.mjs --check
 
 .PHONY: node-protocol node-protocol-check
 node-protocol: $(XTASK_PREREQ) ## Generate: checked internal node control bindings and CDDL

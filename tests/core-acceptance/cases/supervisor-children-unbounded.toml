@@ -4,7 +4,7 @@ intent = "An unbounded set starts 1,025 initial members, retires them on group r
 source = "cases/supervisor-children-unbounded.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

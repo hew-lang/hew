@@ -3,7 +3,7 @@ id = "actor-metadata-lifetime"
 intent = "A tagged record survives stream dispatch. Return and fault restore the enclosing metadata, and only a timed request has a deadline."
 source = "cases/actor-metadata-lifetime.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 30
 
 [case.env]

@@ -303,9 +303,12 @@ visible to callers. See [`examples/distributed`](examples/distributed) for a
 runnable native cluster, the [actor guide](docs/hew-language-guide.md#actors) and
 [cluster mesh specification](docs/specs/HEW-DIST-SPEC.md).
 
-## Sandbox VM
+## In the browser
 
-The sandbox VM runs admitted Hew programs in a deterministic browser-hosted runtime with a virtual clock, seeded randomness, logical heap accounting, and page-owned streams. See the public [sandbox VM divergence catalog](docs/sandbox-vm-divergences.md) for the accepted differences from native execution and the native-only APIs rejected by the sandbox profile.
+`@hew-lang/browser-compiler` compiles Hew to WebAssembly in a web page, and
+`@hew-lang/wasm-host` runs the result there with the same runtime as native
+programs. See [how the results compare with native](docs/browser-compiler-parity.md)
+and the [services a page does not have](docs/wasm-capability-matrix.md).
 
 ## Architecture
 
@@ -348,7 +351,9 @@ source.hew → Lexer → Parser → Macro expansion → Type Checker → HIR →
 - **hew-pkg/** — Package-manager library behind the `hew` subcommands (init, add, install, publish, search)
 - **hew-lsp/** — Language server (tower-lsp)
 - **hew-observe/** — Runtime observability TUI (`hew observe`)
-- **hew-wasm/** — Analysis frontend compiled to WASM for in-browser diagnostics; browser execution uses the shared compiler and **hew-sandbox-vm/** runtime
+- **hew-wasm/** — Editor analysis compiled to WASM for in-browser diagnostics
+- **hew-browser-compiler/** — The compiler as a WASM module: source in, runnable module out
+- **hew-wasm-host/** — Runs compiled modules in browsers and Node
 
 ### Standard Library & Build Support
 
@@ -445,22 +450,17 @@ test groups as Linux CI and fails fast after the first failed command.
 
 ### Browser / Playground Validation
 
-The browser runtime provides deterministic execution within its documented
-[sandbox boundaries](docs/sandbox-vm-divergences.md). Its loader checks a
-program's declared operations before execution and reports unsupported host or
-runtime capabilities.
-
-This repo carries the browser compiler (`hew-wasm`, which provides analysis and sandbox bytecode compilation) and the TypeScript sandbox runtime ([`hew-sandbox-vm/`](hew-sandbox-vm/)). Try them in the [browser playground](https://hew.sh/playground/).
+Three packages serve web pages: `hew-wasm` (editor analysis), `hew-browser-compiler` (analysis and compilation) and `hew-wasm-host` (execution). Try them in the [browser playground](https://hew.sh/playground/).
 
 ```bash
 make baselines                  # regenerate deterministic generated metadata
 make playground-manifest-check  # cheap freshness check for manifest.json only
-make playground-check           # repo-local preflight: manifest freshness + curated analyze smoke + build hew-wasm
+make playground-check           # repo-local preflight: manifest freshness + build and test hew-wasm
 make playground-wasi-check      # focused manifest-driven WASI runtime preflight
-make sandbox-parity             # full Node VM plus Rust native/sandbox parity suite
+make browser-parity             # compare browser-compiled programs with native code
 ```
 
-Use `make playground-manifest-check` to confirm the checked-in manifest is current. Use `make playground-check` for curated `hew-wasm` analysis smoke and the browser diagnostics build. In codegen-capable environments, `make playground-wasi-check` compiles and executes every curated WASI example. `make sandbox-parity` runs the native and browser-sandbox programs side by side. For browser runtime changes, start with [`hew-sandbox-vm/`](hew-sandbox-vm/) and the [sandbox boundaries](docs/sandbox-vm-divergences.md).
+Use `make playground-manifest-check` to confirm the checked-in manifest is current. Use `make playground-check` to build and test the editor package. In codegen-capable environments, `make playground-wasi-check` compiles and executes every curated WASI example. `make browser-parity` compares generated programs, acceptance cases and examples across native code, WASI and the browser compiler.
 
 ### Development tools
 
@@ -493,9 +493,9 @@ These are needed for the indicated workflows; they are outside
 | cargo-nextest                 | `cargo install cargo-nextest --locked --version 0.9.120`                             | Rust test execution (`make test`)                                       |
 | wasmtime                      | [v47.0.2 release](https://github.com/bytecodealliance/wasmtime/releases/tag/v47.0.2) | WASI tests (`make playground-wasi-check` and WASI cases in `make test`) |
 | wasm32-wasip1 target          | `rustup target add wasm32-wasip1`                                                    | WASI runtime archives                                                   |
-| wasm32-unknown-unknown target | `rustup target add wasm32-unknown-unknown`                                           | Browser/sandbox modules                                                 |
-| wasm-pack                     | `cargo install wasm-pack --locked --version 0.13.1`                                  | Browser and sandbox bindings                                            |
-| Node.js and npm               | Node.js 24                                                                           | Browser, sandbox and grammar checks                                     |
+| wasm32-unknown-unknown target | `rustup target add wasm32-unknown-unknown`                                           | Browser modules                                                         |
+| wasm-pack                     | `cargo install wasm-pack --locked --version 0.13.1`                                  | Browser bindings                                                        |
+| Node.js and npm               | Node.js 24                                                                           | Browser and grammar checks                                              |
 | Mosquitto clients             | Platform package manager (`mosquitto-clients` on Ubuntu)                             | MQTT broker end-to-end checks                                           |
 | cargo-fuzz                    | `cargo install cargo-fuzz`                                                           | Parser fuzzing (`hew-parser/fuzz/`)                                     |
 

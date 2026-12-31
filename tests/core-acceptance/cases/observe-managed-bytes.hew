@@ -95,8 +95,8 @@ type Node {
 
 fn build_nested() -> i64 {
     var node = Node { child: Vec.new() };
-    // Each VM backing holds four eight-byte slots. Keep even that
-    // representation above the same one-megabyte threshold.
+    // A backing of four eight-byte slots each keeps the total above one
+    // megabyte.
     for _ in 0..40000 {
         var wrapper: Vec<Node> = Vec.new();
         wrapper.push(node);

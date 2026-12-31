@@ -88,10 +88,9 @@ fn ordinary_keys_and_copies_of_their_tables_spread() {
     }
 }
 
-/// The browser VM's tests expect the same slots, so that a program visits a
-/// map in the same order there.
+/// A program visits a map in the same order on every target.
 #[test]
-fn slots_match_the_browser_vm() {
+fn slots_are_fixed() {
     let slots = [0, 1, HASH_STATE, u64::MAX]
         .map(|hash| [16, 4096].map(|cap| home_slot(HASH_STATE, hash, cap)));
     assert_eq!(slots, [[0, 2793], [12, 2654], [0, 2645], [2, 3671]]);

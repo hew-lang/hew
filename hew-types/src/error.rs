@@ -1506,10 +1506,6 @@ pub enum TypeErrorKind {
     StyleSuggestion,
     /// Imported module never referenced
     UnusedImport,
-    /// `is TypeName` where the static LHS type already equals the RHS type
-    /// pattern, so the comparison is a compile-time tautology that lowers
-    /// to `true` and silently dead-codes the `else` branch.
-    RedundantIs,
     /// Code after a `return`, `break`, or `continue` is never executed
     UnreachableCode,
     /// A variable binding shadows a binding from an outer scope
@@ -2188,7 +2184,6 @@ impl TypeErrorKind {
             Self::UnusedMut => "UnusedMut",
             Self::StyleSuggestion => "StyleSuggestion",
             Self::UnusedImport => "UnusedImport",
-            Self::RedundantIs => "RedundantIs",
             Self::UnreachableCode => "UnreachableCode",
             Self::Shadowing => "Shadowing",
             Self::ForbiddenShadowing => "E_FORBIDDEN_SHADOWING",
@@ -2555,7 +2550,6 @@ impl TypeErrorKind {
             Self::UnusedMut => "Mutable `var` binding is never reassigned.",
             Self::StyleSuggestion => "Style warning suggesting a clearer idiomatic Hew construct.",
             Self::UnusedImport => "An imported module or an individual name in a selective import is unused.",
-            Self::RedundantIs => "`is` check is statically known to be tautological.",
             Self::UnreachableCode => "Code following a diverging expression or statement is unreachable.",
             Self::Shadowing => "Binding shadows an existing binding in an enclosing scope.",
             Self::ForbiddenShadowing => {
@@ -2908,7 +2902,6 @@ impl TypeErrorKind {
             Self::UnusedMut,
             Self::StyleSuggestion,
             Self::UnusedImport,
-            Self::RedundantIs,
             Self::UnreachableCode,
             Self::Shadowing,
             Self::ForbiddenShadowing,

@@ -4,7 +4,7 @@ intent = "A trait whose supertrait is `Serializable` or `Clone` accepts every ty
 source = "cases/trait-predicate-supertrait.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "plain 1 a\ntext b\nreal 2.5\n2\n"

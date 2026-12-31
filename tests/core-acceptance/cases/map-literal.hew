@@ -1,0 +1,4 @@
+fn main() {
+    let scores = {"ada": 3, "grace": 5};
+    println(scores.len());
+}

@@ -4,7 +4,7 @@ intent = "Two roles a one-for-all restart took live crash at once while the grou
 source = "cases/supervisor-group-restart-joins-two-taken-crashes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4, 8]
 
 [case.expected]

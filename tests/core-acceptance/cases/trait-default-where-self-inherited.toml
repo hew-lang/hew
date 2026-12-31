@@ -4,7 +4,7 @@ intent = "A type inherits a default that reaches a where-bounded supertrait defa
 source = "cases/trait-default-where-self-inherited.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 exit = 0

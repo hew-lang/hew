@@ -4,7 +4,7 @@ intent = "A fault in an authored Display method deep inside a recursive value st
 source = "cases/recursive-rendering-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

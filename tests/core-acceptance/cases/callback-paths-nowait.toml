@@ -4,7 +4,7 @@ intent = "A `#[nowait]` function may pass callbacks that never wait through func
 source = "cases/callback-paths-nowait.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "75\n79\n"

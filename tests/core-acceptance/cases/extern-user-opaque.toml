@@ -4,7 +4,7 @@ intent = "A user-declared `#[opaque]` handle over its own `extern \"C\"` create,
 source = "cases/extern-user-opaque.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "5\n10\n7\n17\n"

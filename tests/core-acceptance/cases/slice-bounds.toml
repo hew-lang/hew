@@ -1,0 +1,11 @@
+[[case]]
+id = "slice-bounds"
+intent = "A range slice inside a vector and an empty one at its end succeed; a slice past the end faults."
+source = "cases/slice-bounds.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "2 0 0\n"
+exit = 1

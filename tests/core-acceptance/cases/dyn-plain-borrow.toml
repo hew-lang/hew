@@ -4,7 +4,7 @@ intent = "Borrow a single-owner resource through get and iteration. Pop transfer
 source = "cases/dyn-plain-borrow.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "42\nclosed 42\n"

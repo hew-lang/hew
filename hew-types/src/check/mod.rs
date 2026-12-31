@@ -313,17 +313,6 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
             return (marker != DeclarationMarker::None).then(|| declared(Vec::new()));
         };
         let mut member_tys: Vec<Ty> = Vec::new();
-        if definition.kind == TypeDefKind::Record && definition.fields.is_empty() {
-            if let Some(signature) = self.checker.fn_sigs.get(&id.declaration()) {
-                member_tys.extend(
-                    signature
-                        .params
-                        .iter()
-                        .map(|parameter| parameter.ty.clone()),
-                );
-            }
-        }
-
         if definition.field_order.is_empty() {
             let mut names: Vec<&String> = definition.fields.keys().collect();
             names.sort();
@@ -4408,7 +4397,6 @@ impl Checker {
             type_fact_context: type_fact_context.with_defs(std::sync::Arc::clone(&defs)),
             resolved_expr_types: resolved_expr_types_typed,
             generator_views,
-            is_type_patterns: std::mem::take(&mut self.is_type_patterns),
             method_call_receiver_kinds: std::mem::take(&mut self.method_call_receiver_kinds),
             trait_qualified_calls: std::mem::take(&mut self.trait_qualified_calls),
             method_call_discharges_receiver: std::mem::take(
@@ -4681,7 +4669,6 @@ impl Checker {
         )
         .for_new_program();
         let wasm_target = self.wasm_target;
-        let sandbox_target = self.sandbox_target;
         let pointer_width = self.pointer_width;
         let repl_fragment = self.repl_fragment;
         let is_stdlib_source = self.is_stdlib_source;
@@ -4692,7 +4679,6 @@ impl Checker {
 
         *self = Self::new(module_registry);
         self.wasm_target = wasm_target;
-        self.sandbox_target = sandbox_target;
         self.pointer_width = pointer_width;
         self.repl_fragment = repl_fragment;
         self.is_stdlib_source = is_stdlib_source;

@@ -51,12 +51,11 @@ const CONSUMERS: &[Consumers] = &[
         repositories: &["hew.sh"],
     },
     Consumers {
-        prefixes: &["hew-wasm/", "hew-sandbox-vm/", "hew-wasm-host/"],
+        prefixes: &["hew-wasm/", "hew-browser-compiler/", "hew-wasm-host/"],
         what: "browser packages",
         repositories: &[
             "playground",
             "playground-client",
-            "playground-sandbox",
             "hew.run",
             "hew-studio",
             "hew.sh",

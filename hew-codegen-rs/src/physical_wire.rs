@@ -1985,6 +1985,32 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     /// A codec builds its result with the runtime's unaccounted producers, so
     /// a bounded actor charges the complete value once, here, before any use.
     /// Refusal faults the actor with `HeapExceeded` along the codec's unwind.
+    /// Take the unwind edge when `fault` is not null, and continue otherwise.
+    fn unwind_on_encode_fault(
+        &self,
+        fault: BasicValueEnum<'ctx>,
+        unwind: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let failed = self
+            .builder
+            .build_is_not_null(fault.into_pointer_value(), "wire.encode.failed")
+            .llvm_ctx("check encoder fault")?;
+        let propagate = self
+            .ctx
+            .append_basic_block(self.value, "wire.encode.propagate");
+        let complete = self
+            .ctx
+            .append_basic_block(self.value, "wire.encode.complete");
+        self.builder
+            .build_conditional_branch(failed, propagate, complete)
+            .llvm_ctx("publish only complete documents")?;
+        self.builder.position_at_end(propagate);
+        self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
+        self.emit_edge(unwind)?;
+        self.builder.position_at_end(complete);
+        Ok(())
+    }
+
     fn publish_codec_result(&self, result: StorageId, unwind: &PhysicalEdge) -> CodegenResult<()> {
         if self
             .module
@@ -2081,31 +2107,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     pointer.into(),
                     &[sink, json.into()],
                 )?;
-                let failed = self
-                    .builder
-                    .build_is_not_null(fault.into_pointer_value(), "wire.encode.failed")
-                    .llvm_ctx("check encoder fault")?;
-                let propagate = self
-                    .ctx
-                    .append_basic_block(self.value, "wire.encode.propagate");
-                let finish = self
-                    .ctx
-                    .append_basic_block(self.value, "wire.encode.finish");
-                self.builder
-                    .build_conditional_branch(failed, propagate, finish)
-                    .llvm_ctx("publish only complete documents")?;
-                self.builder.position_at_end(propagate);
-                self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
-                self.emit_edge(unwind)?;
-                self.builder.position_at_end(finish);
+                self.unwind_on_encode_fault(fault, unwind)?;
             }
             if !codec.format.is_text() {
-                runtime(
+                let fault = runtime_value(
                     &values,
                     "hew_ser_finish_bytes",
-                    None,
+                    pointer.into(),
                     &[sink, self.slots[result.0 as usize].into()],
                 )?;
+                self.unwind_on_encode_fault(fault, unwind)?;
             } else {
                 let text = runtime_value(
                     &values,

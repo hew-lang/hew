@@ -1,4 +1,4 @@
-//! Pure UTC calendar operations shared by native and sandbox bindings.
+//! Pure UTC calendar operations.
 
 use time::error::TryFromParsed;
 use time::format_description::{parse_strftime_borrowed, BorrowedFormatItem};

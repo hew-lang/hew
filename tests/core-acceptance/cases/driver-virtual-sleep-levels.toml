@@ -4,7 +4,7 @@ intent = "On the deterministic driver, two sleeps whose timers lie in different 
 source = "cases/driver-virtual-sleep-levels.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

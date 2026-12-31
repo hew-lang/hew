@@ -1,0 +1,11 @@
+[[case]]
+id = "struct-destructure-let"
+intent = "A let destructures a record."
+source = "cases/struct-destructure-let.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "a: 8\nb: 13\n"
+exit = 0

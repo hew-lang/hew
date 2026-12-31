@@ -129,15 +129,127 @@ pub fn compiler_supports(range: &str) -> Result<bool, semver::Error> {
     Ok(compiler_requirement_matches(&range, compiler))
 }
 
-fn compiler_requirement_matches(range: &semver::VersionReq, mut compiler: semver::Version) -> bool {
+/// Whether `range` ends before this compiler, so that the package was made for
+/// an earlier Hew. A range that does not parse says nothing.
+///
+/// # Panics
+///
+/// Never: [`COMPILER_VERSION`] is the workspace's semver version.
+#[must_use]
+pub fn compiler_is_past(range: &str) -> bool {
+    let compiler =
+        semver::Version::parse(COMPILER_VERSION).expect("the workspace version is semver");
+    semver::VersionReq::parse(range).is_ok_and(|range| compiler_exceeds(&range, compiler))
+}
+
+/// The release series, such as `0.15`, that a package with this `range` was
+/// made for, when it is an earlier one than this compiler's.
+///
+/// # Panics
+///
+/// Never: [`COMPILER_VERSION`] is the workspace's semver version.
+#[must_use]
+pub fn earlier_series(range: &str) -> Option<String> {
+    let compiler =
+        semver::Version::parse(COMPILER_VERSION).expect("the workspace version is semver");
+    series_before(&semver::VersionReq::parse(range).ok()?, &compiler)
+}
+
+fn series_before(range: &semver::VersionReq, compiler: &semver::Version) -> Option<String> {
+    // Before 1.0 each minor release is a series of its own.
+    let series = |major: u64, minor: u64| (major, if major == 0 { minor } else { 0 });
+    let made_for = range
+        .comparators
+        .iter()
+        .filter(|bound| !matches!(bound.op, semver::Op::Less | semver::Op::LessEq))
+        .map(|bound| series(bound.major, bound.minor.unwrap_or(0)))
+        .max()?;
+    (made_for < series(compiler.major, compiler.minor)).then(|| match made_for {
+        (0, minor) => format!("0.{minor}"),
+        (major, _) => major.to_string(),
+    })
+}
+
+fn compiler_requirement_matches(range: &semver::VersionReq, compiler: semver::Version) -> bool {
+    range.matches(&compared_compiler(range, compiler))
+}
+
+fn compared_compiler(range: &semver::VersionReq, mut compiler: semver::Version) -> semver::Version {
     if range.comparators.iter().all(|bound| bound.pre.is_empty()) {
         compiler.pre = semver::Prerelease::EMPTY;
     }
-    range.matches(&compiler)
+    compiler
+}
+
+fn compiler_exceeds(range: &semver::VersionReq, compiler: semver::Version) -> bool {
+    let compiler = compared_compiler(range, compiler);
+    range.comparators.iter().any(|bound| {
+        let start = semver::Version {
+            major: bound.major,
+            minor: bound.minor.unwrap_or(0),
+            patch: bound.patch.unwrap_or(0),
+            pre: bound.pre.clone(),
+            build: semver::BuildMetadata::EMPTY,
+        };
+        // Every bound but `>` and `>=` ends somewhere, and a compiler that
+        // misses it lies on the far side unless it comes before the start.
+        !matches!(bound.op, semver::Op::Greater | semver::Op::GreaterEq)
+            && !bound.matches(&compiler)
+            && compiler >= start
+    })
 }
 
 #[cfg(test)]
 mod compiler_range_tests {
+    #[test]
+    fn a_range_that_ends_before_the_compiler_is_past() {
+        for (requirement, compiler, past) in [
+            (">=0.15.0, <0.16.0", "0.16.0", true),
+            (">=0.15.0, <0.16.0", "0.16.0-rc1", true),
+            (">=0.15.0, <0.16.0", "0.15.3", false),
+            (">=0.15.0, <0.16.0", "0.14.0", false),
+            ("^0.15", "0.16.0", true),
+            ("^0.15", "0.14.0", false),
+            ("=0.15.0", "0.15.1", true),
+            ("~0.15.1", "0.15.0", false),
+            ("<=0.15", "0.15.9", false),
+            ("<=0.15", "0.16.0", true),
+            (">=0.17.0", "0.16.0", false),
+            ("*", "0.16.0", false),
+        ] {
+            let requirement = semver::VersionReq::parse(requirement).unwrap();
+            let compiler = semver::Version::parse(compiler).unwrap();
+            assert_eq!(
+                super::compiler_exceeds(&requirement, compiler.clone()),
+                past,
+                "`{requirement}` with {compiler}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_package_belongs_to_the_series_of_its_lowest_version() {
+        for (requirement, compiler, series) in [
+            (">=0.15.0", "0.16.0-rc1", Some("0.15")),
+            (">=0.15.2, <0.17.0", "0.16.0", Some("0.15")),
+            ("^0.16", "0.16.3", None),
+            (">=0.17.0", "0.16.0", None),
+            ("<0.17.0", "0.16.0", None),
+            ("*", "0.16.0", None),
+            (">=0.18.0", "1.0.0", Some("0.18")),
+            (">=1.0.0", "1.4.0", None),
+            (">=1.2.0", "2.0.0", Some("1")),
+        ] {
+            let requirement = semver::VersionReq::parse(requirement).unwrap();
+            let compiler = semver::Version::parse(compiler).unwrap();
+            assert_eq!(
+                super::series_before(&requirement, &compiler).as_deref(),
+                series,
+                "`{requirement}` with {compiler}"
+            );
+        }
+    }
+
     #[test]
     fn feature_ranges_and_explicit_prerelease_bounds() {
         for (requirement, compiler, admitted) in [

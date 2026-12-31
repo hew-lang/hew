@@ -1,5 +1,5 @@
 //! Structure-aware generator of small, valid, terminating Hew programs for the
-//! native-versus-sandbox differential oracle (`scripts/fuzz/run-parity.py`).
+//! native-versus-WebAssembly differential oracle (`scripts/fuzz/run-parity.py`).
 //!
 //! A program is a list of independent cases, each a function `case_N` called
 //! from `main` in order. Every case carries a model of its standard output, so

@@ -18,7 +18,7 @@ pub struct SemWirePlans {
 }
 
 impl SemWirePlans {
-    /// Project the checked codec walk into the shared generator and VM vocabulary.
+    /// Project the checked codec walk into the shared generator vocabulary.
     ///
     /// # Errors
     /// Refuses missing child plans, unsupported scalars or oversized arrays.

@@ -4,7 +4,7 @@ intent = "A type parameter bounded by `Send` can be captured by a lambda actor a
 source = "cases/lambda-actor-send-bound.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "4\n4\nmade\nkeeper 1\nkeeper 2\nheld 2\nforwarded\ncaptured 1\ncaptured 1\ndelivered\ndelivered\nechoed\ncrate 7\n"

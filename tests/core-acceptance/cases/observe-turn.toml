@@ -4,7 +4,7 @@ intent = "Only an actor turn refuses its own attribution barrier, including afte
 source = "cases/observe-turn.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "Scope cancellation releases the only waiter charge before the next sel
 source = "cases/mailbox-cancel.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 deterministic = "schedule=fifo"
 

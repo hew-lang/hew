@@ -1,0 +1,5 @@
+fn main() {
+    defer println("third: cleanup done");
+    defer println("second: closing resources");
+    println("first: doing work");
+}

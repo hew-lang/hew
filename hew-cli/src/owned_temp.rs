@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 static OWNED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-fn owned() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+pub(crate) fn owned() -> MutexGuard<'static, BTreeSet<PathBuf>> {
     OWNED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

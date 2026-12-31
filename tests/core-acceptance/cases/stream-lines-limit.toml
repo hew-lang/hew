@@ -4,9 +4,8 @@ intent = "Line framing caps oversized input without leaking a CRLF delimiter or 
 source = "cases/stream-lines-limit.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 # Frame the full one-MiB inputs across all chunk boundaries.
-vm_step_budget = 210_000_000
 
 [case.expected]
 stdout = "bounded line pieces\n"

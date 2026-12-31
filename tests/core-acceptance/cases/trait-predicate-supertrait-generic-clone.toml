@@ -4,7 +4,7 @@ intent = "A generic impl of a trait with a `Clone` supertrait is accepted when t
 source = "cases/trait-predicate-supertrait-generic-clone.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "cloning\nq\nr\n7\n"

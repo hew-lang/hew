@@ -4,7 +4,7 @@ intent = "A periodic tick due when the last ordinary turn finishes cannot start 
 source = "cases/program-end-periodic-unclaimed-tick.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

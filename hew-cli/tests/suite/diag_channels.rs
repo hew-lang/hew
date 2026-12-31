@@ -85,7 +85,7 @@ fn user_channel_exits_1_with_no_prefix_and_json_channel_user() {
     );
 }
 
-// ── 5-surface parity helpers (CLI text, CLI JSON, LSP, WASM/sandbox, Live) ──
+// ── 5-surface parity helpers (CLI text, CLI JSON, LSP, WASM, Live) ──
 
 struct LspGuard {
     child: Child,
@@ -238,8 +238,8 @@ fn wasm_phase_for_stage(stage: &str) -> &'static str {
 }
 
 /// Assert identical `(code, channel, stage, byte span)` across all five
-/// surfaces: CLI text, CLI `--format=json`, LSP (`hew lsp`), WASM playground +
-/// WASM sandbox, and `LiveFrontend`.
+/// surfaces: CLI text, CLI `--format=json`, LSP (`hew lsp`), the WASM
+/// playground and `LiveFrontend`.
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -366,7 +366,7 @@ fn assert_five_surface_parity(
         "{fixture_name}: LSP message must carry help {expected_help:?}; got {lsp_message:?}"
     );
 
-    // 4. WASM playground (`hew_wasm::analyze`) & WASM sandbox (`compile_to_sandbox_bytecode`)
+    // 4. WASM playground (`hew_wasm::analyze`)
     let expected_phase = wasm_phase_for_stage(expected_stage);
     let pg_raw = hew_wasm::analyze(source).expect("hew_wasm::analyze");
     let pg_json: Value = serde_json::from_str(&pg_raw).expect("parse analyze JSON");
@@ -389,34 +389,6 @@ fn assert_five_surface_parity(
     assert!(
         carries_help(&pg_diag["suggestions"]),
         "{fixture_name}: WASM playground must carry help {expected_help:?}; got {pg_diag}"
-    );
-
-    let sb = hew_wasm::sandbox::compile_to_sandbox_bytecode(source, None)
-        .expect("sandbox compile should return diagnostics rather than error");
-    assert!(sb.bytecode.is_none(), "{fixture_name}: sandbox must refuse");
-    let sb_diag = sb
-        .diagnostics
-        .iter()
-        .find(|d| d.kind == expected_code)
-        .unwrap_or_else(|| {
-            panic!(
-                "{fixture_name}: WASM sandbox missing `{expected_code}`: {:?}",
-                sb.diagnostics
-            )
-        });
-    assert_eq!(sb_diag.channel, expected_channel, "{fixture_name}");
-    assert_eq!(sb_diag.phase, expected_phase, "{fixture_name}");
-    assert_eq!(
-        sb_diag.start_offset..sb_diag.end_offset,
-        expected_span,
-        "{fixture_name}: WASM sandbox span disagrees with CLI span"
-    );
-    assert!(
-        expected_help
-            .iter()
-            .all(|line| sb_diag.suggestions.iter().any(|help| help == line)),
-        "{fixture_name}: WASM sandbox must carry help {expected_help:?}; got {:?}",
-        sb_diag.suggestions
     );
 
     // 5. Live frontend (`hew_compile::live::frontend::LiveFrontend`)

@@ -4,7 +4,7 @@ intent = "Keep queued messages through a capacity decrease, refuse at zero waite
 source = "cases/mailbox-resize.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 deterministic = "schedule=fifo"
 

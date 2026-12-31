@@ -4,7 +4,7 @@ intent = "Inline Vec uniqueness checks preserve copy-on-write across aliases cre
 source = "cases/vec-cow-and-aliasing.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "vec cow and aliasing passed\n"

@@ -2,7 +2,7 @@
 id = "xml-independent-child"
 intent = "A malformed document reports its parse error. A later valid document yields independently owned children that retain text, attributes and escaping after both parents close."
 source = "cases/xml-independent-child.hew"
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

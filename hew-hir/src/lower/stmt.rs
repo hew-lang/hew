@@ -231,15 +231,14 @@ impl LowerCtx<'_> {
             }
 
             // `let Point { x, y } = value;` or `let { x, y } = value;`
-            let source_fields_opt = match &pattern.0 {
-                Pattern::RecordShorthand { fields, .. }
-                | Pattern::NominalPath {
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-                    ..
-                } => Some(fields),
+            // or `let Span(a, b) = value;`
+            let source_fields = match &pattern.0 {
+                Pattern::RecordShorthand { .. } | Pattern::NominalPath { .. } => {
+                    pattern.0.record_fields()
+                }
                 _ => None,
             };
-            if let Some(source_fields) = source_fields_opt {
+            if let Some(source_fields) = source_fields {
                 let key = self.mk_key(&pattern.1);
                 let Some(plan) = self.pattern_plans.get(&key).cloned() else {
                     let _ = self.lower_expr(value_expr, IntentKind::Consume);

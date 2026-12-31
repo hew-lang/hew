@@ -4,7 +4,7 @@ intent = "Across repeated transient slot reuse, a retired handle answers Dead an
 source = "../vertical-slice/accept/supervisor_children_stale_handle.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

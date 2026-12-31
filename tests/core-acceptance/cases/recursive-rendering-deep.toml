@@ -4,8 +4,7 @@ intent = "Rendering values nested up to 150,000 deep through vectors, maps and i
 source = "cases/recursive-rendering-deep.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 120
-engines = ["threads", "wasi", "vm"]
-vm_step_budget = 1_000_000_000
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

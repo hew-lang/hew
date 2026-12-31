@@ -451,10 +451,7 @@ fn main() {
     }
 
     #[test]
-    fn tuple_record_dot_zero_access_rejected() {
-        // `.0` index-style access on a tuple record must be rejected (A-D2).
-        // Fields map is empty; `check_field_access` will report an undefined-field
-        // error for the synthesized field name `"0"`.
+    fn an_unnamed_field_is_read_by_position() {
         let output = check_source(
             r"
             type UserId(i64);
@@ -463,12 +460,7 @@ fn main() {
             }
             ",
         );
-        let has_error = !output.errors.is_empty();
-        assert!(
-            has_error,
-            "`.0` access on a tuple record must produce an error; got: {:#?}",
-            output.errors
-        );
+        assert!(output.errors.is_empty(), "{:#?}", output.errors);
     }
 }
 

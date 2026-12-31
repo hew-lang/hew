@@ -4,7 +4,7 @@ intent = "A child of a nested supervisor whose restart budget is spent reads as 
 source = "cases/supervisor-nested-spent-budget-before-adoption.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

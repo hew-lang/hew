@@ -4,7 +4,7 @@ intent = "A trait default holding a lambda actor, inherited by a generic impl an
 source = "cases/lambda-actor-trait-default-generic.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "4\n5\n300\n200\n5\n6\n301\n201\n"

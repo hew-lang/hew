@@ -4,7 +4,7 @@ intent = "A wall clock past the epoch returns a normalized timestamp that round-
 source = "cases/timestamp-clock.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "timestamp clock ok\n"

@@ -1,0 +1,11 @@
+[[case]]
+id = "bitwise-binary-operators"
+intent = "The bitwise binary operators and shifts on i64 give their two's-complement results, including the sign bit."
+source = "cases/bitwise-binary-operators.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "and: 8\nor: 14\nxor: 6\nshl: 32\nshr: -4\nsign: -9223372036854775808\n"
+exit = 0

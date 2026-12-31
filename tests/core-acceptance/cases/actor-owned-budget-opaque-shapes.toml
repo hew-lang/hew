@@ -3,7 +3,7 @@ id = "actor-owned-budget-opaque-shapes"
 intent = "An 8 KiB bounded actor holds a generic opaque handle over a scalar and a closure capturing a stream pair, and makes and takes apart stream pairs in its handler, alike on every engine."
 source = "cases/actor-owned-budget-opaque-shapes.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 60
 
 [case.env]

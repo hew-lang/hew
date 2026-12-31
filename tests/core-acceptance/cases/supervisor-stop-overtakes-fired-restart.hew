@@ -10,7 +10,7 @@ import std.restart;
 // pass while that restart runs. Nothing a program sees marks the delay
 // between its arming and its firing, so on worker threads the order would
 // rest on a wall-clock margin. The case runs only on virtual time: the
-// driver, WASI and the sandbox VM, with an exact clock on the driver's seeded
+// driver and WASI, with an exact clock on the driver's seeded
 // schedules. There the clock moves only by compute, so a 500 ms delay cannot
 // pass before the restart begins, and the 1 s wait in `init` outlasts it.
 // `a_stop_overtakes_a_fired_restart_in_the_mailbox` and

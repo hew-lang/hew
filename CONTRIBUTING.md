@@ -61,9 +61,10 @@ All code should pass the project's formatters (`rustfmt`, `clang-format`,
 linked worktrees share that configuration. Do not install replacement hooks or
 set a repository-local `core.hooksPath`. Project formatting behaviour belongs
 in the existing formatting scripts. The pre-commit hook uses only the prettier
-version that `hew-sandbox-vm/package.json` pins (`make sandbox-vm-deps` installs
-it) and the clang-format of the LLVM release in `llvm-version.env`. Without
-them it says so and leaves the files as they are.
+version that `hew-wasm-host/package.json` pins
+(`npm --prefix hew-wasm-host ci --ignore-scripts` installs it) and the
+clang-format of the LLVM release in `llvm-version.env`. Without them it says so
+and leaves the files as they are.
 
 #### Pre-push gate
 

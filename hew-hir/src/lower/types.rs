@@ -170,49 +170,28 @@ impl LowerCtx<'_> {
     ) -> Option<HirRecordDecl> {
         let definition = self.checked_member_definition(declaration, &span)?;
         let type_params = definition.type_params.clone();
-        let (fields, positional_field_tys) = match &decl.kind {
-            RecordKind::Named(record_fields) => (
-                record_fields
-                    .iter()
-                    .map(|field| HirField {
-                        name: field.name.to_string(),
-                        ty: self.checked_field_ty(
-                            &definition,
-                            field.name.name.as_str(),
-                            &field.span,
-                        ),
-                        default: None,
-                        is_mutable: false,
-                        deferred: false,
-                        span: field.span.clone(),
-                    })
-                    .collect(),
-                Vec::new(),
-            ),
-            RecordKind::Tuple(_) => {
-                let Some(signature) = self.fn_sigs.get(&declaration).cloned() else {
-                    self.diagnostics.push(HirDiagnostic::new(
-                        HirDiagnosticKind::CheckerBoundaryViolation {
-                            name: self.defs.path(declaration).to_string(),
-                            reason: "missing checked positional constructor signature".to_string(),
-                        },
-                        span.clone(),
-                        "tuple record reached HIR without positional member facts",
-                    ));
-                    return None;
-                };
-                (
-                    Vec::new(),
-                    signature
-                        .params
-                        .iter()
-                        .map(|parameter| {
-                            self.checked_member_ty(&parameter.ty, &definition.type_params, &span)
-                        })
-                        .collect(),
-                )
-            }
+        let named: Vec<(String, std::ops::Range<usize>)> = match &decl.kind {
+            RecordKind::Named(fields) => fields
+                .iter()
+                .map(|field| (field.name.to_string(), field.span.clone()))
+                .collect(),
+            RecordKind::Tuple(types) => types
+                .iter()
+                .enumerate()
+                .map(|(index, ty)| (index.to_string(), ty.1.clone()))
+                .collect(),
         };
+        let fields = named
+            .into_iter()
+            .map(|(name, span)| HirField {
+                ty: self.checked_field_ty(&definition, &name, &span),
+                name,
+                default: None,
+                is_mutable: false,
+                deferred: false,
+                span,
+            })
+            .collect();
 
         // Reuse the stable ItemId pre-allocated during the record/
         // type-decl pre-pass. Falling back to a fresh id keeps
@@ -233,7 +212,6 @@ impl LowerCtx<'_> {
             // Imported emission stamps the declaration's source module.
             defining_module: None,
             type_params,
-            positional_field_tys,
             fields,
             span,
         })

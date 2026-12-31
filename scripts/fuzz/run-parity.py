@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Differential execution of generated Hew programs on native and sandbox targets.
+"""Differential execution of Hew programs on native and WebAssembly targets.
 
 Each program is compiled and run natively (O0 and O2), as a WASI module under
-wasmtime, through the browser compiler and host, and as a sandbox VM package.
+wasmtime, and through the browser compiler and host.
 Stdout, exit status and the failure category must agree across every engine
 and with the generator's model of the program when it has one.
 A generated program must compile and run. In the existing suites, report
@@ -41,7 +41,6 @@ import acceptance_programs  # noqa: E402  (a sibling of this script)
 
 ROOT = Path(__file__).resolve().parents[2]
 NODE_HOSTS = {
-    "vm": Path(__file__).with_name("parity-vm-host.mjs"),
     "browser": Path(__file__).with_name("parity-browser-host.mjs"),
     "side": Path(__file__).with_name("parity-browser-host.mjs"),
 }
@@ -63,7 +62,6 @@ class Outcome:
     exit_code: Optional[int] = None
     stderr: str = ""
     detail: str = ""
-    sites: list = field(default_factory=list)
     # A cut races the worker threads, so the report can name either state.
     report_races: bool = False
 
@@ -281,36 +279,13 @@ class NodeHost:
                 "compile-reject",
                 detail=json.dumps(reply["diagnostics"]),
             )
-        status = reply["status"]
-        stdout, stderr = reply["stdout"], reply["stderr"]
-        # The parity runner's contract: a run without an exit code fails with 1.
-        code = 1 if reply["exit_code"] is None else reply["exit_code"]
-        detail = _clip(
-            json.dumps({"status": status, "failures": reply.get("failures")})
-        )
-        if status in ("sandbox_rejected", "compile_error") or reply.get("rejections"):
-            return Outcome(
-                self.engine,
-                "compile-reject",
-                stdout,
-                code,
-                stderr,
-                _clip(json.dumps(reply.get("rejections"))),
-            )
-        if status == "budget_exhausted":
-            return Outcome(
-                self.engine, "timeout", stdout, None, stderr, "step budget exhausted"
-            )
-        if status in ("runtime_failure",) and not failure_kinds(stderr):
-            return Outcome(self.engine, "host-error", stdout, code, stderr, detail)
+        stdout, stderr, code = reply["stdout"], reply["stderr"], reply["exit_code"]
         return Outcome(
             self.engine,
             "ok" if code == 0 else "trap",
             stdout,
             code,
             stderr,
-            detail if code else "",
-            reply.get("sites", []),
         )
 
 
@@ -527,35 +502,18 @@ def compare(result: Result) -> None:
         if outcome.key()[:fixed] != reference.key()[:fixed]:
             result.mismatch = f"{outcome.engine} differs from {reference.engine}"
             return
-    located = [o for o in result.outcomes if o.engine != "vm"]
-    if located:
-        entries = acceptance_programs.OVERFLOW_REPORTS.get(result.name)
-        if entries:
-            for outcome in located:
-                if outcome.stderr not in entries:
-                    result.mismatch = (
-                        f"{outcome.engine} did not report a recursive entry"
-                    )
-                    return
-        sites = [m[2:] for m in _FAILURE_RE.findall(located[0].stderr)]
-        for outcome in located[1:]:
-            if (
-                not entries
-                and [m[2:] for m in _FAILURE_RE.findall(outcome.stderr)] != sites
-            ):
-                result.mismatch = f"{outcome.engine} differs from {located[0].engine} on failure position"
-                return
-        # A single VM document has a fixed name. The callback supplies
-        # actor and cleanup sites in the order they reached stderr.
+    entries = acceptance_programs.OVERFLOW_REPORTS.get(result.name)
+    if entries:
         for outcome in result.outcomes:
-            if outcome.engine == "vm":
-                positions = [
-                    (str(p["line"]), str(p["column"])) if p else ("", "")
-                    for p in outcome.sites
-                ]
-                if positions != [s[1:] for s in sites]:
-                    result.mismatch = "VM failure positions differ"
-                    return
+            if outcome.stderr not in entries:
+                result.mismatch = f"{outcome.engine} did not report a recursive entry"
+                return
+    else:
+        sites = [m[2:] for m in _FAILURE_RE.findall(reference.stderr)]
+        for outcome in result.outcomes[1:]:
+            if [m[2:] for m in _FAILURE_RE.findall(outcome.stderr)] != sites:
+                result.mismatch = f"{outcome.engine} differs from {reference.engine} on failure position"
+                return
     expected = result.expected
     if expected is not None:
         kinds = failure_kinds(reference.stderr)
@@ -658,8 +616,6 @@ def evaluate(case, compiler, wasmtime, engines, hosts, work, timeout, cap):
                 )
                 if outcome.kind in ("compile-reject", "compile-ice"):
                     failure = outcome
-            elif engine == "vm":
-                outcome = hosts[engine].run({"source": files[entry]})
             else:
                 outcome = run_binary(engine, artifact, case, args, env, wasmtime, cap)
             # The manifest states a report wherever the schedule fixes it.
@@ -762,13 +718,13 @@ def main() -> int:
     default = (
         "side,browser,native-O0,native-O2"
         if suite
-        else "native-O0,native-O2,wasi,vm,browser"
+        else "native-O0,native-O2,wasi,browser"
     )
     engines = (args.engines or default).split(",")
     shard, partitions = map(int, args.partition.split("/"))
     if not 0 <= shard < partitions:
         parser.error("expected a partition K/N with 0 <= K < N")
-    if suite and set(engines) & {"vm", "wasi"}:
+    if suite and "wasi" in engines:
         parser.error(
             "acceptance and additional suites use side, browser and native engines"
         )
@@ -779,10 +735,10 @@ def main() -> int:
     if args.proof == "quick":
         engines = ["native-O2", "side", "browser"]
     if args.proof == "full":
-        engines = ["native-O0", "native-O2", "side", "browser", "wasi", "vm"]
+        engines = ["native-O0", "native-O2", "side", "browser", "wasi"]
     if not engines or set(engines) - {"native-O0", "native-O2", "wasi", *NODE_HOSTS}:
         parser.error(
-            f"expected native-O0, native-O2, wasi, side, vm or browser, got {args.engines!r}"
+            f"expected native-O0, native-O2, wasi, side or browser, got {args.engines!r}"
         )
     wasmtime = None
     if "wasi" in engines:

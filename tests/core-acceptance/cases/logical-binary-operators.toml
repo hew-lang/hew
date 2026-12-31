@@ -1,0 +1,11 @@
+[[case]]
+id = "logical-binary-operators"
+intent = "Logical and/or skip the right operand when the left one decides."
+source = "cases/logical-binary-operators.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "and_safe: false\nor_safe: true\nand_true: true\nor_false: false\n"
+exit = 0

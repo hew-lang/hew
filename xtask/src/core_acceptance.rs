@@ -66,16 +66,10 @@ struct Case {
     /// under `[case.env]` as written. Present, the runner owns the scheduler
     /// environment: `threads` runs once per entry of `workers` and `driver`
     /// runs under `deterministic`, so `HEW_WORKERS` and `HEW_DETERMINISTIC`
-    /// are refused in `[case.env]`. `wasi` and `vm` name the sandbox engines
-    /// whose tests (`hew-cli/tests/wasi_run_e2e.rs`,
-    /// `hew-wasm/tests/sandbox_parity.rs`) select the same case.
+    /// are refused in `[case.env]`. `hew-cli/tests/wasi_run_e2e.rs` selects
+    /// the `wasi` cases.
     #[serde(default)]
     engines: Vec<Engine>,
-    /// A test-only instruction ceiling, independent of driver scheduling.
-    vm_step_budget: Option<std::num::NonZeroU32>,
-    /// Request live host services for a non-replayable VM run.
-    #[serde(default)]
-    vm_live: bool,
     /// Worker counts the `threads` engine runs; none means the default.
     #[serde(default)]
     workers: Vec<u32>,
@@ -94,7 +88,6 @@ enum Engine {
     Threads,
     Driver,
     Wasi,
-    Vm,
 }
 
 const WORKERS_VARIABLE: &str = "HEW_WORKERS";
@@ -1256,16 +1249,6 @@ fn validate_case(case: &Case, root: &Path) -> Result<()> {
 fn validate_engines(case: &Case) -> Result<()> {
     let id = &case.id;
     let reports_expected = case.expected.reports.is_some();
-    if case.vm_live
-        && (!case.engines.contains(&Engine::Vm) || case.engines.contains(&Engine::Driver))
-    {
-        return Err(format!("{id} requires vm without driver for vm_live"));
-    }
-    if case.vm_step_budget.is_some() && !case.engines.contains(&Engine::Vm) {
-        return Err(format!(
-            "{id} declares vm_step_budget without the vm engine"
-        ));
-    }
     if case.engines.is_empty() {
         if !case.workers.is_empty() || case.deterministic.is_some() || reports_expected {
             return Err(format!(
@@ -3019,7 +3002,7 @@ exit 1
     #[test]
     fn repeating_keeps_the_rows_no_seed_can_stand_in_for() {
         let mut case = manifest().cases.remove(0);
-        case.engines = vec![Engine::Threads, Engine::Vm];
+        case.engines = vec![Engine::Threads];
         case.workers = vec![1, 4];
         assert_eq!(case.plans(Some(1), false).len(), 2);
         assert!(case.plans(Some(1), false).iter().all(|plan| {
@@ -3386,8 +3369,6 @@ exit 1
             env: BTreeMap::new(),
             argv: Vec::new(),
             engines: Vec::new(),
-            vm_step_budget: None,
-            vm_live: false,
             workers: Vec::new(),
             deterministic: None,
             expected: ExpectedOutcome {
@@ -4065,7 +4046,7 @@ exit 1
     #[test]
     fn engines_expand_to_one_row_per_worker_count_and_one_driver_row() {
         let case = engine_case(&format!(
-            "engines = [\"driver\", \"threads\", \"wasi\", \"vm\"]\nworkers = [1, 2]\n\
+            "engines = [\"driver\", \"threads\", \"wasi\"]\nworkers = [1, 2]\n\
              deterministic = \"schedule=random,seed=1\"\n{}",
             run_expectation()
         ));
@@ -4102,14 +4083,6 @@ exit 1
     fn engines_refuse_what_the_runner_owns_or_cannot_run() {
         for (extra, refusal) in [
             (
-                "engines = [\"threads\", \"vm\", \"driver\"]\nvm_live = true\n",
-                "requires vm without driver for vm_live",
-            ),
-            (
-                "engines = [\"threads\"]\nvm_step_budget = 64\n",
-                "vm_step_budget without the vm engine",
-            ),
-            (
                 "engines = [\"threads\"]\n[case.env]\nHEW_WORKERS = \"1\"\n",
                 "HEW_WORKERS",
             ),
@@ -4125,7 +4098,7 @@ exit 1
                 "engines = [\"threads\"]\ndeterministic = \"x\"\n",
                 "deterministic without the driver",
             ),
-            ("engines = [\"wasi\", \"vm\"]\n", "threads or the driver"),
+            ("engines = [\"wasi\"]\n", "threads or the driver"),
             ("engines = [\"threads\", \"threads\"]\n", "twice"),
             (
                 "engines = [\"threads\"]\nworkers = [2, 2]\n",

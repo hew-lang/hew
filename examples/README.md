@@ -83,7 +83,7 @@ The learning paths here are mostly language-focused. When you want shipped libra
 
 - [Algorithms](algos/) and [data structures](datastruct/) include runnable implementations with boundary cases. Each program has a sibling `.expected` file showing its output.
 - [Playground](playground/) holds the [catalogue](playground/manifest.json) behind the browser examples. Its entries identify the available execution targets.
-- [Sandbox execution cases](sandbox-graduation/) and [historical examples](v05/surfaces/) preserve particular behaviours. Their names sometimes describe an earlier implementation.
+- [Historical examples](v05/surfaces/) preserve particular behaviours. Their names sometimes describe an earlier implementation.
 - [Networking](net/) includes a [local HTTP service](net/http_await_service.hew) and a [TLS client](net/tls_client.hew) that requires internet access.
 
 ### Expected Output
@@ -109,8 +109,8 @@ runner:
 
 Run one pair with
 `make core-acceptance CORE_ACCEPTANCE_ARGS='--case example-ux-01_hello'`.
-The curated [playground](playground/) entries also run in the sandbox VM under
-`make sandbox-parity`, which compares their output with the same files. To add
+The curated [playground](playground/) entries also run under WASI with
+`make playground-wasi-check`, which compares their output with the same files. To add
 a pair, copy an `example-*.toml` case, point its `source` and `stdout_file` at
 the new files and name it after its `id`.
 

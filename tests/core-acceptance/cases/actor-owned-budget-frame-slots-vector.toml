@@ -4,7 +4,7 @@ intent = "A handler taking a Vec<i64> parameter runs at the same max_heap edge o
 source = "cases/actor-owned-budget-frame-slots-vector.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [2]
 
 [case.expected]

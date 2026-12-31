@@ -15,7 +15,6 @@ files:
   - "hew-mir/src/**"
   - "hew-analysis/src/**"
   - "hew-lsp/src/**"
-  - "hew-wasm/src/sandbox/**"
   - "hew-compile/src/**"
 ignores:
   - "**/tests/**"

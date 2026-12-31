@@ -1,7 +1,7 @@
 [
   {
     "id": "task-select-handles",
-    "source": "examples/sandbox-graduation/task_select.hew",
+    "source": "tests/core-acceptance/cases/task-select-handles.hew",
     "timeout_seconds": 15,
     "expected": {
       "stdout": "7\ncreated\n7\n7\nbackground\njoined\n11\nordinary error\n",

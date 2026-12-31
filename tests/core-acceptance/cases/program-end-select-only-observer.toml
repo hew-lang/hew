@@ -4,7 +4,7 @@ intent = "An actor selecting solely on Close permits the program to finish."
 source = "cases/program-end-select-only-observer.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

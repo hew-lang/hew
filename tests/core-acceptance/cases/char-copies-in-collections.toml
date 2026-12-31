@@ -4,7 +4,7 @@ intent = "A character from any source, copied between collection elements, recor
 source = "cases/char-copies-in-collections.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """é é

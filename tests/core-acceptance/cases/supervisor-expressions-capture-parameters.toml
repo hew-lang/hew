@@ -4,7 +4,7 @@ intent = "Closures in child arguments, backoff policies, stop bounds and initial
 source = "cases/supervisor-expressions-capture-parameters.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "x-x-w\nx-x-w stop\nx-x-w\nmember stop\nx-x-w stop\nstore stopped\n"

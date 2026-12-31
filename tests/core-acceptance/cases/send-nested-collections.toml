@@ -4,7 +4,7 @@ intent = "A value nested 40,000 levels deep through vectors, maps and tuples is 
 source = "cases/send-nested-collections.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

@@ -4,7 +4,7 @@ intent = "A trait method may share the name of a built-in type's own method. The
 source = "cases/trait-method-beside-builtin.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "6\n13\n43\n43\n3\nx\n78\n"

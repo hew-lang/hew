@@ -4,7 +4,7 @@ intent = "Every NaN reads as one value through its bits, sign, total order, stru
 source = "cases/float-one-nan.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "1 true\n-1 1 nan nan\n"

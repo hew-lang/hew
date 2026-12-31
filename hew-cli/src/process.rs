@@ -890,6 +890,15 @@ pub(crate) fn interrupt_removes(directory: &Path) -> bool {
             .any(|build| directory.starts_with(build))
 }
 
+/// Create the directory a build writes its output into, if it is missing. An
+/// interrupt keeps these locks from its removal of the builds until the
+/// process ends, so a compile that is still running can't bring one back.
+pub(crate) fn create_build_parent(directory: &Path) -> std::io::Result<()> {
+    let _builds = watched_builds();
+    let _owned = crate::owned_temp::owned();
+    std::fs::create_dir_all(directory)
+}
+
 /// End the process for an interrupt, removing every build in progress. The
 /// lock is never released, so no other build can begin or end meanwhile.
 fn end_builds(end: ProgramEnd) -> ! {
@@ -2810,6 +2819,44 @@ exit 1
                 .to_string_lossy()
                 .starts_with("hew-run-")));
         }
+    }
+
+    /// Hold the compile at the step that creates its output's directory while
+    /// an interrupt removes the build.
+    #[test]
+    fn a_running_compile_cannot_bring_an_interrupted_build_back() {
+        const FIXTURE: &str = "HEW_INTERRUPTED_COMPILE_FIXTURE";
+        if let Some(directory) = std::env::var_os(FIXTURE) {
+            let directory = PathBuf::from(directory);
+            let owned = crate::owned_temp::OwnedTempDir::create("hew-owned-").unwrap();
+            let armed = BuildInterrupts::arm();
+            std::fs::create_dir(&directory).unwrap();
+            let _interrupts = armed.watch(&directory);
+            // SAFETY: raising SIGINT to this child, whose handlers are armed.
+            assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+            loop {
+                create_build_parent(&directory).unwrap();
+                create_build_parent(owned.path()).unwrap();
+            }
+        }
+
+        let parent = tempfile::tempdir().unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process::tests::a_running_compile_cannot_bring_an_interrupted_build_back",
+                "--nocapture",
+            ])
+            .env(FIXTURE, parent.path().join("hew-run-build"))
+            .env("TMPDIR", parent.path())
+            .output()
+            .unwrap();
+        assert_eq!(terminating_signal(output.status), Some(libc::SIGINT));
+        let left: Vec<_> = std::fs::read_dir(parent.path())
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

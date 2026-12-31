@@ -4,7 +4,7 @@ intent = "On a transport stream, `lines()` reports a line that is not UTF-8 as i
 source = "cases/stream-transport-lines-invalid-utf8.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "invalid byte\n  line [ok]\n  error InvalidUtf8: invalid UTF-8 at byte 0 (1-byte sequence)\n  end\ncut character\n  line [ok]\n  error InvalidUtf8: incomplete UTF-8 sequence at byte 0\n  end\nsplit character\n  line [ok]\n  line [€]\n  end\ncollect failed: InvalidUtf8: invalid UTF-8 at byte 0 (1-byte sequence)\n"

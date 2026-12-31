@@ -1054,7 +1054,7 @@ fn collect_inventory_type(
     {
         // A handle needs no aggregate glue, but its provider can retain a
         // payload even when no instruction reads it. Follow the same shape
-        // that managed lowering and the sandbox use for that payload.
+        // that managed lowering uses for that payload.
         match hew_sir::managed_storage_shape(module, ty) {
             Ok(Shape::Provider { children, .. }) => {
                 for child in children {

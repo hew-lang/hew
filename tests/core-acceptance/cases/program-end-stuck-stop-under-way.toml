@@ -4,7 +4,7 @@ intent = "A stuck supervisor stop that main does not wait for is reported once a
 source = "cases/program-end-stuck-stop-under-way.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "main done\nconsumer stop\nother stop\n"

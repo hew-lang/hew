@@ -4,7 +4,7 @@ intent = "A take limit counts delivered items regardless of pointer width. Neste
 source = "cases/stream-limit.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "stream limits\n"

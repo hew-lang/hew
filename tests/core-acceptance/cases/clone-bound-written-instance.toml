@@ -4,7 +4,7 @@ intent = "A type that holds a Clone parameter copies at arguments that have a co
 source = "cases/clone-bound-written-instance.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "9\ntext\ncloning\nloud\n3\n1\n4\n"

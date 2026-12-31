@@ -4,7 +4,7 @@ intent = "A crash hook may assign or leave a field the failed turn emptied, and 
 source = "cases/crash-hook-refills-emptied-state.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """take 1

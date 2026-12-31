@@ -4,7 +4,7 @@ intent = "A stop of a role whose supervisor is being replaced reaches the incarn
 source = "cases/supervisor-stop-below-a-replaced-supervisor.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

@@ -1182,7 +1182,7 @@ fn require_variant_shape(
 }
 
 /// Freeze the runtime's closed variant roles at the same boundary that admits
-/// the exact SIR shape. No sandbox or native consumer needs to search cases by
+/// the exact SIR shape. No consumer needs to search cases by
 /// their display names after this point.
 fn expected_runtime_roles(
     head: &hew_types::TypeHead,

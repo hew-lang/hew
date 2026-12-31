@@ -4,7 +4,7 @@ intent = "`frames(Lines.new())` splits a chunk of many short lines into every fr
 source = "cases/stream-lines-codec-many-frames.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "20004 frames, 20001 empty\nfirst\r|middle|last\n"

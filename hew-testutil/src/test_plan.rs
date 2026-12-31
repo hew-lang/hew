@@ -2,7 +2,7 @@
 //!
 //! Pull requests and `make test-affected` run the plan for the files they
 //! change: the tests of the changed crate and of every crate that depends on
-//! it, and the programs that they compile or run, in the sandbox VM too. Left
+//! it, and the programs that they compile or run. Left
 //! to `main`, unless the change is to them: the same programs in the browser
 //! hosts, and the groups of tests named below, each with its reason.
 //!
@@ -36,14 +36,12 @@ pub enum Lane {
     Arm64,
     /// The browser compiler and its tests.
     Playground,
-    /// Native programs against the sandbox VM, and the VM's own tests.
-    SandboxParity,
     /// C ABI, guest runtime and Observe tests outside the workspace run.
     RuntimeChecks,
 }
 
 impl Lane {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Acceptance,
         Self::Suites,
         Self::Corpus,
@@ -52,7 +50,6 @@ impl Lane {
         Self::Asan,
         Self::Arm64,
         Self::Playground,
-        Self::SandboxParity,
         Self::RuntimeChecks,
     ];
 
@@ -67,7 +64,6 @@ impl Lane {
             Self::Asan => "asan",
             Self::Arm64 => "arm64",
             Self::Playground => "playground",
-            Self::SandboxParity => "sandbox_parity",
             Self::RuntimeChecks => "runtime_checks",
         }
     }
@@ -99,27 +95,14 @@ enum Tests {
     FilterAndSuite(&'static str, &'static str),
 }
 
-use Lane::{
-    Acceptance, Arm64, Asan, Corpus, Docs, Playground, RuntimeChecks, SandboxParity, Suites,
-    WasmHost,
-};
+use Lane::{Acceptance, Arm64, Asan, Corpus, Docs, Playground, RuntimeChecks, Suites, WasmHost};
 
-/// The frontend decides which programs compile and what they mean. The sandbox
-/// VM runs what it produces without code generation or the runtime.
-const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs, SandboxParity];
+/// The frontend decides which programs compile and what they mean.
+const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs];
 /// Code generation and the runtime decide how a compiled program behaves.
 const BACKEND: &[Lane] = &[Acceptance, Suites, Asan, Arm64, RuntimeChecks];
 /// Crates linked into both the compiler and compiled programs.
-const SHARED: &[Lane] = &[
-    Acceptance,
-    Suites,
-    Corpus,
-    Docs,
-    SandboxParity,
-    Asan,
-    Arm64,
-    RuntimeChecks,
-];
+const SHARED: &[Lane] = &[Acceptance, Suites, Corpus, Docs, Asan, Arm64, RuntimeChecks];
 /// The planner's own tests.
 const PLANNER: Tests = Tests::Filter("package(hew-testutil)");
 /// Crates that build from the lists of runtime exports.
@@ -245,6 +228,7 @@ const RULES: &[Rule] = &[
             "symbolize_e2e|compile_links_runtime",
         ),
     ),
+    rule("hew-pkg/fuzz/", &[], Tests::None),
     rule(
         "hew-pkg/",
         &[Acceptance],
@@ -271,36 +255,7 @@ const RULES: &[Rule] = &[
         Tests::None,
     ),
     rule("scripts/fuzz/parity-", &[WasmHost], Tests::None),
-    rule(
-        "hew-wasm/Cargo.toml",
-        &[Playground, SandboxParity, WasmHost],
-        Tests::None,
-    ),
-    rule(
-        "hew-wasm/src/lib.rs",
-        &[Playground, SandboxParity, WasmHost],
-        Tests::None,
-    ),
-    rule(
-        "hew-wasm/src/inputs.rs",
-        &[Playground, SandboxParity, WasmHost],
-        Tests::None,
-    ),
-    rule(
-        "hew-wasm/src/diagnostics.rs",
-        &[Playground, SandboxParity, WasmHost],
-        Tests::None,
-    ),
-    rule(
-        "hew-wasm/build.rs",
-        &[Playground, SandboxParity, WasmHost],
-        Tests::None,
-    ),
-    rule("hew-wasm/tests/", &[Playground], Tests::None),
-    rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
-    // Recordings that a compiler change regenerates.
-    rule("hew-sandbox-vm/fixtures/", &[Playground], Tests::None),
-    rule("hew-sandbox-vm/", &[Playground, SandboxParity], Tests::None),
+    rule("hew-wasm/", &[Playground, WasmHost], Tests::Owner),
     rule("hew-wasm-host/", &[WasmHost], Tests::None),
     // Hew sources used as test inputs.
     rule(
@@ -313,7 +268,7 @@ const RULES: &[Rule] = &[
     ),
     rule(
         "tests/core-acceptance/",
-        &[Acceptance, Corpus, SandboxParity],
+        &[Acceptance, Corpus],
         // Most changes here add a case. The compiler stages below reuse a few.
         Tests::Filter("package(hew-hir) | package(hew-sir) | package(hew-mir) | package(xtask)"),
     ),
@@ -547,15 +502,13 @@ impl Plan {
         }
         // Changing one integration test file selects that binary alone.
         if let Some((package, binary)) = integration_test(path) {
-            if package != "hew-wasm" {
-                self.filters
-                    .insert(format!("binary_id({package}::{binary})").into());
-                return;
-            }
+            self.filters
+                .insert(format!("binary_id({package}::{binary})").into());
+            return;
         }
         // Fixtures and helpers beside a crate's tests serve that crate.
         if let Some((package, _)) = path.split_once("/tests/") {
-            if package.starts_with("hew-") && !package.contains('/') && package != "hew-wasm" {
+            if package.starts_with("hew-") && !package.contains('/') {
                 self.filters.insert(format!("package({package})").into());
                 return;
             }
@@ -565,7 +518,7 @@ impl Plan {
             let test_module = module.contains("/tests/")
                 || module.starts_with("tests/")
                 || module.rsplit('/').next() == Some("tests.rs");
-            if test_module && !package.contains('/') && package != "hew-wasm" {
+            if test_module && !package.contains('/') {
                 self.filters.insert(format!("package({package})").into());
                 return;
             }
@@ -665,7 +618,6 @@ impl Plan {
     /// The test programs to hand to the test jobs. The programs that they start
     /// come with the compiler, or with the tests of their own crate. Nextest cannot choose what
     /// it archives by test name, so this leaves out the exclusions by test.
-    /// The integration tests of hew-wasm need Node, and have jobs of their own.
     #[must_use]
     pub fn archive(&self) -> String {
         let mut programs = if self.full {
@@ -678,7 +630,7 @@ impl Plan {
         if self.runs(WasmHost) || !self.wasi_shards.is_empty() {
             programs.push_str(" | binary_id(hew-cli::wasi_run_e2e)");
         }
-        format!("({programs}) - (package(hew-wasm) - kind(lib))")
+        programs
     }
 }
 
@@ -801,8 +753,6 @@ impl fmt::Display for Plan {
         // A change to the loader alone also needs the real web producer.
         let browser_compiler = self.runs(Acceptance) || self.runs(WasmHost);
         writeln!(f, "browser_compiler={browser_compiler}")?;
-        let browser_package = self.runs(Playground) || self.runs(SandboxParity);
-        writeln!(f, "browser_package={browser_package}")?;
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
         writeln!(f, "test_programs={test_programs}")?;
         let archive = self.archive();
@@ -879,9 +829,6 @@ mod tests {
         let plan = Plan::for_paths(["hew-types/src/check/mod.rs"]);
         // They read the checker's results, and hew-wasm depends on hew-types.
         assert!(plan.nextest().unwrap().contains("rdeps(hew-types)"));
-        assert!(plan
-            .archive()
-            .ends_with(" - (package(hew-wasm) - kind(lib))"));
         assert!(!plan.runs(Playground));
     }
 
@@ -889,11 +836,11 @@ mod tests {
     fn the_archive_holds_every_selected_program() {
         assert_eq!(
             Plan::for_paths(["hew-cli/tests/live_reload.rs"]).archive(),
-            "((binary_id(hew-cli::live_reload))) - (package(hew-wasm) - kind(lib))"
+            "(binary_id(hew-cli::live_reload))"
         );
         assert_eq!(
             Plan::for_paths(["hew-wasm-host/index.js"]).archive(),
-            "(none() | binary_id(hew-cli::wasi_run_e2e)) - (package(hew-wasm) - kind(lib))"
+            "none() | binary_id(hew-cli::wasi_run_e2e)"
         );
     }
 
@@ -926,22 +873,6 @@ mod tests {
             );
             assert!(jobs.lines().any(|s| s == "compiler=true"), "{path}");
         }
-    }
-
-    #[test]
-    fn a_change_to_what_programs_mean_runs_them_in_the_sandbox_vm() {
-        for path in [
-            "hew-types/src/check/mod.rs",
-            "hew-mir/src/lib.rs",
-            "std/string.hew",
-            "tests/core-acceptance/cases/first-ok-payloads.toml",
-        ] {
-            assert!(Plan::for_paths([path]).runs(SandboxParity), "{path}");
-        }
-        for path in ["hew-runtime/src/actor.rs", "hew-codegen-rs/src/lib.rs"] {
-            assert!(!Plan::for_paths([path]).runs(SandboxParity), "{path}");
-        }
-        assert!(Plan::for_paths(["hew-sandbox-vm/src/vm.ts"]).runs(SandboxParity));
     }
 
     #[test]
@@ -1025,9 +956,7 @@ mod tests {
         assert!(plan.nextest().unwrap().starts_with(
             "((binary_id(hew-cli::suite) & test(/^await_e2e::/)) | (package(hew-testutil) & "
         ));
-        assert!(plan
-            .archive()
-            .starts_with("((binary_id(hew-cli::suite)) | "));
+        assert!(plan.archive().starts_with("(binary_id(hew-cli::suite)) | "));
     }
 
     #[test]

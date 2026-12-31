@@ -4,7 +4,7 @@ intent = "Inline borrowed Vec and array element reads preserve values across man
 source = "cases/vec-inline-borrow.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """entries=alpha:2,beta:3

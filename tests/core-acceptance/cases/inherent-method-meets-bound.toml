@@ -4,7 +4,7 @@ intent = "A type's own generic method that meets a trait bound compiles where it
 source = "cases/inherent-method-meets-bound.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 [case.expected]
 stdout = "1\n1\n1\n3\n11\n"
 exit = 0

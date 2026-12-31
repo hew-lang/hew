@@ -4,7 +4,7 @@ intent = "An inherited trait default, an override and an inherent method of a bo
 source = "cases/trait-default-conditional-impl.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "<W(3)>\n<W(s)>\n[W(4)]\n*B(5)*\n<C(6)>\n~L(7)~\n4\n6\n"

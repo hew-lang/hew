@@ -4,7 +4,7 @@ intent = "A tuple or fixed array gets a trait from its parts, nested to any dept
 source = "cases/trait-structural-receivers.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "(1 2)\n(3 x)\n'((1 2) in)'\n'(1 b (2 c))'\n'[(1 a) (2 b)]'\n'<(3 c)(4 d)>'\n3.5\nabcd\n'(5 6)'\n'leaf'\n32\n21\nfinishing\nclose 4\n7\n(job 9)\n"

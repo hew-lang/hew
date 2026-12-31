@@ -659,16 +659,16 @@ pub fn format_with(
             out.bytes(b")");
         }
         out.bytes(b"\n");
-        if record.supervisor[0] != 0 {
-            out.bytes(b"hew:   supervised as ");
-            out.padded(&record.supervisor);
-            out.bytes(b"\n");
-        }
-        if record.actor.previous_id != 0 {
-            out.bytes(b"hew:   restarted from actor #");
-            out.decimal(hew_pid_serial(record.actor.previous_id));
-            out.bytes(b"\n");
-        }
+    }
+    if record.supervisor[0] != 0 {
+        out.bytes(b"hew:   supervised as ");
+        out.padded(&record.supervisor);
+        out.bytes(b"\n");
+    }
+    if record.actor.previous_id != 0 {
+        out.bytes(b"hew:   restarted from actor #");
+        out.decimal(hew_pid_serial(record.actor.previous_id));
+        out.bytes(b"\n");
     }
 
     if backtrace >= Backtrace::Hew {

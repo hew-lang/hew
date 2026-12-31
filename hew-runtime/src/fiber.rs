@@ -23,7 +23,9 @@
 mod imp;
 
 #[cfg(hew_stack_switch)]
-pub(crate) use imp::{can_park, can_yield, current_run, park, parked_stack, ParkedTurn, Turn};
+pub(crate) use imp::{
+    can_park, can_yield, current_run, is_stack_base, park, parked_stack, ParkedTurn, Turn,
+};
 
 /// Passed to the body of a turn, which runs at the base of its stack with only
 /// the runtime's own frames beneath it. A function that takes one was called
@@ -112,6 +114,14 @@ mod imp {
         false
     }
 
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only a Unix turn walks its stack")
+    )]
+    pub(crate) fn is_stack_base(_pc: usize) -> bool {
+        false
+    }
+
     pub(crate) fn current_run() -> *mut () {
         std::ptr::null_mut()
     }
@@ -122,4 +132,6 @@ mod imp {
 }
 
 #[cfg(not(hew_stack_switch))]
-pub(crate) use imp::{can_park, can_yield, current_run, park, parked_stack, ParkedTurn, Turn};
+pub(crate) use imp::{
+    can_park, can_yield, current_run, is_stack_base, park, parked_stack, ParkedTurn, Turn,
+};

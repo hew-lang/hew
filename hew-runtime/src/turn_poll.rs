@@ -887,6 +887,11 @@ fn walk_the_turn(holder: usize) -> Walk {
             // before the first generated frame.
             let count = crate::signal::capture_current_frames(2, pcs, cfas);
             if count < pcs.len() {
+                // Code without unwind tables ends the walk, and whatever
+                // called that code stays unseen.
+                if count == 0 || !crate::fiber::is_stack_base(pcs[count - 1]) {
+                    return REFUSED;
+                }
                 let (pcs, cfas) = (&pcs[..count], &cfas[..count]);
                 return Walk {
                     may_park: frames_above_the_turn_may_park(pcs, cfas, generated),

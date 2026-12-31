@@ -113,23 +113,23 @@ impl ManagedStorageShape {
         &self,
         lookup: &impl Fn(&ResolvedTy) -> Option<&'a Self>,
     ) -> bool {
-        let mut visiting = BTreeSet::new();
-        self.has_managed_children_inner(lookup, &mut visiting)
+        let mut seen = BTreeSet::new();
+        self.has_managed_children_inner(lookup, &mut seen)
     }
 
     fn has_managed_children_inner<'a>(
         &self,
         lookup: &impl Fn(&ResolvedTy) -> Option<&'a Self>,
-        visiting: &mut BTreeSet<ResolvedTy>,
+        seen: &mut BTreeSet<ResolvedTy>,
     ) -> bool {
         match self {
             Self::Scalar | Self::Handle(_) | Self::Shared { weak: true, .. } => false,
             Self::Array { element, length } => {
-                *length > 0 && Self::ty_has_managed_children(element, lookup, visiting)
+                *length > 0 && Self::ty_has_managed_children(element, lookup, seen)
             }
             Self::Aggregate { fields } => fields
                 .iter()
-                .any(|field| Self::ty_has_managed_children(field, lookup, visiting)),
+                .any(|field| Self::ty_has_managed_children(field, lookup, seen)),
             Self::Variant {
                 indirect, cases, ..
             } => {
@@ -137,7 +137,7 @@ impl ManagedStorageShape {
                     || cases
                         .iter()
                         .flatten()
-                        .any(|field| Self::ty_has_managed_children(field, lookup, visiting))
+                        .any(|field| Self::ty_has_managed_children(field, lookup, seen))
             }
             Self::String
             | Self::Bytes
@@ -157,16 +157,14 @@ impl ManagedStorageShape {
     fn ty_has_managed_children<'a>(
         ty: &ResolvedTy,
         lookup: &impl Fn(&ResolvedTy) -> Option<&'a Self>,
-        visiting: &mut BTreeSet<ResolvedTy>,
+        seen: &mut BTreeSet<ResolvedTy>,
     ) -> bool {
-        if !visiting.insert(ty.clone()) {
+        // One visit answers for a type: a managed child ends the whole search.
+        if !seen.insert(ty.clone()) {
             return false;
         }
         // Fail closed when a child type lacks a registered shape.
-        let has_children =
-            lookup(ty).is_none_or(|shape| shape.has_managed_children_inner(lookup, visiting));
-        visiting.remove(ty);
-        has_children
+        lookup(ty).is_none_or(|shape| shape.has_managed_children_inner(lookup, seen))
     }
 }
 

@@ -783,7 +783,7 @@ is_separately_gated_or_reject_fixture() {
         # The VM fixture manifest expects a compile error for each source.
         return 0
         ;;
-    tests/pkg-import/pkgs/assocreqimplbad/assocreqimplbad.hew | tests/pkg-import/pkgs/qmachbad/qmachbad.hew | tests/pkg-import/pkgs/sinkres/sinkres.hew | tests/pkg-import/published_bare_two_optin_ambiguous.hew | tests/pkg-import/sameleaf_named_*_ambiguous.hew)
+    tests/pkg-import/pkgs/assocreqimplbad/assocreqimplbad.hew | tests/pkg-import/pkgs/qmachbad/qmachbad.hew | tests/pkg-import/pkgs/replynonsend/replynonsend.hew | tests/pkg-import/pkgs/sinkres/sinkres.hew | tests/pkg-import/published_bare_two_optin_ambiguous.hew | tests/pkg-import/sameleaf_named_*_ambiguous.hew)
         # The package gate imports these negative modules or files in their
         # package context and checks the intended diagnostic. Other package
         # fixtures remain in this positive compilation sweep.

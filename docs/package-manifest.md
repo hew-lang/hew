@@ -178,6 +178,10 @@ built by the same rustc release as the Hew runtime, which a
 the release with the `RUSTUP_TOOLCHAIN` environment variable. Its crate is
 compiled once and used again until the package or the Hew runtime changes.
 
+A crate that uses `hew-cabi` must use the one of the Hew release that builds it.
+Another release series is refused with `E_NATIVE_ABI`, because it lays out
+strings and vectors differently in memory.
+
 ### Native prebuilts
 
 Published Rust `staticlib` packages may provide native prebuilts beside their

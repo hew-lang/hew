@@ -15,13 +15,16 @@ Generated code and the C ABI allocate through the runtime:
 - `buf_alloc` / `buf_try_alloc` / `buf_realloc` / `buf_free`
   (`hew-cabi/src/mem.rs`, re-exported by `hew-runtime/src/mem.rs`) when the
   release site holds only a pointer: a mailbox payload, a reply value, an actor
-  state wrapper, a serialized frame, a collection header, a string. These
-  record the payload size in a 16-byte header before the returned pointer, so
-  the release site can rebuild the exact `Layout`.
+  state wrapper, a serialized frame, a collection header. These record the
+  payload size in a 16-byte header before the returned pointer, so the release
+  site can rebuild the exact `Layout`.
+- The string operations of `hew-cabi/src/string.rs` for a string. Its own
+  header holds the capacity and says whether an index table follows the text,
+  which gives the release site the exact `Layout` without a second header.
 
 Rust code allocates through `Box`, `Vec` or `alloc::alloc` with a `Layout`.
 
-Both runtime families and all three Rust forms end at the same
+All of these runtime families and all three Rust forms end at the same
 `#[global_allocator]`, which is `ProfilingAllocator`
 (`hew-runtime/src/profiler/allocator.rs`). `hew-lib` sets it for native
 programs and `hew-runtime` for WASI. That is what makes `std.observe`'s
@@ -39,7 +42,9 @@ forwards to `libc::malloc` for alignments up to 16, so a plain family swap that
 got a pair wrong would be invisible under ASan and would surface only on
 Windows. Because a sized block's returned pointer is not an allocation base, a
 stray `libc::free` on it, or a header read on a libc block, is an invalid free
-that ASan reports on Linux.
+that ASan reports on Linux. A string's pointer is its allocation base, so ASan
+does not see that mistake there. `string_histories_name_each_blocks_layout` in
+`hew-cabi/src/mem.rs` checks the sizes instead.
 
 ## The boundary list
 

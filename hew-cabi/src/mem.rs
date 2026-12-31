@@ -487,6 +487,133 @@ mod tests {
         }
     }
 
+    /// Text of a few characters, ASCII or not, sometimes long enough for a
+    /// second entry in a string's index table.
+    fn text(random: &mut SplitMix) -> String {
+        let alphabet: &[char] = if random.below(2) == 0 {
+            &['a', 'b', ' ', 'z']
+        } else {
+            &['a', 'é', '本', '🌊']
+        };
+        let length = match random.below(4) {
+            0 => random.below(3),
+            1 | 2 => random.below(40),
+            _ => random.below(300),
+        };
+        (0..length)
+            .map(|_| alphabet[random.below(alphabet.len())])
+            .collect()
+    }
+
+    /// Run a string operation and hold its allocator calls against `blocks`,
+    /// the layout each live block was given.
+    fn on_blocks<R>(
+        blocks: &mut std::collections::HashMap<usize, Layout>,
+        context: &str,
+        operation: impl FnOnce() -> R,
+    ) -> R {
+        let (result, calls) = recorded(operation);
+        for call in calls {
+            match call {
+                Call::Alloc { base, layout } => {
+                    assert_eq!(blocks.insert(base, layout), None, "{context}: {call:?}");
+                }
+                Call::Realloc {
+                    base,
+                    layout,
+                    new_size,
+                    moved_to,
+                } => {
+                    assert_eq!(blocks.remove(&base), Some(layout), "{context}: {call:?}");
+                    let moved = Layout::from_size_align(new_size, layout.align()).unwrap();
+                    assert_eq!(blocks.insert(moved_to, moved), None, "{context}: {call:?}");
+                }
+                Call::Dealloc { base, layout } => {
+                    assert_eq!(blocks.remove(&base), Some(layout), "{context}: {call:?}");
+                }
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn string_histories_name_each_blocks_layout() {
+        use crate::string as strings;
+
+        let mut random = SplitMix(0x5354_5249_4E47);
+        for history in 0..64 {
+            let mut blocks = std::collections::HashMap::new();
+            let mut live: Vec<(*mut strings::HewString, String)> = Vec::new();
+            for step in 0..64 {
+                let context = format!("history {history} step {step}");
+                let choice = if live.is_empty() { 0 } else { random.below(6) };
+                let index = random.below(live.len().max(1));
+                match choice {
+                    0 => {
+                        let text = text(&mut random);
+                        let value = on_blocks(&mut blocks, &context, || {
+                            strings::string_from_utf8(text.as_bytes()).unwrap()
+                        });
+                        live.push((value, text));
+                    }
+                    1 => {
+                        let suffix = text(&mut random);
+                        let (value, text) = &mut live[index];
+                        // SAFETY: the entry owns `value` and takes the result.
+                        *value = on_blocks(&mut blocks, &context, || unsafe {
+                            strings::string_append_str(*value, &suffix)
+                        });
+                        text.push_str(&suffix);
+                    }
+                    2 => {
+                        let scalar = ['x', 'é', '🌊'][random.below(3)];
+                        let (value, text) = &mut live[index];
+                        // SAFETY: the entry owns `value` and takes the result.
+                        *value = on_blocks(&mut blocks, &context, || unsafe {
+                            strings::string_push(*value, scalar)
+                        });
+                        text.push(scalar);
+                    }
+                    3 => {
+                        let (value, text) = live[index].clone();
+                        // SAFETY: `value` is live; the new entry owns the retain.
+                        let shared = on_blocks(&mut blocks, &context, || unsafe {
+                            strings::string_retain(value)
+                        });
+                        live.push((shared, text));
+                    }
+                    4 => {
+                        let other = random.below(live.len());
+                        let joined = format!("{}{}", live[index].1, live[other].1);
+                        // SAFETY: both operands are live and only read.
+                        let value = on_blocks(&mut blocks, &context, || unsafe {
+                            strings::string_concat(live[index].0, live[other].0)
+                        });
+                        live.push((value, joined));
+                    }
+                    _ => {
+                        let (value, _) = live.swap_remove(index);
+                        // SAFETY: the removed entry owned `value`.
+                        on_blocks(&mut blocks, &context, || unsafe {
+                            strings::string_release(value);
+                        });
+                    }
+                }
+                for (value, text) in &live {
+                    // SAFETY: every entry's string is live.
+                    assert_eq!(unsafe { strings::string_as_str(*value) }, text, "{context}");
+                }
+            }
+            for (value, _) in live {
+                // SAFETY: each remaining entry owns its string.
+                on_blocks(&mut blocks, "the end", || unsafe {
+                    strings::string_release(value);
+                });
+            }
+            assert!(blocks.is_empty(), "history {history} leaks {blocks:?}");
+        }
+    }
+
     #[test]
     fn generated_histories_release_every_block_with_the_layout_it_was_given() {
         let mut random = SplitMix(0x4D45_4D2D_3132);

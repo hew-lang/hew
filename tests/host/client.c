@@ -20,42 +20,49 @@ typedef hew_result_orders_open_input ReadDir;
 typedef hew_result_orders_open_output WriteDir;
 typedef hew_result_orders_create CopyInstance;
 
-static int descriptor_count(void) {
+/* Count the open descriptors, and print what each names if `print` is set.
+ *
+ * Files below /proc and /sys are left out. The C library opens one for a
+ * moment on whichever thread first needs it: glibc's allocator reads
+ * /proc/sys/vm/overcommit_memory when a thread first gives heap memory back,
+ * which a worker that has just started may do during this count. */
+static int descriptor_count(int print) {
 #ifdef __linux__
   DIR *directory = opendir("/proc/self/fd");
   assert(directory);
   int count = 0;
-  while (readdir(directory))
+  struct dirent *entry;
+  while ((entry = readdir(directory))) {
+    char target[256];
+    ssize_t length =
+        readlinkat(dirfd(directory), entry->d_name, target, sizeof(target) - 1);
+    /* `.` and `..` are no links, and a descriptor may close under the walk. */
+    if (length < 0)
+      continue;
+    target[length] = '\0';
+    if (!strncmp(target, "/proc/", 6) || !strncmp(target, "/sys/", 5))
+      continue;
     ++count;
+    if (print)
+      fprintf(stderr, "  %s: %s\n", entry->d_name, target);
+  }
   closedir(directory);
   return count;
 #else
+  (void)print;
   return 0;
 #endif
 }
 
-/* Report what each open descriptor names when their number is not `expected`. */
+/* Report what each open descriptor names when their number is not `expected`.
+ */
 static void expect_descriptors(int expected, int line) {
-  int count = descriptor_count();
+  int count = descriptor_count(0);
   if (count == expected)
     return;
   fprintf(stderr, "line %d: %d descriptors, expected %d\n", line, count,
           expected);
-#ifdef __linux__
-  DIR *directory = opendir("/proc/self/fd");
-  assert(directory);
-  struct dirent *entry;
-  while ((entry = readdir(directory))) {
-    char target[256];
-    ssize_t length = readlinkat(dirfd(directory), entry->d_name, target,
-                                sizeof(target) - 1);
-    if (length < 0)
-      continue;
-    target[length] = '\0';
-    fprintf(stderr, "  %s: %s\n", entry->d_name, target);
-  }
-  closedir(directory);
-#endif
+  descriptor_count(1);
   abort();
 }
 
@@ -109,9 +116,9 @@ static void compiled_component(const char *source, const char *destination,
   assert(orders_shutdown(&instance, &error) == HEW_OK && !instance && !error);
   hew_runtime_shutdown(runtime);
   hew_runtime_release(runtime);
-  int retired = descriptor_count();
+  int retired = descriptor_count(0);
   runtime = hew_runtime_new();
-  int idle = descriptor_count();
+  int idle = descriptor_count(0);
   open_directories(source, destination, &input, &output);
   assert(orders_create(&input, &output, &instance, &error) == HEW_OK &&
          !input && !output);

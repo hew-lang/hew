@@ -312,9 +312,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         .into_pointer_value();
         let failed = self.ctx.append_basic_block(function, "reply.refused");
         let poll = self.ctx.append_basic_block(function, "reply.poll");
-        let wait = self.ctx.append_basic_block(function, "reply.wait");
-        let delivered = self.ctx.append_basic_block(function, "reply.delivered");
-        let invalid = self.ctx.append_basic_block(function, "reply.invalid");
         let refused = builder
             .build_is_null(operation, "reply.not.consumed")
             .llvm_ctx("inspect reply preflight")?;
@@ -322,6 +319,39 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_conditional_branch(refused, failed, poll)
             .llvm_ctx("consume reply only after preflight")?;
         builder.position_at_end(failed);
+        self.emit_reply_refusal(builder, handler, fault_slot)?;
+        if let (Some(output), Some(action)) = (
+            output,
+            self.module.actor_recipes[&handler.return_ty].destroy,
+        ) {
+            let target_layout = self
+                .module
+                .target
+                .layout(&handler.return_ty)
+                .ok_or_else(|| {
+                    CodegenError::FailClosed("reply cleanup lacks target layout".into())
+                })?;
+            release::slot(&values, frame, output, target_layout, action)?;
+        }
+        builder
+            .build_unconditional_branch(complete)
+            .llvm_ctx("finish refused reply cleanup")?;
+        self.emit_reply_delivery(&values, frame, operation, poll)?;
+        builder
+            .build_unconditional_branch(complete)
+            .llvm_ctx("complete typed reply")?;
+        builder.position_at_end(complete);
+        Ok(())
+    }
+
+    /// Record that the reply exceeded the replying actor's heap limit as this
+    /// handler's fault, at its return.
+    fn emit_reply_refusal(
+        &self,
+        builder: &Builder<'ctx>,
+        handler: &SemActorHandler,
+        fault_slot: PointerValue<'ctx>,
+    ) -> CodegenResult<()> {
         let create_fault = external_fault_new(self.ctx, &self.llvm)?;
         let fault = call_value(
             builder,
@@ -350,22 +380,23 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder
             .build_store(fault_slot, fault)
             .llvm_ctx("retain failed reply preflight")?;
-        if let (Some(output), Some(action)) = (
-            output,
-            self.module.actor_recipes[&handler.return_ty].destroy,
-        ) {
-            let target_layout = self
-                .module
-                .target
-                .layout(&handler.return_ty)
-                .ok_or_else(|| {
-                    CodegenError::FailClosed("reply cleanup lacks target layout".into())
-                })?;
-            release::slot(&values, frame, output, target_layout, action)?;
-        }
-        builder
-            .build_unconditional_branch(complete)
-            .llvm_ctx("finish refused reply cleanup")?;
+        Ok(())
+    }
+
+    /// Drive a reply operation to its end from block `poll`: wait while the
+    /// receiver has no room, then release what the delivery left behind.
+    fn emit_reply_delivery(
+        &self,
+        values: &ValueEmitter<'_, 'ctx>,
+        frame: &coro::Frame<'ctx>,
+        operation: PointerValue<'ctx>,
+        poll: BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        let builder = values.builder;
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let wait = self.ctx.append_basic_block(values.value, "reply.wait");
+        let delivered = self.ctx.append_basic_block(values.value, "reply.delivered");
+        let invalid = self.ctx.append_basic_block(values.value, "reply.invalid");
         builder.position_at_end(poll);
         let poll_fn = get_or_declare_external(
             &self.llvm,
@@ -408,16 +439,324 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         )?;
         let cleanup =
             call_value(builder, take, &[operation.into()], "reply.cleanup")?.into_pointer_value();
-        release::drain(&values, Some(frame), cleanup)?;
+        release::drain(values, Some(frame), cleanup)?;
         let free = external_drop(self.ctx, &self.llvm, "hew_actor_reply_free_native")?;
         builder
             .build_call(free, &[operation.into()], "")
             .llvm_ctx("release completed reply publication")?;
-        builder
-            .build_unconditional_branch(complete)
-            .llvm_ctx("complete typed reply")?;
-        builder.position_at_end(complete);
         Ok(())
+    }
+
+    /// One shared module-level coroutine adapter for a direct (non-resumable)
+    /// handler whose reply has to wait for room or a concurrent transfer.
+    /// Drives the exact same `HewNativeReply` poll/cleanup/free sequence as
+    /// `emit_actor_reply`.
+    fn emit_actor_reply_wait_ramp(&self) -> CodegenResult<FunctionValue<'ctx>> {
+        let name = "__hew_actor_reply_wait_start";
+        if let Some(ramp) = self.llvm.get_function(name) {
+            return Ok(ramp);
+        }
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let ramp = self.llvm.add_function(
+            name,
+            ptr.fn_type(&[ptr.into()], false),
+            Some(Linkage::Internal),
+        );
+        let builder = self.ctx.create_builder();
+        builder.position_at_end(self.ctx.append_basic_block(ramp, "entry"));
+        let new_state = get_or_declare_external(
+            &self.llvm,
+            "hew_actor_coro_state_new",
+            ptr.fn_type(&[], false),
+        )?;
+        let child =
+            call_value(&builder, new_state, &[], "reply.wait.invocation")?.into_pointer_value();
+        let frame = coro::begin(
+            self.ctx,
+            self.target_data,
+            &self.llvm,
+            &builder,
+            ramp,
+            child,
+        )?;
+        let fault = builder
+            .build_alloca(ptr, "reply.wait.fault")
+            .llvm_ctx("allocate reply wait fault")?;
+        builder
+            .build_store(fault, ptr.const_null())
+            .llvm_ctx("initialize reply wait fault")?;
+        let status = frame.storage(
+            self.ctx,
+            self.ctx.i32_type().into(),
+            "reply.wait.cleanup.status",
+        )?;
+        builder
+            .build_store(status, self.ctx.i32_type().const_zero())
+            .llvm_ctx("initialize reply wait cleanup status")?;
+        let values = ValueEmitter {
+            module: self.module,
+            target_data: self.target_data,
+            ctx: self.ctx,
+            llvm: &self.llvm,
+            builder: &builder,
+            value: ramp,
+            fault_sink: Some((fault, status)),
+            node_walk: None,
+        };
+        let operation = ramp.get_nth_param(0).unwrap().into_pointer_value();
+        let poll = self.ctx.append_basic_block(ramp, "reply.poll");
+        builder
+            .build_unconditional_branch(poll)
+            .llvm_ctx("enter reply wait poll")?;
+        self.emit_reply_delivery(&values, &frame, operation, poll)?;
+        let completion = self.ctx.create_builder();
+        completion.position_before(
+            &frame
+                .finish
+                .get_terminator()
+                .ok_or_else(|| CodegenError::FailClosed("reply wait lacks its branch".into()))?,
+        );
+        let returned_fault = completion
+            .build_load(ptr, fault, "reply.wait.returned.fault")
+            .llvm_ctx("read reply wait fault")?;
+        let finish = get_or_declare_external(
+            &self.llvm,
+            "hew_actor_coro_finish",
+            self.ctx
+                .void_type()
+                .fn_type(&[ptr.into(), ptr.into()], false),
+        )?;
+        completion
+            .build_call(finish, &[child.into(), returned_fault.into()], "")
+            .llvm_ctx("finish reply wait invocation")?;
+        builder
+            .build_unconditional_branch(frame.finish)
+            .llvm_ctx("finish reply wait adapter")?;
+        Ok(ramp)
+    }
+
+    /// Publish a direct (non-resumable) handler's reply without allocating a
+    /// `HewCoroState` or coroutine frame on the synchronous fast path. When a
+    /// reply must wait for room or a concurrent transfer, hands the pending
+    /// `HewNativeReply` to the shared `__hew_actor_reply_wait_start` coroutine.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "direct reply emission needs the handler ABI, scratch slots and dispatch exit"
+    )]
+    fn emit_actor_reply_direct(
+        &self,
+        builder: &Builder<'ctx>,
+        dispatch: FunctionValue<'ctx>,
+        actor: &SemActor,
+        handler: &SemActorHandler,
+        output: Option<PointerValue<'ctx>>,
+        fault_slot: PointerValue<'ctx>,
+        status_slot: PointerValue<'ctx>,
+        cleanup_slot: PointerValue<'ctx>,
+        done: BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let publish = self.ctx.append_basic_block(dispatch, "reply.publish");
+        let fault = builder
+            .build_load(ptr, fault_slot, "reply.fault")
+            .llvm_ctx("inspect direct handler completion")?
+            .into_pointer_value();
+        let success = builder
+            .build_is_null(fault, "reply.success")
+            .llvm_ctx("check successful direct reply")?;
+        builder
+            .build_conditional_branch(success, publish, done)
+            .llvm_ctx("publish only an initialized direct reply")?;
+        builder.position_at_end(publish);
+        if let (Some(display), Some(output)) = (handler.failure_display, output) {
+            let reply = self.ctx.append_basic_block(dispatch, "reply.transfer");
+            self.emit_unhandled_failure(
+                builder, dispatch, actor, handler, output, fault_slot, display, reply, done,
+            )?;
+            builder.position_at_end(reply);
+        }
+        builder
+            .build_store(status_slot, self.ctx.i32_type().const_zero())
+            .llvm_ctx("initialize direct reply status")?;
+        builder
+            .build_store(cleanup_slot, ptr.const_null())
+            .llvm_ctx("initialize direct reply cleanup")?;
+        let layout = self
+            .llvm
+            .get_global(&reply_layout_symbol(actor.id, handler.message_id))
+            .ok_or_else(|| CodegenError::FailClosed("reply lacks canonical value layout".into()))?
+            .as_pointer_value();
+        let direct_fn = get_or_declare_external(
+            &self.llvm,
+            "hew_actor_reply_direct_native",
+            ptr.fn_type(&[ptr.into(); 4], false),
+        )?;
+        let pending_op = call_value(
+            builder,
+            direct_fn,
+            &[
+                output.unwrap_or(ptr.const_null()).into(),
+                layout.into(),
+                status_slot.into(),
+                cleanup_slot.into(),
+            ],
+            "reply.pending.op",
+        )?
+        .into_pointer_value();
+        let sync = self.ctx.append_basic_block(dispatch, "reply.sync");
+        let pending = self.ctx.append_basic_block(dispatch, "reply.pending");
+        let is_sync = builder
+            .build_is_null(pending_op, "reply.is.sync")
+            .llvm_ctx("test synchronous direct reply completion")?;
+        builder
+            .build_conditional_branch(is_sync, sync, pending)
+            .llvm_ctx("branch on direct reply readiness")?;
+
+        // Cold path: reply waits for room or a concurrent transfer.
+        builder.position_at_end(pending);
+        let wait_ramp = self.emit_actor_reply_wait_ramp()?;
+        let handle = call_value(builder, wait_ramp, &[pending_op.into()], "reply.wait.frame")?
+            .into_pointer_value();
+        let is_done = get_or_declare_external(
+            &self.llvm,
+            "hew_cont_done",
+            self.ctx.bool_type().fn_type(&[ptr.into()], false),
+        )?;
+        let complete =
+            call_value(builder, is_done, &[handle.into()], "reply.wait.done")?.into_int_value();
+        let ready = self.ctx.append_basic_block(dispatch, "reply.wait.ready");
+        let parked = self.ctx.append_basic_block(dispatch, "reply.wait.parked");
+        let finished = builder
+            .build_int_compare(
+                IntPredicate::NE,
+                complete,
+                self.ctx.bool_type().const_zero(),
+                "reply.wait.complete",
+            )
+            .llvm_ctx("test reply wait completion")?;
+        builder
+            .build_conditional_branch(finished, ready, parked)
+            .llvm_ctx("select reply wait completion")?;
+        builder.position_at_end(parked);
+        builder
+            .build_return(Some(&handle))
+            .llvm_ctx("park strict actor turn on pending reply")?;
+        builder.position_at_end(ready);
+        let destroy = external_drop(self.ctx, &self.llvm, "hew_cont_destroy")?;
+        builder
+            .build_call(destroy, &[handle.into()], "")
+            .llvm_ctx("destroy completed reply wait adapter")?;
+        builder
+            .build_return(Some(&ptr.const_null()))
+            .llvm_ctx("finish ready reply wait turn")?;
+
+        // Hot path: finished synchronously (delivered, refused, or cancelled).
+        builder.position_at_end(sync);
+        let status = builder
+            .build_load(self.ctx.i32_type(), status_slot, "reply.direct.status")
+            .llvm_ctx("read direct reply preflight status")?
+            .into_int_value();
+        let preflight_ok = builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "reply.preflight.ok",
+            )
+            .llvm_ctx("check direct reply preflight")?;
+        let refused = self.ctx.append_basic_block(dispatch, "reply.refused");
+        let settled = self.ctx.append_basic_block(dispatch, "reply.settled");
+        builder
+            .build_conditional_branch(preflight_ok, settled, refused)
+            .llvm_ctx("handle refused direct reply preflight")?;
+
+        let values = ValueEmitter {
+            module: self.module,
+            target_data: self.target_data,
+            ctx: self.ctx,
+            llvm: &self.llvm,
+            builder,
+            value: dispatch,
+            fault_sink: Some((fault_slot, status_slot)),
+            node_walk: None,
+        };
+        builder.position_at_end(refused);
+        self.emit_reply_refusal(builder, handler, fault_slot)?;
+        if let (Some(output), Some(action)) = (
+            output,
+            self.module.actor_recipes[&handler.return_ty].destroy,
+        ) {
+            let target_layout = self
+                .module
+                .target
+                .layout(&handler.return_ty)
+                .ok_or_else(|| {
+                    CodegenError::FailClosed("reply cleanup lacks target layout".into())
+                })?;
+            let loaded = builder
+                .build_load(
+                    llvm_type(self.ctx, &target_layout.repr)?,
+                    output,
+                    "reply.refused.value",
+                )
+                .llvm_ctx("load refused direct reply value")?;
+            values.destroy_loaded_value(loaded, target_layout, action)?;
+        }
+        builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish refused direct reply")?;
+
+        builder.position_at_end(settled);
+        let cleanup = builder
+            .build_load(ptr, cleanup_slot, "reply.direct.cleanup")
+            .llvm_ctx("read direct reply cleanup cursor")?
+            .into_pointer_value();
+        release::drain(&values, None, cleanup)?;
+        builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("finish direct reply")?;
+        Ok(())
+    }
+
+    fn unpack_handler_args(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        handler: &SemActorHandler,
+        callable: &PhysicalCallable,
+        state: PointerValue<'ctx>,
+        payload: PointerValue<'ctx>,
+    ) -> CodegenResult<Vec<BasicMetadataValueEnum<'ctx>>> {
+        let message_ty = message_type(self.module, self.ctx, handler)?;
+        let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![state.into()];
+        for (index, parameter) in callable.params.iter().skip(1).enumerate() {
+            let slot = builder
+                .build_struct_gep(message_ty, payload, (index + 1) as u32, "handler.argument")
+                .llvm_ctx("address handler argument")?;
+            args.push(match parameter.carrier {
+                ParamCarrier::Indirect => slot.into(),
+                ParamCarrier::Direct => ValueEmitter {
+                    module: self.module,
+                    target_data: self.target_data,
+                    ctx: self.ctx,
+                    llvm: &self.llvm,
+                    builder,
+                    value: function,
+                    fault_sink: None,
+                    node_walk: None,
+                }
+                .load_value(slot, self.layout(&parameter.ty)?, "handler.value")?
+                .into(),
+            });
+        }
+        Ok(args)
+    }
+
+    fn handler_is_direct(&self, handler: &SemActorHandler, callable: &PhysicalCallable) -> bool {
+        let reply_release_suspends = self.module.actor_recipes[&handler.return_ty]
+            .destroy
+            .is_some_and(|action| self.module.releases.suspends(action));
+        !callable.is_resumable && handler.stream.is_none() && !reply_release_suspends
     }
 
     /// Raise a `fails` handler's declared error as this actor's own fault when
@@ -1624,21 +1963,69 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder
             .build_store(fault, ptr.const_null())
             .llvm_ctx("initialize handler fault")?;
+        // A dispatch runs one handler, so its direct handlers share one reply
+        // slot as large and as aligned as any of them needs.
+        let mut direct_handlers = Vec::with_capacity(actor.handlers.len());
+        let mut reply_storage: Option<(u64, u32)> = None;
+        for handler in &actor.handlers {
+            let target_callable = callable(self.module, handler.callable)?;
+            let direct = self.handler_is_direct(handler, target_callable);
+            let reply = if direct {
+                self.callable_return_layout(target_callable)?
+            } else {
+                None
+            };
+            if let Some(layout) = reply {
+                let (size, align) = reply_storage.unwrap_or((0, 1));
+                reply_storage = Some((size.max(layout.size), align.max(layout.align)));
+            }
+            direct_handlers.push((direct, reply.is_some()));
+        }
+        let any_direct = direct_handlers.iter().any(|(direct, _)| *direct);
+        let reply_slot = reply_storage
+            .map(|(size, align)| {
+                let size = u32::try_from(size).map_err(|_| {
+                    CodegenError::FailClosed("handler reply exceeds the stack slot limit".into())
+                })?;
+                let slot = builder
+                    .build_alloca(self.ctx.i8_type().array_type(size), "handler.reply")
+                    .llvm_ctx("allocate direct handler reply")?;
+                slot.as_instruction()
+                    .ok_or_else(|| CodegenError::FailClosed("reply slot is not an alloca".into()))?
+                    .set_alignment(align)
+                    .llvm_ctx("align direct handler reply")?;
+                Ok::<_, CodegenError>(slot)
+            })
+            .transpose()?;
+        let direct_reply_scratch = if any_direct {
+            let status_slot = builder
+                .build_alloca(self.ctx.i32_type(), "reply.direct.status")
+                .llvm_ctx("allocate direct reply status")?;
+            let cleanup_slot = builder
+                .build_alloca(ptr, "reply.direct.cleanup")
+                .llvm_ctx("allocate direct reply cleanup")?;
+            Some((status_slot, cleanup_slot))
+        } else {
+            None
+        };
         let done = self.ctx.append_basic_block(dispatch, "done");
         let unknown = self.ctx.append_basic_block(dispatch, "unknown.message");
         let handlers: Vec<_> = actor
             .handlers
             .iter()
-            .map(|handler| {
+            .zip(direct_handlers)
+            .map(|(handler, (direct, has_reply))| {
                 (
                     handler,
+                    direct,
+                    reply_slot.filter(|_| has_reply),
                     self.ctx.append_basic_block(dispatch, &handler.name),
                 )
             })
             .collect();
         let cases: Vec<_> = handlers
             .iter()
-            .map(|(handler, block)| {
+            .map(|(handler, _, _, block)| {
                 (
                     self.ctx
                         .i32_type()
@@ -1668,11 +2055,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder
             .build_unconditional_branch(done)
             .llvm_ctx("complete invalid protocol dispatch")?;
-        for (handler, block) in handlers {
+        for (handler, direct, output, block) in handlers {
             builder.position_at_end(block);
-            let stage = callable(self.module, handler.callable)?
-                .instance
-                .initial_delivery_stage();
+            let target_callable = callable(self.module, handler.callable)?;
+            let stage = target_callable.instance.initial_delivery_stage();
             let set_stage = get_or_declare_external(
                 &self.llvm,
                 "hew_call_set_stage",
@@ -1687,6 +2073,44 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     "",
                 )
                 .llvm_ctx("begin receive delivery")?;
+            if direct {
+                let mut args = self.unpack_handler_args(
+                    &builder,
+                    dispatch,
+                    handler,
+                    target_callable,
+                    state,
+                    payload,
+                )?;
+                if self.module.actor_message_tracks_occupancy(handler) {
+                    builder
+                        .build_store(payload, self.ctx.i8_type().const_zero())
+                        .llvm_ctx("transfer message fields to direct handler")?;
+                }
+                if let Some(output) = output {
+                    args.push(output.into());
+                }
+                args.push(fault.into());
+                call_value(
+                    &builder,
+                    self.functions[&handler.callable],
+                    &args,
+                    "handler.body.status",
+                )?;
+                let (status_slot, cleanup_slot) = direct_reply_scratch.unwrap();
+                self.emit_actor_reply_direct(
+                    &builder,
+                    dispatch,
+                    actor,
+                    handler,
+                    output,
+                    fault,
+                    status_slot,
+                    cleanup_slot,
+                    done,
+                )?;
+                continue;
+            }
             let ramp = self.emit_actor_handler_ramp(actor, handler)?;
             let handle = call_value(
                 &builder,
@@ -1794,27 +2218,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let state = ramp.get_nth_param(0).unwrap().into_pointer_value();
         let payload = ramp.get_nth_param(1).unwrap().into_pointer_value();
         let message_ty = message_type(self.module, self.ctx, handler)?;
-        let mut args: Vec<BasicMetadataValueEnum<'ctx>> = vec![state.into()];
-        for (index, parameter) in callable.params.iter().skip(1).enumerate() {
-            let slot = builder
-                .build_struct_gep(message_ty, payload, (index + 1) as u32, "handler.argument")
-                .llvm_ctx("address handler argument")?;
-            args.push(match parameter.carrier {
-                ParamCarrier::Indirect => slot.into(),
-                ParamCarrier::Direct => ValueEmitter {
-                    module: self.module,
-                    target_data: self.target_data,
-                    ctx: self.ctx,
-                    llvm: &self.llvm,
-                    builder: &builder,
-                    value: ramp,
-                    fault_sink: None,
-                    node_walk: None,
-                }
-                .load_value(slot, self.layout(&parameter.ty)?, "handler.value")?
-                .into(),
-            });
-        }
+        let mut args =
+            self.unpack_handler_args(&builder, ramp, handler, callable, state, payload)?;
         if handler.stream.is_some() {
             let sink_field = u32::try_from(handler.params.len()).map_err(|_| {
                 CodegenError::FailClosed("stream sink field index exceeds u32".into())

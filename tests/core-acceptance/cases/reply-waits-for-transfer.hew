@@ -1,0 +1,47 @@
+actor Peer {
+    receive fn get(delay: i64) -> string {
+        sleep(delay * 1ms);
+        f"value {delay}"
+    }
+}
+
+// The unread reply moves with the generator into an actor with a heap limit.
+// Counting the long list for that move holds the reply channel meanwhile.
+gen fn producer(peer: Peer, delay: i64, consume big: Vec<string>) -> i64 {
+    scope {
+        let child = fork peer.get(delay);
+        yield 1;
+        println((await child).expect("child"));
+        yield big.len();
+    }
+}
+
+#[max_heap(4000000000)]
+actor Drain {
+    receive fn total(consume input: Generator<i64, ()>) -> i64 {
+        var total = 0;
+        for value in input {
+            total += value;
+        }
+        total
+    }
+}
+
+fn main() {
+    var big: Vec<string> = [];
+    for i in 0..300000 {
+        big.push(f"item number {i} with a long long tail");
+    }
+    let peer = spawn Peer;
+    for delay in 1..10 {
+        let copy = big;
+        let drain = spawn Drain;
+        let values = producer(peer, delay * 3, copy);
+        assert(values.next() == .Some(1));
+        println(drain.total(values).expect("drain"));
+        stop(drain);
+        stopped(drain);
+    }
+    stop(peer);
+    stopped(peer);
+}

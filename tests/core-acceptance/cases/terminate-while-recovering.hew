@@ -1,0 +1,39 @@
+import std.link_monitor.{DownReason};
+
+fn attempt(n: i64) -> i64 {
+    scope {
+        if n >= 0 {
+            panic("inner");
+        }
+        n
+    } handle failure {
+        1
+    }
+}
+
+actor Work {
+    receive fn run() {
+        var total: i64 = 0;
+        loop {
+            total = total + attempt(total);
+        }
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println("on_crash ran");
+        .Restart
+    }
+}
+
+fn main() {
+    let work = spawn Work;
+    let _ = mailbox(work).run().expect("queued");
+    sleep(5ms);
+    terminate(work);
+    match stopped(work) {
+        DownReason.Terminated => println("terminated"),
+        DownReason.Crashed(_) => println("crashed"),
+        _ => println("ended otherwise"),
+    }
+}

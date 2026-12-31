@@ -262,6 +262,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "*const c_char, )\"}",
      "native,wasm32-wasip1", "non-declarable", "nul-terminated",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_actor_reply_direct_native",
+     "{\"native\": \"fn hew_actor_reply_direct_native( *mut c_void, *const "
+     "HewValueLayout, *mut i32, *mut *mut HewReleaseCursor, ) -> *mut "
+     "HewNativeReply\", \"wasm32-wasip1\": \"fn hew_actor_reply_direct_native( "
+     "*mut c_void, *const HewValueLayout, *mut i32, *mut *mut "
+     "HewReleaseCursor, ) -> *mut HewNativeReply\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_reply_free_native",
      "{\"native\": \"fn hew_actor_reply_free_native( *mut HewNativeReply)\", "
      "\"wasm32-wasip1\": \"fn hew_actor_reply_free_native( *mut "

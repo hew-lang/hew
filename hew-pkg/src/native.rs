@@ -1161,6 +1161,15 @@ pub(crate) fn is_library_file(file: &Path, crate_type: &str) -> bool {
     }
 }
 
+/// How a message names the crate: a registry package by its name, any other
+/// crate by its directory.
+fn crate_label(crate_dir: &Path, registry: Option<&RegistryCrate>) -> String {
+    registry.map_or_else(
+        || format!("[native] crate at {}", crate_dir.display()),
+        |registry| format!("Rust crate of `{}`", registry.package),
+    )
+}
+
 /// Refuse a rustc other than the one that built the Hew runtime, naming a fix
 /// the user can apply.
 fn require_rustc(
@@ -1170,10 +1179,7 @@ fn require_rustc(
     registry: Option<&RegistryCrate>,
 ) -> Result<(), String> {
     let release = &expected.release;
-    let crate_name = registry.map_or_else(
-        || format!("[native] crate at {}", crate_dir.display()),
-        |registry| format!("Rust crate of `{}`", registry.package),
-    );
+    let crate_name = crate_label(crate_dir, registry);
     let actual = crate_rustc_identity(crate_dir, rustc).map_err(|error| {
         format!(
             "error[E_NATIVE_TOOLCHAIN]: no compatible native prebuilt is available, and building \
@@ -1380,6 +1386,19 @@ pub(crate) fn build_rust_crate(
             crate_dir.display()
         ));
     }
+    if let Some(version) = other_hew_cabi(&output.stdout, env!("CARGO_PKG_VERSION")) {
+        return Err(format!(
+            "error[E_NATIVE_ABI]: the {} uses `hew-cabi` {version}, but this is Hew {}. Values \
+             that pass between them have a different memory layout in each release. Fix: {}.",
+            crate_label(&crate_dir, registry),
+            env!("CARGO_PKG_VERSION"),
+            if registry.is_some() {
+                "use a version of the package made for this release of Hew"
+            } else {
+                "set the crate's `hew-cabi` dependency to this release and build again"
+            }
+        ));
+    }
     built_library(&output.stdout, &cargo_toml).ok_or_else(|| {
         format!(
             "E_INVALID_NATIVE: [native] crate {} built no staticlib or cdylib; set \
@@ -1387,6 +1406,31 @@ pub(crate) fn build_rust_crate(
             cargo_toml.display()
         )
     })
+}
+
+/// The version of a `hew-cabi` that Cargo compiled into the crate, when it is
+/// from another release series than `hew`. A patch release keeps the layouts.
+fn other_hew_cabi(messages: &[u8], hew: &str) -> Option<String> {
+    let series = |version: &str| {
+        version
+            .splitn(3, '.')
+            .take(2)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    String::from_utf8_lossy(messages)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact" && message["target"]["name"] == "hew_cabi"
+        })
+        // A package id ends in `#hew-cabi@0.15.0`, or `#0.15.0` when the
+        // directory has the package's name.
+        .filter_map(|message| {
+            let version = message["package_id"].as_str()?.rsplit(['#', '@']).next()?;
+            Some(version.to_string())
+        })
+        .find(|version| series(version) != series(hew))
 }
 
 /// The library file and target name from Cargo's JSON messages for the crate
@@ -1802,6 +1846,60 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
             !error.contains("cargo build failed"),
             "must fail before ever invoking cargo: {error}"
         );
+    }
+
+    /// The stand-in `hew-cabi` is a path dependency, in a directory of its own
+    /// name and in another, which Cargo spells differently.
+    #[test]
+    fn a_crate_with_the_hew_cabi_of_another_release_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let ours = env!("CARGO_PKG_VERSION");
+        let series = ours.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+        for (name, version, accepted) in [
+            ("hew-cabi", "0.1.0", false),
+            ("elsewhere", "0.1.0", false),
+            ("hew-cabi", ours, true),
+            ("elsewhere", &format!("{series}.99"), true),
+        ] {
+            write(
+                &format!("{name}/Cargo.toml"),
+                &format!(
+                    "[package]\nname = \"hew-cabi\"\nversion = \"{version}\"\nedition = \"2021\"\n"
+                ),
+            );
+            write(&format!("{name}/src/lib.rs"), "");
+            write(
+                "native/Cargo.toml",
+                &format!(
+                    "[workspace]\n\n[package]\nname = \"p_native\"\nversion = \"0.1.0\"\n\
+                     edition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n\
+                     [dependencies]\nhew-cabi = {{ path = \"../{name}\" }}\n"
+                ),
+            );
+            write("native/src/lib.rs", "");
+            let expected = embedded_rustc_identity();
+            let built = build_rust_crate(
+                dir.path(),
+                &RustCrate { dir: "native" },
+                &expected,
+                &expected.host,
+                &hew_compile::SourcePathPolicy::default(),
+                None,
+            );
+            match built {
+                Ok(_) => assert!(accepted, "{name} {version} was accepted"),
+                Err(error) => {
+                    assert!(!accepted, "{name} {version}: {error}");
+                    assert!(error.contains("E_NATIVE_ABI"), "{error}");
+                    assert!(error.contains(version), "{error}");
+                }
+            }
+        }
     }
 
     /// The stand-in for a rustup proxy fails when another one is running, as

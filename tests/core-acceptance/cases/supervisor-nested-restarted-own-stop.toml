@@ -1,0 +1,10 @@
+[[case]]
+id = "supervisor-nested-restarted-own-stop"
+intent = "A child that waits with `restarted` on the supervisor stopping it is cut, and the restart finishes."
+source = "cases/supervisor-nested-restarted-own-stop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "watch cut true\nOk(1) Ok(2)\nStopped\n"
+exit = 0

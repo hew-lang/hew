@@ -950,7 +950,9 @@ jobs:
       - name: Build workspace tests
         env:
           NEXTEST_ARCHIVE_PROGRAMS: ${{ needs.plan.outputs.archive }}
-        run: make nextest-archive NEXTEST_ARCHIVE="$RUNNER_TEMP/nextest.tar.zst"
+        run: >-
+          make nextest-archive NEXTEST_ARCHIVE="$RUNNER_TEMP/nextest.tar.zst"
+          NEXTEST_BUILD_ARGS="--config .github/ci-tests.toml"
       - name: Upload workspace tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -169,7 +169,15 @@ export function authenticate(
 ): VmValue {
   const params = args.map((value) => {
     if (value.kind === "string") return value.value;
-    if (value.kind === "i64") return Number(value.value);
+    if (value.kind === "i64") {
+      if (
+        value.value < BigInt(Number.MIN_SAFE_INTEGER) ||
+        value.value > BigInt(Number.MAX_SAFE_INTEGER)
+      ) {
+        throw new RangeError("integer argument exceeds safe integer range");
+      }
+      return Number(value.value);
+    }
     throw new TypeError("expected text or an integer");
   });
   const hashing = operation === "hew_password_hash";

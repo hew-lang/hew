@@ -5,6 +5,7 @@
 const OK = 0;
 const EBADF = 8;
 const EEXIST = 20;
+const EFAULT = 21;
 const EFBIG = 22;
 const EINVAL = 28;
 const EISDIR = 31;
@@ -62,6 +63,7 @@ const STDIO_OUT_RIGHTS = STDIO_BASE | RIGHT_FD_WRITE;
 const EPOCH_NS = 1_700_000_000_000_000_000n;
 const READ_TICK_NS = 1_000n;
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
+const DEFAULT_MAX_FS_BYTES = 256 * 1024 * 1024;
 const CRYPTO_CHUNK = 65536;
 
 // Standard wasi_snapshot_preview1 syscalls not implemented by this in-memory
@@ -108,17 +110,6 @@ const encoder = new TextEncoder();
 const bytesOf = (value) =>
   typeof value === "string" ? encoder.encode(value) : new Uint8Array(value);
 
-function ensureCapacity(node, size) {
-  if (size > MAX_FILE_BYTES) return false;
-  if (size <= node.data.length) return true;
-  const grown = new Uint8Array(
-    Math.min(MAX_FILE_BYTES, Math.max(size, node.data.length * 2, 64)),
-  );
-  grown.set(node.data.subarray(0, node.size));
-  node.data = grown;
-  return true;
-}
-
 function flatten(node, prefix = "", out = {}) {
   for (const [name, child] of node.entries) {
     const path = prefix + name;
@@ -153,6 +144,7 @@ export function createWasi(options = {}) {
     stderr = () => {},
     deadline = Infinity,
     maxOutputBytes = Infinity,
+    maxFsBytes = DEFAULT_MAX_FS_BYTES,
   } = options;
   if (typeof deadline !== "number" || Number.isNaN(deadline) || deadline < 0) {
     throw new RangeError("deadline must be a non-negative number");
@@ -164,8 +156,39 @@ export function createWasi(options = {}) {
   ) {
     throw new RangeError("maxOutputBytes must be a non-negative number");
   }
+  if (
+    typeof maxFsBytes !== "number" ||
+    Number.isNaN(maxFsBytes) ||
+    maxFsBytes < 0
+  ) {
+    throw new RangeError("maxFsBytes must be a non-negative number");
+  }
 
   let nextInode = 1n;
+  let fsBytes = 0;
+  const ensureCapacity = (node, size) => {
+    if (size > MAX_FILE_BYTES) return false;
+    if (size <= node.data.length) return true;
+    const maxForNode = node.data.length + (maxFsBytes - fsBytes);
+    if (size > maxForNode) return false;
+    const nextCap = Math.min(
+      MAX_FILE_BYTES,
+      maxForNode,
+      Math.max(size, node.data.length * 2, 64),
+    );
+    const grown = new Uint8Array(nextCap);
+    grown.set(node.data.subarray(0, node.size));
+    fsBytes += nextCap - node.data.length;
+    node.data = grown;
+    return true;
+  };
+  const releaseNode = (node) => {
+    if (node?.type === REGULAR_FILE && --node.refs === 0) {
+      fsBytes -= node.data.length;
+      node.data = new Uint8Array(0);
+      node.size = 0;
+    }
+  };
   const dir = (mtime = EPOCH_NS, parent = null) => ({
     type: DIRECTORY,
     ino: nextInode++,
@@ -173,13 +196,18 @@ export function createWasi(options = {}) {
     mtime,
     parent,
   });
-  const file = (data, mtime = EPOCH_NS) => ({
-    type: REGULAR_FILE,
-    ino: nextInode++,
-    data,
-    size: data.length,
-    mtime,
-  });
+  const file = (data, mtime = EPOCH_NS) => {
+    if (fsBytes + data.length > maxFsBytes) throw new BudgetExceeded("fs");
+    fsBytes += data.length;
+    return {
+      type: REGULAR_FILE,
+      ino: nextInode++,
+      data,
+      size: data.length,
+      mtime,
+      refs: 1,
+    };
+  };
 
   function tree(files) {
     const root = dir();
@@ -408,13 +436,31 @@ export function createWasi(options = {}) {
       const entry = fds[fd];
       if (!entry || entry.stdio === 0) return EBADF;
       if ((entry.rights & RIGHT_FD_WRITE) === 0n) return ENOTCAPABLE;
+      const mem = bytes();
+      if (
+        iovs < 0 ||
+        count < 0 ||
+        iovs + count * 8 > mem.length ||
+        writtenPtr < 0 ||
+        writtenPtr + 4 > mem.length
+      ) {
+        return EFAULT;
+      }
+      const vecs = iovecs(iovs, count);
+      for (const [ptr, len] of vecs) {
+        checkDeadline();
+        if (ptr + len > mem.length) return EFAULT;
+      }
       let total = 0;
-      for (const [ptr, len] of iovecs(iovs, count)) {
-        const chunk = bytes().slice(ptr, ptr + len);
-        total += len;
-        if (entry.stdio === 1) emit(stdout, chunk);
-        else if (entry.stdio === 2) emit(stderr, chunk);
-        else {
+      for (const [ptr, len] of vecs) {
+        checkDeadline();
+        if (entry.stdio === 1 || entry.stdio === 2) {
+          if (written + len > maxOutputBytes)
+            throw new BudgetExceeded("output");
+          const chunk = mem.slice(ptr, ptr + len);
+          total += len;
+          emit(entry.stdio === 1 ? stdout : stderr, chunk);
+        } else {
           const node = entry.node;
           if (node.type !== REGULAR_FILE) return EISDIR;
           if (entry.append) entry.pos = node.size;
@@ -423,10 +469,11 @@ export function createWasi(options = {}) {
           if (entry.pos > node.size) {
             node.data.fill(0, node.size, Math.min(entry.pos, node.data.length));
           }
-          node.data.set(chunk, entry.pos);
+          node.data.set(mem.subarray(ptr, ptr + len), entry.pos);
           entry.pos += len;
           node.size = Math.max(node.size, entry.pos);
           node.mtime = currentRealtime();
+          total += len;
         }
       }
       view().setUint32(writtenPtr, total, true);
@@ -436,8 +483,24 @@ export function createWasi(options = {}) {
       const entry = fds[fd];
       if (!entry || entry.stdio === 1 || entry.stdio === 2) return EBADF;
       if ((entry.rights & RIGHT_FD_READ) === 0n) return ENOTCAPABLE;
+      const mem = bytes();
+      if (
+        iovs < 0 ||
+        count < 0 ||
+        iovs + count * 8 > mem.length ||
+        readPtr < 0 ||
+        readPtr + 4 > mem.length
+      ) {
+        return EFAULT;
+      }
+      const vecs = iovecs(iovs, count);
+      for (const [ptr, len] of vecs) {
+        checkDeadline();
+        if (ptr + len > mem.length) return EFAULT;
+      }
       let total = 0;
-      for (const [ptr, len] of iovecs(iovs, count)) {
+      for (const [ptr, len] of vecs) {
+        checkDeadline();
         let chunk;
         if (entry.stdio === 0) {
           chunk = stdin.subarray(stdinPos, stdinPos + len);
@@ -454,7 +517,7 @@ export function createWasi(options = {}) {
                 );
           entry.pos += chunk.length;
         }
-        bytes().set(chunk, ptr);
+        mem.set(chunk, ptr);
         total += chunk.length;
         if (chunk.length < len) break;
       }
@@ -478,7 +541,9 @@ export function createWasi(options = {}) {
       return OK;
     },
     fd_close: (fd) => {
-      if (!fds[fd] || fd < 3) return EBADF;
+      const entry = fds[fd];
+      if (!entry || fd < 3) return EBADF;
+      releaseNode(entry.node);
       fds[fd] = undefined;
       freeFds.push(fd);
       return OK;
@@ -541,6 +606,7 @@ export function createWasi(options = {}) {
       const d = view();
       let used = 0;
       for (let i = Number(cookie); i < listing.length && used < len; i++) {
+        checkDeadline();
         const [name, node] = listing[i];
         const nameBytes = encoder.encode(name);
         const record = new Uint8Array(24 + nameBytes.length);
@@ -598,7 +664,8 @@ export function createWasi(options = {}) {
         if (oflags & O_TRUNC) {
           if (node.type === DIRECTORY) return EISDIR;
           if ((rightsBase & RIGHT_FD_WRITE) === 0n) return ENOTCAPABLE;
-          node.data.fill(0, 0, node.size);
+          fsBytes -= node.data.length;
+          node.data = new Uint8Array(0);
           node.size = 0;
           node.mtime = currentRealtime();
         }
@@ -611,6 +678,7 @@ export function createWasi(options = {}) {
         parent.entries.set(name, node);
         parent.mtime = now;
       }
+      if (node.type === REGULAR_FILE) node.refs++;
       const newFd = allocFd({
         node,
         pos: 0,
@@ -656,6 +724,7 @@ export function createWasi(options = {}) {
       if (node.type === DIRECTORY) return EISDIR;
       if (mustBeDir || !parent) return ENOTDIR;
       parent.entries.delete(name);
+      releaseNode(node);
       parent.mtime = currentRealtime();
       return OK;
     },
@@ -693,6 +762,7 @@ export function createWasi(options = {}) {
         ) {
           return ENOTEMPTY;
         }
+        releaseNode(target);
       }
       const now = currentRealtime();
       fromParent.entries.delete(fromName);
@@ -806,6 +876,7 @@ export function createWasi(options = {}) {
       if (ptr < 0 || len < 0 || ptr + len > m.length) return EINVAL;
       if (live) {
         for (let off = 0; off < len; off += CRYPTO_CHUNK) {
+          checkDeadline();
           const size = Math.min(CRYPTO_CHUNK, len - off);
           globalThis.crypto.getRandomValues(
             m.subarray(ptr + off, ptr + off + size),
@@ -814,6 +885,7 @@ export function createWasi(options = {}) {
         return OK;
       }
       for (let i = 0; i < len; i++) {
+        if ((i & 0xffff) === 0) checkDeadline();
         rng ^= BigInt.asUintN(64, rng << 13n);
         rng ^= rng >> 7n;
         rng ^= BigInt.asUintN(64, rng << 17n);

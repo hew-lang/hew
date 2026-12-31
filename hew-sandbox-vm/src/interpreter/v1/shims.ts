@@ -1,4 +1,9 @@
-import { chargeAllocation, SLOT_BYTES } from "../allocation.js";
+import {
+  chargeAllocation,
+  ELEMENT_BYTES,
+  SLOT_BYTES,
+  STRING_BYTES,
+} from "../allocation.js";
 import {
   DIRECTORY_OPERATIONS,
   requiresRoot,
@@ -76,6 +81,18 @@ export class ShimFault extends Error {
   }
 }
 
+const MAX_ENV_ENTRIES = 4096;
+const MAX_ENV_VALUE_BYTES = 64 * 1024;
+const protoChargedBytes = new WeakMap<ProtoMessage, bigint>();
+
+function chargeProtoGrowth(message: ProtoMessage, nextBytes: bigint): void {
+  const prev = protoChargedBytes.get(message) ?? 0n;
+  if (nextBytes > prev) {
+    chargeAllocation(Number(nextBytes - prev));
+    protoChargedBytes.set(message, nextBytes);
+  }
+}
+
 /** The longest string a JavaScript engine is required to hold (V8's limit). */
 const MAX_STRING_LENGTH = 2 ** 29 - 24;
 
@@ -136,7 +153,7 @@ function padded(host: ShimHost, args: VmValue[], left: boolean): VmValue {
   return str(left ? fill + source.value : source.value + fill);
 }
 
-/** Split text, charging the array of parts before building it. */
+/** Split text, charging the array of parts and wrappers before building it. */
 function split(value: string, separator: string): string[] {
   let parts = separator === "" ? value.length : 1;
   if (separator !== "")
@@ -146,7 +163,7 @@ function split(value: string, separator: string): string[] {
       at = value.indexOf(separator, at + separator.length)
     )
       parts++;
-  chargeAllocation(parts * SLOT_BYTES);
+  chargeAllocation(parts * (SLOT_BYTES + ELEMENT_BYTES));
   return separator === "" ? Array.from(value) : value.split(separator);
 }
 
@@ -1115,8 +1132,17 @@ const UNIT_FAMILIES = {
     checkSliceBounds(args, items.length);
     return sliceByteVector(vec(args, 0), start, items.length);
   },
-  BytesConcat: (_host, args) =>
-    byteVector([...vectorItems(vec(args, 0)), ...vectorItems(vec(args, 1))]),
+  BytesConcat: (_host, args) => {
+    const left = vectorItems(vec(args, 0));
+    const right = vectorItems(vec(args, 1));
+    const total = left.length + right.length;
+    chargeAllocation(total * SLOT_BYTES);
+    const combined = new Array<VmValue>(total);
+    for (let i = 0; i < left.length; i++) combined[i] = cloneValue(left[i]!);
+    for (let i = 0; i < right.length; i++)
+      combined[left.length + i] = cloneValue(right[i]!);
+    return byteVectorValue(combined, true);
+  },
   BytesStartsWith: (_host, args) =>
     bool(runAt(vectorItems(vec(args, 0)), vectorItems(vec(args, 1)), 0)),
   BytesEndsWith: (_host, args) => {
@@ -1945,11 +1971,9 @@ function setProtoString(host: ShimHost, args: VmValue[]): VmValue {
   const message = protoMessage(host, args);
   const field = Number(integer(args, 1));
   const value = text(args, 2);
-  resizeForeign(
-    message,
-    host.actorBudget?.(),
-    message.bytesAfterString(field, value),
-  );
+  const nextBytes = message.bytesAfterString(field, value);
+  chargeProtoGrowth(message, nextBytes);
+  resizeForeign(message, host.actorBudget?.(), nextBytes);
   message.setString(field, value);
   return UNIT;
 }
@@ -1958,7 +1982,9 @@ function setProtoString(host: ShimHost, args: VmValue[]): VmValue {
 function setProtoVarint(host: ShimHost, args: VmValue[]): VmValue {
   const message = protoMessage(host, args);
   const field = Number(integer(args, 1));
-  resizeForeign(message, host.actorBudget?.(), message.bytesAfterVarint(field));
+  const nextBytes = message.bytesAfterVarint(field);
+  chargeProtoGrowth(message, nextBytes);
+  resizeForeign(message, host.actorBudget?.(), nextBytes);
   message.setVarint(field, integer(args, 2));
   return UNIT;
 }
@@ -2114,6 +2140,13 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     const value = text(args, 1);
     if (!validEnvName(name)) return int(-1n);
     if (value.includes("\0")) return int(-2n);
+    if (
+      (!host.env.has(name) && host.env.size >= MAX_ENV_ENTRIES) ||
+      value.length > MAX_ENV_VALUE_BYTES
+    ) {
+      return int(-2n);
+    }
+    chargeAllocation(STRING_BYTES + name.length + value.length);
     host.env.set(name, value);
     return int(0n);
   },
@@ -2177,7 +2210,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     return int(-1n);
   },
   hew_stream_channel: (host, args) => host.newPipe!(Number(integer(args, 0))),
-  hew_stream_pair_is_valid: () => ({ kind: "bool", value: true }),
+  hew_stream_pair_is_valid: (host, args) =>
+    bool(host.pipes?.hasPair(arg(args, 0)) ?? false),
   hew_stream_pair_free: (host, args) => {
     host.pipes!.freePair(arg(args, 0));
     return UNIT;
@@ -2483,6 +2517,7 @@ function compareStrings(_host: ShimHost, args: VmValue[]): VmValue {
 }
 
 function stringVector(items: string[]): VmValue {
+  chargeAllocation(items.length * SLOT_BYTES);
   return { kind: "vector", elementType: "string", items: items.map(str) };
 }
 

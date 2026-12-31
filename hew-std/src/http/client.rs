@@ -297,36 +297,53 @@ fn error_response(msg: &str) -> *mut HewHttpResponse {
 /// Parse a `"Header-Name: value"` line into an owned `(name, value)` pair.
 fn parse_header_line(header: &str) -> Option<(String, String)> {
     let (name, value) = header.split_once(':')?;
-    Some((name.trim().to_string(), value.trim().to_string()))
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_string(), value.trim().to_string()))
 }
 
-/// Parse a null-terminated C string array of header lines into owned header pairs.
+/// Parse a C string array of `header_count` header lines into owned header pairs.
+///
+/// Fails closed if `header_count` is negative, an entry pointer is null, an
+/// entry is not valid UTF-8, or a line does not have `Name: Value` syntax.
 unsafe fn parse_headers_from_c_array(
     headers: *const *const c_char,
     header_count: i32,
-) -> Vec<(String, String)> {
-    let mut parsed_headers: Vec<(String, String)> = Vec::new();
-    if headers.is_null() || header_count <= 0 {
-        return parsed_headers;
+) -> Result<Vec<(String, String)>, HttpFailure> {
+    if headers.is_null() {
+        return Ok(Vec::new());
     }
-
-    for i in 0..usize::try_from(header_count).unwrap_or(0) {
+    let count = usize::try_from(header_count)
+        .map_err(|_| HttpFailure::invalid_request("request header count must be non-negative"))?;
+    let mut parsed_headers = Vec::with_capacity(count);
+    for i in 0..count {
         // SAFETY: headers is a valid array of header_count C string pointers per
-        // caller contract; i < header_count so the pointer arithmetic is in bounds.
+        // caller contract; i < count so the pointer arithmetic is in bounds.
         let header_ptr = unsafe { *headers.add(i) };
         if header_ptr.is_null() {
-            continue;
+            return Err(HttpFailure::invalid_request(format!(
+                "request header entry at index {i} is null"
+            )));
         }
         // SAFETY: each non-null entry is a valid NUL-terminated C string per caller.
-        let Ok(header_text) = unsafe { CStr::from_ptr(header_ptr) }.to_str() else {
-            continue;
-        };
-        if let Some((name, value)) = parse_header_line(header_text) {
-            parsed_headers.push((name, value));
-        }
+        let header_text = unsafe { CStr::from_ptr(header_ptr) }
+            .to_str()
+            .map_err(|e| {
+                HttpFailure::invalid_utf8(format!(
+                    "invalid UTF-8 in request header at index {i}: {e}"
+                ))
+            })?;
+        let (name, value) = parse_header_line(header_text).ok_or_else(|| {
+            HttpFailure::invalid_request(format!(
+                "malformed request header at index {i}: expected `Name: Value`"
+            ))
+        })?;
+        parsed_headers.push((name, value));
     }
 
-    parsed_headers
+    Ok(parsed_headers)
 }
 
 /// Parse a Hew `Vec<(String, String)>` of header pairs into owned `(name, value)` pairs.
@@ -382,11 +399,36 @@ unsafe fn parse_headers_from_hew_tuple_vec(
     Ok(parsed_headers)
 }
 
+const MAX_REDIRECTS: usize = 10;
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        if attempt
+            .previous()
+            .iter()
+            .any(|previous| previous.scheme() == "https")
+            && attempt.url().scheme() == "http"
+        {
+            return attempt.error("refusing HTTPS to HTTP redirect downgrade");
+        }
+        attempt.follow()
+    })
+}
+
 /// The process's client, which keeps its connections between requests.
 fn http_client() -> Result<Client, String> {
     static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     HTTP_CLIENT
-        .get_or_init(|| Client::builder().build().map_err(|error| error.to_string()))
+        .get_or_init(|| {
+            Client::builder()
+                .redirect(redirect_policy())
+                .build()
+                .map_err(|error| error.to_string())
+        })
         .clone()
 }
 
@@ -443,18 +485,27 @@ async fn execute_request(
         .map_err(|error| HttpFailure::from_reqwest(&error, error.to_string()))?;
     let status = response.status().as_u16();
     let headers = capture_headers(response.headers())?;
+    let limit = i64::try_from(max_body_bytes).unwrap_or(i64::MAX);
+    if response
+        .content_length()
+        .is_some_and(|len| len > u64::try_from(max_body_bytes).unwrap_or(u64::MAX))
+    {
+        return Err(HttpFailure::body_too_large(
+            limit,
+            "failed to read response body: Content-Length exceeds limit",
+        ));
+    }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         HttpFailure::from_reqwest(&error, format!("failed to read response body: {error}"))
     })? {
-        body.extend_from_slice(&chunk);
-        if body.len() > max_body_bytes {
-            let limit = i64::try_from(max_body_bytes).unwrap_or(i64::MAX);
+        if body.len().saturating_add(chunk.len()) > max_body_bytes {
             return Err(HttpFailure::body_too_large(
                 limit,
                 "failed to read response body: exceeds the 10 MiB limit",
             ));
         }
+        body.extend_from_slice(&chunk);
     }
     let body = String::from_utf8(body)
         .map_err(|_| HttpFailure::invalid_utf8("failed to read response body: invalid UTF-8"))?;
@@ -503,7 +554,7 @@ fn send_request(
     runtime.spawn(async move {
         // The synchronous C entry point has no runtime operation to time it.
         let _ = answer
-            .send(execute_request(outbound, MAX_BODY_BYTES, Some(Duration::from_secs(30))).await);
+            .send(execute_request(outbound, MAX_BODY_BYTES, Some(DEFAULT_REQUEST_TIMEOUT)).await);
     });
     response_of(
         answered
@@ -647,7 +698,10 @@ pub unsafe extern "C" fn hew_http_request(
     header_count: i32,
 ) -> *mut HewHttpResponse {
     // SAFETY: headers/header_count follow this function's documented raw-array ABI.
-    let parsed_headers = unsafe { parse_headers_from_c_array(headers, header_count) };
+    let parsed_headers = match unsafe { parse_headers_from_c_array(headers, header_count) } {
+        Ok(parsed_headers) => parsed_headers,
+        Err(failure) => return response_of(Err(failure)),
+    };
     // SAFETY: method/url/body follow the existing C ABI contract for this function.
     unsafe { request_from_c_parts(method, url, body, &parsed_headers) }
 }
@@ -727,7 +781,7 @@ pub unsafe extern "C" fn hew_async_http_send(
                 tokio::select! {
                     biased;
                     () = interrupted.notified() => {}
-                    answer = execute_request(outbound, MAX_BODY_BYTES, None) => operation.complete(answer),
+                    answer = execute_request(outbound, MAX_BODY_BYTES, Some(DEFAULT_REQUEST_TIMEOUT)) => operation.complete(answer),
                 }
             });
         })
@@ -1704,11 +1758,12 @@ mod tests {
     // -- hew_http_request with headers --------------------------------
 
     #[test]
-    fn request_with_null_header_entries_skipped() {
+    fn request_with_null_header_entries_fails_closed() {
+        let (addr, server) = start_echo_server(200, "unexpected");
         let method = CString::new("GET").unwrap();
-        let url = CString::new("http://[::1]:0/test").unwrap();
+        let url = CString::new(format!("{addr}/test")).unwrap();
         let headers: [*const c_char; 2] = [ptr::null(), ptr::null()];
-        // SAFETY: method and url valid; headers has 2 null entries (skipped).
+        // SAFETY: method and url valid; headers has null entries that must fail closed.
         let resp = unsafe {
             hew_http_request(
                 method.as_ptr(),
@@ -1718,15 +1773,24 @@ mod tests {
                 2,
             )
         };
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
         // SAFETY: resp is a valid response.
         let (status, _) = unsafe { take_response(resp) };
         assert_eq!(status, -1);
+
+        // Shut down the unused echo server cleanly by sending one valid request.
+        // SAFETY: url is a valid NUL-terminated C string.
+        let ok_resp = unsafe { hew_http_get(url.as_ptr()) };
+        // SAFETY: ok_resp was returned by hew_http_get.
+        unsafe { hew_http_response_free(ok_resp) };
+        server.join().unwrap();
     }
 
     #[test]
-    fn request_with_malformed_header_skipped() {
+    fn request_with_malformed_or_non_utf8_header_fails_closed() {
+        let (addr, server) = start_echo_server(200, "unexpected");
         let method = CString::new("GET").unwrap();
-        let url = CString::new("http://[::1]:0/test").unwrap();
+        let url = CString::new(format!("{addr}/test")).unwrap();
         let bad_header = CString::new("no-colon-here").unwrap();
         let headers: [*const c_char; 1] = [bad_header.as_ptr()];
         // SAFETY: all pointers are valid.
@@ -1739,9 +1803,33 @@ mod tests {
                 1,
             )
         };
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
         // SAFETY: resp is a valid response.
         let (status, _) = unsafe { take_response(resp) };
         assert_eq!(status, -1);
+
+        let non_utf8_header = CString::new(b"X-Bad: \xff\xfe".as_slice()).unwrap();
+        let headers: [*const c_char; 1] = [non_utf8_header.as_ptr()];
+        // SAFETY: all pointers are valid.
+        let resp = unsafe {
+            hew_http_request(
+                method.as_ptr(),
+                url.as_ptr(),
+                ptr::null(),
+                headers.as_ptr(),
+                1,
+            )
+        };
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_UTF8);
+        // SAFETY: resp is a valid response.
+        let (status, _) = unsafe { take_response(resp) };
+        assert_eq!(status, -1);
+
+        // SAFETY: url is a valid NUL-terminated C string.
+        let ok_resp = unsafe { hew_http_get(url.as_ptr()) };
+        // SAFETY: ok_resp was returned by hew_http_get.
+        unsafe { hew_http_response_free(ok_resp) };
+        server.join().unwrap();
     }
 
     #[test]
@@ -2317,5 +2405,137 @@ mod tests {
         // SAFETY: null response handle is explicitly rejected with InvalidRequest.
         assert!(unsafe { hew_http_response_header(ptr::null(), missing.as_ptr()) }.is_null());
         assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+    }
+
+    #[test]
+    fn oversized_content_length_is_pre_rejected_before_body_arrives() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let mut received = Vec::new();
+            while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut req_buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => received.extend_from_slice(&req_buf[..n]),
+                }
+            }
+            // Advertise 1024 bytes but only send headers (no body) so a pre-check
+            // rejects immediately without waiting for body bytes or timeouts.
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n");
+            let _ = stream.flush();
+            thread::sleep(Duration::from_millis(200));
+        });
+
+        let rt = runtime().unwrap();
+        let started = std::time::Instant::now();
+        let result = rt.block_on(execute_request(
+            Outbound {
+                method: "GET".to_owned(),
+                url: format!("http://{addr}/huge-cl"),
+                body: None,
+                headers: Vec::new(),
+            },
+            16,
+            Some(Duration::from_secs(5)),
+        ));
+        let elapsed = started.elapsed();
+        server.join().unwrap();
+
+        let err = result.err().expect("oversized Content-Length must fail");
+        assert_eq!(err.kind, HTTP_ERR_BODY_TOO_LARGE);
+        assert_eq!(err.limit, 16);
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn redirect_policy_blocks_https_to_http_downgrade_and_preserves_limit() {
+        use std::io::{Read as _, Write as _};
+
+        // 1. Test direct policy via a localhost HTTP redirect chain: 10 hops allowed, 11th rejected.
+        let hops_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hops_addr = hops_listener.local_addr().unwrap();
+        let stop_hops = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_hops_flag = std::sync::Arc::clone(&stop_hops);
+        let hops_server = thread::spawn(move || {
+            let mut hop = 0usize;
+            while !stop_hops_flag.load(std::sync::atomic::Ordering::Acquire) {
+                let Ok((mut stream, _)) = hops_listener.accept() else {
+                    break;
+                };
+                if stop_hops_flag.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                hop += 1;
+                let mut req_buf = [0u8; 1024];
+                let mut received = Vec::new();
+                while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut req_buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => received.extend_from_slice(&req_buf[..n]),
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{hops_addr}/hop/{hop}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+            hop
+        });
+
+        let rt = runtime().unwrap();
+        let err = rt
+            .block_on(execute_request(
+                Outbound {
+                    method: "GET".to_owned(),
+                    url: format!("http://{hops_addr}/start"),
+                    body: None,
+                    headers: Vec::new(),
+                },
+                MAX_BODY_BYTES,
+                Some(Duration::from_secs(5)),
+            ))
+            .err()
+            .expect("11th redirect must be rejected");
+        assert_eq!(err.kind, HTTP_ERR_PROTOCOL);
+        stop_hops.store(true, std::sync::atomic::Ordering::Release);
+        let _ = std::net::TcpStream::connect(hops_addr);
+        assert_eq!(hops_server.join().unwrap(), 11);
+
+        // 2. Verify HTTPS -> HTTP downgrade fails with redirect error in a custom client
+        //    trusting a local test certificate.
+        let (ca_pem, server_config) = crate::tls::tests::ca_and_server();
+        let tls_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tls_port = tls_listener.local_addr().unwrap().port();
+        let tls_server = thread::spawn(move || {
+            let (mut tcp, _) = tls_listener.accept().unwrap();
+            let mut tls = rustls::ServerConnection::new(server_config).unwrap();
+            let mut stream = rustls::Stream::new(&mut tls, &mut tcp);
+            let mut req_buf = [0u8; 1024];
+            let mut received = Vec::new();
+            while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut req_buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => received.extend_from_slice(&req_buf[..n]),
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/downgraded\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+        });
+        let client = reqwest::Client::builder()
+            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap())
+            .redirect(redirect_policy())
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(client.get(format!("https://localhost:{tls_port}/")).send())
+            .expect_err("https -> http downgrade must be rejected");
+        assert!(err.is_redirect(), "{err}");
+        tls_server.join().unwrap();
     }
 }

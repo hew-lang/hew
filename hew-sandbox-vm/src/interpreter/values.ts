@@ -511,8 +511,11 @@ const BYTE_VALUES = Array.from({ length: 256 }, (_, byte) =>
   Object.freeze({ kind: "i64" as const, value: BigInt(byte) }),
 );
 
-export function bytesValue(bytes: ArrayLike<number>): VmVector {
-  chargeAllocation(bytes.length * SLOT_BYTES);
+export function bytesValue(
+  bytes: ArrayLike<number>,
+  precharged = false,
+): VmVector {
+  if (!precharged) chargeAllocation(bytes.length * SLOT_BYTES);
   return ownedBytes(
     Array.from(bytes, (byte) => {
       if (!Number.isInteger(byte) || byte < 0 || byte > 255)
@@ -522,8 +525,11 @@ export function bytesValue(bytes: ArrayLike<number>): VmVector {
   );
 }
 
-export function byteVectorValue(items: VmValue[]): VmVector {
-  chargeAllocation(items.length * SLOT_BYTES);
+export function byteVectorValue(
+  items: VmValue[],
+  precharged = false,
+): VmVector {
+  if (!precharged) chargeAllocation(items.length * SLOT_BYTES);
   return ownedBytes(items);
 }
 
@@ -563,6 +569,7 @@ export function sliceByteVector(
   const storage = vectorStorage(value);
   if (!storage.bytes) throw new Error("bytes slice has no bytes storage");
   if (start === end) return byteVectorValue([]);
+  chargeAllocation((end - start) * SLOT_BYTES);
   retain(storage);
   return {
     kind: "vector",

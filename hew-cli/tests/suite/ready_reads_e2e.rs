@@ -288,16 +288,18 @@ gen fn ready_then_park(consume input: stream.Stream<i64>) -> i64 {
 fn main() {
     let (_tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let g = stream.from_generator(ready_then_park(rx));
+    let (read_tx, read): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
 
     scope {
         let reader = fork {
             let first = g.recv() ?? -1;
             println(f"first={first}");
+            let _ = read_tx.send(first);
             let _second = g.recv();
             println("unexpected_second");
         };
         let canceller = fork {
-            sleep(15ms);
+            let _ = read.recv();
             panic("cancel_parked_reader");
         };
         let _ = await reader;
@@ -358,9 +360,10 @@ gen fn big_strings() -> string {
     yield "x".repeat(512);
 }
 
-gen fn ready_then_sleep(tag: string) -> i64 {
+gen fn ready_then_sleep(tag: string, consume started: stream.Sink<i64>) -> i64 {
     let _g = Guard { tag: tag };
     yield 1;
+    let _ = started.send(1);
     sleep(5s);
     yield 2;
 }
@@ -391,8 +394,8 @@ actor DirectGenActor {
         sum
     }
 
-    receive fn pull_slow(tag: string) {
-        let _ = drain_ints(stream.from_generator(ready_then_sleep(tag)));
+    receive fn pull_slow(tag: string, consume started: stream.Sink<i64>) {
+        let _ = drain_ints(stream.from_generator(ready_then_sleep(tag, started)));
     }
 
     receive fn ping() -> i64 {
@@ -413,16 +416,19 @@ actor DirectBoundedGenActor {
 
 fn main() {
     // 1. Request deadline on a direct handler reading a generator: the
-    //    generator's downstream ask inherits the 40ms deadline and finishes
+    //    generator's downstream ask inherits the 500ms deadline and finishes
     //    early with -42 (sum = 1 + -42 = -41), leaving the actor responsive.
     let slow = spawn SlowDownstream;
     let a = spawn DirectGenActor;
-    scope within 40ms {
+    var expired = false;
+    scope within 500ms {
         let _ = a.pull_deadline(slow);
     } handle _ {
-        println("deadline_expired");
+        expired = true;
     };
+    // The answer comes after the handler has printed its sum.
     assert(a.ping().expect("actor responsive after deadline") == 7);
+    println(f"deadline_expired={expired}");
     stop(a);
     stopped(a);
     terminate(slow);
@@ -430,8 +436,10 @@ fn main() {
 
     // 2. Terminate (cancellation) on a direct handler reading a generator.
     let b = spawn DirectGenActor;
-    let _ = mailbox(b).pull_slow("stop_gen").expect("queued");
-    sleep(15ms);
+    let (started_tx, started): (stream.Sink<i64>, stream.Stream<i64>) =
+        stream.pipe(1).expect("pipe");
+    let _ = mailbox(b).pull_slow("stop_gen", started_tx).expect("queued");
+    assert(started.recv() == .Some(1));
     terminate(b);
     stopped(b);
     println("terminated_ok");
@@ -449,7 +457,7 @@ fn main() {
 }
 "#;
     let (out, stderr) = run_native_and_wasi("gen_direct_actor", source, &[], true, false);
-    assert!(out.contains("deadline_expired\n"), "{out}");
+    assert!(out.contains("deadline_expired=true\n"), "{out}");
     assert!(out.contains("deadline_sum=-41\n"), "{out}");
     assert!(out.contains("closed:stop_gen\n"), "{out}");
     assert!(out.contains("terminated_ok\n"), "{out}");

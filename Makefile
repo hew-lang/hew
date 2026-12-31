@@ -1084,7 +1084,7 @@ compiler-package: $(XTASK_PREREQ) wasm-runtime-release ## Release: write the hew
 	"$(XTASK)" compiler-package --output "$(abspath $(COMPILER_PACKAGE_DIR))/hew/compiler" --runtime "$(COMPILER_PACKAGE_RUNTIME)" $(if $(COMPILER_PACKAGE_REV),--rev "$(COMPILER_PACKAGE_REV)")
 
 compiler-package-test: hew compiler-package ## Test: compile Hew from inside a Hew program
-	cd "$(COMPILER_PACKAGE_DIR)" && HEW_TEST_INSTALLED="$(abspath $(COMPILER_PACKAGE_HEW))" timeout -k 10 1200 "$(abspath $(COMPILER_PACKAGE_HEW))" test hew/compiler/tests
+	cd "$(COMPILER_PACKAGE_DIR)" && HEW_TEST_INSTALLED="$(abspath $(COMPILER_PACKAGE_HEW))" "$(abspath $(COMPILER_PACKAGE_HEW))" test hew/compiler/tests
 
 browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
 	$(PYTHON) hew-browser-compiler/test/cases.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"

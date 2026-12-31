@@ -410,12 +410,6 @@ pub(super) fn install(
                 .as_ref()
                 .map_or(std::ptr::null_mut(), live_actors::ActorPin::as_ptr);
         }
-        if let Some(set) = (!slot.nested)
-            .then(|| roster.child_specs[index].member)
-            .flatten()
-        {
-            roles.publish_member(index, set);
-        }
     } else {
         roster.retire(&completion);
     }

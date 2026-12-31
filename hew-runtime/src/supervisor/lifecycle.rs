@@ -402,16 +402,8 @@ pub(super) fn label_of(
     sup: *mut HewSupervisor,
     role: crate::supervision::RoleIx,
 ) -> Option<crate::exit_status::RoleLabel> {
-    let slot = {
-        // SAFETY: the caller keeps the supervisor live.
-        let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        let actor = roster.child_specs.iter().position(|c| c.identity == role.0);
-        let nested = || roster.nested.iter().position(|n| n.spec.identity == role.0);
-        match actor {
-            Some(index) => Slot::actor(u32::try_from(index).ok()?),
-            None => Slot::nested(u32::try_from(nested()?).ok()?),
-        }
-    };
+    // SAFETY: the caller keeps the supervisor live.
+    let slot = unsafe { &(*sup).book }.slot_of(role)?;
     Some(role_label(sup, slot))
 }
 
@@ -458,19 +450,14 @@ pub(super) fn report_giveup(sup: &HewSupervisor, role: RoleIx, restarts: u64) {
     let root = sup.place().is_none();
     let child = {
         let roster = sup.roster.lock_or_recover();
-        roster
-            .child_specs
-            .iter()
-            .position(|spec| spec.identity == role.0)
-            .map(|index| child_name(roster.child_specs[index].name, &format!("child[{index}]")))
-            .or_else(|| {
-                let index = roster
-                    .nested
-                    .iter()
-                    .position(|nested| nested.spec.identity == role.0)?;
-                Some(format!("supervisor[{index}]"))
-            })
-            .unwrap_or_else(|| String::from("child"))
+        match sup.book.slot_of(role) {
+            Some(slot) if slot.nested => format!("supervisor[{}]", slot.index),
+            Some(slot) => child_name(
+                roster.child_specs[slot.index as usize].name,
+                &format!("child[{}]", slot.index),
+            ),
+            None => String::from("child"),
+        }
     };
     let outcome = if root { "stopping" } else { "escalating" };
     let window = if sup.window_ns.is_multiple_of(1_000_000_000) {

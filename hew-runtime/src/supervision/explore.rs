@@ -393,17 +393,13 @@ impl World {
     /// Every request still to be delivered shows as waiting, until its role is
     /// down: gone, or waiting out a delay.
     fn check_requests(&mut self) {
-        for (node, state) in &self.forest.nodes {
-            for (role, slot) in &state.roles {
-                for below in slot.passed.keys() {
-                    let mut path = self.sups[node].path.clone();
-                    path.extend([role].into_iter().chain(below).copied().map(role_index));
-                    assert!(
-                        self.owed.contains(&path),
-                        "a request waits that nobody made: {path:?}"
-                    );
-                }
-            }
+        for (node, below) in self.forest.waiting.keys().filter(|(_, at)| at.len() > 1) {
+            let mut path = self.sups[node].path.clone();
+            path.extend(below.iter().copied().map(role_index));
+            assert!(
+                self.owed.contains(&path),
+                "a request waits that nobody made: {path:?}"
+            );
         }
         for path in std::mem::take(&mut self.owed) {
             let roles: Vec<_> = path.iter().copied().map(ix).collect();
@@ -663,7 +659,21 @@ impl World {
                         })
                 })
                 .count();
-            for role in state.roles.keys() {
+            let mut members = BTreeMap::new();
+            for (role, slot) in state.roles.walk() {
+                if slot.declared.set && forest.own_ruling(*node, role) != Ruling::Gone {
+                    *members.entry(slot.declared.declaration).or_insert(0) += 1;
+                }
+            }
+            for (set, count) in members {
+                // One whose supervisor still starts it has yet to join.
+                assert!(state.starting || forest.member_count(*node, set) == count);
+                let has = |count| forest.has_members(*node, set, count);
+                let count = forest.member_count(*node, set);
+                assert!(has(count) && !has(count + 1), "a set counts wrong");
+            }
+            for (role, _) in state.roles.walk() {
+                let role = &role;
                 let ruling = forest.ruling(*node, *role);
                 if ruling == Ruling::Gone {
                     self.gone.insert((*node, *role, ending));
@@ -675,11 +685,11 @@ impl World {
                 }
             }
         }
-        for fault in forest.faults.values() {
+        for fault in forest.faults.walk().map(|(_, fault)| fault) {
             assert!(
                 fault
                     .owner
-                    .is_none_or(|owner| forest.recoveries.contains_key(&owner)),
+                    .is_none_or(|owner| forest.recoveries.contains(owner)),
                 "a crash waits for a restart that is over"
             );
         }
@@ -745,26 +755,25 @@ impl World {
     /// What must hold when nothing inside the program is left to happen.
     fn check_rest(&self, case: &Case) {
         let forest = &self.forest;
-        for recovery in forest.recoveries.values() {
+        for recovery in forest.recoveries.walk().map(|(_, recovery)| recovery) {
             assert!(
                 matches!(recovery.phase, Phase::Delayed { .. }),
                 "a restart never finishes: {recovery:?}"
             );
         }
-        for (id, fault) in &forest.faults {
+        for (id, fault) in forest.faults.walk() {
             assert!(fault.owner.is_some(), "crash {id:?} is never settled");
         }
         for (node, state) in &forest.nodes {
             assert!(state.end.is_none(), "{node:?} never finishes ending");
             assert!(!state.held, "a stop of {node:?} waits for ever");
-            for (role, slot) in &state.roles {
-                let waits = slot.held.is_some() || !slot.passed.is_empty();
+            for (role, _) in state.roles.walk() {
+                let role = &role;
+                let held = forest.waiting.contains_key(&(*node, vec![*role]));
+                let waits = forest.requests_at(*node, *role).next().is_some();
                 // One below a role that waits out its delay waits with it.
                 let delayed = forest.ruling(*node, *role) == Ruling::Returning { delayed: true };
-                assert!(
-                    !waits || delayed && slot.held.is_none(),
-                    "a request waits for ever"
-                );
+                assert!(!waits || delayed && !held, "a request waits for ever");
                 match forest.ruling(*node, *role) {
                     Ruling::Returning { delayed } => {
                         assert!(delayed, "{node:?} {role:?} returns for ever");
@@ -1410,12 +1419,10 @@ impl World {
             // A member is named by the supervisor that started it.
             let members = self.forest.nodes.iter().flat_map(|(node, state)| {
                 let shape = case.shape_at(&self.sups[node].path);
-                let member = |role: &&RoleIx| shape.children[role_index(**role)].set;
-                state
-                    .roles
-                    .keys()
-                    .filter(member)
-                    .map(|role| (*node, vec![role_index(*role)]))
+                let roles = state.roles.walk().map(|(role, _)| role_index(role));
+                roles
+                    .filter(|role| shape.children[*role].set)
+                    .map(|role| (*node, vec![role]))
                     .collect::<Vec<_>>()
             });
             for (from, path) in declared.chain(members) {
@@ -1474,7 +1481,10 @@ impl World {
                 w.left.cut = false;
                 w.disturbed = true;
                 w.event(case, Event::Cut);
-                assert!(w.forest.recoveries.is_empty(), "a restart outlives the cut");
+                assert!(
+                    w.forest.recoveries.walk().next().is_none(),
+                    "a restart outlives the cut"
+                );
             });
         }
     }

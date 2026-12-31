@@ -12,16 +12,26 @@
 //! several supervisors: whether a crash below a supervisor still waits for a
 //! restart, how a role reads to an observer, and who answers a late crash.
 
+mod faults;
+mod recoveries;
 mod recovery;
+mod roles;
 mod view;
 
 #[cfg(test)]
 mod explore;
+#[cfg(test)]
+mod growth;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
-pub(crate) use recovery::{Phase, Recovery, RecoveryId};
+use faults::{Fault, Faults};
+pub(crate) use recoveries::{Phase, RecoveryId};
+use recoveries::{Plan, Recoveries, Recovery, Stage};
+#[cfg(test)]
+pub(crate) use roles::LOOKS;
+use roles::{Role, Roles};
 pub(crate) use view::Ruling;
 
 /// One supervisor incarnation.
@@ -167,7 +177,7 @@ enum State {
     Gone,
 }
 
-/// A request a role holds for the incarnation that returns.
+/// A request that waits for the incarnation that returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Held {
     /// What decides whether the role returns: a stop, once one was asked for.
@@ -189,33 +199,6 @@ impl Held {
             rules: self.rules.min(earlier.rules),
             ends: self.ends.max(earlier.ends),
         })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Role {
-    declared: Declared,
-    occupant: Option<Occupant>,
-    state: State,
-    /// A request waiting for the incarnation that returns.
-    held: Option<Held>,
-    /// Requests for roles below this one, by their path from here, waiting for
-    /// the supervisor that returns.
-    passed: BTreeMap<Vec<RoleIx>, Held>,
-    /// When it began to fail, which is when its restart counts.
-    failed_at: Option<u64>,
-}
-
-impl Role {
-    fn vacant(declared: Declared) -> Self {
-        Self {
-            declared,
-            occupant: None,
-            state: State::Vacant,
-            held: None,
-            passed: BTreeMap::new(),
-            failed_at: None,
-        }
     }
 }
 
@@ -241,7 +224,10 @@ struct Node {
     strategy: Strategy,
     intensity: u64,
     window: u64,
+    /// When each restart it still counts was charged, in order.
     restarts: Vec<u64>,
+    /// When each role that fails began to, which is when its restart counts.
+    failing: BTreeMap<RoleIx, u64>,
     /// The first role its budget could not restart, and the restarts it had
     /// made. It gives up once no construction is under way.
     refused: Option<(RoleIx, u64)>,
@@ -251,17 +237,7 @@ struct Node {
     heir: Option<Heir>,
     /// A stop waiting for the crashes below to be answered.
     held: bool,
-    roles: BTreeMap<RoleIx, Role>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Fault {
-    node: NodeId,
-    role: RoleIx,
-    /// The incarnation that crashed; none for one that never finished `init`.
-    occupant: Option<Occupant>,
-    /// The restart answering it; none until its supervisor rules.
-    owner: Option<RecoveryId>,
+    roles: Roles,
 }
 
 pub(crate) enum Event {
@@ -445,8 +421,12 @@ pub(crate) enum Admission {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Forest {
     nodes: BTreeMap<NodeId, Node>,
-    faults: BTreeMap<FaultId, Fault>,
-    recoveries: BTreeMap<RecoveryId, Recovery>,
+    faults: Faults,
+    recoveries: Recoveries,
+    /// The requests that wait for a role to return, by its path from the
+    /// supervisor that holds them. One for a role further down waits there for
+    /// a supervisor to return.
+    waiting: BTreeMap<(NodeId, Vec<RoleIx>), Held>,
     next: u64,
     cut: bool,
     commands: Vec<Command>,
@@ -472,12 +452,13 @@ impl Forest {
                         intensity,
                         window,
                         restarts: Vec::new(),
+                        failing: BTreeMap::new(),
                         refused: None,
                         starting: true,
                         end: None,
                         heir: None,
                         held: false,
-                        roles: BTreeMap::new(),
+                        roles: Roles::default(),
                     },
                 );
             }
@@ -487,7 +468,7 @@ impl Forest {
                 declared,
             } => {
                 if let Some(node) = self.nodes.get_mut(&node) {
-                    node.roles.insert(role, Role::vacant(declared));
+                    node.roles.declare(role, declared);
                 }
             }
             Event::Installed {
@@ -532,11 +513,9 @@ impl Forest {
                 occupant,
                 request,
             } => {
-                if let Some(slot) = self.role_mut(node, role) {
-                    if slot.occupant == Some(occupant) && slot.state == State::Up {
-                        slot.state = State::Requested(request);
-                        slot.failed_at = Some(now);
-                    }
+                if self.is_up(node, role, occupant) {
+                    self.set_state(node, role, State::Requested(request));
+                    self.begin_failing(node, role, now);
                 }
             }
             Event::RequestNode { node, request } => self.request_node(node, request, now),
@@ -544,7 +523,7 @@ impl Forest {
             Event::ProgramEnd => self.program_end(now),
             Event::Cut => {
                 self.cut = true;
-                let all: Vec<_> = self.recoveries.keys().copied().collect();
+                let all: Vec<_> = self.recoveries.walk().map(|(id, _)| id).collect();
                 for recovery in all {
                     self.abandon(recovery);
                 }
@@ -571,16 +550,16 @@ impl Forest {
         if self.refuses_starts(node) {
             return Admission::Refused;
         }
-        let restarting = self.recoveries.values().any(|recovery| {
-            recovery.node == node && !matches!(recovery.phase, Phase::Delayed { .. })
-        });
+        let restarting = [Stage::Refused, Stage::Granted, Stage::Active]
+            .into_iter()
+            .any(|stage| self.recoveries.first(node, stage).is_some());
         let Some(state) = self.nodes.get_mut(&node) else {
             return Admission::Refused;
         };
         if state.starting || restarting {
             return Admission::Wait;
         }
-        state.roles.insert(role, Role::vacant(declared));
+        state.roles.declare(role, declared);
         self.install(node, role, Occupant::Actor(actor), now);
         Admission::Joined
     }
@@ -594,19 +573,26 @@ impl Forest {
                 state.end.is_some()
                     || state.held
                     || state.parent.is_some_and(|(parent, role)| {
-                        self.role(parent, role)
-                            .is_some_and(|slot| slot.held.is_some())
+                        self.waiting.contains_key(&(parent, vec![role]))
                     })
             })
         })
     }
 
     fn role(&self, node: NodeId, role: RoleIx) -> Option<&Role> {
-        self.nodes.get(&node)?.roles.get(&role)
+        self.nodes.get(&node)?.roles.get(role)
     }
 
-    fn role_mut(&mut self, node: NodeId, role: RoleIx) -> Option<&mut Role> {
-        self.nodes.get_mut(&node)?.roles.get_mut(&role)
+    /// Whether `role` holds `occupant`, which has no reason to end yet.
+    fn is_up(&self, node: NodeId, role: RoleIx, occupant: Occupant) -> bool {
+        self.role(node, role)
+            .is_some_and(|slot| slot.occupant == Some(occupant) && slot.state == State::Up)
+    }
+
+    fn set_state(&mut self, node: NodeId, role: RoleIx, state: State) {
+        if let Some(node) = self.nodes.get_mut(&node) {
+            node.roles.set_state(role, state);
+        }
     }
 
     /// `node` and each supervisor above it.
@@ -633,23 +619,20 @@ impl Forest {
         let ending = self.is_ending(node);
         // A child runs before its supervisor hears of it, so it can have
         // crashed already.
-        let crashed = self
-            .faults
-            .values()
-            .any(|fault| fault.occupant == Some(occupant));
-        let Some(state) = self.role_mut(node, role) else {
-            self.discard(occupant);
-            return;
-        };
-        if ending || state.state != State::Vacant || state.occupant.is_some() {
+        let crashed = self.faults.has_crashed(occupant);
+        let vacant = self
+            .role(node, role)
+            .is_some_and(|slot| slot.state == State::Vacant && slot.occupant.is_none());
+        if ending || !vacant {
             self.discard(occupant);
             return;
         }
-        state.occupant = Some(occupant);
-        state.state = if crashed { State::Crashing } else { State::Up };
-        state.failed_at = crashed.then_some(now);
-        if let Some(backoff) = &mut state.declared.backoff {
-            backoff.installed = Some(now);
+        if let Some(state) = self.nodes.get_mut(&node) {
+            state.roles.install(role, occupant, crashed, now);
+            state.failing.remove(&role);
+        }
+        if crashed {
+            self.begin_failing(node, role, now);
         }
         // A supervisor can give up before its role holds it. Its parent ruled
         // on it then, and the role now shows it leaving.
@@ -663,12 +646,13 @@ impl Forest {
     /// Mark the supervisor in `role` as having given up. A `temporary` role is
     /// down for good from there.
     fn show_given_up(&mut self, node: NodeId, role: RoleIx) {
-        if let Some(slot) = self.role_mut(node, role) {
-            slot.state = if slot.declared.returns == Returns::NEVER {
+        if let Some(slot) = self.role(node, role) {
+            let state = if slot.declared.returns == Returns::NEVER {
                 State::Requested(Request::Stop)
             } else {
                 State::GaveUp
             };
+            self.set_state(node, role, state);
         }
     }
 
@@ -699,11 +683,15 @@ impl Forest {
                 },
             );
         }
-        if let Some(role) = self.role_mut(node, role) {
-            if role.occupant == Some(occupant) && role.state == State::Up {
-                role.state = State::Crashing;
-                role.failed_at = Some(now);
-            }
+        if self.is_up(node, role, occupant) {
+            self.set_state(node, role, State::Crashing);
+            self.begin_failing(node, role, now);
+        }
+    }
+
+    fn begin_failing(&mut self, node: NodeId, role: RoleIx, now: u64) {
+        if let Some(state) = self.nodes.get_mut(&node) {
+            state.failing.insert(role, now);
         }
     }
 
@@ -720,9 +708,9 @@ impl Forest {
         if let Occupant::Supervisor(child) = occupant {
             self.forget(child);
         }
-        let fault = fault.filter(|fault| self.faults.contains_key(fault));
+        let fault = fault.filter(|fault| self.faults.contains(*fault));
         let ending = self.is_ending(node);
-        let Some(state) = self.role_mut(node, role) else {
+        let Some(state) = self.role(node, role) else {
             if let Some(fault) = fault {
                 self.settle(fault, Outcome::Unrecovered);
             }
@@ -736,8 +724,9 @@ impl Forest {
         }
         let was = state.state;
         let returns = state.declared.returns;
-        state.occupant = None;
-        state.state = State::Vacant;
+        if let Some(state) = self.nodes.get_mut(&node) {
+            state.roles.vacate(role);
+        }
         if ending {
             self.spend(node, role);
             if let Some(fault) = fault {
@@ -813,7 +802,7 @@ impl Forest {
             return;
         }
         match self.heir(node) {
-            Some(Heir::Recovery(recovery)) => self.assign(fault, recovery),
+            Some(Heir::Recovery(recovery)) => self.faults.assign(fault, recovery),
             Some(Heir::Settled(outcome)) => self.settle(fault, outcome),
             None => {
                 let outcome = if answer == Answer::Escalate && self.stays_down(node) {
@@ -843,29 +832,29 @@ impl Forest {
     }
 
     fn settle(&mut self, fault: FaultId, outcome: Outcome) {
-        if self.faults.remove(&fault).is_some() {
+        if self.faults.remove(fault).is_some() {
             self.commands.push(Command::Settle { fault, outcome });
         }
     }
 
     fn spend(&mut self, node: NodeId, at: RoleIx) {
-        if let Some(role) = self.role_mut(node, at) {
-            role.state = State::Gone;
-            role.held = None;
-            role.passed.clear();
+        if self.role(node, at).is_some() {
+            if let Some(state) = self.nodes.get_mut(&node) {
+                state.roles.set_state(at, State::Gone);
+                state.failing.remove(&at);
+            }
+            self.drop_requests(node, at);
             self.commands.push(Command::Spent { node, role: at });
+            self.leave_restarts(node, at);
         }
     }
 
     /// Ask the occupant of `role` to end for `request`.
     fn end_occupant(&mut self, node: NodeId, role: RoleIx, state: State, request: Request) {
-        let Some(slot) = self.role_mut(node, role) else {
+        let Some(occupant) = self.role(node, role).and_then(|slot| slot.occupant) else {
             return;
         };
-        let Some(occupant) = slot.occupant else {
-            return;
-        };
-        slot.state = state;
+        self.set_state(node, role, state);
         match occupant {
             Occupant::Actor(actor) => self.commands.push(Command::EndActor {
                 node,
@@ -909,9 +898,9 @@ impl Forest {
         self.pass_requests_on(node);
         let below: Vec<_> = self
             .recoveries
-            .iter()
+            .walk()
             .filter(|(_, recovery)| self.is_below(recovery.node, node))
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id)
             .collect();
         for recovery in below {
             self.abandon(recovery);
@@ -954,9 +943,7 @@ impl Forest {
                         }
                     }
                 }
-                if let Some(slot) = self.role_mut(node, role) {
-                    slot.failed_at = Some(now);
-                }
+                self.begin_failing(node, role, now);
                 self.end_occupant(node, role, State::Requested(request.rules), request.ends);
             }
             // The role returns, and what returns takes the request.
@@ -966,10 +953,34 @@ impl Forest {
             | State::Taken
             | State::GaveUp
             | State::Vacant => {
-                if let Some(slot) = self.role_mut(node, role) {
-                    slot.held = Some(request.with(slot.held));
-                }
+                self.wait(node, vec![role], request);
             }
+        }
+    }
+
+    /// Hold `request` until the role that `path` reaches from `node` returns.
+    fn wait(&mut self, node: NodeId, path: Vec<RoleIx>, request: Held) {
+        let slot = self.waiting.entry((node, path)).or_insert(request);
+        *slot = request.with(Some(*slot));
+    }
+
+    /// The paths of the requests that wait for `role` or a role below it.
+    fn requests_at(
+        &self,
+        node: NodeId,
+        role: RoleIx,
+    ) -> impl Iterator<Item = &(NodeId, Vec<RoleIx>)> {
+        self.waiting
+            .range((node, vec![role])..)
+            .map(|(at, _)| at)
+            .take_while(move |(at, path)| *at == node && path[0] == role)
+    }
+
+    /// `role` is gone, and what waited for it goes along.
+    fn drop_requests(&mut self, node: NodeId, role: RoleIx) {
+        let dropped: Vec<_> = self.requests_at(node, role).cloned().collect();
+        for at in dropped {
+            self.waiting.remove(&at);
         }
     }
 
@@ -987,10 +998,7 @@ impl Forest {
         } else if let Some(child) = self.takes_requests(node, *role, below) {
             self.request_path(child, below, request, now);
         } else if matches!(self.own_ruling(node, *role), Ruling::Returning { .. }) {
-            if let Some(slot) = self.role_mut(node, *role) {
-                let held = request.with(slot.passed.get(below).copied());
-                slot.passed.insert(below.to_vec(), held);
-            }
+            self.wait(node, path.to_vec(), request);
         }
     }
 
@@ -1026,22 +1034,20 @@ impl Forest {
         for at in ending.into_iter().rev() {
             // A stop that a supervisor holds is addressed to its role too.
             self.pass_on_stop(at);
-            let Some(state) = self.nodes.get_mut(&at) else {
+            let below: Vec<_> = self
+                .waiting
+                .extract_if(.., |(node, _), _| *node == at)
+                .collect();
+            let Some((parent, role)) = self.nodes.get(&at).and_then(|state| state.parent) else {
                 continue;
             };
-            let parent = state.parent;
-            let mut waiting = Vec::new();
-            for (role, slot) in &mut state.roles {
-                let held = slot.held.take().filter(|_| !slot.declared.set);
-                waiting.extend(held.map(|held| (vec![*role], held)));
-                for (below, held) in std::mem::take(&mut slot.passed) {
-                    waiting.push(([vec![*role], below].concat(), held));
-                }
+            if self.role(parent, role).is_none() {
+                continue;
             }
-            if let Some(slot) = parent.and_then(|(parent, role)| self.role_mut(parent, role)) {
-                for (path, held) in waiting {
-                    let held = held.with(slot.passed.get(&path).copied());
-                    slot.passed.insert(path, held);
+            for ((_, path), held) in below {
+                let member = |role| self.role(at, role).is_some_and(|slot| slot.declared.set);
+                if path.len() > 1 || !member(path[0]) {
+                    self.wait(parent, [vec![role], path].concat(), held);
                 }
             }
         }
@@ -1071,9 +1077,9 @@ impl Forest {
     /// Whether a stop of `node` waits: a crash below it is still being ruled
     /// on or restarted. One waiting out a delay does not hold a stop.
     fn waits_for_crash(&self, node: NodeId) -> bool {
-        self.faults.values().any(|fault| match fault.owner {
+        self.faults.walk().any(|(_, fault)| match fault.owner {
             None => self.is_below(fault.node, node),
-            Some(owner) => self.recoveries.get(&owner).is_some_and(|recovery| {
+            Some(owner) => self.recoveries.get(owner).is_some_and(|recovery| {
                 self.is_below(recovery.node, node)
                     && !matches!(recovery.phase, Phase::Delayed { .. })
             }),
@@ -1092,37 +1098,31 @@ impl Forest {
                 self.release_stop(node);
                 continue;
             }
-            let ready = self.nodes.iter().find_map(|(id, node)| {
-                node.roles.iter().find_map(|(role, slot)| {
-                    let mut paths = slot.passed.keys();
-                    let path = paths.find(|path| self.takes_requests(*id, *role, path).is_some());
-                    path.map(|path| (*id, *role, path.clone()))
-                })
+            // One for a role further down goes to a supervisor that is back.
+            let ready = self.waiting.keys().find_map(|(node, path)| {
+                let below = path.get(1..).filter(|below| !below.is_empty())?;
+                let child = self.takes_requests(*node, path[0], below)?;
+                Some((child, (*node, path.clone())))
             });
-            if let Some((node, role, path)) = ready {
-                let waiting = self.role_mut(node, role).map(|slot| &mut slot.passed);
-                if let Some(request) = waiting.and_then(|passed| passed.remove(&path)) {
-                    let child = self.next_holder(node, role).expect("it takes the request");
-                    self.request_path(child, &path, request, now);
+            if let Some((child, at)) = ready {
+                if let Some(request) = self.waiting.remove(&at) {
+                    self.request_path(child, &at.1[1..], request, now);
                 }
                 continue;
             }
-            let ready = self.nodes.iter().find_map(|(id, node)| {
-                node.roles
-                    .iter()
-                    .find(|(role, slot)| {
-                        slot.held.is_some()
-                            && (self.delay_of(*id, **role).is_some()
-                                || (slot.state == State::Up && !self.is_returning(*id, **role)))
-                    })
-                    .map(|(role, _)| (*id, *role))
+            let ready = self.waiting.keys().find(|(node, path)| {
+                let [role] = path[..] else { return false };
+                self.delay_of(*node, role).is_some()
+                    || (self
+                        .role(*node, role)
+                        .is_some_and(|slot| slot.state == State::Up)
+                        && !self.is_returning(*node, role))
             });
-            let Some((node, role)) = ready else {
+            let Some(at) = ready.cloned() else {
                 return;
             };
-            let held = self.role_mut(node, role).and_then(|slot| slot.held.take());
-            if let Some(request) = held {
-                self.request_role(node, role, request, now);
+            if let Some(request) = self.waiting.remove(&at) {
+                self.request_role(at.0, at.1[0], request, now);
             }
         }
     }
@@ -1131,25 +1131,13 @@ impl Forest {
     /// further up would hand that to its replacement.
     fn drop_spent_requests(&mut self) {
         let spent: Vec<_> = self
-            .nodes
-            .iter()
-            .flat_map(|(node, state)| {
-                state
-                    .roles
-                    .iter()
-                    .map(move |(role, slot)| (node, role, slot))
-            })
-            .filter(|(node, role, slot)| {
-                (slot.held.is_some() || !slot.passed.is_empty())
-                    && self.own_ruling(**node, **role) == Ruling::Gone
-            })
-            .map(|(node, role, _)| (*node, *role))
+            .waiting
+            .keys()
+            .filter(|(node, path)| self.own_ruling(*node, path[0]) == Ruling::Gone)
+            .cloned()
             .collect();
-        for (node, role) in spent {
-            if let Some(slot) = self.role_mut(node, role) {
-                slot.held = None;
-                slot.passed.clear();
-            }
+        for at in spent {
+            self.waiting.remove(&at);
         }
     }
 
@@ -1170,9 +1158,9 @@ impl Forest {
     fn program_end(&mut self, now: u64) {
         let building: Vec<_> = self
             .recoveries
-            .iter()
+            .walk()
             .filter(|(_, recovery)| matches!(recovery.phase, Phase::Building { .. }))
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id)
             .collect();
         for recovery in building {
             let node = self.recoveries[&recovery].node;
@@ -1192,9 +1180,11 @@ impl Forest {
 
     /// Forget a set member's role, whose slot another member can use now.
     pub(crate) fn retire(&mut self, node: NodeId, role: RoleIx) {
-        if let Some(node) = self.nodes.get_mut(&node) {
-            node.roles.remove(&role);
+        if let Some(state) = self.nodes.get_mut(&node) {
+            state.roles.remove(role);
+            state.failing.remove(&role);
         }
+        self.drop_requests(node, role);
     }
 
     /// Drop `node` and everything below it.
@@ -1206,6 +1196,7 @@ impl Forest {
             .filter(|at| self.is_below(*at, node))
             .collect();
         self.nodes.retain(|at, _| !below.contains(at));
+        self.waiting.retain(|(at, _), _| !below.contains(at));
     }
 }
 

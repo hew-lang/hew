@@ -2575,11 +2575,15 @@ mod tests {
             let ended = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) } != 0;
             *seen.lock_or_recover() = Some(ended);
         });
+        // Nothing here can wake `main` but the thread below, which no idle
+        // check knows: without this, one would report `main` as stuck.
+        let moving = WakingParkedGuard::enter();
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 await_main_parked();
                 close(Origin::Signal, true);
                 waker.wake();
+                drop(moving);
             });
             main.park(&readiness);
         });

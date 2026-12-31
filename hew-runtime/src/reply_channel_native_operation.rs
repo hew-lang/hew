@@ -1264,6 +1264,51 @@ mod tests {
     }
 
     #[test]
+    fn direct_reply_of_a_cancelled_turn_publishes_the_cancellation() {
+        let _runtime = crate::runtime_test_guard();
+        let (ready, wake) = Readiness::new();
+        // SAFETY: fixture owns the channel, the token and the value.
+        unsafe {
+            let channel = super::super::hew_reply_channel_new_native(
+                wake.descriptor(),
+                None,
+                None,
+                &raw const SCALAR,
+            );
+            super::super::super::hew_reply_channel_retain(channel);
+            let token = crate::cancel_token::hew_cancel_token_new_child(ptr::null_mut());
+            crate::cancel_token::hew_cancel_token_cancel(token, 1);
+            {
+                let _context = TestExecutionContext::install(HewExecutionContext {
+                    reply_channel: channel.cast(),
+                    cancel_token: token,
+                    ..HewExecutionContext::default()
+                });
+                let mut value = 77_u64;
+                let mut status = -1;
+                let mut cleanup = ptr::null_mut();
+                let pending = hew_actor_reply_direct_native(
+                    (&raw mut value).cast(),
+                    &raw const SCALAR,
+                    &raw mut status,
+                    &raw mut cleanup,
+                );
+                assert!(pending.is_null());
+                assert_eq!(status, 0);
+            }
+            assert!(ready.take_ready());
+            let mut output = 0_u64;
+            assert_ne!(
+                super::super::hew_reply_channel_poll_native(channel, 8, (&raw mut output).cast()),
+                0
+            );
+            assert_eq!(output, 0);
+            super::super::super::hew_reply_channel_free(channel);
+            crate::cancel_token::hew_cancel_token_release(token);
+        }
+    }
+
+    #[test]
     fn direct_reply_returns_pending_op_when_channel_is_gated() {
         let _runtime = crate::runtime_test_guard();
         let (_ready, wake) = Readiness::new();

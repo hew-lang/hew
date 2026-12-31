@@ -325,25 +325,12 @@ pub extern "C" fn hew_stackful_cancelled() -> i32 {
     // SAFETY: an installed context and its token are live for the dispatch
     // that runs this code.
     let token = unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |c| c.cancel_token);
-    if !token.is_null() {
+    if token.is_null() {
+        0
+    } else {
         // SAFETY: the installed context retains this non-null token.
-        let requested = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) };
-        if requested != 0 {
-            return requested;
-        }
+        unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) }
     }
-    if let Some(actor) = crate::turn_wait::turn_actor() {
-        // SAFETY: the running turn owns the actor activation and mailbox.
-        if unsafe { crate::actor_native::turn_stop_requested(actor) } {
-            let state = crate::actor_native::ensure_direct_actor_invocation();
-            crate::actor_native::poll_turn_stop();
-            if !state.is_null() {
-                // SAFETY: the newly published actor invocation stays live for this turn.
-                return unsafe { crate::coro_state::hew_coro_state_is_cancelled(state) };
-            }
-        }
-    }
-    0
 }
 
 /// Make `state` the invocation the ordinary code that follows belongs to,

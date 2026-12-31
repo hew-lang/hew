@@ -1111,6 +1111,7 @@ pub(crate) unsafe fn finish_dispatch_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::types::HewActorState;
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
 
@@ -1362,7 +1363,7 @@ mod tests {
         }
     }
 
-    fn crash_one_turn(dispatch: crate::internal::types::HewDispatchFn) {
+    fn run_one_turn(dispatch: crate::internal::types::HewDispatchFn, end: HewActorState) {
         let _guard = crate::runtime_test_guard();
         let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
         let mut state = 3_i64;
@@ -1382,10 +1383,7 @@ mod tests {
                 0
             );
             crate::scheduler::activate_actor_for_test(&raw mut actor);
-            assert_eq!(
-                actor.actor_state.load(Ordering::Acquire),
-                crate::internal::types::HewActorState::Crashed as i32
-            );
+            assert_eq!(actor.actor_state.load(Ordering::Acquire), end as i32);
             assert!(actor.checked_invocation.load(Ordering::Acquire).is_null());
             crate::mailbox::hew_mailbox_free(mailbox);
         }
@@ -1393,11 +1391,37 @@ mod tests {
         assert!(crate::turn_poll::published_invocation().is_null());
     }
 
+    unsafe extern "C-unwind" fn direct_turn_whose_reply_waits(
+        _ctx: *mut HewExecutionContext,
+        _state: *mut c_void,
+        _message: i32,
+        _data: *mut c_void,
+        _size: usize,
+        _borrow_mode: i32,
+    ) -> *mut c_void {
+        let opened = ensure_direct_actor_invocation();
+        assert!(!opened.is_null());
+        // SAFETY: the activation installed this turn's context and actor.
+        unsafe {
+            let adopted = hew_actor_coro_state_new();
+            assert_eq!(adopted, opened);
+            hew_actor_coro_finish(adopted, ptr::null_mut());
+        }
+        ptr::null_mut()
+    }
+
+    /// Counterfactual: the reply opened a second invocation and leaked the one
+    /// that the handler's wait had opened.
+    #[test]
+    fn waiting_reply_adopts_the_invocation_its_handler_opened() {
+        run_one_turn(direct_turn_whose_reply_waits, HewActorState::Idle);
+    }
+
     /// Counterfactual: the invocation stayed attached to the crashed actor, so
     /// waiting for the actor to finish stopping never completed.
     #[test]
     fn unwound_turn_leaves_no_open_invocation() {
-        crash_one_turn(unwound_with_open_invocation);
+        run_one_turn(unwound_with_open_invocation, HewActorState::Crashed);
     }
 
     /// Counterfactual: the actor's state was torn down under tasks that still
@@ -1406,7 +1430,7 @@ mod tests {
     fn unwound_turn_with_an_open_task_scope_ends_the_program() {
         let name = "actor_native::tests::unwound_turn_with_an_open_task_scope_ends_the_program";
         if std::env::var("HEW_DEATH_TEST").is_ok_and(|value| value == name) {
-            crash_one_turn(unwound_with_open_scope);
+            run_one_turn(unwound_with_open_scope, HewActorState::Crashed);
             return;
         }
         let run = std::process::Command::new(std::env::current_exe().unwrap())

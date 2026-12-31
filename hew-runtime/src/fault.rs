@@ -656,7 +656,7 @@ pub unsafe extern "C" fn hew_fault_from_cancellation(
 ) -> *mut HewFault {
     if is_failure(code) {
         let state = if state.is_null() {
-            crate::turn_poll::published_invocation().cast_const()
+            crate::actor_native::ensure_direct_actor_invocation().cast_const()
         } else {
             state
         };
@@ -668,18 +668,6 @@ pub unsafe extern "C" fn hew_fault_from_cancellation(
                 if let Some(native) = &pin.actor().native {
                     return Box::into_raw(Box::new(native.cancellation_fault(code)));
                 }
-            }
-        } else {
-            // SAFETY: an installed dispatch context retains its actor for the
-            // duration of the turn.
-            let native = unsafe {
-                crate::execution_context::current_context()
-                    .as_ref()
-                    .and_then(|ctx| ctx.actor.as_ref())
-                    .and_then(|actor| actor.native.as_ref())
-            };
-            if let Some(native) = native {
-                return Box::into_raw(Box::new(native.cancellation_fault(code)));
             }
         }
     }

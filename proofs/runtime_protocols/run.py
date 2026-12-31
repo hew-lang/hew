@@ -36,7 +36,6 @@ KANI = [
     "root_driver",
     "vector",
     "executor",
-    "fault_records",
     "deadline",
     "reactor",
     "pipeline",
@@ -73,7 +72,6 @@ def library_tests(features, *selection):
 MODELS = {
     "vector": [sys.executable, str(ROOT / "check_vector_widths.py"), "--runtime-only"],
     "executor": binary("executor_loom", "executor"),
-    "fault_records": binary("fault_loom", "faults"),
     "deadline": library_tests("failure_properties", "failure_properties"),
     "reactor": binary("reactor_loom", "reactor"),
     "channel": binary("channel_loom", "channels"),

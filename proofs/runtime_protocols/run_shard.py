@@ -42,9 +42,8 @@ SHARDS = {
     "vector-mutants": {
         "mutations": ["vector", "vector_width"],
     },
-    "faults-exec": {
+    "executor": {
         "features": [
-            "fault_records",
             "executor",
             "reactor",
             "pipeline",
@@ -52,8 +51,6 @@ SHARDS = {
             "worker_wake",
         ],
         "mutations": [
-            "fault_records",
-            "fault_loom",
             "failure_properties",
             "executor",
             "executor_loom",

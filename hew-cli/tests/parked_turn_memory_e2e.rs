@@ -455,6 +455,26 @@ fn main() {
 }
 "#;
 
+const ROOT_DEEP_SOURCE: &str = r#"
+// The root recurses deeply, then waits while an actor looks at the memory.
+import std.fs;
+fn anon_kb() -> i64 {
+    match fs.read("/proc/self/smaps_rollup") {
+        .Ok(text) => { for line in text.split("\n") { if line.starts_with("Anonymous:") { return line.replace("Anonymous:", "").replace("kB", "").trim().to_int().expect("kB"); } } -1 },
+        .Err(_) => -1,
+    }
+}
+fn deep(n: i64) -> i64 { if n == 0 { return 0; } let below = deep(n - 1); (below * 3 + n) % 1000003 }
+actor Meter { receive fn read() -> i64 { anon_kb() } }
+fn measure(meter: Meter) {
+    let before = meter.read().expect("a reading");
+    let v = deep(80000);
+    let after = meter.read().expect("a reading");
+    println(f"root {v} growth_kb={after - before}");
+}
+fn main() { measure(spawn Meter); }
+"#;
+
 const BUSY_DEEP_BUDGET_SOURCE: &str = r#"
 import std.fs;
 import std.os;
@@ -545,117 +565,69 @@ fn parse_key_i64(stdout: &str, key: &str) -> i64 {
     panic!("missing {prefix} in stdout:\n{stdout}");
 }
 
-#[test]
-fn deep_waiting_turns_stay_bounded_when_idle() {
+/// The figures a program that uses its stacks deeply prints, run on one worker.
+fn run_deep(name: &str, source: &str) -> String {
     require_codegen();
     let dir = support::tempdir();
-    let source_path = dir.path().join("idle_deep.hew");
-    let bin_path = dir.path().join(if cfg!(windows) {
-        "idle_deep.exe"
-    } else {
-        "idle_deep"
-    });
-    std::fs::write(&source_path, IDLE_DEEP_SOURCE).unwrap();
-
+    let source_path = dir.path().join(format!("{name}.hew"));
+    let bin_path = dir
+        .path()
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&source_path, source).unwrap();
     let mut build = hew_command();
     build
-        .arg("build")
-        .arg("--opt-level")
-        .arg("2")
+        .args(["build", "--opt-level", "2"])
         .arg(&source_path)
         .arg("-o")
         .arg(&bin_path)
         .current_dir(dir.path());
-    let build_output = run_bounded_command(build, "hew build --opt-level 2 idle_deep.hew");
-    assert!(
-        build_output.status.success(),
-        "idle_deep should build; stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&build_output.stdout),
-        String::from_utf8_lossy(&build_output.stderr),
-    );
+    let output = run_bounded_command(build, format!("hew build --opt-level 2 {name}.hew"));
+    support::assert_success(&output, &format!("build {name}"));
 
     let mut run = Command::new(&bin_path);
     run.current_dir(dir.path())
         .env("HEW_WORKERS", "1")
         .env_remove("HEW_DETERMINISTIC");
-    let output = run_bounded_command(run, "run idle_deep");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "idle_deep should run; stdout: {stdout}\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    let output = run_bounded_command(run, format!("run {name}"));
+    support::assert_success(&output, &format!("run {name}"));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
 
+/// Turns that recursed deeply hold a few hundred KiB while they wait, and
+/// several MiB if their unused pages stay.
+#[cfg(target_os = "linux")]
+fn assert_deep_growth(stdout: &str, key: &str) {
+    let page_kb = i64::try_from(host_page_size() / 1024).unwrap_or(4);
+    let max_kb = 2048.max(page_kb * 32);
+    let growth_kb = parse_key_i64(stdout, key);
+    assert!(
+        growth_kb <= max_kb,
+        "{key} is {growth_kb} KiB, over {max_kb} KiB:\n{stdout}"
+    );
+}
+
+#[test]
+fn deep_waiting_turns_stay_bounded_when_idle() {
+    let stdout = run_deep("idle_deep", IDLE_DEEP_SOURCE);
+    assert!(stdout.contains("total "), "{stdout}");
     #[cfg(target_os = "linux")]
-    {
-        let growth_kb = parse_key_i64(&stdout, "growth_kb");
-        let page_kb = i64::try_from(host_page_size() / 1024).unwrap_or(4);
-        // On 4 KiB pages main stays near ~200 KiB; without trimming/idle flush
-        // 16 deep turns retain ~11 MiB.
-        let max_kb = 2048.max(page_kb * 32);
-        eprintln!("idle_deep growth_kb={growth_kb} (limit {max_kb} KiB)");
-        assert!(
-            growth_kb <= max_kb,
-            "16 deep waiting turns held {growth_kb} KiB after going idle (limit {max_kb} KiB):\n{stdout}"
-        );
-    }
+    assert_deep_growth(&stdout, "growth_kb");
 }
 
 #[test]
 fn deep_waiting_turns_stay_bounded_while_worker_stays_busy() {
-    require_codegen();
-    let dir = support::tempdir();
-    let source_path = dir.path().join("budget_deep.hew");
-    let bin_path = dir.path().join(if cfg!(windows) {
-        "budget_deep.exe"
-    } else {
-        "budget_deep"
-    });
-    std::fs::write(&source_path, BUSY_DEEP_BUDGET_SOURCE).unwrap();
-
-    let mut build = hew_command();
-    build
-        .arg("build")
-        .arg("--opt-level")
-        .arg("2")
-        .arg(&source_path)
-        .arg("-o")
-        .arg(&bin_path)
-        .current_dir(dir.path());
-    let build_output = run_bounded_command(build, "hew build --opt-level 2 budget_deep.hew");
-    assert!(
-        build_output.status.success(),
-        "budget_deep should build; stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&build_output.stdout),
-        String::from_utf8_lossy(&build_output.stderr),
-    );
-
-    let mut run = Command::new(&bin_path);
-    run.current_dir(dir.path())
-        .env("HEW_WORKERS", "1")
-        .env_remove("HEW_DETERMINISTIC");
-    let output = run_bounded_command(run, "run budget_deep");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "budget_deep should run; stdout: {stdout}\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-
+    let stdout = run_deep("budget_deep", BUSY_DEEP_BUDGET_SOURCE);
+    assert!(stdout.contains("turns=16"), "{stdout}");
     #[cfg(target_os = "linux")]
-    {
-        let growth_kb = parse_key_i64(&stdout, "growth_kb");
-        let after_compute_kb = parse_key_i64(&stdout, "after_compute_kb");
-        let page_kb = i64::try_from(host_page_size() / 1024).unwrap_or(4);
-        // 16 deep turns must trim immediately when parking, even while the
-        // worker never sleeps; without the shallow-limit check they hold ~11 MiB.
-        let max_kb = 2048.max(page_kb * 32);
-        eprintln!(
-            "budget_deep growth_kb={growth_kb} after_compute_kb={after_compute_kb} (limit {max_kb} KiB)"
-        );
-        assert!(
-            growth_kb <= max_kb && after_compute_kb <= max_kb,
-            "16 deep waiting turns held growth_kb={growth_kb} after_compute_kb={after_compute_kb} while worker stayed busy (limit {max_kb} KiB):\n{stdout}"
-        );
+    for key in ["growth_kb", "after_compute_kb"] {
+        assert_deep_growth(&stdout, key);
     }
+}
+
+#[test]
+fn a_deep_root_that_waits_gives_its_stack_back() {
+    let stdout = run_deep("root_deep", ROOT_DEEP_SOURCE);
+    assert!(stdout.contains("root "), "{stdout}");
+    #[cfg(target_os = "linux")]
+    assert_deep_growth(&stdout, "growth_kb");
 }

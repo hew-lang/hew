@@ -562,9 +562,7 @@ impl<'a> ParkedTurn<'a> {
     /// (either earlier on this stack or at its parked `sp`) and should trim at
     /// once rather than deferring on the worker's ring.
     pub(crate) fn exceeded_shallow_limit(&self) -> bool {
-        // SAFETY: `self.header` lives at the top of `self.stack` while parked.
-        let sp = unsafe { (*self.header).sp as usize };
-        self.stack.is_deep() || sp < self.stack.shallow_limit()
+        self.stack.is_deep()
     }
 }
 
@@ -628,7 +626,10 @@ fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> T
         .returned(&mut stack, run.phase == Phase::Finished);
     run.dispatch = crate::observe::swap_dispatch_now(outer_dispatch);
     CURRENT.with(|current| current.set(outer));
-    if saved.leave() {
+    // Runtime and C frames don't record a crossing, but one that parks below
+    // the shallow limit shows it.
+    let parked_deep = run.phase == Phase::Parked && (run.sp as usize) < stack.shallow_limit();
+    if saved.leave() || parked_deep {
         stack.mark_deep();
     }
     match run.phase {
@@ -1541,6 +1542,11 @@ mod park_tests {
                 assert_eq!(stack_limit::trip_thread_slot(soft - 1), 1);
                 stack_limit::rearm();
 
+                // A nested drive after the last crossing must not lose it: the
+                // park below still finds this stack deep.
+                assert!(on_pooled_stack(|| true));
+                assert_eq!(stack_limit::thread_slot_value(), soft);
+
                 assert!(park());
             });
             let Turn::Parked(parked) = turn else {
@@ -1581,6 +1587,13 @@ mod park_tests {
             let Turn::Parked(parked) = parked.resume() else {
                 panic!("the turn parked shallow after unwinding")
             };
+            assert!(
+                parked.exceeded_shallow_limit(),
+                "the pages below the shallow limit are still held after unwinding"
+            );
+            parked.trim_stack();
+            #[cfg(not(hew_asan))]
+            assert!(!parked.exceeded_shallow_limit());
             assert!(finished(&parked.resume()));
         })
         .join()

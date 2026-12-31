@@ -236,16 +236,31 @@ fn waiting() -> i64 {
     inside
 }
 
-fn main() {
+// Forked from a task, both are ready before the one worker runs either.
+fn share_looping() -> i64 {
     scope {
         let a = fork looping();
         let b = fork looping();
-        println(f"looping={await a + await b}");
-    };
+        await a + await b
+    }
+}
+
+fn share_waiting() -> i64 {
     scope {
         let a = fork waiting();
         let b = fork waiting();
-        println(f"waiting={await a + await b}");
+        await a + await b
+    }
+}
+
+fn main() {
+    scope {
+        let pair = fork share_looping();
+        println(f"looping={await pair}");
+    };
+    scope {
+        let pair = fork share_waiting();
+        println(f"waiting={await pair}");
     };
 }
 "#;

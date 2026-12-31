@@ -2568,9 +2568,9 @@ mod tests {
             unsafe { MainRoot::enter(token, &readiness) }.expect("the outermost root is main");
         let ended_at_close = std::sync::Arc::new(Mutex::new(None));
         let seen = std::sync::Arc::clone(&ended_at_close);
-        let observed = token as usize;
+        let address = token as usize;
         let observer = CloseObserver::new(move || {
-            let token = observed as *mut HewCancellationToken;
+            let token = address as *mut HewCancellationToken;
             // SAFETY: the token is released only after the observer is dropped.
             let ended = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) } != 0;
             *seen.lock_or_recover() = Some(ended);

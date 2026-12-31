@@ -4,8 +4,16 @@
 not optimized: a program that spends its time in tight loops can take several
 times as long as the module `hew build --target wasm32-wasi` produces, and some
 take far longer. Sockets, HTTP, processes, distributed nodes and C code are
-refused with a diagnostic. Deep recursion can run into the browser's own stack
-limit, which the host reports as an error.
+refused with a diagnostic.
+
+**Deep recursion.** Browsers give WebAssembly about 1 MB of native stack, and a
+page cannot raise it. A program that recurses past that ends with status
+`trapped` and the browser's own message, `Maximum call stack size exceeded` in
+Chromium. Hew's `StackOverflow` check does not get to run, so no supervisor
+restarts the failed actor. It never hangs or prints a wrong result. The same
+module runs normally in Node through `hew-wasm-run`, which gives it a larger
+stack. [`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
+lists the 15 acceptance cases that reach the limit.
 
 Build from the repository root with wasm-pack and the Rust target
 `wasm32-unknown-unknown`. In managed environments, put the wasm-bindgen CLI

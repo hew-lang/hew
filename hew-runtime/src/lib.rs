@@ -29,37 +29,31 @@
 
 #[cfg(test)]
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::ffi::{c_char, CString};
-
-thread_local! {
-    static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
-}
 
 /// Set the last error message for the current thread.
 pub(crate) fn set_last_error(msg: impl Into<String>) {
-    LAST_ERROR.with(|e| {
-        *e.borrow_mut() =
-            Some(CString::new(msg.into()).unwrap_or_else(|_| {
-                CString::new("(error message contained embedded NUL)").unwrap()
-            }));
-    });
+    let err = CString::new(msg.into())
+        .unwrap_or_else(|_| CString::new("(error message contained embedded NUL)").unwrap());
+    crate::turn_poll::with_rare_mut(|rare| rare.last_error = Some(err));
 }
 
 /// Get a pointer to the last error message. Returns null if no error.
 /// The pointer is valid until the next error is set on this thread.
 #[must_use]
 pub extern "C" fn hew_last_error() -> *const c_char {
-    LAST_ERROR.with(|e| match e.borrow().as_ref() {
-        Some(s) => s.as_ptr(),
-        None => std::ptr::null(),
+    crate::turn_poll::with_rare(|rare| {
+        rare.last_error
+            .as_ref()
+            .map_or(std::ptr::null(), |s| s.as_ptr())
     })
+    .unwrap_or(std::ptr::null())
 }
 
 /// Clear the last error.
 #[no_mangle]
 pub extern "C" fn hew_clear_error() {
-    LAST_ERROR.with(|e| *e.borrow_mut() = None);
+    crate::turn_poll::with_rare_mut_if_present(|rare| rare.last_error = None);
 }
 
 /// Process-wide source of non-zero identities for `std::arena::Arena<T>`.
@@ -912,13 +906,3 @@ mod exit_code_resolution_tests {
 
 #[cfg(test)]
 mod test_string;
-
-/// Take this thread's last error message, for a turn about to park.
-pub(crate) fn take_last_error_for_park() -> Option<CString> {
-    LAST_ERROR.with(|error| error.borrow_mut().take())
-}
-
-/// Give a resumed turn back the last error message it parked with.
-pub(crate) fn restore_last_error_after_park(error: Option<CString>) {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = error);
-}

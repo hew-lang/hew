@@ -1080,61 +1080,53 @@ impl Drop for AdoptionHold {
     }
 }
 
-thread_local! {
-    /// The holds of the child bodies the running turn is inside, innermost
-    /// last.
-    static ADOPTING: std::cell::RefCell<Vec<std::sync::Arc<AdoptionHold>>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
 /// Names a child body's hold on the running turn while the body runs.
 pub(crate) struct Adopting(());
 
 impl AdoptionHold {
     /// Enter a child's body, which runs until the guard drops.
     pub(crate) fn enter(self: &std::sync::Arc<Self>) -> Adopting {
-        ADOPTING.with_borrow_mut(|holds| holds.push(std::sync::Arc::clone(self)));
+        crate::turn_poll::with_rare_mut(|rare| rare.adopting.push(std::sync::Arc::clone(self)));
         Adopting(())
     }
 
     /// The running turn is about to wait. Whatever its child bodies hold was
     /// published for a child's arguments, and the wait may be for it.
     pub(crate) fn release_for_wait() {
-        ADOPTING.with_borrow(|holds| {
-            for hold in holds {
-                hold.release();
+        let Some(holds) = crate::turn_poll::with_rare(|rare| {
+            if rare.adopting.is_empty() {
+                None
+            } else {
+                Some(rare.adopting.clone())
             }
-        });
+        })
+        .flatten() else {
+            return;
+        };
+        for hold in holds {
+            hold.release();
+        }
     }
 
     /// The role the running child body makes a child for.
     pub(crate) fn role_under_construction() -> Option<crate::supervisor::Berth> {
-        ADOPTING.with_borrow(|holds| holds.last()?.role.clone())
+        crate::turn_poll::with_rare(|rare| rare.adopting.last()?.role.clone()).flatten()
     }
 
     /// The innermost role under construction inside a replacement's body.
     pub(crate) fn role_under_replacement() -> Option<crate::supervisor::Berth> {
-        ADOPTING.with_borrow(|holds| {
-            let replacement = holds.iter().rposition(|hold| hold.replaces)?;
-            let mut inside = holds[replacement..].iter().rev();
+        crate::turn_poll::with_rare(|rare| {
+            let replacement = rare.adopting.iter().rposition(|hold| hold.replaces)?;
+            let mut inside = rare.adopting[replacement..].iter().rev();
             inside.find_map(|hold| hold.role.clone())
         })
-    }
-
-    /// Take the running turn's holds off the thread it parks on.
-    pub(crate) fn take_for_park() -> Vec<std::sync::Arc<Self>> {
-        ADOPTING.take()
-    }
-
-    /// Give a resumed turn its holds back.
-    pub(crate) fn restore_after_park(holds: Vec<std::sync::Arc<Self>>) {
-        ADOPTING.set(holds);
+        .flatten()
     }
 }
 
 impl Drop for Adopting {
     fn drop(&mut self) {
-        ADOPTING.with_borrow_mut(Vec::pop);
+        crate::turn_poll::with_rare_mut_if_present(|rare| rare.adopting.pop());
     }
 }
 

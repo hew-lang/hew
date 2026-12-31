@@ -8,8 +8,6 @@
     reason = "Runtime ABI substrate names intentionally carry the Hew prefix."
 )]
 
-use std::cell::Cell;
-use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::offset_of;
 use std::ptr;
@@ -210,19 +208,13 @@ impl Default for HewExecutionContext {
     }
 }
 
-thread_local! {
-    static CURRENT_EXECUTION_CONTEXT: Cell<*mut HewExecutionContext> = const {
-        Cell::new(ptr::null_mut())
-    };
-}
-
 /// Install `ctx` as the current canonical execution context.
 ///
 /// Returns the previously installed context so callers can restore it after the
 /// dispatch boundary exits. Passing null clears the current context.
 #[must_use]
 pub fn set_current_context(ctx: *mut HewExecutionContext) -> *mut HewExecutionContext {
-    CURRENT_EXECUTION_CONTEXT.with(|current| current.replace(ctx))
+    crate::turn_poll::replace_dispatch_context(ctx)
 }
 
 /// Return the current canonical execution context for this thread.
@@ -230,7 +222,7 @@ pub fn set_current_context(ctx: *mut HewExecutionContext) -> *mut HewExecutionCo
 /// Returns null outside a scheduler dispatch boundary.
 #[must_use]
 pub fn current_context() -> *mut HewExecutionContext {
-    CURRENT_EXECUTION_CONTEXT.with(Cell::get)
+    crate::turn_poll::current_dispatch_context()
 }
 
 /// Whether this stack is enclosed by a live runtime-owned unwind boundary.
@@ -372,15 +364,6 @@ pub(crate) struct ReplyChannelSwap {
     driver_channel: *mut c_void,
 }
 
-thread_local! {
-    /// Per-worker stack of open reply-channel swaps. Nesting arises when a child
-    /// closure body itself drives another suspending closure synchronously before
-    /// it parks; each bracket pushes on entry and pops on exit, so the stack is
-    /// empty whenever a dispatch returns to the scheduler on the normal path.
-    static REPLY_CHANNEL_SWAP_STACK: RefCell<Vec<ReplyChannelSwap>> =
-        const { RefCell::new(Vec::new()) };
-}
-
 /// Restore the outer reply-channel pointer AND consumed bit recorded by `swap`.
 fn restore_reply_channel_swap(swap: &ReplyChannelSwap) {
     if swap.ctx.is_null() {
@@ -419,8 +402,8 @@ pub extern "C" fn hew_context_reply_channel_swap_push(ch: *mut c_void) {
         (*ctx).flags &= !HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED;
         (saved_channel, saved_consumed)
     };
-    REPLY_CHANNEL_SWAP_STACK.with(|stack| {
-        stack.borrow_mut().push(ReplyChannelSwap {
+    crate::turn_poll::with_rare_mut(|rare| {
+        rare.dispatch_swaps.push(ReplyChannelSwap {
             ctx,
             saved_channel,
             saved_consumed,
@@ -435,7 +418,8 @@ pub extern "C" fn hew_context_reply_channel_swap_push(ch: *mut c_void) {
 ///
 /// No-op if the stack is empty (defensive; the codegen brackets are balanced).
 pub extern "C" fn hew_context_reply_channel_swap_pop() {
-    let swap = REPLY_CHANNEL_SWAP_STACK.with(|stack| stack.borrow_mut().pop());
+    let swap =
+        crate::turn_poll::with_rare_mut_if_present(|rare| rare.dispatch_swaps.pop()).flatten();
     if let Some(swap) = swap {
         restore_reply_channel_swap(&swap);
     }
@@ -463,7 +447,11 @@ pub extern "C" fn hew_context_reply_channel_swap_pop() {
 /// The normal-return edge already popped its own frames, so the stack is
 /// empty there and nothing is restored or freed twice.
 pub(crate) fn reply_channel_swap_unwind() {
-    let swaps = REPLY_CHANNEL_SWAP_STACK.with(|stack| std::mem::take(&mut *stack.borrow_mut()));
+    let Some(swaps) =
+        crate::turn_poll::with_rare_mut_if_present(|rare| std::mem::take(&mut rare.dispatch_swaps))
+    else {
+        return;
+    };
 
     // Restore all routing and tear down every driver-owned channel. Typed
     // destruction is owned by the tracked-frame registry and runs afterward.
@@ -483,7 +471,7 @@ pub(crate) fn reply_channel_swap_unwind() {
 /// leaked across an exit edge (the bug the trap/unwind unwinders close).
 #[cfg(test)]
 pub(crate) fn reply_channel_swap_stack_depth() -> usize {
-    REPLY_CHANNEL_SWAP_STACK.with(|stack| stack.borrow().len())
+    crate::turn_poll::with_rare(|rare| rare.dispatch_swaps.len()).unwrap_or(0)
 }
 
 /// Cancel + free both refs of a driver-owned reply channel on the crash edge.
@@ -627,27 +615,6 @@ const _: () = {
     );
     assert!(std::mem::align_of::<HewExecutionContext>() == 8);
 };
-
-/// The dispatch state of a turn that parks, which the thread hands to the
-/// next turn it runs clear (see [`crate::turn_poll`]).
-pub(crate) struct ParkedDispatch {
-    pub(crate) context: *mut HewExecutionContext,
-    pub(crate) swaps: Vec<ReplyChannelSwap>,
-}
-
-/// Take this thread's dispatch state for a turn about to park.
-pub(crate) fn take_for_park() -> ParkedDispatch {
-    ParkedDispatch {
-        context: set_current_context(ptr::null_mut()),
-        swaps: REPLY_CHANNEL_SWAP_STACK.with(|stack| std::mem::take(&mut *stack.borrow_mut())),
-    }
-}
-
-/// Give a resumed turn back the dispatch state it parked with.
-pub(crate) fn restore_after_park(parked: ParkedDispatch) {
-    let _ = set_current_context(parked.context);
-    REPLY_CHANNEL_SWAP_STACK.with(|stack| *stack.borrow_mut() = parked.swaps);
-}
 
 #[cfg(test)]
 mod tests {
@@ -936,7 +903,7 @@ mod tests {
             );
         }
         assert_eq!(
-            REPLY_CHANNEL_SWAP_STACK.with(|stack| stack.borrow().len()),
+            reply_channel_swap_stack_depth(),
             0,
             "the swap stack is drained after a balanced push/pop"
         );
@@ -1030,7 +997,7 @@ mod tests {
              to the real outer ask, not the driver channel (SEC-2)"
         );
         assert_eq!(
-            REPLY_CHANNEL_SWAP_STACK.with(|stack| stack.borrow().len()),
+            reply_channel_swap_stack_depth(),
             0,
             "unwind drains every open swap"
         );

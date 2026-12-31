@@ -20,11 +20,6 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-thread_local! {
-    /// The checked task whose poll owns the current execution context.
-    static POLLING_TASK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
-
 static LIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
 
 /// Readiness owns this allocation independently of the generated frame.
@@ -64,7 +59,7 @@ unsafe impl Sync for TaskExecution {}
 
 impl TaskExecution {
     pub(crate) fn current_task() -> Option<usize> {
-        let (context, task) = POLLING_TASK.get();
+        let (context, task) = crate::turn_poll::current_polling_task();
         (task != 0 && context == current_context() as usize).then_some(task)
     }
 
@@ -255,13 +250,15 @@ impl ReadyWork for TaskExecution {
             ..HewExecutionContext::default()
         };
         let _ = set_current_context(&raw mut context);
-        let previous_task =
-            POLLING_TASK.replace(((&raw mut context) as usize, driver.task as usize));
+        let previous_task = crate::turn_poll::replace_polling_task((
+            (&raw mut context) as usize,
+            driver.task as usize,
+        ));
         let finished = crate::fault::with_owning_actor(driver.actor_turn, || {
             // SAFETY: this worker exclusively drives the retained continuation.
             unsafe { driver.poll(&self) }
         });
-        POLLING_TASK.set(previous_task);
+        let _ = crate::turn_poll::replace_polling_task(previous_task);
         let _ = set_current_context(previous);
         let requeue = self.phase.finish(finished);
         self.wake_frozen_owner();
@@ -418,14 +415,4 @@ unsafe extern "C" fn retain(context: *mut c_void) {
 unsafe extern "C" fn release(context: *mut c_void) {
     // SAFETY: consume exactly one descriptor reference.
     unsafe { Arc::decrement_strong_count(context.cast::<TaskExecution>()) };
-}
-
-/// Take the task this thread polls, for a turn about to park.
-pub(crate) fn take_polling_task_for_park() -> (usize, usize) {
-    POLLING_TASK.replace((0, 0))
-}
-
-/// Give a resumed turn back the task it parked polling.
-pub(crate) fn restore_polling_task_after_park(task: (usize, usize)) {
-    POLLING_TASK.set(task);
 }

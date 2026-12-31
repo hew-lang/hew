@@ -127,11 +127,6 @@ struct Walker {
     /// release can join it. Any other may be running a `close`, which has to
     /// see its own releases finished.
     joinable: Cell<bool>,
-    /// Releases in progress on this thread, innermost last, each holding the
-    /// fault its `close` raised and the status that close returned. A frame
-    /// arms one around a release the runtime performs for it; a walk arms one
-    /// of its own so it finishes releasing before the fault leaves it.
-    sinks: RefCell<Vec<Option<(i32, *mut crate::fault::HewFault)>>>,
     /// Steps taken from the worklist.
     #[cfg(test)]
     steps: Cell<usize>,
@@ -143,7 +138,6 @@ thread_local! {
             pending: RefCell::new(Vec::new()),
             drains: Cell::new(0),
             joinable: Cell::new(false),
-            sinks: RefCell::new(Vec::new()),
             #[cfg(test)]
             steps: Cell::new(0),
         }
@@ -212,13 +206,13 @@ impl Walker {
 
     /// Release with a sink of its own armed, which the walk's fault leaves
     /// through once `release` has released everything.
-    fn with_sink(&self, release: impl FnOnce()) {
-        self.sinks.borrow_mut().push(None);
+    fn with_sink(release: impl FnOnce()) {
+        arm_release_sink();
         release();
         // The walk is complete and every element is released exactly once, so
         // the fault a `close` raised during it can now leave it: into the sink
         // the caller armed, or, with none, out through the trap path.
-        let held = self.sinks.borrow_mut().pop().flatten();
+        let held = disarm_release_sink();
         if let Some((code, fault)) = held {
             // SAFETY: `held_fault` transferred one unique fault owner.
             unsafe { crate::fault::hew_fault_trap(code, fault) };
@@ -240,7 +234,7 @@ pub(crate) fn walking() -> bool {
 ///
 /// `item` must name a structure this call exclusively owns.
 unsafe fn drain(walker: &Walker, item: ReleaseItem, ordinary: bool) {
-    walker.with_sink(|| {
+    Walker::with_sink(|| {
         let walk = Walk::begin(walker, ordinary);
         // SAFETY: the walk owns the item and everything it queues.
         unsafe {
@@ -250,43 +244,14 @@ unsafe fn drain(walker: &Walker, item: ReleaseItem, ordinary: bool) {
     });
 }
 
-/// The release sinks a turn armed, which stay its own while it is parked.
-pub(crate) type ParkedReleaseSinks = Vec<Option<(i32, *mut crate::fault::HewFault)>>;
-
-/// Take the turn's armed release sinks off the thread at a park.
-///
-/// A turn that parks with no sink armed leaves the thread's empty worklist,
-/// and its capacity, in place, so the next release on this thread does not
-/// allocate a fresh one.
-pub(crate) fn take_release_sinks_for_park() -> ParkedReleaseSinks {
-    WALKER.with(|walker| {
-        let mut sinks = walker.sinks.borrow_mut();
-        if sinks.is_empty() {
-            Vec::new()
-        } else {
-            std::mem::take(&mut *sinks)
-        }
-    })
-}
-
-/// Give a resumed turn back the release sinks it armed.
-pub(crate) fn restore_release_sinks_after_park(parked: ParkedReleaseSinks) {
-    WALKER.with(|walker| {
-        let mut sinks = walker.sinks.borrow_mut();
-        if !parked.is_empty() || !sinks.is_empty() {
-            *sinks = parked;
-        }
-    });
-}
-
 /// Arm a sink for the release about to run on this thread.
 pub(crate) fn arm_release_sink() {
-    WALKER.with(|walker| walker.sinks.borrow_mut().push(None));
+    crate::turn_poll::arm_release_sink();
 }
 
 /// Take back the innermost sink and whatever fault it collected.
 pub(crate) fn disarm_release_sink() -> Option<(i32, *mut crate::fault::HewFault)> {
-    WALKER.with(|walker| walker.sinks.borrow_mut().pop().flatten())
+    crate::turn_poll::disarm_release_sink()
 }
 
 /// Arm a release sink around a release the runtime performs for a frame.
@@ -360,22 +325,8 @@ impl Drop for Walk<'_> {
 ///
 /// `fault` must transfer one live, unique, non-null fault owner.
 pub(crate) unsafe fn held_fault(code: i32, fault: *mut crate::fault::HewFault) -> bool {
-    WALKER.with(|walker| {
-        let mut sinks = walker.sinks.borrow_mut();
-        let Some(sink) = sinks.last_mut() else {
-            return false;
-        };
-        *sink = Some(match sink.take() {
-            // The first failing `close` names the failure; a later one during
-            // the same release joins it as a secondary diagnostic.
-            Some((first, primary)) => (first, unsafe {
-                // SAFETY: both owners are unique and distinct.
-                crate::fault::hew_fault_combine(primary, fault)
-            }),
-            None => (code, fault),
-        });
-        true
-    })
+    // SAFETY: forwarded ownership contract.
+    unsafe { crate::turn_poll::record_release_sink_fault(code, fault) }
 }
 
 /// Release `item` synchronously, before returning to the caller.
@@ -428,7 +379,7 @@ pub(crate) unsafe fn release_deferred_or(
             walker.pending.borrow_mut().push(join());
             return;
         }
-        walker.with_sink(|| {
+        Walker::with_sink(|| {
             let walk = Walk::begin(walker, true);
             // SAFETY: the walk owns everything the value's release queues.
             let settle = || unsafe { walker.run_queued(walk.base) };

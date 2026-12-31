@@ -157,7 +157,7 @@ struct CrashCleanupEntry {
 }
 
 #[derive(Default)]
-struct CrashCleanupRegistry {
+pub(crate) struct CrashCleanupRegistry {
     /// Entries remain boxed so registry mutation cannot move them while crash
     /// drain owns their typed metadata. Compiler-held tokens are independent,
     /// process-unique generations: a freed Box address can never make a stale
@@ -200,10 +200,6 @@ fn next_crash_cleanup_token() -> Option<u64> {
         .ok()
 }
 
-/// Inline-2 stack of active dispatch crash-cleanup scopes so parking a turn
-/// avoids a fresh heap allocation when another turn runs on the same worker.
-type DispatchCrashCleanupScopes = smallvec::SmallVec<[*mut CrashCleanupRegistry; 2]>;
-
 /// Most distinct-layout state escrow buffers kept per worker thread so
 /// alternating between actors of different state sizes avoids reallocating.
 const ESCROW_POOL_DEPTH: usize = 8;
@@ -245,14 +241,6 @@ fn recycle_escrow_buf(buf: EscrowBuf) {
 }
 
 thread_local! {
-    /// Scheduler-bracketed cooperative crash domains. Ordinary handler and
-    /// free-function stack owners attach here. Native and unwind-capable host
-    /// recovery detach and drain the top scope; normal completion discards its state
-    /// escrow only after generated lexical owners have retired their tokens.
-    /// The production wasm32-wasip1 panic=abort artifact has no unwind edge.
-    static DISPATCH_CRASH_CLEANUP_SCOPES: RefCell<DispatchCrashCleanupScopes> =
-        RefCell::new(DispatchCrashCleanupScopes::new());
-
     /// Non-zero while a detached registry is invoking generated finalizers.
     /// Registration and recovery APIs fail closed in this phase so re-entry
     /// cannot attach to, or accidentally pop, an older dispatch scope.
@@ -915,7 +903,7 @@ fn active_dispatch_cleanup_registry() -> Option<*mut CrashCleanupRegistry> {
     if crash_cleanup_drain_active() {
         return None;
     }
-    DISPATCH_CRASH_CLEANUP_SCOPES.with(|scopes| scopes.borrow().last().copied())
+    crate::turn_poll::last_cleanup_scope()
 }
 
 /// Open one cooperative scheduler dispatch crash domain.
@@ -982,7 +970,7 @@ pub(crate) unsafe fn begin_dispatch_crash_cleanup(
         registry.state_size = state_size_u64;
     }
     let registry = Box::into_raw(registry);
-    DISPATCH_CRASH_CLEANUP_SCOPES.with(|scopes| scopes.borrow_mut().push(registry));
+    crate::turn_poll::push_cleanup_scope(registry);
     true
 }
 
@@ -990,7 +978,7 @@ fn take_dispatch_crash_cleanup_registry() -> Option<*mut CrashCleanupRegistry> {
     if crash_cleanup_drain_active() {
         return None;
     }
-    DISPATCH_CRASH_CLEANUP_SCOPES.with(|scopes| scopes.borrow_mut().pop())
+    crate::turn_poll::pop_cleanup_scope()
 }
 
 /// Close a normally returned dispatch scope.
@@ -1633,21 +1621,6 @@ unsafe fn coro_done(handle: *mut c_void) -> bool {
     // SAFETY: handle is a live frame; slot 0 is the resume fn-ptr, nulled at
     // the final suspend.
     unsafe { (*prefix).resume.is_none() }
-}
-
-/// The crash-cleanup scopes of a turn that parks.
-pub(crate) struct ParkedCleanupScopes(DispatchCrashCleanupScopes);
-
-/// Take this thread's dispatch crash-cleanup scopes, for a turn about to park.
-pub(crate) fn take_cleanup_scopes_for_park() -> ParkedCleanupScopes {
-    ParkedCleanupScopes(
-        DISPATCH_CRASH_CLEANUP_SCOPES.with(|scopes| std::mem::take(&mut *scopes.borrow_mut())),
-    )
-}
-
-/// Give a resumed turn back the crash-cleanup scopes it parked with.
-pub(crate) fn restore_cleanup_scopes_after_park(parked: ParkedCleanupScopes) {
-    DISPATCH_CRASH_CLEANUP_SCOPES.with(|scopes| *scopes.borrow_mut() = parked.0);
 }
 
 /// Whether a detached crash-cleanup registry is running finalizers here.

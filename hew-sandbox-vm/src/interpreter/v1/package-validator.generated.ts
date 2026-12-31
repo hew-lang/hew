@@ -606,7 +606,6 @@ const schema19 = {
         "TcpWrite",
         "TcpAccept",
         "TcpConnect",
-        "TcpConnectTimeout",
         "StdinReadLine",
         "WaitForShutdown",
         "SinkFinish",
@@ -638,11 +637,7 @@ const schema19 = {
         "QuicSend",
         "QuicRecv",
         "SmtpConnect",
-        "SmtpConnectTls",
         "SmtpSend",
-        "SmtpSendHtml",
-        "SmtpSendOnce",
-        "SmtpSendHtmlOnce",
       ],
       type: "string",
     },
@@ -37063,7 +37058,6 @@ const schema72 = {
     "TcpWrite",
     "TcpAccept",
     "TcpConnect",
-    "TcpConnectTimeout",
     "StdinReadLine",
     "WaitForShutdown",
     "SinkFinish",
@@ -37095,11 +37089,7 @@ const schema72 = {
     "QuicSend",
     "QuicRecv",
     "SmtpConnect",
-    "SmtpConnectTls",
     "SmtpSend",
-    "SmtpSendHtml",
-    "SmtpSendOnce",
-    "SmtpSendHtmlOnce",
   ],
   type: "string",
 };
@@ -37140,7 +37130,6 @@ function validate238(
       data === "TcpWrite" ||
       data === "TcpAccept" ||
       data === "TcpConnect" ||
-      data === "TcpConnectTimeout" ||
       data === "StdinReadLine" ||
       data === "WaitForShutdown" ||
       data === "SinkFinish" ||
@@ -37172,11 +37161,7 @@ function validate238(
       data === "QuicSend" ||
       data === "QuicRecv" ||
       data === "SmtpConnect" ||
-      data === "SmtpConnectTls" ||
-      data === "SmtpSend" ||
-      data === "SmtpSendHtml" ||
-      data === "SmtpSendOnce" ||
-      data === "SmtpSendHtmlOnce"
+      data === "SmtpSend"
     )
   ) {
     validate238.errors = [

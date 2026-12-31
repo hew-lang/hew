@@ -9,64 +9,49 @@
 //! import std.net.smtp;
 //!
 //! fn main() {
-//!     let _ = smtp.send(
-//!         "smtp.example.com",
-//!         587,
-//!         "user",
-//!         "pass",
-//!         "from@example.com",
-//!         "to@example.com",
-//!         "Subject",
-//!         "Body",
-//!     ).expect("the call succeeds");
+//!     let conn = smtp.connect("smtp.example.com", 587, "user", "pass").expect("the server answers");
+//!     conn.send("from@example.com", "to@example.com", "Subject", "Body").expect("the server accepts the message");
 //! }
 //! ```
 
-/// An open SMTP connection handle.
-///
-/// Created by calling `smtp.connect(...)` or `smtp.connect_tls(...)`, which
-/// probe the server before returning `Ok` and report an unreachable or
-/// non-SMTP endpoint as `Err`.
-/// Use `send()` or `send_html()` to deliver messages.
+/// How a connection is encrypted.
+pub enum Security {
+    /// Start in plain text and upgrade, usually on port 587. A server that
+    /// doesn't offer STARTTLS is refused.
+    StartTls;
+    /// Encrypt from the first byte, usually on port 465.
+    ImplicitTls;
+}
+
+/// What a message body holds.
+pub enum BodyKind {
+    Text;
+    Html;
+}
+
+/// An open SMTP connection handle, created by `smtp.connect(...)`.
 #[resource]
 #[opaque]
 pub type Conn {
 }
 
 // ── Conn methods ──────────────────────────────────────────────────────
-/// Methods available on an SMTP `Conn`.
-pub trait ConnMethods {
-    /// Send a plain-text email.
-    fn send(self, from: string, to: string, subject: string, body: string) fails SmtpError;
-
-    /// Send an HTML email.
-    fn send_html(self, from: string, to: string, subject: string, html: string) fails SmtpError;
-}
-
-impl ConnMethods for Conn {
-    /// Send a plain-text email.
-    #[io_timeout]
-    fn send(self, from: string, to: string, subject: string, body: string) fails SmtpError {
-        let n: i32 = unsafe {
-            hew_smtp_send(self, from, to, subject, body)
-        };
-        if n < 0 {
-            return error send_error();
-        }
-    }
-    /// Send an HTML email.
-    #[io_timeout]
-    fn send_html(self, from: string, to: string, subject: string, html: string) fails SmtpError {
-        let n: i32 = unsafe {
-            hew_smtp_send_html(self, from, to, subject, html)
-        };
-        if n < 0 {
-            return error send_error();
-        }
-    }
-}
-
 impl Conn {
+    /// Send an email whose body is plain text, or HTML with `BodyKind.Html`.
+    #[io_timeout]
+    pub fn send(self, from: string, to: string, subject: string, body: string, kind: BodyKind = .Text) fails SmtpError {
+        let html: i32 = match kind {
+            .Text => 0,
+            .Html => 1,
+        };
+        let n: i32 = unsafe {
+            hew_smtp_send(self, from, to, subject, body, html)
+        };
+        if n < 0 {
+            return error last_smtp_error("smtp send failed");
+        }
+    }
+
     /// Release this SMTP connection early. Scope exit performs the same release.
     pub fn close(consume self) {
         unsafe {
@@ -167,15 +152,7 @@ fn last_smtp_error(fallback: string) -> SmtpError {
     }
 }
 
-fn connect_error() -> SmtpError {
-    last_smtp_error("smtp connect failed")
-}
-
-fn send_error() -> SmtpError {
-    last_smtp_error("smtp send failed")
-}
-
-/// Connect to an SMTP server using STARTTLS.
+/// Connect to an SMTP server, by default with STARTTLS.
 ///
 /// The connection is opened and probed before it is returned, so an
 /// unreachable host, a refused port, or a server that is not speaking SMTP is
@@ -187,94 +164,35 @@ fn send_error() -> SmtpError {
 /// import std.net.smtp;
 ///
 /// fn main() {
-///     match smtp.connect("smtp.example.com", 587, "user", "pass") {
-///         .Ok(conn) => conn.close(),
-///         .Err(reason) => println(f"connect failed: {reason}"),
-///     }
+///     let conn = smtp.connect("smtp.example.com", 465, "user", "pass", .ImplicitTls).expect("the server answers");
+///     conn.send("me@example.com", "you@example.com", "Hi", "<b>Hello</b>", .Html).expect("the server accepts the message");
 /// }
 /// ```
 #[io_timeout]
-pub fn connect(host: string, port: i64, username: string, password: string) -> Conn fails SmtpError {
+pub fn connect(host: string, port: i64, username: string, password: string, security: Security = .StartTls) -> Conn fails SmtpError {
+    let implicit_tls: i32 = match security {
+        .StartTls => 0,
+        .ImplicitTls => 1,
+    };
     let conn = unsafe {
-        hew_smtp_connect(host, port, username, password)
+        hew_smtp_connect(host, port, username, password, implicit_tls)
     };
-    let ok = unsafe {
+    if !unsafe {
         hew_smtp_conn_is_valid(conn)
-    };
-    if !ok {
-        return error connect_error();
+    } {
+        return error last_smtp_error("smtp connect failed");
     }
     conn
-}
-
-/// Connect to an SMTP server using implicit TLS.
-///
-/// The connection is opened and probed before it is returned, so an
-/// unreachable host, a refused port, or a server that is not speaking SMTP is
-/// reported here rather than at the first send.
-///
-/// # Examples
-///
-/// ```hew,no_run
-/// import std.net.smtp;
-///
-/// fn main() {
-///     match smtp.connect_tls("smtp.example.com", 465, "user", "pass") {
-///         .Ok(conn) => conn.close(),
-///         .Err(reason) => println(f"connect failed: {reason}"),
-///     }
-/// }
-/// ```
-#[io_timeout]
-pub fn connect_tls(host: string, port: i64, username: string, password: string) -> Conn fails SmtpError {
-    let conn = unsafe {
-        hew_smtp_connect_tls(host, port, username, password)
-    };
-    let ok = unsafe {
-        hew_smtp_conn_is_valid(conn)
-    };
-    if !ok {
-        return error connect_error();
-    }
-    conn
-}
-
-/// Connect with the same STARTTLS path as `connect(...)`, send one plain-text
-/// email, and close the connection.
-#[io_timeout]
-pub fn send(host: string, port: i64, username: string, password: string, from: string, to: string, subject: string, body: string) fails SmtpError {
-    let n: i32 = unsafe {
-        hew_smtp_send_once(host, port, username, password, from, to, subject, body)
-    };
-    if n < 0 {
-        return error send_error();
-    }
-}
-
-/// Connect with the same STARTTLS path as `connect(...)`, send one HTML email,
-/// and close the connection.
-#[io_timeout]
-pub fn send_html(host: string, port: i64, username: string, password: string, from: string, to: string, subject: string, html: string) fails SmtpError {
-    let n: i32 = unsafe {
-        hew_smtp_send_html_once(host, port, username, password, from, to, subject, html)
-    };
-    if n < 0 {
-        return error send_error();
-    }
 }
 
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
-    fn hew_smtp_connect(host: string, port: i64, username: string, password: string) -> Conn;
-    fn hew_smtp_connect_tls(host: string, port: i64, username: string, password: string) -> Conn;
+    fn hew_smtp_connect(host: string, port: i64, username: string, password: string, security: i32) -> Conn;
     fn hew_smtp_conn_is_valid(conn: Conn) -> bool;
     fn hew_smtp_last_error() -> string;
     fn hew_smtp_last_error_kind() -> i32;
     fn hew_smtp_last_error_code() -> i64;
     fn hew_smtp_was_cancelled() -> bool;
-    fn hew_smtp_send(conn: Conn, from: string, to: string, subject: string, body: string) -> i32;
-    fn hew_smtp_send_html(conn: Conn, from: string, to: string, subject: string, html: string) -> i32;
-    fn hew_smtp_send_once(host: string, port: i64, username: string, password: string, from: string, to: string, subject: string, body: string) -> i32;
-    fn hew_smtp_send_html_once(host: string, port: i64, username: string, password: string, from: string, to: string, subject: string, html: string) -> i32;
+    fn hew_smtp_send(conn: Conn, from: string, to: string, subject: string, body: string, html: i32) -> i32;
     fn hew_smtp_close(consume conn: Conn);
 }

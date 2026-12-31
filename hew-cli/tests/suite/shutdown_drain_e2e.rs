@@ -2340,7 +2340,7 @@ fn a_request_ends_a_library_accept() {
     require_codegen();
     for (module, listen) in [
         ("net.http.server", r#"server.listen("127.0.0.1:0")"#),
-        ("net.quic", r#"quic.new_server("127.0.0.1:0")"#),
+        ("net.quic", r#"quic.new_server("127.0.0.1:0", .SelfSigned)"#),
     ] {
         let (_, name) = module.rsplit_once('.').expect("a nested module");
         let accept = r#"
@@ -2425,7 +2425,7 @@ fn main() {
     println(f"PORT {listener.port()}");
     let conn = listener.accept().expect("accept");
     let _ = io.read_line();
-    conn.send_text("hello").expect("send");
+    conn.send(.Text("hello")).expect("send");
     let _ = io.read_line();
     conn.close();
 }
@@ -2939,7 +2939,7 @@ fn main() fails net.NetError {
     let server = http.listen("127.0.0.1:0")?;
     println(f"port {server.port()}");
     for request in server.incoming() {
-        request.respond_text(200, "served")?;
+        request.respond(200, "served")?;
     }
     println("stopped");
 }

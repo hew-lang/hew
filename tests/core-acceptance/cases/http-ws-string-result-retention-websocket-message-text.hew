@@ -9,7 +9,7 @@ actor Client {
         match websocket.connect(url, websocket.options()) {
             .Ok(connection) => {
                 for _ in 0..frames {
-                    if connection.send_text("message-owner").is_err() {
+                    if connection.send(.Text("message-owner")).is_err() {
                         panic("WebSocket retention send failed")
                     }
                 }

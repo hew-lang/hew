@@ -1,9 +1,7 @@
-//! Hew runtime: `path` module — filesystem metadata and glob expansion.
+//! Hew runtime: `path` module — absolute paths and glob expansion.
 //!
 //! Provides the C ABI symbols called from `std/path.hew`:
 //!
-//! - `hew_path_is_file`   — test whether a path is a regular file
-//! - `hew_path_is_dir`    — test whether a path is a directory
 //! - `hew_path_absolute`  — resolve a path to an absolute form
 //! - `hew_path_separator` — native separator for Hew lexical path helpers
 //! - `hew_glob`           — expand a glob pattern
@@ -13,9 +11,7 @@
 //! - `hew_glob_get`       — retrieve a matched path by index
 //! - `hew_glob_free`      — release a `HewGlobResult`
 //!
-//! The metadata helpers fail-closed (null / false / 0) rather than propagating
-//! I/O errors, consistent with the existing `hew_path_exists` contract in
-//! `file_io.rs`. Unix uses POSIX `glob(3)`. Windows and WASI walk the
+//! Unix uses POSIX `glob(3)`. Windows and WASI walk the
 //! filesystem through Rust, respecting the host’s directory grants. An
 //! expansion that aborts (an unreadable directory, an allocation failure, or a
 //! platform with no implementation) records the failure on the result instead
@@ -31,46 +27,6 @@ use std::ffi::CStr;
 #[no_mangle]
 pub extern "C" fn hew_path_separator() -> *mut HewString {
     string_from_str(std::path::MAIN_SEPARATOR_STR)
-}
-
-// ── Simple filesystem-metadata helpers ──────────────────────────────────────
-
-/// Test whether `path` refers to a regular file.
-///
-/// Returns `1` if the path names a regular file, `0` otherwise (including on
-/// empty input, interior NUL, I/O error, or any other failure).
-///
-/// # Safety
-///
-/// `path` must be a live managed string (or null).
-#[no_mangle]
-pub unsafe extern "C" fn hew_path_is_file(path: *const HewString) -> i32 {
-    // SAFETY: the caller lends the managed path for this call.
-    let Some(path) = (unsafe {
-        crate::file_io::file_path(path, "hew_path_is_file", crate::generator::Access::Read)
-    }) else {
-        return 0;
-    };
-    i32::from(path.is_file())
-}
-
-/// Test whether `path` refers to a directory.
-///
-/// Returns `1` if the path names a directory, `0` otherwise (including on
-/// empty input, interior NUL, I/O error, or any other failure).
-///
-/// # Safety
-///
-/// `path` must be a live managed string (or null).
-#[no_mangle]
-pub unsafe extern "C" fn hew_path_is_dir(path: *const HewString) -> i32 {
-    // SAFETY: the caller lends the managed path for this call.
-    let Some(path) = (unsafe {
-        crate::file_io::file_path(path, "hew_path_is_dir", crate::generator::Access::Read)
-    }) else {
-        return 0;
-    };
-    i32::from(path.is_dir())
 }
 
 /// Return the absolute form of `path`.
@@ -548,11 +504,8 @@ mod tests {
         let file = dir.path().join("present.txt");
         std::fs::write(&file, "unchanged").unwrap();
         let file_path = ManagedString::new(format!("{}\0suffix", file.display()));
-        let dir_path = ManagedString::new(format!("{}\0suffix", dir.path().display()));
         // SAFETY: the managed inputs remain live through every borrowed call.
         unsafe {
-            assert_eq!(hew_path_is_file(file_path.as_ptr()), 0);
-            assert_eq!(hew_path_is_dir(dir_path.as_ptr()), 0);
             assert!(hew_path_absolute(file_path.as_ptr()).is_null());
             let glob = hew_glob(file_path.as_ptr());
             assert!(!hew_glob_is_valid(glob));
@@ -565,86 +518,12 @@ mod tests {
     }
     use std::path::PathBuf;
 
-    fn cpath(p: &std::path::Path) -> ManagedString {
-        ManagedString::new(p.to_str().unwrap())
-    }
-
     fn test_dir(name: &str) -> PathBuf {
         tempfile::Builder::new()
             .prefix(&format!("hew_path_{name}_"))
             .tempdir()
             .unwrap()
             .keep()
-    }
-
-    // ── hew_path_is_file ────────────────────────────────────────────────
-
-    #[test]
-    fn is_file_returns_one_for_regular_file() {
-        let dir = test_dir("is_file_yes");
-        let f = dir.join("test.txt");
-        std::fs::write(&f, "x").unwrap();
-        let p = cpath(&f);
-        // SAFETY: p is a live managed string.
-        assert_eq!(unsafe { hew_path_is_file(p.as_ptr()) }, 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn is_file_returns_zero_for_directory() {
-        let dir = test_dir("is_file_dir");
-        let p = cpath(&dir);
-        // SAFETY: p is a live managed string (directory path).
-        assert_eq!(unsafe { hew_path_is_file(p.as_ptr()) }, 0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn is_file_returns_zero_for_nonexistent() {
-        let p = ManagedString::new("/tmp/hew_path_is_file_ghost_12345");
-        // SAFETY: p is a live managed string.
-        assert_eq!(unsafe { hew_path_is_file(p.as_ptr()) }, 0);
-    }
-
-    #[test]
-    fn is_file_returns_zero_for_null() {
-        // SAFETY: null is the value under test; the function handles it.
-        assert_eq!(unsafe { hew_path_is_file(std::ptr::null()) }, 0);
-    }
-
-    // ── hew_path_is_dir ─────────────────────────────────────────────────
-
-    #[test]
-    fn is_dir_returns_one_for_directory() {
-        let dir = test_dir("is_dir_yes");
-        let p = cpath(&dir);
-        // SAFETY: p is a live managed string.
-        assert_eq!(unsafe { hew_path_is_dir(p.as_ptr()) }, 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn is_dir_returns_zero_for_regular_file() {
-        let dir = test_dir("is_dir_file");
-        let f = dir.join("test.txt");
-        std::fs::write(&f, "x").unwrap();
-        let p = cpath(&f);
-        // SAFETY: p is a live managed string.
-        assert_eq!(unsafe { hew_path_is_dir(p.as_ptr()) }, 0);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn is_dir_returns_zero_for_nonexistent() {
-        let p = ManagedString::new("/tmp/hew_path_is_dir_ghost_12345");
-        // SAFETY: p is a live managed string.
-        assert_eq!(unsafe { hew_path_is_dir(p.as_ptr()) }, 0);
-    }
-
-    #[test]
-    fn is_dir_returns_zero_for_null() {
-        // SAFETY: null is the value under test; the function handles it.
-        assert_eq!(unsafe { hew_path_is_dir(std::ptr::null()) }, 0);
     }
 
     // ── hew_path_absolute ───────────────────────────────────────────────

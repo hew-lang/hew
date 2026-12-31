@@ -414,11 +414,11 @@ const BAD_FIELD: i64 = 0;
 const NEG_SEM: i64 = -1;
 
 fn check_http(req: server.Request) {
-    let _ = req.respond_text(999, "bad");
+    let _ = req.respond(999, "bad");
 }
 
 fn check_http_ok(req: server.Request) {
-    let _ = req.respond_text(200, "ok");
+    let _ = req.respond(200, "ok");
 }
 
 fn main() {

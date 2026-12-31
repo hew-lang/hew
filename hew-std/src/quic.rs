@@ -4,8 +4,8 @@
 //! Tokio runtime inside each `HewQuicEndpoint`. All `extern "C"` functions are
 //! designed to be called from compiled Hew programs via FFI.
 //!
-//! Use `hew_quic_new_client_with_ca` and `hew_quic_new_server_with_tls` for
-//! deployed systems. `hew_quic_new_client` and `hew_quic_new_server` are
+//! Use `hew_quic_new_client` and `hew_quic_new_server_with_tls` for deployed
+//! systems. `hew_quic_new_insecure_client` and `hew_quic_new_server` are
 //! development helpers for localhost-style testing.
 use std::collections::VecDeque;
 use std::io;
@@ -22,7 +22,6 @@ use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerCo
 type BytesTriple = hew_runtime::bytes::BytesTriple;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::RootCertStore;
 use tokio::runtime::Runtime;
 
 mod native_io;
@@ -266,20 +265,6 @@ fn certs_from_pem(pem: &str) -> Result<Vec<CertificateDer<'static>>, BoxError> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing certificate PEM").into());
     }
     Ok(certs)
-}
-
-fn client_config_with_ca(ca_pem: &str) -> Result<ClientConfig, BoxError> {
-    let mut roots = RootCertStore::empty();
-    for cert in certs_from_pem(ca_pem)? {
-        roots.add(cert)?;
-    }
-    let crypto = rustls::ClientConfig::builder_with_provider(crate::tls::tls_provider())
-        .with_protocol_versions(rustls::DEFAULT_VERSIONS)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(ClientConfig::new(Arc::new(
-        quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?,
-    )))
 }
 
 fn server_config_from_pem(cert_pem: &str, key_pem: &str) -> Result<ServerConfig, BoxError> {
@@ -706,20 +691,12 @@ pub struct HewQuicEvent {
 
 // ── Endpoint constructors ─────────────────────────────────────────────────────
 
-#[no_mangle]
-pub extern "C" fn hew_quic_new_client() -> *mut HewQuicEndpoint {
-    let client_config = match insecure_client_config() {
-        Ok(client_config) => client_config,
-        Err(err) => {
-            set_constructor_last_error_typed(
-                QUIC_ERR_KIND_PROTOCOL,
-                0,
-                format!("failed to configure insecure client: {err}"),
-            );
-            return std::ptr::null_mut();
-        }
-    };
-    match build_client_endpoint(client_config) {
+/// Bind a client endpoint, or return null with the constructor error set.
+fn publish_client(config: Result<ClientConfig, (c_int, String)>) -> *mut HewQuicEndpoint {
+    let opened = config
+        .map_err(|(kind, err)| (kind, 0, format!("failed to configure client TLS: {err}")))
+        .and_then(build_client_endpoint);
+    match opened {
         Ok(endpoint) => {
             clear_constructor_last_error();
             endpoint
@@ -731,38 +708,40 @@ pub extern "C" fn hew_quic_new_client() -> *mut HewQuicEndpoint {
     }
 }
 
-#[no_mangle]
-/// Create a client endpoint that trusts the provided CA bundle.
+/// Create a client endpoint that verifies servers against the Mozilla roots,
+/// or only against the CA certificates in `pem` when `trust` is 1.
 ///
 /// # Safety
 ///
-/// `ca_pem` must be null (canonical empty) or a live managed string handle.
-pub unsafe extern "C" fn hew_quic_new_client_with_ca(
-    ca_pem: *const HewString,
+/// `pem` must be null or a live `bytes` value.
+#[no_mangle]
+pub unsafe extern "C" fn hew_quic_new_client(
+    trust: c_int,
+    pem: *const BytesTriple,
 ) -> *mut HewQuicEndpoint {
-    // SAFETY: the caller keeps the managed owner alive for this borrow.
-    let ca_pem = unsafe { string_as_str(ca_pem) };
-    let client_config = match client_config_with_ca(ca_pem) {
-        Ok(client_config) => client_config,
-        Err(err) => {
-            set_constructor_last_error_typed(
-                QUIC_ERR_KIND_INVALID_ARGUMENT,
-                0,
-                format!("failed to configure client CA bundle: {err}"),
-            );
-            return std::ptr::null_mut();
-        }
+    let trust = if trust == 0 {
+        crate::tls::Trust::Bundled
+    } else {
+        // SAFETY: the caller keeps the value alive for this borrow.
+        crate::tls::Trust::Pem(unsafe { crate::tls::bytes_view(pem) })
     };
-    match build_client_endpoint(client_config) {
-        Ok(endpoint) => {
-            clear_constructor_last_error();
-            endpoint
-        }
-        Err((kind, errno, err)) => {
-            set_constructor_last_error_typed(kind, errno, err);
-            std::ptr::null_mut()
-        }
-    }
+    let config = crate::tls::client_config(trust)
+        .map_err(|failure| failure.message.into())
+        .and_then(|crypto| {
+            Ok(ClientConfig::new(Arc::new(
+                quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?,
+            )))
+        })
+        .map_err(|err: BoxError| (QUIC_ERR_KIND_INVALID_ARGUMENT, err.to_string()));
+    publish_client(config)
+}
+
+/// Create a client endpoint that accepts any server certificate.
+#[no_mangle]
+pub extern "C" fn hew_quic_new_insecure_client() -> *mut HewQuicEndpoint {
+    publish_client(
+        insecure_client_config().map_err(|err| (QUIC_ERR_KIND_PROTOCOL, err.to_string())),
+    )
 }
 
 #[no_mangle]
@@ -2398,18 +2377,32 @@ mod tests {
 
     #[test]
     fn new_client_returns_non_null() {
-        let ep = hew_quic_new_client();
+        let ep = hew_quic_new_insecure_client();
         assert!(!ep.is_null(), "expected non-null endpoint for client");
         // SAFETY: ep was just created.
         unsafe { hew_quic_endpoint_close(ep) };
     }
 
+    /// A client that trusts only `pem`.
+    fn client_trusting(pem: &str) -> *mut HewQuicEndpoint {
+        let triple = bytes_triple_from_slice(pem.as_bytes());
+        // SAFETY: `triple` is live for the call and dropped once after it.
+        unsafe {
+            let endpoint = hew_quic_new_client(1, &raw const triple);
+            hew_bytes_drop(triple.ptr);
+            endpoint
+        }
+    }
+
     #[test]
-    fn new_client_with_ca_null_returns_null() {
+    fn a_client_needs_a_certificate_to_trust() {
         clear_constructor_last_error();
-        // SAFETY: null is explicitly handled.
-        let ep = unsafe { hew_quic_new_client_with_ca(std::ptr::null()) };
-        assert!(ep.is_null());
+        assert!(client_trusting("").is_null());
+        // SAFETY: null spells an empty document.
+        let bundled = unsafe { hew_quic_new_client(0, std::ptr::null()) };
+        assert!(!bundled.is_null());
+        // SAFETY: the endpoint was just created.
+        unsafe { hew_quic_endpoint_close(bundled) };
     }
 
     #[test]
@@ -2605,17 +2598,15 @@ mod tests {
     }
 
     #[test]
-    fn new_client_with_ca_invalid_pem_sets_constructor_last_error() {
+    fn new_client_with_invalid_pem_sets_constructor_last_error() {
         clear_constructor_last_error();
 
-        let pem = ManagedString::new("not a pem bundle");
-        // SAFETY: `pem` owns a live managed string for this call.
-        let ep = unsafe { hew_quic_new_client_with_ca(pem.as_ptr()) };
+        let ep = client_trusting("not a pem bundle");
         assert!(ep.is_null());
         // SAFETY: the getter returns an owned malloc string for this thread.
         let error = unsafe { take_string(hew_quic_last_error()) };
         assert!(
-            error.contains("failed to configure client CA bundle"),
+            error.contains("failed to configure client TLS"),
             "unexpected error: {error}"
         );
     }
@@ -2701,7 +2692,7 @@ mod tests {
 
     #[test]
     fn endpoint_observation_tracks_connect_errors() {
-        let ep = hew_quic_new_client();
+        let ep = hew_quic_new_insecure_client();
         assert!(!ep.is_null(), "expected non-null endpoint for client");
 
         let bad_addr = ManagedString::new("not-an-address");
@@ -2815,7 +2806,7 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         run_loopback(server_ep_ptr, client_ep_ptr);
     }
 
@@ -2830,7 +2821,7 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
 
         // SAFETY: server_ep_ptr is valid.
@@ -2923,7 +2914,7 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
 
         // SAFETY: server_ep_ptr is valid.
@@ -3009,7 +3000,7 @@ mod tests {
         let addr = ManagedString::new(":0");
         // SAFETY: `addr` owns a live managed string for this call.
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
-        let client_ep_ptr = hew_quic_new_client();
+        let client_ep_ptr = hew_quic_new_insecure_client();
         assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
 
         // SAFETY: server_ep_ptr is valid.
@@ -3091,8 +3082,7 @@ mod tests {
         let server_ep_ptr = unsafe {
             hew_quic_new_server_with_tls(addr.as_ptr(), cert_pem.as_ptr(), key_pem.as_ptr())
         };
-        // SAFETY: `cert_pem` owns a live managed string for this call.
-        let client_ep_ptr = unsafe { hew_quic_new_client_with_ca(cert_pem.as_ptr()) };
+        let client_ep_ptr = client_trusting(&cert.cert.pem());
         run_loopback(server_ep_ptr, client_ep_ptr);
     }
 
@@ -3159,9 +3149,7 @@ mod tests {
         assert_eq!(hew_quic_last_errno(), 0);
 
         // Invalid CA PEM is InvalidArgument.
-        let bad_pem = ManagedString::new("not a certificate");
-        // SAFETY: `bad_pem` owns a live managed string for this call.
-        assert!(unsafe { hew_quic_new_client_with_ca(bad_pem.as_ptr()) }.is_null());
+        assert!(client_trusting("not a certificate").is_null());
         assert_eq!(hew_quic_last_error_kind(), QUIC_ERR_KIND_INVALID_ARGUMENT);
 
         // Bind conflict carries QUIC_ERR_KIND_IO and a non-zero OS errno.

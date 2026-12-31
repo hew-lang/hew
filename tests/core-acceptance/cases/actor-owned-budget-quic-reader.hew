@@ -40,7 +40,7 @@ actor Reader {
 // only after a complete send, as the end of stream a draining reader waits for.
 actor Sender {
     receive fn pump(port: string, kib: i64, finish: bool) -> bool {
-        let client = quic.new_client().expect("client");
+        let client = quic.new_insecure_client().expect("client");
         let connection = client.connect(f"127.0.0.1:{port}", "localhost").expect("connect");
         let out = connection.open_stream().expect("open stream");
         var chunk = bytes.new();
@@ -67,9 +67,8 @@ actor Sender {
 }
 
 fn main() {
-    let server = quic.new_server("127.0.0.1:0").expect("server");
+    let server = quic.new_server("127.0.0.1:0", .SelfSigned).expect("server");
     let port = (server.observe().local_addr).split(":")[1];
-
     let sender = spawn Sender;
     let total = scope {
         let pumped = fork sender.pump(port, 4096, true);
@@ -83,7 +82,6 @@ fn main() {
         total
     };
     println(total.expect("a bounded reader drains the stream"));
-
     let kept = scope {
         let pumped = fork sender.pump(port, 4096, false);
         let incoming = server.accept().expect("accept");

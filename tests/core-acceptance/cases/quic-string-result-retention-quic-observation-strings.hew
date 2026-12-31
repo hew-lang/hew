@@ -1,5 +1,7 @@
 import std.net;
 
+import std.encoding.utf8;
+
 import std.net.quic;
 
 fn require_ok(result: Result<(), net.NetError>) {
@@ -14,11 +16,11 @@ actor Client {
     var complete: i64;
 
     receive fn run(unused: i64) {
-        let endpoint = quic.new_client().expect("QUIC client endpoint");
+        let endpoint = quic.new_insecure_client().expect("QUIC client endpoint");
         let connection = endpoint.connect(address, "localhost").expect("QUIC connection");
         let stream = connection.open_stream().expect("open stream");
-        require_ok(stream.send_string("client-probe"));
-        let reply = stream.recv_string().expect("utf8 decode");
+        require_ok(stream.send("client-probe".to_bytes()));
+        let reply = utf8.decode(stream.recv().expect("receive")).expect("utf8 decode");
         if reply != "retention-probe" {
             panic("QUIC retention reply mismatch");
         }
@@ -45,7 +47,7 @@ fn drive_client(client: Client) -> i64 {
 }
 
 fn main() {
-    let endpoint = quic.new_server("127.0.0.1:0").expect("QUIC listener");
+    let endpoint = quic.new_server("127.0.0.1:0", .SelfSigned).expect("QUIC listener");
     // A failed connect deterministically populates endpoint.last_error without
     // consuming the live server endpoint.
     assert(endpoint.connect("not-an-address", "localhost").is_err());
@@ -74,7 +76,7 @@ fn main() {
             panic("QUIC stream-open event missing");
         }
         opened.close();
-        let client_probe = stream.recv_string().expect("utf8 decode");
+        let client_probe = utf8.decode(stream.recv().expect("receive")).expect("utf8 decode");
         if client_probe != "client-probe" {
             panic("QUIC retention client probe mismatch");
         }
@@ -94,7 +96,7 @@ fn main() {
             }
             println(202);
         }
-        require_ok(stream.send_string("retention-probe"));
+        require_ok(stream.send("retention-probe".to_bytes()));
         let stream_after_send = stream.observe();
         if !stream_after_send.last_error.is_empty() {
             panic("successful QUIC send did not clear stream error");

@@ -220,3 +220,30 @@ fn extract_extension(path: string) -> string {
     }
     path[last_dot + 1 .. path.len()]
 }
+
+/// What an HTTP body holds, as its `Content-Type` states it.
+pub enum ContentType {
+    /// `text/plain; charset=utf-8`
+    Text;
+    /// `text/html; charset=utf-8`
+    Html;
+    /// `application/json`
+    Json;
+    /// `application/octet-stream`
+    Bytes;
+    /// Any other value, such as one from `from_path`. An empty string sends no
+    /// `Content-Type`.
+    Other(string);
+}
+
+impl Display for ContentType {
+    fn fmt(self) -> string {
+        match self {
+            .Text => "text/plain; charset=utf-8",
+            .Html => "text/html; charset=utf-8",
+            .Json => "application/json",
+            .Bytes => "application/octet-stream",
+            .Other(value) => value,
+        }
+    }
+}

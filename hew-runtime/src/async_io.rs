@@ -41,7 +41,7 @@ pub(crate) mod sink;
 pub use sink::hew_async_sink_finish;
 pub(crate) mod stdin;
 #[cfg(not(target_arch = "wasm32"))]
-pub use connect::{hew_async_tcp_connect, hew_async_tcp_connect_timeout};
+pub use connect::hew_async_tcp_connect;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use file::{start_sink_write, start_stream_read};
 #[cfg(target_arch = "wasm32")]

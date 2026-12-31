@@ -1560,7 +1560,7 @@ operation and must move. This is the same rule for parameters, consuming method
 receivers and cloneable once-callables.
 
 A call takes what it consumes after its other arguments are evaluated, so they
-can read the same value: `req.respond_text(200, req.path())`.
+can read the same value: `req.respond(200, req.path())`.
 
 A borrowed ordinary value can supply an independent copy to an owning call,
 record, escaping closure, generator or return. A borrowed affine value cannot:
@@ -2785,8 +2785,8 @@ servers finish a partly received message before starting the closing handshake.
 To drain one HTTP server while the rest of the program keeps running,
 call `server.stop_accepting()`. Finish the requests you already accepted.
 If your drain period runs out, call `server.cancel_connections()` to close
-the remaining client connections. Use [`http.listen_with`](../std/net/http/README.md)
-to set a connection cap, a request timeout and an optional lifetime for
+the remaining client connections. Pass [`http.Limits`](../std/net/http/README.md)
+to `http.listen` to set a connection cap, a request timeout and an optional lifetime for
 each connection. The lifetime still applies during the drain.
 
 Ctrl-C or SIGTERM ends `main` wherever it is: in a `sleep`, a call to an actor,
@@ -2925,7 +2925,7 @@ fn main() fails net.NetError {
             path => f"hello from {path}",
         };
         // A client that has already gone is no reason to stop serving.
-        let _ = req.respond_text(200, reply);
+        let _ = req.respond(200, reply);
     }
     println("stopped");
 }
@@ -7035,7 +7035,7 @@ fn main() {
 }
 ```
 
-Build requests with `build_get(host, path)` / `build_request(...)`, handling
+Build requests with `build_request(method, host, path)`, handling
 `BuildError`. Parse replies with `parse_response`, which returns
 `Result<Option<Response>, ResponseError>`:
 `.Ok(.None)` needs more input, and `Err` reports malformed or oversized input.
@@ -7044,8 +7044,8 @@ A complete response provides `status()` / `body()` / `header(name)` /
 `Result<Option<Request>, RequestError>`, then reads `method()` / `path()` /
 `header(name)` from a complete request. `remaining()` returns what the buffer
 held after the body, so a pipelined request starts the next parse.
-`response_text` / `response_json` build
-replies with checked `BuildError` results. A handler can open its own `Listener` or `Connection`.
+`build_response(status, body, content_type)`
+builds a reply, or returns a `BuildError`. A handler can open its own `Listener` or `Connection`.
 An actor can also own a handle passed at construction. A supervisor that
 needs to restart a child must be able to recreate its inputs. Full client+server program (two routes):
 [`examples/net/http_await_service.hew`](../examples/net/http_await_service.hew)
@@ -7147,7 +7147,7 @@ would wait, `conn.recv(timeout: 2s)` returns `.Err(fs.IoError.TimedOut(_))` at
 the earliest deadline. A split read half delivers the error as its final
 item and returns `None` on the next read.
 
-Use `net.connect_timeout(address, 2s)` for connection establishment and
+Use `net.connect(address, timeout: 2s)` for connection establishment and
 `server.set_request_timeout(2s)` for incoming HTTP request bodies. TCP timeout
 setters accept a negative duration to clear the socket's limit. DNS calls such as
 `dns.resolve(host, timeout: 500ms)` and `dns.lookup_host(host, timeout: 1s)`

@@ -61,7 +61,7 @@ fn main() {
         environment: .Inherit([process.EnvVar { name: "HEW_DETERMINISTIC", value: "" }]),
         cwd: .None,
     };
-    let child = process.start_with_options(command, options).expect("start child");
+    let child = process.start(command, options).expect("start child");
     let input = child.stdin().expect("child stdin");
     let out = child.stdout().expect("child stdout").lines();
     let err = child.stderr().expect("child stderr").lines();

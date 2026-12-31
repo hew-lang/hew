@@ -48,7 +48,7 @@ fn test_read_distinguishes_empty_unicode_and_invalid_utf8() {
     assert(fs.read(file_path).expect("read succeeds") == "");
     fs.write(file_path, "é\0中🙂").expect("write succeeds");
     assert(fs.read(file_path).expect("read succeeds") == "é\0中🙂");
-    fs.write_bytes(file_path, b"A\xffB").expect("write_bytes succeeds");
+    fs.write(file_path, b"A\xffB").expect("write succeeds");
     match fs.read(file_path) {
         .Ok(_) => panic("invalid UTF-8 must be a read failure"),
         .Err(error) => match error {
@@ -263,7 +263,7 @@ fn test_try_write_and_try_read_bytes_binary_roundtrip() {
     let b2: u8 = 108;
     let b3: u8 = 108;
     let b4: u8 = 111;
-    match fs.write_bytes(file_path, "hello".to_bytes()) {
+    match fs.write(file_path, "hello") {
         .Ok(_) => {}
         .Err(_) => panic("expected try_write_bytes to succeed"),
     }

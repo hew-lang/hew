@@ -24,9 +24,9 @@ fn send_plain(host: string, port: i64, username: string, password: string, from:
 }
 
 fn send_html(host: string, port: i64, username: string, password: string, from: string, to: string) fails smtp.SmtpError {
-    let conn = smtp.connect_tls(host, port, username, password)?;
+    let conn = smtp.connect(host, port, username, password, .ImplicitTls)?;
     let body = "<h1>Hello</h1><p>This is an <b>HTML</b> test email sent from Hew.</p>";
-    let result = conn.send_html(from, to, "HTML email from Hew", body);
+    let result = conn.send(from, to, "HTML email from Hew", body, .Html);
     conn.close();
     result?;
 }

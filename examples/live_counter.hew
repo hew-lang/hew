@@ -25,8 +25,8 @@ fn page(visits: i64) -> string {
 
 fn answer(consume request: http.Request, counter: Counter) {
     let reply = match counter.visit() {
-        .Ok(visits) => request.respond_text(200, page(visits)),
-        .Err(error) => request.respond_text(500, f"counter failed: {error}\n"),
+        .Ok(visits) => request.respond(200, page(visits)),
+        .Err(error) => request.respond(500, f"counter failed: {error}\n"),
     };
     if let .Err(error) = reply {
         println(f"reply failed: {error}");

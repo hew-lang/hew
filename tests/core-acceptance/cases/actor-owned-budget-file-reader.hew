@@ -46,8 +46,7 @@ fn main() {
     for _ in 0..1024 {
         payload.append(block);
     }
-    fs.write_bytes(path, payload).expect("write payload");
-
+    fs.write(path, payload).expect("write payload");
     let ballast = "a".repeat(13 * 1024).to_bytes();
     let reader = spawn Reader { ballast: ballast };
     println(reader.drain(path).expect("a bounded reader drains the file"));

@@ -17,7 +17,7 @@
 //!     let host: string;   // "127.0.0.1"
 //!     receive fn go(unused: i64) {
 //!         let conn = match net.connect(addr) { .Ok(value) => value, .Err(error) => panic("network operation failed"), };
-//!         let request = codec.build_get(host, path) handle error {
+//!         let request = codec.build_request("GET", host, path) handle error {
 //!             println(f"invalid request: {error}");
 //!             return;
 //!         };
@@ -46,6 +46,8 @@
 //!     }
 //! }
 //! ```
+
+import std.net.mime;
 
 // ── Hardening limits (fail-closed DoS bounds) ─────────────────────────
 /// Maximum bytes accepted in the response head (status line + headers). A head
@@ -133,12 +135,6 @@ impl ResponseMethods for Response {
 }
 
 // ── Request building ──────────────────────────────────────────────────
-/// Build a `GET` request line + headers for `path` on `host`, with the
-/// `Connection: close` framing this buffered codec relies on (read-to-close).
-pub fn build_get(host: string, path: string) -> string fails BuildError {
-    build_request("GET", host, path, "", "")?
-}
-
 /// Build an HTTP/1.1 request: the request line, `Host`, `Connection: close`,
 /// and — for a non-empty body — `Content-Type` + `Content-Length`, then the
 /// body. `path` is normalized to `/` when empty.
@@ -148,7 +144,7 @@ pub fn build_get(host: string, path: string) -> string fails BuildError {
 /// extra headers (or split the request line), so any such value is rejected and
 /// a checked error is returned before any request bytes are emitted. So is a
 /// space in `method`, `host` or `path`; percent-encode it in a path.
-pub fn build_request(method: string, host: string, path: string, body: string, content_type: string) -> string fails BuildError {
+pub fn build_request(method: string, host: string, path: string, body: string = "", content_type: mime.ContentType = .Bytes) -> string fails BuildError {
     let req_path = if (path).is_empty() { "/" } else { path };
     if !is_token(method) {
         return error BuildError.InvalidField("method is not an HTTP token");
@@ -159,6 +155,7 @@ pub fn build_request(method: string, host: string, path: string, body: string, c
     if !is_unbroken(req_path) {
         return error BuildError.InvalidField("path contains a space or control character");
     }
+    let content_type = f"{content_type}";
     if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }
@@ -167,8 +164,9 @@ pub fn build_request(method: string, host: string, path: string, body: string, c
     req = req + f"Host: {host}" + nl;
     req = req + "Connection: close" + nl;
     if !(body).is_empty() {
-        let ct = if (content_type).is_empty() { "application/octet-stream" } else { content_type };
-        req = req + f"Content-Type: {ct}" + nl;
+        if !content_type.is_empty() {
+            req = req + f"Content-Type: {content_type}" + nl;
+        }
         req = req + f"Content-Length: {body.byte_len()}" + nl;
     }
     req = req + nl;

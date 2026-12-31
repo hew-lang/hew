@@ -91,7 +91,7 @@ fn main() {
     }
     match fs.read_bytes("first.txt") {
         .Ok(data) => {
-            match fs.write_bytes("second.txt", data) {
+            match fs.write("second.txt", data) {
                 .Ok(_) => println("bytes copied"),
                 .Err(_) => println("copy failed"),
             }

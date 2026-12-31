@@ -30,10 +30,10 @@ fn main() {
             for _ in 0..50 {
                 let host = request.header("Host").expect("read header").expect("Host is present");
                 assert(host.starts_with("127.0.0.1:"));
-                let checksum = request.method().len() + request.path().len() + request.body("utf-8").expect("request body decodes").len();
+                let checksum = request.method().len() + request.path().len() + request.body().expect("request body decodes").len();
                 println(checksum);
             }
-            match request.respond_text(200, "ok") {
+            match request.respond(200, "ok") {
                 .Ok(_) => {}
                 .Err(_) => panic("HTTP retention response failed"),
             }

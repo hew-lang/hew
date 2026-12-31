@@ -726,7 +726,7 @@ pub unsafe extern "C" fn hew_http_server_new_with_limits(
     else {
         set_listen_error(
             -1,
-            format!("http.listen_with: max_connections must be between 1 and {MAX_CONNECTIONS}"),
+            format!("http.listen: max_connections must be between 1 and {MAX_CONNECTIONS}"),
         );
         return std::ptr::null_mut();
     };
@@ -735,7 +735,7 @@ pub unsafe extern "C" fn hew_http_server_new_with_limits(
     {
         set_listen_error(
             -1,
-            "http.listen_with: deadlines must be positive, representable durations".to_owned(),
+            "http.listen: deadlines must be positive, representable durations".to_owned(),
         );
         return std::ptr::null_mut();
     }

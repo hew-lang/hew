@@ -705,7 +705,7 @@ fn method_call_dispatches_resource_wrapper_through_impl() {
 import std.net.http.server as http;
 
 fn respond(consume req: http.Request) -> i64 {
-    let _sent = req.respond_text(200, "ok").is_ok();
+    let _sent = req.respond(200, "ok", .Text).is_ok();
     0
 }
 "#,
@@ -719,7 +719,7 @@ fn respond(consume req: http.Request) -> i64 {
         output.method_call_rewrites.values().any(|rewrite| matches!(
             rewrite,
             MethodCallRewrite::RewriteToFunction { target: hew_types::check::CallTarget::ImplMethod(def), .. }
-                if output.defs.path(*def).ends_with("::respond_text")
+                if output.defs.path(*def).ends_with("::respond")
         )),
         "resource-wrapper methods must dispatch through their impl body, got: {:?}",
         output.method_call_rewrites
@@ -1893,20 +1893,17 @@ fn rc_get_non_copy_rejected() {
 
 // ── HTTP respond() ergonomics ────────────────────────────────────────────────
 
-/// `req.respond(status, content_type, body)` (3-arg form) must typecheck cleanly.
-///
-/// Confirms that `content_length` has been removed from the `respond` signature
-/// so callers no longer need to supply it.
+/// `respond` derives the length of a response, so no caller supplies it.
 #[test]
-fn http_respond_three_arg_typechecks() {
+fn http_respond_takes_no_length() {
     let output = typecheck_inline(
         r#"import std.net.http.server as http;
 
 fn main() {
-    match http.listen(":8080") {
+    match http.listen(":8080", .None) {
         .Ok(server) => {
             let req = match server.accept() { .Ok(request) => request, .Err(_) => return, };
-            let _sent = req.respond(200, "text/plain", "Hello, Hew!").is_ok();
+            let _sent = req.respond(200, "Hello, Hew!", .Text).is_ok();
             server.close();
         }
         .Err(_err) => {}
@@ -1916,7 +1913,7 @@ fn main() {
     );
     assert!(
         output.errors.is_empty(),
-        "http respond(status, content_type, body) should typecheck without errors, got: {:#?}",
+        "http respond(status, body, content_type) should typecheck without errors, got: {:#?}",
         output.errors
     );
 }
@@ -1930,7 +1927,7 @@ fn http_respond_four_arg_rejected() {
         r#"import std.net.http.server as http;
 
 fn main() {
-    match http.listen(":8080") {
+    match http.listen(":8080", .None) {
         .Ok(server) => {
             let req = server.accept();
             req.respond(200, "text/plain", 11, "Hello, Hew!");
@@ -1956,7 +1953,7 @@ fn wasm_http_server_surface_rejected_before_codegen() {
 
         fn inspect(server: http.Server, req: http.Request) -> string {
             let _next = server.accept();
-            let _sent = req.respond_text(200, "ok").is_ok();
+            let _sent = req.respond(200, "ok", .Text).is_ok();
             server.stop_accepting();
             server.cancel_connections();
             server.close();
@@ -1964,9 +1961,9 @@ fn wasm_http_server_surface_rejected_before_codegen() {
         }
 
         fn main() {
-            let _ = http.listen(":8080");
+            let _ = http.listen(":8080", .None);
             let limits = http.Limits { max_connections: 8, request_timeout: 1s, max_connection_age: .None };
-            let _ = http.listen_with(":8081", limits);
+            let _ = http.listen(":8081", .Some(limits));
         }
         "#,
     );
@@ -2005,22 +2002,22 @@ fn wasm_tcp_networking_surface_rejected_before_codegen() {
 }
 
 #[test]
-fn http_request_body_encoding_arg_checked_via_fallback() {
+fn http_request_respond_status_checked_via_fallback() {
     let output = typecheck_inline(
-        r"
+        r#"
         import std.net.http.server as http;
 
-        fn inspect(req: http.Request) {
-            req.body(42);
+        fn reply(consume req: http.Request) {
+            let _ = req.respond("200", "ok", .Text);
         }
-        ",
+        "#,
     );
     assert!(
         output.errors.iter().any(|error| matches!(
             &error.kind,
-            TypeErrorKind::Mismatch { expected, .. } if expected == "string"
+            TypeErrorKind::Mismatch { expected, .. } if expected == "i64"
         )),
-        "expected http.Request::body encoding arg to be checked via fallback, got: {:#?}",
+        "expected http.Request::respond status arg to be checked via fallback, got: {:#?}",
         output.errors
     );
 }
@@ -2181,16 +2178,15 @@ fn wasm_process_execution_surface_rejected_before_codegen() {
             let command = child.command("worker", ["work"]);
             let options = child.inherited_options();
             let limits = child.CaptureLimits { timeout: 1s, max_output_bytes: 64 };
-            let _ = command.output(limits);
-            let _ = command.output_with_options(limits, options);
-            let _ = child.start(command);
+            let _ = command.output(limits, options);
+            let _ = child.start(command, options, false);
         }
         "#;
     let native = typecheck_inline(source);
     assert!(native.errors.is_empty(), "{:#?}", native.errors);
     let output = typecheck_inline_wasm(source);
     let count = platform_limitation_error_count(&output, "Process execution operations");
-    assert_eq!(count, 5, "{:#?}", output.errors);
+    assert_eq!(count, 4, "{:#?}", output.errors);
     assert_eq!(output.errors.len(), count, "{:#?}", output.errors);
 }
 
@@ -2247,47 +2243,6 @@ fn process_child_methods_resolve_as_fielded_resource_methods() {
     );
 }
 
-// ── SMTP send() ergonomics ───────────────────────────────────────────────────
-
-/// `smtp.send(...)` and `smtp.send_html(...)` should typecheck as one-shot
-/// convenience wrappers.
-#[test]
-fn smtp_one_shot_helpers_typecheck() {
-    let output = typecheck_inline(
-        r#"
-        import std.net.smtp;
-
-        fn main() {
-            smtp.send(
-                "smtp.example.com",
-                587,
-                "user",
-                "pass",
-                "from@example.com",
-                "to@example.com",
-                "Subject",
-                "Body",
-            ).expect("send succeeds");
-            smtp.send_html(
-                "smtp.example.com",
-                587,
-                "user",
-                "pass",
-                "from@example.com",
-                "to@example.com",
-                "Subject",
-                "<h1>Hello</h1>",
-            ).expect("send_html succeeds");
-        }
-        "#,
-    );
-    assert!(
-        output.errors.is_empty(),
-        "smtp one-shot helpers should typecheck without errors, got: {:#?}",
-        output.errors
-    );
-}
-
 #[test]
 fn io_timeouts_apply_to_operations_with_typed_failures() {
     let output = typecheck_inline(
@@ -2310,9 +2265,9 @@ fn io_timeouts_apply_to_operations_with_typed_failures() {
             let _ = io.read_line(timeout: 1s);
             let _ = net.connect("127.0.0.1:9", timeout: 1s);
             let _ = conn.send(b"data", timeout: 1s);
-            let _ = req.body("utf-8", timeout: 1s);
+            let _ = req.body(timeout: 1s);
             let _ = dns.resolve("localhost", timeout: 1s);
-            let _ = smtp.connect("localhost", 25, "", "", timeout: 1s);
+            let _ = smtp.connect("localhost", 25, "", "", .StartTls, timeout: 1s);
             let _ = quic_stream.recv(timeout: 1s);
             let _ = secure.write(b"data", timeout: 1s);
             let _ = ws.recv(timeout: 1s);
@@ -2335,7 +2290,7 @@ fn http_client_module_helpers_typecheck_natively() {
         fn main() {
             let headers: Vec<(string, string)> = Vec.new();
             let _ = client.get("https://example.com", timeout: 2s);
-            let _body = client.request_string("GET", "https://example.com", "", headers);
+            let _body = client.request("GET", "https://example.com", "", headers);
         }
         "#,
     );
@@ -2358,7 +2313,7 @@ fn http_client_module_helpers_rejected_on_wasm() {
             fn main() {{
                 let headers: Vec<(string, string)> = Vec.new();
                 let _ = {module}.get("https://example.com", timeout: 2s);
-                let _body = {module}.request_string("GET", "https://example.com", "", headers);
+                let _body = {module}.request("GET", "https://example.com", "", headers);
                 let _request = {module}.request;
             }}
             "#,
@@ -2368,12 +2323,12 @@ fn http_client_module_helpers_rejected_on_wasm() {
 
     assert_http_client_wasm_rejections(
         r#"
-        import std.net.http.client.{request_string, get};
+        import std.net.http.client.{request, get};
         fn main() {
             let headers: Vec<(string, string)> = Vec.new();
             let _ = get("https://example.com", timeout: 2s);
-            let _body = request_string("GET", "https://example.com", "", headers);
-            let _request = request_string;
+            let _body = request("GET", "https://example.com", "", headers);
+            let _request = request;
         }
         "#,
         3,
@@ -2436,16 +2391,7 @@ fn smtp_module_helpers_rejected_on_wasm() {
         import std.net.smtp;
 
         fn main() {
-            smtp.send(
-                "smtp.example.com",
-                587,
-                "user",
-                "pass",
-                "from@example.com",
-                "to@example.com",
-                "Subject",
-                "Body",
-            ).expect("send succeeds");
+            smtp.connect("smtp.example.com", 587, "user", "pass").expect("connects");
         }
         "#,
     );

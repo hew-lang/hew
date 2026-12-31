@@ -47,8 +47,8 @@ fn test_async_http_query_and_ipv6_authority_split() {
 
 #[test]
 fn test_async_http_invalid_status_is_rejected() {
-    assert(codec.response_text(-1, "body").is_err());
-    assert(codec.response_text(600, "body").is_err());
+    assert(codec.build_response(-1, "body").is_err());
+    assert(codec.build_response(600, "body").is_err());
 }
 
 #[test]
@@ -68,5 +68,5 @@ fn test_codec_distinguishes_incomplete_invalid_and_empty_headers() {
     let response = codec.parse_response("HTTP/1.1 200 OK\r\nX-Empty:\r\n\r\n").expect("valid").expect("complete");
     assert(response.header("x-empty") == .Some(""));
     assert(response.header("missing").is_none());
-    assert(codec.build_request("GET", "host\r\nInjected: yes", "/", "", "").is_err());
+    assert(codec.build_request("GET", "host\r\nInjected: yes", "/").is_err());
 }

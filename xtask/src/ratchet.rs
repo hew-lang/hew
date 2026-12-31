@@ -789,7 +789,7 @@ fn scan(xml: &str) -> Result<Report> {
                 return Err("processing instructions and DTDs are not accepted".to_string());
             }
             Ok(Event::Eof) => break,
-            Err(error) => return Err(format!("parse nextest JUnit: {error}")),
+            Err(error) => return Err(format!("parse nextest JUnit: {error:?}")),
         }
     }
     scanner.finish()

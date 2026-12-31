@@ -25,7 +25,7 @@ hew-testutil = { path = "../hew-testutil" }
 hew-types = { path = "../hew-types" }
 hew-wasm = { path = "../hew-wasm" }
 proc-macro2 = { version = "1", default-features = false }
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

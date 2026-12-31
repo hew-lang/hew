@@ -81,7 +81,7 @@ fn parse_yaml(text: &str) -> Result<Node, DecodeError> {
     let value = crate::yaml_value::decode::<Document>(text)
         .map(|document| document.0)
         .map_err(|e| {
-            let offset = e.span().map_or(text.len(), |span| span.start().index());
+            let offset = e.span().map_or(text.len(), ayaml::Span::start);
             let message = e.message();
             DecodeError::syntax_at(Some(text.as_bytes()), offset, message)
         })?;

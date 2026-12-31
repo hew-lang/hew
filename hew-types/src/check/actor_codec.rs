@@ -247,6 +247,10 @@ impl Checker {
             return;
         };
         let mut valid = protocol.handlers.iter().any(|handler| handler.wire);
+        if !valid {
+            return;
+        }
+        let facts = self.data_facts();
         let mut unsettled = None;
         for handler in protocol.handlers.iter().filter(|handler| handler.wire) {
             for ty in handler
@@ -259,7 +263,7 @@ impl Checker {
                     unsettled = Some(ty.to_ty());
                     continue;
                 };
-                if let Some(reason) = self.remote_payload_error(&ty) {
+                if let Some(reason) = self.remote_payload_error(&facts, &ty) {
                     valid = false;
                     if !report {
                         continue;

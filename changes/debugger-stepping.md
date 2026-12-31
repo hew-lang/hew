@@ -11,3 +11,8 @@
   next line on, not one line later.
 - Stepping past a `yield` leaves the generator instead of returning to its
   first line.
+- With the Hew helper in gdb and lldb, a step out of a handler ends on the next
+  line of the program that runs instead of in the runtime, and `step` goes into
+  a closure instead of over it.
+- Stepping through a closure whose last line only names a value no longer visits
+  the closing brace before that line.

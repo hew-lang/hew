@@ -109,6 +109,8 @@ pub struct HewCheckedGenerator {
     parked: Option<Vec<ActorIncarnation>>,
     /// The reader deadline installed on the last poll of this generator.
     polled_deadline: crate::request_deadline::RequestDeadline,
+    /// The part of the body's poll suppression that its last reader lent it.
+    lent_suppression: u32,
     _code: [crate::code_owner::CodeRoot; 4],
 }
 
@@ -224,6 +226,7 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         release: None,
         parked: None,
         polled_deadline: crate::request_deadline::RequestDeadline::default(),
+        lent_suppression: 0,
     }))
 }
 
@@ -376,6 +379,16 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     // after ownership moves to another actor between yields.
     // SAFETY: both invocation states remain live throughout this poll.
     unsafe { crate::coro_state::rebind_consumer(generator.state, parent) };
+    // A deferred region that reads a generator runs to its end, and so does
+    // the body that serves it. One that closes a generator cancels its body.
+    // SAFETY: as above.
+    unsafe {
+        crate::coro_state::lend_suppression(
+            generator.state,
+            (!closing).then_some(&*parent),
+            &mut generator.lent_suppression,
+        );
+    };
     // SAFETY: the active producer was just rebound to this reader.
     let rebound_deadline = unsafe { (*generator.state).execution().request_deadline };
     let deadline_changed = rebound_deadline.raw() != generator.polled_deadline.raw();

@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-cleanup-send-after-close"
+intent = "What the cleanup of main sends after a shutdown request arrives."
+source = "cases/program-end-cleanup-send-after-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "inner closed\ndeferred action closed\nitem 1 closed\nitem 2 closed\ncomparison closed\nouter closed\n"
+exit = 0
+reports = ""

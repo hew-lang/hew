@@ -404,6 +404,8 @@ to gdb and lldb:
 | `hew-bt`                            | Show the current stack with its variables, without runtime frames  |
 
 In gdb, `bt` leaves the runtime's frames out too; `bt -no-filters` shows them.
+A step that leaves Hew code, out of a handler or into a closure, goes on to the
+next line of the program that runs. `stepi` still goes into the runtime.
 
 ## Profiling and observability
 

@@ -1,0 +1,66 @@
+// Close ends a `main` that has no part in the stop. What its deferred action
+// and its resources then send still arrives, so a resource can tell an actor
+// that it has closed. So does what a generator or an authored `Eq` sends for
+// the deferred action.
+actor Log {
+    receive fn note(name: string) {
+        println(f"{name} closed");
+    }
+
+    receive fn end() {
+        shutdown();
+    }
+
+    receive fn answer() -> i64 {
+        1
+    }
+}
+
+#[resource]
+type Session {
+    log: Log;
+    name: string;
+}
+
+impl Session {
+    fn close(consume self) {
+        mailbox(self.log, on_full: .Reject).note(self.name).expect("the log takes it");
+    }
+}
+
+type Item {
+    log: Log;
+    id: i64;
+}
+
+impl Eq for Item {
+    fn eq(self, other: Item) -> bool {
+        mailbox(self.log, on_full: .Reject).note("comparison").expect("the log takes it");
+        self.id == other.id
+    }
+}
+
+gen fn notes(log: Log) -> i64 {
+    for i in 1..3 {
+        mailbox(log, on_full: .Reject).note(f"item {i}").expect("the log takes it");
+        yield i;
+    }
+}
+
+fn main() {
+    let log = spawn Log;
+    let _outer = Session { log: log, name: "outer" };
+    let items = [Item { log: log, id: 1 }];
+    defer {
+        mailbox(log, on_full: .Reject).note("deferred action").expect("the log takes it");
+        for _ in notes(log) {}
+        let _ = items.contains(Item { log: log, id: 1 });
+    }
+    log.end().expect("end");
+    {
+        // Cleanup of a `main` that still runs is admitted as well.
+        let _inner = Session { log: log, name: "inner" };
+    };
+    let _ = log.answer();
+    println("unreachable");
+}

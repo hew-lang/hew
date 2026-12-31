@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shows Hew values in cdb, WinDbg and Visual Studio. The linker embeds this
+     file in the PDB of a program built with `-g`. -->
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="hew_string">
+    <DisplayString>{(char*)&amp;data,[byte_len]s8}</DisplayString>
+    <StringView>(char*)&amp;data,[byte_len]s8</StringView>
+    <Expand>
+      <Item Name="[length]">byte_len,d</Item>
+    </Expand>
+  </Type>
+  <Type Name="Vec&lt;*&gt;.Header">
+    <DisplayString>Vec({len,d})</DisplayString>
+    <Expand>
+      <ArrayItems>
+        <Size>len</Size>
+        <ValuePointer>ptr</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+</AutoVisualizer>

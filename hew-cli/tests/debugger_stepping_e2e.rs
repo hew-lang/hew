@@ -215,6 +215,19 @@ fn a_local_holds_its_value_on_the_next_line() {
     }
 }
 
+/// The scope closes between the last line and the return, which must not show
+/// the closing brace first.
+#[test]
+fn a_closure_that_ends_in_a_name_steps_in_order() {
+    let transcript = session("let moved = n + base;", &["WHERE", "NEXT", "WHERE"]);
+    let first = line_of("let moved = n + base;");
+    assert_eq!(
+        lines_reported(&transcript),
+        [first, first + 1],
+        "{transcript}"
+    );
+}
+
 #[test]
 fn a_closure_shows_what_it_captured() {
     let transcript = session("        moved", &["LOCALS"]);

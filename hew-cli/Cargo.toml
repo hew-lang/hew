@@ -65,6 +65,9 @@ proptest.workspace = true
 hew-live = { path = "../hew-live" }
 libc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libmimalloc-sys = { version = "3.7.3", features = ["override"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation",
@@ -90,6 +93,7 @@ hew-mir = { path = "../hew-mir" }
 hew-types = { path = "../hew-types", features = ["sandbox-schema"] }
 hew-codegen-rs = { path = "../hew-codegen-rs" }
 cc = "1"
+sha2.workspace = true
 # The build script does not use these. They enable the features that the CLI's
 # own dependencies enable, so that Cargo compiles the compiler crates once for
 # both. hew-testutil's `shared_build_units` test names each feature missing here.

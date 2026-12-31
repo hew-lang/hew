@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stall-spares-what-cleanup-starts"
+intent = "Work that main's cleanup starts after a stall cancels main is not part of the stall: its handler sleeps and finishes."
+source = "cases/program-end-stall-spares-what-cleanup-starts.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "saving\nsaved\n"
+exit = 1
+reports = "hew: program cannot finish: main waits on work that cannot arrive\nhew:   main: suspended\n"

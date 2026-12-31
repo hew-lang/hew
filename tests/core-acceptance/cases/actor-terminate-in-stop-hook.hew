@@ -1,0 +1,70 @@
+// A termination asked for while a stop hook runs ends the hook at its next
+// wait, whether or not a close in the hook polled in between.
+#[resource]
+type Slow {
+    name: string;
+}
+
+impl Slow {
+    fn close(consume self) {
+        var sum = 0;
+        for i in 0..10000 {
+            sum += i % 7;
+        }
+        println(f"{self.name}: closed {sum}");
+    }
+}
+
+actor Closes {
+    var held: Slow = Slow { name: "state" };
+
+    receive fn finish_up() -> i64 {
+        stop(self);
+        1
+    }
+
+    #[on(stop)]
+    fn finish() {
+        terminate(self);
+        {
+            let _inner = Slow { name: "inner" };
+        };
+        println("closes: after the close");
+        sleep(1h);
+        println("closes: after the wait");
+    }
+}
+
+actor Waits {
+    receive fn finish_up() -> i64 {
+        stop(self);
+        2
+    }
+
+    #[on(stop)]
+    fn finish() {
+        terminate(self);
+        println("waits: before the wait");
+        sleep(1h);
+        println("waits: after the wait");
+    }
+}
+
+fn show(result: Result<i64, ActorError>) {
+    match result {
+        .Ok(value) => println(f"reply {value}"),
+        .Err(_) => println("no reply"),
+    }
+}
+
+fn main() {
+    let closes = spawn Closes;
+    let closed = closes.finish_up();
+    stopped(closes);
+    show(closed);
+    let waits = spawn Waits;
+    let waited = waits.finish_up();
+    stopped(waits);
+    show(waited);
+    println("done");
+}

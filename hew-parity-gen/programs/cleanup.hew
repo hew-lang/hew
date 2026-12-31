@@ -1,0 +1,45 @@
+#[resource]
+type Lease {
+    name: string;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println("close " + self.name);
+    }
+}
+
+fn leave(early: bool) -> i64 fails string {
+    let resource = Lease { name: "inner" };
+    defer println("always");
+    defer err { println("error"); }
+    if early {
+        return 7;
+    }
+    return error "failed";
+}
+
+fn propagate() -> i64 fails string {
+    let resource = Lease { name: "outer" };
+    defer err { println("propagated"); }
+    leave(false)?
+}
+
+gen fn values() -> i64 {
+    let resource = Lease { name: "generator" };
+    defer println("dropped");
+    yield 1;
+    yield 2;
+    panic("past break");
+}
+
+fn main() {
+    let resource = Lease { name: "root" };
+    println(leave(true).expect("early"));
+    println(propagate() handle _ { 8 });
+    for value in values() {
+        let item = Lease { name: "iteration" };
+        println(value);
+        break;
+    }
+}

@@ -6751,8 +6751,10 @@ inside such a tree is observed at the next safepoint after it returns.
 The scheduler checks cancellation after each budget of 4000 structural polls;
 nested and recursive calls share the same budget. When other work is runnable,
 a spent budget also yields the current continuation. Deferred actions and their
-callees suppress structural polls and run to completion. Extern calls contain
-no polls, so a long extern call delays cancellation and scheduling until it
+callees suppress structural polls and run to completion. A resource `close` may
+yield at its polls, but the code it cleans up for doesn't observe a cancellation
+there: that code observes it at its own next safepoint or suspension, and
+finishes normally if it reaches none. Extern calls contain no polls, so a long extern call delays cancellation and scheduling until it
 returns. This is not preemption of an arbitrary instruction. The scope
 waits for cancelled children to drain before returning or running its attached
 failure handler. Nested lifetimes receive the cancellation; unrelated actors
@@ -8438,7 +8440,9 @@ the process exit status.
 faults of actors went unrecovered, a native run writes a last line to stderr,
 `hew: exiting 1: 2 unrecovered actor crashes`, with their number. It counts
 each fault this section calls unrecovered once, however it came to be: no
-supervisor, a spent budget, a restart that was cut, or a stop hook.
+supervisor, a spent budget, a restart that was cut, or a stop hook. A process
+that ends by SIGINT has no status to explain, so its line leaves the status
+out: `hew: 2 unrecovered actor crashes`.
 
 **A failure names the actor it ends.** When a fault ends an incarnation as
 `Crashed` (§5.10.1), the failure line is followed by a line that names that

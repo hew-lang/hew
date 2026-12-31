@@ -419,7 +419,7 @@ fn obligations<'a>(
             Value::Configuration(None),
         )]),
         atoms,
-        evaluated: HashMap::new(),
+        evaluated: HashMap::default(),
         claims: Vec::new(),
     };
     for (index, container) in checker.containers.iter().enumerate() {
@@ -453,7 +453,7 @@ fn obligations<'a>(
             machine.transitions[*index].span.start,
         )
     });
-    let mut seen: HashMap<usize, String> = HashMap::new();
+    let mut seen: HashMap<usize, String> = HashMap::default();
     let mut chosen: Vec<(usize, String)> = Vec::new();
     for index in &ordered {
         let ordinal = hierarchy.ordinal(*index);

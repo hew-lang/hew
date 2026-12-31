@@ -121,7 +121,7 @@ mod tests {
     use super::*;
     use crate::cancel_token::{
         ancestry_load, cancel_token_reason, hew_cancel_token_cancel, hew_cancel_token_is_requested,
-        hew_cancel_token_new_child, token_deadline,
+        hew_cancel_token_move, hew_cancel_token_new_child, token_deadline,
     };
     use crate::fault::{HEW_FAULT_DEADLINE, HEW_FAULT_RACE_LOST};
     use crate::request_deadline::RequestDeadline;
@@ -348,6 +348,81 @@ mod tests {
             assert!(!ready.take_ready());
             hew_cancel_unobserve(observer);
             for token in [late, leaf, middle, root] {
+                hew_cancel_token_release(token);
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_token_follows_its_new_parent_alone() {
+        let (ready, waker) = Readiness::new();
+        // SAFETY: this test owns every token and the observer.
+        unsafe {
+            let first = hew_cancel_token_new_child(std::ptr::null_mut());
+            (*first).set_deadline(RequestDeadline::from_raw(0));
+            let second = hew_cancel_token_new_child(std::ptr::null_mut());
+            let body = hew_cancel_token_new_child(first);
+            let own = hew_cancel_token_new_child(body);
+            let own_deadline = RequestDeadline::from_raw(i64::MAX - 1);
+            (*own).set_deadline(own_deadline);
+            let task = hew_cancel_token_new_child(own);
+            let sibling = hew_cancel_token_new_child(first);
+            let observer = hew_cancel_observe(task, waker.descriptor());
+            hew_cancel_token_cancel(first, 7);
+            assert!(ready.take_ready());
+            assert_eq!(cancel_token_reason(task), 7);
+
+            // Neither the request nor the deadline of the former parent stays.
+            hew_cancel_token_move(body, second);
+            assert_eq!(cancel_token_reason(task), 0);
+            assert_eq!(
+                crate::cancel_token::token_deadline(task).raw(),
+                own_deadline.raw()
+            );
+            assert!(!ready.take_ready());
+            assert!(crate::cancel_token::descends_from(task, second));
+            assert!(!crate::cancel_token::descends_from(task, first));
+            assert_eq!(cancel_token_reason(sibling), 7);
+
+            hew_cancel_token_cancel(second, 8);
+            assert!(ready.take_ready());
+            assert_eq!(cancel_token_reason(task), 8);
+
+            // Under a cancelled parent, the move itself says so.
+            hew_cancel_token_move(body, std::ptr::null_mut());
+            assert_eq!(cancel_token_reason(task), 0);
+            assert!(!ready.take_ready());
+            hew_cancel_token_move(body, second);
+            assert!(ready.take_ready());
+            assert_eq!(cancel_token_reason(task), 8);
+
+            // Its own request stays with it.
+            hew_cancel_token_cancel(body, 9);
+            hew_cancel_token_move(body, std::ptr::null_mut());
+            assert_eq!(cancel_token_reason(task), 9);
+
+            hew_cancel_unobserve(observer);
+            for token in [task, own, body, sibling, second, first] {
+                hew_cancel_token_release(token);
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_moved_below_itself_becomes_a_root() {
+        // SAFETY: this test owns every token.
+        unsafe {
+            let reader = hew_cancel_token_new_child(std::ptr::null_mut());
+            let body = hew_cancel_token_new_child(reader);
+            let task = hew_cancel_token_new_child(body);
+            hew_cancel_token_move(body, task);
+            assert!(crate::cancel_token::descends_from(task, body));
+            assert!(!crate::cancel_token::descends_from(body, task));
+            hew_cancel_token_cancel(reader, 7);
+            assert_eq!(cancel_token_reason(task), 0);
+            hew_cancel_token_cancel(body, 8);
+            assert_eq!(cancel_token_reason(task), 8);
+            for token in [task, body, reader] {
                 hew_cancel_token_release(token);
             }
         }

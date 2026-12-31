@@ -1,0 +1,13 @@
+[[case]]
+id = "callback-paths-wait-refused"
+intent = "A callback that waits is still found when tens of thousands of call paths wrap it."
+source = "cases/callback-paths-wait-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOWAIT_SUSPENDS"
+line = 128
+column = 1

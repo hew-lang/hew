@@ -1,0 +1,29 @@
+trait Source {
+    type Item;
+    fn read(self) -> Self.Item;
+}
+
+type Label {
+    text: string;
+}
+
+impl Source for Label {
+    type Item = string;
+    fn read(self) -> string {
+        self.text
+    }
+}
+
+fn twice<T: Clone>(value: T) -> Vec<T> {
+    [value, value]
+}
+
+fn erased(value: dyn Source<Item = string>) -> string {
+    twice(value.read())[1]
+}
+
+fn main() {
+    println(twice(42)[0]);
+    println(erased(Label { text: "雪🌲" }));
+    println(twice([1, 2, 3])[1][2]);
+}

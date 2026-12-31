@@ -1,0 +1,123 @@
+// A generator belongs to whoever reads it now. An earlier reader's scope that
+// ran out of time doesn't cut its later reads or the tasks it runs between two
+// reads, and a termination of the turn
+// that reads it ends its loop or its wait, whichever turn started it.
+
+gen fn count(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    sleep(1ms);
+    yield 2;
+    yield 3;
+}
+
+gen fn spin(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    var sum = 0;
+    loop {
+        sum = (sum + 1) % 1000;
+    }
+}
+
+fn nap() {
+    sleep(1h);
+}
+
+gen fn naps(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    yield 1;
+    nap();
+}
+
+gen fn works() -> i64 {
+    scope {
+        let task = fork {
+            var steps = 0;
+            for _ in 0..5 {
+                sleep(40ms);
+                steps += 1;
+            }
+            steps
+        };
+        yield 0;
+        yield await task;
+    };
+}
+
+actor Timed {
+    var source: Generator<i64, ()> = count("timed");
+
+    receive fn within() -> i64 {
+        var got = 0;
+        scope within 100ms {
+            got = self.source.next() ?? 0;
+        };
+        sleep(120ms);
+        got
+    }
+
+    receive fn next() -> i64 {
+        self.source.next() ?? 0
+    }
+}
+
+actor Computes {
+    var source: Generator<i64, ()> = spin("computes");
+
+    receive fn first() -> i64 {
+        self.source.next() ?? 0
+    }
+
+    receive fn second() -> i64 {
+        terminate(self);
+        self.source.next() ?? 0
+    }
+}
+
+actor Waits {
+    var source: Generator<i64, ()> = naps("waits");
+
+    receive fn first() -> i64 {
+        self.source.next() ?? 0
+    }
+
+    receive fn second() -> i64 {
+        terminate(self);
+        self.source.next() ?? 0
+    }
+}
+
+fn show(label: string, result: Result<i64, ActorError>) {
+    match result {
+        .Ok(value) => println(f"{label}: {value}"),
+        .Err(_) => println(f"{label}: no reply"),
+    }
+}
+
+fn main() {
+    let timed = spawn Timed;
+    show("timed", timed.within());
+    show("timed", timed.next());
+    show("timed", timed.next());
+    show("timed", timed.next());
+    let computes = spawn Computes;
+    show("computes", computes.first());
+    show("computes", computes.second());
+    let waits = spawn Waits;
+    show("waits", waits.first());
+    show("waits", waits.second());
+    let source = count("main");
+    scope within 100ms {
+        println(source.next() ?? 0);
+    };
+    sleep(120ms);
+    println(source.next() ?? 0);
+    println(source.next() ?? 0);
+    let working = works();
+    scope within 100ms {
+        println(working.next() ?? -1);
+    };
+    sleep(150ms);
+    println(f"steps: {working.next() ?? -1}");
+}

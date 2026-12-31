@@ -42,8 +42,10 @@ async function handle(request) {
   if (!compiled.bytecode || errors.length) {
     return { phase: "compile", diagnostics: errors.length ? errors : compiled.diagnostics };
   }
+  const sites = [];
   const trace = await vm.runBytecode(compiled.bytecode, {
     ...wasmBridges,
+    onReportedFaultSite: (location) => sites.push(location),
     replay: {
       seed,
       step_budget: stepBudget,
@@ -60,6 +62,7 @@ async function handle(request) {
     exit_code: state.exit_code,
     rejections: state.sandbox_rejections,
     failures: state.runtime_failures,
+    sites,
   };
 }
 

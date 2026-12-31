@@ -758,6 +758,12 @@ impl ReleaseDriver {
         }
     }
 
+    /// Whether the active callback was cancelled, or none is active.
+    pub(crate) fn active_cancelled(&self) -> bool {
+        // SAFETY: as above.
+        self.state.is_null() || unsafe { crate::coro_state::cancel_requested(self.state) }
+    }
+
     #[expect(
         clippy::unnecessary_box_returns,
         reason = "generated child frames retain fault output addresses in this allocation"

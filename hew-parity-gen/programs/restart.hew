@@ -1,0 +1,36 @@
+actor Cache {
+    var count: i64 = 0;
+
+    receive fn add() -> i64 {
+        count += 1;
+        count
+    }
+
+    receive fn fail() {
+        defer println("cleanup");
+        panic("discard cache");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        println("restart");
+        CrashAction.Restart
+    }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child cache: Cache;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let cache = tree.cache;
+    println(cache.add().expect("first"));
+    let _ = cache.fail();
+    restarted(cache);
+    println(cache.add().expect("second"));
+    stop(tree);
+    stopped(tree);
+}

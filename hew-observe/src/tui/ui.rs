@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-use hew_observe_protocol::actor_serial;
+use hew_observe_protocol::{actor_serial, ConnectionInfo};
 
 use super::format::{bytes, count, duration, rate, spark};
 use super::theme;
@@ -1497,6 +1497,17 @@ fn member_lines(shown: &Snapshot) -> Vec<Line<'static>> {
         align,
     });
     let ms = |ms: u64| duration(ms.saturating_mul(1_000_000));
+    // A link gives the program's clock at its last activity, not an age as a
+    // member does, and the program's uptime is read in whole seconds.
+    let idle = |link: &ConnectionInfo| {
+        let ns = shown
+            .uptime_ns
+            .saturating_sub(link.last_activity_ms.saturating_mul(1_000_000));
+        match ns / 1_000_000_000 {
+            0 => "<1s".to_owned(),
+            secs => duration(secs * 1_000_000_000),
+        }
+    };
     let plain = Style::default();
     let mut lines = vec![header(&columns, "")];
     for member in &shown.members {
@@ -1524,10 +1535,7 @@ fn member_lines(shown: &Snapshot) -> Vec<Line<'static>> {
                 link.map_or_else(|| "–".to_owned(), |link| link.state.clone()),
                 Style::default().fg(link_colour),
             ),
-            (
-                link.map_or_else(String::new, |link| ms(link.last_activity_ms)),
-                plain,
-            ),
+            (link.map_or_else(String::new, idle), plain),
             (
                 route.map_or_else(String::new, |route| route.node_id.clone()),
                 theme::dim_style(),
@@ -1877,5 +1885,24 @@ mod tests {
         let screen = render(&mut app, 100, 12);
         assert!(screen[0].contains("alpha:6060") && screen[0].contains("0/2 nodes"));
         line(&screen, "[ ]");
+    }
+
+    #[test]
+    fn a_link_shows_for_how_long_it_has_been_quiet() {
+        let mut app = App::new(demo::session());
+        app.tab = Tab::Node;
+        let now = &mut app.session.now;
+        now.uptime_ns = 90_000_000_000;
+        now.connections = [(2, 90_400), (3, 85_000)]
+            .map(|(peer_route_slot, last_activity_ms)| ConnectionInfo {
+                peer_route_slot,
+                last_activity_ms,
+                state: "active".to_owned(),
+                ..ConnectionInfo::default()
+            })
+            .into();
+        let screen = render(&mut app, 140, 30);
+        assert!(line(&screen, "10.0.0.2:7000").ends_with("<1s"));
+        assert!(line(&screen, "10.0.0.3:7000").ends_with("5.0s"));
     }
 }

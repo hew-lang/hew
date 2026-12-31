@@ -2,6 +2,8 @@
 
 - The browser compiler avoids redundant conversions when loops branch on
   comparisons and overflow checks.
+- The browser compiler reports `E_NO_MAIN` for a file without a `main`, in place
+  of an internal message.
 
 ### Changed (breaking)
 

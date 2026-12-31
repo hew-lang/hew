@@ -106,7 +106,7 @@ the worker with `new HewWorker()`. The worker is an ES module, so set
 
 ## Deep recursion
 
-A browser sets the native stack size and a page cannot
+A browser sets the native stack size, often about 1 MB, and a page cannot
 raise it. If the engine runs out of stack before Hew's own check fires,
 `@hew-lang/wasm-host` writes `hew: failure: StackOverflow (215)` to stderr
 and returns exit code 1. The guest stack is already gone, so deferred cleanup
@@ -196,14 +196,8 @@ of relative paths and source strings. Include the entry and its text at the same
 index. The compiler checks imports against the runtime and writes its build ID
 into the side module. The host checks the ID again before running the program.
 
-**Deep recursion.** Browsers give WebAssembly about 1 MB of native stack, and a
-page cannot raise it. A program that recurses past that ends with status
-`trapped` and the browser's own message, `Maximum call stack size exceeded` in
-Chromium. Hew's `StackOverflow` check does not get to run, so no supervisor
-restarts the failed actor. It never hangs or prints a wrong result. The same
-module runs normally in Node through `hew-wasm-run`, which gives it a larger
-stack. [`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
-lists the 15 acceptance cases that reach the limit.
+A program needs a `main`; a file with only tests or a library is refused with
+`E_NO_MAIN`.
 
 Use `hew_browser_compiler::Compiler` for a Rust host. The corresponding result
 holds `Option<Vec<u8>>` and a vector of diagnostics. The `compile` example

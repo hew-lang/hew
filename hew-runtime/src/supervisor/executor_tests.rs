@@ -214,6 +214,59 @@ fn an_init_fault_after_a_requested_stop_is_a_crash() {
     crate::exit_status::reset_process_exit_status();
 }
 
+/// `restarted` reads a role that runs until a sibling's delay ends, and the
+/// delay ends before it asks what the role waits for.
+#[test]
+fn a_restart_wait_sees_a_group_restart_that_begins_while_it_reads() {
+    const HOUR_NS: i64 = 3_600_000_000_000;
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let (_ready, waker) = crate::wake::blocking::Readiness::new();
+    crate::exit_status::reset_process_exit_status();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let failing = HewNativeChildSpec {
+            backoff_initial_ns: HOUR_NS,
+            backoff_maximum_ns: HOUR_NS,
+            ..role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain)
+        };
+        let sibling = role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 1, spawn_plain);
+        let sup = spawn_tree(STRATEGY_ONE_FOR_ALL, 5, &[failing, sibling]);
+        let end = Arc::clone(&(*sup).completion);
+        let token = (*sup).local_pid_id;
+        let book = &(*sup).book;
+        let (failed, crashing) = {
+            let roster = (*sup).roster.lock_or_recover();
+            (RoleIx(roster.child_specs[0].identity), roster.children[0])
+        };
+        actor::hew_actor_trap(crashing, 1);
+        wait_until(|| {
+            book.tree.ruling(book.node, failed)
+                == crate::supervision::Ruling::Returning { delayed: true }
+                && book.tree.has_armed()
+        });
+        order::hold(Point::RoleRead, token.as_usize());
+        order::hold(Point::Constructing, sup as usize);
+        let wait = role::restart_wait(token, role_book::Slot::actor(1), waker.descriptor());
+        let shared = wait as usize;
+        let polled = std::thread::spawn(move || {
+            hew_supervisor_native_restart_wait_poll(shared as *const HewNativeRestartWait)
+        });
+        order::wait_held(Point::RoleRead);
+        book.tree.end_delays(book.node);
+        order::wait_held(Point::Constructing);
+        order::release(Point::RoleRead);
+        assert_eq!(polled.join().unwrap(), 0, "the role is being replaced");
+        order::release(Point::Constructing);
+        wait_until(|| hew_supervisor_native_restart_wait_poll(wait) == 1);
+        hew_supervisor_native_restart_wait_free(wait);
+        hew_supervisor_stop(sup);
+        wait_until(|| end.is_finished());
+    }
+    crate::exit_status::reset_process_exit_status();
+}
+
 /// A supervisor that gives up says so, though a terminate from another thread
 /// ends it between the decision and the report.
 #[test]

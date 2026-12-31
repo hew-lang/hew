@@ -1186,7 +1186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: &wasm-shards [1, 2, 3, 4]
+        shard: &wasm-shards [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:

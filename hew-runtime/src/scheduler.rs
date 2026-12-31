@@ -1319,12 +1319,14 @@ pub(crate) use crate::activation::{activate_actor_for_test, release_scheduler_qu
 #[cfg(test)]
 use crate::mailbox::{self, hew_mailbox_has_messages, hew_msg_node_free, HewMailbox};
 
+#[cfg(test)]
+pub(crate) use crate::activation::release_scheduler_queue_ref;
 #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 pub(crate) use crate::activation::ACTIVATIONS_COMPLETED as TASKS_COMPLETED;
 #[cfg(any(test, all(feature = "profiler", not(target_arch = "wasm32"))))]
 pub(crate) use crate::activation::ACTIVE_ACTIVATIONS as ACTIVE_WORKERS;
 pub(crate) use crate::activation::{
-    activate_queued_actor, release_scheduler_queue_ref, SchedulerQueueEntry,
+    abandon_queued_turn, activate_queued_actor, SchedulerQueueEntry,
 };
 /// Submit an actor to the global queue and wake a worker.
 ///
@@ -1575,7 +1577,7 @@ pub(crate) fn release_late_global_queue_refs() {
     }
 }
 
-/// Release every scheduler reference still resident in the global injector.
+/// Give up every turn still queued in the global injector.
 ///
 /// Called only after worker joins. Batch-steal may move extra entries into the
 /// temporary local deque, so both the returned entry and the whole batch are
@@ -1585,10 +1587,10 @@ fn release_abandoned_global_queue_refs(sched: &Scheduler) {
     let (local, _stealer) = unsafe { WorkDeque::new() };
     while let Some(ptr) = sched.global_queue.steal_batch_and_pop(&local) {
         // SAFETY: removing the entry transfers its one queue reference here.
-        unsafe { release_scheduler_queue_ref(ptr.cast::<HewActor>()) };
+        unsafe { abandon_queued_turn(ptr.cast::<HewActor>()) };
         while let Some(extra) = local.pop() {
             // SAFETY: as above, for an entry moved into the temporary deque.
-            unsafe { release_scheduler_queue_ref(extra.cast::<HewActor>()) };
+            unsafe { abandon_queued_turn(extra.cast::<HewActor>()) };
         }
     }
 }
@@ -1727,11 +1729,11 @@ impl Drop for LocalQueueRefDrain<'_> {
         let lifo = self.slot.swap(std::ptr::null_mut(), Ordering::Acquire);
         if !lifo.is_null() {
             // SAFETY: taking from the LIFO slot transfers the entry's queue reference.
-            unsafe { release_scheduler_queue_ref(lifo) };
+            unsafe { abandon_queued_turn(lifo) };
         }
         while let Some(ptr) = self.local.pop() {
             // SAFETY: popping transfers the entry's queue reference.
-            unsafe { release_scheduler_queue_ref(ptr.cast::<HewActor>()) };
+            unsafe { abandon_queued_turn(ptr.cast::<HewActor>()) };
         }
     }
 }

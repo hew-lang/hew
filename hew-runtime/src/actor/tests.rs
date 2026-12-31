@@ -2821,6 +2821,8 @@ fn cross_runtime_send_fails_closed() {
 
     // SAFETY: the test fully owns the actor and its mailbox.
     unsafe {
+        // The accepted send queued a turn, whose entry refers to the actor.
+        crate::scheduler::release_queue_for_test();
         assert!(live_actors::untrack_actor(actor));
         drop(Box::from_raw(actor));
         mailbox::hew_mailbox_free(mailbox);
@@ -3890,149 +3892,42 @@ fn cleanup_skips_actor_reenqueued_during_latch_window() {
     }
 }
 
-/// Deterministic free-vs-leak probe for the `cleanup_all_actors`
-/// *snapshot-already-non-Idle* re-enqueue UAF.
-///
-/// Set by [`cleanup_runnable_leak_state_drop_callback`] when (and only when)
-/// `free_actor_resources` runs the codegen state-drop — i.e. when the actor
-/// was *finalized* (freed).  A leaked (skipped) actor never reaches finalize,
-/// so the counter stays 0.  Reading this global (not the actor box) keeps the
-/// assertion well-defined on BOTH the buggy path (box freed) and the fixed
-/// path (box leaked): no use-after-free read is needed to tell them apart.
-static CLEANUP_RUNNABLE_LEAK_STATE_DROP_COUNT: std::sync::atomic::AtomicUsize =
+static ABANDONED_TURN_STATE_DROP_COUNT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-unsafe extern "C" fn cleanup_runnable_leak_state_drop_callback(_state: *mut c_void) {
-    CLEANUP_RUNNABLE_LEAK_STATE_DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+unsafe extern "C" fn abandoned_turn_state_drop_callback(_state: *mut c_void) {
+    ABANDONED_TURN_STATE_DROP_COUNT.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Forced-ordering regression for the `cleanup_all_actors`
-/// *snapshot-already-non-Idle* re-enqueue UAF.
-///
-/// Companion to `cleanup_skips_actor_reenqueued_during_latch_window`, which
-/// covers the window where the wake CAS lands AFTER cleanup loads the state.
-/// This test covers the window a stale-snapshot decision MISSES: a pinned
-/// by-ID sender wins `CAS Idle→Runnable` BEFORE cleanup reaches the actor, so
-/// the actor is already `Runnable` (re-enqueued) when the finalize decision
-/// runs.
-///
-/// We reproduce that window deterministically and end-to-end: store
-/// `Runnable` AND `sched_enqueue` the actor into the scheduler's global
-/// queue BEFORE `cleanup_all_actors` runs — exactly the end-state of a
-/// pinned by-ID sender that won `CAS Idle→Runnable` + `sched_enqueue` before
-/// the sweep reached the actor. Cleanup releases the abandoned queue entry,
-/// so no queued pointer outlives it; `drain_all_for_cleanup` untracks the
-/// actor, and the per-actor finalize decision then observes `Runnable`. The
-/// box is then read once more to prove it was leaked, not freed; the counter
-/// assertion runs first, so that read never touches freed memory.
-///
-/// **Under a snapshot-gated decision (FAIL):** cleanup loads `state =
-/// Runnable`, the `if state == Idle` short-circuits (no latch CAS, no
-/// fail-closed `continue`), and `finalize_quiescent_actor_cleanup(actor,
-/// Runnable)` frees the re-enqueued actor — state-drop runs → counter == 1 →
-/// assertion fails. (A scheduler queue holding the now-dangling pointer is
-/// the UAF.)
-///
-/// **Under the CAS-result decision (PASS):** the finalize decision attempts
-/// `CAS Idle→Stopped`, observes `Err(Runnable)`, and SKIPs (leaks
-/// fail-closed) — finalize never runs → counter == 0 → assertion passes.
-/// The leaked actor is reclaimed manually at the end so the test does not
-/// leak.
+/// An actor whose queued turn no worker took is freed by cleanup, once, and no
+/// queue still names it.
 #[test]
-fn cleanup_skips_actor_already_runnable_before_finalize_decision() {
+fn cleanup_frees_an_actor_whose_queued_turn_no_worker_took() {
     let _guard = crate::runtime_test_guard();
     let scheduler = scheduler::NoWorkerSchedulerForTest::install();
     let _tracing = crate::tracing::tracing_test_guard();
 
-    CLEANUP_RUNNABLE_LEAK_STATE_DROP_COUNT.store(0, Ordering::SeqCst);
-
-    // Spawn with a sized-block-allocated source so `state` is non-null: the
-    // state-drop callback only fires when finalize runs over a non-null,
-    // non-crashed state — that is the "was freed" signal.
-    // SAFETY: buf_try_alloc returns a valid 8-byte allocation.
+    ABANDONED_TURN_STATE_DROP_COUNT.store(0, Ordering::SeqCst);
     let src = crate::mem::buf_try_alloc(8);
     assert!(!src.is_null());
-    // SAFETY: spawn deep-copies the bytes; src is released immediately after.
-    let actor = unsafe { hew_actor_spawn(src, 8, Some(noop_dispatch)) };
+    // SAFETY: spawn copies the bytes, and the actor has not been published.
+    let actor = unsafe {
+        let actor = hew_actor_spawn(src, 8, Some(noop_dispatch));
+        crate::mem::buf_free(src);
+        hew_actor_set_state_drop(actor, abandoned_turn_state_drop_callback);
+        actor
+    };
     let actor_id = actor_id_of(actor);
-    assert!(!actor.is_null());
-    // SAFETY: spawn copied the bytes; release the source allocation.
-    unsafe { crate::mem::buf_free(src) };
+    // SAFETY: the actor is live.
+    let sent = unsafe { hew_actor_try_send(actor, 1, ptr::null_mut(), 0) };
+    assert_eq!(sent, HewError::Ok as i32);
 
-    // SAFETY: actor is valid and not being dispatched.
-    unsafe {
-        hew_actor_set_state_drop(actor, cleanup_runnable_leak_state_drop_callback);
-        assert!(
-            !(*actor).state.is_null(),
-            "spawn must produce a non-null state for the state-drop signal"
-        );
-        // Simulate the end-state of a pinned by-ID sender that already won
-        // `CAS Idle→Runnable` (+ `sched_enqueue`) BEFORE the sweep loop
-        // observes this actor — the exact snapshot-already-non-Idle window.
-        (*actor)
-            .actor_state
-            .store(HewActorState::Runnable as i32, Ordering::Release);
-    }
-
-    // Genuinely enqueue the actor, so this is "Runnable AND queued" — the
-    // real shape of a won wake CAS, not just a state store. `sched_enqueue`
-    // pushes the raw pointer into the global queue and notifies a parker
-    // (no worker exists to deref it under NoWorkerSchedulerForTest).
-    scheduler::sched_enqueue(actor);
-
-    // SAFETY: scheduler is stopped (NoWorkerSchedulerForTest installed); no
-    // dispatch is in progress.
+    // SAFETY: no worker exists and no dispatch is in progress.
     unsafe { cleanup_all_actors() };
 
-    // Load-bearing assertion: a `Runnable` (re-enqueued) actor must be
-    // SKIPPED, not finalized.  state-drop running means finalize ran means
-    // the queued actor was freed — the use-after-free.  Reads only the
-    // global counter, never the (possibly-freed) actor box.
-    assert_eq!(
-        CLEANUP_RUNNABLE_LEAK_STATE_DROP_COUNT.load(Ordering::SeqCst),
-        0,
-        "cleanup_all_actors must SKIP (leak) an actor that is Runnable at the \
-             finalize decision; a non-zero count means it ran finalize over a \
-             re-enqueued actor (the snapshot-already-Runnable use-after-free)"
-    );
-
-    // No worker can run after cleanup, so it released the abandoned entry:
-    // no queued pointer survives for a later consumer to dereference.
-    assert_eq!(
-        scheduler.pop_global(),
-        None,
-        "cleanup must release the scheduler entry no worker will consume"
-    );
-    // SAFETY: reached only because the counter assertion passed, i.e. cleanup
-    // leaked (did not free) the actor — the pointer is still valid.
-    let queued_state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
-    assert_eq!(
-        queued_state,
-        HewActorState::Runnable as i32,
-        "the leaked pointer must still resolve to the live Runnable actor (no UAF)"
-    );
-
-    // The actor must be untracked (drain_all_for_cleanup removed it) even
-    // though cleanup skipped finalize.  Pointer-identity probe; no deref.
-    assert!(
-        !live_actors::is_actor_live_with_id(actor_id, actor),
-        "actor must be untracked even when cleanup skips finalize"
-    );
-
-    // Manual reclaim: cleanup deliberately leaked this actor to avoid the
-    // UAF.  Finalize it here so the test itself does not leak.
-    // SAFETY: actor is valid, untracked, pin-free, no concurrent access.
-    unsafe {
-        (*actor)
-            .actor_state
-            .store(HewActorState::Stopped as i32, Ordering::Release);
-        finalize_quiescent_actor_cleanup(actor, HewActorState::Stopped as i32);
-    }
-    assert_eq!(
-        CLEANUP_RUNNABLE_LEAK_STATE_DROP_COUNT.load(Ordering::SeqCst),
-        1,
-        "manual reclaim must run state-drop exactly once (no leak)"
-    );
+    assert_eq!(ABANDONED_TURN_STATE_DROP_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(scheduler.pop_global(), None);
+    assert!(!live_actors::is_actor_live_with_id(actor_id, actor));
 }
 
 /// Deterministic free-vs-leak probe for the bonus `cleanup_all_actors`

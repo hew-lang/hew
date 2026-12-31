@@ -194,6 +194,30 @@ pub(crate) unsafe fn release_scheduler_queue_ref(actor: *mut HewActor) {
         unsafe { crate::actor::reclaim_retired_actor(actor) };
     }
 }
+
+/// Take an entry off a queue that no worker will serve again: give up the turn
+/// it stood for, then its reference. The actor is idle again, so that cleanup
+/// can end and free it.
+///
+/// # Safety
+///
+/// As for [`release_scheduler_queue_ref`].
+pub(crate) unsafe fn abandon_queued_turn(actor: *mut HewActor) {
+    // SAFETY: the entry's reference keeps the allocation live until its
+    // release, the last use here.
+    unsafe {
+        // An actor in any other state has ended, or its turn ran through
+        // another entry.
+        let _ = (*actor).actor_state.compare_exchange(
+            HewActorState::Runnable as i32,
+            HewActorState::Idle as i32,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        release_scheduler_queue_ref(actor);
+    }
+}
+
 /// The suspend edge: park the actor's current continuation against a readiness
 /// source and return to the worker without re-enqueuing.
 ///

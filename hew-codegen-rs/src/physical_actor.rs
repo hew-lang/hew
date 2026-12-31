@@ -320,7 +320,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         if let Some(site) = self.handler_return_site(handler) {
             let sites = control::BodySites::of(&self.llvm, &self.module.debug, handler.callable)
                 .expect("a fault site belongs to the body that has it");
-            control::attach_fault_site(self.ctx, &self.llvm, builder, fault, sites.address(site))?;
+            control::attach_fault_site(
+                self.ctx,
+                &self.llvm,
+                builder,
+                fault,
+                sites.address(self.ctx, builder, site)?,
+            )?;
         }
         builder
             .build_store(fault_slot, fault)

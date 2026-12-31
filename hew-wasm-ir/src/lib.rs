@@ -54,6 +54,8 @@ struct Ir {
     types: Vec<Layout>,
     intern: HashMap<Shape, Id>,
     nodes: Vec<Node>,
+    /// Constants of one type and value are one node, so handles compare them.
+    constants: HashMap<(Id, Constant, Vec<Id>), Id>,
     blocks: Vec<Block>,
     functions: Vec<Id>,
     globals: Vec<Id>,
@@ -109,6 +111,13 @@ enum Op {
     Switch(Id, Vec<(u128, Id)>),
     Return,
     Unreachable,
+}
+#[derive(PartialEq, Eq, Hash)]
+enum Constant {
+    Address(Id),
+    Bits(u128),
+    Bytes(Vec<u8>),
+    Aggregate,
 }
 #[derive(Clone, Copy, Debug)]
 enum Unary {
@@ -239,6 +248,22 @@ impl Context {
     fn node(&self, ty: Id, op: Op, args: Vec<Id>) -> Handle<'_> {
         let mut ir = self.ir.borrow_mut();
         let n = ir.nodes.len();
+        let constant = match &op {
+            Op::Address(of) => Some(Constant::Address(*of)),
+            Op::Bits(bits) => Some(Constant::Bits(*bits)),
+            Op::Bytes(bytes) => Some(Constant::Bytes(bytes.clone())),
+            Op::Aggregate => Some(Constant::Aggregate),
+            _ => None,
+        };
+        if let Some(constant) = constant {
+            let id = *ir
+                .constants
+                .entry((ty, constant, args.clone()))
+                .or_insert(n);
+            if id != n {
+                return Handle::new(self, id);
+            }
+        }
         ir.nodes.push(Node {
             site: self.site.get(),
             ty,

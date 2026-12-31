@@ -1011,17 +1011,17 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             self.llvm,
             &self.builder,
             fault,
-            self.fault_site_address(site),
+            self.fault_site_address(site)?,
         )
     }
 
-    fn fault_site_address(&self, site: u32) -> PointerValue<'ctx> {
+    fn fault_site_address(&self, site: u32) -> CodegenResult<PointerValue<'ctx>> {
         self.body_sites
             .get_or_init(|| {
                 BodySites::of(self.llvm, &self.module.debug, self.function.callable)
                     .expect("a fault site belongs to the body that has it")
             })
-            .address(site)
+            .address(self.ctx, &self.builder, site)
     }
 
     fn emit_enter_defer(
@@ -1563,7 +1563,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.active_fault.into(),
                     self.active_status.into(),
                     code.into(),
-                    self.fault_site_address(site).into(),
+                    self.fault_site_address(site)?.into(),
                 ],
                 "",
             )
@@ -1635,8 +1635,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 }
 
-/// Record fault-site id `site` on `fault`, resolved against this image's
-/// source tables.
 /// The ids of the fault sites in one body, in program memory. Code refers to a
 /// site by its place there. An edit elsewhere changes the ids but not the
 /// place, so a unit's code does not follow it.
@@ -1672,11 +1670,17 @@ impl<'ctx> BodySites<'ctx> {
     }
 
     /// Where the id of `site`, which is in this body, is.
-    pub(super) fn address(self, site: u32) -> PointerValue<'ctx> {
-        let word = self.ids.get_type().get_context().i32_type();
+    pub(super) fn address(
+        self,
+        ctx: &'ctx Context,
+        builder: &Builder<'ctx>,
+        site: u32,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let word = ctx.i32_type();
         let place = word.const_int(u64::from(site - self.first), false);
         // SAFETY: the site is one of this body's, so its place is in the array.
-        unsafe { self.ids.const_gep(word, &[place]) }
+        unsafe { builder.build_in_bounds_gep(word, self.ids, &[place], "site") }
+            .llvm_ctx("find a source site's id")
     }
 }
 
@@ -1708,6 +1712,8 @@ pub(super) fn shared_constant<'ctx>(
     global
 }
 
+/// Record the fault-site id at `site` on `fault`, resolved against this image's
+/// source tables.
 pub(super) fn attach_fault_site<'ctx>(
     ctx: &'ctx Context,
     llvm: &Module<'ctx>,

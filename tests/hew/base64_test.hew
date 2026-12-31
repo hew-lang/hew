@@ -293,3 +293,23 @@ fn unicode_reports_the_offending_scalar() {
         _ => panic("expected a non-Base64 character"),
     }
 }
+
+#[test]
+fn test_decode_rejects_nonzero_trailing_padding_bits() {
+    // RFC 4648 §3.5: trailing padding bits must be zero.
+    // "QR==" has index 17 (0b010001) at index 1 → 4 trailing bits 0001 != 0.
+    match base64.decode("QR==") {
+        .Err(.InvalidPadding(index)) => assert(index == 1),
+        _ => panic("expected InvalidPadding for QR=="),
+    }
+    // "QUJ=" has index 9 (0b001001) at index 2 → 2 trailing bits 01 != 0.
+    match base64.decode("QUJ=") {
+        .Err(.InvalidPadding(index)) => assert(index == 2),
+        _ => panic("expected InvalidPadding for QUJ="),
+    }
+    // Unpadded inputs with non-zero trailing bits are rejected too.
+    match base64.decode("QR") {
+        .Err(.InvalidPadding(index)) => assert(index == 1),
+        _ => panic("expected InvalidPadding for QR"),
+    }
+}

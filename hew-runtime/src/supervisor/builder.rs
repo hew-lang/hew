@@ -364,27 +364,21 @@ fn finish(
 impl HewSupervisor {
     fn plan(&self, role: RoleIx) -> Option<Plan> {
         let roster = self.roster.lock_or_recover();
-        if let Some((index, spec)) = roster
-            .child_specs
-            .iter()
-            .enumerate()
-            .find(|(_, spec)| spec.identity == role.0)
-        {
+        let slot = self.book.slot_of(role)?;
+        let index = slot.index as usize;
+        if !slot.nested {
+            let spec = &roster.child_specs[index];
             return (!spec.spent).then_some(Plan {
-                slot: Slot::actor(u32::try_from(index).ok()?),
+                slot,
                 spawn: spec.native_spawn?,
                 config: spec.config.cast_const(),
                 stop_ns: spec.stop_ns,
                 replay: spec.replay.clone(),
             });
         }
-        let (index, nested) = roster
-            .nested
-            .iter()
-            .enumerate()
-            .find(|(_, nested)| nested.spec.identity == role.0)?;
+        let nested = &roster.nested[index];
         (!nested.spec.spent).then_some(Plan {
-            slot: Slot::nested(u32::try_from(index).ok()?),
+            slot,
             spawn: nested.spec.spawn,
             config: nested.spec.config,
             stop_ns: nested.spec.stop_ns,

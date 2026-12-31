@@ -10,10 +10,10 @@
 //! mailbox, then timer registry. A reader that joins a role's stored facts with its ruling holds
 //! the book across both, as does a writer that changes both.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::lifetime::live_actors::ActorPin;
 use crate::lifetime::local_handles::{pin_current_supervisor, HewLocalPidId, SupervisorPin};
@@ -41,6 +41,8 @@ pub(crate) fn actor_id(token: HewLocalPidId) -> u64 {
 /// One supervisor tree.
 #[derive(Debug, Default)]
 pub(crate) struct Tree {
+    /// Its place among all trees.
+    number: u64,
     forest: Mutex<Forest>,
     /// Role observers of the whole tree, woken after every event.
     pub(super) wakers: crate::wake::ReadinessRegistrations,
@@ -78,28 +80,38 @@ struct Armed(HewTimerHandle);
 // generation check makes safe from any thread.
 unsafe impl Send for Armed {}
 
-/// Every tree that still has a supervisor, and whether restarts are over.
+/// Every tree that still has a supervisor, the oldest first, and whether
+/// restarts are over. A tree leaves as it is dropped.
 struct Trees {
-    trees: Vec<Weak<Tree>>,
+    live: BTreeMap<u64, Weak<Tree>>,
+    made: u64,
     cut: bool,
 }
 
 static TREES: Mutex<Trees> = Mutex::new(Trees {
-    trees: Vec::new(),
+    live: BTreeMap::new(),
+    made: 0,
     cut: false,
 });
+
+/// Set before the first tree is listed. The program's exit reaches supervision
+/// only through it, so a program without a supervisor doesn't link any.
+static WRITE_REPORTS: OnceLock<fn()> = OnceLock::new();
 
 impl Tree {
     /// A tree for a new top-level supervisor.
     pub(crate) fn new() -> Arc<Self> {
-        let tree = Arc::new(Self::default());
+        WRITE_REPORTS.get_or_init(|| write_every_report);
         let mut trees = TREES.lock_or_recover();
+        trees.made += 1;
+        let mut tree = Self::default();
+        tree.number = trees.made;
+        let tree = Arc::new(tree);
         if trees.cut {
             let nothing_yet = tree.forest.lock_or_recover().apply(Event::Cut, 0);
             debug_assert!(nothing_yet.is_empty());
         }
-        trees.trees.retain(|tree| tree.strong_count() > 0);
-        trees.trees.push(Arc::downgrade(&tree));
+        trees.live.insert(tree.number, Arc::downgrade(&tree));
         drop(trees);
         tree
     }
@@ -304,6 +316,12 @@ impl Tree {
     }
 }
 
+impl Drop for Tree {
+    fn drop(&mut self) {
+        TREES.lock_or_recover().live.remove(&self.number);
+    }
+}
+
 /// A restart delay on the process wheel.
 struct Delay {
     tree: Weak<Tree>,
@@ -406,8 +424,8 @@ fn shut(actor: u64, request: Request) -> Option<ActorPin> {
 fn trees() -> Vec<Arc<Tree>> {
     TREES
         .lock_or_recover()
-        .trees
-        .iter()
+        .live
+        .values()
         .filter_map(Weak::upgrade)
         .collect()
 }
@@ -415,6 +433,12 @@ fn trees() -> Vec<Arc<Tree>> {
 /// Write what every supervisor has decided so far, for an ending of the process
 /// that doesn't wait for the threads that decided it.
 pub(crate) fn write_reports() {
+    if let Some(write) = WRITE_REPORTS.get() {
+        write();
+    }
+}
+
+fn write_every_report() {
     for tree in trees() {
         tree.write_reports();
     }
@@ -448,7 +472,7 @@ pub(crate) fn resume_restarts() {
 /// A new runtime starts without the trees of the one before it.
 pub(crate) fn reset() {
     let mut trees = TREES.lock_or_recover();
-    trees.trees.clear();
+    trees.live.clear();
     trees.cut = false;
 }
 

@@ -288,7 +288,7 @@ let _ = index.update("even", |consume list| {
 returns `.None` without calling `f`. On success it keeps the replacement in
 the map and returns `.Some` of the replacement. A failure before ownership
 passes to `f` leaves the map unchanged. If `f` faults after taking the value,
-the key is absent when the caller recovers (D661).
+the key is absent when the caller recovers.
 
 `HashSet<T>` admits any element type that is `Hash` and `Eq` (language spec
 §3.6): scalars, `string`, `bytes`, tuples, `Vec`s and records of such values.
@@ -864,7 +864,7 @@ type Config {
 ```
 
 | Field declaration | Encode | Absent key | Present null |
-
+| ----------------- | ------ | ---------- | ------------ |
 | required `T` | emit key and value | reject | reject |
 | required `Option<T>` | emit key; `None` is null | reject | `None` |
 | `optional Option<T>` | omit `None`; emit `Some` | `None` | `None` |

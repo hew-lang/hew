@@ -63,8 +63,20 @@ fn explain_missing_debug_info(path: &Path, info: &DebuggerInfo) {
 
 /// A double-quoted argument for the debugger's command interpreter.
 pub(super) fn quoted_argument(text: &str) -> String {
-    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    let mut escaped = String::with_capacity(text.len() + 2);
+    escaped.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\0' => escaped.push_str("\\0"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped.push('"');
+    escaped
 }
 
 impl Debugger {
@@ -278,5 +290,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn quoted_argument_escapes_quotes_backslashes_and_line_breaks() {
+        assert_eq!(
+            quoted_argument("/tmp/a b\\c\"d\ne\rf\0g"),
+            "\"/tmp/a b\\\\c\\\"d\\ne\\rf\\0g\""
+        );
+        assert!(
+            !quoted_argument("a\nb\rc").contains(['\n', '\r', '\0']),
+            "quoted argument must remain single-line"
+        );
     }
 }

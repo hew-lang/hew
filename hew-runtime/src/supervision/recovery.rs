@@ -6,74 +6,27 @@
 use std::collections::BTreeSet;
 
 use super::{
-    Answer, ArmingId, Built, Command, End, Fault, FaultId, Forest, Heir, Held, NodeId, Occupant,
-    Outcome, Request, RoleIx, State, Strategy,
+    Answer, ArmingId, Built, Command, End, Fault, FaultId, Forest, Heir, Held, Node, NodeId,
+    Occupant, Outcome, Phase, Plan, Recovery, RecoveryId, Request, Role, RoleIx, Stage, State,
+    Strategy,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RecoveryId(pub(crate) u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Phase {
-    /// Waiting out a role's delay.
-    Delayed { role: RoleIx, arming: ArmingId },
-    /// Waiting for the construction under way. One the budget did not grant
-    /// makes the supervisor give up once that is over.
-    Waiting { granted: bool },
-    /// Stopping the roles it takes, one at a time.
-    Stopping,
-    /// Starting them again, one at a time.
-    Building { role: RoleIx },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Recovery {
-    pub(crate) node: NodeId,
-    /// The roles whose failures it answers, and those it still has to bring
-    /// back.
-    pub(super) failed: BTreeSet<RoleIx>,
-    pub(crate) taken: BTreeSet<RoleIx>,
-    /// The roles it has brought back so far. They count as returning until
-    /// the last one is.
-    pub(super) back: BTreeSet<RoleIx>,
-    pub(crate) phase: Phase,
-    /// The role whose delay has passed, while the restart waits to begin.
-    fired: Option<RoleIx>,
-}
-
-impl Recovery {
-    fn new(node: NodeId, failed: BTreeSet<RoleIx>, taken: BTreeSet<RoleIx>, phase: Phase) -> Self {
-        Self {
-            node,
-            failed,
-            taken,
-            back: BTreeSet::new(),
-            phase,
-            fired: None,
-        }
-    }
-
-    /// The role whose delay it waits out, also once that has passed but the
-    /// restart has yet to begin.
-    fn delayed(&self) -> Option<RoleIx> {
-        match self.phase {
-            Phase::Delayed { role, .. } => Some(role),
-            Phase::Waiting { granted: true } => self.fired,
-            _ => None,
-        }
+impl Strategy {
+    /// Whether the failure of `from` takes its sibling `slot`.
+    fn takes(self, from: &Role, slot: &Role) -> bool {
+        slot.state != State::Gone
+            && match self {
+                Self::OneForOne => false,
+                Self::OneForAll => true,
+                Self::RestForOne => slot.declared.declaration > from.declared.declaration,
+            }
     }
 }
 
 impl Forest {
     /// The restart `node` is carrying out. There is at most one.
     pub(super) fn active(&self, node: NodeId) -> Option<RecoveryId> {
-        self.recoveries
-            .iter()
-            .find(|(_, recovery)| {
-                recovery.node == node
-                    && matches!(recovery.phase, Phase::Stopping | Phase::Building { .. })
-            })
-            .map(|(id, _)| *id)
+        self.recoveries.first(node, Stage::Active)
     }
 
     /// The delay `role` waits out: its own, or that of a role its restart
@@ -81,74 +34,100 @@ impl Forest {
     pub(super) fn delay_of(&self, node: NodeId, role: RoleIx) -> Option<RecoveryId> {
         let vacant = self.role(node, role)?.state == State::Vacant;
         self.recoveries
-            .iter()
+            .of(node, role)
             .find(|(_, recovery)| {
-                recovery.node == node
-                    && recovery
-                        .delayed()
-                        .is_some_and(|at| at == role || (vacant && recovery.taken.contains(&role)))
+                let delayed = recovery.delayed();
+                delayed.is_some_and(|at| at == role || (vacant && recovery.taken.contains(&role)))
             })
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id)
     }
 
     /// Whether a restart will bring `role` back.
     pub(super) fn is_awaited(&self, node: NodeId, role: RoleIx) -> bool {
         self.recoveries
-            .values()
-            .any(|recovery| recovery.node == node && recovery.taken.contains(&role))
+            .of(node, role)
+            .any(|(_, recovery)| recovery.taken.contains(&role))
     }
 
     /// The restart whose construction `node` is, until its role holds it.
     pub(super) fn builder(&self, node: NodeId) -> Option<RecoveryId> {
         let (parent, role) = self.nodes.get(&node)?.parent?;
         let holds = self.role(parent, role)?.occupant == Some(Occupant::Supervisor(node));
-        self.recoveries
-            .iter()
-            .find(|(_, recovery)| {
-                !holds && recovery.node == parent && recovery.phase == Phase::Building { role }
-            })
-            .map(|(id, _)| *id)
+        self.active(parent)
+            .filter(|id| !holds && self.recoveries[id].phase == Phase::Building { role })
+    }
+
+    /// The roles whose failure takes `role`: itself and some outside a set.
+    pub(super) fn takers(&self, node: NodeId, role: RoleIx) -> impl Iterator<Item = RoleIx> + '_ {
+        let own = self.nodes.get(&node).map(|state| state.roles.own());
+        let others = own.into_iter().flatten().copied();
+        let others = others.filter(move |at| *at != role && self.takes(node, *at, role));
+        std::iter::once(role).chain(others)
+    }
+
+    /// Whether a failure of `failed` takes other roles along. A member of a set
+    /// fails alone.
+    fn takes_others(&self, node: NodeId, failed: RoleIx) -> bool {
+        self.nodes[&node].strategy != Strategy::OneForOne
+            && self
+                .role(node, failed)
+                .is_some_and(|slot| !slot.declared.set)
+    }
+
+    /// Whether a failure of `failed` takes `role`.
+    pub(super) fn takes(&self, node: NodeId, failed: RoleIx, role: RoleIx) -> bool {
+        failed == role
+            || self.takes_others(node, failed)
+                && self.role(node, failed).is_some_and(|from| {
+                    self.role(node, role)
+                        .is_some_and(|slot| self.nodes[&node].strategy.takes(from, slot))
+                })
     }
 
     /// The roles a failure of `failed` takes, `failed` included.
     pub(super) fn selected(&self, node: NodeId, failed: RoleIx) -> BTreeSet<RoleIx> {
-        let node = &self.nodes[&node];
-        let from = &node.roles[&failed].declared;
-        node.roles
-            .iter()
-            .filter(|(role, slot)| {
-                **role == failed
-                    || (slot.state != State::Gone
-                        && !from.set
-                        && match node.strategy {
-                            Strategy::OneForOne => false,
-                            Strategy::OneForAll => true,
-                            Strategy::RestForOne => slot.declared.declaration > from.declaration,
-                        })
-            })
-            .map(|(role, _)| *role)
-            .collect()
-    }
-
-    pub(super) fn assign(&mut self, fault: FaultId, recovery: RecoveryId) {
-        if let Some(fault) = self.faults.get_mut(&fault) {
-            fault.owner = Some(recovery);
+        let mut selected = BTreeSet::from([failed]);
+        if self.takes_others(node, failed) {
+            let state = &self.nodes[&node];
+            if let Some(from) = state.roles.get(failed) {
+                let others = state.roles.walk();
+                selected.extend(
+                    others
+                        .filter(|(_, slot)| state.strategy.takes(from, slot))
+                        .map(|(role, _)| role),
+                );
+            }
         }
+        selected
     }
 
     /// Give everything `from` answers for to `into`.
     fn merge(&mut self, from: RecoveryId, into: RecoveryId) {
-        let source = self.recoveries[&from].clone();
-        if let Some(into) = self.recoveries.get_mut(&into) {
-            if into.node == source.node {
-                into.failed.extend(source.failed);
-                into.taken.extend(source.taken);
+        let Recovery {
+            node,
+            failed,
+            taken,
+            ..
+        } = self.recoveries[&from].clone();
+        if self
+            .recoveries
+            .get(into)
+            .is_some_and(|into| into.node == node)
+        {
+            // What has stopped already, alone, leaves the plan as it is.
+            let more = failed.iter().any(|role| self.takes_others(node, *role))
+                || taken.iter().any(|role| {
+                    let slot = self.role(node, *role);
+                    slot.is_some_and(|slot| slot.occupant.is_some())
+                });
+            if more || !matches!(self.recoveries[&into].plan, Plan::Stops(_)) {
+                self.recoveries.set_plan(into, Plan::Open);
             }
+            self.recoveries.extend(into, failed, taken);
         }
-        for fault in self.faults.values_mut() {
-            if fault.owner == Some(from) {
-                fault.owner = Some(into);
-            }
+        let answered: Vec<_> = self.faults.answered_by(from).collect();
+        for fault in answered {
+            self.faults.assign(fault, into);
         }
         for node in self.nodes.values_mut() {
             if node.heir == Some(Heir::Recovery(from)) {
@@ -159,7 +138,7 @@ impl Forest {
     }
 
     fn drop_recovery(&mut self, id: RecoveryId) {
-        let Some(recovery) = self.recoveries.remove(&id) else {
+        let Some(recovery) = self.recoveries.remove(id) else {
             return;
         };
         match recovery.phase {
@@ -176,12 +155,7 @@ impl Forest {
     /// End `id` with `outcome`, which every crash it answers takes, and every
     /// later one below a supervisor it replaced.
     fn finish(&mut self, id: RecoveryId, outcome: Outcome) {
-        let owned: Vec<_> = self
-            .faults
-            .iter()
-            .filter(|(_, fault)| fault.owner == Some(id))
-            .map(|(fault, _)| *fault)
-            .collect();
+        let owned: Vec<_> = self.faults.answered_by(id).collect();
         for fault in owned {
             self.settle(fault, outcome);
         }
@@ -196,7 +170,7 @@ impl Forest {
     /// `id` will not run: its supervisor ends, or the program does. Another
     /// restart that replaces the supervisor answers instead, if there is one.
     pub(super) fn abandon(&mut self, id: RecoveryId) {
-        let Some(recovery) = self.recoveries.get(&id) else {
+        let Some(recovery) = self.recoveries.get(id) else {
             return;
         };
         let (node, taken) = (recovery.node, recovery.taken.clone());
@@ -241,27 +215,26 @@ impl Forest {
     ) {
         let id = self.open(node, role, Phase::Waiting { granted: true });
         if let Some(fault) = fault {
-            self.assign(fault, id);
+            self.faults.assign(fault, id);
         }
         self.route(id, role, delays, now);
     }
 
     /// The restart already granted that takes `role` before it builds.
     pub(super) fn taker(&self, node: NodeId, role: RoleIx) -> Option<RecoveryId> {
-        self.recoveries
-            .iter()
-            .find(|(_, recovery)| {
-                recovery.node == node
-                    && matches!(
-                        recovery.phase,
-                        Phase::Stopping | Phase::Waiting { granted: true }
-                    )
-                    && recovery
-                        .failed
-                        .iter()
-                        .any(|failed| self.selected(node, *failed).contains(&role))
+        self.takers(node, role)
+            .flat_map(|failed| {
+                let restarts = self.recoveries.of(node, failed);
+                restarts.filter(move |(_, recovery)| recovery.failed.contains(&failed))
             })
-            .map(|(id, _)| *id)
+            .filter(|(_, recovery)| {
+                matches!(
+                    recovery.phase,
+                    Phase::Stopping | Phase::Waiting { granted: true }
+                )
+            })
+            .map(|(id, _)| id)
+            .min()
     }
 
     /// Decide how the failure `id` carries is answered. `delays`: the role's
@@ -272,9 +245,11 @@ impl Forest {
             self.abandon(id);
             return;
         }
-        let carried = self.recoveries.remove(&id);
+        let carried = self.recoveries.remove(id);
         let taker = self.taker(node, role);
-        self.recoveries.extend(carried.map(|carried| (id, carried)));
+        if let Some(carried) = carried {
+            self.recoveries.insert(id, carried);
+        }
         if let Some(taker) = taker {
             self.merge(id, taker);
             self.advance(node, now);
@@ -282,12 +257,11 @@ impl Forest {
         }
         if delays && self.delay(id, role, now) {
             // It stops nothing before the delay is over.
-            if let Some(recovery) = self.recoveries.get_mut(&id) {
-                recovery.taken = BTreeSet::from([role]);
-            }
+            let failed = self.recoveries[&id].failed.clone();
+            self.recoveries.replace(id, failed, BTreeSet::from([role]));
             return;
         }
-        let at = self.role(node, role).and_then(|slot| slot.failed_at);
+        let at = self.nodes[&node].failing.get(&role).copied();
         self.judge(id, at.unwrap_or(now), now);
     }
 
@@ -296,16 +270,16 @@ impl Forest {
         let node = self.recoveries[&id].node;
         let window = self.nodes[&node].window;
         let Some(delay) = self
-            .role_mut(node, role)
-            .and_then(|slot| slot.declared.backoff.as_mut())
+            .nodes
+            .get_mut(&node)
+            .and_then(|node| node.roles.backoff(role))
             .map(|backoff| backoff.next(now, window))
         else {
             return false;
         };
         let arming = ArmingId(self.fresh());
-        if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.phase = Phase::Delayed { role, arming };
-        }
+        self.recoveries
+            .set_phase(id, Phase::Delayed { role, arming });
         self.commands.push(Command::Arm {
             node,
             arming,
@@ -315,20 +289,12 @@ impl Forest {
     }
 
     pub(super) fn delay_elapsed(&mut self, node: NodeId, arming: ArmingId, now: u64) {
-        let found = self.recoveries.iter_mut().find(|(_, recovery)| {
-            recovery.node == node
-                && matches!(recovery.phase, Phase::Delayed { arming: at, .. } if at == arming)
-        });
-        let Some((id, recovery)) = found else {
+        let Some(id) = self.recoveries.delayed_by(node, arming) else {
             return;
         };
-        recovery.fired = recovery.delayed();
-        let (id, failed) = (*id, recovery.failed.clone());
-        for role in failed {
+        for role in self.recoveries[&id].failed.clone() {
             let taken = self.selected(node, role);
-            if let Some(recovery) = self.recoveries.get_mut(&id) {
-                recovery.taken.extend(taken);
-            }
+            self.recoveries.extend(id, BTreeSet::new(), taken);
         }
         self.judge(id, now, now);
     }
@@ -339,9 +305,7 @@ impl Forest {
         let node = self.recoveries[&id].node;
         if self.recoveries[&id].delayed() != Some(role) {
             // It only waits along with the role that failed.
-            if let Some(recovery) = self.recoveries.get_mut(&id) {
-                recovery.taken.remove(&role);
-            }
+            self.recoveries.let_go(id, role);
             self.spend(node, role);
             return;
         }
@@ -370,9 +334,8 @@ impl Forest {
         let node = self.recoveries[&id].node;
         if let Some(active) = self.active(node) {
             self.merge(id, active);
-        } else if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.fired = None;
-            recovery.phase = Phase::Stopping;
+        } else {
+            self.recoveries.set_phase(id, Phase::Stopping);
         }
         self.advance(node, now);
     }
@@ -383,9 +346,7 @@ impl Forest {
         let node = self.recoveries[&id].node;
         let role = self.recoveries[&id].failed.iter().next().copied();
         let granted = self.charge(node, role, at, now);
-        if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.phase = Phase::Waiting { granted };
-        }
+        self.recoveries.set_phase(id, Phase::Waiting { granted });
         self.resume_waiting(node, now);
     }
 
@@ -402,15 +363,24 @@ impl Forest {
     /// crash hook can answer after a later crash was restarted, so the window
     /// can reach past `at`.
     pub(super) fn spent(&self, node: NodeId, at: u64) -> u64 {
-        let node = &self.nodes[&node];
-        let within = |from: u64| {
-            let until = from.saturating_add(node.window);
-            let held = |then: &&u64| (from..=until).contains(*then);
-            (from <= at && at <= until).then(|| node.restarts.iter().filter(held).count() as u64)
-        };
+        let Node {
+            restarts, window, ..
+        } = &self.nodes[&node];
+        let before = |then: u64| restarts.partition_point(|at| *at < then);
         // A fullest window begins at a restart or at `at` itself.
-        let starts = node.restarts.iter().copied().chain([at]);
-        starts.filter_map(within).max().unwrap_or(0)
+        let first = before(at.saturating_sub(*window));
+        let starts = restarts[first..].iter().copied();
+        let mut most = 0;
+        for from in starts.take_while(|from| *from <= at).chain([at]) {
+            let until = from.saturating_add(*window);
+            let held = restarts.partition_point(|then| *then <= until) - before(from);
+            most = most.max(held as u64);
+            if restarts.last().is_none_or(|last| *last <= until) {
+                // A window that begins later holds no more.
+                break;
+            }
+        }
+        most
     }
 
     fn charge(&mut self, node: NodeId, role: Option<RoleIx>, at: u64, now: u64) -> bool {
@@ -426,14 +396,16 @@ impl Forest {
         if !room && node.refused.is_none() {
             node.refused = role.map(|role| (role, restarts));
         }
-        // A failure not yet judged still counts from when it happened.
-        let oldest = node.roles.values().filter_map(|role| role.failed_at).min();
-        let oldest = oldest.unwrap_or(now).min(now);
         let window = node.window;
-        node.restarts
-            .retain(|then| oldest.saturating_sub(*then) <= window);
+        let passed = |then: u64, by: u64| by.saturating_sub(then) > window;
+        if node.restarts.first().is_some_and(|then| passed(*then, now)) {
+            // A failure not yet judged still counts from when it happened.
+            let oldest = node.failing.values().copied().min().unwrap_or(now).min(now);
+            node.restarts.retain(|then| !passed(*then, oldest));
+        }
         if room {
-            node.restarts.push(at);
+            let place = node.restarts.partition_point(|then| *then <= at);
+            node.restarts.insert(place, at);
         }
         room
     }
@@ -441,20 +413,11 @@ impl Forest {
     /// Apply what waited for a construction, unless one is still under way.
     pub(super) fn resume_waiting(&mut self, node: NodeId, now: u64) {
         while !self.is_ending(node) && !self.constructing(node) {
-            let waiting = |wanted: bool| {
-                self.recoveries
-                    .iter()
-                    .find(|(_, recovery)| {
-                        recovery.node == node
-                            && recovery.phase == Phase::Waiting { granted: wanted }
-                    })
-                    .map(|(id, _)| *id)
-            };
-            if waiting(false).is_some() {
+            if self.recoveries.first(node, Stage::Refused).is_some() {
                 self.give_up(node, None, now);
                 return;
             }
-            let Some(id) = waiting(true) else {
+            let Some(id) = self.recoveries.first(node, Stage::Granted) else {
                 return;
             };
             self.carry_out(id, now);
@@ -469,7 +432,9 @@ impl Forest {
         if self.recoveries[&id].phase != Phase::Stopping {
             return;
         }
-        self.take_roles(id);
+        if self.recoveries[&id].plan == Plan::Open {
+            self.take_roles(id);
+        }
         if !self.stop_next(id) {
             self.build_next(id, now);
         }
@@ -492,12 +457,11 @@ impl Forest {
         for role in self.recoveries[&id].failed.clone() {
             taken.extend(self.selected(node, role));
         }
-        let absorbed: Vec<_> = self
-            .recoveries
+        let absorbed: BTreeSet<_> = taken
             .iter()
+            .flat_map(|role| self.recoveries.of(node, *role))
             .filter(|(other, recovery)| {
-                **other != id
-                    && recovery.node == node
+                *other != id
                     && match recovery.phase {
                         Phase::Delayed { role, .. } => taken.contains(&role),
                         Phase::Waiting { granted } => {
@@ -506,30 +470,77 @@ impl Forest {
                         Phase::Stopping | Phase::Building { .. } => false,
                     }
             })
-            .map(|(other, _)| *other)
+            .map(|(other, _)| other)
             .collect();
         for other in absorbed {
             taken.extend(self.recoveries[&other].taken.iter().copied());
             self.merge(other, id);
         }
-        if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.taken = taken;
+        let stops = self.in_start_order(node, &taken, |slot| slot.occupant.is_some());
+        for role in self.recoveries[&id].taken.clone().difference(&taken) {
+            self.recoveries.let_go(id, *role);
+        }
+        self.recoveries.extend(id, BTreeSet::new(), taken);
+        self.recoveries.set_plan(id, Plan::Stops(stops));
+    }
+
+    /// No restart that took `role` along brings it back.
+    pub(super) fn leave_restarts(&mut self, node: NodeId, role: RoleIx) {
+        let left: Vec<_> = self
+            .recoveries
+            .of(node, role)
+            .filter(|(_, recovery)| !recovery.failed.contains(&role))
+            .map(|(id, _)| id)
+            .collect();
+        for id in left {
+            self.recoveries.let_go(id, role);
+        }
+    }
+
+    /// The roles in `taken` that `are` holds for, in start order.
+    fn in_start_order(
+        &self,
+        node: NodeId,
+        taken: &BTreeSet<RoleIx>,
+        are: impl Fn(&Role) -> bool,
+    ) -> Vec<(u32, RoleIx)> {
+        let mut order: Vec<_> = taken
+            .iter()
+            .filter_map(|role| {
+                let slot = self.role(node, *role).filter(|slot| are(slot))?;
+                Some((slot.declared.start, *role))
+            })
+            .collect();
+        order.sort_unstable();
+        order
+    }
+
+    /// The next role in the plan of `id` that `is` holds for.
+    fn next_planned(&mut self, id: RecoveryId, is: impl Fn(&Role) -> bool) -> Option<RoleIx> {
+        loop {
+            let recovery = &self.recoveries[&id];
+            let (Plan::Stops(plan) | Plan::Builds(plan)) = &recovery.plan else {
+                return None;
+            };
+            let role = plan.last()?.1;
+            if recovery.taken.contains(&role) && self.role(recovery.node, role).is_some_and(&is) {
+                return Some(role);
+            }
+            self.recoveries.skip(id);
         }
     }
 
     /// Stop the next role `id` takes, last started first. Whether one is
     /// still ending.
     fn stop_next(&mut self, id: RecoveryId) -> bool {
-        let recovery = &self.recoveries[&id];
-        let node = recovery.node;
-        let next = recovery
-            .taken
-            .iter()
-            .filter_map(|role| Some((*role, self.role(node, *role)?)))
-            .filter(|(_, slot)| slot.occupant.is_some())
-            .max_by_key(|(_, slot)| slot.declared.start)
-            .map(|(role, slot)| (role, slot.state, slot.occupant));
-        let Some((role, state, occupant)) = next else {
+        let Some(role) = self.next_planned(id, |slot| slot.occupant.is_some()) else {
+            return false;
+        };
+        let node = self.recoveries[&id].node;
+        let Some((state, occupant)) = self
+            .role(node, role)
+            .map(|slot| (slot.state, slot.occupant))
+        else {
             return false;
         };
         if state == State::Up {
@@ -552,37 +563,37 @@ impl Forest {
         };
         node.held = false;
         if let Some((parent, role)) = node.parent {
-            if let Some(slot) = self.role_mut(parent, role) {
-                slot.held = Some(Held::new(Request::Stop).with(slot.held));
+            if self.role(parent, role).is_some() {
+                self.wait(parent, vec![role], Held::new(Request::Stop));
             }
         }
     }
 
     /// Start the next role `id` brings back, or finish it.
     fn build_next(&mut self, id: RecoveryId, now: u64) {
-        let Some(recovery) = self.recoveries.get(&id) else {
+        let Some(recovery) = self.recoveries.get(id) else {
             return;
         };
         let node = recovery.node;
-        for role in recovery.taken.clone() {
-            let stays = self
-                .role(node, role)
-                .is_some_and(|slot| slot.state == State::Vacant && !slot.declared.returns.crashed);
-            if stays {
-                self.spend(node, role);
-            }
+        if !matches!(recovery.plan, Plan::Builds(_)) {
+            let taken = recovery.taken.clone();
+            let vacated = |slot: &Role| slot.state == State::Vacant;
+            let mut builds = self.in_start_order(node, &taken, vacated);
+            builds.reverse();
+            builds.retain(|(_, role)| {
+                let returns = self
+                    .role(node, *role)
+                    .is_some_and(|slot| slot.declared.returns.crashed);
+                if !returns {
+                    self.spend(node, *role);
+                }
+                returns
+            });
+            self.recoveries.set_plan(id, Plan::Builds(builds));
         }
-        let next = self.recoveries[&id]
-            .taken
-            .iter()
-            .filter_map(|role| Some((*role, self.role(node, *role)?)))
-            .filter(|(_, slot)| slot.state == State::Vacant)
-            .min_by_key(|(_, slot)| slot.declared.start)
-            .map(|(role, _)| role);
+        let next = self.next_planned(id, |slot| slot.state == State::Vacant);
         if let Some(role) = next {
-            if let Some(recovery) = self.recoveries.get_mut(&id) {
-                recovery.phase = Phase::Building { role };
-            }
+            self.recoveries.set_phase(id, Phase::Building { role });
             self.commands.push(Command::Build {
                 recovery: id,
                 node,
@@ -590,9 +601,8 @@ impl Forest {
             });
             return;
         }
-        if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.phase = Phase::Waiting { granted: true };
-        }
+        self.recoveries
+            .set_phase(id, Phase::Waiting { granted: true });
         self.finish(id, Outcome::Recovered);
         self.resume_waiting(node, now);
     }
@@ -619,7 +629,7 @@ impl Forest {
                 },
             );
         }
-        if !self.recoveries.contains_key(&id) {
+        if !self.recoveries.contains(id) {
             if let Built::Up(occupant) = built {
                 self.discard(occupant);
             }
@@ -631,10 +641,7 @@ impl Forest {
         if let Built::Up(occupant) = built {
             self.install(node, role, occupant, now);
             // Back in place: another failure of it is another restart.
-            if let Some(recovery) = self.recoveries.get_mut(&id) {
-                recovery.taken.remove(&role);
-                recovery.back.insert(role);
-            }
+            self.recoveries.bring_back(id, role);
             self.build_next(id, now);
             return;
         }
@@ -647,11 +654,11 @@ impl Forest {
                 .is_some_and(|slot| slot.state == State::Vacant)
         });
         failed.insert(role);
-        if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.phase = Phase::Waiting { granted: true };
-            recovery.back.clear();
-            recovery.failed = failed;
-        }
+        let taken = self.recoveries[&id].taken.clone();
+        self.recoveries.replace(id, failed, taken);
+        self.recoveries.set_plan(id, Plan::Open);
+        self.recoveries
+            .set_phase(id, Phase::Waiting { granted: true });
         let alone = self.selected(node, role).len() == 1;
         if self.delay(id, role, now) {
             // Roles that do not depend on this one start without it.
@@ -667,26 +674,20 @@ impl Forest {
                     other,
                     Recovery::new(node, rest.clone(), rest, Phase::Stopping),
                 );
-                if let Some(recovery) = self.recoveries.get_mut(&id) {
-                    recovery.taken = BTreeSet::from([role]);
-                    recovery.failed = BTreeSet::from([role]);
-                }
+                let alone = BTreeSet::from([role]);
+                self.recoveries.replace(id, alone.clone(), alone);
                 self.build_next(other, now);
             } else {
                 self.resume_waiting(node, now);
             }
             return;
         }
-        let refused = self.recoveries.values().any(|recovery| {
-            recovery.node == node && recovery.phase == Phase::Waiting { granted: false }
-        });
+        let refused = self.recoveries.first(node, Stage::Refused).is_some();
         if refused || !self.charge(node, Some(role), now, now) {
             self.give_up(node, None, now);
             return;
         }
-        if let Some(recovery) = self.recoveries.get_mut(&id) {
-            recovery.phase = Phase::Stopping;
-        }
+        self.recoveries.set_phase(id, Phase::Stopping);
         self.advance(node, now);
     }
 
@@ -696,7 +697,7 @@ impl Forest {
         if let (Some(fault), true) = (fault, self.constructing(node)) {
             let role = self.faults[&fault].role;
             let id = self.open(node, role, Phase::Waiting { granted: false });
-            self.assign(fault, id);
+            self.faults.assign(fault, id);
             return;
         }
         if let Some((role, restarts)) = self.nodes[&node].refused {
@@ -748,7 +749,7 @@ impl Forest {
         self.begin_end(node, End::GaveUp);
         if let Some(fault) = fault {
             match heir {
-                Heir::Recovery(id) => self.assign(fault, id),
+                Heir::Recovery(id) => self.faults.assign(fault, id),
                 Heir::Settled(outcome) => self.settle(fault, outcome),
             }
         }

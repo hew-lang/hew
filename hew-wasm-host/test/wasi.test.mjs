@@ -920,3 +920,133 @@ test('the runner names a file it cannot use, without a stack trace', async () =>
     assert.equal(stderr.trimEnd().split('\n').length, 1);
   }
 });
+
+test('aggregate maxFsBytes quota stops sparse multi-file growth and reclaims unlinked space', () => {
+  const g = guest({ files: {}, maxFsBytes: 256 });
+  const [e1, fd1] = g.open('a', 1); // O_CREAT
+  assert.equal(e1, 0);
+  g.view.setBigInt64(8, 200n, true);
+  assert.equal(g.call('fd_seek', fd1, 200n, 0, 8), 0);
+  assert.equal(g.write(fd1, 'a'), 0);
+
+  const [e2, fd2] = g.open('b', 1);
+  assert.equal(e2, 0);
+  assert.equal(g.call('fd_seek', fd2, 200n, 0, 8), 0);
+  // 201 + 201 > 256: refused with EFBIG (22) instead of OOMing the host.
+  assert.equal(g.write(fd2, 'b'), 22);
+
+  // Closing and unlinking 'a' reclaims its backing capacity.
+  assert.equal(g.call('fd_close', fd1), 0);
+  assert.equal(g.unlink('a'), 0);
+  assert.equal(g.write(fd2, 'b'), 0);
+});
+
+test('fd_write rejects out-of-bounds iovecs with EFAULT and checks maxOutputBytes before copying', () => {
+  let copies = 0;
+  const g = guest({
+    maxOutputBytes: 4,
+    stdout: () => {
+      copies++;
+    },
+  });
+  const memLen = g.bytes.length;
+  // OOB slice: ptr + len exceeds linear memory.
+  assert.equal(g.call('fd_write', 1, g.iov(memLen - 2, 8), 1, 0), 21); // EFAULT
+  assert.equal(copies, 0);
+
+  // Budget check triggers before copying an oversized stdout iovec.
+  const [p] = g.put('12345678');
+  assert.throws(
+    () => g.call('fd_write', 1, g.iov(p, 8), 1, 0),
+    (err) => err instanceof BudgetExceeded && err.what === 'output',
+  );
+  assert.equal(copies, 0);
+});
+
+test('checkDeadline fires inside random_get, fd_write, fd_read, and fd_readdir loops', (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  // random_get advances time across chunks.
+  {
+    let calls = 0;
+    t.mock.method(performance, 'now', () => {
+      calls++;
+      return calls > 2 ? 10 : 0;
+    });
+    const g = guest({ live: true, deadline: 5 });
+    assert.throws(
+      () => g.call('random_get', 1024, 100_000),
+      (err) => err instanceof BudgetExceeded && err.what === 'time',
+    );
+  }
+  // fd_write with multiple iovecs checks deadline inside the loop.
+  {
+    let calls = 0;
+    t.mock.method(performance, 'now', () => {
+      calls++;
+      return calls > 2 ? 10 : 0;
+    });
+    const g = guest({ deadline: 5 });
+    const [p, n] = g.put('hi');
+    const list = 2048;
+    for (let i = 0; i < 4; i++) {
+      g.view.setUint32(list + i * 8, p, true);
+      g.view.setUint32(list + i * 8 + 4, n, true);
+    }
+    assert.throws(
+      () => g.call('fd_write', 1, list, 4, 0),
+      (err) => err instanceof BudgetExceeded && err.what === 'time',
+    );
+  }
+  // fd_read with multiple iovecs checks deadline inside the loop.
+  {
+    let calls = 0;
+    t.mock.method(performance, 'now', () => {
+      calls++;
+      return calls > 2 ? 10 : 0;
+    });
+    const g = guest({ stdin: 'abcdefgh', deadline: 5 });
+    const list = 2048;
+    for (let i = 0; i < 4; i++) {
+      g.view.setUint32(list + i * 8, 3000 + i * 4, true);
+      g.view.setUint32(list + i * 8 + 4, 2, true);
+    }
+    assert.throws(
+      () => g.call('fd_read', 0, list, 4, 0),
+      (err) => err instanceof BudgetExceeded && err.what === 'time',
+    );
+  }
+  // fd_readdir checks deadline inside its directory-entry loop.
+  {
+    let calls = 0;
+    t.mock.method(performance, 'now', () => {
+      calls++;
+      return calls > 2 ? 10 : 0;
+    });
+    const g = guest({ files: { a: '1', b: '2', c: '3' }, deadline: 5 });
+    assert.throws(
+      () => g.call('fd_readdir', 3, 2048, 1024, 0n, 0),
+      (err) => err instanceof BudgetExceeded && err.what === 'time',
+    );
+  }
+  void now;
+});
+
+test('readTree builds a null-prototype map so __proto__ filenames cannot mutate prototypes', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { readTree } = await import('../bin/hew-wasm-run.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'hew-wasm-proto-'));
+  try {
+    writeFileSync(join(dir, '__proto__'), 'payload');
+    writeFileSync(join(dir, 'normal.txt'), 'ok');
+    const tree = readTree(dir);
+    assert.equal(Object.getPrototypeOf(tree), null);
+    assert.equal(Object.hasOwn(tree, '__proto__'), true);
+    assert.deepEqual(Array.from(tree['__proto__']), Array.from(Buffer.from('payload')));
+    assert.deepEqual(Array.from(tree['normal.txt']), Array.from(Buffer.from('ok')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

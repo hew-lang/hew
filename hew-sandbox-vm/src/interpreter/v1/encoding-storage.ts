@@ -1,5 +1,39 @@
+import { chargeAllocation, ELEMENT_BYTES, SLOT_BYTES } from "../allocation.js";
 import type { EncodingNode } from "./encoding-values.js";
 import { HeapExceeded } from "./managed-budget.js";
+
+export function encodingNodeBytes(node: EncodingNode | null): number {
+  if (!node) return 0;
+  let total = 0;
+  const stack: EncodingNode[] = [node];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    switch (cur[0]) {
+      case "null":
+      case "bool":
+        total += ELEMENT_BYTES;
+        break;
+      case "integer":
+      case "float":
+      case "string":
+      case "datetime":
+        total += ELEMENT_BYTES + cur[1].length;
+        break;
+      case "array":
+        total += ELEMENT_BYTES + cur[1].length * SLOT_BYTES;
+        for (const item of cur[1]) stack.push(item);
+        break;
+      case "object":
+        total += ELEMENT_BYTES + cur[1].length * (ELEMENT_BYTES + SLOT_BYTES);
+        for (const [key, child] of cur[1]) {
+          total += key.length;
+          stack.push(child);
+        }
+        break;
+    }
+  }
+  return total;
+}
 
 export interface EncodingStorage {
   bytes?: bigint;
@@ -78,6 +112,9 @@ export function encodingStorage(value: EncodingOwner): EncodingStorage {
 
 /** An independent copy, whose arrays have no spare capacity. */
 export function cloneEncoding(value: EncodingOwner): EncodingOwner {
+  if (!value.bridge && value.value !== null) {
+    chargeAllocation(encodingNodeBytes(value.value));
+  }
   return encodingOwner(structuredClone(value.value), value.bridge);
 }
 

@@ -34,7 +34,7 @@ impl PasswordAuthError {
 }
 
 /// Both the custom cost and an incoming PHC string can request expensive work.
-/// The synchronous VM bridge needs a finite budget before Argon2 allocates.
+/// Both hosts enforce finite bounds before Argon2 allocates memory.
 #[derive(Clone, Copy, Debug)]
 pub enum WorkLimit {
     Host,
@@ -42,9 +42,22 @@ pub enum WorkLimit {
 }
 
 impl WorkLimit {
+    /// Maximum Argon2 memory cost (KiB) permitted on native/WASI hosts (1 GiB).
+    pub const HOST_MAX_M_COST: u32 = 1024 * 1024;
+    /// Maximum Argon2 iteration count permitted on native/WASI hosts.
+    pub const HOST_MAX_T_COST: u32 = 100;
+    /// Maximum Argon2 parallelism (lanes) permitted on native/WASI hosts.
+    pub const HOST_MAX_P_COST: u32 = 16;
+
     fn permits(self, params: &Params) -> bool {
         match self {
-            Self::Host => true,
+            // Generous host ceiling to stop untrusted PHC strings or extreme
+            // custom costs from triggering unbounded allocations or CPU stalls.
+            Self::Host => {
+                params.m_cost() <= Self::HOST_MAX_M_COST
+                    && params.t_cost() <= Self::HOST_MAX_T_COST
+                    && params.p_cost() <= Self::HOST_MAX_P_COST
+            }
             // Accept the Hew defaults and up to ten passes, limiting any one
             // synchronous browser call to 64 MiB and four lanes.
             Self::Browser => {
@@ -86,7 +99,7 @@ impl WorkLimit {
         if !self.permits(&params) {
             return Err(PasswordAuthError::new(
                 PasswordErrorKind::HashFailed,
-                "password hashing parameters exceed synchronous work limit",
+                "password hashing parameters exceed work limit",
             ));
         }
         let hasher = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
@@ -125,7 +138,7 @@ impl WorkLimit {
         if !self.permits(&params) {
             return Err(PasswordAuthError::new(
                 PasswordErrorKind::HashFailed,
-                "PHC hash parameters exceed synchronous work limit",
+                "PHC hash parameters exceed work limit",
             ));
         }
         match Argon2::default().verify_password(password.as_bytes(), &parsed) {
@@ -140,5 +153,53 @@ impl WorkLimit {
                 err.to_string(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_SALT: [u8; 16] = [0x42; 16];
+
+    #[test]
+    fn host_rejects_extreme_phc_costs_before_allocating() {
+        let extreme_mem =
+            "$argon2id$v=19$m=2097152,t=1,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let extreme_time =
+            "$argon2id$v=19$m=19456,t=101,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let extreme_lanes =
+            "$argon2id$v=19$m=19456,t=1,p=17$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+        for phc in [extreme_mem, extreme_time, extreme_lanes] {
+            let err = WorkLimit::Host
+                .verify("secret", phc)
+                .expect_err("extreme PHC parameters must be rejected");
+            assert_eq!(err.kind, PasswordErrorKind::HashFailed);
+            assert!(
+                err.detail.contains("work limit"),
+                "expected work-limit error, got `{}`",
+                err.detail
+            );
+        }
+    }
+
+    #[test]
+    fn host_rejects_extreme_custom_cost() {
+        let err = WorkLimit::Host
+            .hash("secret", &TEST_SALT, 101)
+            .expect_err("t_cost above HOST_MAX_T_COST must be rejected");
+        assert_eq!(err.kind, PasswordErrorKind::HashFailed);
+        assert!(err.detail.contains("work limit"));
+    }
+
+    #[test]
+    fn host_accepts_default_parameters() {
+        let hashed = WorkLimit::Host
+            .hash("secret", &TEST_SALT, 1)
+            .expect("default parameters must succeed");
+        assert!(WorkLimit::Host
+            .verify("secret", &hashed)
+            .expect("verification must succeed"));
     }
 }

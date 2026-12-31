@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Hew, compiled here</title>
+<textarea id="source" rows="16" cols="80">
+fn main() {
+    for n in 1 ..= 5 {
+        println(f"{n} squared is {n * n}");
+    }
+}
+</textarea>
+<p><button id="run">Run</button> <span id="state"></span></p>
+<pre id="output"></pre>
+<script type="module">
+import { runInWorker } from "/web/index.js";
+const at = (id) => document.getElementById(id);
+const runtime = await WebAssembly.compileStreaming(fetch("/web/hew_runtime.wasm"));
+at("run").onclick = async () => {
+  at("output").textContent = "";
+  const begun = performance.now();
+  const reply = await fetch("/compile", { method: "POST", body: at("source").value });
+  if (!reply.ok) {
+    at("output").textContent = await reply.text();
+    at("state").textContent = "not compiled";
+    return;
+  }
+  const program = await WebAssembly.compile(await reply.arrayBuffer());
+  const compiled = performance.now() - begun;
+  const worker = new Worker("/web/worker.js", { type: "module" });
+  const text = new TextDecoder();
+  const show = (chunk) => at("output").append(text.decode(chunk, { stream: true }));
+  const { result } = runInWorker(worker, { runtime, program, timeLimitMs: 5000 }, { stdout: show, stderr: show });
+  const { status, exitCode } = await result;
+  worker.terminate();
+  at("state").textContent = `${status} ${exitCode}, compiled in ${compiled.toFixed(0)} ms`;
+};
+at("state").textContent = "ready";
+</script>

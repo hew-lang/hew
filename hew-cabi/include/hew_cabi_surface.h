@@ -24,10 +24,12 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1406u
-#define HEW_CABI_MANIFEST_STATIC_COUNT 22u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT                                       \
+  (sizeof hew_cabi_manifest_functions / sizeof hew_cabi_manifest_functions[0])
+#define HEW_CABI_MANIFEST_STATIC_COUNT                                         \
+  (sizeof hew_cabi_manifest_statics / sizeof hew_cabi_manifest_statics[0])
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1406] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -8237,7 +8239,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1406] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
 };
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[22] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[] = {
     {"hew_last_fault_record",
      "{\"native\": \"static hew_last_fault_record: LastFault\", "
      "\"wasm32-wasip1\": \"static hew_last_fault_record: LastFault\"}",

@@ -742,7 +742,7 @@ def header_text(document: dict[str, Any]) -> str:
             for row in rows
         )
         return (
-            f"static const struct hew_cabi_manifest_row {name}[{len(rows)}] = {{\n"
+            f"static const struct hew_cabi_manifest_row {name}[] = {{\n"
             + entries
             + "};\n"
         )
@@ -764,8 +764,12 @@ def header_text(document: dict[str, Any]) -> str:
         "    const char *nul;\n    const char *extent;\n"
         "    enum hew_cabi_manifest_ownership ownership;\n"
         "    const char *release_symbol;\n};\n\n"
-        f"#define HEW_CABI_MANIFEST_FUNCTION_COUNT {len(document['functions'])}u\n"
-        f"#define HEW_CABI_MANIFEST_STATIC_COUNT {len(document['statics'])}u\n\n"
+        # The C compiler counts the rows. A number written here would be wrong
+        # after merging two branches that each added a row.
+        "#define HEW_CABI_MANIFEST_FUNCTION_COUNT \\\n"
+        "  (sizeof hew_cabi_manifest_functions / sizeof hew_cabi_manifest_functions[0])\n"
+        "#define HEW_CABI_MANIFEST_STATIC_COUNT \\\n"
+        "  (sizeof hew_cabi_manifest_statics / sizeof hew_cabi_manifest_statics[0])\n\n"
         + array("hew_cabi_manifest_functions", document["functions"])
         + "\n"
         + array("hew_cabi_manifest_statics", document["statics"])

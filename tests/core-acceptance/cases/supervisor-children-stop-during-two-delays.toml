@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-children-stop-during-two-delays"
+intent = "Stopping a set member that waits out its restart delay ends that delay at once, also while a restart of a sibling that takes it along waits for a slow init. The supervisor charges no restart for it and lives on; the crash the stop left unanswered makes the run exit 1."
+source = "cases/supervisor-children-stop-during-two-delays.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi"]
+
+[case.expected]
+stdout = "gone after 0 ms, 0 left\nlast answers 1\n"
+exit = 1

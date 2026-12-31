@@ -37,8 +37,15 @@ actor Second {
 supervisor Pool(t: Tally) {
     strategy: one_for_all;
     intensity: 5 within 60s;
-    child first: First { tally: t } backoff: restart.exponential(initial: 1s, maximum: 1s);
+    child first: First { tally: t } backoff: restart.exponential(initial: 3s, maximum: 3s);
     child second: Second restart: transient;
+}
+
+fn restarts(answer: Result<i64, ActorError>) -> bool {
+    match answer {
+        .Err(ActorError.Restarting) => true,
+        _ => false,
+    }
 }
 
 fn main() {
@@ -48,10 +55,13 @@ fn main() {
     while tally.total().expect("tally") < 2 {
         sleep(10ms);
     }
-    sleep(200ms);
-    // `second` waits along with the delay of `first`.
+    // `second` waits along with the delay of `first`, or will once the fault is
+    // handled: until then the restart that takes it holds the stop.
     stop(pool.second);
-    println(f"{pool.second.read():?}");
+    while restarts(pool.second.read()) {
+        sleep(10ms);
+    }
+    println(f"{pool.second.read():?} after {tally.total().expect("tally")} starts");
     restarted(pool.first);
     println(f"{pool.second.read():?}");
     stop(pool);

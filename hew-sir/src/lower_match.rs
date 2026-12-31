@@ -855,9 +855,16 @@ impl Builder<'_, '_> {
                 HirMatchArmPredicate::Regex {
                     literal_id,
                     group_indices,
-                    ..
+                    pattern,
                 } => {
-                    self.probe_regex_arm(plan, arm, *literal_id, group_indices, fields, failures)?;
+                    let slot = self
+                        .service
+                        .module
+                        .regex_slot(*literal_id, pattern)
+                        .ok_or_else(|| {
+                            SirLoweringError::from("missing regex pattern slot".to_owned())
+                        })?;
+                    self.probe_regex_arm(plan, arm, slot, group_indices, fields, failures)?;
                 }
                 _ => {}
             },

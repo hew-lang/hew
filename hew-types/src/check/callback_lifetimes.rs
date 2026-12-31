@@ -19,6 +19,12 @@ pub(super) struct CallbackLifetimes {
     pub(super) iterator_members: HashMap<DefId, IteratorMember>,
 }
 
+impl CallbackLifetimes {
+    pub(in crate::check) fn take_body_rows(&mut self) -> impl Fn(&mut Self) + use<> {
+        take_body_rows!(self; iterator_members, iterator_uses, formal_uses, formal_destinations, argument_contexts)
+    }
+}
+
 /// What a shipped `std.iter` declaration does with the iterator it consumes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum IteratorMember {

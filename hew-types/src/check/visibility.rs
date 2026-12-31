@@ -5,7 +5,8 @@ use super::scope::Binding;
 use super::types::SpanKey;
 use super::Checker;
 use crate::def_table::DeclarationOccurrence;
-use crate::{DefId, TypeError};
+use crate::error::TypeErrorKind;
+use crate::{DefId, DefTable, ModuleId, Ty, TypeError};
 
 #[derive(Clone, Copy)]
 pub(super) enum BareUse {
@@ -13,7 +14,206 @@ pub(super) enum BareUse {
     Value,
 }
 
+impl super::scope::Scopes {
+    /// An extension enters lookup through the receiver's package, the
+    /// caller's package or a direct import of the providing module. Ordinary
+    /// public, package and private access checks still apply afterwards.
+    pub(super) fn missing_method_import(
+        &self,
+        defs: &DefTable,
+        caller: ModuleId,
+        origin: &super::types::ImplMethodProvenance,
+    ) -> Option<ModuleId> {
+        let provider = defs.impl_provider(origin.declaration)?;
+        let receiver = origin.receiver.and_then(|id| defs.module(id));
+        (!self.extension_visible(defs, caller, receiver, provider))
+            .then(|| self.namespace_of(provider))
+    }
+
+    pub(super) fn extension_visible(
+        &self,
+        defs: &DefTable,
+        caller: ModuleId,
+        receiver: Option<ModuleId>,
+        provider: ModuleId,
+    ) -> bool {
+        let owns_type = receiver.map_or_else(
+            || defs.is_standard_library(provider),
+            |owner| defs.same_package(owner, provider),
+        );
+        let namespace = self.namespace_of(provider);
+        owns_type
+            || defs.same_package(caller, provider)
+            || self
+                .imported_modules
+                .contains(&(self.namespace_of(caller), namespace))
+    }
+}
+
+/// Keep the failed lookup with its library diagnostic. Only the importing
+/// program knows which other packages could supply a missing method.
+#[derive(Debug, Clone)]
+pub(super) struct MethodMiss {
+    caller: ModuleId,
+    pub(super) receiver: Ty,
+    name: String,
+    span: Span,
+}
+
 impl Checker {
+    pub(super) fn warn_shadowing_extensions(&mut self) {
+        let mut findings = Vec::new();
+        for sig in self.fn_sigs.local().values() {
+            let Some(method) = sig.impl_method.as_ref().filter(|m| m.is_inherent) else {
+                continue;
+            };
+            let Some(provider) = self.defs.impl_provider(method.declaration) else {
+                continue;
+            };
+            let receiver = method.receiver.and_then(|id| self.defs.module(id));
+            let owns = |file| {
+                receiver.map_or_else(
+                    || self.defs.is_standard_library(file),
+                    |owner| self.defs.same_package(file, owner),
+                )
+            };
+            if owns(provider) {
+                continue;
+            }
+            let Some(receiver_ty) = self
+                .impl_method_binders
+                .get(&method.declaration)
+                .map(|binders| &binders.receiver)
+            else {
+                continue;
+            };
+            let Some((head, instance)) = self.dispatch_receiver(receiver_ty) else {
+                continue;
+            };
+            let name = hew_parser::ast::Symbol::intern(&method.name);
+            if self
+                .dispatch
+                .candidates(head, instance.as_ref(), name)
+                .any(|(owner, id)| {
+                    matches!(owner, super::dispatch_table::MethodOwner::Trait(_))
+                        && self.defs.impl_provider(id).is_some_and(owns)
+                })
+            {
+                findings.push((
+                    self.defs.module_path(provider).to_owned(),
+                    method.span.clone(),
+                    method.name.clone(),
+                    self.defs.root_module() == Some(provider),
+                ));
+            }
+        }
+        findings.sort_by_key(|(file, span, _, _)| (file.clone(), span.start));
+        for (file, span, name, root) in findings {
+            self.emit_main_pass_lint(super::LintId::ExtensionShadowsTraitMethod, &span, (!root).then_some(file.as_str()),
+                format!("extension `{name}` hides a trait method. Calls in the type's package keep using their own method"),
+                "choose a different name for the extension".into());
+        }
+    }
+
+    pub(super) fn suggest_client_extensions(&mut self) {
+        for miss in std::mem::take(&mut self.library_misses) {
+            let Some((head, instance)) = self.dispatch_receiver(&miss.receiver) else {
+                continue;
+            };
+            let Some(id) = self.dispatch.inherent_method(
+                head,
+                instance.as_ref(),
+                hew_parser::ast::Symbol::intern(&miss.name),
+            ) else {
+                continue;
+            };
+            let Some(origin) = self
+                .fn_sigs
+                .get(&id)
+                .and_then(|sig| sig.impl_method.as_ref())
+            else {
+                continue;
+            };
+            let Some(provider) = self
+                .scopes
+                .missing_method_import(&self.defs, miss.caller, origin)
+            else {
+                continue;
+            };
+            let source = self.defs.module_path(miss.caller);
+            let path = self.defs.module_path(provider);
+            if let Some(error) = self.errors.iter_mut().find(|error| {
+                error.source_module.as_deref() == Some(source)
+                    && error.span.start <= miss.span.end
+                    && miss.span.start <= error.span.end
+            }) {
+                error.kind = TypeErrorKind::UndefinedMethod;
+                error.message = format!(
+                    "method `{}` on `{}` requires an import of `{path}`",
+                    miss.name,
+                    miss.receiver.user_facing()
+                );
+                error.suggestions = vec![format!("add `import {path};` to this module")];
+            }
+        }
+    }
+
+    pub(super) fn missing_method_import(&self, method: DefId) -> Option<ModuleId> {
+        let origin = self.fn_sigs.get(&method)?.impl_method.as_ref()?;
+        self.scopes
+            .missing_method_import(&self.defs, self.current_declaration_module()?, origin)
+    }
+
+    pub(super) fn method_in_scope(&self, signature: &super::FnSig) -> bool {
+        signature
+            .impl_method
+            .as_ref()
+            .is_none_or(|origin| self.missing_method_import(origin.declaration).is_none())
+    }
+
+    pub(super) fn hidden_method_provider(&self, receiver: &Ty, method: &str) -> Option<ModuleId> {
+        let (head, instance) = self.dispatch_receiver(receiver)?;
+        let id = self.dispatch.inherent_method(
+            head,
+            instance.as_ref(),
+            hew_parser::ast::Symbol::intern(method),
+        )?;
+        self.missing_method_import(id)
+    }
+
+    pub(super) fn report_hidden_method(
+        &mut self,
+        receiver: &Ty,
+        method: &str,
+        span: &Span,
+    ) -> bool {
+        let Some(provider) = self.hidden_method_provider(receiver, method) else {
+            if let Some(caller) = self
+                .current_declaration_module()
+                .filter(|&id| self.defs.is_standard_library(id))
+            {
+                self.library_misses.push(MethodMiss {
+                    caller,
+                    receiver: receiver.clone(),
+                    name: method.to_owned(),
+                    span: span.clone(),
+                });
+            }
+            return false;
+        };
+        let path = self.defs.module_path(provider);
+        self.report_error_with_suggestions(
+            TypeErrorKind::UndefinedMethod,
+            span,
+            format!(
+                "method `{method}` on `{}` requires an import of `{path}`",
+                receiver.user_facing()
+            ),
+            vec![format!("add `import {path};` to this module")],
+        );
+        true
+    }
+
     /// A file import (including a test's implicit companion) publishes bare
     /// names. On a miss, suggest adding `pub` only when it would expose one
     /// unambiguous declaration from this package.

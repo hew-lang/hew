@@ -1273,8 +1273,8 @@ fn checker_output_contract_intersects_assignment_target_side_tables() {
     );
 
     let mut expr_types = HashMap::new();
-    let mut type_defs = HashMap::new();
-    let mut fn_sigs = HashMap::new();
+    let mut type_defs = crate::LayeredMap::new();
+    let mut fn_sigs = crate::LayeredMap::new();
     let mut call_type_args = HashMap::new();
     let mut record_init_type_args = HashMap::new();
     checker.validate_checker_output_contract(
@@ -1364,7 +1364,7 @@ fn checker_output_contract_retains_valid_method_call_metadata() {
     expr_types.insert(span.clone(), Ty::I64);
     // type_defs must include "Foo" so validate_method_call_receiver_kinds_output_contract
     // retains the NamedTypeInstance entry after validate_method_call_output_contract passes it.
-    let mut type_defs = HashMap::from([(
+    let mut type_defs = crate::LayeredMap::from([(
         foo,
         TypeDef {
             kind: TypeDefKind::Struct,
@@ -1380,7 +1380,7 @@ fn checker_output_contract_retains_valid_method_call_metadata() {
             is_indirect: false,
         },
     )]);
-    let mut fn_sigs = HashMap::new();
+    let mut fn_sigs = crate::LayeredMap::new();
     let mut call_type_args = HashMap::new();
     let mut record_init_type_args = HashMap::new();
     checker.validate_checker_output_contract(
@@ -1441,8 +1441,8 @@ fn checker_output_contract_prunes_orphaned_method_call_metadata() {
 
     // expr_types is empty — no span survives.
     let mut expr_types = HashMap::new();
-    let mut type_defs = HashMap::new();
-    let mut fn_sigs = HashMap::new();
+    let mut type_defs = crate::LayeredMap::new();
+    let mut fn_sigs = crate::LayeredMap::new();
     let mut call_type_args = HashMap::new();
     let mut record_init_type_args = HashMap::new();
     checker.validate_checker_output_contract(
@@ -1515,7 +1515,7 @@ fn checker_output_contract_prunes_method_call_metadata_for_leaked_inference_var_
 
     // type_defs must include "Good" so validate_method_call_receiver_kinds_output_contract
     // retains the NamedTypeInstance entry for the good span after the span-based pruner passes it.
-    let mut type_defs = HashMap::from([(
+    let mut type_defs = crate::LayeredMap::from([(
         good,
         TypeDef {
             kind: TypeDefKind::Struct,
@@ -1531,7 +1531,7 @@ fn checker_output_contract_prunes_method_call_metadata_for_leaked_inference_var_
             is_indirect: false,
         },
     )]);
-    let mut fn_sigs = HashMap::new();
+    let mut fn_sigs = crate::LayeredMap::new();
     let mut call_type_args = HashMap::new();
     let mut record_init_type_args = HashMap::new();
     checker.validate_checker_output_contract(

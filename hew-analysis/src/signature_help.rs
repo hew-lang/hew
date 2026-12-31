@@ -630,14 +630,14 @@ mod tests {
         let fn_sig_parts = hew_types::check::FnSigFixture::new(fn_sigs).into_parts();
         TypeCheckOutput {
             expr_types: HashMap::new(),
-            resolved_expr_types: HashMap::new(),
-            resolved_binding_types: HashMap::new(),
+            resolved_expr_types: hew_types::LayeredMap::new(),
+            resolved_binding_types: hew_types::LayeredMap::new(),
             is_type_patterns: HashMap::new(),
             assign_target_kinds: HashMap::new(),
             assign_target_shapes: HashMap::new(),
             errors: vec![],
             warnings: vec![],
-            type_defs: HashMap::new(),
+            type_defs: hew_types::LayeredMap::new(),
             fn_sigs: fn_sig_parts.0,
             defs: fn_sig_parts.1,
             root_value_bindings: HashSet::new(),
@@ -706,7 +706,7 @@ mod tests {
         expr_types: HashMap<hew_types::check::SpanKey, Ty>,
     ) -> TypeCheckOutput {
         let mut tc = make_tc_with_fn_sigs(fn_sigs);
-        tc.type_defs = type_defs;
+        tc.type_defs = type_defs.into();
         tc.expr_types = expr_types;
         tc
     }
@@ -813,7 +813,8 @@ mod tests {
         let mut tc = make_tc_with_fn("read", vec!["path"], vec![Ty::String], Ty::Unit);
         let offset = source.find("timeout").unwrap();
         assert!(named_argument_completions(source, &tc, offset).is_empty());
-        tc.fn_sigs.values_mut().next().unwrap().io_timeout = true;
+        let id = *tc.fn_sigs.keys().next().unwrap();
+        tc.fn_sigs.get_mut(&id).unwrap().io_timeout = true;
         let items = named_argument_completions(source, &tc, offset);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].insert_text.as_deref(), Some("timeout: "));

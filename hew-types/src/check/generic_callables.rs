@@ -172,7 +172,9 @@ impl Checker {
                 );
             }
         }
-        for requirement in self.generic_requirements.values().flatten() {
+        let mut requirements: Vec<_> = self.generic_requirements.iter().collect();
+        requirements.sort_unstable_by_key(|(body, _)| **body);
+        for requirement in requirements.into_iter().flat_map(|(_, rows)| rows) {
             let predicate = match requirement.kind {
                 super::types::GenericRequirementKind::Eq => crate::Predicate::Eq,
                 super::types::GenericRequirementKind::CaptureSnapshot { .. } => {

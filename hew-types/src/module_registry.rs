@@ -699,21 +699,14 @@ impl std::fmt::Display for ModuleError {
 }
 
 impl ModuleRegistry {
-    /// A batch may seed only a fresh, unconfigured registry. A prior program's
-    /// path-only parse cache is not authority for a new immutable source set.
-    pub(crate) fn dependency_analysis_context(&self) -> Option<Vec<PathBuf>> {
-        let empty = |state: &ProgramModuleState| {
-            state.modules.is_empty()
-                && state.handle_types.is_empty()
-                && state.drop_types.is_empty()
-                && state.drop_funcs.is_empty()
-        };
-        (self.cache.modules.is_empty()
-            && self.source_owners.is_empty()
-            && empty(&self.configured)
-            && empty(&self.active))
-        .then(|| self.search_paths.clone())
+    pub(crate) fn attach_inputs(&mut self, provider: Arc<dyn crate::compile_time::InputProvider>) {
+        self.input_provider = Some(provider);
     }
+
+    pub(crate) fn detach_inputs(&mut self) {
+        self.input_provider = None;
+    }
+
     fn module_info_declares_nominal(info: &ModuleInfo, leaf: &str) -> bool {
         info.source_items.iter().any(|(item, _)| match item {
             Item::TypeDecl(decl) => decl.name == Ident::new(leaf),

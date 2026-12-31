@@ -1644,6 +1644,7 @@ pub(super) mod tests {
         else {
             panic!("expected a function item")
         };
+        let function = std::sync::Arc::make_mut(function);
         function.body.span = span.clone();
         if let Some(tail) = function.body.tail.as_mut() {
             tail.node = function.body.node;

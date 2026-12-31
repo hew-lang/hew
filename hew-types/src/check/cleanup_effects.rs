@@ -16,7 +16,7 @@ enum PatternDiscardSink<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CleanupValue {
-    ty: Ty,
+    pub(super) ty: Ty,
     absent: Vec<Vec<String>>,
     /// A borrowed parameter owns only the places it has replaced.
     owned: Option<Vec<Vec<String>>>,
@@ -29,7 +29,7 @@ pub struct CleanupValue {
 pub struct CleanupEffect {
     pub owner: EffectBody,
     pub(super) site: Option<SpanKey>,
-    value: CleanupValue,
+    pub(super) value: CleanupValue,
     pub witness: String,
     pub captured: bool,
 }

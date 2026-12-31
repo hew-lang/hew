@@ -637,7 +637,7 @@ fn main() -> i64 {
                 HirItem::Function(function)
                     if invalid.defs.path(function.declaration) == "main" =>
                 {
-                    Some(function)
+                    Some(std::sync::Arc::make_mut(function))
                 }
                 _ => None,
             })

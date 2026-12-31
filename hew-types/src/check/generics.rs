@@ -1211,6 +1211,7 @@ impl Checker {
             } => self.lookup_named_method_sig(crate::TypeHead::Nominal(*head), args, method),
             _ => {
                 shared_lookup_method_sig(&self.defs, &self.type_defs, self.sigs(), receiver, method)
+                    .filter(|sig| self.method_in_scope(sig))
             }
         }
     }

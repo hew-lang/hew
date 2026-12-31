@@ -116,7 +116,9 @@ impl LowerCtx<'_> {
                 self.lower_type(&decl.ty)
             };
             ConstEntry {
-                id: self.ids.item(),
+                id: self
+                    .library_item_id(declaration)
+                    .unwrap_or_else(|| self.ids.item()),
                 ty,
             }
         };
@@ -134,6 +136,19 @@ impl LowerCtx<'_> {
         span: std::ops::Range<usize>,
     ) -> Option<crate::node::HirConst> {
         let declaration = self.source_declaration(&span, hew_types::DeclarationKind::Const, 0)?;
+        self.lower_item(
+            declaration,
+            |items| &items.constants,
+            |ctx| ctx.build_constant(decl, span, declaration),
+        )
+    }
+
+    fn build_constant(
+        &mut self,
+        decl: &ConstDecl,
+        span: Span,
+        declaration: hew_types::DefId,
+    ) -> Option<crate::node::HirConst> {
         let Some(entry) = self.source_const_entries.get(&declaration) else {
             self.diagnostics.push(HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {

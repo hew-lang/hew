@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use crate::diagnostic::{HirDiagnostic, HirDiagnosticKind};
 use crate::ids::{BindingId, HirNodeId, ItemId, ResolvedRef, ScopeId, SiteId};
@@ -94,6 +95,46 @@ pub struct HirScopeExtent {
     pub file: Option<u32>,
 }
 
+/// A proof belongs to the exact immutable function that was lowered. A
+/// host editing a function with `Arc::make_mut` gets a new allocation and
+/// the ordinary verification walk. No module or program is retained here.
+#[derive(Clone)]
+pub(crate) struct SharedFunction {
+    pub(crate) function: Arc<crate::HirFn>,
+    proof: Arc<OnceLock<Verifier>>,
+}
+
+impl SharedFunction {
+    pub(crate) fn new(function: crate::HirFn) -> Self {
+        Self {
+            function: Arc::new(function),
+            proof: Arc::default(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct FunctionProofs(HashMap<ItemId, SharedFunction>);
+
+impl FunctionProofs {
+    pub(crate) fn register(&mut self, entry: SharedFunction) {
+        self.0.insert(entry.function.id, entry);
+    }
+}
+
+// Memoization is not part of the HIR value.
+impl PartialEq for FunctionProofs {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for FunctionProofs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FunctionProofs").finish_non_exhaustive()
+    }
+}
+
 /// Analyze structural contracts and collect source attribution together.
 #[must_use]
 pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
@@ -131,6 +172,7 @@ struct Verifier {
     origins: std::sync::Arc<hew_types::check::SourceSpanOrigins>,
     nodes: HashSet<HirNodeId>,
     diagnostics: Vec<HirDiagnostic>,
+    extent_parts: Option<HashMap<ScopeId, Vec<Range<usize>>>>,
     current_source_module: Option<String>,
     current_source_file: Option<u32>,
     site_spans: HashMap<SiteId, HirSiteSource>,
@@ -143,6 +185,67 @@ struct Verifier {
 }
 
 impl Verifier {
+    fn checked_function(&mut self, module: &HirModule, func: &Arc<crate::HirFn>) {
+        let Some(shared) = module
+            .function_proofs
+            .0
+            .get(&func.id)
+            .filter(|shared| Arc::ptr_eq(func, &shared.function))
+        else {
+            return self.function(func);
+        };
+        let proof = shared.proof.get_or_init(|| {
+            // Record raw extents. Origin projection and attribution are
+            // properties of the receiving module, including macro edits.
+            let mut local = Self {
+                extent_parts: Some(HashMap::new()),
+                ..Self::default()
+            };
+            local.function(func);
+            local
+        });
+        // Preserve global uniqueness diagnostics and pattern-table edits.
+        if !proof.diagnostics.is_empty()
+            || !self.nodes.is_disjoint(&proof.nodes)
+            || proof
+                .bindings
+                .keys()
+                .any(|id| self.bindings.contains_key(id))
+            || proof.site_spans.keys().any(|id| {
+                self.site_spans.contains_key(id)
+                    || self.pattern_scopes.continuations.contains_key(id)
+                    || self.pattern_scopes.fallthroughs.contains_key(id)
+            })
+        {
+            return self.function(func);
+        }
+        self.nodes.extend(&proof.nodes);
+        self.bindings.extend(&proof.bindings);
+        self.site_parents.extend(&proof.site_parents);
+        self.return_sites.extend(&proof.return_sites);
+        self.scope_exit_sites.extend(&proof.scope_exit_sites);
+        for (&id, site) in &proof.site_spans {
+            let mut source = site.clone();
+            source.source_module.clone_from(&self.current_source_module);
+            source.file = self.current_source_file;
+            if let Some(mapped) = self.origins.source_span(&source.span) {
+                source.span = mapped.clone();
+            }
+            self.site_spans.insert(id, source);
+        }
+        for (&id, scope) in &proof.scope_extents {
+            let mut extent = scope.clone();
+            extent.source_module.clone_from(&self.current_source_module);
+            extent.file = self.current_source_file;
+            self.scope_extents.entry(id).or_insert(extent);
+        }
+        if let Some(scopes) = &proof.extent_parts {
+            for (&id, parts) in scopes {
+                self.project_extent(id, parts.iter());
+            }
+        }
+    }
+
     fn function(&mut self, func: &crate::node::HirFn) {
         if func.failure_domain != hew_types::CallableFailureDomain::HewFault {
             self.diagnostics.push(self.diagnostic(
@@ -234,7 +337,7 @@ impl Verifier {
         for item in &module.items {
             self.enter_item(module, item);
             match item {
-                HirItem::Function(func) => self.function(func),
+                HirItem::Function(func) => self.checked_function(module, func),
                 HirItem::TypeDecl(decl) => {
                     // Type declarations contribute only their HirNodeId
                     // uniqueness to the verifier — they carry no bindings,
@@ -425,6 +528,10 @@ impl Verifier {
         scope: ScopeId,
         spans: impl Iterator<Item = &'a Range<usize>>,
     ) {
+        if let Some(parts) = &mut self.extent_parts {
+            parts.insert(scope, spans.cloned().collect());
+            return;
+        }
         let parts = spans.map(|span| self.origins.source_span(span).unwrap_or(span).clone());
         if let Some(extent) = parts.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end)) {
             self.scope_extents
@@ -1573,35 +1680,39 @@ mod tests {
     }
 
     fn function_with_tail(ids: &mut IdGen, name: &str, tail: HirExpr) -> HirItem {
-        HirItem::Function(HirFn {
-            failure_domain: hew_types::CallableFailureDomain::HewFault,
-            id: ids.item(),
-            node: ids.node(),
-            declaration: hew_types::DefId::for_test(name),
-            name: name.to_string(),
-            type_params: Vec::new(),
-            params: Vec::new(),
-            return_ty: ResolvedTy::Unit,
-            body: HirBlock {
+        HirItem::Function(
+            HirFn {
+                failure_domain: hew_types::CallableFailureDomain::HewFault,
+                id: ids.item(),
                 node: ids.node(),
-                scope: ids.scope(),
-                statements: Vec::new(),
-                tail: Some(Box::new(tail)),
-                ty: ResolvedTy::Unit,
+                declaration: hew_types::DefId::for_test(name),
+                name: name.to_string(),
+                type_params: Vec::new(),
+                params: Vec::new(),
+                return_ty: ResolvedTy::Unit,
+                body: HirBlock {
+                    node: ids.node(),
+                    scope: ids.scope(),
+                    statements: Vec::new(),
+                    tail: Some(Box::new(tail)),
+                    ty: ResolvedTy::Unit,
+                    span: 0..0,
+                    exit: None,
+                    continues: false,
+                },
                 span: 0..0,
-                exit: None,
-                continues: false,
-            },
-            span: 0..0,
-            is_generator: false,
-            intrinsic_id: None,
-            var_self_receiver: None,
-            terminal_receiver: None,
-        })
+                is_generator: false,
+                intrinsic_id: None,
+                var_self_receiver: None,
+                terminal_receiver: None,
+            }
+            .into(),
+        )
     }
 
     fn module(items: Vec<HirItem>) -> HirModule {
         HirModule {
+            function_proofs: crate::verify::FunctionProofs::default(),
             first_synthetic_binding: crate::BindingId(0),
             session_entry: None,
             source_origins: Arc::default(),

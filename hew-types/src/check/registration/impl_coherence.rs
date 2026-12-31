@@ -17,6 +17,7 @@ impl Checker {
         let sources: Vec<_> = self
             .defs
             .modules()
+            .filter(|(id, _)| !self.library_lowering.contains_key(id))
             .filter_map(|(module, _)| {
                 self.defs
                     .module_source(module)
@@ -207,6 +208,15 @@ impl Checker {
         self.errors.push(error);
         self.rejected_impl_declarations.insert(declaration);
         false
+    }
+
+    // A package owns its additions. Distinct packages may supply the
+    // same name, so only a lookup at the use site can find an ambiguity.
+    fn same_impl_package(&self, left: &TraitImplArgs, right: &TraitImplArgs) -> bool {
+        match (left.provider, right.provider) {
+            (Some(a), Some(b)) => self.defs.same_package(a, b),
+            _ => true,
+        }
     }
 
     fn duplicate_impl_error(
@@ -435,7 +445,7 @@ impl Checker {
                 *trait_id == owner && (owner.is_some() || receiver == &key.0)
             })
             .flat_map(|(_, rows)| rows)
-            .find(|row| {
+            .filter(|row| {
                 row.origin == origin
                     && (if owner.is_some() {
                         head.overlaps(&row.head)
@@ -443,8 +453,11 @@ impl Checker {
                         head.same_head(&row.head)
                     })
                     && (owner.is_some()
-                        || methods.keys().any(|name| row.methods.contains_key(name)))
+                        || (methods.keys().any(|name| row.methods.contains_key(name))
+                            && self.same_impl_package(&head, &row.head)))
             })
+            // Several can overlap. Name the first one declared.
+            .min_by_key(|row| row.declaration)
             .cloned();
         if let Some(previous) = previous {
             let error = self.duplicate_impl_error(id, span, &head, owner, previous);

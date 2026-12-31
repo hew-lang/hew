@@ -26,6 +26,8 @@ pub mod extern_table;
 pub mod ffi_contracts;
 pub mod jit_symbols;
 pub mod lang_items;
+mod layered;
+pub use layered::LayeredMap;
 pub mod lowering_facts;
 pub mod mangle;
 pub mod method_resolution;

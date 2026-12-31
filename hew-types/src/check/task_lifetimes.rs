@@ -46,6 +46,18 @@ pub(super) struct TaskLifetimes {
 }
 
 impl TaskLifetimes {
+    pub(super) fn resolve_library_types(&mut self, close: impl Fn(&mut crate::Ty)) {
+        for escape in &mut self.escapes {
+            escape.binding_type.iter_mut().for_each(&close);
+        }
+    }
+
+    pub(in crate::check) fn take_body_rows(&mut self) -> impl Fn(&mut Self) + use<> {
+        take_body_rows!(self; producers, scope_results, discarded_values, escapes)
+    }
+}
+
+impl TaskLifetimes {
     pub(super) fn checked_results(&self) -> HashSet<SpanKey> {
         self.producers.keys().cloned().collect()
     }
@@ -744,7 +756,8 @@ impl Checker {
         }
         let actuals = environments.intern(Actuals::new(), HashMap::new(), None);
         let mut escapes = std::mem::take(&mut self.task_lifetimes.escapes);
-        // A checkpoint's dependencies settled their own escapes without an
+        let recorded_escapes = escapes.len();
+        // Library bodies settled their own escapes without an
         // error. Unless a root callable reaches a dependency formal, a root
         // escape is the only one whose origins can differ.
         let memo = self.finalization_memo.shared();
@@ -753,13 +766,10 @@ impl Checker {
             .filter(|memo| memo.effects.flows_hold_for(flows))
         {
             escapes.drain(..memo.task_escapes);
-            self.finalization_memo
-                .reused(|reused| reused.task_lifetimes += 1);
             self.task_lifetimes
                 .scope_results
                 .extend(memo.task_scope_results.iter().cloned());
         }
-        let recorded_escapes = escapes.len();
         if !self.task_lifetimes.producers.is_empty() {
             // Settle every root before emitting diagnostics. A later root may
             // contribute another incoming edge to a shared recursive context.

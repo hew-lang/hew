@@ -228,6 +228,36 @@ pub struct ModuleGraph {
 
 // ── FileSpanIndices ──────────────────────────────────────────────────
 
+/// The ordered source paths of one library snapshot. Reserving an index
+/// makes no module visible. Only an admitted source fills its slot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryFiles(std::sync::Arc<[PathBuf]>);
+
+impl FromIterator<PathBuf> for LibraryFiles {
+    fn from_iter<T: IntoIterator<Item = PathBuf>>(files: T) -> Self {
+        let mut paths: Vec<_> = files.into_iter().collect();
+        paths.sort_unstable();
+        paths.dedup();
+        Self(paths.into())
+    }
+}
+
+impl LibraryFiles {
+    /// Zero-based slot for this exact source, including directory peers.
+    #[must_use]
+    pub fn slot(&self, path: &Path) -> Option<usize> {
+        self.0
+            .binary_search_by(|entry| entry.as_path().cmp(path))
+            .ok()
+    }
+
+    /// Number of positions reserved before program sources.
+    #[must_use]
+    pub fn reserved(&self) -> usize {
+        self.0.len()
+    }
+}
+
 /// One span-key discriminator per SOURCE FILE in a module graph.
 ///
 /// The checker keys every recorded fact by `(byte range, index)`. A byte range
@@ -244,11 +274,12 @@ pub struct ModuleGraph {
 /// bites depends only on byte offsets, so renaming a field appeared to "fix" it.
 ///
 /// Every consumer that stamps or reads a span key must derive its index from
-/// this one allocation. Numbering is 1-based over the non-root modules in
-/// topological order, with a module occupying as many consecutive indices as it
-/// has source files; the root compilation unit keeps index 0.
+/// this one allocation. Index zero belongs to the root. The library
+/// reserves one-based positions in source order. Other sources follow in
+/// topological order, including a distinct index for each directory peer.
 #[derive(Debug, Clone, Default)]
 pub struct FileSpanIndices {
+    reserved: u32,
     module_base: HashMap<ModulePath, u32>,
     item_index: HashMap<ModulePath, Vec<u32>>,
     by_path: HashMap<PathBuf, u32>,
@@ -296,6 +327,20 @@ impl FileSpanIndices {
         self.module_name.get(&index).map(String::as_str)
     }
 
+    /// A receiver module loaded from embedded source has the same
+    /// reserved file number as a later explicit import of that source.
+    pub fn use_embedded_slot(&mut self, name: &str, slot: usize) {
+        let Some(index) = u32::try_from(slot).ok().filter(|&n| n < self.reserved) else {
+            return;
+        };
+        let index = index + 1;
+        let module = ModulePath::new(name.split('.'));
+        self.module_base.entry(module).or_insert(index);
+        self.module_name
+            .entry(index)
+            .or_insert_with(|| name.to_owned());
+    }
+
     /// Return the file index allocated for `dotted_module`, assigning a
     /// distinct non-root index when the source is compiler-embedded and has no
     /// entry in the parsed module graph.
@@ -317,7 +362,8 @@ impl FileSpanIndices {
             .chain(self.module_name.keys().copied())
             .chain(self.paths.keys().copied())
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(self.reserved);
         let index = max_used.checked_add(1).expect("file span index overflow");
         self.module_base.insert(module_id, index);
         self.module_name.insert(index, dotted_module.to_string());
@@ -349,8 +395,21 @@ impl ModuleGraph {
     /// See [`FileSpanIndices`] for why the unit is a file and not a module.
     #[must_use]
     pub fn file_span_indices(&self) -> FileSpanIndices {
-        let mut indices = FileSpanIndices::default();
-        let mut next: u32 = 0;
+        self.file_span_indices_with_library(&LibraryFiles::default())
+    }
+
+    /// Allocate files against the same library positions as the checker.
+    /// A second route to a file keeps a separate per-item attribution.
+    ///
+    /// # Panics
+    /// Panics if a compilation needs more than `u32::MAX` file indices.
+    #[must_use]
+    pub fn file_span_indices_with_library(&self, library: &LibraryFiles) -> FileSpanIndices {
+        let mut next = u32::try_from(library.reserved()).expect("file span index overflow");
+        let mut indices = FileSpanIndices {
+            reserved: next,
+            ..FileSpanIndices::default()
+        };
         for module_id in &self.topo_order {
             if *module_id == self.root {
                 continue;
@@ -369,20 +428,28 @@ impl ModuleGraph {
                     files.push(path.clone());
                 }
             }
-            let base = next + 1;
-            // A module with no recorded source paths still owns exactly one
-            // index, so the numbering is independent of path bookkeeping.
-            let file_count = files.len().max(1);
-            for (offset, path) in files.iter().enumerate() {
-                let idx = base + u32::try_from(offset).unwrap_or(0);
+            let mut allocate = || {
+                next = next.checked_add(1).expect("file span index overflow");
+                next
+            };
+            let mut slots = Vec::with_capacity(files.len());
+            for path in &files {
+                let idx = library
+                    .slot(path)
+                    .filter(|_| !indices.by_path.contains_key(path))
+                    .and_then(|slot| u32::try_from(slot + 1).ok())
+                    .unwrap_or_else(&mut allocate);
+                slots.push(idx);
                 indices.by_path.entry(path.clone()).or_insert(idx);
                 indices.paths.insert(idx, path.clone());
-            }
-            for offset in 0..file_count {
-                let idx = base + u32::try_from(offset).unwrap_or(0);
                 indices.module_name.insert(idx, dotted.clone());
             }
-            next += u32::try_from(file_count).unwrap_or(1);
+            // A sourceless module still owns a distinct index.
+            let base = slots.first().copied().unwrap_or_else(|| {
+                let index = allocate();
+                indices.module_name.insert(index, dotted.clone());
+                index
+            });
             indices.module_base.insert(module_id.clone(), base);
 
             // Per-item indices. An item with no recorded source (or one naming
@@ -397,7 +464,7 @@ impl ModuleGraph {
                             files
                                 .iter()
                                 .position(|candidate| candidate == path)
-                                .map(|offset| base + u32::try_from(offset).unwrap_or(0))
+                                .map(|offset| slots[offset])
                         })
                         .unwrap_or(base)
                 })

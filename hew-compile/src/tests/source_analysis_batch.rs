@@ -38,7 +38,6 @@ fn repeated_requests_refresh_disk_dependencies_and_retained_sources() {
         changed.stopped.is_some(),
         "updated dependency must reject the integer caller"
     );
-    assert_eq!(batch.dependency_bootstraps(), 2);
     fs::remove_file(&dep).unwrap();
     let deleted = run_source_frontend(source, label, &options);
     assert!(deleted.stopped.is_some());
@@ -156,7 +155,7 @@ fn physical_declarations(output: &hew_types::TypeCheckOutput) -> Vec<String> {
     declarations
 }
 
-fn checked_resolutions(output: &hew_types::TypeCheckOutput) -> Vec<String> {
+pub(super) fn checked_resolutions(output: &hew_types::TypeCheckOutput) -> Vec<String> {
     use hew_types::check::scope::Resolution;
     let mut local_sites = HashMap::new();
     for (span, resolution) in &output.resolutions {
@@ -291,7 +290,7 @@ fn checked_type(output: &hew_types::TypeCheckOutput, ty: &hew_types::Ty) -> Stri
     }
 }
 
-fn finalized_facts(output: &hew_types::TypeCheckOutput) -> Vec<String> {
+pub(super) fn finalized_facts(output: &hew_types::TypeCheckOutput) -> Vec<String> {
     let mut facts = output
         .expr_types
         .iter()
@@ -384,7 +383,7 @@ fn assert_equivalent(
 }
 
 #[test]
-fn invalid_dependencies_bootstrap_once_and_keep_complete_diagnostics() {
+fn invalid_dependencies_keep_complete_diagnostics() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("greeting.hew"),
@@ -393,9 +392,6 @@ fn invalid_dependencies_bootstrap_once_and_keep_complete_diagnostics() {
     .unwrap();
     let options = test_options();
     let mut batch = SourceAnalysisBatch::new(options.clone());
-    // Keep the same dependency traversal order for this exact-snapshot
-    // memoization check. Roots on opposite sides of std's lexical position
-    // can select a different valid non-root order and require another seed.
     for (name, source) in [
         (
             "consumer_integer.hew",
@@ -410,8 +406,6 @@ fn invalid_dependencies_bootstrap_once_and_keep_complete_diagnostics() {
         let state = assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
         assert!(state.stopped.is_some());
     }
-    assert_eq!(batch.dependency_bootstraps(), 1);
-    assert_eq!(batch.reused_roots(), 0);
 }
 
 #[test]
@@ -488,9 +482,6 @@ fn directory_generated_displays_keep_final_file_indices() {
             .diagnostics()
             .is_empty());
     }
-    // User impl declarations deliberately use full checking, not the
-    // independent-function dependency checkpoint.
-    assert_eq!(batch.reused_roots(), 0);
 }
 
 #[test]
@@ -544,9 +535,6 @@ fn cached_directory_defaults_keep_final_file_indices() {
             .diagnostics()
             .is_empty());
     }
-    assert_eq!(batch.dependency_bootstraps(), 1);
-    assert_eq!(batch.dependency_cache_hits(), 1);
-    assert_eq!(batch.reused_roots(), 2);
 }
 
 #[test]
@@ -575,17 +563,10 @@ println(f"{sums[0] + sums[1]}");
         let state = assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
         assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
     }
-    assert_eq!(batch.reused_roots(), 2);
-    assert_eq!(batch.dependency_bootstraps(), 1);
-    assert_eq!(batch.dependency_cache_hits(), 1);
 }
 
-/// The dependencies' finalization runs once for a checkpoint; each root
-/// extends it with its own facts and still matches a complete check,
-/// including roots whose callables reach a dependency's formals or carry
-/// suspension obligations, which finalize their effects in full.
 #[test]
-fn dependency_finalization_runs_once_across_roots() {
+fn callable_and_suspension_facts_match_across_roots() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("util.hew"),
@@ -613,22 +594,6 @@ fn dependency_finalization_runs_once_across_roots() {
         let state = assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
         assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
     }
-    assert_eq!(batch.dependency_bootstraps(), 1);
-    assert_eq!(batch.dependency_finalizations(), 1);
-    assert_eq!(batch.reused_roots(), roots.len());
-    // The closure passed to `apply` carries a suspension obligation of its
-    // own and `run` constructs a dependency obligation in a new context:
-    // both finalize their effects in full. Every root passing an argument
-    // to a dependency's formal also finalizes its task lifetimes in full.
-    assert_eq!(
-        batch.finalization_reuse(),
-        hew_types::check::FinalizationReuse {
-            effects: roots.len() - 2,
-            type_facts: roots.len(),
-            generic_requirements: roots.len(),
-            task_lifetimes: 3,
-        }
-    );
 }
 
 #[test]
@@ -675,9 +640,6 @@ fn nested_collect_defaults_preserve_effects_with_cached_dependencies() {
                 assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
             }
         }
-        assert_eq!(batch.reused_roots(), 2);
-        assert_eq!(batch.dependency_bootstraps(), 1);
-        assert_eq!(batch.dependency_cache_hits(), 1);
     }
 }
 
@@ -741,25 +703,10 @@ fn independent_roots_reuse_dependencies_with_fresh_alias_scopes() {
         let label = dir.path().join(format!("consumer_{index}.hew"));
         assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
     }
-    assert_eq!(
-        batch.reused_roots(),
-        4,
-        "all ordinary mixed-import roots must reuse the checkpoint"
-    );
-    assert_eq!(
-        batch.dependency_bootstraps(),
-        1,
-        "distinct physical consumer names share one dependency bootstrap"
-    );
-    assert_eq!(
-        batch.dependency_cache_hits(),
-        3,
-        "first seed construction is not a cache hit"
-    );
 }
 
 #[test]
-fn dependency_lookup_overlap_and_new_generic_guard_use_full_checker() {
+fn root_names_and_generic_binders_do_not_change_imports() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("greeting.hew"),
@@ -777,7 +724,6 @@ fn dependency_lookup_overlap_and_new_generic_guard_use_full_checker() {
         let label = dir.path().join("consumer.hew");
         assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
     }
-    assert_eq!(batch.reused_roots(), 0);
 }
 
 #[test]
@@ -790,11 +736,6 @@ fn imported_nominal_and_generic_private_signatures_preserve_full_frontend() {
     let source = "import greeting.{ Thing as Data, greet as call }; fn consume(value: Data) -> i32 { call(value) } fn main() {}";
     let state = assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
     assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
-    assert_eq!(
-        batch.reused_roots(),
-        0,
-        "nominal registration order remains on the complete checker"
-    );
 }
 
 #[test]
@@ -846,8 +787,6 @@ fn separate_source_epochs_and_real_roots_never_share_dependency_state() {
         &original_options,
         &mut batch,
     );
-    assert_eq!(batch.reused_roots(), 3);
-    assert_eq!(proposed.reused_roots(), 1);
 }
 #[test]
 fn inferred_import_signatures_keep_checked_constraints_on_full_frontend() {
@@ -877,12 +816,6 @@ fn inferred_import_signatures_keep_checked_constraints_on_full_frontend() {
             let label = dir.path().join(name);
             assert_equivalent(source, label.to_str().unwrap(), &options, &mut batch);
         }
-        assert_eq!(
-            batch.reused_roots(),
-            0,
-            "signature inference must retain full dependency/root registration order"
-        );
-        assert_eq!(batch.dependency_bootstraps(), 0);
     }
 }
 
@@ -919,8 +852,6 @@ fn deferred_closure_and_effect_facts_finalize_independently_for_each_root() {
         assert!(!output.closure_escape_facts.is_empty());
         assert!(!output.suspension_effects.calls.is_empty());
     }
-    assert_eq!(batch.dependency_bootstraps(), 1);
-    assert_eq!(batch.dependency_cache_hits(), 1);
 }
 
 #[test]
@@ -931,10 +862,9 @@ fn macro_definitions_and_invocations_match_fresh_check_in_batch() {
     let options = test_options();
     let mut batch = SourceAnalysisBatch::new(options.clone());
 
-    // Prime the batch with an ordinary root so a dependency checkpoint is live.
+    // Load the library before checking the macro expansions.
     let warmup = assert_equivalent("fn main() {}", label, &options, &mut batch);
     assert!(warmup.stopped.is_none(), "{:?}", warmup.diagnostics);
-    assert_eq!(batch.reused_roots(), 1);
 
     let cases = [
         (
@@ -974,10 +904,6 @@ fn macro_definitions_and_invocations_match_fresh_check_in_batch() {
             "{expected_code}: expected diagnostic code in {codes:?}"
         );
     }
-
-    // Macro roots must bypass checkpoint reuse rather than stripping root
-    // expansion contexts or skipping `validate_macro_templates`.
-    assert_eq!(batch.reused_roots(), 1);
 }
 
 #[test]
@@ -1005,7 +931,6 @@ fn macro_only_selective_import_keeps_qualifier_and_collision_diagnostics() {
         &mut batch,
     );
     assert!(warmup.stopped.is_none(), "{:?}", warmup.diagnostics);
-    assert_eq!(batch.reused_roots(), 1);
 
     let qualified_label = dir.path().join("qualified.hew");
     let qualified = assert_equivalent(
@@ -1115,7 +1040,6 @@ fn rename_in_a_struct_consumer_keeps_fresh_root_identities() {
     options.documents.insert(file.clone(), renamed.clone());
     let mut edited = batch.for_edits(options.documents.clone());
     assert_equivalent(&renamed, label, &options, &mut edited);
-    assert_eq!(edited.dependency_cache_hits(), 1);
 }
 
 #[test]
@@ -1154,8 +1078,6 @@ fn std_body_demand_follows_private_helpers_per_root() {
             );
         }
     }
-    assert_eq!(batch.dependency_bootstraps(), 1);
-    assert_eq!(batch.reused_roots(), 3);
 }
 
 #[test]
@@ -1187,7 +1109,6 @@ fn editing_a_root_changes_demand_without_mutating_the_shared_seed() {
     options.documents.insert(&file, active);
     let mut edited = batch.for_edits(options.documents.clone());
     assert_eq!(check(active, &options, &mut edited), Some(StdBody::Checked));
-    assert_eq!(edited.dependency_cache_hits(), 1);
 
     options.documents.insert(&file, idle);
     let mut reverted = edited.for_edits(options.documents.clone());
@@ -1195,7 +1116,6 @@ fn editing_a_root_changes_demand_without_mutating_the_shared_seed() {
         check(idle, &options, &mut reverted),
         Some(StdBody::Deferred { .. })
     ));
-    assert_eq!(reverted.dependency_cache_hits(), 1);
     // The same bytes in a std editor buffer no longer prove disk provenance.
     let path = options.module_search_paths.as_ref().unwrap()[0].join("std/string.hew");
     options
@@ -1203,5 +1123,4 @@ fn editing_a_root_changes_demand_without_mutating_the_shared_seed() {
         .insert(&path, fs::read_to_string(&path).unwrap());
     let mut opened = batch.for_edits(options.documents.clone());
     assert_eq!(check(idle, &options, &mut opened), None);
-    assert_eq!(opened.dependency_cache_hits(), 0);
 }

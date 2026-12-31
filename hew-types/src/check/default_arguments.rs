@@ -41,10 +41,26 @@ impl Checker {
                     );
                     return None;
                 };
+                let module = self.current_declaration_module()?;
                 let type_args = arguments
                     .iter()
-                    .map(|argument| self.resolve_type_expr(argument))
-                    .collect();
+                    .map(|argument| {
+                        // Nobody wrote these arguments, so they must not
+                        // record a type at the parameter's annotation.
+                        let id =
+                            self.scopes
+                                .source_type_parameter(module, &param.ty.1, *argument)?;
+                        Some(Ty::param(crate::ParamHead::new(id, argument.name)))
+                    })
+                    .collect::<Option<_>>();
+                let Some(type_args) = type_args else {
+                    self.report_error(
+                        TypeErrorKind::CheckerInvariant,
+                        &param.name_span,
+                        "default argument names a type parameter that is not in scope".to_string(),
+                    );
+                    return None;
+                };
                 Some(DefaultArgumentProvider {
                     declaration,
                     type_args,

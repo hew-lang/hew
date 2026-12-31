@@ -219,20 +219,26 @@ where
         file.sync_all()
     })();
     drop(file);
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error);
-    }
+    // The file can hold a secret, so a failure must not leave it behind.
+    remove_on_error(&temp_path, written)?;
 
     before_rename(&temp_path)?;
 
     #[cfg(windows)]
-    replace_file(&temp_path, path, mode.trailing_zeros() >= 6)?;
+    let replaced = replace_file(&temp_path, path, mode.trailing_zeros() >= 6);
     #[cfg(not(windows))]
-    replace_file(&temp_path, path)?;
+    let replaced = replace_file(&temp_path, path);
+    remove_on_error(&temp_path, replaced)?;
     after_replace()?;
     sync_parent_dir(path)?;
     Ok(())
+}
+
+fn remove_on_error(path: &Path, result: io::Result<()>) -> io::Result<()> {
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
 }
 
 #[derive(Debug)]
@@ -837,11 +843,14 @@ fn verbatim_wide(path: &Path) -> io::Result<Vec<u16>> {
 
 #[cfg(windows)]
 pub(crate) use windows_security::open_secret_file as open_secret_file_windows;
+#[cfg(all(test, windows))]
+pub(crate) use windows_security::verify_owner_only_dacl;
 
 #[cfg(windows)]
 mod windows_security {
     use super::{io, verbatim_wide, File, Path};
     use std::ffi::c_void;
+    use std::io::Read as _;
     use std::os::windows::fs::MetadataExt as _;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
     use std::ptr;
@@ -852,9 +861,9 @@ mod windows_security {
     };
     use windows_sys::Win32::Security::{
         EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, IsWellKnownSid,
-        TokenUser, WinCreatorOwnerRightsSid, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY,
-        TOKEN_USER,
+        TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, ACCESS_ALLOWED_ACE, ACL,
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+        SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, GetFileType, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -995,7 +1004,9 @@ mod windows_security {
         Ok(unsafe { File::from_raw_handle(handle) })
     }
 
-    pub(crate) fn open_secret_file(path: &Path, strict_mode: bool) -> io::Result<File> {
+    /// Open a secret file for reading, refusing links and anything else that is
+    /// not a regular file.
+    fn open_regular_file(path: &Path) -> io::Result<File> {
         let path_wide = verbatim_wide(path)?;
         // SAFETY: path is NUL-terminated and stays alive for CreateFileW.
         let handle = unsafe {
@@ -1033,20 +1044,86 @@ mod windows_security {
             ));
         }
 
-        if let Err(reason) = verify_owner_only_dacl(&file) {
-            if strict_mode {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("secret file `{}` {reason}", path.display()),
-                ));
-            }
-            eprintln!("warning: secret file `{}` {reason}", path.display());
-        }
-
         Ok(file)
     }
 
-    fn verify_owner_only_dacl(file: &File) -> io::Result<()> {
+    pub(crate) fn open_secret_file(path: &Path, strict_mode: bool) -> io::Result<File> {
+        let file = open_regular_file(path)?;
+        let Err(reason) = verify_owner_only_dacl(&file) else {
+            return Ok(file);
+        };
+        let error = match restrict_to_current_user(file, path) {
+            Ok(file) => return Ok(file),
+            Err(error) => error,
+        };
+        let problem = format!(
+            "secret file `{}` {reason}, and Hew could not restrict it: {error}",
+            path.display()
+        );
+        if strict_mode {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{problem}; make your account its only reader"),
+            ));
+        }
+        eprintln!("warning: {problem}");
+        open_regular_file(path)
+    }
+
+    /// Replace a secret file that the current user owns, and others may read,
+    /// with a copy that only they can read, and open that. An elevated process
+    /// gives its files to the Administrators group instead of the user.
+    ///
+    /// Windows does not replace a file that is open, so this closes `file`.
+    fn restrict_to_current_user(mut file: File, path: &Path) -> io::Result<File> {
+        let mut owner = ptr::null_mut();
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: `file` holds a live handle and both output pointers are writable.
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &raw mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(
+                i32::try_from(status).unwrap_or(i32::MAX),
+            ));
+        }
+        let _descriptor = Local(descriptor);
+        // SAFETY: the live descriptor holds any owner SID it returned.
+        let trusted = unsafe {
+            CurrentUser::query()?.matches_owner(owner)
+                || !owner.is_null() && IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+        };
+        if !trusted {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "another account owns it",
+            ));
+        }
+        let mut contents = Vec::new();
+        let read = file.read_to_end(&mut contents);
+        drop(file);
+        let copied = read.and_then(|_| super::write_atomic(path, &contents, 0o600));
+        crate::signing::zeroize_bytes(&mut contents);
+        copied?;
+        let restricted = open_regular_file(path)?;
+        verify_owner_only_dacl(&restricted)?;
+        eprintln!(
+            "note: `{}` could be read by other accounts; it is now restricted to yours",
+            path.display()
+        );
+        Ok(restricted)
+    }
+
+    pub(crate) fn verify_owner_only_dacl(file: &File) -> io::Result<()> {
         let user = CurrentUser::query()?;
         let mut owner = ptr::null_mut();
         let mut dacl: *mut ACL = ptr::null_mut();
@@ -1873,6 +1950,71 @@ mod tests {
             generation.file_name().unwrap().to_string_lossy(),
             format!(".package.generation-{:032x}", 8_u128)
         );
+    }
+
+    #[test]
+    fn write_atomic_removes_temp_file_when_it_cannot_replace_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        fs::create_dir_all(target.join("child")).unwrap();
+
+        write_atomic(&target, b"secret", 0o600).unwrap_err();
+
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsString::from("target")]);
+    }
+
+    /// Hew up to 0.15.0-rc5 wrote its secrets with the directory's permissions.
+    #[cfg(windows)]
+    #[test]
+    fn a_secret_file_others_can_read_is_restricted_and_read_in_both_modes() {
+        use std::io::Read as _;
+
+        for strict_mode in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("secret");
+            fs::write(&path, "contents").unwrap();
+            verify_owner_only_dacl(&File::open(&path).unwrap()).unwrap_err();
+
+            let mut text = String::new();
+            open_secret_file_windows(&path, strict_mode)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+
+            assert_eq!(text, "contents");
+            verify_owner_only_dacl(&File::open(&path).unwrap()).unwrap();
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    /// A program that keeps the file open, such as a backup or a scanner,
+    /// stops the replacement but must not make the file read as empty.
+    #[cfg(windows)]
+    #[test]
+    fn a_secret_file_that_cannot_be_replaced_is_still_whole() {
+        use std::io::Read as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret");
+        fs::write(&path, "contents").unwrap();
+        let _held = File::open(&path).unwrap();
+
+        let error = open_secret_file_windows(&path, true).unwrap_err();
+        assert!(
+            error.to_string().contains("could not restrict it"),
+            "{error}"
+        );
+        let mut text = String::new();
+        open_secret_file_windows(&path, false)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "contents");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

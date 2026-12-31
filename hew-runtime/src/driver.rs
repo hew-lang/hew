@@ -13,9 +13,10 @@
 //!
 //! A participant that becomes ready joins the back of one ready list; the list
 //! order is the ticket order. `fifo` always takes the front, `random` takes
-//! `splitmix64(seed) % len` (so a seed names the same schedule on every target). Under a deterministic configuration the clock is
-//! virtual: it starts at 0, advances a millisecond per spent compute budget,
-//! and jumps to the earliest pending timer when nothing is ready. Nothing ready,
+//! `splitmix64(seed) % len`, so a seed names the same schedule on every target.
+//! Under a deterministic configuration the clock is virtual: it starts at 0,
+//! advances a millisecond per spent compute budget, and jumps to the earliest
+//! pending timer when nothing is ready. Nothing ready,
 //! no timer pending and no host operation in flight is a deadlock, reported at once.
 //!
 //! `lag=MS` models a host that is slow to run ready work: at seeded points the
@@ -284,7 +285,6 @@ impl Participant {
     }
 }
 
-/// splitmix64.
 struct SplitMix64(u64);
 
 impl SplitMix64 {

@@ -150,7 +150,8 @@ a default time limit.
   WASI observes program-requested Close directly and in `select`. Data streams
   continue to their source EOF. Termination signals and `HEW_SHUTDOWN_WITHIN` are
   native-only (`termination-signals` above): a wasm32 module receives no SIGTERM
-  or console event, so a program there ends when its work is done or when it calls `shutdown` or `exit`.
+  or console event, so a program there ends when its work is done or
+  when it calls `shutdown` or `exit`.
 - **A closed standard output** ends a native Unix program by SIGPIPE. A wasm32
   module has no such signal: the failed write is dropped and the program
   carries on.

@@ -586,7 +586,7 @@ impl Parker {
     /// before releasing the mutex and notifying, preventing duplicate wakes and
     /// lock-held-across-notify futex bounces.
     fn notify_one_if_parked(&self) -> bool {
-        if !self.parked.load(Ordering::SeqCst) {
+        if !crate::turn_wake_handshake::should_notify_parker(&self.parked) {
             return false;
         }
         let guard = self.mutex.lock_or_recover();
@@ -1952,9 +1952,9 @@ impl ParkedTurns {
         let inbox = std::sync::Arc::clone(&sched.workers[id].inbox);
         let parker = std::ptr::from_ref(&sched.parkers[id]) as usize;
         inbox.open(std::sync::Arc::new(move || {
-            // SAFETY: the inbox notifies only while open, and the worker
-            // closes it before its scheduler, which owns the parker, goes.
-            unsafe { &*(parker as *const Parker) }.notify_one();
+            // SAFETY: the inbox notifies only while open, before the scheduler drops.
+            // `turn_wake_handshake` orders `pending` before `parked`, so no wake is lost.
+            let _ = unsafe { &*(parker as *const Parker) }.notify_one_if_parked();
         }));
         Self {
             turns: std::collections::VecDeque::new(),
@@ -2472,7 +2472,7 @@ fn park_worker(
     let parker = &sched.parkers[id];
     let mask_bit = if id < 64 { 1u64 << id } else { 0 };
     let mut guard = parker.mutex.lock_or_recover();
-    parker.parked.store(true, Ordering::SeqCst);
+    crate::turn_wake_handshake::mark_parked(&parker.parked);
     if mask_bit != 0 {
         sched.parked_mask.fetch_or(mask_bit, Ordering::SeqCst);
     }

@@ -32,7 +32,7 @@ pub(crate) struct NativeActor {
     pub(crate) construction: InlineMutex<Option<crate::coro_state::RetainedCancellation>>,
     pub(crate) construction_budget:
         InlineMutex<Option<Box<crate::owned_value_budget::actor::ConstructionBudget>>>,
-    terminal_notice: InlineMutex<Option<Box<crate::actor::TerminalNotification>>>,
+    terminal_notice: InlineMutex<Option<crate::actor::TerminalNotification>>,
     /// The fault that ended the incarnation's turns.
     fault: InlineMutex<Option<Box<crate::fault::HewFault>>>,
     /// Callers refused by the budget, answered once the crash is published.
@@ -89,7 +89,7 @@ impl NativeActor {
     }
 
     pub(crate) fn defer_terminal_notification(&self, notice: crate::actor::TerminalNotification) {
-        let previous = self.terminal_notice.lock().replace(Box::new(notice));
+        let previous = self.terminal_notice.lock().replace(notice);
         assert!(
             previous.is_none(),
             "native terminal notification already owned"
@@ -650,14 +650,19 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     // Cleanup is complete, including the crash hook's decision, but close
     // observers stay pending until all terminal notifications are published.
     completion.phase.store(3, Ordering::Release);
+    let incarnation = live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id);
     if let Some(notice) = notice {
-        notice.publish_terminal_notification(completion.close_fault_payload().as_ref());
+        notice.publish_terminal_notification(
+            incarnation,
+            state,
+            completion.close_fault_payload().as_ref(),
+        );
     } else if state == HewActorState::Stopped as i32 {
         // Links hear only a crash, whether they were made before or after it
         // (spec 5.10.3); a clean end retires them.
         crate::link::propagate_exit_to_links(actor_id, ended.link_crash());
         crate::monitor::notify_monitors_on_end(
-            live_actors::ActorIncarnation::from_parts(actor_id, actor.local_pid_id),
+            incarnation,
             ended,
             completion.close_fault_payload().as_ref(),
         );

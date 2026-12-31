@@ -1,0 +1,67 @@
+// A crash that escalates replaces the nested supervisor above it, so
+// `restarted` on that supervisor waits until the crash is settled. So does a
+// restart below it that takes a while.
+import std.failure.{CrashInfo, CrashAction};
+
+actor Escalating {
+    receive fn fail() {
+        panic("boom");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(crash)]
+    fn crashed(_info: CrashInfo) -> CrashAction {
+        .Escalate
+    }
+}
+
+actor Slow {
+    receive fn fail() {
+        panic("boom");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(start)]
+    fn begin() {
+        sleep(50ms);
+    }
+}
+
+supervisor Inner {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child escalating: Escalating;
+    child slow: Slow;
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 100 within 60s;
+    child inner: Inner;
+}
+
+fn main() {
+    let app = spawn App;
+    var early = 0;
+    for _ in 0..20 {
+        let _ = app.inner.escalating.fail();
+        restarted(app.inner);
+        if app.inner.escalating.ping().is_err() {
+            early += 1;
+        }
+    }
+    let _ = app.inner.slow.fail();
+    restarted(app.inner);
+    if app.inner.slow.ping().is_err() {
+        early += 1;
+    }
+    println(f"returned early {early} times");
+    stop(app);
+    println(f"{stopped(app):?}");
+}

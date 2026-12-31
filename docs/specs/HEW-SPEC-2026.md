@@ -8201,7 +8201,9 @@ fn main() {
   the role is permanently gone; a role with nothing pending resumes at once. A
   sibling's crash whose restart takes the role with it counts as the role's
   own: any sibling's under `one_for_all`, an earlier one's under
-  `rest_for_one`. A crash the caller has already observed — its own completion
+  `rest_for_one`. A nested supervisor's role waits for every crash and restart
+  below it to settle, because each can still replace that supervisor (§5.5).
+  A crash the caller has already observed — its own completion
   call returned `Err` — is pending by then, so
   `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and
   `let _ = sup.sibling.fail(); restarted(sup.child);` waits for the group. A crash from a one-way mailbox submission that has not been

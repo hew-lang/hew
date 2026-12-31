@@ -1,125 +1,149 @@
-//! Tests for std::deque — push_front, push_back, pop_front, pop_back,
-//! len, is_empty, and the explicit free() lifecycle.
-//!
-//! Deque is an opaque handle type backed by a ring-buffer; every test
-//! must call free() before returning to avoid leaking the backing storage.
+//! Tests for std.deque.
 
 import std.deque;
 
-// ── is_empty / len on new deque ───────────────────────────────────────
 #[test]
 fn test_new_deque_is_empty() {
-    let dq = deque.new();
+    let dq: deque.Deque<i64> = deque.new();
     assert(dq.is_empty());
     assert(dq.len() == 0);
-    dq.close();
 }
 
-// ── push_back / pop_front (queue order) ──────────────────────────────
 #[test]
 fn test_push_back_pop_front_fifo_order() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_back(10);
     dq.push_back(20);
     dq.push_back(30);
-    assert(dq.pop_front() == 10);
-    assert(dq.pop_front() == 20);
-    assert(dq.pop_front() == 30);
-    dq.close();
+    assert(dq.pop_front() == .Some(10));
+    assert(dq.pop_front() == .Some(20));
+    assert(dq.pop_front() == .Some(30));
 }
 
 #[test]
 fn test_push_back_increases_len() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_back(1);
     assert(dq.len() == 1);
     dq.push_back(2);
     assert(dq.len() == 2);
-    dq.close();
 }
 
-// ── push_front / pop_back (reversed queue) ───────────────────────────
 #[test]
 fn test_push_front_pop_back_order() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_front(1);
     dq.push_front(2);
     dq.push_front(3);
     // push_front inserts at head, so pop_back removes the oldest front item
-    assert(dq.pop_back() == 1);
-    assert(dq.pop_back() == 2);
-    assert(dq.pop_back() == 3);
-    dq.close();
+    assert(dq.pop_back() == .Some(1));
+    assert(dq.pop_back() == .Some(2));
+    assert(dq.pop_back() == .Some(3));
 }
 
-// ── push_front / pop_front (stack order) ─────────────────────────────
 #[test]
 fn test_push_front_pop_front_lifo_order() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_front(100);
     dq.push_front(200);
     dq.push_front(300);
-    assert(dq.pop_front() == 300);
-    assert(dq.pop_front() == 200);
-    assert(dq.pop_front() == 100);
-    dq.close();
+    assert(dq.pop_front() == .Some(300));
+    assert(dq.pop_front() == .Some(200));
+    assert(dq.pop_front() == .Some(100));
 }
 
-// ── mixed front and back operations ──────────────────────────────────
 #[test]
 fn test_mixed_push_front_and_back() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_back(2);
     dq.push_front(1);
     dq.push_back(3);
     // Logical order: [1, 2, 3]
-    assert(dq.pop_front() == 1);
-    assert(dq.pop_back() == 3);
-    assert(dq.pop_front() == 2);
-    dq.close();
+    assert(dq.pop_front() == .Some(1));
+    assert(dq.pop_back() == .Some(3));
+    assert(dq.pop_front() == .Some(2));
 }
 
-// ── len after pops ────────────────────────────────────────────────────
 #[test]
 fn test_len_decreases_after_pop() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_back(1);
     dq.push_back(2);
-    dq.pop_front();
+    let _ = dq.pop_front();
     assert(dq.len() == 1);
-    dq.pop_front();
+    let _ = dq.pop_front();
     assert(dq.len() == 0);
     assert(dq.is_empty());
-    dq.close();
 }
 
-// ── single element edge case ──────────────────────────────────────────
 #[test]
 fn test_single_element_push_back_pop_front() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_back(42);
     assert(!dq.is_empty());
-    assert(dq.pop_front() == 42);
+    assert(dq.pop_front() == .Some(42));
     assert(dq.is_empty());
-    dq.close();
 }
 
 #[test]
 fn test_single_element_push_front_pop_back() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_front(99);
-    assert(dq.pop_back() == 99);
+    assert(dq.pop_back() == .Some(99));
     assert(dq.is_empty());
-    dq.close();
 }
 
-// ── negative values ───────────────────────────────────────────────────
 #[test]
 fn test_deque_stores_negative_values() {
-    let dq = deque.new();
+    var dq = deque.new();
     dq.push_back(-1);
     dq.push_back(-100);
-    assert(dq.pop_front() == -1);
-    assert(dq.pop_front() == -100);
-    dq.close();
+    assert(dq.pop_front() == .Some(-1));
+    assert(dq.pop_front() == .Some(-100));
+}
+
+#[test]
+fn test_empty_pops_return_none() {
+    var dq: deque.Deque<string> = deque.new();
+    assert(dq.pop_front() == .None);
+    assert(dq.pop_back() == .None);
+    dq.push_front("one");
+    assert(dq.pop_back() == .Some("one"));
+    assert(dq.pop_back() == .None);
+}
+
+#[test]
+fn test_order_survives_pops_from_both_ends() {
+    var dq: deque.Deque<i64> = deque.new();
+    for item in 0..10 {
+        dq.push_back(item);
+    }
+    assert(dq.pop_front() == .Some(0));
+    for item in 1..5 {
+        assert(dq.pop_back() == .Some(10 - item));
+    }
+    dq.push_front(100);
+    assert(dq.into_vec() == [100, 1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn test_get_counts_from_the_front() {
+    var dq = deque.from(["b", "c"]);
+    dq.push_front("a");
+    assert(dq.get(0) == .Some("a"));
+    assert(dq.get(2) == .Some("c"));
+    assert(dq.get(3) == .None);
+    assert(dq.get(-1) == .None);
+}
+
+#[test]
+fn test_equality_ignores_how_a_deque_was_built() {
+    var dq = deque.new();
+    dq.push_front(2);
+    dq.push_front(1);
+    dq.push_back(3);
+    assert(dq == deque.from([1, 2, 3]));
+    assert(dq != deque.from([1, 2]));
+    dq.clear();
+    assert(dq.is_empty());
 }

@@ -4155,46 +4155,6 @@
               "type": "null"
             },
             "family": {
-              "const": "DequePopFront"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "DequePopBack"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "DequePushFront"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "DequePushBack"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
               "const": "ProtoSetString"
             }
           }

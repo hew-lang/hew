@@ -253,7 +253,8 @@ export type HostBridges = Pick<
 >;
 type OpaqueConstructor = {
   kind: "opaque";
-  create: (resource: number | null) => VmValue;
+  bridge: BridgeRequirement;
+  create: (host: ShimHost, resource: number | null) => VmValue;
 };
 export type DirectoryRegistration = {
   kind: "directory";
@@ -582,15 +583,14 @@ export function resolveExtern(entry: {
   native_capability?: string | null;
 }): ExternRegistration {
   if (entry.symbol === "hew_test_settle") return { kind: "driver_settle" };
-  if (entry.symbol === "hew_deque_new")
+  if (entry.symbol === "hew_proto_msg_new")
     return {
       kind: "opaque",
-      create: (resource) => ({
-        kind: "deque",
+      bridge: "protobufBridge",
+      create: (host, resource) => ({
+        kind: "message",
         resource,
-        items: new Map(),
-        front: 0,
-        capacity: 0,
+        message: host.messages.retain(host.protobufBridge!()),
         closed: false,
       }),
     };
@@ -1213,10 +1213,6 @@ const UNIT_FAMILIES = {
   AutoMutexFree: refused("AutoMutexFree"),
   AutoMutexLock: refused("AutoMutexLock"),
   AutoMutexUnlock: refused("AutoMutexUnlock"),
-  DequePopFront: popFront,
-  DequePopBack: popBack,
-  DequePushFront: (host, args) => pushDeque(host, args, true),
-  DequePushBack: (host, args) => pushDeque(host, args, false),
   ProtoSetString: bridged("protobufBridge", setProtoString),
   ProtoSetVarint: bridged("protobufBridge", setProtoVarint),
   CancelTokenIsRequested: refused("CancelTokenIsRequested"),
@@ -1930,15 +1926,6 @@ function formatFloatFixed(value: number, decimals: bigint): string {
 
 // ── externs ─────────────────────────────────────────────────────────────────
 
-// Only the indices between front and front + size are occupied. A push or
-// pop at either end leaves the other entries in place.
-function deque(args: VmValue[]): Extract<VmValue, { kind: "deque" }> {
-  const handle = arg(args, 0);
-  if (handle.kind !== "deque" || handle.closed)
-    throw new TypeError("expected an open deque");
-  return handle;
-}
-
 /**
  * The status a raw `_checked` growth export returns, as native does: 0, or
  * `HEAP_EXCEEDED` (3) with the handle unchanged when the budget refuses it.
@@ -1953,25 +1940,11 @@ function growthStatus(grow: () => VmValue): VmValue {
   }
 }
 
-function pushDeque(host: ShimHost, args: VmValue[], front: boolean): VmValue {
-  const queue = deque(args);
-  if (queue.items.size === queue.capacity) {
-    const capacity = queue.capacity < 4 ? 4 : queue.capacity * 2;
-    resizeForeign(queue, host.actorBudget?.(), BigInt(capacity) * 8n);
-    queue.capacity = capacity;
-  }
-  const value = integer(args, 1);
-  if (front) queue.items.set(--queue.front, value);
-  else queue.items.set(queue.front + queue.items.size, value);
-  return UNIT;
-}
-
 /** Set a string field, charging the message's new size to the grower first. */
 function setProtoString(host: ShimHost, args: VmValue[]): VmValue {
   const message = protoMessage(host, args);
   const field = Number(integer(args, 1));
   const value = text(args, 2);
-  if (!message) return UNIT;
   resizeForeign(
     message,
     host.actorBudget?.(),
@@ -1985,35 +1958,17 @@ function setProtoString(host: ShimHost, args: VmValue[]): VmValue {
 function setProtoVarint(host: ShimHost, args: VmValue[]): VmValue {
   const message = protoMessage(host, args);
   const field = Number(integer(args, 1));
-  if (!message) return UNIT;
   resizeForeign(message, host.actorBudget?.(), message.bytesAfterVarint(field));
   message.setVarint(field, integer(args, 2));
   return UNIT;
 }
 
-function protoMessage(
-  host: ShimHost,
-  args: VmValue[],
-): ProtoMessage | undefined {
-  return host.messages.get(integer(args, 0));
-}
-
-function popDeque(args: VmValue[], front: boolean): VmValue {
-  const queue = deque(args);
-  if (queue.items.size === 0)
-    throw new ShimFault("vector_bounds", "pop from empty deque");
-  const at = front ? queue.front++ : queue.front + queue.items.size - 1;
-  const value = queue.items.get(at)!;
-  queue.items.delete(at);
-  return int(value);
-}
-
-function popFront(_host: ShimHost, args: VmValue[]): VmValue {
-  return popDeque(args, true);
-}
-
-function popBack(_host: ShimHost, args: VmValue[]): VmValue {
-  return popDeque(args, false);
+function protoMessage(host: ShimHost, args: VmValue[]): ProtoMessage {
+  const handle = arg(args, 0);
+  const message =
+    handle.kind === "message" ? host.messages.get(handle.message) : undefined;
+  if (!message) throw new TypeError("expected an open message");
+  return message;
 }
 
 function replaceString(_host: ShimHost, args: VmValue[]): VmValue {
@@ -2042,27 +1997,12 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     host.leaveIoDeadline(integer(args, 0));
     return UNIT;
   },
-  hew_deque_pop_front: popFront,
-  hew_deque_pop_back: popBack,
-  hew_deque_len: (_host, args) => int(BigInt(deque(args).items.size)),
-  hew_deque_push_back_checked: (host, args) =>
-    growthStatus(() => pushDeque(host, args, false)),
-  hew_deque_push_front_checked: (host, args) =>
-    growthStatus(() => pushDeque(host, args, true)),
   hew_proto_msg_set_string_checked: bridged("protobufBridge", (host, args) =>
     growthStatus(() => setProtoString(host, args)),
   ),
   hew_proto_msg_set_varint_checked: bridged("protobufBridge", (host, args) =>
     growthStatus(() => setProtoVarint(host, args)),
   ),
-  hew_deque_is_empty: (_host, args) => bool(deque(args).items.size === 0),
-  hew_deque_free: (_host, args) => {
-    const queue = deque(args);
-    releaseForeign(queue);
-    queue.items.clear();
-    queue.closed = true;
-    return UNIT;
-  },
   hew_string_compare: compareStrings,
   hew_string_replace: replaceString,
   hew_string_drop: (_host, args) => {
@@ -2387,34 +2327,23 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_constant_time_eq_hew: bridged("cryptoBridge", (host, args) =>
     executeConstantTimeEq(host.cryptoBridge, args),
   ),
-  hew_proto_msg_new: bridged("protobufBridge", (host) =>
-    int(host.messages.retain(host.protobufBridge!())),
-  ),
   hew_proto_msg_get_string: bridged("protobufBridge", (host, args) =>
-    str(
-      host.messages.get(integer(args, 0))?.string(Number(integer(args, 1))) ??
-        "",
-    ),
+    str(protoMessage(host, args).string(Number(integer(args, 1)))),
   ),
   hew_proto_msg_get_varint: bridged("protobufBridge", (host, args) => {
     const fallback = integer(args, 2);
     return int(
-      host.messages
-        .get(integer(args, 0))
-        ?.varint(Number(integer(args, 1)), fallback) ?? fallback,
+      protoMessage(host, args).varint(Number(integer(args, 1)), fallback),
     );
   }),
   hew_proto_msg_has_field: bridged("protobufBridge", (host, args) =>
-    int(
-      host.messages.get(integer(args, 0))?.has(Number(integer(args, 1)))
-        ? 1n
-        : 0n,
-    ),
+    int(protoMessage(host, args).has(Number(integer(args, 1))) ? 1n : 0n),
   ),
   hew_proto_msg_free: bridged("protobufBridge", (host, args) => {
-    const message = protoMessage(host, args);
-    if (message) releaseForeign(message);
-    host.messages.close(integer(args, 0));
+    const handle = arg(args, 0) as Extract<VmValue, { kind: "message" }>;
+    releaseForeign(protoMessage(host, args));
+    host.messages.close(handle.message);
+    handle.closed = true;
     return UNIT;
   }),
   hew_xml_parse: bridged("xmlBridge", (host, args) =>

@@ -630,10 +630,6 @@ impl RuntimeCallFamily {
             | F::ContextSupervisor
             | F::ContextTraceSpan
             | F::CancelTokenRetain
-            | F::DequePopFront
-            | F::DequePopBack
-            | F::DequePushFront
-            | F::DequePushBack
             | F::ProtoSetString
             | F::ProtoSetVarint
             | F::DurationAbs

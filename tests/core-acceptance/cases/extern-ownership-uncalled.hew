@@ -2,18 +2,18 @@
 type Handle {}
 
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(handle: Handle);
 }
 
 fn _never_called() {
-    let handle = unsafe { hew_deque_new() };
-    unsafe { hew_deque_free(handle) };
+    let handle = unsafe { hew_proto_msg_new() };
+    unsafe { hew_proto_msg_free(handle) };
 }
 
 fn _never_instantiated<T>(_value: T) {
-    let handle = unsafe { hew_deque_new() };
-    unsafe { hew_deque_free(handle) };
+    let handle = unsafe { hew_proto_msg_new() };
+    unsafe { hew_proto_msg_free(handle) };
 }
 
 fn main() {}

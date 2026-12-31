@@ -11,15 +11,15 @@ type Dq {
 impl Dq {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self)
+            hew_proto_msg_free(self)
         };
         println("closed");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 type Holder {
@@ -29,16 +29,16 @@ type Holder {
 
 fn in_record() {
     let holder = Holder { handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, label: "record" };
     println(holder.label);
 }
 
 fn in_vector() {
     let handles: Vec<Dq> = [unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }];
     println("vector " + to_string(handles.len()));
 }
@@ -48,7 +48,7 @@ fn in_vector() {
 // edge runs the field's close exactly once.
 fn cancelled(parked: stream.Sink<i64>, gate: stream.Stream<i64>) -> i64 {
     let holder = Holder { handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, label: "cancelled" };
     println(holder.label);
     parked.send(1).expect("parked");

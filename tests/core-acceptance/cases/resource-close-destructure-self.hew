@@ -19,20 +19,20 @@ impl Handle {
     fn close(consume self) {
         let Handle { raw, tag } = self;
         unsafe {
-            hew_deque_free(raw)
+            hew_proto_msg_free(raw)
         };
         println(f"closed {tag}");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Raw;
-    fn hew_deque_free(consume handle: Raw);
+    fn hew_proto_msg_new() -> Raw;
+    fn hew_proto_msg_free(consume handle: Raw);
 }
 
 fn open(tag: i64) -> Handle {
     Handle { raw: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, tag: tag }
 }
 

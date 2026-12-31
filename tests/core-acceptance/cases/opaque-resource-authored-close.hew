@@ -10,27 +10,27 @@ type Dq {
 impl Dq {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self)
+            hew_proto_msg_free(self)
         };
         println("closed");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 fn scope_exit() {
     let _held = unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     };
     println("scope");
 }
 
 fn early_return(stop: bool) {
     let _held = unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     };
     println("early");
     if stop {
@@ -41,7 +41,7 @@ fn early_return(stop: bool) {
 
 fn failing(width: i64) -> Result<i64, string> {
     let _held = unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     };
     if width < 0 {
         return .Err("negative");

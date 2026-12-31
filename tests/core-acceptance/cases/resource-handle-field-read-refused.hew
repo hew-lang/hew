@@ -7,8 +7,8 @@ type Dq {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 type Inner {
@@ -25,14 +25,14 @@ type Value {
 impl Value {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.handle)
+            hew_proto_msg_free(self.handle)
         };
         unsafe {
-            hew_deque_free(self.inner.h)
+            hew_proto_msg_free(self.inner.h)
         };
         if let .Some(h) = self.spare {
             unsafe {
-                hew_deque_free(h)
+                hew_proto_msg_free(h)
             };
         }
         println("closed");
@@ -56,13 +56,13 @@ impl Value {
 
 fn main() {
     let v = Value { handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, inner: Inner { h: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } }, spare: .None };
     let h = v.release();
     unsafe {
-        hew_deque_free(h)
+        hew_proto_msg_free(h)
     };
     println("done");
 }

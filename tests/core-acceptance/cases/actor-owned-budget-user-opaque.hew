@@ -3,60 +3,60 @@
 // it and closes it once on teardown.
 
 #[opaque]
-type RingHandle {
+type SlotHandle {
 }
 
 #[resource]
-type Ring {
-    handle: RingHandle;
+type Slot {
+    handle: SlotHandle;
 }
 
-impl Ring {
-    fn push(self, value: i64) {
+impl Slot {
+    fn put(self, value: i64) {
         unsafe {
-            hew_deque_push_back_checked(self.handle, value)
+            hew_proto_msg_set_varint_checked(self.handle, 1, value)
         };
     }
-    fn pop(self) -> i64 {
+    fn take(self) -> i64 {
         unsafe {
-            hew_deque_pop_front(self.handle)
+            hew_proto_msg_get_varint(self.handle, 1, 0)
         }
     }
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.handle)
+            hew_proto_msg_free(self.handle)
         };
         println("closed");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> RingHandle;
-    fn hew_deque_push_back_checked(ring: RingHandle, value: i64) -> i32;
-    fn hew_deque_pop_front(ring: RingHandle) -> i64;
-    fn hew_deque_free(consume ring: RingHandle);
+    fn hew_proto_msg_new() -> SlotHandle;
+    fn hew_proto_msg_set_varint_checked(slot: SlotHandle, field: i32, value: i64) -> i32;
+    fn hew_proto_msg_get_varint(slot: SlotHandle, field: i32, fallback: i64) -> i64;
+    fn hew_proto_msg_free(consume slot: SlotHandle);
 }
 
 #[max_heap(4096)]
 actor Holder {
-    let ring: Ring;
+    let slot: Slot;
 
     receive fn run(rounds: i64) -> i64 {
         var total = 0;
         for round in 0..rounds {
-            ring.push(round);
+            slot.put(round);
             let label = f"round {round}";
-            total = total + ring.pop() + label.len();
+            total = total + slot.take() + label.len();
         }
         total
     }
 }
 
 fn main() {
-    let ring = Ring { handle: unsafe {
-        hew_deque_new()
+    let slot = Slot { handle: unsafe {
+        hew_proto_msg_new()
     } };
-    let holder = spawn Holder { ring: ring };
+    let holder = spawn Holder { slot: slot };
     println(holder.run(5000).expect("run"));
     stop(holder);
     stopped(holder);

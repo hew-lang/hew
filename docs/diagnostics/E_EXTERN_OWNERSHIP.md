@@ -10,20 +10,20 @@ it twice, so it is refused at the declaration.
 
 ## Example
 
-`hew_deque_free` releases the deque it is given:
+`hew_proto_msg_free` releases the deque it is given:
 
 ```hew,compile_fail
 #[opaque]
 type Handle {}
 
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(handle: Handle);
 }
 
 fn main() {
-    let handle = unsafe { hew_deque_new() };
-    unsafe { hew_deque_free(handle) };
+    let handle = unsafe { hew_proto_msg_new() };
+    unsafe { hew_proto_msg_free(handle) };
 }
 ```
 
@@ -37,13 +37,13 @@ over is `consume`; one it only borrows is not.
 type Handle {}
 
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume handle: Handle);
 }
 
 fn main() {
-    let handle = unsafe { hew_deque_new() };
-    unsafe { hew_deque_free(handle) };
+    let handle = unsafe { hew_proto_msg_new() };
+    unsafe { hew_proto_msg_free(handle) };
 }
 ```
 

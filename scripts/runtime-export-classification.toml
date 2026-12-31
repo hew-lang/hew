@@ -244,14 +244,6 @@ stable = [
   "hew_context_supervisor",
   "hew_context_trace_span",
   "hew_cwd",
-  "hew_deque_free",
-  "hew_deque_is_empty",
-  "hew_deque_len",
-  "hew_deque_new",
-  "hew_deque_pop_back",
-  "hew_deque_pop_front",
-  "hew_deque_push_back_checked",
-  "hew_deque_push_front_checked",
   "hew_dir_open_read",
   "hew_dir_open_write",
   "hew_dir_read_close",
@@ -2889,78 +2881,6 @@ discharge-depth = "none"
 symbol = "hew_semaphore_try_acquire"
 result = "none"
 params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# deque — hew-runtime/src/vecdeque.rs. i64-element deque: new is fresh, free
-# consumes, push/pop/len/is_empty borrow the handle.
-[[ownership.contracts]]
-symbol = "hew_deque_free"
-result = "none"
-params = ["consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_is_empty"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_len"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_new"
-result = "fresh"
-params = []
-release-symbol = "hew_deque_free"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_deque_pop_back"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_pop_front"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_push_back"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_push_back_checked"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_push_front"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_deque_push_front_checked"
-result = "none"
-params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

@@ -4,81 +4,81 @@
 // The same holds for a handle in a plain record below the resource or in an
 // Option field.
 #[opaque]
-type Dq {
+type Handle {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_len(dq: Dq) -> i64;
-    fn hew_deque_push_back_checked(dq: Dq, value: i64) -> i32;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_get_varint(message: Handle, field: i32, fallback: i64) -> i64;
+    fn hew_proto_msg_set_varint_checked(message: Handle, field: i32, value: i64) -> i32;
+    fn hew_proto_msg_free(consume dq: Handle);
 }
 
 #[resource]
 type Value {
-    handle: Dq;
+    handle: Handle;
 }
 
 impl Value {
     fn close(consume self) {
         let h = self.handle;
         unsafe {
-            hew_deque_free(h)
+            hew_proto_msg_free(h)
         };
         println("closed");
     }
-    fn push(self, v: i64) {
+    fn set(self, v: i64) {
         unsafe {
-            hew_deque_push_back_checked(self.handle, v)
+            hew_proto_msg_set_varint_checked(self.handle, 1, v)
         };
     }
-    fn len(self) -> i64 {
+    fn number(self) -> i64 {
         unsafe {
-            hew_deque_len(self.handle)
+            hew_proto_msg_get_varint(self.handle, 1, 0)
         }
     }
-    fn release(consume self) -> Dq {
+    fn release(consume self) -> Handle {
         let Value { handle } = self;
         handle
     }
 }
 
-fn count(v: Value) -> i64 {
+fn read(v: Value) -> i64 {
     unsafe {
-        hew_deque_len(v.handle)
+        hew_proto_msg_get_varint(v.handle, 1, 0)
     }
 }
 
 type Inner {
-    h: Dq;
+    h: Handle;
 }
 
 #[resource]
 type Nested {
     inner: Inner;
-    spare: Option<Dq>;
+    spare: Option<Handle>;
 }
 
 impl Nested {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.inner.h)
+            hew_proto_msg_free(self.inner.h)
         };
         if let .Some(h) = self.spare {
             unsafe {
-                hew_deque_free(h)
+                hew_proto_msg_free(h)
             };
         }
         println("nested closed");
     }
-    fn push(self, v: i64) {
+    fn set(self, v: i64) {
         unsafe {
-            hew_deque_push_back_checked(self.inner.h, v)
+            hew_proto_msg_set_varint_checked(self.inner.h, 1, v)
         };
     }
-    fn len(self) -> i64 {
+    fn number(self) -> i64 {
         unsafe {
-            hew_deque_len(self.inner.h)
+            hew_proto_msg_get_varint(self.inner.h, 1, 0)
         }
     }
     fn has_spare(self) -> bool {
@@ -88,7 +88,7 @@ impl Nested {
         let Nested { inner, spare } = self;
         if let .Some(h) = spare {
             unsafe {
-                hew_deque_free(h)
+                hew_proto_msg_free(h)
             };
         }
         inner
@@ -97,43 +97,43 @@ impl Nested {
 
 fn main() {
     let v = Value { handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } };
-    v.push(1);
-    v.push(2);
-    println(v.len());
-    println(count(v));
+    v.set(1);
+    v.set(2);
+    println(v.number());
+    println(read(v));
     let h = v.release();
     println(unsafe {
-        hew_deque_len(h)
+        hew_proto_msg_get_varint(h, 1, 0)
     });
     unsafe {
-        hew_deque_free(h)
+        hew_proto_msg_free(h)
     };
     let w = Value { handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } };
-    w.push(3);
-    println(w.len());
+    w.set(1);
+    println(w.number());
     let n = Nested { inner: Inner { h: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } }, spare: .Some(unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }) };
-    n.push(4);
-    println(n.len());
+    n.set(1);
+    println(n.number());
     println(n.has_spare());
     let inner = n.release();
     println(unsafe {
-        hew_deque_len(inner.h)
+        hew_proto_msg_get_varint(inner.h, 1, 0)
     });
     unsafe {
-        hew_deque_free(inner.h)
+        hew_proto_msg_free(inner.h)
     };
     let m = Nested { inner: Inner { h: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } }, spare: .Some(unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }) };
     println(m.has_spare());
 }

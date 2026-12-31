@@ -257,7 +257,6 @@
   "case defer-send-after-cancel": 1.7,
   "case defer-settles-moved-values": 0.6,
   "case defer_panic_live_cursor_trailing_stmt": 1.03,
-  "case deque_pop_front_empty_actor_isolated": 1.55,
   "case derived_ord_lowering_limit": 1.54,
   "case dir_module_trait_default": 1.2,
   "case direct-call-vec-escape-rc": 3.06,

@@ -1,7 +1,8 @@
-//! Double-ended queue (deque).
+//! A double-ended queue: add and remove at both ends.
 //!
-//! A growable ring-buffer that supports efficient insertion and removal
-//! at both ends.
+//! A `Deque` is an ordinary value, like `Vec`: it holds any type, a copy is
+//! independent, and a `var` binding can change it. Use it as a queue
+//! (`push_back` and `pop_front`), as a stack, or as a sliding window.
 //!
 //! # Examples
 //!
@@ -9,102 +10,142 @@
 //! import std.deque;
 //!
 //! fn main() {
-//!     let dq = deque.new();
-//!     dq.push_back(1);
-//!     dq.push_back(2);
-//!     dq.push_front(0);
-//!     println(dq.len());          // 3
-//!     println(dq.pop_front());    // 0
-//!     println(dq.pop_back());     // 2
-//!     dq.close();
+//!     var waiting = deque.from(["ada", "grace"]);
+//!     waiting.push_front("first");
+//!     waiting.push_back("last");
+//!     while let .Some(name) = waiting.pop_front() {
+//!         println(name); // first, ada, grace, last
+//!     }
 //! }
 //! ```
 
-/// An opaque double-ended queue handle.
-///
-/// Created by `deque.new()`. Deques close automatically at scope exit; call
-/// `close()` to release one early.
-#[opaque]
-type DequeHandle {
+/// A double-ended queue. Every operation at either end takes constant time on
+/// average, and so does `get`.
+pub type Deque<T> {
+    // The items before the middle, nearest the front last, so both ends of the
+    // queue are the end of a Vec.
+    head: Vec<T>;
+    tail: Vec<T>;
 }
 
-#[resource]
-pub type Deque {
-    handle: DequeHandle;
+/// Create an empty deque.
+pub fn new<T>() -> Deque<T> {
+    Deque { head: [], tail: [] }
 }
 
-/// Methods available on a `Deque`.
-pub trait DequeMethods {
-    fn push_front(self, value: i64);
-
-    fn push_back(self, value: i64);
-
-    fn pop_front(self) -> i64;
-
-    fn pop_back(self) -> i64;
-
-    fn len(self) -> i64;
-
-    fn is_empty(self) -> bool;
+/// Create a deque that holds `items` in order.
+pub fn from<T>(consume items: Vec<T>) -> Deque<T> {
+    Deque { head: [], tail: items }
 }
 
-impl DequeMethods for Deque {
-    fn push_front(self, value: i64) {
-        unsafe {
-            hew_deque_push_front(self.handle, value)
-        };
+impl<T> Deque<T> {
+    /// Add an item before the first one.
+    pub fn push_front(var self, consume item: T) {
+        self.head.push(item);
     }
-    fn push_back(self, value: i64) {
-        unsafe {
-            hew_deque_push_back(self.handle, value)
-        };
+
+    /// Add an item after the last one.
+    pub fn push_back(var self, consume item: T) {
+        self.tail.push(item);
     }
-    fn pop_front(self) -> i64 {
-        unsafe {
-            hew_deque_pop_front(self.handle)
+
+    /// Remove the first item, or return `None` when there is none.
+    pub fn pop_front(var self) -> Option<T> {
+        if self.head.is_empty() {
+            self.balance();
+        }
+        if self.head.is_empty() { .None } else { .Some(self.head.pop()) }
+    }
+
+    /// Remove the last item, or return `None` when there is none.
+    pub fn pop_back(var self) -> Option<T> {
+        if self.tail.is_empty() {
+            self.balance();
+        }
+        if self.tail.is_empty() { .None } else { .Some(self.tail.pop()) }
+    }
+
+    // One side is empty: give it the half of the other that is nearer to it.
+    // Taking all of it would make a queue that is popped from alternate ends
+    // move everything on each call.
+    fn balance(var self) {
+        var kept: Vec<T> = [];
+        if self.head.is_empty() {
+            let count = self.tail.len() / 2;
+            while kept.len() < count {
+                kept.push(self.tail.pop());
+            }
+            while !self.tail.is_empty() {
+                self.head.push(self.tail.pop());
+            }
+            while !kept.is_empty() {
+                self.tail.push(kept.pop());
+            }
+        } else {
+            let count = self.head.len() / 2;
+            while kept.len() < count {
+                kept.push(self.head.pop());
+            }
+            while !self.head.is_empty() {
+                self.tail.push(self.head.pop());
+            }
+            while !kept.is_empty() {
+                self.head.push(kept.pop());
+            }
         }
     }
-    fn pop_back(self) -> i64 {
-        unsafe {
-            hew_deque_pop_back(self.handle)
-        }
+
+    /// The number of items.
+    pub fn len(self) -> i64 {
+        self.head.len() + self.tail.len()
     }
-    fn len(self) -> i64 {
-        unsafe {
-            hew_deque_len(self.handle)
-        }
+
+    pub fn is_empty(self) -> bool {
+        self.head.is_empty() && self.tail.is_empty()
     }
-    fn is_empty(self) -> bool {
-        unsafe {
-            hew_deque_is_empty(self.handle)
+
+    /// Remove every item.
+    pub fn clear(var self) {
+        self.head.clear();
+        self.tail.clear();
+    }
+
+    /// The item at `index`, counted from the front, or `None` when there is
+    /// none.
+    pub fn get(self, index: i64) -> Option<T> where T: Clone {
+        let ahead = self.head.len();
+        if index < ahead { self.head.get(ahead - 1 - index) } else { self.tail.get(index - ahead) }
+    }
+
+    /// The items as a `Vec`, from front to back.
+    pub fn into_vec(consume self) -> Vec<T> {
+        let Deque { head, tail } = self;
+        if head.is_empty() {
+            return tail;
         }
+        var ahead = head;
+        var items: Vec<T> = [];
+        while !ahead.is_empty() {
+            items.push(ahead.pop());
+        }
+        for item in tail {
+            items.push(item);
+        }
+        items
     }
 }
 
-impl Deque {
-    /// Release this deque early.
-    pub fn close(consume self) {
-        unsafe {
-            hew_deque_free(self.handle)
-        };
+impl<T> IntoIterator for Deque<T> {
+    type Item = T;
+    type IntoIter = VecIter<T>;
+    fn into_iter(consume self) -> VecIter<T> {
+        self.into_vec().into_iter()
     }
 }
 
-/// Create a new, empty deque.
-pub fn new() -> Deque {
-    unsafe {
-        Deque { handle: hew_deque_new() }
+/// Deques are equal when they hold equal items in the same order.
+impl<T: Eq> Eq for Deque<T> {
+    fn eq(self, other: Deque<T>) -> bool {
+        self.len() == other.len() && self.into_vec() == other.into_vec()
     }
-}
-
-// ── FFI bindings ──────────────────────────────────────────────────────
-extern "C" {
-    fn hew_deque_new() -> DequeHandle;
-    fn hew_deque_push_front(dq: DequeHandle, value: i64);
-    fn hew_deque_push_back(dq: DequeHandle, value: i64);
-    fn hew_deque_pop_front(dq: DequeHandle) -> i64;
-    fn hew_deque_pop_back(dq: DequeHandle) -> i64;
-    fn hew_deque_len(dq: DequeHandle) -> i64;
-    fn hew_deque_is_empty(dq: DequeHandle) -> bool;
-    fn hew_deque_free(dq: DequeHandle);
 }

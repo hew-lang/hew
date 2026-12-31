@@ -14,19 +14,19 @@ impl Handle {
     }
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.raw)
+            hew_proto_msg_free(self.raw)
         };
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Raw;
-    fn hew_deque_free(consume handle: Raw);
+    fn hew_proto_msg_new() -> Raw;
+    fn hew_proto_msg_free(consume handle: Raw);
 }
 
 fn fresh() -> Handle {
     Handle { raw: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, tag: 7 }
 }
 

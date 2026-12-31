@@ -7,13 +7,11 @@
   `split`, `lines`, regex captures and a pending `mailbox(self, after:)`
   message against its budget, so a program near its limit can trap where it
   used to run.
-- A `#[max_heap]` actor pays for the ring a `std.deque.Deque` grows and the
-  fields a `std.encoding.protobuf.Message` holds, in state or in a local. A
-  push or set it cannot hold traps the actor with `HeapExceeded`; both grew
-  without limit before.
-- The C ABI's `hew_deque_push_front`, `hew_deque_push_back`,
-  `hew_proto_msg_set_string` and `hew_proto_msg_set_varint` are now
-  `_checked` forms that return `0`, or `HEAP_EXCEEDED` with the deque or
+- A `#[max_heap]` actor pays for the fields a `std.encoding.protobuf.Message`
+  holds, in state or in a local. A set it cannot hold traps the actor with
+  `HeapExceeded`; the message grew without limit before.
+- The C ABI's `hew_proto_msg_set_string` and `hew_proto_msg_set_varint` are now
+  `_checked` forms that return `0`, or `HEAP_EXCEEDED` with the
   message unchanged when a `#[max_heap]` actor cannot hold the growth.
 
 ### Fixed

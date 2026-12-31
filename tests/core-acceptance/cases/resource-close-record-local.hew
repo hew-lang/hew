@@ -3,8 +3,8 @@ type Handle {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume handle: Handle);
 }
 
 #[resource]
@@ -19,7 +19,7 @@ impl Mark {
             let _nested = mark(2);
         }
         unsafe {
-            hew_deque_free(self.handle)
+            hew_proto_msg_free(self.handle)
         };
         println(self.id);
     }
@@ -27,7 +27,7 @@ impl Mark {
 
 fn mark(id: i64) -> Mark {
     Mark { id: id, handle: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } }
 }
 

@@ -125,7 +125,6 @@ jobs:
           components: "clippy, rustfmt"
           targets: x86_64-pc-windows-gnu
           cache-shared-key: lint
-          cache-crates: "true"
           cache-dependencies: "true"
 
       - name: Install LLVM
@@ -503,10 +502,9 @@ jobs:
       - name: Turns that start, park and finish under ASan
         # The compiler itself is an ordinary build, so it comes from the bundle.
         run: |
-          mkdir -p target/core-safety/debug
           tar --zstd -xf "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.zst" \
-            -C target/core-safety/debug --strip-components=2 \
-            compiled-hew/debug/hew compiled-hew/debug/xtask
+            -C target/core-safety --strip-components=1 \
+            compiled-hew/debug/hew compiled-hew/debug/xtask compiled-hew/std
           make -o core-safety-build core-safety CORE_ACCEPTANCE_ARGS="--match actor-call- \
             --match close-safepoints --match program-end-deadline"
 

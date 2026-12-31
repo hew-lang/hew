@@ -55,6 +55,9 @@
 
 ### Fixed
 
+- An actor with `#[max_heap]` that moves a stream it reads, as `lines()` does,
+  no longer aborts when another worker sends into that stream at the same
+  moment.
 - A crash of a replacement in its `init` is reported with the role it was made
   for, such as `supervised as App#3/worker`, and appears in the crash list that
   `hew observe` shows. The report named the supervisor as the failed actor.

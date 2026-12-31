@@ -90,9 +90,10 @@ impl<'a> Walk<'a> {
             return DESCEND;
         }
         let previous = self.ledger.storage.get(&identity).copied();
-        if previous.is_some_and(|retained| retained.bytes != bytes) {
+        if previous.is_some_and(|retained| !retained.holds(bytes)) {
             return UNDESCRIBED;
         }
+        let bytes = previous.map_or(bytes, |retained| retained.bytes);
         if matches!(
             self.kind,
             HewManagedWalkKind::Release | HewManagedWalkKind::ReleaseTransferredPayload
@@ -129,9 +130,14 @@ impl<'a> Walk<'a> {
                 1
             };
             self.undo.push((identity, previous));
-            self.ledger
-                .storage
-                .insert(identity, Retention { bytes, references });
+            let retained = previous.unwrap_or(Retention::new(bytes, 0));
+            self.ledger.storage.insert(
+                identity,
+                Retention {
+                    references,
+                    ..retained
+                },
+            );
             // Zero-width nodes still deduplicate their typed descendants.
             self.edges.push(ManagedStorage { identity, bytes });
             if previous.is_some() {

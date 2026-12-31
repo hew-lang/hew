@@ -293,16 +293,26 @@ fn pin_held_across_the_nested_teardown(hold: PinHold) -> Moving {
         fail(latest(LEAF));
         wait_for("restart of leaf", || built(LEAF) == 2);
         fail(latest(LEAF));
-        wait_for("idle program with Branch closing", || {
-            branch.is_closing()
-                && !crate::scheduler::worker_awake()
-                && !crate::scheduler::has_runnable_work()
-                && !crate::program_end::waking_parked()
-        });
 
         // Every worker sleeps and the restart waits on `Branch`'s teardown,
         // which waits on the pin. Dropping it is what moves the program next.
-        let while_held = crate::shutdown::can_progress();
+        let asleep = || {
+            branch.is_closing()
+                && crate::program_end::parked_for_test() > 0
+                && !crate::scheduler::worker_awake()
+                && !crate::scheduler::has_runnable_work()
+                && !crate::program_end::waking_parked()
+        };
+        let mut while_held = false;
+        // An idle worker lets parked work look again, so what the program can
+        // do counts only if nothing moved while this looked.
+        wait_for("program asleep on Branch's teardown", || {
+            let moved = crate::shutdown::turns_moved();
+            asleep() && {
+                while_held = crate::shutdown::can_progress();
+                asleep() && crate::shutdown::turns_moved() == moved
+            }
+        });
         order::hold(Point::PinsDrained, branch_sup);
         let release = std::thread::spawn(move || drop((call, past_the_call)));
         order::wait_held(Point::PinsDrained);

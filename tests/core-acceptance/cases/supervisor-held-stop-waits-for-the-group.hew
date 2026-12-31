@@ -1,0 +1,65 @@
+// A group restart brings its roles back together: a stop held for the first
+// one applies once the last one runs (HEW-SPEC-2026 §5.10.1).
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor First {
+    init(tally: Tally) {
+        if tally.ran().expect("tally") > 1 {
+            sleep(100ms);
+        }
+    }
+    receive fn read() -> i64 {
+        1
+    }
+    #[on(stop)]
+    fn wind() {
+        println("first stops");
+    }
+}
+
+actor Last {
+    init(tally: Tally) {
+        if tally.total().expect("tally") > 1 {
+            sleep(200ms);
+        }
+        println("last starts");
+    }
+    receive fn fail() {
+        panic("again");
+    }
+    receive fn read() -> i64 {
+        2
+    }
+}
+
+supervisor Pool(t: Tally) {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child first: First { tally: t } restart: transient;
+    child last: Last { tally: t };
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let pool = spawn Pool { t: tally };
+    // An end by request restarts nothing else; `fail` takes both roles.
+    let _ = pool.last.fail();
+    while tally.total().expect("tally") < 2 {
+        sleep(1ms);
+    }
+    stop(pool.first);
+    println(f"{stopped(pool.first):?}");
+    println(f"{pool.last.read():?}");
+    println(f"{pool.first.read():?}");
+    stop(pool);
+    println(f"{stopped(pool):?}");
+}

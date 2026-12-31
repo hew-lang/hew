@@ -1,0 +1,26 @@
+// A named transient child restarts after `Terminated`, a nested supervisor
+// included (HEW-SPEC-2026 §5.2).
+actor Worker {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Inner {
+    child worker: Worker;
+}
+
+supervisor Outer {
+    intensity: 5 within 60s;
+    child inner: Inner restart: transient;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    println(outer.inner.worker.ping().is_ok());
+    terminate(outer.inner);
+    restarted(outer.inner);
+    println(outer.inner.worker.ping().is_ok());
+    stop(outer);
+    stopped(outer);
+}

@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-stop-ends-a-nested-delay"
+intent = "The stop of a tree does not wait for a restart delay below a nested supervisor."
+source = "cases/supervisor-stop-ends-a-nested-delay.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "true\ntrue\n"
+exit = 1

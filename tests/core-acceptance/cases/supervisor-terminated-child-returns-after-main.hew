@@ -1,0 +1,24 @@
+import std.restart;
+
+// A restart that waits out its `backoff:` is work the program still has, also
+// when a terminate and no crash caused it (HEW-SPEC-2026 §5.9.1).
+actor Worker {
+    init(first: bool) {
+        println("worker starts");
+    }
+    receive fn read() -> i64 {
+        7
+    }
+}
+
+supervisor App {
+    child worker: Worker { first: true } restart: transient backoff: restart.exponential(initial: 50ms, maximum: 1s);
+}
+
+fn main() {
+    let app = spawn App;
+    println(f"{app.worker.read():?}");
+    terminate(app.worker);
+    println(f"{stopped(app.worker):?}");
+    println("main returns");
+}

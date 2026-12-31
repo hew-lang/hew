@@ -1,0 +1,56 @@
+// A leaf crashes while its subtree still starts, so before the parent has
+// taken the subtree in, and the subtree gives up. The parent answers by
+// rebuilding it. A stop that arrives during that rebuild waits for it, and
+// the crash counts as recovered (HEW-SPEC-2026 §5.3).
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+// Crashes on its first turn until the tally reaches 3.
+actor Flaky {
+    let tally: Tally;
+    init(t: Tally) {
+        tally = t;
+        mailbox(self).run().expect("queue own work");
+    }
+    receive fn run() {
+        if tally.ran().expect("tally") < 3 {
+            panic("crash on the first turn");
+        }
+    }
+}
+
+// Keeps its supervisor starting while the leaf beside it runs.
+actor Slow {
+    init() {
+        sleep(200ms);
+    }
+}
+
+supervisor Inner(t: Tally) {
+    intensity: 0 within 60s;
+    child leaf: Flaky { t: t };
+    child slow: Slow;
+}
+
+supervisor Outer(t: Tally) {
+    intensity: 10 within 60s;
+    child inner: Inner { t: t };
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let outer = spawn Outer { t: tally };
+    while tally.total().expect("tally") < 3 {
+        sleep(5ms);
+    }
+    stop(outer);
+    println(f"{stopped(outer):?}");
+}

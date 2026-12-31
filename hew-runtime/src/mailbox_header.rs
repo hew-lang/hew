@@ -54,29 +54,12 @@ pub const HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK: u32 = !(HEW_MSG_ENVELOPE_ALIAS_ACT
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HewSysMsg {
-    /// A supervised child reached a clean terminal state.
-    ChildStopped = 1,
-    /// A supervised child crashed. Payload: `ChildEvent`.
-    ChildCrashed = 2,
     /// Link propagation: a linked actor died. Payload: `ExitMessage`.
     Exit = 4,
     /// Monitor notification: a monitored actor died. Payload: `HewDownMessage`.
     Down = 5,
-    /// Delayed restart handoff, timer thread → supervisor mailbox.
-    DelayedRestart = 6,
-    /// A CHILD SUPERVISOR exhausted its restart budget and escalated.
-    ///
-    /// Its own variant rather than a retagged [`Self::ChildCrashed`]: the
-    /// escalation carries a supervisor index, not an actor index, and the
-    /// former encoding signalled that by setting `ChildEvent.child_index` to
-    /// `-1` — which silently changed the meaning of the sibling `child_id`
-    /// field. Payload: `ChildSupervisorEscalation`.
-    ChildSupervisorEscalated = 7,
-    /// A declared supervisor incarnation finished a requested normal stop.
-    ChildSupervisorStopped = 8,
-    /// An incarnation a pending group restart stopped has finished its
-    /// terminal cleanup, stopped incarnation → its supervisor's mailbox.
-    GroupRestart = 9,
+    /// A supervisor has a child to construct.
+    Construct = 6,
 }
 
 impl HewSysMsg {
@@ -92,14 +75,9 @@ impl HewSysMsg {
     #[must_use]
     pub const fn from_raw(raw: i32) -> Option<Self> {
         match raw {
-            1 => Some(Self::ChildStopped),
-            2 => Some(Self::ChildCrashed),
             4 => Some(Self::Exit),
             5 => Some(Self::Down),
-            6 => Some(Self::DelayedRestart),
-            7 => Some(Self::ChildSupervisorEscalated),
-            8 => Some(Self::ChildSupervisorStopped),
-            9 => Some(Self::GroupRestart),
+            6 => Some(Self::Construct),
             _ => None,
         }
     }
@@ -118,14 +96,9 @@ impl HewSysMsg {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::ChildStopped => "ChildStopped",
-            Self::ChildCrashed => "ChildCrashed",
             Self::Exit => "Exit",
             Self::Down => "Down",
-            Self::DelayedRestart => "DelayedRestart",
-            Self::ChildSupervisorEscalated => "ChildSupervisorEscalated",
-            Self::ChildSupervisorStopped => "ChildSupervisorStopped",
-            Self::GroupRestart => "GroupRestart",
+            Self::Construct => "Construct",
         }
     }
 }
@@ -188,16 +161,7 @@ mod tests {
 
     #[test]
     fn sys_msg_decode_round_trips_and_refuses_unknown() {
-        for kind in [
-            HewSysMsg::ChildStopped,
-            HewSysMsg::ChildCrashed,
-            HewSysMsg::Exit,
-            HewSysMsg::Down,
-            HewSysMsg::DelayedRestart,
-            HewSysMsg::ChildSupervisorEscalated,
-            HewSysMsg::ChildSupervisorStopped,
-            HewSysMsg::GroupRestart,
-        ] {
+        for kind in [HewSysMsg::Exit, HewSysMsg::Down, HewSysMsg::Construct] {
             assert_eq!(HewSysMsg::from_raw(kind.as_i32()), Some(kind));
         }
         // Fail-closed decode: no fallthrough arm. `0` — what zeroed or
@@ -211,6 +175,7 @@ mod tests {
             -1,
             0,
             3,
+            7,
             10,
             99,
             100,
@@ -235,16 +200,7 @@ mod tests {
         let decodable: Vec<HewSysMsg> = (-2..=10).filter_map(HewSysMsg::from_raw).collect();
         assert_eq!(
             decodable,
-            vec![
-                HewSysMsg::ChildStopped,
-                HewSysMsg::ChildCrashed,
-                HewSysMsg::Exit,
-                HewSysMsg::Down,
-                HewSysMsg::DelayedRestart,
-                HewSysMsg::ChildSupervisorEscalated,
-                HewSysMsg::ChildSupervisorStopped,
-                HewSysMsg::GroupRestart,
-            ],
+            vec![HewSysMsg::Exit, HewSysMsg::Down, HewSysMsg::Construct,],
             "the system message set must contain no self-stop signal"
         );
     }

@@ -83,6 +83,11 @@ fn allocate() -> Option<HewLocalPidId> {
     allocate_from(&NEXT_LOCAL_PID_ID)
 }
 
+/// The identity of a supervisor about to be made.
+pub(crate) fn reserve_token() -> Option<HewLocalPidId> {
+    allocate()
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum LocalHandleError {
     Exhausted,
@@ -341,7 +346,7 @@ use super::pin_state::PinState;
 
 /// One supervisor incarnation on a role path: its direct token and its role
 /// book, which outlives its allocation.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct RoleOwner {
     pub(crate) token: HewLocalPidId,
     pub(crate) book: Arc<crate::supervisor::RoleBook>,
@@ -383,20 +388,17 @@ pub(crate) struct SupervisorControl {
     /// terminate can escalate an in-progress graceful supervisor stop.
     terminate_requested: AtomicBool,
     stop_constraint: Mutex<Option<SupervisorStopConstraint>>,
-    /// The parent's group restart this supervisor's stop belongs to.
-    group_stop: std::sync::OnceLock<Arc<crate::supervisor::GroupStop>>,
     completion: Arc<crate::actor_native::NativeActorCompletion>,
     /// Cancellation of the declared-child invocation the supervisor is
     /// running, which teardown requests without touching the suspended frame.
-    construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
+    construction: Mutex<Option<Arc<crate::coro_state::RetainedCancellation>>>,
     /// Cancellations of the set-member starts whose `init` is running beside
     /// the serialized invocation, by start number.
-    member_starts: Mutex<Vec<(u64, crate::coro_state::RetainedCancellation)>>,
+    member_starts: Mutex<Vec<(u64, Arc<crate::coro_state::RetainedCancellation>)>>,
     next_member_start: std::sync::atomic::AtomicU64,
-    /// A crash restart's construction is under way: a shutdown request or a
-    /// signal cancels its invocation (spec 5.3).
-    rebuilding: AtomicBool,
-    parent_stop_notification: Mutex<Option<(HewLocalPidId, u32)>>,
+    /// Its construction failed: it stops what it started, and no parent takes
+    /// it in.
+    rolled_back: AtomicBool,
     drain_mutex: Mutex<()>,
     drained: Condvar,
 }
@@ -415,6 +417,7 @@ impl SupervisorControl {
         direct_id: HewLocalPidId,
         runtime_id: RuntimeId,
         book: Arc<crate::supervisor::RoleBook>,
+        completion: Arc<crate::actor_native::NativeActorCompletion>,
     ) -> Self {
         Self {
             supervisor_addr: supervisor as usize,
@@ -426,13 +429,11 @@ impl SupervisorControl {
             handed_back: AtomicBool::new(false),
             terminate_requested: AtomicBool::new(false),
             stop_constraint: Mutex::new(None),
-            group_stop: std::sync::OnceLock::new(),
-            completion: Arc::default(),
+            completion,
             construction: Mutex::new(None),
             member_starts: Mutex::new(Vec::new()),
             next_member_start: std::sync::atomic::AtomicU64::new(0),
-            rebuilding: AtomicBool::new(false),
-            parent_stop_notification: Mutex::new(None),
+            rolled_back: AtomicBool::new(false),
             drain_mutex: Mutex::new(()),
             drained: Condvar::new(),
         }
@@ -447,37 +448,27 @@ impl SupervisorControl {
         self.remaining_stop_ms() == Some(0)
     }
 
-    /// The parent retains a stable control, rather than a raw subtree pointer,
-    /// until descendant cleanup finishes. Each subtree shares its ancestor's
-    /// absolute stop deadline; visiting another child cannot reset the budget.
-    pub(crate) fn inherit_stop_deadline(&self, parent: Arc<Self>, stop_ns: i64) {
-        let deadline_ms = (stop_ns >= 0).then(|| {
-            // SAFETY: the runtime clock has no pointer arguments.
-            unsafe { crate::clock::hew_now_ms() }
-                .saturating_add(stop_ns.cast_unsigned().div_ceil(1_000_000))
-        });
+    /// Share `parent`'s stop deadline and termination, from this supervisor's
+    /// start on.
+    pub(crate) fn inherit_stops(&self, parent: Arc<Self>) {
         *self.stop_constraint.lock_or_recover() = Some(SupervisorStopConstraint {
             parent,
-            deadline_ms,
+            deadline_ms: None,
         });
     }
 
-    /// Record that the parent's group restart stops this supervisor.
-    pub(crate) fn record_group_stop(&self, group: Arc<crate::supervisor::GroupStop>) {
-        let _ = self.group_stop.set(group);
-    }
-
-    /// Add the group restarts this supervisor's stop belongs to: its own, and
-    /// those of the stop it inherits.
-    pub(crate) fn group_stops(&self, groups: &mut Vec<Arc<crate::supervisor::GroupStop>>) {
-        groups.extend(self.group_stop.get().cloned());
-        let parent = self
-            .stop_constraint
-            .lock_or_recover()
-            .as_ref()
-            .map(|constraint| Arc::clone(&constraint.parent));
-        if let Some(parent) = parent {
-            parent.group_stops(groups);
+    /// A graceful stop of this nested supervisor begins: its role's `stop:`
+    /// bound, `stop_ns` (negative for none), runs from here. Asking again does
+    /// not start it over.
+    pub(crate) fn bound_stop(&self, stop_ns: i64) {
+        let Ok(stop_ns) = u64::try_from(stop_ns) else {
+            return;
+        };
+        if let Some(constraint) = self.stop_constraint.lock_or_recover().as_mut() {
+            constraint.deadline_ms.get_or_insert_with(|| {
+                // SAFETY: the runtime clock has no pointer arguments.
+                unsafe { crate::clock::hew_now_ms() }.saturating_add(stop_ns.div_ceil(1_000_000))
+            });
         }
     }
 
@@ -503,45 +494,53 @@ impl SupervisorControl {
         if let Some(hooks) = crate::node_hooks::get() {
             (hooks.retire_role)(self.direct_id);
         }
-        let parent = self
-            .parent_stop_notification
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((parent, slot)) = parent {
-            crate::supervisor::notify_child_supervisor_stopped(parent, slot, self.direct_id);
-        }
         stall_note!("supervisor {:?} finishes", self.direct_id);
+        if self.terminating() {
+            // Its own bound, or that of one above it, cut the stop.
+            self.completion.begin(crate::actor_native::EndCause::Bound);
+        }
+        // The whole tree below has ended: this leaves the tree above, or ends
+        // it, before anyone waiting for the end goes on. A nested supervisor
+        // that its parent has yet to take in leaves as it is taken in.
+        let orders = if self.completion.seat.get().is_some() {
+            crate::supervisor::supervisor_ended(&self.completion, !self.rolled_back())
+        } else {
+            Some(crate::supervisor::release_root(&self.book))
+        };
         self.completion.finish(0);
-        // No crash below can ask for a ruling its subtree was handed now.
-        crate::exit_status::forget_answered_subtrees();
+        if let Some(orders) = orders {
+            orders.carry_out();
+        }
+    }
+
+    pub(crate) fn completion(&self) -> &Arc<crate::actor_native::NativeActorCompletion> {
+        &self.completion
+    }
+
+    pub(crate) fn book(&self) -> &Arc<crate::supervisor::RoleBook> {
+        &self.book
+    }
+
+    /// The construction failed and hands what it started to a teardown.
+    pub(crate) fn roll_back(&self) {
+        self.rolled_back.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn rolled_back(&self) -> bool {
+        self.rolled_back.load(Ordering::Acquire)
     }
 
     /// A stall left the tree behind: release every waiter for its end. The
     /// tree goes back to runtime cleanup, which may still reclaim it.
     pub(crate) fn leave_terminal(&self) {
         self.completion.leave();
-        crate::exit_status::forget_answered_subtrees();
     }
 
     /// The running child invocation's cancellation registration.
     pub(crate) fn construction(
         &self,
-    ) -> std::sync::MutexGuard<'_, Option<crate::coro_state::RetainedCancellation>> {
+    ) -> std::sync::MutexGuard<'_, Option<Arc<crate::coro_state::RetainedCancellation>>> {
         self.construction.lock_or_recover()
-    }
-
-    /// Mark a crash restart's construction as under way, or as over.
-    pub(crate) fn set_rebuilding(&self, rebuilding: bool) {
-        self.rebuilding.store(rebuilding, Ordering::SeqCst);
-    }
-
-    /// Cancel the invocation of a crash restart's construction, if one is
-    /// under way: a shutdown request or a signal arrived (spec 5.3).
-    pub(crate) fn cancel_reconstruction(&self) {
-        if self.rebuilding.load(Ordering::SeqCst) {
-            self.cancel_serialized(crate::fault::HEW_FAULT_CANCELLED);
-        }
     }
 
     /// Cancel the serialized invocation: initial construction's or a
@@ -570,7 +569,7 @@ impl SupervisorControl {
     /// Register a member start's cancellation and return its number.
     pub(crate) fn register_member_start(
         &self,
-        cancellation: crate::coro_state::RetainedCancellation,
+        cancellation: Arc<crate::coro_state::RetainedCancellation>,
     ) -> u64 {
         let id = self.next_member_start.fetch_add(1, Ordering::Relaxed);
         self.member_starts
@@ -596,13 +595,6 @@ impl SupervisorControl {
         self.member_starts
             .lock_or_recover()
             .retain(|(start, _)| *start != id);
-    }
-
-    pub(crate) fn notify_parent_on_stop(&self, parent: HewLocalPidId, slot: u32) {
-        *self
-            .parent_stop_notification
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((parent, slot));
     }
 
     pub(crate) fn supervisor(&self) -> *mut crate::supervisor::HewSupervisor {
@@ -649,11 +641,6 @@ impl SupervisorControl {
         !self.pins.accepts_pins()
     }
 
-    /// Whether stable access is closed and every admitted operation drained.
-    pub(crate) fn is_closed_and_drained(&self) -> bool {
-        self.pins.is_closed_and_drained()
-    }
-
     /// Close new admission. Returns true only to the linearization winner.
     pub(crate) fn begin_close(&self) -> bool {
         self.pins.begin_close()
@@ -679,6 +666,16 @@ impl SupervisorControl {
     pub(crate) fn pins_end_by_themselves(&self) -> bool {
         let pins = self.pins.pin_count();
         pins == 0 || pins > self.held_pins.load(Ordering::SeqCst)
+    }
+
+    /// Raise an edge once only held pins keep a closed supervisor from its
+    /// teardown. A stall check that found a runtime call's pin left the
+    /// decision to that call's end.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn edge_if_only_held(&self) {
+        if !self.pins.accepts_pins() && !self.pins_end_by_themselves() {
+            crate::program_end::idle_edge();
+        }
     }
 
     /// Wait until every pin is released. The last release raises an edge.
@@ -716,6 +713,8 @@ impl SupervisorPin {
     /// work, so a teardown waiting on it waits like on any other.
     pub(crate) fn hold(self) -> HeldSupervisorPin {
         self.0.held_pins.fetch_add(1, Ordering::SeqCst);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.0.edge_if_only_held();
         HeldSupervisorPin(self)
     }
 
@@ -736,14 +735,18 @@ impl Drop for SupervisorPin {
                 crate::supervisor::order_hooks::Point::PinsDrained,
                 self.0.supervisor() as usize,
             );
-            let _guard = self
+            let guard = self
                 .0
                 .drain_mutex
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             self.0.drained.notify_all();
+            drop(guard);
             crate::program_end::idle_edge();
+            return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.0.edge_if_only_held();
     }
 }
 
@@ -779,8 +782,6 @@ pub(crate) struct LocalHandles {
     supervisor_teardown_gate: SupervisorTeardownGate,
     #[cfg(test)]
     admission_hook: Mutex<AdmissionHook>,
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    supervisor_teardown_drain_hook: Mutex<AdmissionHook>,
 }
 
 /// Admits publications until shutdown closes it. Every spawn passes through,
@@ -889,8 +890,6 @@ impl LocalHandles {
             },
             #[cfg(test)]
             admission_hook: Mutex::new(None),
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            supervisor_teardown_drain_hook: Mutex::new(None),
         }
     }
 
@@ -968,19 +967,6 @@ impl LocalHandles {
         }
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    fn run_supervisor_teardown_drain_hook(&self) {
-        let hook = self
-            .supervisor_teardown_drain_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((entered, release)) = hook {
-            entered.wait();
-            release.wait();
-        }
-    }
-
     #[cfg(test)]
     fn install_admission_hook(
         &self,
@@ -993,35 +979,25 @@ impl LocalHandles {
             .unwrap_or_else(PoisonError::into_inner) = Some((entered, release));
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    fn install_supervisor_teardown_drain_hook(
-        &self,
-        entered: std::sync::Arc<std::sync::Barrier>,
-        release: std::sync::Arc<std::sync::Barrier>,
-    ) {
-        *self
-            .supervisor_teardown_drain_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((entered, release));
-    }
-
     fn register_supervisor_reserved(
         &self,
         runtime_id: RuntimeId,
+        token: HewLocalPidId,
         supervisor: *mut crate::supervisor::HewSupervisor,
         book: Arc<crate::supervisor::RoleBook>,
-    ) -> Result<HewLocalPidId, LocalHandleError> {
+        completion: Arc<crate::actor_native::NativeActorCompletion>,
+    ) -> Result<(), LocalHandleError> {
         let supervisor_addr = supervisor as usize;
         self.state.access(|state| {
             if state.supervisor_tokens.contains_key(&supervisor_addr) {
                 return Err(LocalHandleError::SupervisorAlreadyRegistered);
             }
-            let token = allocate().ok_or(LocalHandleError::Exhausted)?;
             let control = Arc::new(SupervisorControl::new(
                 supervisor,
                 token,
                 runtime_id,
                 Arc::clone(&book),
+                Arc::clone(&completion),
             ));
             match state.supervisors.entry(token) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -1031,7 +1007,7 @@ impl LocalHandles {
                         book,
                         refs: 0,
                         roles: FxHashSet::default(),
-                        completion: Arc::clone(&control.completion),
+                        completion,
                     });
                 }
                 std::collections::hash_map::Entry::Occupied(_) => {
@@ -1040,7 +1016,7 @@ impl LocalHandles {
             }
             state.controls.insert(token, control);
             state.supervisor_tokens.insert(supervisor_addr, token);
-            Ok(token)
+            Ok(())
         })
     }
 
@@ -1244,14 +1220,16 @@ impl LocalHandlePublication<'_> {
     pub(crate) fn register_supervisor(
         &self,
         runtime_id: RuntimeId,
+        token: HewLocalPidId,
         supervisor: *mut crate::supervisor::HewSupervisor,
         book: Arc<crate::supervisor::RoleBook>,
-    ) -> Result<HewLocalPidId, LocalHandleError> {
+        completion: Arc<crate::actor_native::NativeActorCompletion>,
+    ) -> Result<(), LocalHandleError> {
         if self.registered.replace(true) {
             return Err(LocalHandleError::PublicationAlreadyUsed);
         }
         self.handles
-            .register_supervisor_reserved(runtime_id, supervisor, book)
+            .register_supervisor_reserved(runtime_id, token, supervisor, book, completion)
     }
 }
 
@@ -1462,16 +1440,6 @@ pub(crate) fn wait_for_current_supervisor_teardowns() {
         .state
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    if state.in_flight != 0 {
-        drop(state);
-        handles.run_supervisor_teardown_drain_hook();
-        state = handles
-            .supervisor_teardown_gate
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-    }
     while state.in_flight != 0 {
         if crate::driver::active() {
             drop(state);
@@ -1523,18 +1491,9 @@ pub(crate) fn current_supervisor_teardown_state_for_test() -> (bool, usize) {
     })
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) fn install_current_supervisor_teardown_drain_hook_for_test(
-    entered: std::sync::Arc<std::sync::Barrier>,
-    release: std::sync::Arc<std::sync::Barrier>,
-) {
-    current_handles()
-        .expect("runtime authority for supervisor teardown drain hook")
-        .install_supervisor_teardown_drain_hook(entered, release);
-}
-
 /// Every supervisor incarnation whose route is still open on the current
 /// runtime.
+#[cfg(feature = "stall-dump")]
 pub(crate) fn current_supervisor_tokens() -> Vec<HewLocalPidId> {
     current_handles().map_or_else(Vec::new, |handles| {
         handles.state.access(|state| {
@@ -1684,6 +1643,17 @@ pub(crate) fn current_supervisor_completion(
 /// while a role on the path is named, and keeps its role ends.
 pub(crate) fn current_role_path(owner: HewLocalPidId) -> Option<(RoleOwner, Vec<u32>)> {
     current_handles()?.role_path(current_runtime_id()?, owner)
+}
+
+/// The control of the supervisor `token` until it is reclaimed, also once its
+/// direct route has closed.
+pub(crate) fn current_supervisor_control(token: HewLocalPidId) -> Option<Arc<SupervisorControl>> {
+    let handles = current_handles()?;
+    let runtime_id = current_runtime_id()?;
+    handles.state.access(|state| {
+        let control = state.controls.get(&token)?;
+        (control.runtime_id() == runtime_id).then(|| Arc::clone(control))
+    })
 }
 
 pub(crate) fn current_supervisor_control_for_raw(
@@ -1863,13 +1833,29 @@ mod tests {
     /// A standalone authority with one registered supervisor and the
     /// program's first handle value to it.
     fn registered_supervisor(handles: &LocalHandles) -> HewLocalPidId {
+        register(handles).0
+    }
+
+    /// As [`registered_supervisor`], with the supervisor's role book.
+    fn register(handles: &LocalHandles) -> (HewLocalPidId, Arc<crate::supervisor::RoleBook>) {
+        let token = reserve_token().expect("a token");
+        let book = Arc::new(crate::supervisor::RoleBook::new(
+            crate::supervisor::Tree::new(),
+            crate::supervision::NodeId(token.as_usize() as u64),
+        ));
         let publication = handles.begin_publication().expect("publication lease");
-        let token = publication
-            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut(), Arc::default())
+        publication
+            .register_supervisor(
+                RuntimeId::DEFAULT,
+                token,
+                ptr::dangling_mut(),
+                Arc::clone(&book),
+                Arc::default(),
+            )
             .expect("supervisor identity");
         drop(publication);
         assert!(handles.state.access(|state| state.retain(token)));
-        token
+        (token, book)
     }
 
     fn mint(
@@ -1898,13 +1884,7 @@ mod tests {
     #[test]
     fn a_named_role_reaches_its_root_ends_after_the_root_is_reclaimed() {
         let handles = LocalHandles::new();
-        let ends = Arc::new(crate::supervisor::RoleBook::default());
-        let publication = handles.begin_publication().expect("publication lease");
-        let sup = publication
-            .register_supervisor(RuntimeId::DEFAULT, ptr::dangling_mut(), Arc::clone(&ends))
-            .expect("supervisor identity");
-        drop(publication);
-        assert!(handles.state.access(|state| state.retain(sup)));
+        let (sup, ends) = register(&handles);
         let inner = mint(&handles, sup, 1, SupervisorRoleKind::Supervisor).unwrap();
         let owner = mint(&handles, inner, 2, SupervisorRoleKind::Supervisor).unwrap();
         let path = |owner| {

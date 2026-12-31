@@ -8,6 +8,13 @@ pub(crate) use state::ReadyState;
 
 pub(crate) trait ReadyWork: Send + Sync {
     fn poll(self: Arc<Self>);
+
+    /// Whether the program's end waits for this work, so that the thread that
+    /// joined the workers polls it when none of them did.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn outlives_workers(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) fn enqueue(work: Arc<dyn ReadyWork>) {

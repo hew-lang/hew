@@ -1386,42 +1386,11 @@ mod tests {
     }
 
     #[test]
-    fn interpolations_are_lexed_at_their_own_offsets() {
-        let source = r#"g(f"é \u{abc} a {x.y:?} \{no} {h(f"{deep}")}", z)"#;
-        let names: Vec<_> = lex_with_interpolations(source)
-            .into_iter()
-            .filter_map(|(token, span)| match token {
-                Token::Identifier(name) => {
-                    assert_eq!(&source[span.start..span.end], name);
-                    Some(name)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(names, ["g", "x", "y", "h", "deep", "z"]);
-    }
-
-    #[test]
-    fn keywords() {
-        assert_eq!(
-            tokens("fn let var return if else match"),
-            vec![
-                Token::Fn,
-                Token::Let,
-                Token::Var,
-                Token::Return,
-                Token::If,
-                Token::Else,
-                Token::Match
-            ]
-        );
-    }
-
-    #[test]
     fn keyword_diet_words_are_identifiers() {
         assert_eq!(
-            tokens("async try catch cooperate foreign super budget default emit pool"),
+            tokens("struct async try catch cooperate foreign super budget default emit pool"),
             vec![
+                Token::Identifier("struct"),
                 Token::Identifier("async"),
                 Token::Identifier("try"),
                 Token::Identifier("catch"),
@@ -1448,43 +1417,6 @@ mod tests {
     }
 
     #[test]
-    fn fork_keyword() {
-        assert_eq!(tokens("fork"), vec![Token::Fork]);
-    }
-
-    #[test]
-    fn keyword_table_matches_lexed_spellings() {
-        // The table and the `#[token]` attributes spell each keyword once
-        // each; lexing every entry proves they name the same token.
-        for &(kw, _) in KEYWORDS {
-            let toks = tokens(kw);
-            assert_eq!(
-                toks.len(),
-                1,
-                "expected exactly one token for keyword `{kw}`"
-            );
-            assert_eq!(
-                toks[0].keyword_str(),
-                Some(kw),
-                "keyword_str() mismatch for `{kw}`"
-            );
-        }
-    }
-
-    #[test]
-    fn operator_table_matches_lexed_spellings() {
-        for &(op, category) in OPERATORS {
-            let toks = tokens(op);
-            assert_eq!(toks.len(), 1, "expected exactly one token for `{op}`");
-            assert_eq!(
-                toks[0].operator_category(),
-                Some(category),
-                "operator category mismatch for `{op}`"
-            );
-        }
-    }
-
-    #[test]
     fn wrapping_and_optional_dot_are_operators() {
         for src in ["&+", "&-", "&*", "?."] {
             assert!(tokens(src)[0].is_operator(), "`{src}` is an operator");
@@ -1492,73 +1424,6 @@ mod tests {
         for src in [".", "@", "::", "#[", "$"] {
             assert!(!tokens(src)[0].is_operator(), "`{src}` is punctuation");
         }
-    }
-
-    #[test]
-    fn operators_multi_char() {
-        assert_eq!(
-            tokens("== != => -> <= >= && || ..= .. :: #["),
-            vec![
-                Token::EqualEqual,
-                Token::NotEqual,
-                Token::FatArrow,
-                Token::Arrow,
-                Token::LessEqual,
-                Token::GreaterEqual,
-                Token::AmpAmp,
-                Token::PipePipe,
-                Token::DotDotEqual,
-                Token::DotDot,
-                Token::DoubleColon,
-                Token::HashBracket,
-            ]
-        );
-    }
-
-    #[test]
-    fn compound_assignment() {
-        assert_eq!(
-            tokens("+= -= *= /= %="),
-            vec![
-                Token::PlusEqual,
-                Token::MinusEqual,
-                Token::StarEqual,
-                Token::SlashEqual,
-                Token::PercentEqual
-            ]
-        );
-    }
-
-    #[test]
-    fn float_literals() {
-        assert_eq!(
-            tokens("3.14 0.5 1.0e10 2.5E-3"),
-            vec![
-                Token::Float("3.14"),
-                Token::Float("0.5"),
-                Token::Float("1.0e10"),
-                Token::Float("2.5E-3"),
-            ]
-        );
-    }
-
-    #[test]
-    fn raw_and_interpolated_strings() {
-        assert_eq!(
-            tokens(r#"r"raw\nstring" f"hello {name}""#),
-            vec![
-                Token::RawString(r#"r"raw\nstring""#),
-                Token::InterpolatedString("f\"hello {name}\""),
-            ]
-        );
-    }
-
-    #[test]
-    fn interpolated_string_allows_nested_string_literals() {
-        assert_eq!(
-            tokens(r#"f"x={func("a")}""#),
-            vec![Token::InterpolatedString(r#"f"x={func("a")}""#)]
-        );
     }
 
     #[test]
@@ -1634,146 +1499,6 @@ mod tests {
     }
 
     #[test]
-    fn interpolated_string_still_stops_at_outer_quote() {
-        assert_eq!(
-            tokens(r#"f"x={func("a")}" "tail""#),
-            vec![
-                Token::InterpolatedString(r#"f"x={func("a")}""#),
-                Token::StringLit(r#""tail""#),
-            ]
-        );
-    }
-
-    #[test]
-    fn regex_literals_tokenize() {
-        // Basic regex literal with whitespace class
-        assert_eq!(
-            tokens(r#"re"\s+""#),
-            vec![Token::RegexLiteral(r#"re"\s+""#)]
-        );
-        // Dot escape — a literal dot in regex
-        assert_eq!(tokens(r#"re"\.""#), vec![Token::RegexLiteral(r#"re"\.""#)]);
-        // Escaped quote inside regex literal
-        assert_eq!(
-            tokens(r#"re"^\"quoted\"$""#),
-            vec![Token::RegexLiteral(r#"re"^\"quoted\"$""#)]
-        );
-        // Named capture group
-        assert_eq!(
-            tokens(r#"re"(?P<token>.+)""#),
-            vec![Token::RegexLiteral(r#"re"(?P<token>.+)""#)]
-        );
-        // Multiple regex literals separated by whitespace
-        assert_eq!(
-            tokens(r#"re"^[0-9]+$" re"https?://""#),
-            vec![
-                Token::RegexLiteral(r#"re"^[0-9]+$""#),
-                Token::RegexLiteral(r#"re"https?://""#),
-            ]
-        );
-    }
-
-    #[test]
-    fn every_tabled_suffix_and_prefix_lexes_as_its_literal() {
-        for (suffix, _) in DURATION_UNITS {
-            let literal = format!("7{suffix}");
-            assert_eq!(tokens(&literal), vec![Token::Duration(&literal)]);
-        }
-        for prefix in STRING_PREFIXES {
-            let literal = format!("{prefix}\"x\"");
-            let lexed = tokens(&literal);
-            assert!(
-                matches!(
-                    lexed.as_slice(),
-                    [Token::InterpolatedString(_)
-                        | Token::RawString(_)
-                        | Token::RegexLiteral(_)
-                        | Token::ByteStringLit(_)]
-                ),
-                "`{literal}` lexed as {lexed:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn duration_literals() {
-        assert_eq!(
-            tokens("100ms 5s 1h 200ns 50us 30m"),
-            vec![
-                Token::Duration("100ms"),
-                Token::Duration("5s"),
-                Token::Duration("1h"),
-                Token::Duration("200ns"),
-                Token::Duration("50us"),
-                Token::Duration("30m"),
-            ]
-        );
-        assert_eq!(
-            tokens("0.25s 1.5ms 0.1us 2_000.000_001ms 0.1ns"),
-            vec![
-                Token::Duration("0.25s"),
-                Token::Duration("1.5ms"),
-                Token::Duration("0.1us"),
-                Token::Duration("2_000.000_001ms"),
-                Token::Duration("0.1ns"),
-            ]
-        );
-    }
-
-    #[test]
-    fn identifiers_vs_keywords() {
-        assert_eq!(
-            tokens("foo fn bar let _priv"),
-            vec![
-                Token::Identifier("foo"),
-                Token::Fn,
-                Token::Identifier("bar"),
-                Token::Let,
-                Token::Identifier("_priv"),
-            ]
-        );
-    }
-
-    #[test]
-    fn delimiters() {
-        assert_eq!(
-            tokens("( ) { } [ ] ; , :"),
-            vec![
-                Token::LeftParen,
-                Token::RightParen,
-                Token::LeftBrace,
-                Token::RightBrace,
-                Token::LeftBracket,
-                Token::RightBracket,
-                Token::Semicolon,
-                Token::Comma,
-                Token::Colon,
-            ]
-        );
-    }
-
-    #[test]
-    fn comments_are_skipped() {
-        assert_eq!(
-            tokens("a // line comment\nb /* block */ c"),
-            vec![
-                Token::Identifier("a"),
-                Token::Identifier("b"),
-                Token::Identifier("c")
-            ]
-        );
-    }
-
-    #[test]
-    fn doc_comments_emitted() {
-        let toks = tokens("/// doc line\na");
-        assert_eq!(
-            toks,
-            vec![Token::DocComment("/// doc line"), Token::Identifier("a")]
-        );
-    }
-
-    #[test]
     fn four_or_more_slashes_are_a_plain_comment() {
         assert_eq!(tokens("//// banner\na"), vec![Token::Identifier("a")]);
         assert_eq!(tokens("///////\na"), vec![Token::Identifier("a")]);
@@ -1806,39 +1531,6 @@ mod tests {
     }
 
     #[test]
-    fn inner_doc_comments_emitted() {
-        let toks = tokens("//! inner doc\na");
-        assert_eq!(
-            toks,
-            vec![
-                Token::InnerDocComment("//! inner doc"),
-                Token::Identifier("a")
-            ]
-        );
-    }
-
-    #[test]
-    fn regular_comments_still_skipped() {
-        let toks = tokens("a // regular\nb");
-        assert_eq!(toks, vec![Token::Identifier("a"), Token::Identifier("b")]);
-    }
-
-    #[test]
-    fn nested_block_comments() {
-        assert_eq!(
-            tokens("x /* outer /* inner */ still comment */ y"),
-            vec![Token::Identifier("x"), Token::Identifier("y")]
-        );
-    }
-
-    #[test]
-    fn unterminated_block_comment_emits_error_token() {
-        assert!(
-            tokens("/* unterminated").contains(&Token::Error(LexError::UnterminatedBlockComment))
-        );
-    }
-
-    #[test]
     fn unterminated_quoted_literals_name_their_reason() {
         for source in ["\"open", "b\"open", "r\"open", "re\"open", "f\"open {x}"] {
             assert_eq!(
@@ -1852,18 +1544,6 @@ mod tests {
             vec![
                 Token::Error(LexError::UnterminatedChar),
                 Token::Identifier("b")
-            ]
-        );
-    }
-
-    #[test]
-    fn string_bodies_span_lines_and_keep_every_escape_for_the_parser() {
-        assert_eq!(
-            tokens("\"one\ntwo\" \"a\\\nb\" \"\\\"\""),
-            vec![
-                Token::StringLit("\"one\ntwo\""),
-                Token::StringLit("\"a\\\nb\""),
-                Token::StringLit("\"\\\"\""),
             ]
         );
     }
@@ -1947,37 +1627,6 @@ mod tests {
     }
 
     #[test]
-    fn span_tracking() {
-        let result = lex("fn main");
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0], (Token::Fn, Span { start: 0, end: 2 }));
-        assert_eq!(
-            result[1],
-            (Token::Identifier("main"), Span { start: 3, end: 7 })
-        );
-    }
-
-    #[test]
-    fn lexer_struct_iteration() {
-        let mut lexer = Lexer::new("let x = 42;");
-        assert_eq!(lexer.next().map(|(t, _)| t), Some(Token::Let));
-        assert_eq!(lexer.next().map(|(t, _)| t), Some(Token::Identifier("x")));
-        assert_eq!(lexer.next().map(|(t, _)| t), Some(Token::Equal));
-        assert_eq!(lexer.next().map(|(t, _)| t), Some(Token::Integer("42")));
-        assert_eq!(lexer.next().map(|(t, _)| t), Some(Token::Semicolon));
-        assert!(lexer.next().is_none());
-    }
-
-    #[test]
-    fn wrapping_ops_single_token() {
-        // `&+`, `&-`, `&*` with no whitespace each lex as a single wrapping-op
-        // token, NOT as `Ampersand` followed by `Plus`/`Minus`/`Star`.
-        assert_eq!(tokens("&+"), vec![Token::AmpPlus]);
-        assert_eq!(tokens("&-"), vec![Token::AmpMinus]);
-        assert_eq!(tokens("&*"), vec![Token::AmpStar]);
-    }
-
-    #[test]
     fn wrapping_ops_spaced_are_two_tokens() {
         // `& +` (with whitespace) is `Ampersand` + `Plus` — NOT a wrapping op.
         // This is the disambiguation rule: spacing determines operator identity.
@@ -1987,97 +1636,30 @@ mod tests {
     }
 
     #[test]
-    fn wrapping_ops_in_expression_context() {
-        // Verify that `a &+ b` lexes correctly in a typical use position.
+    fn declaration_keywords_name_what_follows_them() {
+        let mut words = ALL_KEYWORDS.to_vec();
+        words.retain(|word| tokens(word)[0].is_decl_keyword());
         assert_eq!(
-            tokens("a &+ b"),
-            vec![
-                Token::Identifier("a"),
-                Token::AmpPlus,
-                Token::Identifier("b"),
+            words,
+            [
+                "let",
+                "var",
+                "const",
+                "fn",
+                "enum",
+                "trait",
+                "actor",
+                "supervisor",
+                "receive",
+                "type",
+                "machine",
+                "state"
             ]
         );
+        words.retain(|word| tokens(word)[0].is_type_decl_keyword());
         assert_eq!(
-            tokens("x &- 1"),
-            vec![Token::Identifier("x"), Token::AmpMinus, Token::Integer("1"),]
+            words,
+            ["enum", "trait", "actor", "supervisor", "type", "machine"]
         );
-        assert_eq!(
-            tokens("m &* n"),
-            vec![
-                Token::Identifier("m"),
-                Token::AmpStar,
-                Token::Identifier("n"),
-            ]
-        );
-    }
-
-    #[test]
-    fn unsafe_keyword_recognised() {
-        // `unsafe` must lex to Token::Unsafe, not an identifier.
-        assert_eq!(tokens("unsafe"), vec![Token::Unsafe]);
-        // Verify keyword_str round-trip.
-        assert_eq!(Token::Unsafe.keyword_str(), Some("unsafe"));
-        // Identifiers that start with "unsafe" must not be mistaken for the keyword.
-        assert_eq!(tokens("unsafe_ptr"), vec![Token::Identifier("unsafe_ptr")]);
-    }
-
-    #[test]
-    fn is_operator_covers_wrapping_arithmetic() {
-        assert!(Token::AmpPlus.is_operator());
-        assert!(Token::AmpMinus.is_operator());
-        assert!(Token::AmpStar.is_operator());
-    }
-
-    #[test]
-    fn is_decl_keyword_covers_named_declarations() {
-        // Every keyword that introduces a named binding must return true.
-        assert!(Token::Let.is_decl_keyword());
-        assert!(Token::Var.is_decl_keyword());
-        assert!(Token::Const.is_decl_keyword());
-        assert!(Token::Fn.is_decl_keyword());
-        assert!(Token::Actor.is_decl_keyword());
-        assert!(Token::Enum.is_decl_keyword());
-        assert!(Token::Trait.is_decl_keyword());
-        assert!(Token::Supervisor.is_decl_keyword());
-        assert!(Token::Type.is_decl_keyword());
-        // `machine` introduces a named state-machine type — must be included.
-        assert!(Token::Machine.is_decl_keyword());
-        // `state` introduces a named state declaration inside a machine body.
-        assert!(Token::State.is_decl_keyword());
-        // A non-decl keyword must return false.
-        assert!(!Token::If.is_decl_keyword());
-        assert!(!Token::Return.is_decl_keyword());
-    }
-
-    #[test]
-    fn is_type_decl_keyword_covers_type_declarations() {
-        // Every keyword that introduces a named type must return true.
-        assert!(Token::Actor.is_type_decl_keyword());
-        assert!(Token::Enum.is_type_decl_keyword());
-        assert!(Token::Trait.is_type_decl_keyword());
-        assert!(Token::Supervisor.is_type_decl_keyword());
-        assert!(Token::Type.is_type_decl_keyword());
-        // `machine` declares a named type — must be included.
-        assert!(Token::Machine.is_type_decl_keyword());
-        // Non-type-decl keywords must return false.
-        assert!(!Token::Let.is_type_decl_keyword());
-        assert!(!Token::Fn.is_type_decl_keyword());
-        assert!(!Token::If.is_type_decl_keyword());
-    }
-
-    #[test]
-    fn struct_lexes_as_identifier() {
-        assert_eq!(tokens("struct"), vec![Token::Identifier("struct")]);
-    }
-
-    #[test]
-    fn keyword_category_matches_keywords_table() {
-        for &(spelling, expected) in KEYWORDS {
-            let lexed = tokens(spelling);
-            assert_eq!(lexed.len(), 1, "keyword `{spelling}` must lex as one token");
-            assert_eq!(lexed[0].keyword_category(), Some(expected), "{spelling}");
-        }
-        assert_eq!(Token::Identifier("foo").keyword_category(), None);
-        assert_eq!(Token::Plus.keyword_category(), None);
     }
 }

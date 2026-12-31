@@ -81,7 +81,7 @@ stateDiagram-v2
     Stopping --> Crashing: unrecoverable trap
     Crashing --> Crashed: per-activation cleanup complete
 
-    Crashed --> Stopped: crash finalized,<br/>supervisor notified (ChildCrashed)
+    Crashed --> Stopped: crash finalized,<br/>supervisor told
 
     Stopped --> [*]
 ```
@@ -382,13 +382,13 @@ Supervisors manage child actor lifecycles with configurable restart strategies. 
 stateDiagram-v2
     [*] --> Healthy: supervisor started
 
-    Healthy --> Restarting: ChildCrashed / ChildStopped<br/>(per restart policy)
+    Healthy --> Restarting: a child crashed or ended<br/>(per restart kind)
 
     Restarting --> Healthy: restart succeeds<br/>(strategy applied)
-    Restarting --> Escalating: RestartBudgetExceeded /<br/>#[on(crash)] Escalate
+    Restarting --> Escalating: restart budget spent /<br/>#[on(crash)] Escalate
 
     Healthy --> Stopped: stop(sup) / all children stopped
-    Escalating --> Stopped: no parent supervisor, or<br/>escalated (ChildSupervisorEscalated)
+    Escalating --> Stopped: no parent supervisor, or<br/>the parent restarts it
 
     Stopped --> [*]
 
@@ -413,7 +413,8 @@ stateDiagram-v2
 
 **System messages** (`HewSysMsg`, `hew-runtime/src/mailbox_header.rs`):
 
-These travel on a mailbox's system queue and are delivered through a dispatch
+A supervisor hears of its children directly, not through its mailbox. The
+signals below travel on a mailbox's system queue and are delivered through a dispatch
 entry point separate from the application trampoline, so they share no
 namespace with application message tags — an application `msg_type` is
 unrestricted over the full `i32` range and cannot express a lifecycle signal.
@@ -422,16 +423,11 @@ is no `Shutdown` variant and no reserved `msg_type` encoding a stop. None of
 these variants is reachable from Hew source; the runtime is their only
 producer.
 
-| Variant                    | Discriminant | Trigger                                       |
-| -------------------------- | ------------ | --------------------------------------------- |
-| `ChildStopped`             | 1            | Supervised child stopped normally             |
-| `ChildCrashed`             | 2            | Supervised child crashed                      |
-| `Exit`                     | 4            | Exit signal from a linked actor               |
-| `Down`                     | 5            | Monitored actor down                          |
-| `DelayedRestart`           | 6            | Timer thread → supervisor restart handoff     |
-| `ChildSupervisorEscalated` | 7            | Child supervisor exhausted its restart budget |
-| `ChildSupervisorStopped`   | 8            | Child supervisor finished a normal stop       |
-| `GroupRestart`             | 9            | Stopped child finished cleanup during group restart |
+| Variant     | Discriminant | Trigger                             |
+| ----------- | ------------ | ----------------------------------- |
+| `Exit`      | 4            | Exit signal from a linked actor     |
+| `Down`      | 5            | Monitored actor down                |
+| `Construct` | 6            | A supervisor has a child to construct |
 
 ---
 

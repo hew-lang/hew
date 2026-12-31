@@ -1,0 +1,16 @@
+[[case]]
+id = "supervisor-stop-of-a-role-waiting-with-a-delay"
+intent = "A stop of a transient role that waits along with a failed sibling's restart delay leaves it down at once."
+source = "cases/supervisor-stop-of-a-role-waiting-with-a-delay.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+second starts
+Err(Dead: the destination actor is gone and will not come back)
+Err(Dead: the destination actor is gone and will not come back)
+Stopped
+"""
+exit = 0

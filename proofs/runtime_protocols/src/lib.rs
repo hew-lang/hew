@@ -303,13 +303,6 @@ pub fn verify_faults(selection: Option<&str>) {
     fault_records::formal::verify(selection);
 }
 
-#[cfg(feature = "restart")]
-#[path = "../../../hew-runtime/src/supervisor/restart_history.rs"]
-mod restart_history;
-#[cfg(feature = "restart")]
-#[path = "../../../hew-runtime/src/supervisor/restart_policy.rs"]
-mod restart_policy;
-
 #[cfg(feature = "reactor_loom")]
 mod reactor;
 #[cfg(feature = "reactor")]

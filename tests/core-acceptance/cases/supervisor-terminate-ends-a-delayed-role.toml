@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-terminate-ends-a-delayed-role"
+intent = "A transient role terminated during its restart delay stays gone."
+source = "cases/supervisor-terminate-ends-a-delayed-role.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "true\ntrue\ntrue\n"
+exit = 1

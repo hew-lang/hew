@@ -1,0 +1,47 @@
+// A replacement that faults in `init` is a crash of its role, also when the
+// end before it was a stop. A stop of the supervisor then waits for the
+// restart that answers it, so the program ends successfully
+// (HEW-SPEC-2026 §5.3 and §5.5).
+actor Tally {
+    var runs: i64 = 0;
+    receive fn ran() -> i64 {
+        runs += 1;
+        runs
+    }
+    receive fn total() -> i64 {
+        runs
+    }
+}
+
+actor Leaf {
+    let number: i64;
+    init(tally: Tally) {
+        number = tally.ran().expect("tally");
+        if number == 2 {
+            panic("faults in init");
+        }
+        if number == 3 {
+            sleep(200ms);
+        }
+    }
+    receive fn read() -> i64 {
+        number
+    }
+}
+
+supervisor Pool(t: Tally) {
+    intensity: 5 within 60s;
+    child leaf: Leaf { tally: t };
+}
+
+fn main() {
+    let tally = spawn Tally;
+    let pool = spawn Pool { t: tally };
+    stop(pool.leaf);
+    while tally.total().expect("tally") < 3 {
+        sleep(1ms);
+    }
+    stop(pool);
+    println(f"{stopped(pool):?}");
+    println(f"leaves: {tally.total().expect("tally")}");
+}

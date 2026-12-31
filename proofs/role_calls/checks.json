@@ -1,0 +1,75 @@
+{
+  "module": "RoleSend",
+  "models": {
+    "send_restart": {
+      "spec": "Spec",
+      "constants": {
+        "NCallers": 2,
+        "MaxCrash": 2,
+        "Budget": 2,
+        "Mutation": "none"
+      }
+    },
+    "send_restart_live": {
+      "spec": "FairSpec",
+      "constants": {
+        "NCallers": 2,
+        "MaxCrash": 2,
+        "Budget": 1,
+        "Mutation": "none"
+      }
+    }
+  },
+  "checks": [
+    {
+      "model": "send_restart",
+      "property": "NoFalseDead",
+      "kind": "invariant"
+    },
+    {
+      "model": "send_restart",
+      "property": "AtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoDeliveryToAnotherIncarnation",
+      "kind": "invariant"
+    },
+    {
+      "model": "send_restart_live",
+      "property": "EveryCallAnswered",
+      "kind": "property"
+    },
+    {
+      "model": "send_restart",
+      "property": "AtMostOnce",
+      "kind": "invariant",
+      "mutation": "rerun"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoDeliveryToAnotherIncarnation",
+      "kind": "invariant",
+      "mutation": "redeliver"
+    },
+    {
+      "model": "send_restart_live",
+      "property": "EveryCallAnswered",
+      "kind": "property",
+      "mutation": "drop_fallback"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoFalseDead",
+      "kind": "invariant",
+      "mutation": "classify_by_ruling"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoFalseDead",
+      "kind": "invariant",
+      "mutation": "close_before_ruling"
+    }
+  ]
+}

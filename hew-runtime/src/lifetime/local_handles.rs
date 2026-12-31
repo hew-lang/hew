@@ -1609,12 +1609,9 @@ pub(crate) fn with_current_target_actor<R>(
 /// What a remote observation of a carried target answers for.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum ObservedTarget {
-    /// The incarnation to observe. A role's child stays pinned, so that it can
-    /// still say how it ended.
-    Actor {
-        actor: ActorIncarnation,
-        _pin: Option<crate::lifetime::live_actors::ActorPin>,
-    },
+    /// The incarnation to observe, named so that it can still say how it ended
+    /// if that happens before the observation is made.
+    Actor(crate::lifetime::live_actors::NamedIdentity),
     /// The role is empty: how the child that last held it ended, or a clean
     /// stop for a role that never held one.
     EmptyRole(crate::monitor::TerminalMonitorReason),
@@ -1624,7 +1621,7 @@ pub(crate) enum ObservedTarget {
 impl ObservedTarget {
     pub(crate) fn actor(&self) -> Option<ActorIncarnation> {
         match self {
-            Self::Actor { actor, .. } => Some(*actor),
+            Self::Actor(named) => Some(named.actor()),
             Self::EmptyRole(_) => None,
         }
     }
@@ -1636,17 +1633,15 @@ impl ObservedTarget {
 /// answers.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn observation_target(target: crate::node_identity::Target) -> Option<ObservedTarget> {
+    use crate::lifetime::live_actors::NamedIdentity;
     let crate::node_identity::Target::Role(token) = target else {
-        return target_incarnation(target).map(|actor| ObservedTarget::Actor { actor, _pin: None });
+        return NamedIdentity::of(target_incarnation(target)?).map(ObservedTarget::Actor);
     };
     let role = carried_role(token.get())
         .ok_or_else(crate::monitor::TerminalMonitorReason::stopped)
-        .and_then(crate::supervisor::pin_current_actor_role);
+        .and_then(|token| crate::supervisor::observe_actor_role(token, NamedIdentity::of));
     Some(match role {
-        Ok((actor, pin)) => ObservedTarget::Actor {
-            actor,
-            _pin: Some(pin),
-        },
+        Ok(named) => ObservedTarget::Actor(named),
         Err(end) => ObservedTarget::EmptyRole(end),
     })
 }

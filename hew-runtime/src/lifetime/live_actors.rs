@@ -976,6 +976,30 @@ pub(crate) fn release_identity(target: ActorIncarnation) {
     }
 }
 
+/// An actor identity named for as long as this lives, as a handle value names
+/// it: once the actor ends and is freed, how it ended can still be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct NamedIdentity(ActorIncarnation);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NamedIdentity {
+    /// `None` once the identity is reclaimed.
+    pub(crate) fn of(actor: ActorIncarnation) -> Option<Self> {
+        retain_identity(actor).then(|| Self(actor))
+    }
+
+    pub(crate) fn actor(&self) -> ActorIncarnation {
+        self.0
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for NamedIdentity {
+    fn drop(&mut self) {
+        release_identity(self.0);
+    }
+}
+
 /// The terminal completion of `target` while a handle value still names its
 /// identity, live or retired. A transient reference keeps the identity from
 /// being reclaimed while the completion is read.

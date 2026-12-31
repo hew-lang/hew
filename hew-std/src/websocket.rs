@@ -4300,10 +4300,6 @@ mod tests {
                 rustls::ServerConnection::new(config).expect("server connection"),
                 tcp,
             );
-            #[expect(
-                clippy::result_large_err,
-                reason = "tungstenite fixes the handshake callback's error type"
-            )]
             let callback =
                 |request: &tungstenite::handshake::server::Request,
                  mut response: tungstenite::handshake::server::Response| {

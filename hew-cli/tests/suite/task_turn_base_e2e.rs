@@ -28,10 +28,16 @@ fn build_and_run_both_opts(name: &str, source: &str, link_lib: Option<&std::path
         let output = run_bounded_command(build, format!("build {name} O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
 
-        for (mode, env_key, env_val) in [
+        let mut modes = vec![
             ("worker1", "HEW_WORKERS", "1"),
             ("deterministic", "HEW_DETERMINISTIC", ""),
-        ] {
+        ];
+        // A probe library watches for a turn that leaves its frame behind on
+        // the one worker thread; other programs also run on several.
+        if link_lib.is_none() {
+            modes.push(("worker4", "HEW_WORKERS", "4"));
+        }
+        for (mode, env_key, env_val) in modes {
             let mut run = Command::new(&binary);
             run.env(env_key, env_val);
             if mode == "worker1" {
@@ -98,8 +104,6 @@ fn run_sort_callback(counter: Counter) -> i64 {
 }
 
 fn run_generator_in_task(counter: Counter) -> i64 {
-    // Each generator resume calls `hew_cont_resume` nested inside the task's
-    // fiber turn; it must keep `base = None` and never corrupt the outer task.
     var sum: i64 = 0;
     for v in countdown(6) {
         let _ = counter.add(v).expect("counter");
@@ -127,6 +131,53 @@ fn main() {
 "#;
     let out = build_and_run_both_opts("task_callback_and_gen", source, None);
     assert_eq!(out, "sort=9 gen=21 spin=26995\ntotal=30\n");
+}
+
+/// A generator resumes inside its task's turn, between two polls of the
+/// task itself. The runtime checks each remembered answer in debug builds, so
+/// a resume that claimed the base of the stack would abort here.
+#[test]
+fn generator_that_polls_inside_a_waiting_task() {
+    let source = r#"fn spin(n: i64) -> i64 {
+    var i: i64 = 0;
+    var acc: i64 = 0;
+    while i < n {
+        acc += i % 7;
+        i += 1;
+    }
+    acc
+}
+
+gen fn numbers(n: i64) -> i64 {
+    var i: i64 = 0;
+    while i < n {
+        let s = spin(9000);
+        yield i + s - s;
+        i += 1;
+    }
+}
+
+fn total() -> i64 {
+    var t: i64 = 0;
+    for v in numbers(8) {
+        t += v;
+        sleep(1ms);
+        t += spin(9000) % 2;
+    }
+    t
+}
+
+fn main() {
+    scope {
+        let a = fork total();
+        let b = fork total();
+        let c = fork spin(3000000);
+        println(f"{await a} {await b} {await c}");
+    };
+}
+"#;
+    let out = build_and_run_both_opts("generator_polls_in_task", source, None);
+    assert_eq!(out, "36 36 8999994\n");
 }
 
 #[test]
@@ -202,10 +253,7 @@ fn main() {
 }
 "#;
     let out = build_and_run_both_opts("handler_join_select", source, None);
-    assert!(
-        out.starts_with("r1=") && out.contains(" r2="),
-        "unexpected output: {out}"
-    );
+    assert_eq!(out, "r1=191 r2=315\n");
 }
 
 #[cfg(unix)]
@@ -267,7 +315,7 @@ pub extern "C" fn probe_violations() -> i64 {
 "#;
     let lib_path = build_staticlib(directory.path(), "hook_probe", fixture_rs);
 
-    // Cloning a Vec<Item> invokes the authored `Clone::clone` through
+    // Changing a shared Vec<Item> invokes the authored `Clone::clone` through
     // `hew_coro_run_hook` -> `poll_root(..., None)` on the task's fiber stack.
     // The loop exceeds the safepoint budget so `may_park_here` fires; it must
     // refuse to park across the runtime hook frame, so the sibling task on the
@@ -302,7 +350,8 @@ fn clone_task() -> i64 {
     var total: i64 = 0;
     var r: i64 = 0;
     while r < 3 {
-        let ys = xs.clone();
+        var ys = xs.clone();
+        ys.push(Item { v: 0 });
         total += ys[0].v + ys[1].v + ys[2].v;
         r += 1;
     }
@@ -331,10 +380,7 @@ fn main() {
 }
 "#;
     let out = build_and_run_both_opts("task_hook_callback", source, Some(&lib_path));
-    assert!(
-        out.ends_with(" saw=0 violations=0\n"),
-        "task parked across runtime hook frame: {out}"
-    );
+    assert_eq!(out, "cloned=63 saw=0 violations=0\n");
 }
 
 #[cfg(unix)]
@@ -342,29 +388,22 @@ fn main() {
 fn task_calling_c_function_calling_back_into_hew() {
     require_codegen();
     let directory = tempdir();
-    let fixture_rs = r#"use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    let fixture_rs = r#"use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 static IN_FOREIGN: AtomicBool = AtomicBool::new(false);
 static VIOLATIONS: AtomicI64 = AtomicI64::new(0);
 
 unsafe extern "C" {
-    fn hew_vec_clone_owned(v: *const c_void) -> *mut c_void;
-    fn hew_vec_free(v: *mut c_void);
+    fn hew_inner(n: i64) -> i64;
 }
 
 #[no_mangle]
 #[inline(never)]
-pub extern "C" fn c_trampoline_clone_vec(v: *const c_void) -> i64 {
+pub extern "C" fn c_call_hew(n: i64) -> i64 {
     IN_FOREIGN.store(true, Ordering::SeqCst);
-    let cloned = unsafe { hew_vec_clone_owned(v) };
+    let result = unsafe { hew_inner(n) };
     IN_FOREIGN.store(false, Ordering::SeqCst);
-    if cloned.is_null() {
-        0
-    } else {
-        unsafe { hew_vec_free(cloned) };
-        1
-    }
+    result
 }
 
 #[no_mangle]
@@ -385,38 +424,37 @@ pub extern "C" fn c_foreign_violations() -> i64 {
     let lib_path = build_staticlib(directory.path(), "c_cb_fixture", fixture_rs);
 
     // A task running at `TurnBase` calls a foreign C function
-    // (`c_trampoline_clone_vec`) which calls back into Hew (`Item::clone`),
+    // (`c_call_hew`) which calls back into Hew (`hew_inner`),
     // where a loop exceeds the safepoint budget so `hew_stackful_poll` runs.
     // `may_park_here` must refuse to park across the foreign C frame, so the
     // sibling task on `HEW_WORKERS=1` never observes `IN_FOREIGN == true`.
     let source = r#"extern "C" {
-    fn c_trampoline_clone_vec(v: Vec<Item>) -> i64;
+    fn c_call_hew(n: i64) -> i64;
     fn c_observe_foreign_from_sibling() -> i64;
     fn c_foreign_violations() -> i64;
 }
 
-type Item {
-    v: i64;
+fn spin(n: i64) -> i64 {
+    var i: i64 = 0;
+    var acc: i64 = 0;
+    while i < n {
+        acc += i % 7;
+        i += 1;
+    }
+    acc
 }
 
-impl Clone for Item {
-    fn clone(self) -> Item {
-        var i: i64 = 0;
-        var acc: i64 = 0;
-        while i < 6000 {
-            acc += i % 11;
-            i += 1;
-        }
-        Item { v: self.v + (acc % 10) }
-    }
+#[export]
+fn hew_inner(n: i64) -> i64 {
+    spin(n)
 }
 
 fn caller_task() -> i64 {
-    var xs: Vec<Item> = [Item { v: 1 }, Item { v: 2 }];
     var ok: i64 = 0;
     var round: i64 = 0;
     while round < 3 {
-        ok += unsafe { c_trampoline_clone_vec(xs) };
+        ok += spin(9000);
+        ok += unsafe { c_call_hew(9000) };
         round += 1;
     }
     ok
@@ -444,5 +482,5 @@ fn main() {
 }
 "#;
     let out = build_and_run_both_opts("task_c_callback", source, Some(&lib_path));
-    assert_eq!(out, "ok=3 saw=0 violations=0\n");
+    assert_eq!(out, "ok=161970 saw=0 violations=0\n");
 }

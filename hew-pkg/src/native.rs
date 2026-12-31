@@ -1034,6 +1034,7 @@ fn cargo_path_policy(
     crate_dir: &Path,
     cargo_toml: &Path,
     rustc: &std::ffi::OsStr,
+    cargo_home: Option<&Path>,
     paths: &hew_compile::SourcePathPolicy,
 ) -> Result<hew_compile::SourcePathPolicy, String> {
     let mut policy = paths.clone();
@@ -1081,8 +1082,8 @@ fn cargo_path_policy(
         }
     }
 
-    if let Some(home) = cargo_config2::cargo_home_with_cwd(crate_dir) {
-        policy.insert(&home, Path::new("/cargo"));
+    if let Some(home) = cargo_home {
+        policy.insert(home, Path::new("/cargo"));
     }
     // With the `rust-src` component installed, rustc names the library by its
     // host path; without it, by this virtual one.
@@ -1336,18 +1337,19 @@ pub(crate) fn build_rust_crate(
     }
     let mut paths = std::borrow::Cow::Borrowed(paths);
     if paths.prefixes().next().is_some() {
-        let mut policy = cargo_path_policy(&crate_dir, &cargo_toml, &rustc, &paths)?;
+        let config = cargo_config2::Config::load_with_options(
+            &crate_dir,
+            cargo_config2::ResolveOptions::default().rustc(cargo_config2::PathAndArgs::new(&rustc)),
+        )
+        .map_err(|e| format!("failed to read native Cargo configuration: {e}"))?;
+        let mut policy =
+            cargo_path_policy(&crate_dir, &cargo_toml, &rustc, config.cargo_home(), &paths)?;
         if let Some(registry) = registry {
             policy.insert(&registry.target_dir, Path::new("/target"));
         }
         paths = std::borrow::Cow::Owned(policy);
         // Cargo's effective flags include environment, target and hierarchical
         // config precedence. Preserve them before adding dependency-wide remaps.
-        let config = cargo_config2::Config::load_with_options(
-            &crate_dir,
-            cargo_config2::ResolveOptions::default().rustc(cargo_config2::PathAndArgs::new(&rustc)),
-        )
-        .map_err(|e| format!("failed to read native Cargo configuration: {e}"))?;
         let mut flags = config
             .rustflags(target)
             .map_err(|e| format!("failed to resolve native Cargo rustflags: {e}"))?
@@ -1674,15 +1676,16 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
         let crate_dir = root.join("native");
         let mut paths = hew_compile::SourcePathPolicy::default();
         paths.insert(&root, Path::new("."));
+        let cargo_home = dir.path().join("cargo-home");
         let policy = cargo_path_policy(
             &crate_dir,
             &crate_dir.join("Cargo.toml"),
             std::ffi::OsStr::new("rustc"),
+            Some(&cargo_home),
             &paths,
         )
         .unwrap();
 
-        let cargo_home = cargo_config2::cargo_home_with_cwd(&crate_dir).unwrap();
         for (path, display) in [
             (crate_dir.join("src/lib.rs"), "./native/src/lib.rs"),
             (dir.path().join("repo/src/lib.rs"), "/workspace/src/lib.rs"),

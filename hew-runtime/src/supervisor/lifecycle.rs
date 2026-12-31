@@ -106,22 +106,23 @@ pub(super) unsafe fn start_supervisor(sup: *mut HewSupervisor) -> bool {
     // The supervisor's own actor has no application handlers: it registers
     // only the system entry point, so a message a program sends to its handle
     // is freed unread.
-    // SAFETY: it spawns with no state and no dispatch.
-    let self_actor = unsafe { actor::hew_actor_spawn(ptr::null_mut(), 0, None) };
+    let self_actor = actor::spawn_supervisor_actor(builder::supervisor_sys_dispatch, &mut |id| {
+        // SAFETY: construction is the only writer, and a child that names its
+        // supervisor in a report reads `self_actor` first.
+        unsafe {
+            (*sup).actor_name = (*sup)
+                .type_name
+                .clone()
+                .map(|name| crate::actor_names::SupervisorName::register(id, name));
+        }
+    });
     if self_actor.is_null() {
         return false;
     }
     // SAFETY: no sender has the fresh actor's address yet. The zero size marks
     // the state, the supervisor itself, as not the actor's own.
     unsafe {
-        actor::hew_actor_set_sys_dispatch(self_actor, Some(builder::supervisor_sys_dispatch));
         (*self_actor).state = sup.cast::<c_void>();
-        // Construction is the only writer, and a child that names its
-        // supervisor in a report reads `self_actor` first.
-        (*sup).actor_name = (*sup)
-            .type_name
-            .clone()
-            .map(|name| crate::actor_names::SupervisorName::register((*self_actor).id, name));
         (*sup).set_self_actor(self_actor);
     }
     {

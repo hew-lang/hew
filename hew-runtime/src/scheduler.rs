@@ -1214,8 +1214,7 @@ pub extern "C" fn hew_runtime_cleanup() {
     // this function runs (see the doc comment above), so nothing can resume an
     // activation while the frames are destroyed. Without this, a parked actor
     // stays non-quiescent and `cleanup_all_actors` leaks it fail-closed.
-    // SAFETY: worker threads are joined, per this function's precondition.
-    unsafe { crate::actor::retire_parked_activations() };
+    crate::actor::retire_parked_activations();
 
     // Stop the active-mode I/O reactor BEFORE any actors are freed. The reactor
     // thread delivers socket data into actor mailboxes; joining it here ensures

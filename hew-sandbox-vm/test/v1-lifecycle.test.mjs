@@ -63,7 +63,7 @@ function outputBody(id, name, stringIndex) {
 function lifecyclePackage(request) {
   return {
     schema_version: "hew.sandbox.bytecode.v1",
-    hew_version: "0.15.0-rc5",
+    hew_version: "0.15.0-rc6",
     compiler_version: "lifecycle-test",
     profile: "sandbox-vm-export",
     entry: { function: 0, exit: "unit" },

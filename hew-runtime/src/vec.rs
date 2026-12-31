@@ -69,6 +69,7 @@ use crate::trap_code::write_stderr;
 ///
 /// `v` must point to a uniquely owned `HewVec` from the sized-block allocator.
 /// Callers must have already validated any layout descriptor semantics.
+#[inline]
 unsafe fn ensure_cap_raw(v: *mut HewVec, needed: usize) {
     // SAFETY: caller guarantees `v` is valid.
     unsafe {
@@ -802,9 +803,7 @@ pub(crate) unsafe fn vec_push_str_owned(v: *mut HewVec, owned: *mut HewString) {
         let Some(new_len) = len.checked_add(1) else {
             abort_vector();
         };
-        if (*v).cap - (*v).front < new_len {
-            ensure_cap_raw(v, new_len);
-        }
+        ensure_cap_raw(v, new_len);
         (*v).data.cast::<*mut HewString>().add(len).write(owned);
         (*v).len = new_len;
     }
@@ -1264,27 +1263,14 @@ unsafe fn release_leaf_vector(v: *mut HewVec, kind: LeafVecKind) {
                 LeafVecKind::String => {
                     let slots = (*v).data.cast::<*mut HewString>();
                     for index in 0..len {
-                        let value = slots.add(index).read();
-                        if let Some(owner) = owner.as_ref() {
-                            if !value.is_null() && !hew_cabi::string::string_is_immortal(value) {
-                                let bytes = hew_cabi::string::string_payload_capacity(value) as u64;
-                                owner.release_backing(value.cast(), bytes);
-                            }
-                        }
-                        hew_cabi::string::string_release(value);
+                        crate::string::release_owned(slots.add(index).read(), owner.as_ref());
                     }
                 }
                 LeafVecKind::Bytes => {
                     let slots = (*v).data.cast::<crate::bytes::BytesTriple>();
                     for index in 0..len {
                         let triple = slots.add(index).read();
-                        if !triple.ptr.is_null() {
-                            if let Some(owner) = owner.as_ref() {
-                                let bytes = u64::from(crate::bytes::capacity(triple.ptr));
-                                owner.release_backing(triple.ptr.cast(), bytes);
-                            }
-                            crate::bytes::hew_bytes_drop(triple.ptr);
-                        }
+                        crate::bytes::release_owned(triple.ptr, owner.as_ref());
                     }
                 }
             }

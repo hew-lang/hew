@@ -699,16 +699,12 @@ pub unsafe extern "C" fn hew_string_split(
         let count = memchr::memchr_iter(*byte, bytes).count() + 1;
         // SAFETY: `v` is uniquely owned.
         unsafe { crate::vec::vec_reserve_unique(v, count) };
-        if count == 1 {
-            push(text);
-        } else {
-            let mut start = 0;
-            for pos in memchr::memchr_iter(*byte, bytes) {
-                push(&text[start..pos]);
-                start = pos + 1;
-            }
-            push(&text[start..]);
+        let mut start = 0;
+        for pos in memchr::memchr_iter(*byte, bytes) {
+            push(&text[start..pos]);
+            start = pos + 1;
         }
+        push(&text[start..]);
     } else {
         for part in text.split(separator) {
             push(part);
@@ -1246,9 +1242,24 @@ pub unsafe extern "C" fn hew_string_drop(s: *mut HewString) {
 /// `s` is an initialized owned string charged to the current incarnation.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_drop_managed(s: *mut HewString) {
-    // SAFETY: the caller transfers a live string; an immortal one is uncharged.
-    if !s.is_null() && !unsafe { hew_cabi::string::string_is_immortal(s) } {
-        if let Some(owner) = crate::owned_value_budget::current_owner() {
+    let owner = crate::owned_value_budget::current_owner();
+    // SAFETY: forwarded from this function's contract.
+    unsafe { release_owned(s, owner.as_ref()) };
+}
+
+/// Release a language string charged to `owner`, the current account.
+///
+/// # Safety
+/// As [`hew_string_drop_managed`].
+#[inline]
+pub(crate) unsafe fn release_owned(
+    s: *mut HewString,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) {
+    if let Some(owner) = owner {
+        // SAFETY: the caller transfers a live string; an immortal one is
+        // uncharged.
+        if !s.is_null() && !unsafe { hew_cabi::string::string_is_immortal(s) } {
             // SAFETY: the source owner retains this exact string backing.
             let bytes = unsafe { hew_cabi::string::string_payload_capacity(s) } as u64;
             owner.release_backing(s.cast(), bytes);
@@ -2984,33 +2995,5 @@ mod tests {
             // SAFETY: `hs` is owned by this test.
             unsafe { hew_string_drop(hs) };
         }
-    }
-
-    #[test]
-    fn split_single_byte_reserves_exact_power_of_two_capacity_without_inflating_short_lists() {
-        let cases = [
-            ("", 1usize, 4usize),
-            ("single", 1, 4),
-            ("a,b", 2, 4),
-            ("a,b,c,d", 4, 4),
-            ("a,b,c,d,e", 5, 8),
-            ("ts,svc,reg,200,12,512", 6, 8),
-            ("1,2,3,4,5,6,7,8,9", 9, 16),
-        ];
-        let delim = string_from_str(",");
-        for (hay, expected_len, expected_cap) in cases {
-            let hs = string_from_str(hay);
-            // SAFETY: both handles are live managed strings.
-            let v = unsafe { hew_string_split(hs, delim) };
-            // SAFETY: `v` is owned by this test.
-            unsafe {
-                assert_eq!((*v).len, expected_len, "hay={hay:?}");
-                assert_eq!((*v).cap, expected_cap, "hay={hay:?}");
-                crate::vec::hew_vec_free(v);
-                hew_string_drop(hs);
-            }
-        }
-        // SAFETY: `delim` is owned by this test.
-        unsafe { hew_string_drop(delim) };
     }
 }

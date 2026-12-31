@@ -3807,7 +3807,7 @@ mod tests {
     fn parked_turns_waiting_ring_bounds_untrimmed_pages_and_preserves_resumed_turns() {
         let _sched_lock = SchedTestLock::acquire();
         // SAFETY: only this thread owns the deque and no actor is pushed.
-        let (_local, stealer) = unsafe { WorkDeque::new() };
+        let (local, stealer) = unsafe { WorkDeque::new() };
         let sched = Scheduler::new(vec![Parker::new()], vec![stealer], spin::DEFAULT_SPIN_LIMIT);
         let mut parked = ParkedTurns::new(&sched, 0);
         let mut waiting: Vec<(Arc<crate::turn_poll::WaitSignal>, usize)> = Vec::new();
@@ -3873,8 +3873,10 @@ mod tests {
             );
         }
 
-        // Idle flush must release every remaining waiting turn's deep pages.
-        parked.trim_all_untrimmed();
+        // A worker about to sleep gives back every waiting turn's pages. The
+        // wake it finds then keeps it from sleeping.
+        waiting[0].0.wake();
+        parked.park_idle(&sched, 0, &local, &mut StallWatch::new(&sched));
         #[cfg(all(target_os = "linux", not(hew_asan)))]
         {
             let addrs: Vec<usize> = waiting.iter().map(|&(_, a)| a).collect();

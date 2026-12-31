@@ -275,6 +275,19 @@ builtin_types! {
 }
 
 impl BuiltinType {
+    /// The source module that declares this built-in type's inherent methods.
+    /// An in-memory prelude can have a module name without a package path.
+    #[must_use]
+    pub fn owns_method_surface(self, module: Option<&str>) -> bool {
+        matches!(
+            (self, module),
+            (Self::Option, Some("std.option"))
+                | (Self::Result, Some("std.result"))
+                | (Self::VecIter, Some("std.iter"))
+                | (Self::Stream | Self::Sink, Some("std.stream"))
+        )
+    }
+
     /// Identify an encoding declaration after the caller has proved that its
     /// owner is the selected shipped source. Import bindings and catalogue
     /// lookup alone cannot grant this identity.

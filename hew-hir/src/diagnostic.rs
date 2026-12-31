@@ -4,19 +4,6 @@ use hew_types::ResolvedTy;
 
 use crate::ids::{BindingId, HirNodeId, ResolvedRef, SiteId};
 
-/// Which kind of imported item carried a body that failed to lower because
-/// of a missing same-module dependency. Used by
-/// [`HirDiagnosticKind::ImportedBodyMissingPrivateHelper`] so consumers can
-/// distinguish imported impl-method bodies from imported free-function
-/// bodies without splitting the diagnostic variant.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ImportedItemKind {
-    /// The body came from an imported `impl` block's method.
-    ImplMethod,
-    /// The body came from an imported `pub fn` free function.
-    FreeFn,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HirDiagnostic {
     pub kind: HirDiagnosticKind,
@@ -144,33 +131,16 @@ pub enum HirDiagnosticKind {
         release: String,
         detail: String,
     },
-    /// `await` appeared outside a `scope{}` body or `select` arm.
-    AwaitOutOfPosition,
     /// `await` was applied to an expression that does not have type
     /// `Task<T>`. Only task handles produced by `fork name = call(...)` are
     /// awaitable.
     AwaitNonTask {
         found_ty: ResolvedTy,
     },
-    /// The right-hand side of a `fork name = expr` binding was not a call
-    /// expression. Per the specification, the child form requires a call so
-    /// the compiler can spawn a task.
-    ForkChildNotACall,
-    /// The user wrote `Task<T>` as a type annotation. `Task<T>` has no surface
-    /// syntax; `fork name = call(...)` creates a task handle.
-    TaskNotNameable,
     /// A `Task<T>` handle (inferred or explicit) was used in a `return`
     /// expression, causing it to escape the `scope{}` body. Task handles are
     /// scope-body-scoped; await them inside the body with `await name`.
     TaskCannotEscape,
-    /// A `select` arm's source expression is not a supported select form.
-    SelectArmNotSealedForm {
-        /// Short description of the offending source shape, e.g.
-        /// `"literal"`, `"binary expression"`, `"identifier"`. The shape
-        /// is recorded for the diagnostic note; no structural data is
-        /// preserved from the rejected expression.
-        source_shape: String,
-    },
     /// Two or more arm body expressions disagree on type. The `select`
     /// expression's static type is the unique common arm-body type; if
     /// arms disagree the construct is rejected (per HEW-SPEC-2026
@@ -185,26 +155,6 @@ pub enum HirDiagnosticKind {
     /// is permitted at most once; multiple deadlines would have no
     /// meaningful join semantics.
     SelectMultipleAfterArms,
-    /// A `select` arm names a `next(...)` call with an arity other
-    /// than one. The sealed stream form is `next(<stream-expr>)` —
-    /// exactly one argument.
-    SelectStreamNextArity {
-        arg_count: usize,
-    },
-    /// A direct `emit(E)` cycle was detected: a transition's `on E` arm
-    /// contains `emit E`, which would immediately re-trigger the same handler.
-    MachineEmitCycle {
-        machine_name: String,
-        event_name: String,
-    },
-    /// A transition body `emit`s an event that is not listed in the machine's
-    /// `emits { … }` Mealy-output manifest. When the manifest is present it is
-    /// an exhaustive allowlist of permitted outputs; emitting anything else is
-    /// rejected so the declared output vocabulary stays auditable.
-    MachineEmitNotInManifest {
-        machine_name: String,
-        event_name: String,
-    },
     /// A method call has neither a `method_call_rewrites` nor a
     /// `resolved_calls` entry. HIR never infers the target from the receiver
     /// type, and user mistakes are reported by the checker first, so this
@@ -226,11 +176,6 @@ pub enum HirDiagnosticKind {
     TraitObjectMethodNoSideTableEntry {
         /// The method name the user wrote.
         method: String,
-    },
-    /// A coercion to a `dyn Trait` type has no `dyn_trait_coercions` entry.
-    TraitObjectCoercionMissing {
-        /// Trait name targeted by the coercion (e.g. `"Display"`).
-        trait_name: String,
     },
     /// A receive handler has no checker-produced actor-state guard fact.
     /// HIR lowering consumes the checker contract fail-closed rather than
@@ -274,32 +219,6 @@ pub enum HirDiagnosticKind {
         /// The intrinsic key that was not found in the catalog.
         intrinsic_key: String,
     },
-    /// An imported method or `pub fn` body calls a private helper of its
-    /// module, which is not exported. Reported instead of `UnresolvedSymbol`
-    /// to name the cause at the module boundary.
-    ImportedBodyMissingPrivateHelper {
-        /// Short name of the module that owns the item (e.g. `"shapes"`).
-        module: String,
-        /// Name of the private function that the body calls.
-        helper_fn: String,
-        /// Which kind of imported item carried the body that referenced the
-        /// missing helper. Lets diagnostic consumers tell impl-method gaps
-        /// apart from free-function gaps without restoring a separate kind.
-        item_kind: ImportedItemKind,
-    },
-    /// An imported `pub fn` body calls a sibling `pub fn` by its bare name,
-    /// which does not resolve in the importer's scope. Reported instead of
-    /// `UnresolvedSymbol` so it can suggest `module.callee(..)`.
-    ImportedFreeFnBodyUnresolvedBareCall {
-        /// Short name of the module that owns the free-function body
-        /// (e.g. `"path"`).
-        module: String,
-        /// The bare callee identifier that failed to resolve (e.g. `"basename"`).
-        callee: String,
-        /// The mangled qualified spelling the author should rewrite to
-        /// (e.g. `"path.basename"`).
-        suggested_qualified: String,
-    },
     /// The target has no actor/supervisor runtime ABI. Native `x86_64`/`aarch64`
     /// workers and the WASI cooperative driver provide the checked ABI;
     /// other architectures are rejected before linking.
@@ -308,33 +227,6 @@ pub enum HirDiagnosticKind {
         target_arch: String,
         /// User-visible construct name (e.g. `"actor decl"`, `"task spawn"`).
         construct: String,
-    },
-    /// A spawned task or fork callee does not take zero arguments and
-    /// return unit.
-    TaskSpawnSignatureUnsupported {
-        /// Site identifier for error reporting.
-        site: SiteId,
-    },
-    /// A spawned task or fork callee is neither a direct function call nor a
-    /// zero-argument unit closure.
-    TaskSpawnCalleeUnsupported {
-        /// Site identifier for error reporting.
-        site: SiteId,
-    },
-    /// An `after(...)` deadline has a non-empty body.
-    DeadlineBodyUnsupported {
-        /// Site identifier for error reporting.
-        site: SiteId,
-    },
-    /// Never constructed: nested-supervisor field access lowers through
-    /// `hew_supervisor_nested_get`. Kept for existing callers.
-    NestedSupervisorAccessorUnsupported {
-        /// Outer supervisor type name (e.g. `"RootSupervisor"`).
-        supervisor: String,
-        /// Nested-supervisor child name being accessed (e.g. `"sub"`).
-        child: String,
-        /// Inner supervisor type name (e.g. `"SubSupervisor"`).
-        nested_supervisor: String,
     },
     /// A unary operator reached HIR with checker-authoritative types that the
     /// MIR/codegen substrate does not support. This is a fail-closed boundary
@@ -363,22 +255,6 @@ pub enum HirDiagnosticKind {
         /// Rendered callee type for the diagnostic message.
         callee_ty: String,
     },
-    /// `xs[i]` with an element type vector lowering does not support.
-    /// Supported: `bool`, `char`, `i32`, `u32`, `i64`, `u64`, `f64`, `String`
-    /// and any named type.
-    VecIndexElementTypeUnsupported {
-        /// User-facing rendering of the unsupported element type
-        /// (e.g. `"i8"`, `"f32"`, `"u16"`).
-        element_ty: String,
-    },
-    /// A `Vec<T>` range slice with an element type vector lowering does not
-    /// support. Supported: `i32`, `u32`, `i64`, `u64`, `f64`, `String` and
-    /// any named type.
-    VecSliceElementTypeUnsupported {
-        /// User-facing rendering of the unsupported element type
-        /// (e.g. `"bool"`, `"char"`, `"f32"`).
-        element_ty: String,
-    },
     /// `.clone()` on a value with no known copy path; a clone is never
     /// allowed to be a silent no-op.
     CloneNotYetSupported {
@@ -387,726 +263,47 @@ pub enum HirDiagnosticKind {
     },
 }
 
-/// Severity classification governing whether a diagnostic fails
-/// [`crate::LowerOutput::into_result`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HirDiagnosticSeverity {
-    /// Fail-closed: [`crate::LowerOutput::into_result`] returns `Err`.
-    Fatal,
-    /// Recorded in [`crate::LowerOutput::diagnostics`] without tripping
-    /// [`crate::LowerOutput::into_result`] by itself.
-    NonFatal,
-}
-
 impl HirDiagnosticKind {
-    /// Whether this kind is fatal at [`crate::LowerOutput::into_result`].
-    /// Exhaustive, so every new kind must be classified.
-    #[must_use]
-    pub const fn severity(&self) -> HirDiagnosticSeverity {
-        match self {
-            Self::CheckerBoundaryViolation { .. }
-            | Self::MonomorphisationCallTypeArgsViolation { .. }
-            | Self::ImportedBodyMissingPrivateHelper { .. }
-            | Self::ImportedFreeFnBodyUnresolvedBareCall { .. }
-            | Self::TargetCoroutineUnsupported { .. }
-            | Self::TaskSpawnSignatureUnsupported { .. }
-            | Self::TaskSpawnCalleeUnsupported { .. }
-            | Self::DeadlineBodyUnsupported { .. }
-            | Self::NestedSupervisorAccessorUnsupported { .. }
-            | Self::CallableUnsupportedInMir { .. }
-            | Self::IndirectCallUnsupported { .. }
-            | Self::VecIndexElementTypeUnsupported { .. }
-            | Self::VecSliceElementTypeUnsupported { .. }
-            | Self::CloneNotYetSupported { .. } => HirDiagnosticSeverity::Fatal,
-
-            Self::UnresolvedSymbol { .. }
-            | Self::ImportMissing { .. }
-            | Self::UnresolvedBuiltinOverload { .. }
-            | Self::UnresolvedInferenceVar
-            | Self::DuplicateBindingId { .. }
-            | Self::DuplicateSiteId { .. }
-            | Self::DuplicateNodeId { .. }
-            | Self::DanglingRef { .. }
-            | Self::ReturnTypeMismatch { .. }
-            | Self::TuplePatternArityMismatch { .. }
-            | Self::TuplePatternNonTupleValue
-            | Self::EnumVariantConstructorShapeMismatch { .. }
-            | Self::EnumVariantConstructorMissingField { .. }
-            | Self::EnumVariantConstructorUnknownField { .. }
-            | Self::EnumVariantConstructorArityMismatch { .. }
-            | Self::CloseableOpaqueMustBeResource { .. }
-            | Self::OpaqueResourceCloseMismatch { .. }
-            | Self::OpaqueResourceLifecycleConflict { .. }
-            | Self::AwaitOutOfPosition
-            | Self::AwaitNonTask { .. }
-            | Self::ForkChildNotACall
-            | Self::TaskNotNameable
-            | Self::TaskCannotEscape
-            | Self::SelectArmNotSealedForm { .. }
-            | Self::SelectArmTypeMismatch { .. }
-            | Self::SelectMultipleAfterArms
-            | Self::SelectStreamNextArity { .. }
-            | Self::MachineEmitCycle { .. }
-            | Self::MachineEmitNotInManifest { .. }
-            | Self::MethodCallNoRewrite { .. }
-            | Self::ImplBlockShapeNotLowered { .. }
-            | Self::TraitObjectMethodNoSideTableEntry { .. }
-            | Self::TraitObjectCoercionMissing { .. }
-            | Self::ActorStateGuardMissing { .. }
-            | Self::RecursiveLambdaActorHandle { .. }
-            | Self::UnknownIntrinsic { .. }
-            | Self::UnaryOperatorUnsupportedInMir { .. } => HirDiagnosticSeverity::NonFatal,
-        }
-    }
-
-    /// Which diagnostic channel this kind reports on: Internal when two
-    /// compiler facts disagree, User otherwise. Every surface calls this
-    /// rather than re-deriving the split.
-    #[must_use]
-    pub const fn channel(&self) -> DiagChannel {
-        match self {
-            Self::CheckerBoundaryViolation { .. }
-            | Self::MonomorphisationCallTypeArgsViolation { .. } => DiagChannel::Internal,
-
-            Self::UnresolvedSymbol { .. }
-            | Self::ImportMissing { .. }
-            | Self::UnresolvedBuiltinOverload { .. }
-            | Self::UnresolvedInferenceVar
-            | Self::DuplicateBindingId { .. }
-            | Self::DuplicateSiteId { .. }
-            | Self::DuplicateNodeId { .. }
-            | Self::DanglingRef { .. }
-            | Self::ReturnTypeMismatch { .. }
-            | Self::TuplePatternArityMismatch { .. }
-            | Self::TuplePatternNonTupleValue
-            | Self::EnumVariantConstructorShapeMismatch { .. }
-            | Self::EnumVariantConstructorMissingField { .. }
-            | Self::EnumVariantConstructorUnknownField { .. }
-            | Self::EnumVariantConstructorArityMismatch { .. }
-            | Self::CloseableOpaqueMustBeResource { .. }
-            | Self::OpaqueResourceCloseMismatch { .. }
-            | Self::OpaqueResourceLifecycleConflict { .. }
-            | Self::AwaitOutOfPosition
-            | Self::AwaitNonTask { .. }
-            | Self::ForkChildNotACall
-            | Self::TaskNotNameable
-            | Self::TaskCannotEscape
-            | Self::SelectArmNotSealedForm { .. }
-            | Self::SelectArmTypeMismatch { .. }
-            | Self::SelectMultipleAfterArms
-            | Self::SelectStreamNextArity { .. }
-            | Self::MachineEmitCycle { .. }
-            | Self::MachineEmitNotInManifest { .. }
-            | Self::MethodCallNoRewrite { .. }
-            | Self::ImplBlockShapeNotLowered { .. }
-            | Self::TraitObjectMethodNoSideTableEntry { .. }
-            | Self::TraitObjectCoercionMissing { .. }
-            | Self::ActorStateGuardMissing { .. }
-            | Self::RecursiveLambdaActorHandle { .. }
-            | Self::UnknownIntrinsic { .. }
-            | Self::ImportedBodyMissingPrivateHelper { .. }
-            | Self::ImportedFreeFnBodyUnresolvedBareCall { .. }
-            | Self::TargetCoroutineUnsupported { .. }
-            | Self::TaskSpawnSignatureUnsupported { .. }
-            | Self::TaskSpawnCalleeUnsupported { .. }
-            | Self::DeadlineBodyUnsupported { .. }
-            | Self::NestedSupervisorAccessorUnsupported { .. }
-            | Self::UnaryOperatorUnsupportedInMir { .. }
-            | Self::CallableUnsupportedInMir { .. }
-            | Self::IndirectCallUnsupported { .. }
-            | Self::VecIndexElementTypeUnsupported { .. }
-            | Self::VecSliceElementTypeUnsupported { .. }
-            | Self::CloneNotYetSupported { .. } => DiagChannel::User,
-        }
-    }
-
-    /// The public diagnostic code, unique per kind and shared by every
-    /// surface. Explicit literals keep codes independent of variant names.
+    /// Keep the typed evidence for the verifier and compiler debugging.
+    /// Every failed contract is one HIR invariant on the diagnostic surface.
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::UnresolvedSymbol { .. } => "UnresolvedSymbol",
-            Self::ImportMissing { .. } => "ImportMissing",
-            Self::UnresolvedBuiltinOverload { .. } => "UnresolvedBuiltinOverload",
-            Self::UnresolvedInferenceVar => "UnresolvedInferenceVar",
-            Self::DuplicateBindingId { .. } => "DuplicateBindingId",
-            Self::DuplicateSiteId { .. } => "DuplicateSiteId",
-            Self::DuplicateNodeId { .. } => "DuplicateNodeId",
-            Self::DanglingRef { .. } => "DanglingRef",
-            Self::ReturnTypeMismatch { .. } => "ReturnTypeMismatch",
-            Self::TuplePatternArityMismatch { .. } => "TuplePatternArityMismatch",
-            Self::TuplePatternNonTupleValue => "TuplePatternNonTupleValue",
-            Self::EnumVariantConstructorShapeMismatch { .. } => {
-                "EnumVariantConstructorShapeMismatch"
-            }
-            Self::EnumVariantConstructorMissingField { .. } => "EnumVariantConstructorMissingField",
-            Self::EnumVariantConstructorUnknownField { .. } => "EnumVariantConstructorUnknownField",
-            Self::EnumVariantConstructorArityMismatch { .. } => {
-                "EnumVariantConstructorArityMismatch"
-            }
-            Self::CloseableOpaqueMustBeResource { .. } => "CloseableOpaqueMustBeResource",
-            Self::OpaqueResourceCloseMismatch { .. } => "OpaqueResourceCloseMismatch",
-            Self::OpaqueResourceLifecycleConflict { .. } => "OpaqueResourceLifecycleConflict",
-            Self::AwaitOutOfPosition => "AwaitOutOfPosition",
-            Self::AwaitNonTask { .. } => "AwaitNonTask",
-            Self::ForkChildNotACall => "ForkChildNotACall",
-            Self::TaskNotNameable => "TaskNotNameable",
-            Self::TaskCannotEscape => "TaskCannotEscape",
-            Self::SelectArmNotSealedForm { .. } => "SelectArmNotSealedForm",
-            Self::SelectArmTypeMismatch { .. } => "SelectArmTypeMismatch",
-            Self::SelectMultipleAfterArms => "SelectMultipleAfterArms",
-            Self::SelectStreamNextArity { .. } => "SelectStreamNextArity",
-            Self::MachineEmitCycle { .. } => "MachineEmitCycle",
-            Self::MachineEmitNotInManifest { .. } => "MachineEmitNotInManifest",
-            Self::MethodCallNoRewrite { .. } => "MethodCallNoRewrite",
-            Self::ImplBlockShapeNotLowered { .. } => "ImplBlockShapeNotLowered",
-            Self::TraitObjectMethodNoSideTableEntry { .. } => "TraitObjectMethodNoSideTableEntry",
-            Self::TraitObjectCoercionMissing { .. } => "TraitObjectCoercionMissing",
-            Self::ActorStateGuardMissing { .. } => "ActorStateGuardMissing",
-            Self::RecursiveLambdaActorHandle { .. } => "E_RECURSIVE_LAMBDA_ACTOR",
-            Self::CheckerBoundaryViolation { .. } => "CheckerBoundaryViolation",
-            Self::MonomorphisationCallTypeArgsViolation { .. } => {
-                "MonomorphisationCallTypeArgsViolation"
-            }
-            Self::UnknownIntrinsic { .. } => "UnknownIntrinsic",
-            Self::ImportedBodyMissingPrivateHelper { .. } => "ImportedBodyMissingPrivateHelper",
-            Self::ImportedFreeFnBodyUnresolvedBareCall { .. } => {
-                "ImportedFreeFnBodyUnresolvedBareCall"
-            }
-            Self::TargetCoroutineUnsupported { .. } => "TargetCoroutineUnsupported",
-            Self::TaskSpawnSignatureUnsupported { .. } => "TaskSpawnSignatureUnsupported",
-            Self::TaskSpawnCalleeUnsupported { .. } => "TaskSpawnCalleeUnsupported",
-            Self::DeadlineBodyUnsupported { .. } => "DeadlineBodyUnsupported",
-            Self::NestedSupervisorAccessorUnsupported { .. } => {
-                "NestedSupervisorAccessorUnsupported"
-            }
-            Self::UnaryOperatorUnsupportedInMir { .. } => "UnaryOperatorUnsupportedInMir",
-            Self::CallableUnsupportedInMir { .. } => "CallableUnsupportedInMir",
-            Self::IndirectCallUnsupported { .. } => "IndirectCallUnsupported",
-            Self::VecIndexElementTypeUnsupported { .. } => "VecIndexElementTypeUnsupported",
-            Self::VecSliceElementTypeUnsupported { .. } => "VecSliceElementTypeUnsupported",
-            Self::CloneNotYetSupported { .. } => "CloneNotYetSupported",
+            Self::TargetCoroutineUnsupported { .. } => "E_LIMIT_TARGET_COROUTINE",
+            _ => "HirInvariant",
         }
     }
 
-    /// One-line reference description for generated diagnostic documentation.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exhaustive per-variant documentation keeps generated tables single-sourced"
-    )]
+    pub const fn channel(&self) -> DiagChannel {
+        match self {
+            Self::TargetCoroutineUnsupported { .. } => DiagChannel::Limitation,
+            _ => DiagChannel::Internal,
+        }
+    }
+
+    #[must_use]
     pub const fn doc_summary(&self) -> &'static str {
         match self {
-            Self::UnresolvedSymbol { .. } => {
-                "Identifier or declaration reference has no resolved binding in HIR."
-            }
-            Self::ImportMissing { .. } => {
-                "Imported module symbol is missing from the resolved module table."
-            }
-            Self::UnresolvedBuiltinOverload { .. } => {
-                "Builtin call has no registered monomorphic overload for the given argument type."
-            }
-            Self::UnresolvedInferenceVar => {
-                "Unresolved inference variable survived past type checking into HIR."
-            }
-            Self::DuplicateBindingId { .. } => "Duplicate HIR binding identifier detected.",
-            Self::DuplicateSiteId { .. } => "Duplicate HIR site identifier detected.",
-            Self::DuplicateNodeId { .. } => "Duplicate HIR node identifier detected.",
-            Self::DanglingRef { .. } => "HIR reference points to an unknown binding or item.",
-            Self::ReturnTypeMismatch { .. } => {
-                "Returned expression type disagrees with the enclosing function return type in HIR."
-            }
-            Self::TuplePatternArityMismatch { .. } => {
-                "Tuple pattern element count does not match the tuple value arity."
-            }
-            Self::TuplePatternNonTupleValue => {
-                "Tuple pattern was applied to a value that is not a tuple."
-            }
-            Self::EnumVariantConstructorShapeMismatch { .. } => {
-                "Enum variant constructor syntax does not match the declared variant payload shape."
-            }
-            Self::EnumVariantConstructorMissingField { .. } => {
-                "Enum struct-variant constructor omitted a declared field."
-            }
-            Self::EnumVariantConstructorUnknownField { .. } => {
-                "Enum struct-variant constructor named a field the variant does not declare."
-            }
-            Self::EnumVariantConstructorArityMismatch { .. } => {
-                "Enum tuple-variant constructor received the wrong number of arguments."
-            }
-            Self::CloseableOpaqueMustBeResource { .. } => {
-                "Owned closeable opaque type is declared without `#[resource]`."
-            }
-            Self::OpaqueResourceCloseMismatch { .. } => {
-                "Opaque resource `close` method does not forward its receiver to the contracted release function."
-            }
-            Self::OpaqueResourceLifecycleConflict { .. } => {
-                "Opaque resource declaration has conflicting ownership lifecycle contracts."
-            }
-            Self::AwaitOutOfPosition => "`await` appeared outside a `scope` body or `select` arm.",
-            Self::AwaitNonTask { .. } => "`await` was applied to an expression that is not a `Task<T>`.",
-            Self::ForkChildNotACall => "Right-hand side of `fork name = expr` is not a call expression.",
-            Self::TaskNotNameable => "`Task<T>` cannot be written as an explicit source type annotation.",
-            Self::TaskCannotEscape => "`Task<T>` handle cannot escape its enclosing `scope` body via `return`.",
-            Self::SelectArmNotSealedForm { .. } => {
-                "`select` arm source expression is not one of the supported select forms."
-            }
-            Self::SelectArmTypeMismatch { .. } => {
-                "`select` arm body expressions do not share a single common result type."
-            }
-            Self::SelectMultipleAfterArms => "`select` expression declares more than one `after` arm.",
-            Self::SelectStreamNextArity { .. } => {
-                "`select` stream `next(...)` arm must receive exactly one argument."
-            }
-            Self::MachineEmitCycle { .. } => {
-                "Machine transition `on E` arm directly emits `E`, creating an immediate cycle."
-            }
-            Self::MachineEmitNotInManifest { .. } => {
-                "Machine transition emits an event not listed in its `emits` manifest."
-            }
-            Self::MethodCallNoRewrite { .. } => {
-                "Method call reached HIR without a checker-resolved rewrite or impl target."
-            }
-            Self::ImplBlockShapeNotLowered { .. } => {
-                "`impl` block uses a shape not lowered by HIR."
-            }
-            Self::TraitObjectMethodNoSideTableEntry { .. } => {
-                "Trait-object method call has no checker-resolved dispatch entry."
-            }
-            Self::TraitObjectCoercionMissing { .. } => {
-                "`T` to `dyn Trait` coercion site has no checker-resolved vtable entry."
-            }
-            Self::ActorStateGuardMissing { .. } => {
-                "Actor receive handler lacks its checker-produced state-guard fact."
-            }
-            Self::RecursiveLambdaActorHandle { .. } => {
-                "Lambda actor body names the binding holding its own handle; declare a named actor instead."
-            }
-            Self::CheckerBoundaryViolation { .. } => {
-                "Checker expression type table contained an unresolved inference variable, error placeholder, or unmaterialized literal at the HIR boundary."
-            }
-            Self::MonomorphisationCallTypeArgsViolation { .. } => {
-                "Generic call-site type arguments failed conversion at the checker-to-HIR boundary."
-            }
-            Self::UnknownIntrinsic { .. } => {
-                "`#[intrinsic(\"...\")]` names a key absent from the standard-library intrinsic catalogue."
-            }
-            Self::ImportedBodyMissingPrivateHelper { .. } => {
-                "Imported item body calls a private helper function defined in its originating module."
-            }
-            Self::ImportedFreeFnBodyUnresolvedBareCall { .. } => {
-                "Imported free-function body calls a same-module function by an unqualified name."
-            }
             Self::TargetCoroutineUnsupported { .. } => {
-                "Target architecture lacks the actor/supervisor coroutine runtime ABI for this construct."
+                "The target cannot run this concurrent operation."
             }
-            Self::TaskSpawnSignatureUnsupported { .. } => {
-                "Spawned task callee has a non-unit or argument-taking signature."
-            }
-            Self::TaskSpawnCalleeUnsupported { .. } => {
-                "Spawned task expression is neither a direct function call nor a supported closure."
-            }
-            Self::DeadlineBodyUnsupported { .. } => {
-                "`after(...)` deadline declares a non-empty body."
-            }
-            Self::NestedSupervisorAccessorUnsupported { .. } => {
-                "Legacy diagnostic retained for unsupported nested-supervisor child access."
-            }
-            Self::UnaryOperatorUnsupportedInMir { .. } => {
-                "Unary operator reached HIR with operand/result types unsupported by MIR lowering."
-            }
-            Self::CallableUnsupportedInMir { .. } => {
-                "Direct call resolves to an item with no lowerable MIR body or runtime ABI."
-            }
-            Self::IndirectCallUnsupported { .. } => {
-                "Indirect call targets an unresolved callable binding without a dispatch path."
-            }
-            Self::VecIndexElementTypeUnsupported { .. } => {
-                "`Vec<T>` indexing uses an element type without a runtime index ABI."
-            }
-            Self::VecSliceElementTypeUnsupported { .. } => {
-                "`Vec<T>` range slicing uses an element type without a runtime slice ABI."
-            }
-            Self::CloneNotYetSupported { .. } => {
-                "`.clone()` was called on a type without a wired runtime copy path."
-            }
+            _ => "Checked source and its resolved HIR disagree.",
         }
     }
 
-    /// Construct one representative value for every [`HirDiagnosticKind`]
-    /// variant, in declaration order, for exhaustive property tests and
-    /// generated diagnostic reference tables.
+    /// One example for each distinct diagnostic code.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exhaustively lists every HirDiagnosticKind variant for totality checks and doc generation"
-    )]
     pub fn all_sample_variants() -> Vec<Self> {
         vec![
-            Self::UnresolvedSymbol { name: "x".into() },
-            Self::ImportMissing {
-                module: "m".into(),
-                name: "x".into(),
-            },
-            Self::UnresolvedBuiltinOverload {
-                name: "println".into(),
-                arg_ty: ResolvedTy::Unit,
-            },
-            Self::UnresolvedInferenceVar,
-            Self::DuplicateBindingId { id: BindingId(1) },
-            Self::DuplicateSiteId { id: SiteId(1) },
-            Self::DuplicateNodeId { id: HirNodeId(1) },
-            Self::DanglingRef {
-                resolved: ResolvedRef::Unresolved,
-            },
-            Self::ReturnTypeMismatch {
-                expected: ResolvedTy::I64,
-                actual: ResolvedTy::Bool,
-            },
-            Self::TuplePatternArityMismatch {
-                expected: 2,
-                actual: 3,
-            },
-            Self::TuplePatternNonTupleValue,
-            Self::EnumVariantConstructorShapeMismatch {
-                variant: "V".into(),
-            },
-            Self::EnumVariantConstructorMissingField {
-                variant: "V".into(),
-                field: "f".into(),
-            },
-            Self::EnumVariantConstructorUnknownField {
-                variant: "V".into(),
-                field: "f".into(),
-            },
-            Self::EnumVariantConstructorArityMismatch {
-                variant: "V".into(),
-                expected: 1,
-                actual: 2,
-            },
-            Self::CloseableOpaqueMustBeResource {
-                resource_type: "R".into(),
-                producer: "p".into(),
-                release: "r".into(),
-            },
-            Self::OpaqueResourceCloseMismatch {
-                resource_type: "R".into(),
-                expected_release: "r".into(),
-                detail: "d".into(),
-            },
-            Self::OpaqueResourceLifecycleConflict {
-                resource_type: "R".into(),
-                producer: "p".into(),
-                release: "r".into(),
-                detail: "d".into(),
-            },
-            Self::AwaitOutOfPosition,
-            Self::AwaitNonTask {
-                found_ty: ResolvedTy::I64,
-            },
-            Self::ForkChildNotACall,
-            Self::TaskNotNameable,
-            Self::TaskCannotEscape,
-            Self::SelectArmNotSealedForm {
-                source_shape: "literal".into(),
-            },
-            Self::SelectArmTypeMismatch {
-                arm_index: 1,
-                expected: ResolvedTy::I64,
-                actual: ResolvedTy::Bool,
-            },
-            Self::SelectMultipleAfterArms,
-            Self::SelectStreamNextArity { arg_count: 2 },
-            Self::MachineEmitCycle {
-                machine_name: "M".into(),
-                event_name: "E".into(),
-            },
-            Self::MachineEmitNotInManifest {
-                machine_name: "M".into(),
-                event_name: "E".into(),
-            },
-            Self::MethodCallNoRewrite {
-                method: "send".into(),
-            },
-            Self::ImplBlockShapeNotLowered {
-                shape: "blanket".into(),
-            },
-            Self::TraitObjectMethodNoSideTableEntry { method: "m".into() },
-            Self::TraitObjectCoercionMissing {
-                trait_name: "Display".into(),
-            },
-            Self::ActorStateGuardMissing {
-                handler: "h".into(),
-            },
-            Self::RecursiveLambdaActorHandle { name: "a".into() },
             Self::CheckerBoundaryViolation {
-                name: "x".into(),
-                reason: "leaked var".into(),
-            },
-            Self::MonomorphisationCallTypeArgsViolation {
-                callee: "f".into(),
-                reason: "ty error".into(),
-            },
-            Self::UnknownIntrinsic {
-                fn_name: "f".into(),
-                intrinsic_key: "k".into(),
-            },
-            Self::ImportedBodyMissingPrivateHelper {
-                module: "m".into(),
-                helper_fn: "h".into(),
-                item_kind: ImportedItemKind::FreeFn,
-            },
-            Self::ImportedFreeFnBodyUnresolvedBareCall {
-                module: "m".into(),
-                callee: "c".into(),
-                suggested_qualified: "m.c".into(),
+                name: "call".into(),
+                reason: "missing target".into(),
             },
             Self::TargetCoroutineUnsupported {
-                target_arch: "riscv64".into(),
+                target_arch: "Other".into(),
                 construct: "actor".into(),
-            },
-            Self::TaskSpawnSignatureUnsupported { site: SiteId(1) },
-            Self::TaskSpawnCalleeUnsupported { site: SiteId(2) },
-            Self::DeadlineBodyUnsupported { site: SiteId(3) },
-            Self::NestedSupervisorAccessorUnsupported {
-                supervisor: "Root".into(),
-                child: "sub".into(),
-                nested_supervisor: "Sub".into(),
-            },
-            Self::UnaryOperatorUnsupportedInMir {
-                op: "!".into(),
-                operand_ty: "string".into(),
-                result_ty: "bool".into(),
-            },
-            Self::CallableUnsupportedInMir { name: "f".into() },
-            Self::IndirectCallUnsupported {
-                callee: "f".into(),
-                callee_ty: "fn()".into(),
-            },
-            Self::VecIndexElementTypeUnsupported {
-                element_ty: "i8".into(),
-            },
-            Self::VecSliceElementTypeUnsupported {
-                element_ty: "f32".into(),
-            },
-            Self::CloneNotYetSupported {
-                receiver_ty: "Foo".into(),
             },
         ]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fatal_diagnostic_kinds_report_fatal_severity() {
-        let fatal_kinds = [
-            HirDiagnosticKind::CheckerBoundaryViolation {
-                name: "x".into(),
-                reason: "leaked var".into(),
-            },
-            HirDiagnosticKind::MonomorphisationCallTypeArgsViolation {
-                callee: "f".into(),
-                reason: "ty error".into(),
-            },
-            HirDiagnosticKind::ImportedBodyMissingPrivateHelper {
-                module: "m".into(),
-                helper_fn: "h".into(),
-                item_kind: ImportedItemKind::FreeFn,
-            },
-            HirDiagnosticKind::ImportedFreeFnBodyUnresolvedBareCall {
-                module: "m".into(),
-                callee: "c".into(),
-                suggested_qualified: "m.c".into(),
-            },
-            HirDiagnosticKind::TargetCoroutineUnsupported {
-                target_arch: "riscv64".into(),
-                construct: "actor".into(),
-            },
-            HirDiagnosticKind::TaskSpawnSignatureUnsupported { site: SiteId(1) },
-            HirDiagnosticKind::TaskSpawnCalleeUnsupported { site: SiteId(2) },
-            HirDiagnosticKind::DeadlineBodyUnsupported { site: SiteId(3) },
-            HirDiagnosticKind::NestedSupervisorAccessorUnsupported {
-                supervisor: "Root".into(),
-                child: "sub".into(),
-                nested_supervisor: "Sub".into(),
-            },
-            HirDiagnosticKind::CallableUnsupportedInMir { name: "f".into() },
-            HirDiagnosticKind::IndirectCallUnsupported {
-                callee: "f".into(),
-                callee_ty: "fn()".into(),
-            },
-            HirDiagnosticKind::VecIndexElementTypeUnsupported {
-                element_ty: "i8".into(),
-            },
-            HirDiagnosticKind::VecSliceElementTypeUnsupported {
-                element_ty: "f32".into(),
-            },
-            HirDiagnosticKind::CloneNotYetSupported {
-                receiver_ty: "Foo".into(),
-            },
-        ];
-
-        for kind in &fatal_kinds {
-            assert_eq!(
-                kind.severity(),
-                HirDiagnosticSeverity::Fatal,
-                "expected Fatal severity for {kind:?}"
-            );
-        }
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exhaustively exercises every NonFatal HirDiagnosticKind variant"
-    )]
-    fn non_fatal_diagnostic_kinds_report_non_fatal_severity() {
-        let non_fatal_kinds = [
-            HirDiagnosticKind::UnresolvedSymbol { name: "x".into() },
-            HirDiagnosticKind::ImportMissing {
-                module: "m".into(),
-                name: "x".into(),
-            },
-            HirDiagnosticKind::UnresolvedBuiltinOverload {
-                name: "println".into(),
-                arg_ty: ResolvedTy::Unit,
-            },
-            HirDiagnosticKind::UnresolvedInferenceVar,
-            HirDiagnosticKind::DuplicateBindingId { id: BindingId(1) },
-            HirDiagnosticKind::DuplicateSiteId { id: SiteId(1) },
-            HirDiagnosticKind::DuplicateNodeId { id: HirNodeId(1) },
-            HirDiagnosticKind::DanglingRef {
-                resolved: ResolvedRef::Unresolved,
-            },
-            HirDiagnosticKind::ReturnTypeMismatch {
-                expected: ResolvedTy::I64,
-                actual: ResolvedTy::Bool,
-            },
-            HirDiagnosticKind::TuplePatternArityMismatch {
-                expected: 2,
-                actual: 3,
-            },
-            HirDiagnosticKind::TuplePatternNonTupleValue,
-            HirDiagnosticKind::EnumVariantConstructorShapeMismatch {
-                variant: "V".into(),
-            },
-            HirDiagnosticKind::EnumVariantConstructorMissingField {
-                variant: "V".into(),
-                field: "f".into(),
-            },
-            HirDiagnosticKind::EnumVariantConstructorUnknownField {
-                variant: "V".into(),
-                field: "f".into(),
-            },
-            HirDiagnosticKind::EnumVariantConstructorArityMismatch {
-                variant: "V".into(),
-                expected: 1,
-                actual: 2,
-            },
-            HirDiagnosticKind::CloseableOpaqueMustBeResource {
-                resource_type: "R".into(),
-                producer: "p".into(),
-                release: "r".into(),
-            },
-            HirDiagnosticKind::OpaqueResourceCloseMismatch {
-                resource_type: "R".into(),
-                expected_release: "r".into(),
-                detail: "d".into(),
-            },
-            HirDiagnosticKind::OpaqueResourceLifecycleConflict {
-                resource_type: "R".into(),
-                producer: "p".into(),
-                release: "r".into(),
-                detail: "d".into(),
-            },
-            HirDiagnosticKind::AwaitOutOfPosition,
-            HirDiagnosticKind::AwaitNonTask {
-                found_ty: ResolvedTy::I64,
-            },
-            HirDiagnosticKind::ForkChildNotACall,
-            HirDiagnosticKind::TaskNotNameable,
-            HirDiagnosticKind::TaskCannotEscape,
-            HirDiagnosticKind::SelectArmNotSealedForm {
-                source_shape: "literal".into(),
-            },
-            HirDiagnosticKind::SelectArmTypeMismatch {
-                arm_index: 1,
-                expected: ResolvedTy::I64,
-                actual: ResolvedTy::Bool,
-            },
-            HirDiagnosticKind::SelectMultipleAfterArms,
-            HirDiagnosticKind::SelectStreamNextArity { arg_count: 2 },
-            HirDiagnosticKind::MachineEmitCycle {
-                machine_name: "M".into(),
-                event_name: "E".into(),
-            },
-            HirDiagnosticKind::MachineEmitNotInManifest {
-                machine_name: "M".into(),
-                event_name: "E".into(),
-            },
-            HirDiagnosticKind::MethodCallNoRewrite {
-                method: "send".into(),
-            },
-            HirDiagnosticKind::ImplBlockShapeNotLowered {
-                shape: "blanket".into(),
-            },
-            HirDiagnosticKind::TraitObjectMethodNoSideTableEntry { method: "m".into() },
-            HirDiagnosticKind::TraitObjectCoercionMissing {
-                trait_name: "Display".into(),
-            },
-            HirDiagnosticKind::ActorStateGuardMissing {
-                handler: "h".into(),
-            },
-            HirDiagnosticKind::RecursiveLambdaActorHandle { name: "a".into() },
-            HirDiagnosticKind::UnknownIntrinsic {
-                fn_name: "f".into(),
-                intrinsic_key: "k".into(),
-            },
-            HirDiagnosticKind::UnaryOperatorUnsupportedInMir {
-                op: "!".into(),
-                operand_ty: "string".into(),
-                result_ty: "bool".into(),
-            },
-        ];
-
-        for kind in &non_fatal_kinds {
-            assert_eq!(
-                kind.severity(),
-                HirDiagnosticSeverity::NonFatal,
-                "expected NonFatal severity for {kind:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_hir_diagnostic_kind_has_unique_canonical_code_and_summary() {
-        let samples = HirDiagnosticKind::all_sample_variants();
-        let mut seen_discriminants = std::collections::HashSet::new();
-        let mut seen_codes = std::collections::HashSet::new();
-        for kind in &samples {
-            assert!(
-                seen_discriminants.insert(std::mem::discriminant(kind)),
-                "duplicate variant in all_sample_variants: {kind:?}"
-            );
-            let code = kind.code();
-            assert!(!code.is_empty(), "empty code for {kind:?}");
-            assert_ne!(code, "E_HIR", "phantom catch-all E_HIR must not be emitted");
-            assert_ne!(
-                code, "E_CONST_INITIALIZER",
-                "E_CONST_INITIALIZER is owned solely by hew-types"
-            );
-            assert!(
-                seen_codes.insert(code),
-                "duplicate HIR diagnostic code `{code}` for {kind:?}"
-            );
-            assert!(
-                !kind.doc_summary().trim().is_empty(),
-                "empty doc summary for {kind:?}"
-            );
-            let _channel: DiagChannel = kind.channel();
-        }
     }
 }

@@ -1,5 +1,4 @@
 use super::*;
-use hew_parser::ast::Ident;
 use hew_types::module_registry::ModuleRegistry;
 use hew_types::Checker;
 
@@ -1475,59 +1474,6 @@ fn builtin_lowering_gates_use_discriminants_not_type_spellings() {
         ),
         Some(ResolvedTy::I64),
         "Task<T> retains its await binding type"
-    );
-
-    let object = (Expr::Ident(Ident::new("xs")), 0..2);
-    let index = (
-        Expr::Literal(Literal::Integer {
-            value: 0,
-            radix: hew_parser::ast::IntRadix::Decimal,
-        }),
-        3..4,
-    );
-    let mut renamed_vec_facts = HashMap::new();
-    renamed_vec_facts.insert(
-        SpanKey::in_module(&object.1, 0),
-        Ty::Named {
-            args: vec![Ty::Never],
-            head: hew_types::TypeHead::Builtin(BuiltinType::Vec),
-        },
-    );
-    let mut renamed_vec_diagnostics = Vec::new();
-    check_vec_index_element_type(
-        &object,
-        &index,
-        &(0..4),
-        &renamed_vec_facts,
-        &mut renamed_vec_diagnostics,
-    );
-    assert!(
-        matches!(
-            renamed_vec_diagnostics.as_slice(),
-            [HirDiagnostic {
-                kind: HirDiagnosticKind::VecIndexElementTypeUnsupported { .. },
-                ..
-            }]
-        ),
-        "a renamed builtin Vec<Never> must retain the Vec runtime ABI gate"
-    );
-
-    let mut user_vec_facts = HashMap::new();
-    user_vec_facts.insert(
-        SpanKey::in_module(&object.1, 0),
-        Ty::user_for_test("Vec", vec![Ty::Never]),
-    );
-    let mut user_vec_diagnostics = Vec::new();
-    check_vec_index_element_type(
-        &object,
-        &index,
-        &(0..4),
-        &user_vec_facts,
-        &mut user_vec_diagnostics,
-    );
-    assert!(
-        user_vec_diagnostics.is_empty(),
-        "a user Vec<Never> must not enter the builtin Vec ABI gate"
     );
 }
 
@@ -3259,40 +3205,6 @@ type MissingConsume { raw: i64; }
 }
 
 #[test]
-fn into_result_returns_ok_for_empty_or_non_fatal_diagnostics() {
-    let (_, _, clean) = parse_typecheck_and_lower("fn main() -> i64 { 1 }");
-    assert!(clean.diagnostics.is_empty());
-    let module = clean
-        .into_result()
-        .expect("empty diagnostics must return Ok");
-
-    let non_fatal = LowerOutput {
-        module: module.clone(),
-        diagnostics: vec![
-            HirDiagnostic::new(
-                HirDiagnosticKind::UnresolvedSymbol {
-                    name: "missing".into(),
-                },
-                0..1,
-                "non-fatal unresolved symbol",
-            ),
-            HirDiagnostic::new(
-                HirDiagnosticKind::MethodCallNoRewrite {
-                    method: "send".into(),
-                },
-                1..2,
-                "non-fatal method call rewrite gap",
-            ),
-        ],
-    };
-    assert_eq!(
-        non_fatal.into_result(),
-        Ok(module),
-        "only NonFatal diagnostics must not fail into_result"
-    );
-}
-
-#[test]
 fn into_result_returns_err_when_any_fatal_diagnostic_is_present() {
     let (_, _, clean) = parse_typecheck_and_lower("fn main() -> i64 { 1 }");
     let module = clean
@@ -3313,7 +3225,10 @@ fn into_result_returns_err_when_any_fatal_diagnostic_is_present() {
         .into_result()
         .expect_err("Fatal diagnostic must fail into_result");
     assert_eq!(errs.len(), 1);
-    assert_eq!(errs[0].kind.severity(), HirDiagnosticSeverity::Fatal);
+    assert_eq!(
+        errs[0].kind.channel(),
+        hew_types::error::DiagChannel::Internal
+    );
 
     let mixed = LowerOutput {
         module,
@@ -3321,7 +3236,7 @@ fn into_result_returns_err_when_any_fatal_diagnostic_is_present() {
             HirDiagnostic::new(
                 HirDiagnosticKind::UnresolvedSymbol { name: "x".into() },
                 0..1,
-                "non-fatal",
+                "unresolved symbol",
             ),
             HirDiagnostic::new(
                 HirDiagnosticKind::CheckerBoundaryViolation {
@@ -3335,7 +3250,7 @@ fn into_result_returns_err_when_any_fatal_diagnostic_is_present() {
     };
     let errs = mixed
         .into_result()
-        .expect_err("mixed NonFatal + Fatal diagnostics must fail into_result");
+        .expect_err("multiple diagnostics must fail into_result");
     assert_eq!(
         errs.len(),
         2,

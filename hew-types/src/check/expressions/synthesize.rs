@@ -1882,6 +1882,17 @@ impl Checker {
             return Ty::Error;
         }
 
+        // Check the finalized element type, including an empty vector whose
+        // element type is inferred by a later use.
+        if obj_ty.named_builtin() == Some(BuiltinType::Vec) {
+            self.diagnostic_sites.vector_reads.push((
+                SpanKey::in_module(&object.1, self.current_module_idx),
+                span.clone(),
+                self.current_module.clone(),
+                matches!(index.0, Expr::Range { .. }),
+            ));
+        }
+
         // C-3 range-slice (`xs[a..b]`, `xs[a..=b]`, `xs[..b]`, `xs[a..]`,
         // `xs[..]`): when the index is a range expression, the result type
         // is `Vec<T>` (a freshly-allocated copy) for `Vec<T>` receivers.

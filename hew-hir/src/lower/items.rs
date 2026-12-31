@@ -193,16 +193,9 @@ impl LowerCtx<'_> {
         // `std.iter` for the `VecIter` cursor) lowers its inherent impl
         // through the normal impl-body pipeline. User-source inherent impls on
         // builtin nominals still take the guard below.
-        let is_std_method_surface = matches!(
-            (builtin_impl_kind, self.current_module_name.as_deref()),
-            (Some(BuiltinType::Option), Some("std.option"))
-                | (Some(BuiltinType::Result), Some("std.result"))
-                | (Some(BuiltinType::VecIter), Some("std.iter"))
-                | (
-                    Some(BuiltinType::Stream | BuiltinType::Sink),
-                    Some("std.stream")
-                )
-        );
+        let is_std_method_surface = builtin_impl_kind.is_some_and(|builtin| {
+            builtin.owns_method_surface(self.current_module_name.as_deref())
+        });
         // Encoding values retain a compiler representation, but their methods
         // are ordinary source bodies in the checked declaration's own module.
         let is_declaring_encoding_impl = builtin_impl_kind

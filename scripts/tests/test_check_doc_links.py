@@ -23,7 +23,7 @@ class CheckDocLinksTest(unittest.TestCase):
     def repository(self, files: dict[str, str]) -> Path:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        root = Path(directory.name)
+        root = Path(directory.name).resolve()
         for name, text in files.items():
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -35,6 +35,14 @@ class CheckDocLinksTest(unittest.TestCase):
     def problems(self, files: dict[str, str]) -> list[str]:
         root = self.repository(files)
         return check_doc_links.check(root, check_doc_links.tracked_markdown(root))
+
+    def test_unstaged_deletion_still_breaks_incoming_links(self) -> None:
+        root = self.repository({"README.md": "[old](old.md)\n", "old.md": "# Old\n"})
+        (root / "old.md").unlink()
+        self.assertEqual(
+            check_doc_links.check(root, check_doc_links.tracked_markdown(root)),
+            ["README.md:1: old.md does not exist"],
+        )
 
     def test_resolving_links_pass(self) -> None:
         self.assertEqual(

@@ -30,8 +30,11 @@ _COMPILER_AND_ABOVE = {
     "hew-hir",
     "hew-sir",
     "hew-mir",
+    "hew-wasm-ir",
+    "hew-codegen-wasm",
     "hew-codegen-rs",
     "hew-compile",
+    "hew-browser-compiler",
     "hew-runtime",
     "hew-std",
     "hew-lib",
@@ -153,6 +156,22 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-cli",
         "hew-lsp",
         "hew-wasm",
+    },
+    # The browser back end: the builder knows no compiler crate, and the second
+    # compilation of the lowering never reaches LLVM.
+    "hew-wasm-ir": _COMPILER_AND_ABOVE - {"hew-wasm-ir"},
+    "hew-codegen-wasm": {
+        "hew-hir",
+        "hew-sir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-wasm",
+        "hew-browser-compiler",
     },
     # Runtime and stdlib boundary
     "hew-runtime": {

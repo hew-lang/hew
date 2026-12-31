@@ -8,5 +8,5 @@ engines = ["threads", "driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "true\nclose 2\nclose 1\nclose 3\nclose fault\nclose 10\n3\n11\n12\n13\nclose 13\nclose 11\nclose 12\nreplace\nclose 100\nreplaced\nclose 200\n"
+stdout = "true\nclose 2\nclose 1\nclose 3\nclose fault\nclose 10\n3\n11\n12\n13\nclose 13\nclose 11\nclose 12\nreplace\nclose 100\nreplaced\nclose 200\ntrue\nclose 302\nclose 301\nclose 300\ninvalidated false\nstored 1\nclose 304\nclose 303\n"
 exit = 0

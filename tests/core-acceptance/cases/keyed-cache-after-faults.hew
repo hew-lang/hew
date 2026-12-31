@@ -129,9 +129,72 @@ fn replaced_key(now: instant) {
     println("replaced");
 }
 
+// The first write after a copy allocates. A refusal there keeps the order.
+#[max_heap(20000)]
+actor Sessions {
+    var live: cache.Cache<i64, string>;
+
+    receive fn fill() {
+        for i in 0..20 {
+            live.insert(i, f"value-{i}");
+        }
+    }
+
+    receive fn read_beside_copy(rows: i64) -> bool {
+        let copy = live;
+        let filler: Vec<u8> = [1; rows];
+        let read = scope {
+            live.get(0).is_some()
+        } handle failure { false };
+        assert(copy.capacity() == .Some(20) && filler.len() == rows);
+        read
+    }
+
+    receive fn put(id: i64) {
+        live.insert(id, f"value-{id}");
+    }
+
+    receive fn holds(id: i64) -> bool {
+        live.get(id).is_some()
+    }
+}
+
+fn order_after_refused_copy() {
+    var refused = 0;
+    for step in 1..30 {
+        let sessions = spawn Sessions { live: cache.new(.Some(20), eviction: .Lru).expect("cache") };
+        sessions.fill().expect("fills");
+        if !(sessions.read_beside_copy(step * 500) handle _ { false }) {
+            refused += 1;
+        }
+        for id in 100..120 {
+            sessions.put(id).expect("puts");
+        }
+        for id in 100..120 {
+            assert(sessions.holds(id).expect("finds"));
+        }
+        stop(sessions);
+        let _ = stopped(sessions);
+    }
+    println(refused > 0);
+}
+
+fn both_closes_fault(now: instant) {
+    var values: cache.Cache<OwnedKey, Held> = cache.new().expect("cache");
+    values.insert(OwnedKey { id: 1, owner: ticket(301, fails: true) }, Held { id: 1, owner: ticket(302, fails: true) }, now);
+    let gone = scope {
+        values.invalidate(OwnedKey { id: 1, owner: ticket(300) })
+    } handle failure { false };
+    println(f"invalidated {gone}");
+    values.insert(OwnedKey { id: 2, owner: ticket(303) }, Held { id: 2, owner: ticket(304) }, now);
+    println(f"stored {values.len(now)}");
+}
+
 fn main() {
     let now = instant.now();
     after_refused_allocation();
     after_close_fault(now);
     replaced_key(now);
+    order_after_refused_copy();
+    both_closes_fault(now);
 }

@@ -82,8 +82,8 @@ impl Display for CacheError {
 /// One place for an entry. `older` and `newer` link the entries in eviction
 /// order; a free slot holds no entry and links to the next free one by `newer`.
 type Slot<K, V> {
-    value: Option<V>;
     key: Option<K>;
+    value: Option<V>;
     inserted: instant;
     older: i64;
     newer: i64;
@@ -215,7 +215,9 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         // A key's own code or a refused allocation can fault. Each step below
         // that can do so leaves a complete cache behind.
         let stored_key = key.clone();
-        if let .Some(idx) = self.entries.remove(key) {
+        if let .Some(idx) = self.entries.get(key) {
+            self.own_slots(idx);
+            let _ = self.entries.remove(key);
             self.release_slot(idx);
         }
         if let .Some(limit) = self.capacity {
@@ -224,7 +226,7 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
             }
         }
         if self.free < 0 {
-            self.slots.push(Slot { value: .None, key: .None, inserted: now, older: -1, newer: -1 });
+            self.slots.push(Slot { key: .None, value: .None, inserted: now, older: -1, newer: -1 });
             self.free = self.slots.len() - 1;
         }
         let idx = self.free;
@@ -253,8 +255,10 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
 
     /// Remove a key regardless of its age. Return whether it was retained.
     pub fn invalidate(var self, key: K) -> bool {
-        match self.entries.remove(key) {
+        match self.entries.get(key) {
             .Some(idx) => {
+                self.own_slots(idx);
+                let _ = self.entries.remove(key);
                 self.release_slot(idx);
                 self.release_storage_if_empty();
                 true
@@ -341,6 +345,7 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
             .Some(idx) => {
                 if let .Some(lifetime) = self.ttl {
                     if expired(self.slots[idx].inserted, lifetime, now) {
+                        self.own_slots(idx);
                         let _ = self.entries.remove(key);
                         self.release_slot(idx);
                         self.release_storage_if_empty();
@@ -353,17 +358,25 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         }
     }
 
-    /// Free the slot of an entry that has left the map.
+    /// Detach the slots from any copy of this cache. The first write to shared
+    /// slots allocates, which can be refused, so it comes before a change that
+    /// takes several writes.
+    fn own_slots(var self, idx: i64) {
+        self.slots[idx].newer = self.slots[idx].newer;
+    }
+
+    /// Free the slot of an entry that has left the map. Its key and value close
+    /// together, once the cache is whole.
     fn release_slot(var self, idx: i64) {
         self.detach(idx);
-        self.slots[idx].newer = self.free;
+        let vacant = Slot { key: .None, value: .None, inserted: self.slots[idx].inserted, older: -1, newer: self.free };
         self.free = idx;
-        self.slots[idx].key = .None;
-        self.slots[idx].value = .None;
+        self.slots[idx] = vacant;
     }
 
     fn evict_slot(var self, idx: i64) {
         let key = self.slots[idx].key.expect("live cache slot has key");
+        self.own_slots(idx);
         let _ = self.entries.remove(key);
         self.release_slot(idx);
     }
@@ -405,6 +418,7 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
 
     fn move_to_back(var self, idx: i64) {
         if self.last != idx {
+            self.own_slots(idx);
             self.detach(idx);
             self.link_back(idx);
         }

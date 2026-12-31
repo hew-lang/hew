@@ -667,11 +667,15 @@ fn emit_module_with_triple(
     source: Option<(&str, &str)>,
     emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
+    let triple = target_triple.unwrap_or(&pipeline.module().target.triple);
+    if emission.link_units && !triple.starts_with("wasm") {
+        link::probe_native_tools();
+    }
     let display_source = source_path.map(compile::debug_source_path);
     let options = hew_codegen_rs::PhysicalEmitOptions {
         module_name,
         out_dir: emit_dir,
-        target_triple: Some(target_triple.unwrap_or(&pipeline.module().target.triple)),
+        target_triple: Some(triple),
         opt_level,
         emit_llvm,
         sanitizer: link::requested_sanitizer(),
@@ -1669,6 +1673,9 @@ fn emit_and_link(
     let objects = a.object_cache.clone().map(|directory| {
         hew_codegen_rs::physical::ObjectCache::new(directory, env!("HEW_EMITTER_IDENTITY"))
     });
+    if !target.is_wasm() {
+        link::probe_native_tools();
+    }
     let artefacts = emit_module(
         pipeline,
         module_name,

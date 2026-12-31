@@ -10,9 +10,13 @@ fn is_wasm(program: compiler.Program) -> bool {
     program.wasm.len() > 8 && program.wasm[1] == 97 && program.wasm[2] == 115 && program.wasm[3] == 109
 }
 
-/// A program that takes the checker minutes and gigabytes.
+/// A program whose types double in size on each line.
 fn endless() -> string {
-    "gen fn one() -> i64 { yield 1; }\n" + "fn grow<A: Clone, B: Clone, C: Clone, D: Clone>(a: A, b: B, c: C, d: D, n: i64) -> i64 {\n" + "    var total: i64 = 0;\n    let head = a.clone();\n" + "    for v in gen { let _keep = head; yield 1; } { total += v; }\n" + "    if n > 0 {\n" + "        total += grow(b.clone(), c.clone(), d.clone(), a.clone(), n - 1);\n" + "        total += grow(b.clone(), a.clone(), c.clone(), d.clone(), n - 1);\n" + "    }\n    total\n}\n" + "fn main() { println(grow(1, true, \"a\", 1.5, 3)); }"
+    var source = "fn main() {\n    let v0 = (1, 2);\n";
+    for i in 0..40 {
+        source += f"    let v{i + 1} = (v{i}, v{i});\n";
+    }
+    source + "}\n"
 }
 
 #[test]

@@ -2,8 +2,10 @@
 """Enforce COMMIT_STYLE.md and public-history hygiene on commit messages.
 
 Checks Conventional Commit header shape, length, imperative subject voice, and
-forbids personal workstation paths, `.claude/` references, and AI agent/model
-attribution in public repository history.
+forbids personal workstation paths, `.claude/` references, model names, links
+and ids of private AI sessions, and attribution to AI agents in public
+repository history. Claude is the exception: it may author commits, be named
+in a `Co-authored-by` trailer, and be mentioned.
 
 CI runs it on every pull request: each commit from the GitHub pull-request
 commits API (`--pr-commits`), the pull-request title (`--title`), which
@@ -82,32 +84,40 @@ FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "AI attribution email",
-        re.compile(r"(?i)@(?:anthropic|openai)\.com\b"),
+        re.compile(r"(?i)@openai\.com\b"),
     ),
     (
         "AI attribution comment or link",
         re.compile(r"(?i)(?:claude-projects-attribution|claude\.ai/)"),
     ),
     (
+        "AI session trailer or id",
+        re.compile(
+            r"(?i)\bClaude-Session\b|\b(?:session|cse|cmsg|chan)_01[0-9a-z]{10,}"
+        ),
+    ),
+    (
+        "`Requested by` line",
+        re.compile(r"(?m)^[\s>*_-]*Requested[ -][Bb]y\b.*"),
+    ),
+    (
         "AI attribution footer",
         re.compile(
-            r"(?im)^(?:Co-Authored-By|Generated-By|Signed-off-by):.*\b(?:Claude|Anthropic|OpenAI|Codex|Gemini|Copilot|Antigravity|ChatGPT)\b"
+            r"(?im)^(?:Co-Authored-By|Generated-By|Signed-off-by):.*\b(?:OpenAI|Codex|Gemini|Copilot|Antigravity|ChatGPT)\b"
         ),
     ),
     (
         "model or agent identity mention",
-        re.compile(
-            r"\b(?:Claude|Anthropic|Opus|Sonnet|Haiku|Codex|Gemini|Antigravity|GPT-[45])\b"
-        ),
+        re.compile(r"\b(?:Opus|Sonnet|Haiku|Codex|Gemini|Antigravity|GPT-[45])\b"),
     ),
 )
 
 FORBIDDEN_IDENTITY_NAME_RE = re.compile(
-    r"\b(?:Claude|Anthropic|Codex|OpenAI|ChatGPT|Copilot|Gemini|Antigravity)\b",
+    r"\b(?:Codex|OpenAI|ChatGPT|Copilot|Gemini|Antigravity)\b",
     re.IGNORECASE,
 )
 FORBIDDEN_IDENTITY_EMAIL_RE = re.compile(
-    r"(?:@(?:anthropic|openai)\.com\b|\b(?:claude|codex|copilot|gemini|antigravity|chatgpt)(?:\[bot\]|-swe-agent|-code-assist)?@)",
+    r"(?:@openai\.com\b|\b(?:codex|copilot|gemini|antigravity|chatgpt)(?:\[bot\]|-swe-agent|-code-assist)?@)",
     re.IGNORECASE,
 )
 
@@ -167,7 +177,7 @@ def validate_identity(
     login: str | None,
     role: str,
 ) -> list[str]:
-    """Reject AI author/committer identities that cause GitHub to add Co-authored-by trailers."""
+    """Reject AI author/committer identities, which a squash merge credits, except Claude."""
     errors: list[str] = []
     if name:
         found = FORBIDDEN_IDENTITY_NAME_RE.search(name)

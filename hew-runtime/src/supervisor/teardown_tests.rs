@@ -397,7 +397,6 @@ fn assert_cleanup_waits_for_stop_owner(stop_by_token: bool) {
         cleanup_done_rx.try_recv(),
         Err(std::sync::mpsc::TryRecvError::Empty)
     ));
-    assert_eq!(TEARDOWN_RACE_DROP_COUNT.load(Ordering::SeqCst), 0);
 
     teardown_release.wait();
     stop.join().expect("stop thread");

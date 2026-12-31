@@ -9,6 +9,7 @@
 //! the group took has ended, a crash in a role is a replacement's: a new
 //! failure, charged, and the supervisor gives up.
 
+use super::escalation_order_tests::is_idle;
 use super::order_hooks::{self as order, Point};
 use super::temporary_role_order_tests::{role_of, spawn_leaf, spawn_supervisor, FAIL, LEAVES};
 use super::*;
@@ -35,7 +36,9 @@ fn crash(token: HewLocalPidId) {
 }
 
 /// Whether the root gave up and, while it runs, the restarts charged: once it
-/// gave up, or once no group is pending and `leaves` leaves have started.
+/// gave up, or once no group is pending, `leaves` leaves have started and the
+/// turn that started them has ended. A dispatch holds its group out of the
+/// roster, and it recovers the crashes only after the last leaf has started.
 fn settled(root: HewLocalPidId, leaves: usize) -> (bool, Option<u64>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -57,8 +60,8 @@ fn settled(root: HewLocalPidId, leaves: usize) -> (bool, Option<u64>) {
             )
         };
         // SAFETY: as above.
-        let cancelled = unsafe { (*sup).cancelled.load(Ordering::Acquire) };
-        if cancelled || (!pending && LEAVES.lock_or_recover().len() == leaves) {
+        let (cancelled, idle) = unsafe { ((*sup).cancelled.load(Ordering::Acquire), is_idle(sup)) };
+        if cancelled || (idle && !pending && LEAVES.lock_or_recover().len() == leaves) {
             return (cancelled, Some(charged));
         }
         drop(pin);

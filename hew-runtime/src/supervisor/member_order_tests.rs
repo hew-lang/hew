@@ -7,6 +7,7 @@
 //! temporary set. A gated member's `init` returns only once its test opens
 //! the gate; a quick member's returns at once.
 
+use super::escalation_order_tests::is_idle;
 use super::order_hooks::{self as order, Point};
 use super::*;
 use crate::coro_state::{self, HewCoroState};
@@ -760,6 +761,13 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
         Some(crate::actor_native::EndCause::Stop),
         "{end:?}: the built member ran its own stop"
     );
+    if matches!(end, ParkedEnd::Cancel) {
+        // A stop that meets the rebuild refuses the replacement of `named`.
+        spin_until("the group restart ends", || {
+            // SAFETY: the tree runs until its stop below.
+            built(NAMED) == 2 && unsafe { is_idle(tree.sup) }
+        });
+    }
     local_handles::hew_actor_handle_release(sibling_token);
     tree.stop();
     wait_all_released();

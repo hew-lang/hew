@@ -243,7 +243,7 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
 ///
 /// # Safety
 /// `sup` is live.
-unsafe fn is_idle(sup: *mut HewSupervisor) -> bool {
+pub(super) unsafe fn is_idle(sup: *mut HewSupervisor) -> bool {
     // SAFETY: forwarded from this function's contract.
     unsafe {
         let self_actor = (*sup).self_actor();

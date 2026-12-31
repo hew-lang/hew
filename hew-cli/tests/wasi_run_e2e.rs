@@ -81,6 +81,56 @@ fn main() {
     assert_eq!(wasm.stdout, b"hew\n");
 }
 
+/// The runtime links into every program, so one call from a common path, such
+/// as the program's exit, can bring supervision into programs without actors.
+#[test]
+fn only_a_program_with_a_supervisor_links_supervision() {
+    require_codegen();
+    require_wasi_runner();
+    let dir = tempdir();
+    let links_supervision = |name: &str, program: &str| {
+        let source = dir.path().join(name).with_extension("hew");
+        let module = source.with_extension("wasm");
+        fs::write(&source, program).expect("write program");
+        let build = support::hew_command()
+            .args(["build", "--target", "wasm32-wasip1", "-o"])
+            .args([&module, &source])
+            .output()
+            .expect("run hew build");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        // The module's `name` section lists every function it contains.
+        let decide = b"hew_runtime::supervision::Forest::apply";
+        fs::read(&module)
+            .expect("read module")
+            .windows(decide.len())
+            .any(|name| name == decide)
+    };
+    assert!(!links_supervision(
+        "plain",
+        "fn main() { println(\"ok\"); }"
+    ));
+    assert!(links_supervision(
+        "supervised",
+        r"actor Worker { receive fn ping() -> i64 { 1 } }
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child worker: Worker;
+}
+
+fn main() {
+    let app = spawn App;
+    println(app.worker.ping() handle _ { 0 });
+}
+",
+    ));
+}
+
 /// Nonblocking permits use the same count transitions and resource cleanup on
 /// both targets.
 #[test]

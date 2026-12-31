@@ -13,7 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::lifetime::live_actors::ActorPin;
 use crate::lifetime::local_handles::{pin_current_supervisor, HewLocalPidId, SupervisorPin};
@@ -89,9 +89,14 @@ static TREES: Mutex<Trees> = Mutex::new(Trees {
     cut: false,
 });
 
+/// Set before the first tree is listed. The program's exit reaches supervision
+/// only through it, so a program without a supervisor doesn't link any.
+static WRITE_REPORTS: OnceLock<fn()> = OnceLock::new();
+
 impl Tree {
     /// A tree for a new top-level supervisor.
     pub(crate) fn new() -> Arc<Self> {
+        WRITE_REPORTS.get_or_init(|| write_every_report);
         let tree = Arc::new(Self::default());
         let mut trees = TREES.lock_or_recover();
         if trees.cut {
@@ -415,6 +420,12 @@ fn trees() -> Vec<Arc<Tree>> {
 /// Write what every supervisor has decided so far, for an ending of the process
 /// that doesn't wait for the threads that decided it.
 pub(crate) fn write_reports() {
+    if let Some(write) = WRITE_REPORTS.get() {
+        write();
+    }
+}
+
+fn write_every_report() {
     for tree in trees() {
         tree.write_reports();
     }

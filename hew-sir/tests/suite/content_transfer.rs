@@ -440,3 +440,22 @@ fn an_owned_parameter_can_be_given_up_in_turn() {
         SemParamPassing::Consume
     );
 }
+
+#[test]
+fn a_value_that_a_defer_reads_is_not_given_up() {
+    assert_eq!(
+        passing(
+            "fn work(lines: Vec<i64>) -> i64 {
+                var edited = lines;
+                edited[0] = 7;
+                edited[0]
+            }
+            fn main() {
+                let kept = [1];
+                defer println(kept.len());
+                println(work(kept));
+            }"
+        ),
+        SemParamPassing::Borrow
+    );
+}

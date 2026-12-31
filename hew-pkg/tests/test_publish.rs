@@ -59,7 +59,8 @@ struct State {
     native_records: BTreeMap<String, Value>,
     native_archives: BTreeMap<String, Vec<u8>>,
     native_misses: usize,
-    native_conflict: bool,
+    /// What the next native upload meets.
+    native_obstacle: Option<NativeObstacle>,
     /// Publisher fingerprint -> base64 public key.
     keys: BTreeMap<String, String>,
     /// `METHOD path` for every request, in arrival order.
@@ -482,6 +483,14 @@ fn route(
     }
 }
 
+#[derive(PartialEq)]
+enum NativeObstacle {
+    /// The registry takes only the form that Hew 0.15 sends.
+    JsonOnly,
+    /// Another publisher uploads the same archive first.
+    Conflict,
+}
+
 /// What a native upload says about its body, which is the archive.
 struct NativeHeaders {
     content_type: Option<String>,
@@ -502,6 +511,23 @@ fn accept_native_upload(
     let Some(source) = state.records.get(&(name.clone(), version.clone())) else {
         return not_found();
     };
+    if state.native_obstacle == Some(NativeObstacle::JsonOnly) {
+        let Ok(body) = serde_json::from_slice::<Value>(bytes) else {
+            return (400, b"Invalid native publication body".to_vec());
+        };
+        let field = |name: &str| body[name].as_str().map(str::to_owned);
+        let headers = NativeHeaders {
+            content_type: Some("application/zstd".to_owned()),
+            checksum: field("checksum"),
+            signature: field("signature"),
+            key_fingerprint: field("key_fingerprint"),
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(field("tarball").unwrap())
+            .unwrap();
+        state.native_obstacle = None;
+        return accept_native_upload(state, registry_key, path, &headers, &bytes);
+    }
     assert_eq!(headers.content_type.as_deref(), Some("application/zstd"));
     let archive = publish::NativeArchive::from_bytes(bytes.to_vec()).unwrap();
     assert_eq!(archive.descriptor().source_checksum, source["cksum"]);
@@ -528,8 +554,8 @@ fn accept_native_upload(
     state
         .native_archives
         .insert(path.to_owned(), bytes.to_vec());
-    if state.native_conflict {
-        state.native_conflict = false;
+    if state.native_obstacle == Some(NativeObstacle::Conflict) {
+        state.native_obstacle = None;
         return (409, b"racing publisher".to_vec());
     }
     (201, br#"{"ok":true}"#.to_vec())
@@ -2518,6 +2544,32 @@ fn a_native_library_may_be_larger_than_a_source_archive() {
 }
 
 #[test]
+fn a_registry_that_takes_only_json_still_gets_native_archives() {
+    let mock = MockRegistry::start();
+    mock.state.lock().unwrap().native_obstacle = Some(NativeObstacle::JsonOnly);
+    let (dir, package) = native_package();
+    let archive = native_archive(dir.path(), &package.archive.checksum);
+    let archives = [publish::NativeArchive::from_bytes(archive).unwrap()];
+    let source = [package];
+    let mut auth = NativeAuth {
+        mock: &mock,
+        keypair: KeyPair::generate().unwrap(),
+        calls: 0,
+    };
+    let plan = publish::prepare_with_native(&mock.client(), &source, &archives).unwrap();
+    publish::publish_prepared(
+        mock.client(),
+        &plan,
+        false,
+        &mut auth,
+        &no_sleep,
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(mock.state.lock().unwrap().native_archives.len(), 1);
+}
+
+#[test]
 fn unified_publication_uploads_source_then_native_and_retries_missing_native() {
     let mock = MockRegistry::start();
     let (dir, package) = native_package();
@@ -2674,7 +2726,7 @@ fn native_conflict_converges_and_readback_retries_visibility_lag() {
     let plan = publish::prepare_with_native(&mock.client(), &source, &archives).unwrap();
     {
         let mut state = mock.state.lock().unwrap();
-        state.native_conflict = true;
+        state.native_obstacle = Some(NativeObstacle::Conflict);
         state.native_misses = 2;
     }
     let mut auth = NativeAuth {

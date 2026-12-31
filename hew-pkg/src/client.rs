@@ -291,7 +291,10 @@ impl RegistryClient {
         signature: &str,
         fingerprint: &str,
     ) -> Result<(), ApiError> {
+        use base64::Engine as _;
+
         let token = self.token.as_ref().ok_or(ApiError::NotAuthenticated)?;
+        let checksum = crate::tarball::checksum_bytes(bytes);
         let url = Self::native_url(
             &self.api_url,
             self.wire_names,
@@ -299,16 +302,27 @@ impl RegistryClient {
             &descriptor.version,
             &descriptor.identity,
         )?;
-        let response = self
-            .http()?
-            .put(&url)
-            .bearer_auth(token)
+        let put = || Ok::<_, ApiError>(self.http()?.put(&url).bearer_auth(token));
+        let mut response = put()?
             .header("Content-Type", "application/zstd")
-            .header("X-Checksum-Sha256", crate::tarball::checksum_bytes(bytes))
+            .header("X-Checksum-Sha256", &checksum)
             .header("X-Signature", signature)
             .header("X-Key-Fingerprint", fingerprint)
             .body(bytes.to_vec())
             .send()?;
+        // A private registry may know only the JSON upload of Hew 0.15, and refuses
+        // another body as malformed. That form never took a larger archive.
+        if response.status().as_u16() == 400 && bytes.len() <= crate::tarball::SOURCE_LIMITS.packed
+        {
+            response = put()?
+                .json(&serde_json::json!({
+                    "tarball": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    "checksum": checksum,
+                    "signature": signature,
+                    "key_fingerprint": fingerprint,
+                }))
+                .send()?;
+        }
         if !matches!(response.status().as_u16(), 200 | 201) {
             return Err(self.parse_error_response(response));
         }

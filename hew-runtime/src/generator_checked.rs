@@ -439,16 +439,15 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     }
     // A body that another reader left waiting, or a selection or a `try_recv`,
     // has no wait registered for this reader. It runs again to register them.
-    let unregistered = !Alternatives::collecting()
+    let pending = before == CoroStatus::Pending as i32;
+    let unregistered = pending
+        && !Alternatives::collecting()
         && !generator
             .registered
             .as_ref()
             .is_some_and(Waiter::is_current);
     let ready = std::mem::take(&mut generator.relay.inner.lock_or_recover().0);
-    if starting
-        || resuming_yield
-        || (before == CoroStatus::Pending as i32 && (ready || deadline_changed || unregistered))
-    {
+    if starting || resuming_yield || (pending && (ready || deadline_changed || unregistered)) {
         generator.polled_deadline = rebound_deadline;
         // SAFETY: the consumer's state is retained for this poll.
         let collecting = unsafe {
@@ -511,10 +510,14 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             unsafe { hew_cont_resume(generator.frame) };
         }
         let _installed = set_current_context(previous);
-        generator.registered = collecting.is_none().then(Waiter::current);
+        let alone = collecting.is_none();
         generator.parked = collecting.and_then(Alternatives::end);
         // SAFETY: execution returned; publication precedes this status read.
         let status = unsafe { hew_coro_state_status(generator.state) };
+        // Read only while the body stays pending.
+        if status == CoroStatus::Pending as i32 {
+            generator.registered = alone.then(Waiter::current);
+        }
         if status == CoroStatus::Yielded as i32 {
             // SAFETY: the producer suspended, and this owner holds it.
             unsafe { crate::coro_state::leave_reader(generator.state) };

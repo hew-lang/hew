@@ -16,9 +16,5 @@ body 1
 body handled Deadline
 body fault Deadline
 body fault Deadline
-try 1
-try handled Deadline
-try again -1
-recv again -1
 """
 exit = 0

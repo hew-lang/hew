@@ -854,15 +854,11 @@ pub unsafe extern "C" fn hew_stream_cancel_native(operation: *mut HewNativeStrea
             *closing = true;
             // SAFETY: the live operation owns both exclusive loans through drain.
             unsafe {
-                crate::generator_checked::hew_checked_generator_poll(
-                    (**stream)
-                        .inner
-                        .generator()
-                        .expect("generator backing")
-                        .generator,
-                    *parent,
-                    true,
-                );
+                (**stream)
+                    .inner
+                    .generator()
+                    .expect("generator backing")
+                    .cancel(*parent);
             }
         }
         Backing::Pipe(..) | Backing::Immediate(_) | Backing::Finished => {}

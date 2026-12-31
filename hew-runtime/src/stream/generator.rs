@@ -86,6 +86,14 @@ impl GeneratorStream {
         }
     }
 
+    /// End a read that its reader's scope cancelled, dropping an item that it
+    /// published but didn't take. More polls drain what the body left.
+    pub(super) unsafe fn cancel(&mut self, parent: *mut HewCoroState) {
+        self.progress = Progress::Done;
+        // SAFETY: the unique Stream loan retains the generator and its reader.
+        unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, true) };
+    }
+
     pub(super) unsafe fn take_native(&mut self, out: *mut c_void) -> bool {
         if self.progress != Progress::Yielded {
             return false;

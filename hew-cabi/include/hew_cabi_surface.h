@@ -1251,6 +1251,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1406] = {
      "u32, *const u8, u32, u32, ) -> bool\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_bytes_find_byte_in",
+     "{\"native\": \"fn hew_bytes_find_byte_in( *const BytesTriple, u8, i64, "
+     "i64, ) -> i64\", \"wasm32-wasip1\": \"fn hew_bytes_find_byte_in( *const "
+     "BytesTriple, u8, i64, i64, ) -> i64\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_bytes_from_str",
      "{\"native\": \"fn hew_bytes_from_str( *const u8) -> BytesTriple\", "
      "\"wasm32-wasip1\": \"fn hew_bytes_from_str( *const u8) -> BytesTriple\"}",

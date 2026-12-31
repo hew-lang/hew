@@ -846,6 +846,42 @@ pub unsafe extern "C" fn hew_bytes_contains(triple: *const BytesTriple, byte: u8
     data.contains(&byte)
 }
 
+/// Return the index of the first occurrence of `byte` in `triple[start..end]`,
+/// or `-1` if not found. Bounds are clamped to `[0, triple.len]`.
+///
+/// # Safety
+///
+/// `triple` must be null or point to a valid [`BytesTriple`] whose non-empty
+/// data slice is live for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn hew_bytes_find_byte_in(
+    triple: *const BytesTriple,
+    byte: u8,
+    start: i64,
+    end: i64,
+) -> i64 {
+    if triple.is_null() {
+        return -1;
+    }
+    // SAFETY: `triple` points to the caller's valid BytesTriple slot.
+    let triple = unsafe { *triple };
+    if triple.len == 0 || triple.ptr.is_null() {
+        return -1;
+    }
+    let len = i64::from(triple.len);
+    let lo = usize::try_from(start.clamp(0, len)).unwrap_or(0);
+    let hi = usize::try_from(end.clamp(0, len)).unwrap_or(0);
+    if lo >= hi {
+        return -1;
+    }
+    // SAFETY: ptr + offset is valid for len bytes per caller contract, and lo < hi <= len.
+    let slice =
+        unsafe { std::slice::from_raw_parts(triple.ptr.add(triple.offset as usize + lo), hi - lo) };
+    memchr::memchr(byte, slice)
+        .and_then(|pos| i64::try_from(lo + pos).ok())
+        .unwrap_or(-1)
+}
+
 /// Reset the buffer to empty, releasing the receiver's reference to its backing
 /// allocation.
 ///
@@ -2363,6 +2399,63 @@ mod tests {
             len: 0,
         };
         assert!(!unsafe { hew_bytes_contains(std::ptr::addr_of!(empty), 0) });
+    }
+
+    #[test]
+    #[allow(
+        clippy::undocumented_unsafe_blocks,
+        reason = "test code: inline FFI invocations"
+    )]
+    fn bytes_find_byte_in_handles_ranges_slices_and_bounds() {
+        assert_eq!(
+            unsafe { hew_bytes_find_byte_in(std::ptr::null(), b'\n', 0, 10) },
+            -1
+        );
+
+        let empty = BytesTriple {
+            ptr: std::ptr::null_mut(),
+            offset: 0,
+            len: 0,
+        };
+        assert_eq!(
+            unsafe { hew_bytes_find_byte_in(std::ptr::addr_of!(empty), b'\n', 0, 10) },
+            -1
+        );
+
+        let raw = b"alpha\nbeta\r\ngamma\n";
+        let len = i64::try_from(raw.len()).expect("short literal");
+        let triple =
+            unsafe { hew_bytes_from_static(raw.as_ptr(), u32::try_from(raw.len()).unwrap()) };
+        let ptr = std::ptr::addr_of!(triple);
+
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', 0, len) }, 5);
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', 6, len) }, 11);
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', 12, len) }, 17);
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', 18, len) }, -1);
+        // Exclusive end and clamped bounds.
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', 0, 5) }, -1);
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', 0, 6) }, 5);
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', -5, 100) }, 5);
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'\n', 10, 5) }, -1);
+        assert_eq!(unsafe { hew_bytes_find_byte_in(ptr, b'z', 0, len) }, -1);
+
+        // Non-zero slice offset.
+        let slice = unsafe { hew_bytes_slice(triple.ptr, triple.offset, triple.len, 6, len) };
+        let slice_len = i64::from(slice.len);
+        assert!(slice.offset > 0);
+        assert_eq!(
+            unsafe { hew_bytes_find_byte_in(std::ptr::addr_of!(slice), b'\n', 0, slice_len) },
+            5
+        );
+        assert_eq!(
+            unsafe { hew_bytes_find_byte_in(std::ptr::addr_of!(slice), b'\n', 6, slice_len) },
+            11
+        );
+
+        unsafe {
+            hew_bytes_drop(slice.ptr);
+            hew_bytes_drop(triple.ptr);
+        }
     }
 
     /// The overflow predicate trips exactly above the saturation threshold and

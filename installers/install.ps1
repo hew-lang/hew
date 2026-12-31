@@ -61,18 +61,10 @@ param(
     [switch]$LoadFunctionsOnly
 )
 
-if ($Version -and $Stable) {
-    Write-Host ""
-    Write-Host "  error: -Version and -Stable are mutually exclusive" -ForegroundColor Red
-    Write-Host ""
-    exit 1
-}
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
-
-$GITHUB_ORG = "hew-lang"
-$GITHUB_REPO = "hew"
+# Piped into Invoke-Expression, this script runs in the user's own session:
+# `exit` would close it, and a setting made here would stay behind.
+# A script block knows the file it was parsed from, if any.
+$runFromFile = [bool]{}.File
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -111,6 +103,7 @@ function Write-Step {
 
 function Write-ErrorAndExit {
     param([string]$Message)
+    if (-not $runFromFile) { throw $Message }
     Write-Host ""
     Write-Host "  error: $Message" -ForegroundColor Red
     Write-Host ""
@@ -595,286 +588,298 @@ if ($LoadFunctionsOnly) {
     return
 }
 
-if ($Help) {
-    Show-Help
-    exit 0
-}
+function Install-Hew {
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = "Stop"
 
-Write-Banner
+    $GITHUB_ORG = "hew-lang"
+    $GITHUB_REPO = "hew"
 
-# Detect platform
-$platform = Get-Platform
-
-# Resolve install directory: -Prefix > $env:HEW_HOME > $env:USERPROFILE\.hew
-if ($Prefix) {
-    $InstallDir = $Prefix
-}
-elseif ($env:HEW_HOME) {
-    $InstallDir = $env:HEW_HOME
-}
-else {
-    $InstallDir = Join-Path $env:USERPROFILE ".hew"
-}
-
-$BinDir = Join-Path $InstallDir "bin"
-
-# ---------------------------------------------------------------------------
-# Resolve version
-#
-# Picks the newest tag by semver (major.minor.patch[-rcN]), not by GitHub's
-# release-creation order, since a hotfix tagged later could otherwise shadow
-# a newer version. Both the default (rc-inclusive) and -Stable pick from the
-# same /releases listing so there is one authority for "what tags exist";
-# -Stable just drops any tag containing '-', mirroring how the release
-# workflow itself decides final vs. pre-release, and how install.sh's
-# --stable behaves.
-#
-# SHORTCUT: the semver comparison below only understands this repo's actual
-# tag scheme, `vX.Y.Z` or `vX.Y.Z-rcN` — WHY: that is the only scheme the
-# release workflow emits (release.yml sets `prerelease` from `contains(tag,
-# '-rc')`); WHEN this breaks: a tag with any other prerelease label (e.g.
-# `-beta1`) would sort incorrectly; WHAT the real fix looks like: a full
-# SemVer 2.0.0 §11 precedence comparison if the tag scheme ever grows more
-# prerelease kinds.
-# ---------------------------------------------------------------------------
-
-if (-not $Version) {
-    Write-Step -Label "Fetching version" -NoNewline
-    try {
-        # per_page=100 is a SHORTCUT: WHY — the repo has well under 100
-        # release tags today, so one unpaginated page covers every
-        # candidate; WHEN this breaks — release count crosses 100; WHAT the
-        # real fix looks like — follow the API's Link: rel="next" header
-        # across pages.
-        $releasesUrl = "https://api.github.com/repos/${GITHUB_ORG}/${GITHUB_REPO}/releases?per_page=100"
-        $headers = @{ "Accept" = "application/vnd.github.v3+json" }
-        if ($env:GITHUB_TOKEN) {
-            $headers["Authorization"] = "token $env:GITHUB_TOKEN"
-        }
-        $releases = Invoke-RestMethod -Uri $releasesUrl -Headers $headers -UseBasicParsing
-        $tags = $releases | ForEach-Object { $_.tag_name -replace '^v', '' } | Where-Object { $_ -match '^\d' }
-
-        if ($Stable) {
-            # Final releases only, matching the workflow's own final-vs-rc test.
-            $tags = $tags | Where-Object { $_ -notmatch '-' }
-        }
-
-        $Version = Select-NewestTag -Tags $tags
-        if (-not $Version) {
-            Write-Host "failed" -ForegroundColor Red
-            Write-ErrorAndExit "Could not determine a version to install from GitHub releases"
-        }
-        Write-Host "done" -ForegroundColor Green
+    if ($Version -and $Stable) {
+        Write-ErrorAndExit "-Version and -Stable are mutually exclusive"
     }
-    catch {
-        Write-Host "failed" -ForegroundColor Red
-        Write-ErrorAndExit "Failed to fetch releases from GitHub: $_"
+
+    if ($Help) {
+        Show-Help
+        return
     }
-}
-else {
-    # Strip leading 'v' if provided
-    $Version = $Version -replace '^v', ''
-}
 
-if ($DryRun) {
-    $dryBaseUrl = "https://github.com/${GITHUB_ORG}/${GITHUB_REPO}/releases/download/v${Version}"
-    Write-Host ""
-    Write-Host "  tag:      v${Version}"
-    Write-Host "  platform: ${platform}"
-    Write-Host "  archive:  ${dryBaseUrl}/hew-v${Version}-${platform}.zip (or .tar.gz)"
-    Write-Host "  prefix:   ${InstallDir}"
-    exit 0
-}
+    Write-Banner
 
-Write-Host "  Installing Hew v${Version} (${platform})" -ForegroundColor White
-Write-Host ""
+    # Detect platform
+    $platform = Get-Platform
 
-# ---------------------------------------------------------------------------
-# Check if same version is already installed
-# ---------------------------------------------------------------------------
-
-$versionFile = Join-Path $InstallDir ".hew-version"
-if (Test-ToolchainInstallationComplete -InstallDir $InstallDir -Version $Version) {
-    Write-Host "  Hew v${Version} is already installed at ${InstallDir}" -ForegroundColor Yellow
-    Write-Host ""
-    if (Set-UserEnvironment -InstallDir $InstallDir) {
-        Write-PathUpdated -BinDir (Join-Path $InstallDir "bin")
-        Write-Host ""
+    # Resolve install directory: -Prefix > $env:HEW_HOME > $env:USERPROFILE\.hew
+    if ($Prefix) {
+        $InstallDir = $Prefix
     }
-    Write-Host "  To reinstall, remove $versionFile and run again."
-    Write-Host ""
-    exit 0
-}
-if (Test-Path -LiteralPath $versionFile) {
-    $installedVersion = (Get-Content $versionFile -Raw).Trim()
-    if ($installedVersion -eq $Version) {
-        $missingBinary = Get-MissingRequiredBinary -InstallDir $InstallDir
-        Write-Host "  Hew v${Version} is missing ${missingBinary}; restoring the release toolchain." -ForegroundColor Yellow
-        Write-Host ""
+    elseif ($env:HEW_HOME) {
+        $InstallDir = $env:HEW_HOME
     }
-}
+    else {
+        $InstallDir = Join-Path $env:USERPROFILE ".hew"
+    }
 
-# ---------------------------------------------------------------------------
-# Build download URLs — prefer .zip, fall back to .tar.gz
-# ---------------------------------------------------------------------------
+    $BinDir = Join-Path $InstallDir "bin"
 
-$baseUrl = "https://github.com/${GITHUB_ORG}/${GITHUB_REPO}/releases/download/v${Version}"
-$archiveZip = "hew-v${Version}-${platform}.zip"
-$archiveTarGz = "hew-v${Version}-${platform}.tar.gz"
-$checksumsName = "hew-v${Version}-checksums.txt"
+    # ---------------------------------------------------------------------------
+    # Resolve version
+    #
+    # Picks the newest tag by semver (major.minor.patch[-rcN]), not by GitHub's
+    # release-creation order, since a hotfix tagged later could otherwise shadow
+    # a newer version. Both the default (rc-inclusive) and -Stable pick from the
+    # same /releases listing so there is one authority for "what tags exist";
+    # -Stable just drops any tag containing '-', mirroring how the release
+    # workflow itself decides final vs. pre-release, and how install.sh's
+    # --stable behaves.
+    #
+    # SHORTCUT: the semver comparison below only understands this repo's actual
+    # tag scheme, `vX.Y.Z` or `vX.Y.Z-rcN` — WHY: that is the only scheme the
+    # release workflow emits (release.yml sets `prerelease` from `contains(tag,
+    # '-rc')`); WHEN this breaks: a tag with any other prerelease label (e.g.
+    # `-beta1`) would sort incorrectly; WHAT the real fix looks like: a full
+    # SemVer 2.0.0 §11 precedence comparison if the tag scheme ever grows more
+    # prerelease kinds.
+    # ---------------------------------------------------------------------------
 
-# Create temp directory
-$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "hew-install-$([System.Guid]::NewGuid().ToString('N').Substring(0,8))"
-New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
-
-try {
-    # ------------------------------------------------------------------
-    # Download archive (.zip preferred, .tar.gz fallback)
-    # ------------------------------------------------------------------
-    Write-Step -Label "Downloading" -NoNewline
-    $archiveName = $null
-    $archivePath = $null
-    $savedProgressPreference = $ProgressPreference
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-
-        # Try .zip first
-        $archiveName = $archiveZip
-        $archivePath = Join-Path $tempDir $archiveName
+    if (-not $Version) {
+        Write-Step -Label "Fetching version" -NoNewline
         try {
-            Invoke-WebRequest -Uri "${baseUrl}/${archiveName}" -OutFile $archivePath -UseBasicParsing
+            # per_page=100 is a SHORTCUT: WHY — the repo has well under 100
+            # release tags today, so one unpaginated page covers every
+            # candidate; WHEN this breaks — release count crosses 100; WHAT the
+            # real fix looks like — follow the API's Link: rel="next" header
+            # across pages.
+            $releasesUrl = "https://api.github.com/repos/${GITHUB_ORG}/${GITHUB_REPO}/releases?per_page=100"
+            $headers = @{ "Accept" = "application/vnd.github.v3+json" }
+            if ($env:GITHUB_TOKEN) {
+                $headers["Authorization"] = "token $env:GITHUB_TOKEN"
+            }
+            $releases = Invoke-RestMethod -Uri $releasesUrl -Headers $headers -UseBasicParsing
+            $tags = $releases | ForEach-Object { $_.tag_name -replace '^v', '' } | Where-Object { $_ -match '^\d' }
+
+            if ($Stable) {
+                # Final releases only, matching the workflow's own final-vs-rc test.
+                $tags = $tags | Where-Object { $_ -notmatch '-' }
+            }
+
+            $Version = Select-NewestTag -Tags $tags
+            if (-not $Version) {
+                throw "no release to install"
+            }
+            Write-Host "done" -ForegroundColor Green
         }
         catch {
-            # Fall back to .tar.gz
-            $archiveName = $archiveTarGz
-            $archivePath = Join-Path $tempDir $archiveName
-            Invoke-WebRequest -Uri "${baseUrl}/${archiveName}" -OutFile $archivePath -UseBasicParsing
-        }
-
-        Write-Host "done" -ForegroundColor Green
-    }
-    catch {
-        Write-Host "failed" -ForegroundColor Red
-        Write-ErrorAndExit "Failed to download Hew v${Version} for ${platform}: $_"
-    }
-    finally {
-        $ProgressPreference = $savedProgressPreference
-    }
-
-    # ------------------------------------------------------------------
-    # Download and verify SHA-256 checksum
-    # ------------------------------------------------------------------
-    Write-Step -Label "Verifying" -NoNewline
-    $checksumsPath = Join-Path $tempDir $checksumsName
-    try {
-        $ProgressPreference = 'SilentlyContinue'
-        Get-AndVerifyArchiveChecksum `
-            -ChecksumsUrl "${baseUrl}/${checksumsName}" `
-            -ChecksumsPath $checksumsPath `
-            -ArchivePath $archivePath `
-            -ArchiveName $archiveName
-
-        Write-Host "done" -ForegroundColor Green
-    }
-    catch {
-        Write-Host "failed" -ForegroundColor Red
-        Write-ErrorAndExit "Failed to download or verify ${checksumsName}: $_"
-    }
-    finally {
-        $ProgressPreference = $savedProgressPreference
-    }
-
-    # ------------------------------------------------------------------
-    # Extract archive
-    # ------------------------------------------------------------------
-    Write-Step -Label "Extracting" -NoNewline
-    try {
-        $extractDir = Join-Path $tempDir "extracted"
-
-        if ($archiveName.EndsWith(".zip")) {
-            Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
-        }
-        elseif ($archiveName.EndsWith(".tar.gz")) {
-            Expand-TarGz -Path $archivePath -DestinationPath $extractDir
-        }
-        else {
-            throw "Unknown archive format: $archiveName"
-        }
-
-        # Find the inner directory (e.g. hew-v0.9.2-windows-x86_64/)
-        $innerDir = Get-ChildItem -Path $extractDir -Directory | Select-Object -First 1
-        if (-not $innerDir) {
             Write-Host "failed" -ForegroundColor Red
-            Write-ErrorAndExit "Archive does not contain expected directory structure."
+            Write-ErrorAndExit "Failed to fetch releases from GitHub: $_"
         }
+    }
+    else {
+        # Strip leading 'v' if provided
+        $Version = $Version -replace '^v', ''
+    }
 
-        # Stage the required toolchain before touching the current installation.
-        # Keeping the staging and backup directories under InstallDir also keeps
-        # the directory renames on the same volume.
-        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-        $transactionId = [System.Guid]::NewGuid().ToString('N').Substring(0,8)
-        $stageRoot = Join-Path $InstallDir ".hew-install-${transactionId}"
-        $stageBin = Join-Path $stageRoot "bin"
-        $stageLib = Join-Path $stageRoot "lib"
-        Stage-ReleaseToolchain `
-            -InnerDir $innerDir.FullName `
-            -StageBin $stageBin `
-            -StageLib $stageLib
+    if ($DryRun) {
+        $dryBaseUrl = "https://github.com/${GITHUB_ORG}/${GITHUB_REPO}/releases/download/v${Version}"
+        Write-Host ""
+        Write-Host "  tag:      v${Version}"
+        Write-Host "  platform: ${platform}"
+        Write-Host "  archive:  ${dryBaseUrl}/hew-v${Version}-${platform}.zip (or .tar.gz)"
+        Write-Host "  prefix:   ${InstallDir}"
+        return
+    }
 
-        # Swap bin/ and lib/ as one rollback-protected transaction. A failure
-        # restores only directories whose backup move completed, preserving any
-        # original destination that was never moved.
+    Write-Host "  Installing Hew v${Version} (${platform})" -ForegroundColor White
+    Write-Host ""
+
+    # ---------------------------------------------------------------------------
+    # Check if same version is already installed
+    # ---------------------------------------------------------------------------
+
+    $versionFile = Join-Path $InstallDir ".hew-version"
+    if (Test-ToolchainInstallationComplete -InstallDir $InstallDir -Version $Version) {
+        Write-Host "  Hew v${Version} is already installed at ${InstallDir}" -ForegroundColor Yellow
+        Write-Host ""
+        if (Set-UserEnvironment -InstallDir $InstallDir) {
+            Write-PathUpdated -BinDir (Join-Path $InstallDir "bin")
+            Write-Host ""
+        }
+        Write-Host "  To reinstall, remove $versionFile and run again."
+        Write-Host ""
+        return
+    }
+    if (Test-Path -LiteralPath $versionFile) {
+        $installedVersion = (Get-Content $versionFile -Raw).Trim()
+        if ($installedVersion -eq $Version) {
+            $missingBinary = Get-MissingRequiredBinary -InstallDir $InstallDir
+            Write-Host "  Hew v${Version} is missing ${missingBinary}; restoring the release toolchain." -ForegroundColor Yellow
+            Write-Host ""
+        }
+    }
+
+    # ---------------------------------------------------------------------------
+    # Build download URLs — prefer .zip, fall back to .tar.gz
+    # ---------------------------------------------------------------------------
+
+    $baseUrl = "https://github.com/${GITHUB_ORG}/${GITHUB_REPO}/releases/download/v${Version}"
+    $archiveZip = "hew-v${Version}-${platform}.zip"
+    $archiveTarGz = "hew-v${Version}-${platform}.tar.gz"
+    $checksumsName = "hew-v${Version}-checksums.txt"
+
+    # Create temp directory
+    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "hew-install-$([System.Guid]::NewGuid().ToString('N').Substring(0,8))"
+    New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+
+    try {
+        # ------------------------------------------------------------------
+        # Download archive (.zip preferred, .tar.gz fallback)
+        # ------------------------------------------------------------------
+        Write-Step -Label "Downloading" -NoNewline
+        $archiveName = $null
+        $archivePath = $null
+        $savedProgressPreference = $ProgressPreference
         try {
-            Install-ReleaseToolchain `
-                -InnerDir $innerDir.FullName `
-                -InstallDir $InstallDir `
-                -StageBin $stageBin `
-                -StageLib $stageLib `
-                -VersionFile $versionFile `
-                -Version $Version
+            $ProgressPreference = 'SilentlyContinue'
+
+            # Try .zip first
+            $archiveName = $archiveZip
+            $archivePath = Join-Path $tempDir $archiveName
+            try {
+                Invoke-WebRequest -Uri "${baseUrl}/${archiveName}" -OutFile $archivePath -UseBasicParsing
+            }
+            catch {
+                # Fall back to .tar.gz
+                $archiveName = $archiveTarGz
+                $archivePath = Join-Path $tempDir $archiveName
+                Invoke-WebRequest -Uri "${baseUrl}/${archiveName}" -OutFile $archivePath -UseBasicParsing
+            }
+
+            Write-Host "done" -ForegroundColor Green
+        }
+        catch {
+            Write-Host "failed" -ForegroundColor Red
+            Write-ErrorAndExit "Failed to download Hew v${Version} for ${platform}: $_"
         }
         finally {
-            if (Test-Path -LiteralPath $stageRoot) {
-                Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            $ProgressPreference = $savedProgressPreference
         }
 
-        Write-Host "done" -ForegroundColor Green
+        # ------------------------------------------------------------------
+        # Download and verify SHA-256 checksum
+        # ------------------------------------------------------------------
+        Write-Step -Label "Verifying" -NoNewline
+        $checksumsPath = Join-Path $tempDir $checksumsName
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            Get-AndVerifyArchiveChecksum `
+                -ChecksumsUrl "${baseUrl}/${checksumsName}" `
+                -ChecksumsPath $checksumsPath `
+                -ArchivePath $archivePath `
+                -ArchiveName $archiveName
+
+            Write-Host "done" -ForegroundColor Green
+        }
+        catch {
+            Write-Host "failed" -ForegroundColor Red
+            Write-ErrorAndExit "Failed to download or verify ${checksumsName}: $_"
+        }
+        finally {
+            $ProgressPreference = $savedProgressPreference
+        }
+
+        # ------------------------------------------------------------------
+        # Extract archive
+        # ------------------------------------------------------------------
+        Write-Step -Label "Extracting" -NoNewline
+        try {
+            $extractDir = Join-Path $tempDir "extracted"
+
+            if ($archiveName.EndsWith(".zip")) {
+                Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
+            }
+            elseif ($archiveName.EndsWith(".tar.gz")) {
+                Expand-TarGz -Path $archivePath -DestinationPath $extractDir
+            }
+            else {
+                throw "Unknown archive format: $archiveName"
+            }
+
+            # Find the inner directory (e.g. hew-v0.9.2-windows-x86_64/)
+            $innerDir = Get-ChildItem -Path $extractDir -Directory | Select-Object -First 1
+            if (-not $innerDir) {
+                throw "it does not contain the expected directory"
+            }
+
+            # Stage the required toolchain before touching the current installation.
+            # Keeping the staging and backup directories under InstallDir also keeps
+            # the directory renames on the same volume.
+            New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+            $transactionId = [System.Guid]::NewGuid().ToString('N').Substring(0,8)
+            $stageRoot = Join-Path $InstallDir ".hew-install-${transactionId}"
+            $stageBin = Join-Path $stageRoot "bin"
+            $stageLib = Join-Path $stageRoot "lib"
+            Stage-ReleaseToolchain `
+                -InnerDir $innerDir.FullName `
+                -StageBin $stageBin `
+                -StageLib $stageLib
+
+            # Swap bin/ and lib/ as one rollback-protected transaction. A failure
+            # restores only directories whose backup move completed, preserving any
+            # original destination that was never moved.
+            try {
+                Install-ReleaseToolchain `
+                    -InnerDir $innerDir.FullName `
+                    -InstallDir $InstallDir `
+                    -StageBin $stageBin `
+                    -StageLib $stageLib `
+                    -VersionFile $versionFile `
+                    -Version $Version
+            }
+            finally {
+                if (Test-Path -LiteralPath $stageRoot) {
+                    Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+
+            Write-Host "done" -ForegroundColor Green
+        }
+        catch {
+            Write-Host "failed" -ForegroundColor Red
+            Write-ErrorAndExit "Failed to extract archive: $_"
+        }
     }
-    catch {
-        Write-Host "failed" -ForegroundColor Red
-        Write-ErrorAndExit "Failed to extract archive: $_"
+    finally {
+        # Clean up temp directory
+        if (Test-Path $tempDir) {
+            Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
-}
-finally {
-    # Clean up temp directory
-    if (Test-Path $tempDir) {
-        Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+
+    # ---------------------------------------------------------------------------
+    # Environment variables — add to user PATH and set HEW_HOME / HEW_STD
+    # ---------------------------------------------------------------------------
+
+    $pathUpdated = Set-UserEnvironment -InstallDir $InstallDir
+
+    # ---------------------------------------------------------------------------
+    # Success message
+    # ---------------------------------------------------------------------------
+
+    Write-Host ""
+    Write-Host "  Hew was installed to " -NoNewline
+    Write-Host $InstallDir -ForegroundColor Green
+    Write-Host ""
+
+    if ($pathUpdated) {
+        Write-PathUpdated -BinDir $BinDir
     }
+    else {
+        Write-Host "  Run " -NoNewline
+        Write-Host "hew version" -ForegroundColor Cyan -NoNewline
+        Write-Host " to verify the installation."
+    }
+
+    Write-Host ""
 }
 
-# ---------------------------------------------------------------------------
-# Environment variables — add to user PATH and set HEW_HOME / HEW_STD
-# ---------------------------------------------------------------------------
-
-$pathUpdated = Set-UserEnvironment -InstallDir $InstallDir
-
-# ---------------------------------------------------------------------------
-# Success message
-# ---------------------------------------------------------------------------
-
-Write-Host ""
-Write-Host "  Hew was installed to " -NoNewline
-Write-Host $InstallDir -ForegroundColor Green
-Write-Host ""
-
-if ($pathUpdated) {
-    Write-PathUpdated -BinDir $BinDir
-}
-else {
-    Write-Host "  Run " -NoNewline
-    Write-Host "hew version" -ForegroundColor Cyan -NoNewline
-    Write-Host " to verify the installation."
-}
-
-Write-Host ""
+Install-Hew

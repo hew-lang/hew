@@ -384,6 +384,20 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                             && !matches!(op.kind, SemOpKind::TaskScopeClose { .. })
                 });
                 if !has_code {
+                    // Leaving the body's scope runs before the return.
+                    for block in &mut self.blocks {
+                        if brace.is_some_and(|brace| {
+                            block.terminator_provenance == Provenance::Site(brace)
+                        }) && matches!(
+                            block.terminator,
+                            Some(SemTerminator::Suspend {
+                                kind: crate::SuspendKind::Join { .. },
+                                ..
+                            })
+                        ) {
+                            block.terminator_provenance = Provenance::Site(tail);
+                        }
+                    }
                     self.current_block_mut().terminator_provenance = Provenance::Site(tail);
                 }
             }

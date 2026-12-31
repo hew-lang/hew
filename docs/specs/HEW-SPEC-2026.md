@@ -4122,7 +4122,9 @@ Deferred cleanup is block-scoped and LIFO, including each loop iteration. A
 deferred action cannot escape with `return` or `?` or suspend. It may inspect a
 fallible operation locally, but a result that must reach the caller belongs in
 an explicit completion operation before cleanup. A secondary cleanup fault
-must not replace the primary fault.
+must not replace the primary fault. A cancellation or an expired deadline of its
+function does not cut a deferred action short or refuse what it submits to an
+actor.
 
 A deferred action runs at every exit of its scope, a failure included. When
 a step that can fail runs while a value is moved out, after the move and
@@ -8688,10 +8690,11 @@ of the run, also when it lost a `select` or its stream has been closed. Such a
 admitted until it returns. It can save through its actors before it ends.
 
 Close ends any other `main`. It is cancelled as a scope whose deadline has
-expired: its deferred actions run and its resources close. The stop reports
-nothing for it and the exit status is the request's own (§5.8, §5.9.6), so a
-program needs no code for Ctrl-C. A panic in a deferred action is still a
-failure. Where `main` ends depends on the request:
+expired: its deferred actions run and its resources close. What that cleanup
+starts, such as a submission to an actor, is admitted. The stop reports nothing
+for it and the exit status is the request's own (§5.8, §5.9.6), so a program
+needs no code for Ctrl-C. A panic in a deferred action is still a failure. Where
+`main` ends depends on the request:
 
 - **A termination signal** ends it in the wait it is in: a `sleep`, a call, a
   read, a `select` or the join of its tasks. A `main` that is running ends at

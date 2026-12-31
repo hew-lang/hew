@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hew_compile::{CheckedStd, FrontendOptions, StdKey};
+use crate::{CheckedStd, FrontendOptions, StdKey};
 
 /// One each for the targets that a run can mix, and one more for the sources
 /// before an edit that a compile beside it still uses.
@@ -11,11 +11,13 @@ const KEPT: usize = 4;
 /// Most recently used last.
 static KEPT_STD: Mutex<Vec<Arc<CheckedStd>>> = Mutex::new(Vec::new());
 
-/// Compile with the standard library that an earlier compile with the same
-/// sources and target left, or leave this one's for the next. It reads the
-/// library's files, so call it once for each program.
-pub(crate) fn reuse(options: &mut FrontendOptions) {
-    options.use_std(|key| take(&KEPT_STD, key));
+impl FrontendOptions {
+    /// Compile with the standard library that an earlier compile in this
+    /// process with the same sources and target left, or leave this one's for
+    /// the next. It reads the library's files, so call it once for each program.
+    pub fn share_std(&mut self) {
+        self.use_std(|key| take(&KEPT_STD, key));
+    }
 }
 
 fn take(kept: &Mutex<Vec<Arc<CheckedStd>>>, key: &StdKey) -> Arc<CheckedStd> {

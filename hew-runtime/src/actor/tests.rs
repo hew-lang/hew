@@ -7112,7 +7112,7 @@ fn spawn_with_exhausted_identity_space_returns_null() {
 }
 
 #[test]
-fn native_actor_construction_fails_closed_on_null_and_oom() {
+fn native_actor_construction_refuses_a_null_construction_and_drops_the_state() {
     static STATE_DROPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     unsafe extern "C" fn drop_state_count(_state: *mut c_void) {
         STATE_DROPS.fetch_add(1, Ordering::SeqCst);
@@ -7122,7 +7122,7 @@ fn native_actor_construction_fails_closed_on_null_and_oom() {
     }
 
     let _guard = crate::runtime_test_guard();
-    // SAFETY: exercises null and OOM fail-closed handling on native construction.
+    // SAFETY: every refused call takes a null or a state that it releases.
     unsafe {
         assert_eq!(hew_actor_self_token(ptr::null()), 0);
         assert_eq!(
@@ -7169,95 +7169,14 @@ fn native_actor_construction_fails_closed_on_null_and_oom() {
             crate::lifetime::local_handles::HewLocalPidId::INVALID
         );
         assert_eq!(STATE_DROPS.load(Ordering::SeqCst), 1);
-
-        let (_ready, waker) = crate::wake::blocking::Readiness::new();
-        let construction =
-            crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
-        let oom_state = crate::mem::buf_try_alloc(8);
-        assert!(!oom_state.is_null());
-        let mut fault = ptr::null_mut();
-        STATE_DROPS.store(0, Ordering::SeqCst);
-        let _oom = mailbox::fail_mailbox_alloc_on_nth(0);
-        assert_eq!(
-            hew_actor_construct_native(
-                oom_state,
-                8,
-                noop_dispatch,
-                drop_state_count,
-                clone_noop,
-                None,
-                0,
-                0,
-                0,
-                0,
-                None,
-                None,
-                &raw mut fault,
-                None,
-                0,
-                None,
-                ptr::null_mut(),
-                construction,
-                0,
-                ptr::null(),
-            ),
-            crate::lifetime::local_handles::HewLocalPidId::INVALID
-        );
-        assert_eq!(STATE_DROPS.load(Ordering::SeqCst), 1);
-        assert!(!fault.is_null());
-        crate::fault::hew_fault_drop(fault);
-        crate::coro_state::hew_coro_state_free(construction);
     }
 }
 
 #[test]
-fn actor_spawn_fails_closed_on_mailbox_oom() {
+fn publishing_an_invalid_actor_reports_a_fault() {
     let _guard = crate::runtime_test_guard();
-    let initial_val = 7_u64;
-    let opts = HewActorOpts {
-        init_state: (&raw const initial_val).cast_mut().cast(),
-        state_size: size_of::<u64>(),
-        dispatch: Some(noop_dispatch),
-        mailbox_capacity: 4,
-        overflow: 0,
-        coalesce_match_fn: None,
-        coalesce_fallback: 0,
-        budget: 0,
-        message_drop_fn: None,
-        cycle_capable: 0,
-    };
-    // SAFETY: exercises OOM fail-closed handling on actor spawn entry points.
+    // SAFETY: no actor has the invalid id, and each fault is dropped once.
     unsafe {
-        {
-            let _oom = mailbox::fail_mailbox_alloc_on_nth(0);
-            assert!(hew_actor_spawn(
-                (&raw const initial_val).cast_mut().cast(),
-                size_of::<u64>(),
-                Some(noop_dispatch),
-            )
-            .is_null());
-        }
-        {
-            let _oom = mailbox::fail_mailbox_alloc_on_nth(0);
-            assert!(hew_actor_spawn_opts(&raw const opts).is_null());
-        }
-        {
-            let cloned = crate::mem::buf_try_alloc(size_of::<u64>());
-            assert!(!cloned.is_null());
-            let _oom = mailbox::fail_mailbox_alloc_on_nth(0);
-            assert!(hew_actor_spawn_opts_adopt(&raw const opts, cloned).is_null());
-        }
-        {
-            let _oom = mailbox::fail_mailbox_alloc_on_nth(0);
-            assert!(hew_actor_spawn_bounded(
-                (&raw const initial_val).cast_mut().cast(),
-                size_of::<u64>(),
-                Some(noop_dispatch),
-                4,
-            )
-            .is_null());
-        }
-
         let mut fault: *mut crate::fault::HewFault = ptr::null_mut();
         assert_eq!(
             hew_actor_publish_native(

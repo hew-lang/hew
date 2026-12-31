@@ -1,10 +1,10 @@
 [[case]]
 id = "sign-identity-rotation"
-intent = "A signing identity rotates through `fs.write_atomic` and reloads by length: a stored seed and its expanded form sign identically and verify under the rotated public key, corrupt material is InvalidEncoding, and a missing directory refuses the rotation."
+intent = "A signing identity rotates through `fs.write_atomic` and reloads for the configured algorithm: the stored secret loads as the rotated key for both algorithms, a secret of the other algorithm and corrupt material are refused, and a missing directory refuses the rotation."
 source = "cases/sign-identity-rotation.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "seed identity verifies: true\nexpanded signs identically: true\nidentity 7 bytes: InvalidEncoding\ntrue\n"
+stdout = "ml-dsa-65+ed25519 identity verifies: true\ned25519 identity verifies: true\nidentity 32 bytes: WrongAlgorithm: this is an ed25519 key\nidentity 7 bytes: InvalidLength(7)\ntrue\n"
 exit = 0

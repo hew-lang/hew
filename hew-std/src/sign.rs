@@ -1,88 +1,100 @@
 //! Hew runtime: `sign` module.
 //!
-//! Ed25519 (RFC 8032) signing keys and verification for compiled Hew
-//! programs. Key and signature material crosses the boundary as `bytes`.
-//!
-//! A signing key is a runtime-owned [`Ed25519Key`] that Hew holds only as an
-//! opaque handle. It keeps the expanded form, the 32-byte clamped scalar
-//! followed by the 32-byte nonce prefix (`SHA-512(seed)` with the scalar
-//! clamped), and the public key derived from it. A seed, an expanded key and a
-//! PKCS#8 document all normalize to that form, so signing has one path, and a
-//! key exists only once its material checked out: signing cannot meet a
-//! malformed key. The public key is never taken from the caller; signing one
-//! key under two public keys leaks it.
-//!
-//! ## ABI
+//! Signing keys, signatures and verification for compiled Hew programs, with
+//! the algorithm chosen at run time. A signing key is a runtime-owned
+//! [`SignKey`] that Hew holds as an opaque handle and that signs with one
+//! algorithm for its whole life. Public keys and signatures cross the boundary
+//! as `bytes`, and the caller always names the algorithm it expects them to
+//! use: nothing here infers an algorithm from a public key or a signature.
 //!
 //! `bytes` inputs arrive as `*const BytesTriple` and stay owned by the
-//! caller; `bytes` results return a fresh `BytesTriple` by value. A
-//! constructor returns null for malformed material; the Hew layer classifies
-//! the material first, so null there is a contract breach. Secret bytes are
-//! never written to messages, and a key's memory is zeroed when it is freed.
-use ed25519_dalek::hazmat::{raw_sign, ExpandedSecretKey};
-use ed25519_dalek::pkcs8::DecodePrivateKey;
-use ed25519_dalek::{Digest, Sha512, Signature, SigningKey, VerifyingKey};
-use zeroize::Zeroizing;
+//! caller; `bytes` results are fresh. Secret bytes are never written to
+//! messages, and a key's memory is zeroed when it is freed.
+
+mod ed25519;
+
+use hew_signature::{PublicKey, PublicKeyError, SigningKey, SECRET_KEY_LEN};
 
 type BytesTriple = hew_runtime::bytes::BytesTriple;
 
-/// Length (bytes) of an Ed25519 seed.
-pub const ED25519_SEED_LEN: usize = 32;
+/// Hew programs sign without a context: nothing else signs with their keys.
+const CONTEXT: &[u8] = b"";
 
-/// Length (bytes) of an expanded Ed25519 secret key (scalar ‖ prefix).
-pub const ED25519_EXPANDED_LEN: usize = 64;
+/// The algorithm codes `std/crypto/sign/sign.hew` passes.
+const MLDSA65_ED25519: i32 = 0;
+const ED25519: i32 = 1;
 
-/// Length (bytes) of a raw Ed25519 public key.
-pub const ED25519_PUBLIC_LEN: usize = 32;
-
-/// Length (bytes) of an Ed25519 signature.
-pub const ED25519_SIG_LEN: usize = 64;
-
-/// `hew_ed25519_expanded_check` answers, mirrored by `KeyError` in
-/// `std/crypto/sign/sign.hew`.
-const EXPANDED_OK: i32 = 0;
-const EXPANDED_BAD_LENGTH: i32 = 1;
-const EXPANDED_NOT_CLAMPED: i32 = 2;
-const EXPANDED_SEED_AND_PUBLIC: i32 = 3;
-
-/// A checked signing key: its expanded material and the public key derived
-/// from it.
-pub struct Ed25519Key {
-    expanded: Zeroizing<[u8; ED25519_EXPANDED_LEN]>,
-    secret: ExpandedSecretKey,
-    public: VerifyingKey,
+/// Why key material was refused. `KeyError` in `std/crypto/sign/sign.hew`
+/// mirrors these codes; 0 means usable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+enum Refusal {
+    Length = 1,
+    Encoding = 2,
+    NotClamped = 3,
+    SeedAndPublic = 4,
 }
 
-impl std::fmt::Debug for Ed25519Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+/// A checked signing key.
+pub struct SignKey(Kind);
+
+enum Kind {
+    MlDsa65Ed25519(SigningKey),
+    Ed25519(ed25519::Key),
+}
+
+impl std::fmt::Debug for SignKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never prints secret material.
-        f.debug_struct("Ed25519Key")
-            .field("public", &self.public)
-            .finish_non_exhaustive()
+        formatter.write_str(match self.0 {
+            Kind::MlDsa65Ed25519(_) => "SignKey(MlDsa65Ed25519)",
+            Kind::Ed25519(_) => "SignKey(Ed25519)",
+        })
     }
 }
 
-// ---------------------------------------------------------------------------
-// Internal helpers
-// ---------------------------------------------------------------------------
+fn load(algorithm: i32, secret: &[u8]) -> Result<Kind, Refusal> {
+    match algorithm {
+        MLDSA65_ED25519 => {
+            let secret = <&[u8; SECRET_KEY_LEN]>::try_from(secret).map_err(|_| Refusal::Length)?;
+            // An Ed25519 key file of this length would make a key whose
+            // Ed25519 half everyone knows.
+            if ed25519::is_seed_and_public(secret) {
+                return Err(Refusal::SeedAndPublic);
+            }
+            Ok(Kind::MlDsa65Ed25519(SigningKey::from_secret(secret)))
+        }
+        ED25519 => ed25519::Key::from_secret(secret).map(Kind::Ed25519),
+        _ => Err(Refusal::Encoding),
+    }
+}
+
+/// The PKCS#8 v1 header RFC 10073 gives a 64-byte composite private key:
+/// version 0, `id-MLDSA65-Ed25519-SHA512`, then the key as an octet string.
+const MLDSA65_ED25519_PKCS8: [u8; 19] = [
+    0x30, 0x51, 0x02, 0x01, 0x00, 0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06,
+    0x30, 0x04, 0x40,
+];
+
+fn load_pkcs8(document: &[u8]) -> Option<Kind> {
+    match document.strip_prefix(&MLDSA65_ED25519_PKCS8) {
+        Some(secret) => load(MLDSA65_ED25519, secret).ok(),
+        None => ed25519::Key::from_pkcs8(document).map(Kind::Ed25519),
+    }
+}
+
+fn into_handle(kind: Option<Kind>) -> *mut SignKey {
+    kind.map_or(std::ptr::null_mut(), |kind| {
+        Box::into_raw(Box::new(SignKey(kind)))
+    })
+}
 
 /// A fresh caller-owned `bytes` value holding `bytes`.
 fn bytes_from_slice(bytes: &[u8]) -> BytesTriple {
-    let Ok(len) = u32::try_from(bytes.len()) else {
-        return empty();
-    };
+    let len = u32::try_from(bytes.len()).expect("key material and signatures are short");
     // SAFETY: `bytes` is valid for `len` bytes; `hew_bytes_from_static` copies it
     // into a fresh, refcount-1 bytes allocation owned by the Hew caller.
     unsafe { hew_runtime::bytes::hew_bytes_from_static(bytes.as_ptr(), len) }
-}
-
-/// The empty `bytes` value.
-fn empty() -> BytesTriple {
-    BytesTriple {
-        ptr: std::ptr::null_mut(),
-        offset: 0,
-        len: 0,
-    }
 }
 
 /// Borrow the active region of a by-pointer `BytesTriple`.
@@ -102,169 +114,131 @@ unsafe fn view<'a>(triple: *const BytesTriple) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(t.ptr.add(t.offset as usize), t.len as usize) }
 }
 
-/// Whether `scalar` is an RFC 8032 clamped scalar: low three bits clear,
-/// bit 255 clear and bit 254 set.
-fn is_clamped(scalar: &[u8]) -> bool {
-    scalar.len() == 32 && scalar[0].trailing_zeros() >= 3 && scalar[31] & 0b1100_0000 == 0b0100_0000
-}
-
-/// The expanded form of `seed`: `SHA-512(seed)` with the scalar clamped.
-fn expand_seed(seed: &[u8; ED25519_SEED_LEN]) -> Zeroizing<[u8; ED25519_EXPANDED_LEN]> {
-    let mut expanded = Zeroizing::new([0u8; ED25519_EXPANDED_LEN]);
-    expanded.copy_from_slice(&Sha512::digest(seed));
-    expanded[0] &= 0b1111_1000;
-    expanded[31] &= 0b0111_1111;
-    expanded[31] |= 0b0100_0000;
-    expanded
-}
-
-/// Classify 64 bytes offered as an expanded key. A seed followed by its own
-/// public key, the 64-byte form Go and libsodium store, is reported apart
-/// from an unclamped scalar so it is never read as a different key.
-fn check_expanded(material: &[u8]) -> i32 {
-    let Ok(bytes) = <&[u8; ED25519_EXPANDED_LEN]>::try_from(material) else {
-        return EXPANDED_BAD_LENGTH;
-    };
-    let seed: &[u8; ED25519_SEED_LEN] = bytes[..32].try_into().expect("32-byte half");
-    if SigningKey::from_bytes(seed).verifying_key().as_bytes() == &bytes[32..] {
-        return EXPANDED_SEED_AND_PUBLIC;
-    }
-    if !is_clamped(&bytes[..32]) {
-        return EXPANDED_NOT_CLAMPED;
-    }
-    EXPANDED_OK
-}
-
-/// A key from checked expanded material, or `None` when it is malformed.
-fn key_from_expanded(expanded: Zeroizing<[u8; ED25519_EXPANDED_LEN]>) -> Option<Ed25519Key> {
-    if !is_clamped(&expanded[..32]) {
-        return None;
-    }
-    let secret = ExpandedSecretKey::from_bytes(&expanded);
-    let public = VerifyingKey::from(&secret);
-    Some(Ed25519Key {
-        expanded,
-        secret,
-        public,
+/// A fresh key, or null when the system random source is unavailable.
+#[no_mangle]
+pub extern "C" fn hew_sign_key_generate(algorithm: i32) -> *mut SignKey {
+    into_handle(match algorithm {
+        MLDSA65_ED25519 => SigningKey::generate().ok().map(Kind::MlDsa65Ed25519),
+        ED25519 => ed25519::Key::generate().map(Kind::Ed25519),
+        _ => None,
     })
 }
 
-fn into_handle(key: Option<Ed25519Key>) -> *mut Ed25519Key {
-    key.map_or(std::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
-}
-
-// ---------------------------------------------------------------------------
-// BytesTriple-ABI entry points (called from std/crypto/sign/sign.hew)
-// ---------------------------------------------------------------------------
-
-/// A key from a 32-byte seed; null for any other length.
+/// Classify secret bytes: 0 usable, 1 wrong length, 3 an expanded Ed25519
+/// scalar that is not clamped, 4 an Ed25519 seed followed by its public key.
 ///
 /// # Safety
 ///
-/// `seed` is null or a live `BytesTriple`.
+/// `secret` is null or a live `BytesTriple`.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_key_from_seed(seed: *const BytesTriple) -> *mut Ed25519Key {
+pub unsafe extern "C" fn hew_sign_secret_check(algorithm: i32, secret: *const BytesTriple) -> i32 {
     // SAFETY: forwarded caller contract.
-    let Ok(seed) = <&[u8; ED25519_SEED_LEN]>::try_from(unsafe { view(seed) }) else {
-        return std::ptr::null_mut();
-    };
-    into_handle(key_from_expanded(expand_seed(seed)))
-}
-
-/// Classify 64 bytes offered as an expanded key: 0 usable, 1 wrong length,
-/// 2 scalar not clamped, 3 a seed followed by its own public key.
-///
-/// # Safety
-///
-/// `material` is null or a live `BytesTriple`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_expanded_check(material: *const BytesTriple) -> i32 {
-    // SAFETY: forwarded caller contract.
-    check_expanded(unsafe { view(material) })
-}
-
-/// A key from 64 bytes of expanded material that
-/// [`hew_ed25519_expanded_check`] accepts; null otherwise.
-///
-/// # Safety
-///
-/// `expanded` is null or a live `BytesTriple`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_key_from_expanded(
-    expanded: *const BytesTriple,
-) -> *mut Ed25519Key {
-    // SAFETY: forwarded caller contract.
-    let material = unsafe { view(expanded) };
-    if check_expanded(material) != EXPANDED_OK {
-        return std::ptr::null_mut();
+    match load(algorithm, unsafe { view(secret) }) {
+        Ok(_) => 0,
+        Err(refusal) => refusal as i32,
     }
-    let mut bytes = Zeroizing::new([0u8; ED25519_EXPANDED_LEN]);
-    bytes.copy_from_slice(material);
-    into_handle(key_from_expanded(bytes))
 }
 
-/// A key from a PKCS#8 v1 or v2 Ed25519 document; null when the document
-/// does not parse or its embedded public key does not match.
+/// A key from secret bytes that [`hew_sign_secret_check`] accepts; null
+/// otherwise.
+///
+/// # Safety
+///
+/// `secret` is null or a live `BytesTriple`.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sign_key_from_secret(
+    algorithm: i32,
+    secret: *const BytesTriple,
+) -> *mut SignKey {
+    // SAFETY: forwarded caller contract.
+    into_handle(load(algorithm, unsafe { view(secret) }).ok())
+}
+
+/// A key from a PKCS#8 document, whose algorithm identifier says which kind
+/// it is; null when the document does not hold a supported key.
 ///
 /// # Safety
 ///
 /// `document` is null or a live `BytesTriple`.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_key_from_pkcs8(
-    document: *const BytesTriple,
-) -> *mut Ed25519Key {
+pub unsafe extern "C" fn hew_sign_key_from_pkcs8(document: *const BytesTriple) -> *mut SignKey {
     // SAFETY: forwarded caller contract.
-    match SigningKey::from_pkcs8_der(unsafe { view(document) }) {
-        Ok(key) => {
-            let seed = Zeroizing::new(key.to_bytes());
-            into_handle(key_from_expanded(expand_seed(&seed)))
-        }
-        Err(_) => std::ptr::null_mut(),
-    }
+    into_handle(load_pkcs8(unsafe { view(document) }))
 }
 
 /// Whether a constructor produced a key.
 #[no_mangle]
-pub extern "C" fn hew_ed25519_key_is_valid(key: *const Ed25519Key) -> bool {
+pub extern "C" fn hew_sign_key_is_valid(key: *const SignKey) -> bool {
     !key.is_null()
 }
 
-/// Sign `message`, returning the 64-byte signature.
+/// The code of the algorithm this key signs with.
+///
+/// # Safety
+///
+/// `key` is a live key from a constructor.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sign_key_algorithm(key: *const SignKey) -> i32 {
+    // SAFETY: forwarded caller contract.
+    match unsafe { &(*key).0 } {
+        Kind::MlDsa65Ed25519(_) => MLDSA65_ED25519,
+        Kind::Ed25519(_) => ED25519,
+    }
+}
+
+/// Sign `message`. The result is empty when the system random source is
+/// unavailable.
 ///
 /// # Safety
 ///
 /// `key` is a live key from a constructor; `message` is null or a live
 /// `BytesTriple`.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_key_sign(
-    key: *const Ed25519Key,
+pub unsafe extern "C" fn hew_sign_key_sign(
+    key: *const SignKey,
     message: *const BytesTriple,
 ) -> BytesTriple {
     // SAFETY: forwarded caller contract.
-    let (key, message) = unsafe { (&*key, view(message)) };
-    bytes_from_slice(&raw_sign::<Sha512>(&key.secret, message, &key.public).to_bytes())
+    let (key, message) = unsafe { (&(*key).0, view(message)) };
+    match key {
+        Kind::MlDsa65Ed25519(key) => match key.sign(CONTEXT, message) {
+            Ok(signature) => bytes_from_slice(&signature),
+            Err(_) => BytesTriple {
+                ptr: std::ptr::null_mut(),
+                offset: 0,
+                len: 0,
+            },
+        },
+        Kind::Ed25519(key) => bytes_from_slice(&key.sign(message)),
+    }
 }
 
-/// The key's 32-byte public key.
+/// The key's encoded public key.
 ///
 /// # Safety
 ///
 /// `key` is a live key from a constructor.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_key_public(key: *const Ed25519Key) -> BytesTriple {
+pub unsafe extern "C" fn hew_sign_key_public(key: *const SignKey) -> BytesTriple {
     // SAFETY: forwarded caller contract.
-    bytes_from_slice(unsafe { &*key }.public.as_bytes())
+    bytes_from_slice(match unsafe { &(*key).0 } {
+        Kind::MlDsa65Ed25519(key) => key.public().as_bytes(),
+        Kind::Ed25519(key) => key.public(),
+    })
 }
 
-/// The key's 64-byte expanded secret material, for persisting it.
+/// The key's secret bytes, for storing it.
 ///
 /// # Safety
 ///
 /// `key` is a live key from a constructor.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_key_expanded(key: *const Ed25519Key) -> BytesTriple {
+pub unsafe extern "C" fn hew_sign_key_secret(key: *const SignKey) -> BytesTriple {
     // SAFETY: forwarded caller contract.
-    bytes_from_slice(&unsafe { &*key }.expanded[..])
+    bytes_from_slice(match unsafe { &(*key).0 } {
+        Kind::MlDsa65Ed25519(key) => key.secret(),
+        Kind::Ed25519(key) => key.secret(),
+    })
 }
 
 /// Free a key, zeroing its secret material. Null is a no-op.
@@ -273,280 +247,87 @@ pub unsafe extern "C" fn hew_ed25519_key_expanded(key: *const Ed25519Key) -> Byt
 ///
 /// `key` is null or a key from a constructor that is not used again.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_key_free(key: *mut Ed25519Key) {
+pub unsafe extern "C" fn hew_sign_key_free(key: *mut SignKey) {
     if !key.is_null() {
         // SAFETY: a constructor produced this Box and the caller gives it up.
         drop(unsafe { Box::from_raw(key) });
     }
 }
 
-/// Verify an Ed25519 signature: `1` when valid, `0` for an invalid signature
-/// or any malformed input (wrong lengths, non-canonical `S`).
+/// Classify bytes offered as a public key for `algorithm`: 0 usable, 1 wrong
+/// length, 2 not a valid key.
+///
+/// # Safety
+///
+/// `public` is null or a live `BytesTriple`.
+#[no_mangle]
+pub unsafe extern "C" fn hew_sign_public_check(algorithm: i32, public: *const BytesTriple) -> i32 {
+    // SAFETY: forwarded caller contract.
+    let public = unsafe { view(public) };
+    let checked = match algorithm {
+        MLDSA65_ED25519 => PublicKey::try_from(public)
+            .map(drop)
+            .map_err(|error| match error {
+                PublicKeyError::Length(_) => Refusal::Length,
+                PublicKeyError::Ed25519 => Refusal::Encoding,
+            }),
+        ED25519 => ed25519::public_key(public).map(drop),
+        _ => Err(Refusal::Encoding),
+    };
+    checked.map_or_else(|refusal| refusal as i32, |()| 0)
+}
+
+/// `1` when `signature` is valid under `algorithm`, `0` for anything else.
 ///
 /// # Safety
 ///
 /// Each pointer is null or a live `BytesTriple`.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ed25519_verify_hew(
+pub unsafe extern "C" fn hew_sign_verify(
+    algorithm: i32,
     message: *const BytesTriple,
     signature: *const BytesTriple,
-    public_key: *const BytesTriple,
+    public: *const BytesTriple,
 ) -> i32 {
     // SAFETY: forwarded caller contract for all three views.
-    let (message, signature, public_key) =
-        unsafe { (view(message), view(signature), view(public_key)) };
-    let Ok(public_key_bytes) = <[u8; ED25519_PUBLIC_LEN]>::try_from(public_key) else {
-        return 0;
-    };
-    let Ok(verifying_key) = VerifyingKey::from_bytes(&public_key_bytes) else {
-        return 0;
-    };
-    let Ok(sig) = Signature::from_slice(signature) else {
-        return 0;
-    };
-    i32::from(verifying_key.verify_strict(message, &sig).is_ok())
+    let (message, signature, public) = unsafe { (view(message), view(signature), view(public)) };
+    i32::from(match algorithm {
+        MLDSA65_ED25519 => PublicKey::try_from(public)
+            .is_ok_and(|public| public.verify(CONTEXT, message, signature)),
+        ED25519 => ed25519::verify(public, message, signature),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::undocumented_unsafe_blocks,
-    reason = "test module calls the FFI with live local triples throughout"
-)]
 mod tests {
     use super::*;
 
-    fn hex(text: &str) -> Vec<u8> {
-        (0..text.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-            .collect()
+    #[test]
+    fn a_pkcs8_document_names_its_own_algorithm() {
+        // Any 64 bytes are a composite secret.
+        let secret = [7; SECRET_KEY_LEN];
+        let document = [&MLDSA65_ED25519_PKCS8[..], &secret].concat();
+        let Some(Kind::MlDsa65Ed25519(key)) = load_pkcs8(&document) else {
+            panic!("an RFC 10073 document holds a composite key");
+        };
+        assert_eq!(key.secret(), &secret);
+        assert!(load_pkcs8(&document[..document.len() - 1]).is_none());
+        assert!(load_pkcs8(&[&document[..], &[0]].concat()).is_none());
     }
-
-    fn triple(data: &[u8]) -> BytesTriple {
-        BytesTriple {
-            ptr: data.as_ptr().cast_mut(),
-            offset: 0,
-            len: u32::try_from(data.len()).unwrap(),
-        }
-    }
-
-    /// Copy and release one returned buffer.
-    fn take(result: BytesTriple) -> Vec<u8> {
-        let out = unsafe { view(&raw const result) }.to_vec();
-        unsafe { hew_runtime::bytes::hew_bytes_drop(result.ptr) };
-        out
-    }
-
-    /// An owned key handle, freed on drop.
-    struct Key(*mut Ed25519Key);
-
-    impl Drop for Key {
-        fn drop(&mut self) {
-            unsafe { hew_ed25519_key_free(self.0) };
-        }
-    }
-
-    impl Key {
-        fn from_seed(seed: &[u8]) -> Option<Self> {
-            let seed = triple(seed);
-            Self::checked(unsafe { hew_ed25519_key_from_seed(&raw const seed) })
-        }
-
-        fn from_expanded(expanded: &[u8]) -> Option<Self> {
-            let expanded = triple(expanded);
-            Self::checked(unsafe { hew_ed25519_key_from_expanded(&raw const expanded) })
-        }
-
-        fn checked(key: *mut Ed25519Key) -> Option<Self> {
-            hew_ed25519_key_is_valid(key).then_some(Self(key))
-        }
-
-        fn public(&self) -> Vec<u8> {
-            take(unsafe { hew_ed25519_key_public(self.0) })
-        }
-
-        fn expanded(&self) -> Vec<u8> {
-            take(unsafe { hew_ed25519_key_expanded(self.0) })
-        }
-
-        fn sign(&self, message: &[u8]) -> Vec<u8> {
-            let message = triple(message);
-            take(unsafe { hew_ed25519_key_sign(self.0, &raw const message) })
-        }
-    }
-
-    fn check(material: &[u8]) -> i32 {
-        let material = triple(material);
-        unsafe { hew_ed25519_expanded_check(&raw const material) }
-    }
-
-    fn verify(message: &[u8], signature: &[u8], public_key: &[u8]) -> bool {
-        let (m, s, p) = (triple(message), triple(signature), triple(public_key));
-        unsafe { hew_ed25519_verify_hew(&raw const m, &raw const s, &raw const p) == 1 }
-    }
-
-    /// RFC 8032 §7.1 tests 1–3: secret key, public key, message, signature.
-    const RFC8032: [(&str, &str, &str, &str); 3] = [
-        (
-            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-            "",
-            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
-        ),
-        (
-            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
-            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-            "72",
-            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
-        ),
-        (
-            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
-            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
-            "af82",
-            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
-        ),
-    ];
 
     #[test]
-    fn rfc8032_vectors_sign_and_verify_from_the_seed() {
-        for (seed, public_key, message, signature) in RFC8032 {
-            let key = Key::from_seed(&hex(seed)).unwrap();
-            assert_eq!(key.expanded().len(), ED25519_EXPANDED_LEN);
-            assert_eq!(key.public(), hex(public_key));
-            let signed = key.sign(&hex(message));
-            assert_eq!(signed, hex(signature));
-            assert!(verify(&hex(message), &signed, &hex(public_key)));
+    fn an_ed25519_seed_and_public_key_is_not_a_composite_secret() {
+        let key = ed25519::Key::from_seed(&[7; 32]);
+        let stored = [key.secret(), key.public()].concat();
+        for algorithm in [MLDSA65_ED25519, ED25519] {
+            assert_eq!(load(algorithm, &stored).err(), Some(Refusal::SeedAndPublic));
         }
     }
 
     #[test]
-    fn expanded_key_from_another_implementation_signs_identically() {
-        let (seed, public_key, message, signature) = RFC8032[2];
-        // The SHA-512 form another library stores, clamped by its owner.
-        let mut foreign = Sha512::digest(hex(seed)).to_vec();
-        foreign[0] &= 0b1111_1000;
-        foreign[31] = (foreign[31] & 0b0111_1111) | 0b0100_0000;
-        let key = Key::from_expanded(&foreign).unwrap();
-        assert_eq!(key.expanded(), foreign);
-        assert_eq!(key.public(), hex(public_key));
-        assert_eq!(key.sign(&hex(message)), hex(signature));
-    }
-
-    #[test]
-    fn unclamped_or_short_expanded_keys_are_refused() {
-        let mut expanded = Key::from_seed(&hex(RFC8032[0].0)).unwrap().expanded();
-        assert_eq!(check(&expanded), EXPANDED_OK);
-        assert_eq!(check(&expanded[..63]), EXPANDED_BAD_LENGTH);
-        assert!(Key::from_expanded(&expanded[..63]).is_none());
-        expanded[0] |= 1;
-        assert_eq!(check(&expanded), EXPANDED_NOT_CLAMPED);
-        assert!(Key::from_expanded(&expanded).is_none());
-        assert!(Key::from_seed(&[0u8; 31]).is_none());
-    }
-
-    #[test]
-    fn seed_followed_by_its_public_key_is_not_an_expanded_key() {
-        // Find a seed that also passes the clamping test, as one in 32 do,
-        // so only the seed-and-public check can tell the forms apart.
-        let seed = (0u8..=255)
-            .map(|fill| [fill; ED25519_SEED_LEN])
-            .find(|seed| is_clamped(seed))
-            .unwrap();
-        let mut stored = seed.to_vec();
-        stored.extend(Key::from_seed(&seed).unwrap().public());
-        assert_eq!(check(&stored), EXPANDED_SEED_AND_PUBLIC);
-        assert!(Key::from_expanded(&stored).is_none());
-        // The same seed with any other second half is still an expanded key.
-        stored[63] ^= 1;
-        assert_eq!(check(&stored), EXPANDED_OK);
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    #[test]
-    fn aws_lc_pkcs8_document_loads_and_signs_verifiably() {
-        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
-        let rng = aws_lc_rs::rand::SystemRandom::new();
-        let document = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let aws_lc_key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
-        let doc = triple(document.as_ref());
-        let key = Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const doc) }).unwrap();
-        assert_eq!(key.public(), aws_lc_key.public_key().as_ref());
-        assert_eq!(key.sign(b"hew"), aws_lc_key.sign(b"hew").as_ref());
-        let garbage = triple(b"not a document");
-        assert!(Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const garbage) }).is_none());
-    }
-
-    #[test]
-    fn pkcs8_v1_and_v2_documents_load_and_sign_verifiably() {
-        // RFC 8410 §10.3 PKCS#8 v1 and v2 DER encodings for the same key.
-        let expected_seed = hex("d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842");
-        let expected_pub = hex("19bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1");
-        let pkcs8_v1 = hex(
-            "302e020100300506032b657004220420d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842",
-        );
-        let mut pkcs8_v2 = hex(
-            "3072020101300506032b657004220420d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842a01f301d060a2a864886f70d01090914310f0c0d437572646c652043686169727381210019bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1",
-        );
-
-        let seed_key = Key::from_seed(&expected_seed).unwrap();
-        let v1_doc = triple(&pkcs8_v1);
-        let v1_key =
-            Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const v1_doc) }).unwrap();
-        let v2_doc = triple(&pkcs8_v2);
-        let v2_key =
-            Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const v2_doc) }).unwrap();
-
-        assert_eq!(v1_key.public(), expected_pub);
-        assert_eq!(v2_key.public(), expected_pub);
-        assert_eq!(v1_key.sign(b"hew"), seed_key.sign(b"hew"));
-        assert_eq!(v2_key.sign(b"hew"), seed_key.sign(b"hew"));
-        assert!(verify(b"hew", &v2_key.sign(b"hew"), &expected_pub));
-
-        // Flip a bit in the embedded public key of the v2 document; it must be refused.
-        let last = pkcs8_v2.len() - 1;
-        pkcs8_v2[last] ^= 0x01;
-        let bad_v2 = triple(&pkcs8_v2);
-        assert!(Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const bad_v2) }).is_none());
-
-        let garbage = triple(b"not a document");
-        assert!(Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const garbage) }).is_none());
-    }
-
-    #[test]
-    fn verify_rejects_non_canonical_s_and_tampering() {
-        let (seed, public_key, message, _) = RFC8032[1];
-        let mut signed = Key::from_seed(&hex(seed)).unwrap().sign(&hex(message));
-        assert!(verify(&hex(message), &signed, &hex(public_key)));
-        assert!(!verify(b"other", &signed, &hex(public_key)));
-        // S + L encodes the same scalar non-canonically; verification must
-        // refuse it (signature malleability).
-        let order = hex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
-        let mut carry = 0u16;
-        for (byte, add) in signed[32..].iter_mut().zip(order) {
-            let sum = u16::from(*byte) + u16::from(add) + carry;
-            *byte = (sum & 0xff) as u8;
-            carry = sum >> 8;
-        }
-        assert!(!verify(&hex(message), &signed, &hex(public_key)));
-        assert!(!verify(&hex(message), &signed[..63], &hex(public_key)));
-    }
-
-    #[test]
-    fn verify_rejects_small_order_keys_and_points() {
-        // Identity point (order 1): [1, 0, ..., 0]. With A = O, R = O, S = 0,
-        // the unstrict verification equation [0]B = O + [k]O holds trivially;
-        // strict verification must refuse it.
-        let mut identity_point = [0u8; ED25519_PUBLIC_LEN];
-        identity_point[0] = 1;
-        let mut forged_sig = [0u8; ED25519_SIG_LEN];
-        forged_sig[..32].copy_from_slice(&identity_point);
-        assert!(!verify(b"hew", &forged_sig, &identity_point));
-
-        // Non-canonical zero-filled public key/signature must also be refused.
-        assert!(!verify(
-            b"hew",
-            &[0u8; ED25519_SIG_LEN],
-            &[0u8; ED25519_PUBLIC_LEN]
-        ));
+    fn unknown_algorithm_codes_are_refused() {
+        assert!(hew_sign_key_generate(2).is_null());
+        assert_eq!(load(2, &[7; 64]).err(), Some(Refusal::Encoding));
     }
 }

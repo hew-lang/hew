@@ -4,13 +4,14 @@ use std::ffi::c_int;
 
 use crate::envelope::{FRAME_TYPE_CONTROL, FRAME_TYPE_ENVELOPE, WIRE_VERSION};
 use crate::node_identity::NodeId;
+use crate::peer_binding::ConnectionOrigin;
 use crate::set_last_error;
 use crate::transport::HewTransport;
 
 use super::channel::ChannelProtection;
 use super::{
-    HewHandshake, FNV1A32_OFFSET_BASIS, FNV1A32_PRIME, HEW_FEATURE_SUPPORTS_GOSSIP,
-    HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS, MAX_HANDSHAKE_BYTES,
+    HandshakeRefusal, HewHandshake, FNV1A32_OFFSET_BASIS, FNV1A32_PRIME,
+    HEW_FEATURE_SUPPORTS_GOSSIP, HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS, MAX_HANDSHAKE_BYTES,
 };
 use super::{
     HEW_FEATURE_RESPONDER_COMMIT, HEW_FEATURE_SUPPORTS_TERMINAL_FAULT,
@@ -124,14 +125,10 @@ pub(super) fn local_handshake(local_node_id: NodeId, session_incarnation: u32) -
         feature_flags: local_feature_flags(),
         node_id: local_node_id,
         session_incarnation,
-        signer: [0; 32],
+        signer: Vec::new(),
         proof: Vec::new(),
         enrollment: Vec::new(),
     }
-}
-
-pub(super) fn version_compatible(local: &HewHandshake, peer: &HewHandshake) -> bool {
-    local.protocol_version == peer.protocol_version
 }
 
 pub(super) fn schema_compatible(local: &HewHandshake, peer: &HewHandshake) -> bool {
@@ -178,37 +175,61 @@ unsafe fn handshake_recv(
         return None;
     }
     buf.truncate(length);
-    let Some(handshake) = HewHandshake::deserialize(&buf) else {
-        set_last_error(format!(
-            "hew_connmgr_add: invalid handshake payload for conn {conn_id}"
-        ));
-        return None;
-    };
-    Some(handshake)
+    match HewHandshake::deserialize(&buf) {
+        Ok(handshake) => Some(handshake),
+        Err(HandshakeRefusal::Malformed) => {
+            set_last_error(format!(
+                "hew_connmgr_add: invalid handshake payload for conn {conn_id}"
+            ));
+            None
+        }
+        Err(HandshakeRefusal::Version(peer)) => {
+            // An accepting node has no caller to read the error.
+            let reason = format!(
+                "connection {conn_id} refused: the peer speaks cluster protocol {peer} and this \
+                 node speaks {WIRE_VERSION}, so run the same Hew release on every node"
+            );
+            crate::log_core::runtime_warning(&reason);
+            set_last_error(reason);
+            None
+        }
+    }
 }
 
+/// Exchange node records. A record can be larger than a socket's buffers, as
+/// for Unix sockets on macOS, so the accepting end reads before it writes: two
+/// ends that both wrote first would wait for each other. It answers even a
+/// record it refuses, which tells the peer the version to match. A relay
+/// buffers whole records, so both its ends write first.
 pub(super) unsafe fn handshake_exchange(
     channel: &ChannelProtection,
     transport: *mut HewTransport,
     conn_id: c_int,
     local: &HewHandshake,
+    origin: ConnectionOrigin,
 ) -> Option<HewHandshake> {
-    // SAFETY: transport and conn_id validated by caller contract.
-    if unsafe { channel.send_prepared(transport, conn_id, || Some(local.serialize())) }.is_err() {
-        set_last_error(format!(
-            "hew_connmgr_add: failed to send handshake for conn {conn_id}"
-        ));
-        return None;
-    }
-    // SAFETY: same contract — transport remains valid through handshake sequence.
-    let peer = unsafe { handshake_recv(channel, transport, conn_id) }?;
-    if !version_compatible(local, &peer) {
-        set_last_error(format!(
-            "hew_connmgr_add: handshake protocol mismatch for conn {conn_id} (local={}, peer={})",
-            local.protocol_version, peer.protocol_version
-        ));
-        return None;
-    }
+    let send = || {
+        // SAFETY: transport and conn_id validated by caller contract.
+        let sent = unsafe { channel.send_prepared(transport, conn_id, || Some(local.serialize())) };
+        if sent.is_err() {
+            set_last_error(format!(
+                "hew_connmgr_add: failed to send handshake for conn {conn_id}"
+            ));
+        }
+        sent.ok()
+    };
+    // SAFETY: same contract; the transport stays valid through the exchange.
+    let receive = || unsafe { handshake_recv(channel, transport, conn_id) };
+    let peer = if origin == ConnectionOrigin::Accepted {
+        let peer = receive();
+        if peer.is_some() || channel.valid() {
+            send()?;
+        }
+        peer?
+    } else {
+        send()?;
+        receive()?
+    };
     if !schema_compatible(local, &peer) {
         set_last_error(format!(
             "hew_connmgr_add: handshake schema hash mismatch for conn {conn_id} (local={:#010x}, peer={:#010x})",

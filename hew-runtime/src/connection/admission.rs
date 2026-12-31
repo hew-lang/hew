@@ -376,11 +376,19 @@ pub(super) unsafe fn add_connection_on_transport(
     {
         local_hs.feature_flags &= !super::handshake::withheld_feature::mask(mgr);
     }
-    local_hs.sign(signer, &exporter);
+    if let Err(error) = local_hs.sign(signer, &exporter) {
+        return refuse(format!("cannot sign the node record: {error}"));
+    }
     // SAFETY: admission owns this protected connection and its local record.
-    let Some(peer_hs) =
-        (unsafe { handshake_exchange(&protection, transport_ptr, conn_id, &local_hs) })
-    else {
+    let Some(peer_hs) = (unsafe {
+        handshake_exchange(
+            &protection,
+            transport_ptr,
+            conn_id,
+            &local_hs,
+            admission.origin,
+        )
+    }) else {
         // SAFETY: transport_ptr and conn_id are valid per caller contract of hew_connmgr_add.
         unsafe { close_transport_conn(transport_ptr, conn_id) };
         return None;
@@ -418,30 +426,30 @@ pub(super) unsafe fn add_connection_on_transport(
         return None;
     }
 
-    if !peer_hs.authenticates(&exporter) {
+    let Some(peer_signer) = peer_hs.authenticate(&exporter) else {
         return refuse("node proof does not bind this TLS session and identity".into());
-    }
+    };
     let mut peer_region = Arc::default();
     let peer_credential = match (mgr.auth.admission(), mgr.auth.workload(), peer_workload) {
         (Some(authority), None, None) => {
-            peer_region = match authority.verify_peer_region(&peer_hs.enrollment, &peer_hs.signer) {
+            peer_region = match authority.verify_peer_region(&peer_hs.enrollment, &peer_signer) {
                 Ok(region) => region.into(),
                 Err(error) => return refuse(format!("cluster admission refused: {error}")),
             };
-            PeerCredential::Signer(peer_hs.signer)
+            PeerCredential::Signer(peer_signer)
         }
         (None, Some(_), Some(id)) if peer_hs.enrollment.is_empty() => PeerCredential::Workload {
-            signer: peer_hs.signer,
+            signer: peer_signer,
             id,
         },
         #[cfg(test)]
         (None, None, None)
             if mgr
                 .auth
-                .route_slot_for_credential(&PeerCredential::Signer(peer_hs.signer))
+                .route_slot_for_credential(&PeerCredential::Signer(peer_signer.clone()))
                 .is_some() =>
         {
-            PeerCredential::Signer(peer_hs.signer)
+            PeerCredential::Signer(peer_signer)
         }
         _ => return refuse("peer does not satisfy the installed membership policy".into()),
     };

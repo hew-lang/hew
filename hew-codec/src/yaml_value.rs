@@ -45,9 +45,9 @@ pub(crate) fn encode(value: &ayaml::Value) -> Result<String, Error> {
         ayaml::Value::String(text)
             if text.contains('\n') && text.trim_start_matches('\n').starts_with([' ', '\t']) =>
         {
-            let options = ayaml::EmitOptions::default()
+            let options = ayaml::EmitterOptions::default()
                 .with_scalar_style(Some(ayaml::ScalarStyle::DoubleQuoted));
-            ayaml::to_string_value_with(value, &options)
+            ayaml::to_string_value_with_options(value, &options)
         }
         _ => ayaml::to_string_value(value),
     }
@@ -58,15 +58,14 @@ pub(crate) fn encode(value: &ayaml::Value) -> Result<String, Error> {
 pub const YAML_EXPANSION_BUDGET_UNITS: usize = 16 * YAML_PARSE_SIZE_LIMIT_BYTES;
 const YAML_NODE_COST: usize = 16;
 
-fn options() -> ayaml::compat::ParseOptions {
-    let limits = ayaml::Limits::default()
+fn limits() -> ayaml::Limits {
+    ayaml::Limits::default()
         .with_node_cost_bytes(YAML_NODE_COST)
         .with_max_events(3 * YAML_PARSE_SIZE_LIMIT_BYTES + 4)
         .with_max_alias_expansion_bytes(YAML_EXPANSION_BUDGET_UNITS)
         .with_alias_bytes_per_input_byte(0)
         .with_max_collection_entries(YAML_EXPANSION_BUDGET_UNITS / YAML_NODE_COST)
-        .with_max_alias_dereferences(YAML_EXPANSION_BUDGET_UNITS / YAML_NODE_COST);
-    ayaml::compat::ParseOptions::new().with_limits(limits)
+        .with_max_alias_dereferences(YAML_EXPANSION_BUDGET_UNITS / YAML_NODE_COST)
 }
 
 pub(crate) fn decode<'de, T: serde::Deserialize<'de>>(input: &'de str) -> Result<T, Error> {
@@ -75,7 +74,7 @@ pub(crate) fn decode<'de, T: serde::Deserialize<'de>>(input: &'de str) -> Result
     if input.len() > YAML_PARSE_SIZE_LIMIT_BYTES || input.as_bytes().contains(&b'*') {
         check_alias_expansion(input)?;
     }
-    ayaml::compat::from_str_with(input, &options()).map_err(expansion_error)
+    ayaml::compat::from_str_with_limits(input, &limits()).map_err(expansion_error)
 }
 
 fn expansion_error(error: Error) -> Error {
@@ -102,7 +101,7 @@ fn expansion_error(error: Error) -> Error {
 /// Returns the parser diagnostic or the exceeded resource limit.
 pub fn check_alias_expansion(input: &str) -> Result<(), Error> {
     let left = Cell::new(YAML_EXPANSION_BUDGET_UNITS);
-    ayaml::compat::from_str_seed_with(input, &options(), Walk { left: &left })
+    ayaml::compat::from_str_seed_with_limits(input, &limits(), Walk { left: &left })
         .map_err(expansion_error)
 }
 

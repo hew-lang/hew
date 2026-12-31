@@ -286,7 +286,7 @@ stateDiagram-v2
 
 **Node components:**
 
-- `NodeId` — first 16 bytes of the domain-separated SHA-256 digest of the Ed25519 public signing key
+- `NodeId` — first 16 bytes of the domain-separated SHA-256 digest of the node's public signing key
 - `Location` — `{ NodeId, target ID, session incarnation, target kind }`
 - `HewRegistry` — maps string discovery names to exact `Location` values
 - `PeerBindings` — maps receiver-local non-zero route slots to authenticated peers
@@ -299,7 +299,7 @@ stateDiagram-v2
 ## 6. Wire Protocol Frame Format (CBOR)
 
 Unix sockets, TCP, QUIC mesh and end-to-end relay connections require TLS 1.3 with
-`X25519MLKEM768`. The [version 15 handshake](specs/HEW-DIST-SPEC.md#4-protocol-version-15-handshake)
+`X25519MLKEM768`. The [version 16 handshake](specs/HEW-DIST-SPEC.md#4-protocol-version-16-handshake)
 binds the node's signing proof to the connection. Both peers verify cluster
 enrolment or SPIFFE workload admission before publishing routes.
 
@@ -321,12 +321,12 @@ flowchart LR
     F["wire-frame<br/>(CBOR map)"] -->|"frame_type=0"| CF["ControlFrame"]
     F -->|"frame_type=1"| EF["EnvelopeFrame"]
 
-    CF --> CV["version (key 1) = 15"]
+    CF --> CV["version (key 1) = 16"]
     CF --> CT["frame_type (key 2) = 0"]
     CF --> CK["ctrl_kind (key 3): uint"]
     CF --> CP["payload (key 4): bstr"]
 
-    EF --> EV["version (key 1) = 15"]
+    EF --> EV["version (key 1) = 16"]
     EF --> ET["frame_type (key 2) = 1"]
     EF --> EA["target (key 3): Location or nil"]
     EF --> ES["source (key 4): Location or nil"]
@@ -340,7 +340,7 @@ flowchart LR
 
 | CDDL key | Field        | Type                 | Notes                                              |
 | -------- | ------------ | -------------------- | -------------------------------------------------- |
-| 1        | `version`    | `uint`               | Must equal `15`                                    |
+| 1        | `version`    | `uint`               | Must equal `16`                                    |
 | 2        | `frame_type` | `uint`               | `0` = control, `1` = envelope                      |
 | 3        | `target`     | `Location / nil`     | Destination, nil only for replies                  |
 | 4        | `source`     | `Location / nil`     | Authenticated sender when present                  |

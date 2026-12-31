@@ -21,6 +21,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::node_identity::{NodeId, NodeSessionLease};
+use crate::node_signer::PublicKey;
 
 /// The node's carrier. A build without QUIC rejects a QUIC selection at start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -37,9 +38,9 @@ pub enum TransportSelection {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PeerCredential {
     /// A node signer admitted by the local cluster root.
-    Signer([u8; 32]),
+    Signer(PublicKey),
     /// A signer presented by an authenticated, allowed workload.
-    Workload { signer: [u8; 32], id: String },
+    Workload { signer: PublicKey, id: String },
 }
 
 impl PeerCredential {
@@ -435,7 +436,7 @@ impl PeerAuthConfig {
             if self
                 .admission
                 .as_ref()
-                .is_some_and(|a| a.signer() != &signer.public())
+                .is_some_and(|a| *a.signer() != signer.public())
             {
                 return Err(
                     "Node::start: cluster enrollment does not bind the loaded node signer".into(),
@@ -640,7 +641,7 @@ impl PeerAuthSnapshot {
     #[must_use]
     pub fn identity_export_string(&self) -> String {
         self.signer()
-            .map(|signer| hex_lower(&signer.public()))
+            .map(|signer| hex_lower(signer.public().as_bytes()))
             .unwrap_or_default()
     }
 
@@ -786,7 +787,7 @@ mod tests {
     use super::*;
 
     fn signer(byte: u8) -> PeerCredential {
-        PeerCredential::Signer([byte; 32])
+        PeerCredential::Signer(crate::node_signer::test_public(byte))
     }
 
     fn nz(v: u16) -> Option<NonZeroU16> {
@@ -968,7 +969,7 @@ mod tests {
             };
             assert_eq!(
                 cfg.snapshot().identity_export_string(),
-                hex_lower(&signer.public())
+                hex_lower(signer.public().as_bytes())
             );
         }
     }

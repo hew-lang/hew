@@ -1,0 +1,69 @@
+// A replacement that faults in `init` is not an actor yet, and no turn asked
+// for it: its report names the role it was made for (spec 5.8). The role is
+// `worker` when `Inner` restarts it, when the root rebuilds `Inner`, which has
+// no number until its children are up, and when a task of the `init` faults.
+//
+// Negative control: the reports named the supervisor that was building the
+// replacement as the failed actor, and no role.
+actor Gate {
+    var starts: i64 = 0;
+    receive fn next() -> i64 {
+        starts += 1;
+        starts
+    }
+}
+
+fn overdrawn(balance: i64) -> i64 {
+    if balance < 0 {
+        panic("the task failed");
+    }
+    balance
+}
+
+actor Worker {
+    init(gate: Gate, in_task: bool) {
+        if gate.next().expect("gate") == 2 {
+            if in_task {
+                scope {
+                    let checked = fork overdrawn(-1);
+                    let _ = await checked;
+                }
+            }
+            panic("the init failed");
+        }
+    }
+    receive fn fail() {
+        panic("worker failed");
+    }
+}
+
+supervisor Inner(gate: Gate, budget: i64, in_task: bool) {
+    intensity: budget within 60s;
+    child worker: Worker { gate: gate, in_task: in_task };
+}
+
+supervisor Root(gate: Gate, budget: i64, in_task: bool) {
+    intensity: 5 within 60s;
+    child inner: Inner { gate: gate, budget: budget, in_task: in_task };
+}
+
+fn run(budget: i64, in_task: bool) {
+    let gate = spawn Gate;
+    let root = spawn Root { gate: gate, budget: budget, in_task: in_task };
+    let worker = root.inner.worker;
+    let _ = worker.fail();
+    restarted(worker);
+    stop(root);
+    stopped(root);
+    stop(gate);
+    stopped(gate);
+}
+
+fn main() {
+    run(5, false);
+    println("restarted by Inner");
+    run(0, false);
+    println("rebuilt by Root");
+    run(5, true);
+    println("restarted after a task fault");
+}

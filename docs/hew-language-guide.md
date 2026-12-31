@@ -7398,10 +7398,11 @@ and [`examples/distributed/kv_server.hew`](../examples/distributed/kv_server.hew
 Every distributed node identity is derived from its stable authenticated public
 credential. `NodeConfig.key` names the file that holds it, `Node.start` loads or
 creates it, and `Node.identity_key()` returns the public half as lowercase
-hexadecimal for out-of-band exchange.
+hexadecimal for out-of-band exchange. The key signs with ML-DSA-65 and Ed25519
+together, and a peer checks both.
 
-The first 16 bytes of SHA-256 over `hew-node-id-ed25519-v1\0` and the
-32-byte Ed25519 public key form the `NodeId`. Its display form has 32
+The first 16 bytes of SHA-256 over `hew-node-id-mldsa65-ed25519-v1\0` and the
+1984-byte public key form the `NodeId`. Its display form has 32
 lowercase hexadecimal digits. A transport change or TLS renewal preserves
 the identity. A new signing key creates a new identity.
 
@@ -7451,7 +7452,8 @@ key without starting a session.
 Set `config.key` before calling `Node.start`. For a persistent node, keep
 the private signing key and its `.hew-state` journal together. Restarting
 with those files retains the `NodeId` and advances the session incarnation.
-When moving from the previous wire version, [re-enrol each node](../BREAKING.md#hew-0131).
+Releases before 0.15.0 used another kind of key: [replace it and re-enrol each
+node](../BREAKING.md) when you upgrade a cluster.
 
 With a local SPIRE agent, set `config.cluster` to a
 [SPIFFE workload policy](spiffe.md) such as `"spiffe:/etc/hew/processor.json"`.

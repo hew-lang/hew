@@ -312,7 +312,6 @@ fn parse_v4_at(
     data: bytes,
     start: i64,
     end: i64,
-    allow_leading_zero: bool,
 ) -> Option<V4Scan> {
     var pos = start;
     var addr: i64 = 0;
@@ -323,7 +322,7 @@ fn parse_v4_at(
             }
             pos += 1;
         }
-        let octet = match read_number(data, pos, end, 10, 3, 256, allow_leading_zero) {
+        let octet = match read_number(data, pos, end, 10, 3, 256, false) {
             .Some(n) => n,
             .None => return .None,
         };
@@ -338,7 +337,6 @@ fn read_v6_groups(
     start: i64,
     end: i64,
     limit: i64,
-    allow_v4_leading_zero: bool,
 ) -> GroupScan {
     var segs: Vec<i64> = [];
     var pos = start;
@@ -352,7 +350,7 @@ fn read_v6_groups(
             sep_pos = pos + 1;
         }
         if i + 1 < limit {
-            match parse_v4_at(data, sep_pos, end, allow_v4_leading_zero) {
+            match parse_v4_at(data, sep_pos, end) {
                 .Some(v4) => {
                     segs.push((v4.addr >> 16) & 0xFFFF);
                     segs.push(v4.addr & 0xFFFF);
@@ -377,9 +375,8 @@ fn parse_v6_at(
     data: bytes,
     start: i64,
     end: i64,
-    cidr_quirks: bool,
 ) -> Option<V6Scan> {
-    let head = read_v6_groups(data, start, end, 8, cidr_quirks);
+    let head = read_v6_groups(data, start, end, 8);
     let head_len = head.segs.len();
     if head_len == 8 {
         return .Some(V6Scan { segs: head.segs, next: head.next });
@@ -391,8 +388,7 @@ fn parse_v6_at(
         return .None;
     }
     let after_ellipsis = head.next + 2;
-    let tail_limit = if cidr_quirks { 8 - head_len } else { 7 - head_len };
-    let tail = read_v6_groups(data, after_ellipsis, end, tail_limit, cidr_quirks);
+    let tail = read_v6_groups(data, after_ellipsis, end, 7 - head_len);
     let tail_len = tail.segs.len();
     var segs: Vec<i64> = [];
     for i in 0..head_len {
@@ -415,7 +411,7 @@ fn parse_ip(addr: string) -> Option<ParsedIp> {
     }
     let data = addr.to_bytes();
     if n <= 15 {
-        match parse_v4_at(data, 0, n, false) {
+        match parse_v4_at(data, 0, n) {
             .Some(v4) => {
                 if v4.next == n {
                     let empty_v6: Vec<i64> = [];
@@ -425,7 +421,7 @@ fn parse_ip(addr: string) -> Option<ParsedIp> {
             .None => {}
         }
     }
-    match parse_v6_at(data, 0, n, false) {
+    match parse_v6_at(data, 0, n) {
         .Some(v6) => {
             if v6.next == n {
                 return .Some(ParsedIp { is_v6: true, v4: 0, v6: v6.segs });
@@ -442,7 +438,7 @@ fn parse_cidr(cidr: string) -> Option<ParsedCidr> {
         return .None;
     }
     let data = cidr.to_bytes();
-    match parse_v4_at(data, 0, n, true) {
+    match parse_v4_at(data, 0, n) {
         .Some(v4) => {
             if v4.next < n && data[v4.next] == 47 {
                 match read_number(data, v4.next + 1, n, 10, 2, 33, true) {
@@ -463,7 +459,7 @@ fn parse_cidr(cidr: string) -> Option<ParsedCidr> {
         }
         .None => {}
     }
-    match parse_v6_at(data, 0, n, true) {
+    match parse_v6_at(data, 0, n) {
         .Some(v6) => {
             if v6.next < n && data[v6.next] == 47 {
                 match read_number(data, v6.next + 1, n, 10, 3, 129, true) {

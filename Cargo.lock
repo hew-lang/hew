@@ -1801,7 +1801,7 @@ name = "hew-codec"
 version = "0.15.0-rc1"
 dependencies = [
  "ayaml",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ciborium",
  "indexmap",
  "pulldown-cmark",
@@ -2033,7 +2033,7 @@ dependencies = [
 name = "hew-pkg"
 version = "0.15.0-rc1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "cargo-config2",
  "clap",
  "ed25519-dalek",
@@ -2132,7 +2132,7 @@ name = "hew-signature"
 version = "0.15.0-rc1"
 dependencies = [
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "getrandom 0.4.4",
  "ml-dsa",
@@ -2161,7 +2161,7 @@ dependencies = [
  "aes-gcm",
  "aws-lc-rs",
  "ayaml",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "ed25519-dalek",
  "flate2",
@@ -2671,9 +2671,9 @@ checksum = "b28156deaa5fb6c0f06c23351eefb194a4bc8e3a0e934c3cb13ff8496aa30481"
 
 [[package]]
 name = "ipnet"
-version = "2.12.2"
+version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -3649,9 +3649,9 @@ dependencies = [
 
 [[package]]
 name = "quick-xml"
-version = "0.42.0"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
 dependencies = [
  "memchr",
 ]
@@ -4142,12 +4142,11 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustyline"
-version = "18.0.1"
+version = "19.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53f6a737db68eb1a8ccff86b584b2fc13eca6a7bb6f78ebc7c529547e3ab9684"
+checksum = "56e1d6bd81c2d5feafd2419138df9183c45a10a492c4e873b8b0acb8eb2b549e"
 dependencies = [
  "bitflags",
- "cfg-if",
  "clipboard-win",
  "libc",
  "log",

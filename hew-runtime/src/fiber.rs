@@ -58,6 +58,12 @@ mod imp {
                 Self::Never(never, _) => match never {},
             }
         }
+
+        pub(crate) fn trim_stack(&self) {
+            match *self {
+                Self::Never(never, _) => match never {},
+            }
+        }
     }
 
     /// The outcome of running a turn.

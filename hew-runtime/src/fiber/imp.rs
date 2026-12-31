@@ -515,6 +515,16 @@ impl<'a> ParkedTurn<'a> {
             None,
         )
     }
+
+    /// Discard unused physical pages strictly below this parked turn's `sp`.
+    pub(crate) fn trim_stack(&self) {
+        #[cfg(not(hew_asan))]
+        {
+            // SAFETY: `self.header` lives at the top of `self.stack` while parked.
+            let sp = unsafe { (*self.header).sp as usize };
+            trim_parked_stack(&self.stack, sp);
+        }
+    }
 }
 
 /// The outcome of driving a turn on a pooled stack.
@@ -572,15 +582,11 @@ fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> T
     CURRENT.with(|current| current.set(outer));
     saved.leave();
     match run.phase {
-        Phase::Parked => {
-            #[cfg(not(hew_asan))]
-            trim_parked_stack(&stack, run.sp as usize);
-            Turn::Parked(ParkedTurn {
-                stack: std::mem::ManuallyDrop::new(stack),
-                header,
-                _body: std::marker::PhantomData,
-            })
-        }
+        Phase::Parked => Turn::Parked(ParkedTurn {
+            stack: std::mem::ManuallyDrop::new(stack),
+            header,
+            _body: std::marker::PhantomData,
+        }),
         Phase::Finished => {
             let panic = run.panic.take();
             give(stack);
@@ -1397,6 +1403,7 @@ mod park_tests {
         };
         let dirtied = dirtied_addr.get();
         assert_ne!(dirtied, 0);
+        parked.trim_stack();
 
         #[cfg(all(target_os = "linux", not(hew_asan)))]
         {

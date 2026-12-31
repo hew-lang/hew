@@ -1398,6 +1398,10 @@ const MAX_LIFO_POLLS: u32 = 31;
 /// does not phase-lock with a periodic workload.
 const GLOBAL_QUEUE_INTERVAL: u32 = 61;
 
+/// Maximum untrimmed parked turns kept per worker on its waiting ring or
+/// ready list before additional parked stacks release their unused pages.
+const MAX_UNTRIMMED_PARKED_TURNS: usize = 16;
+
 /// How long a worker's claim stands still before its peers treat it as stalled
 /// and take its run queue. It bounds the delay a blocking turn adds to the
 /// actors it woke; the parked watcher runs only while a slot is occupied or a
@@ -1888,7 +1892,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             spin::SpinOutcome::Ready { spent } => spun = Some(spent),
             spin::SpinOutcome::Stopped => {}
             spin::SpinOutcome::Exhausted => {
-                let _ = park_worker(sched, id, local, true, &mut pick.watch);
+                parked.park_idle(sched, id, local, &mut pick.watch);
             }
         }
     }
@@ -1907,6 +1911,9 @@ struct ParkedTurns {
         )
     )]
     waiting: std::collections::HashMap<u64, crate::fiber::ParkedTurn<'static>>,
+    /// FIFO of live waiting tickets whose unused stack pages have not yet been
+    /// trimmed (at most [`MAX_UNTRIMMED_PARKED_TURNS`] entries).
+    untrimmed: std::collections::VecDeque<u64>,
     inbox: std::sync::Arc<crate::turn_poll::WorkerInbox>,
     woken_buf: Vec<u64>,
     resume_next: bool,
@@ -1932,10 +1939,32 @@ impl ParkedTurns {
         Self {
             turns: std::collections::VecDeque::new(),
             waiting: std::collections::HashMap::new(),
+            untrimmed: std::collections::VecDeque::new(),
             inbox,
             woken_buf: Vec::new(),
             resume_next: false,
         }
+    }
+
+    /// Trim every remaining untrimmed waiting turn before the worker parks.
+    fn trim_all_untrimmed(&mut self) {
+        while let Some(ticket) = self.untrimmed.pop_front() {
+            if let Some(turn) = self.waiting.get(&ticket) {
+                turn.trim_stack();
+            }
+        }
+    }
+
+    /// Release any remaining deferred stacks and park the idle worker.
+    fn park_idle(
+        &mut self,
+        sched: &Scheduler,
+        id: usize,
+        local: &WorkDeque,
+        watch: &mut StallWatch,
+    ) {
+        self.trim_all_untrimmed();
+        let _ = park_worker(sched, id, local, true, watch);
     }
 
     /// Keep a turn that parked; the thread forgets the poll state of one that
@@ -1950,8 +1979,19 @@ impl ParkedTurns {
             let inbox = std::sync::Arc::clone(&self.inbox);
             if signal.arm(crate::turn_poll::Deliver::Worker { inbox, ticket }) {
                 self.waiting.insert(ticket, turn);
+                if self.untrimmed.len() >= MAX_UNTRIMMED_PARKED_TURNS {
+                    if let Some(old_ticket) = self.untrimmed.pop_front() {
+                        if let Some(old_turn) = self.waiting.get(&old_ticket) {
+                            old_turn.trim_stack();
+                        }
+                    }
+                }
+                self.untrimmed.push_back(ticket);
                 return;
             }
+        }
+        if self.turns.len() >= MAX_UNTRIMMED_PARKED_TURNS {
+            turn.trim_stack();
         }
         crate::turn_poll::note_parked(1);
         self.turns.push_back(turn);
@@ -1967,6 +2007,15 @@ impl ParkedTurns {
         self.inbox.take_woken_into(&mut self.woken_buf);
         for ticket in self.woken_buf.drain(..) {
             if let Some(turn) = self.waiting.remove(&ticket) {
+                let was_untrimmed = self
+                    .untrimmed
+                    .iter()
+                    .position(|&t| t == ticket)
+                    .and_then(|pos| self.untrimmed.remove(pos))
+                    .is_some();
+                if was_untrimmed && self.turns.len() >= MAX_UNTRIMMED_PARKED_TURNS {
+                    turn.trim_stack();
+                }
                 crate::turn_poll::note_parked(1);
                 self.turns.push_back(turn);
                 self.resume_next = true;
@@ -3606,6 +3655,189 @@ mod tests {
         assert_eq!(parked.turns.len(), 1);
         assert!(parked.resume_one(|| {}));
         assert!(mid_done.load(Ordering::SeqCst));
+    }
+
+    #[cfg(hew_stack_switch)]
+    #[inline(never)]
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "test intentionally dirties 64 KiB of fiber stack pages before parking"
+    )]
+    fn dirty_deep_fiber_pages(seed: u8) -> usize {
+        let mut scratch = std::hint::black_box([seed; 64 * 1024]);
+        for (idx, byte) in scratch.iter_mut().enumerate() {
+            let offset = u8::try_from(idx & 0xff).expect("masked to u8");
+            *byte = seed.wrapping_add(offset);
+        }
+        let lowest = (&raw const scratch[0]) as usize;
+        std::hint::black_box(scratch[0]);
+        std::hint::black_box(lowest)
+    }
+
+    #[cfg(all(hew_stack_switch, target_os = "linux", not(hew_asan)))]
+    fn count_resident_pages(addrs: &[usize]) -> usize {
+        // SAFETY: `sysconf(_SC_PAGESIZE)` has no preconditions.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .ok()
+            .filter(|&n| n > 0)
+            .unwrap_or(4096);
+        addrs
+            .iter()
+            .filter(|&&addr| {
+                let page_addr = addr & !(page - 1);
+                let mut resident: libc::c_uchar = 0;
+                // SAFETY: `page_addr` lies inside a parked turn's live stack mapping.
+                let rc = unsafe {
+                    libc::mincore(page_addr as *mut libc::c_void, page, &raw mut resident)
+                };
+                assert_eq!(rc, 0, "mincore should succeed on a parked fiber stack");
+                (resident & 1) != 0
+            })
+            .count()
+    }
+
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn parked_turns_waiting_ring_bounds_untrimmed_pages_and_preserves_resumed_turns() {
+        let _sched_lock = SchedTestLock::acquire();
+        // SAFETY: only this thread owns the deque and no actor is pushed.
+        let (_local, stealer) = unsafe { WorkDeque::new() };
+        let sched = Scheduler::new(vec![Parker::new()], vec![stealer], spin::DEFAULT_SPIN_LIMIT);
+        let mut parked = ParkedTurns::new(&sched, 0);
+        let mut waiting: Vec<(Arc<crate::turn_poll::WaitSignal>, usize)> = Vec::new();
+        let mut completed: Vec<Arc<AtomicBool>> = Vec::new();
+
+        let park_one = |parked: &mut ParkedTurns,
+                        waiting: &mut Vec<(Arc<crate::turn_poll::WaitSignal>, usize)>,
+                        completed: &mut Vec<Arc<AtomicBool>>,
+                        tag: u64| {
+            let signal = crate::turn_poll::test_wait_signal();
+            let wait_signal = Arc::clone(&signal);
+            let done = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&done);
+            let lowest_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let lowest_out = Arc::clone(&lowest_slot);
+            let seed = u8::try_from(tag & 0xff).expect("masked to u8");
+            let turn = crate::fiber::run_turn(move |_| {
+                let live = std::hint::black_box([tag ^ 0xA5A5_5A5A_1234_5678; 32]);
+                lowest_out.store(dirty_deep_fiber_pages(seed), Ordering::SeqCst);
+                assert!(crate::turn_poll::test_park_on_wait(&wait_signal));
+                assert!(live.iter().all(|&v| v == (tag ^ 0xA5A5_5A5A_1234_5678)));
+                flag.store(true, Ordering::SeqCst);
+            });
+            parked.settle(turn);
+            let addr = lowest_slot.load(Ordering::SeqCst);
+            assert_ne!(addr, 0);
+            waiting.push((signal, addr));
+            completed.push(done);
+        };
+
+        // Park 40 waiting turns; at most MAX_UNTRIMMED_PARKED_TURNS (16) may
+        // still hold resident deep pages.
+        for i in 0..(MAX_UNTRIMMED_PARKED_TURNS + 24) {
+            park_one(&mut parked, &mut waiting, &mut completed, i as u64 + 1);
+        }
+        #[cfg(all(target_os = "linux", not(hew_asan)))]
+        {
+            let addrs: Vec<usize> = waiting.iter().map(|&(_, a)| a).collect();
+            let resident = count_resident_pages(&addrs);
+            assert!(
+                resident <= MAX_UNTRIMMED_PARKED_TURNS,
+                "at most {MAX_UNTRIMMED_PARKED_TURNS} waiting turns may hold untrimmed pages; found {resident}"
+            );
+        }
+
+        // Wake and finish 4 turns from the middle, then park 4 more; the bound
+        // must still hold without leaking tickets from the ring.
+        for (signal, _) in waiting.drain(2..6) {
+            signal.wake();
+        }
+        parked.take_woken();
+        while parked.resume_one(|| {}) {}
+        for i in 0..4_u64 {
+            park_one(&mut parked, &mut waiting, &mut completed, 1000 + i);
+        }
+        #[cfg(all(target_os = "linux", not(hew_asan)))]
+        {
+            let addrs: Vec<usize> = waiting.iter().map(|&(_, a)| a).collect();
+            let resident = count_resident_pages(&addrs);
+            assert!(
+                resident <= MAX_UNTRIMMED_PARKED_TURNS,
+                "bound must hold after wakes and replacements; found {resident}"
+            );
+        }
+
+        // Idle flush must release every remaining waiting turn's deep pages.
+        parked.trim_all_untrimmed();
+        #[cfg(all(target_os = "linux", not(hew_asan)))]
+        {
+            let addrs: Vec<usize> = waiting.iter().map(|&(_, a)| a).collect();
+            assert_eq!(
+                count_resident_pages(&addrs),
+                0,
+                "idle flush must leave zero waiting turns with untrimmed deep pages"
+            );
+        }
+
+        // Every turn resumes with intact live locals and completes.
+        for (signal, _) in waiting {
+            signal.wake();
+        }
+        parked.take_woken();
+        while parked.resume_one(|| {}) {}
+        assert!(parked.waiting.is_empty());
+        assert!(completed.iter().all(|f| f.load(Ordering::SeqCst)));
+    }
+
+    #[cfg(hew_stack_switch)]
+    #[test]
+    fn parked_turns_ready_list_bounds_untrimmed_pages_and_preserves_resumed_turns() {
+        const READY_TURNS: usize = 256;
+        let _sched_lock = SchedTestLock::acquire();
+        // SAFETY: only this thread owns the deque and no actor is pushed.
+        let (_local, stealer) = unsafe { WorkDeque::new() };
+        let sched = Scheduler::new(vec![Parker::new()], vec![stealer], spin::DEFAULT_SPIN_LIMIT);
+        let mut parked = ParkedTurns::new(&sched, 0);
+        let mut dirtied_addrs = Vec::with_capacity(READY_TURNS);
+        let mut completed = Vec::with_capacity(READY_TURNS);
+
+        for i in 0..READY_TURNS {
+            let tag = (i as u64) + 1;
+            let seed = u8::try_from(tag & 0xff).expect("masked to u8");
+            let done = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&done);
+            let lowest_slot = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let lowest_out = Arc::clone(&lowest_slot);
+            let turn = crate::fiber::run_turn(move |_| {
+                let live = std::hint::black_box([tag ^ 0x5A5A_A5A5_8765_4321; 32]);
+                lowest_out.store(dirty_deep_fiber_pages(seed), Ordering::SeqCst);
+                assert!(crate::fiber::park());
+                assert!(live.iter().all(|&v| v == (tag ^ 0x5A5A_A5A5_8765_4321)));
+                flag.store(true, Ordering::SeqCst);
+            });
+            parked.settle(turn);
+            let addr = lowest_slot.load(Ordering::SeqCst);
+            assert_ne!(addr, 0);
+            dirtied_addrs.push(addr);
+            completed.push(done);
+        }
+
+        assert_eq!(parked.turns.len(), READY_TURNS);
+        #[cfg(all(target_os = "linux", not(hew_asan)))]
+        {
+            let resident = count_resident_pages(&dirtied_addrs);
+            assert!(
+                resident <= MAX_UNTRIMMED_PARKED_TURNS,
+                "at most {MAX_UNTRIMMED_PARKED_TURNS} ready turns may hold untrimmed pages; found {resident}"
+            );
+        }
+
+        let mut resumed = 0;
+        while parked.resume_one(|| {}) {
+            resumed += 1;
+        }
+        assert_eq!(resumed, READY_TURNS);
+        assert!(completed.iter().all(|f| f.load(Ordering::SeqCst)));
     }
 
     /// A notifier skips the wake while a worker spins, so the spinner must

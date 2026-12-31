@@ -582,12 +582,16 @@ fn run_participant(participant: Participant) {
         return;
     };
     let ticket = crate::turn_poll::next_ticket();
-    PARKED.with(|turns| turns.borrow_mut().insert(ticket, parked));
-    // A turn that waits joins the ready list when its wait is woken.
+    // A turn that waits joins the ready list when its wait is woken; trim
+    // unused stack pages before parking in the single-thread driver.
     if let Some(signal) = crate::turn_poll::take_wait_park() {
+        parked.trim_stack();
+        PARKED.with(|turns| turns.borrow_mut().insert(ticket, parked));
         if signal.arm(crate::turn_poll::Deliver::Driver { ticket, background }) {
             return;
         }
+    } else {
+        PARKED.with(|turns| turns.borrow_mut().insert(ticket, parked));
     }
     // A turn that parked at a poll takes its place at the back of the ready
     // list, where one that yielded at a resumable safepoint would.

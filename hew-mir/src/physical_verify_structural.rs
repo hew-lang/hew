@@ -493,7 +493,7 @@ pub fn validate_array_allocation(
         padded_limit.is_some_and(|limit| allocation_bytes <= limit)
     });
     if length > length_limit || bytes.is_none() {
-        return Err(PhysicalError::new(
+        return Err(PhysicalError::limit(
             "fixed array exceeds the target allocation or runtime length range",
         ));
     }

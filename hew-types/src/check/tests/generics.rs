@@ -3398,11 +3398,6 @@ fn error_return_type_does_not_suppress_match_arm_diagnostics() {
 }
 
 // -------------------------------------------------------------------------
-// Structural-bounds tests: `type_structurally_satisfies` and the
-// `type_satisfies_trait_bound` fallback.
-// -------------------------------------------------------------------------
-
-// -------------------------------------------------------------------------
 // Generic structural capability: clone and equality
 //
 // A type parameter's capability INSIDE a generic template comes from its

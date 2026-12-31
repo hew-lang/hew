@@ -670,6 +670,29 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             })
     }
 
+    /// Whether ending `main` early runs code of the program: a deferred action
+    /// or the release of a resource.
+    fn has_cleanup(&self) -> bool {
+        use hew_mir::physical::ResourceRelease;
+        self.module.resources.iter().any(|resource| {
+            matches!(
+                resource.release,
+                ResourceRelease::RecordClose { .. }
+                    | ResourceRelease::OpaqueClose { .. }
+                    | ResourceRelease::Nominal { .. }
+            )
+        }) || self
+            .module
+            .functions
+            .iter()
+            .flat_map(|function| &function.blocks)
+            .any(|block| {
+                block
+                    .operations()
+                    .any(|op| matches!(op, PhysicalOp::RegisterDefer { .. }))
+            })
+    }
+
     /// Name every actor type and handler for the profiler before the root
     /// runs: `hew_actor_register_type` keys the dispatch function to the
     /// actor's name and `hew_register_handler_name` keys each message id to
@@ -758,6 +781,18 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         wrapper: FunctionValue<'ctx>,
     ) -> CodegenResult<()> {
         if !self.needs_process_runtime() {
+            // A termination signal still has to run the cleanup of `main`. A
+            // WASI module receives none.
+            if self.has_cleanup() && !self.module.target.triple.starts_with("wasm32") {
+                let start = get_or_declare_external(
+                    &self.llvm,
+                    "hew_main_signals_start",
+                    self.ctx.void_type().fn_type(&[], false),
+                )?;
+                builder
+                    .build_call(start, &[], "")
+                    .llvm_ctx("start the reaction to termination signals")?;
+            }
             return Ok(());
         }
         let start = get_or_declare_external(
@@ -2100,7 +2135,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::StreamStart { actor: id, .. }
             | ActorOperation::Submit { actor: id, .. }
             | ActorOperation::TimerSchedule { actor: id, .. } => *id,
-            ActorOperation::SupervisorSpawn(_)
+            ActorOperation::SupervisorSpawn { .. }
             | ActorOperation::SupervisorStart { .. }
             | ActorOperation::SupervisorReplay { .. }
             | ActorOperation::RetryStart { .. }
@@ -2184,7 +2219,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.store(result, value)?;
                 self.ctx.i32_type().const_zero()
             }
-            ActorOperation::SupervisorSpawn(_)
+            ActorOperation::SupervisorSpawn { .. }
             | ActorOperation::SupervisorStart { .. }
             | ActorOperation::SupervisorReplay { .. }
             | ActorOperation::RetryStart { .. }

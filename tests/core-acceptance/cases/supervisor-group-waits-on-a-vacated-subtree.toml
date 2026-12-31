@@ -1,0 +1,18 @@
+[[case]]
+id = "supervisor-group-waits-on-a-vacated-subtree"
+intent = "A group restart cuts a member whose turn waits on a role below a nested supervisor the group has already stopped."
+source = "cases/supervisor-group-waits-on-a-vacated-subtree.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+Ok(7)
+watcher waits
+Terminated
+Ok(7) Ok(7)
+watcher stops
+Stopped
+"""
+exit = 0

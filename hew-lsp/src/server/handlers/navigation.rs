@@ -5,7 +5,7 @@ use tower_lsp_server::ls_types::{
     TextDocumentPositionParams, Uri, WorkDoneProgressParams, WorkspaceEdit,
 };
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use hew_analysis::OffsetSpan;
 use hew_parser::ast::Item;
@@ -533,8 +533,6 @@ struct Candidate {
     location: Location,
     /// The declarations it stands for, as the checker resolved it.
     declarations: Vec<Location>,
-    /// It calls a trait method that the declaration can implement.
-    through_trait: bool,
     unexplained: bool,
 }
 
@@ -554,7 +552,13 @@ fn find_by_name(
     let local = declaration.and_then(|declaration| local_scope(server, uri, position, declaration));
     let state_field =
         declaration.is_some_and(|declaration| declares_state_field(server, declaration));
-    let methods = declaration.and_then(|declaration| methods_beside(server, declaration));
+    let slots: Vec<_> = declaration.map_or_else(Vec::new, |declaration| {
+        own_method_slots(server)
+            .into_iter()
+            .filter(|(own, _)| own == declaration)
+            .map(|(_, slot)| slot)
+            .collect()
+    });
     let implemented = declaration.and_then(|declaration| implemented_trait(server, declaration));
     let uris: Vec<Uri> = server
         .documents
@@ -570,7 +574,7 @@ fn find_by_name(
         let mut names = names.clone();
         names.extend(aliases(&doc, &names));
         candidates.extend(
-            candidates_in(server, &uri, &doc, &names, methods.as_ref())
+            candidates_in(server, &uri, &doc, &names)
                 .into_iter()
                 .filter(|(_, span, place)| {
                     place.is_none_or(|place| {
@@ -608,7 +612,6 @@ fn find_by_name(
         let Candidate {
             location,
             declarations,
-            through_trait,
             unexplained,
         } = candidate;
         if declaration
@@ -626,7 +629,9 @@ fn find_by_name(
             } else if !found.references.contains(&location) {
                 found.unresolved.push(location);
             }
-        } else if through_trait
+        } else if declarations
+            .iter()
+            .any(|it| *it != location && slots.contains(it))
             || implemented.as_ref().is_some_and(|(uri, body)| {
                 // A call through the trait can reach this implementation.
                 declarations
@@ -682,7 +687,6 @@ fn candidates_in(
     uri: &Uri,
     doc: &DocumentState,
     names: &[String],
-    methods: Option<&BTreeSet<String>>,
 ) -> Vec<(Candidate, OffsetSpan, Option<Place>)> {
     let tokens = tokens(&doc.source);
     let output = doc.type_output.as_ref();
@@ -773,13 +777,9 @@ fn candidates_in(
                     declarations.extend(builtins.entry(name).or_insert_with(by_name).clone());
                 }
             }
-            let through_trait = methods.zip(output).is_some_and(|(methods, output)| {
-                fills_a_slot(output, methods, resolved.get(&span.start))
-            });
             let candidate = Candidate {
                 location,
                 declarations,
-                through_trait,
                 unexplained: place.is_some(),
             };
             (candidate, span, place)
@@ -787,31 +787,36 @@ fn candidates_in(
         .collect()
 }
 
-/// Whether a use names a trait method that a type with `methods` can implement.
-fn fills_a_slot(
-    output: &TypeCheckOutput,
-    methods: &BTreeSet<String>,
-    resolution: Option<&Resolution>,
-) -> bool {
-    matches!(
-        resolution,
-        Some(Resolution::Def(slot) | Resolution::Member(slot))
-            if output.defs.kind(*slot) == DeclarationKind::TraitMethod
-                && hew_analysis::identity::can_fill_slot(output, methods, *slot)
-    )
-}
-
-/// The methods of the type whose method `declaration` names.
-fn methods_beside(server: &HewLanguageServer, declaration: &Location) -> Option<BTreeSet<String>> {
-    let doc = server.documents.get(&declaration.uri)?;
-    let output = doc.type_output.as_ref()?;
-    let at = position_to_offset(&doc.source, &doc.line_offsets, declaration.range.start);
-    match hew_analysis::identity::declaration_at(output, &doc.source, &doc.parse_result, at)? {
-        (_, Resolution::Member(id)) if output.defs.kind(id) == DeclarationKind::ImplMethod => {
-            hew_analysis::identity::sibling_methods(output, id)
+/// Each type's own method that an impl uses without writing it, with the trait
+/// method it supplies.
+fn own_method_slots(server: &HewLanguageServer) -> Vec<(Location, Location)> {
+    let mut slots = Vec::new();
+    let uris: Vec<Uri> = server
+        .documents
+        .iter()
+        .map(|doc| doc.key().clone())
+        .collect();
+    for uri in uris {
+        let Some(doc) = server.documents.get(&uri) else {
+            continue;
+        };
+        let Some(output) = doc.type_output.as_ref() else {
+            continue;
+        };
+        let written_at = |id| {
+            let target =
+                hew_analysis::identity::declaration_target(output, Resolution::Member(id))?;
+            super::super::navigation::declaration_location(&uri, &doc, &target, &server.documents)
+        };
+        for (own, slot) in &output.own_method_slots {
+            if let Some(pair) = written_at(*own).zip(written_at(*slot)) {
+                if !slots.contains(&pair) {
+                    slots.push(pair);
+                }
+            }
         }
-        _ => None,
     }
+    slots
 }
 
 /// The declaration of the field that a shorthand label names.
@@ -879,6 +884,8 @@ fn implementations(server: &HewLanguageServer, declaration: &Location) -> Vec<Lo
         implemented_trait(server, method)
             .is_some_and(|(uri, body)| uri == declaration.uri && holds(&body, &declaration.range))
     });
+    let own = own_method_slots(server).into_iter();
+    methods.extend(own.filter_map(|(own, slot)| (slot == *declaration).then_some(own)));
     methods
 }
 

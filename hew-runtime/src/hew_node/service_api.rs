@@ -29,8 +29,9 @@ pub(crate) struct ImportedService {
     /// `stop` or `terminate` on the imported value: this node gave up the
     /// grant. The issuer still owns the actor's lifetime.
     released: AtomicBool,
-    /// Return the named grant at explicit release or the last handle drop.
-    lookup: Mutex<Option<super::lookup::LookupLease>>,
+    /// Return the named grant once explicit release or the last handle drop
+    /// has given it up and no monitor or link made through it remains.
+    lookup: Mutex<Option<Arc<super::lookup::LookupLease>>>,
 }
 
 impl ImportedService {
@@ -44,7 +45,7 @@ impl ImportedService {
         lookup: Option<super::lookup::LookupLease>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            lookup: Mutex::new(lookup),
+            lookup: Mutex::new(lookup.map(Arc::new)),
             owner,
             offer,
             released: AtomicBool::new(false),
@@ -58,6 +59,14 @@ impl ImportedService {
         self.released.store(true, Ordering::Release);
         let lease = self.lookup.lock_or_recover().take();
         drop(lease);
+    }
+
+    /// The grant, kept for a monitor or link made through this handle: a peer
+    /// that reconnects must register it again under the same grant, whether or
+    /// not the program still holds the handle.
+    pub(super) fn hold_grant(&self) -> Option<super::lookup::GrantHold> {
+        let lease = self.lookup.lock_or_recover().clone();
+        lease.map(super::lookup::GrantHold::new)
     }
 
     pub(crate) fn is_released(&self) -> bool {

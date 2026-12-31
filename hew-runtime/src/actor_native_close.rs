@@ -12,12 +12,14 @@ use std::sync::Arc;
 /// the cleanup driver and its code, Rc and value owners, the crash hook and
 /// construction state. It is freed with the allocation; observers that outlive
 /// it, including the identity slot, keep only [`NativeActorCompletion`].
+///
+/// What only a construction or an end needs is boxed, so that an idle actor
+/// does not carry room for it.
 #[derive(Debug, Default)]
 pub(crate) struct NativeActor {
     pub(crate) completion: Arc<NativeActorCompletion>,
     pub(crate) cleanup: super::cleanup::Cleanup,
     pub(crate) crash: Option<crate::actor::HewNativeCrashFn>,
-    pub(crate) crash_action: AtomicI32,
     /// `#[background]`: its turns, waits and timers are not work, and it is
     /// terminated when the program is done.
     pub(crate) background: bool,
@@ -29,14 +31,12 @@ pub(crate) struct NativeActor {
     pub(crate) turn: crate::turn_wait::TurnRecord,
     pub(crate) construction: InlineMutex<Option<crate::coro_state::RetainedCancellation>>,
     pub(crate) construction_budget:
-        InlineMutex<Option<crate::owned_value_budget::actor::ConstructionBudget>>,
-    terminal_notice: InlineMutex<Option<crate::actor::TerminalNotification>>,
+        InlineMutex<Option<Box<crate::owned_value_budget::actor::ConstructionBudget>>>,
+    terminal_notice: InlineMutex<Option<Box<crate::actor::TerminalNotification>>>,
     /// The fault that ended the incarnation's turns.
-    fault: InlineMutex<Option<crate::fault::HewFault>>,
+    fault: InlineMutex<Option<Box<crate::fault::HewFault>>>,
     /// Callers refused by the budget, answered once the crash is published.
     refused: InlineMutex<RefusedCallers>,
-    /// Why a supervisor stops this incarnation, recorded before it asks.
-    stop_origin: std::sync::OnceLock<crate::supervisor::StopOrigin>,
 }
 
 /// The reply references of callers whose request exceeded the actor's budget.
@@ -70,16 +70,6 @@ impl NativeActor {
         }
     }
 
-    /// Record why a supervisor stops this incarnation. Only the first stop
-    /// takes it: a later one finds the incarnation already stopping.
-    pub(crate) fn record_stop_origin(&self, origin: crate::supervisor::StopOrigin) {
-        let _ = self.stop_origin.set(origin);
-    }
-
-    pub(crate) fn stop_origin(&self) -> Option<&crate::supervisor::StopOrigin> {
-        self.stop_origin.get()
-    }
-
     pub(crate) fn cancel_construction(&self, reason: i32) -> bool {
         let construction = self.construction.lock();
         if let Some(wake) = construction.as_ref() {
@@ -98,14 +88,8 @@ impl NativeActor {
             .is_some_and(|wake| !wake.is_requested())
     }
 
-    pub(crate) fn crash_action(&self) -> Option<i32> {
-        self.crash
-            .filter(|_| self.completion.phase.load(Ordering::Acquire) >= 2)
-            .map(|_| self.crash_action.load(Ordering::Relaxed))
-    }
-
     pub(crate) fn defer_terminal_notification(&self, notice: crate::actor::TerminalNotification) {
-        let previous = self.terminal_notice.lock().replace(notice);
+        let previous = self.terminal_notice.lock().replace(Box::new(notice));
         assert!(
             previous.is_none(),
             "native terminal notification already owned"
@@ -184,7 +168,7 @@ impl NativeActor {
             // Publish before the common breakpoint and before any losing
             // requester can obtain the retained snapshot.
             fault.raise();
-            *retained = Some(fault);
+            *retained = Some(Box::new(fault));
         }
         request
     }
@@ -193,7 +177,7 @@ impl NativeActor {
     /// this incarnation. Release the lock before capturing the turn's stack.
     pub(crate) fn cancellation_fault(&self, code: i32) -> crate::fault::HewFault {
         let retained = self.fault.lock().clone();
-        crate::fault::HewFault::cancellation(code, retained.as_ref())
+        crate::fault::HewFault::cancellation(code, retained.as_deref())
     }
 
     /// Retain the complete incarnation diagnostic for every close observer.
@@ -202,7 +186,7 @@ impl NativeActor {
         if let Some(primary) = retained.as_mut() {
             primary.append(fault);
         } else {
-            *retained = Some(fault);
+            *retained = Some(Box::new(fault));
         }
         let fault = retained.as_ref().expect("retained terminal fault");
         let code = super::report_checked_failure(fault);
@@ -256,7 +240,7 @@ impl NativeActor {
         let original = self.fault.lock().clone();
         let report = if let Some(mut original) = original {
             original.append(retained);
-            original
+            *original
         } else {
             retained
         };
@@ -297,22 +281,25 @@ pub struct NativeActorCompletion {
     code: AtomicI32,
     ready: ReadinessRegistrations,
     /// The fault a failed result reports when cleanup raised none of its own.
-    fault: InlineMutex<Option<crate::fault::HewFault>>,
-    close_fault: InlineMutex<Option<crate::fault::HewFault>>,
+    fault: InlineMutex<Option<Box<crate::fault::HewFault>>>,
+    close_fault: InlineMutex<Option<Box<crate::fault::HewFault>>>,
     /// How an actor incarnation ended, as its monitors heard it: set before
     /// they hear it, and before the allocation can retire.
     end: std::sync::OnceLock<crate::monitor::TerminalMonitorReason>,
     /// Why the end began ([`EndCause`]), escalated by later causes, or 0
     /// before one did.
     cause: AtomicU8,
-    /// The cause a requested end began with, kept when a later cause
-    /// escalates it, or 0 when no end was requested before a fault. The
-    /// role's ruling follows it (spec 5.10.3, rule 1).
-    request: AtomicU8,
     /// A stall left the incarnation behind (spec 5.10.1, `Left`): its cleanup
     /// waits on what cannot arrive, its waiters are released, and it is never
     /// freed.
     left: AtomicBool,
+    /// The role this incarnation fills, for one a supervisor started.
+    pub(crate) seat: std::sync::OnceLock<crate::supervisor::Seat>,
+    pub(crate) arrivals: crate::supervisor::Arrivals,
+    /// What the crash hook answered, kept past the allocation.
+    pub(crate) answer: std::sync::OnceLock<crate::supervision::Answer>,
+    /// The bound of a graceful stop under way.
+    bound: InlineMutex<Option<crate::supervisor::StopBound>>,
 }
 
 /// Why an incarnation's end began (spec 5.10.1). A requested end stores it
@@ -351,6 +338,14 @@ impl EndCause {
         }
     }
 
+    /// What a supervisor is told of an end asked for with this cause.
+    pub(crate) const fn request(self) -> crate::supervision::Request {
+        match self {
+            Self::Stop => crate::supervision::Request::Stop,
+            _ => crate::supervision::Request::Terminate,
+        }
+    }
+
     /// The end this cause settles as, before any fault.
     pub(crate) const fn end(self) -> crate::internal::types::ActorEndReason {
         match self {
@@ -365,9 +360,10 @@ impl EndCause {
 
 impl NativeActorCompletion {
     /// Record why the end begins. Only the first cause is kept, or a cut that
-    /// follows a stop, or a crash that follows any end. The first cause, when
-    /// it is a request, is kept as the request the ruling follows.
-    pub(crate) fn begin(&self, cause: EndCause) {
+    /// follows a stop, or a crash that follows any end. True when a request
+    /// began the end, which the role's ruling then follows (spec 5.10.3,
+    /// rule 1).
+    pub(crate) fn begin(&self, cause: EndCause) -> bool {
         let previous =
             self.cause
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -379,9 +375,33 @@ impl NativeActorCompletion {
                         Some(_) => None,
                     }
                 });
-        if previous == Ok(0) && cause != EndCause::Crash {
-            self.request.store(cause as u8, Ordering::Release);
+        previous == Ok(0) && cause != EndCause::Crash
+    }
+
+    /// Cut the graceful stop under way at the runtime-clock instant `at_ns`.
+    /// The earliest bound asked for stands.
+    pub(crate) fn bound_stop(&self, actor: live_actors::ActorIncarnation, at_ns: u64) {
+        if self.is_settled() {
+            return;
         }
+        // Armed and disarmed outside the lock: a bound that has passed fires
+        // at once.
+        let mut bound = Some(crate::supervisor::StopBound::arm(actor, at_ns));
+        {
+            let mut held = self.bound.lock();
+            if held.as_ref().is_none_or(|held| held.at_ns() > at_ns) {
+                std::mem::swap(&mut *held, &mut bound);
+            }
+        }
+        drop(bound);
+        if self.is_settled() {
+            self.unbound();
+        }
+    }
+
+    fn unbound(&self) {
+        let bound = self.bound.lock().take();
+        drop(bound);
     }
 
     /// Why the end began, as escalated since.
@@ -443,24 +463,24 @@ impl NativeActorCompletion {
         if let Some(primary) = retained.as_mut() {
             primary.append(fault);
         } else {
-            *retained = Some(fault);
+            *retained = Some(Box::new(fault));
         }
-        retained.as_ref().expect("retained close fault").clone()
+        (**retained.as_ref().expect("retained close fault")).clone()
     }
 
     pub(crate) fn close_fault_payload(&self) -> Option<(i32, String)> {
         self.close_fault
             .lock()
             .as_ref()
-            .map(crate::fault::HewFault::remote_payload)
+            .map(|fault| fault.remote_payload())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_remote(&self, close_fault: Option<(i32, String)>) {
         // A fault in the remote actor's cleanup reaches its monitors; a
         // caller waiting in `stopped` returns (spec 4.10).
-        *self.close_fault.lock() =
-            close_fault.map(|(code, message)| crate::fault::HewFault::from_remote(code, message));
+        *self.close_fault.lock() = close_fault
+            .map(|(code, message)| Box::new(crate::fault::HewFault::from_remote(code, message)));
         self.finish(0);
     }
 
@@ -478,6 +498,7 @@ impl NativeActorCompletion {
     pub(crate) fn finish(&self, code: i32) {
         self.code.store(code, Ordering::Relaxed);
         self.phase.store(2, Ordering::Release);
+        self.unbound();
         self.ready.finish();
         crate::program_end::idle_edge();
     }
@@ -565,7 +586,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         .close_fault
         .lock()
         .as_ref()
-        .map(crate::fault::HewFault::code);
+        .map(|fault| fault.code());
     // A crash was reported when it happened and already counts toward the
     // exit status (or its supervisor's ruling). A fault raised by terminal
     // cleanup, in a stop hook or a close, is reported to observers as the
@@ -622,15 +643,14 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
                 },
             )
         },
-        crate::actor::TerminalNotification::reason,
+        |notice| notice.reason(),
     );
     let _ = completion.end.set(ended);
     // Cleanup is complete, including the crash hook's decision, but close
     // observers stay pending until all terminal notifications are published.
     completion.phase.store(3, Ordering::Release);
     if let Some(notice) = notice {
-        // SAFETY: terminal ownership retains the supervisor across publication.
-        unsafe { notice.publish_terminal_notification(completion.close_fault_payload().as_ref()) };
+        notice.publish_terminal_notification(completion.close_fault_payload().as_ref());
     } else if state == HewActorState::Stopped as i32 {
         // Links hear only a crash, whether they were made before or after it
         // (spec 5.10.3); a clean end retires them.
@@ -640,38 +660,24 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
             ended,
             completion.close_fault_payload().as_ref(),
         );
-        // Pairs with a concurrent adoption: past the terminal state, an
-        // adopter that did not refuse this actor has its edge visible here.
-        std::sync::atomic::fence(Ordering::SeqCst);
-        if !actor.supervisor.is_null() {
-            if let Ok(child_index) = u32::try_from(actor.supervisor_child_index) {
-                // SAFETY: the supervisor remains the child's parent through
-                // terminal publication, and the zero record is a clean end.
-                unsafe {
-                    crate::supervisor::notify_child_actor_end_event(
-                        actor.supervisor.cast(),
-                        child_index,
-                        actor_id,
-                        state,
-                        ended.end,
-                        ended.code,
-                        0,
-                    );
-                }
-            }
-        }
     }
-    // Observers hold the completion, not the allocation: an unsupervised
-    // actor is freed once its last reference is released. Its liveness ends
-    // before `stopped` can return, so no observer then reaches it.
-    // SAFETY: terminal cleanup is complete and the caller retains the actor.
-    unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
+    // The actor leaves its role before it can be freed.
     #[cfg(test)]
     crate::supervisor::order_hooks::hit(
         crate::supervisor::order_hooks::Point::ActorEnd,
         usize::try_from(actor_id).unwrap_or(usize::MAX),
     );
+    // SAFETY: the completion has yet to finish.
+    let orders = unsafe { crate::supervisor::actor_ended(&completion, ended) };
+    // Observers hold the completion, not the allocation: an unsupervised
+    // actor is freed once its last reference is released. Its liveness ends
+    // before `stopped` can return, so no observer then reaches it.
+    // SAFETY: terminal cleanup is complete and the caller retains the actor.
+    unsafe { crate::actor::retire_terminal_runtime_actor(actor) };
     completion.finish(result);
+    if let Some(orders) = orders {
+        orders.carry_out();
+    }
 }
 
 /// Request cooperative stop through a stable actor identity.
@@ -695,12 +701,12 @@ fn request_end_through(token: local_handles::HewLocalPidId, cause: EndCause) {
     if let Some((owner, slot)) =
         local_handles::current_actor_role_owner_slot(token).filter(|(_, slot)| !slot.nested)
     {
-        crate::supervisor::role_request(owner, slot, cause);
+        crate::supervisor::role_request(owner, slot, cause.request());
         return;
     }
     if let Some(pin) = live_actors::pin_actor(token) {
         // SAFETY: the pin keeps the actor live while its end begins.
-        unsafe { crate::supervisor::request_end(pin.as_ptr(), cause) };
+        unsafe { crate::actor::begin_end(pin.as_ptr(), cause) };
         return;
     }
     // An imported actor's lifetime belongs to its issuer: ending it here
@@ -715,9 +721,9 @@ pub struct HewNativeActorWait {
     pub(crate) target: live_actors::ActorIncarnation,
     /// The end of a retired set member whose slot has since been reused.
     retired: Option<crate::monitor::TerminalMonitorReason>,
-    /// For `stopped(role)`: the role's book and slot, read again after every
+    /// For `stopped(role)`: the role's owner and slot, read again after every
     /// write while a request is held for the incarnation that returns.
-    role: Option<(Arc<crate::supervisor::RoleBook>, crate::supervisor::Slot)>,
+    role: Option<(local_handles::HewLocalPidId, crate::supervisor::Slot)>,
     waker: Arc<OwnedWaker>,
 }
 
@@ -779,7 +785,7 @@ pub(crate) unsafe fn role_wait(
     if view.held {
         // SAFETY: `wait_from_target` returns a fresh, uniquely owned wait.
         unsafe {
-            (*wait).role = Some((view.book, slot));
+            (*wait).role = Some((owner, slot));
         }
     }
     wait
@@ -871,23 +877,17 @@ pub unsafe extern "C" fn hew_actor_wait_poll(wait: *const HewNativeActorWait) ->
     let wait = unsafe { &mut *wait.cast_mut() };
     // SAFETY: the unique wait owner serializes polls of its setup operation.
     unsafe { wait.imported.poll() };
-    if let Some((book, slot)) = &wait.role {
-        // A wake is spent once raised: register again before reading, so the
-        // write that clears the hold is not missed.
-        book.register(&wait.waker);
-        let (held, latest) = book
-            .read(|roles| {
-                roles
-                    .get(*slot)
-                    .map(|state| (state.is_held(), state.latest().cloned()))
-            })
-            .unwrap_or_else(|| {
-                wait.retired = slot.retired_end();
-                (false, None)
-            });
-        if held {
+    if let Some((owner, slot)) = wait.role {
+        // The view registers before it reads, so the change that ends the
+        // hold is not missed.
+        let view = crate::supervisor::role_view(owner, slot, Some(&wait.waker));
+        if view.as_ref().is_some_and(|view| view.held) {
             return 0;
         }
+        if view.is_none() {
+            wait.retired = slot.retired_end();
+        }
+        let latest = view.and_then(|view| view.latest);
         let changed = match (&wait.completion, &latest) {
             (Some(current), Some(latest)) => !Arc::ptr_eq(current, &latest.completion),
             (None, Some(_)) => true,
@@ -1340,7 +1340,11 @@ mod tests {
         }
 
         crate::exit_status::reset_process_exit_status();
-        let crash_record = crate::exit_status::open_supervised_fault();
+        let crash_record =
+            crate::exit_status::open_supervised_fault(crate::exit_status::RoleLabel {
+                path: String::from("App/child"),
+                background: false,
+            });
         let mut actor = crate::test_actor::stub_actor();
         let native = NativeActor::default();
         let completion = native.completion.clone();
@@ -1392,7 +1396,8 @@ mod tests {
     )]
     fn parent_closed_waits_for_a_concurrent_nested_cleanup_owner() {
         use crate::supervisor::{
-            hew_local_pid_supervisor_stop, native_spawn_for_test, HewNativeChildSpec,
+            hew_supervisor_stop_native, native_spawn_for_test, native_spawn_in_for_test,
+            HewNativeChildSpec,
         };
         use std::ffi::c_void;
 
@@ -1401,7 +1406,8 @@ mod tests {
             release: Arc<std::sync::Barrier>,
         }
         struct ParentConfig {
-            child: local_handles::HewLocalPidId,
+            child_config: *mut ChildConfig,
+            child: Arc<std::sync::Mutex<Option<local_handles::HewLocalPidId>>>,
             drops: Arc<AtomicUsize>,
         }
         unsafe extern "C" fn drop_child(config: *mut c_void) {
@@ -1415,20 +1421,33 @@ mod tests {
             let config = unsafe { config.cast::<ParentConfig>().read() };
             config.drops.fetch_add(1, Ordering::SeqCst);
         }
-        unsafe extern "C-unwind" fn adopt_child(
-            _owner: local_handles::HewLocalPidId,
+        unsafe extern "C-unwind" fn spawn_child(
+            owner: local_handles::HewLocalPidId,
             config: *const c_void,
             result: *mut crate::lifetime::local_handles::HewLocalPidId,
             _fault: *mut *mut crate::fault::HewFault,
             state: *mut crate::coro_state::HewCoroState,
         ) -> *mut c_void {
-            let token = {
-                // SAFETY: this initial-spawn adapter transfers the prepared child once.
-                unsafe { (*config.cast::<ParentConfig>()).child }
-            };
-            // SAFETY: the invocation owns its output and completion slots.
+            // SAFETY: this constructor runs once, hands the prepared config to
+            // the child, and owns its output and completion slots.
             unsafe {
+                let config = &*config.cast::<ParentConfig>();
+                let mut fault = std::ptr::null_mut();
+                let token = native_spawn_in_for_test(
+                    true,
+                    0,
+                    3,
+                    5,
+                    config.child_config.cast(),
+                    Some(drop_child),
+                    [].as_ptr(),
+                    0,
+                    &raw mut fault,
+                );
+                assert!(fault.is_null());
+                *config.child.lock().unwrap() = Some(token);
                 *result = token;
+                local_handles::hew_actor_handle_release(owner);
                 crate::coro_state::hew_coro_state_finish(state, 0);
             }
             std::ptr::null_mut()
@@ -1438,8 +1457,9 @@ mod tests {
         let entered = Arc::new(std::sync::Barrier::new(2));
         let release = Arc::new(std::sync::Barrier::new(2));
         let drops = Arc::new(AtomicUsize::new(0));
+        let child = Arc::new(std::sync::Mutex::new(None));
         // SAFETY: each config is initialized, then uniquely adopted by its supervisor.
-        let (child, parent) = unsafe {
+        let parent = unsafe {
             let child_config =
                 crate::mem::buf_try_alloc(std::mem::size_of::<ChildConfig>()).cast::<ChildConfig>();
             assert!(!child_config.is_null());
@@ -1448,28 +1468,18 @@ mod tests {
                 release: release.clone(),
             });
             let mut fault = std::ptr::null_mut();
-            let child = native_spawn_for_test(
-                0,
-                3,
-                5,
-                child_config.cast(),
-                Some(drop_child),
-                [].as_ptr(),
-                0,
-                &raw mut fault,
-            );
-            assert!(fault.is_null());
             let parent_config = crate::mem::buf_try_alloc(std::mem::size_of::<ParentConfig>())
                 .cast::<ParentConfig>();
             assert!(!parent_config.is_null());
             parent_config.write(ParentConfig {
-                child,
+                child_config,
+                child: child.clone(),
                 drops: drops.clone(),
             });
             let children = [HewNativeChildSpec {
                 restart_policy: 0,
                 role_kind: 1,
-                spawn: Some(adopt_child),
+                spawn: Some(spawn_child),
                 initial_count: 0,
                 unbounded: 0,
                 member_max: 0,
@@ -1491,27 +1501,20 @@ mod tests {
                 &raw mut fault,
             );
             assert!(fault.is_null());
-            (child, parent)
+            parent
         };
+        let child = child.lock().unwrap().expect("the parent built its child");
         let (_, wake) = crate::wake::blocking::Readiness::new();
-        let role = local_handles::current_supervisor_role_owner(
-            parent,
-            0,
-            local_handles::SupervisorRoleKind::Supervisor,
-        );
+        let role_owner = |kind| {
+            let owner = local_handles::hew_actor_handle_retain(parent);
+            local_handles::current_supervisor_role_owner(owner, 0, kind)
+        };
+        let role = role_owner(local_handles::SupervisorRoleKind::Supervisor);
         assert_eq!(
             role,
-            local_handles::current_supervisor_role_owner(
-                parent,
-                0,
-                local_handles::SupervisorRoleKind::Supervisor
-            )
+            role_owner(local_handles::SupervisorRoleKind::Supervisor)
         );
-        let actor_role = local_handles::current_supervisor_role_owner(
-            parent,
-            0,
-            local_handles::SupervisorRoleKind::Actor,
-        );
+        let actor_role = role_owner(local_handles::SupervisorRoleKind::Actor);
         assert_ne!(actor_role, role);
         assert_eq!(
             local_handles::hew_actor_handle_identical(actor_role, role),
@@ -1519,11 +1522,7 @@ mod tests {
         );
         assert_eq!(
             actor_role,
-            local_handles::current_supervisor_role_owner(
-                parent,
-                0,
-                local_handles::SupervisorRoleKind::Actor
-            )
+            role_owner(local_handles::SupervisorRoleKind::Actor)
         );
         assert!(local_handles::pin_current_supervisor(actor_role).is_none());
         assert!(crate::supervisor::current_actor_role_identity(role).is_none());
@@ -1543,8 +1542,8 @@ mod tests {
         assert!(local_handles::pin_current_supervisor(child).is_some());
         let (finished, completion) = std::sync::mpsc::channel();
         let parent_close = std::thread::spawn(move || {
-            let result = hew_local_pid_supervisor_stop(parent);
-            finished.send(result).expect("parent completion receiver");
+            hew_supervisor_stop_native(parent);
+            finished.send(()).expect("parent completion receiver");
         });
         // The stop request starts child cleanup; the hook holds it here until
         // both the early and late observers have checked their selected child.
@@ -1581,7 +1580,7 @@ mod tests {
         assert_eq!(early_drops, 0);
         assert_eq!(early_ready, 0);
         assert_eq!(early_child_ready, (0, 0));
-        assert_eq!(completion.recv().expect("parent result"), 0);
+        completion.recv().expect("parent result");
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         // SAFETY: the observer has one owner and the cleanup threads have finished.
         unsafe {

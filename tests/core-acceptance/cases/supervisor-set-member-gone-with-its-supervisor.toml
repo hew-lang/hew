@@ -1,0 +1,20 @@
+[[case]]
+id = "supervisor-set-member-gone-with-its-supervisor"
+intent = "A set member is gone as soon as its supervisor starts to end, and does not wait for the one that replaces it."
+source = "cases/supervisor-set-member-gone-with-its-supervisor.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+Ok(7)
+Err(Dead: the destination actor is gone and will not come back)
+crew: 1
+member 7 stops
+Stopped
+Err(Dead: the destination actor is gone and will not come back)
+crew: 0
+Stopped
+"""
+exit = 0

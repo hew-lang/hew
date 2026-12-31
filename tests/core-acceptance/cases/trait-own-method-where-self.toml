@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-own-method-where-self"
+intent = "A type's own method, or one an impl writes, fills a `dyn` slot whose trait method declares `where Self: Send` when the type is `Send`."
+source = "cases/trait-own-method-where-self.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "42\n8\n"
+exit = 0

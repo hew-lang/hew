@@ -348,7 +348,7 @@ fn calls_that_go_through_a_trait_or_a_value_are_not_denied() {
 }
 
 #[test]
-fn a_type_that_fits_a_trait_can_be_called_through_it() {
+fn an_own_method_that_an_impl_uses_can_be_called_through_the_trait() {
     let project = Project::new();
     project.write(
         "item.hew",
@@ -356,6 +356,7 @@ fn a_type_that_fits_a_trait_can_be_called_through_it() {
          pub trait Seek { fn read(self) -> i64; fn seek(self) -> i64; }\n\
          pub type Item { v: i64; }\n\
          impl Item { pub fn read(self) -> i64 { self.v } }\n\
+         impl Read for Item {}\n\
          pub fn both<T: Read>(t: T) -> i64 { t.read() }\n\
          pub fn other<T: Seek>(t: T) -> i64 { t.read() }\n",
     );

@@ -1324,16 +1324,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: suites
-          - part: manifest 1/4
-            manifest_shards: 0 1
-          - part: manifest 2/4
-            manifest_shards: 2 3
-          - part: manifest 3/4
-            manifest_shards: 4 5
-          - part: manifest 4/4
-            manifest_shards: 6 7
+        # Twelve programs run for as long as all the others together. A pull
+        # request leaves them to main unless it changes the VM.
+        part: ${{ fromJSON((needs.plan.outputs.full == 'true' || needs.plan.outputs.playground == 'true') && '["all but long programs", "long programs"]' || '["all but long programs"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_INCREMENTAL: "0"
@@ -1379,7 +1372,7 @@ jobs:
         env:
           HEW_WASM_MODULE: file://${{ github.workspace }}/hew-wasm/pkg/hew_wasm.js
           BROWSER_PACKAGE_RESULT: ${{ steps.browser_compiler.outcome }}
-          MANIFEST_SHARDS: ${{ matrix.manifest_shards }}
+          PART: ${{ matrix.part }}
         run: |
           if [[ "$BROWSER_PACKAGE_RESULT" != success ]]; then
             echo "::error::Sandbox parity requires the browser compiler artifact."
@@ -1387,13 +1380,10 @@ jobs:
           fi
           parity=(make -k -o hew-native -o wasm-runtime sandbox-parity
             HOST_BUILD_ARGS="--config .github/ci-compiler.toml")
-          if [[ -n "$MANIFEST_SHARDS" ]]; then
-            read -ra shards <<< "$MANIFEST_SHARDS"
-            "${parity[@]}" SANDBOX_PARITY_ARGS="--test sandbox_parity -- --exact$(printf ' vm_manifest_shard_%s' "${shards[@]}")"
+          if [[ "$PART" == "long programs" ]]; then
+            "${parity[@]}" SANDBOX_PARITY_ARGS="--test sandbox_parity -- vm_long_shard_"
             exit
           fi
-          # The playground job runs --lib and PLAYGROUND_CHECK_TESTS. This part
-          # runs every other test but the shards named by the manifest parts,
-          # so a shard added to the harness alone still runs here.
+          # The playground job runs --lib and PLAYGROUND_CHECK_TESTS.
           "${parity[@]}" sandbox-vm-test SANDBOX_PARITY_SKIP_PLAYGROUND=1 \
-            SANDBOX_PARITY_FILTER="-- --exact$(printf ' --skip vm_manifest_shard_%s' {0..7})"
+            SANDBOX_PARITY_FILTER="-- --skip vm_long_shard_"

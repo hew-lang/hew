@@ -23,9 +23,7 @@ impl From<CodegenError> for EmissionError {
         Self {
             message: error.to_string(),
             file: None,
-            span: error
-                .span()
-                .map(|(start, end)| (start as usize, end as usize)),
+            span: None,
         }
     }
 }

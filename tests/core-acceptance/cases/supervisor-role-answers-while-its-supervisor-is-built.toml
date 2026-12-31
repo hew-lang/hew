@@ -1,0 +1,21 @@
+[[case]]
+id = "supervisor-role-answers-while-its-supervisor-is-built"
+intent = "Calls and stopped read the same incarnation of a role while its supervisor is being rebuilt, and stopped answers at once with the last end."
+source = "cases/supervisor-role-answers-while-its-supervisor-is-built.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+leaf 1 stops
+Ok(2)
+Stopped
+Ok(2)
+Stopped
+leaf 2 stops
+Stopped
+Err(Dead: the destination actor is gone and will not come back)
+Stopped
+"""
+exit = 0

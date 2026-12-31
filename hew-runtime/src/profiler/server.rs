@@ -623,6 +623,12 @@ fn trace_subject(record: &crate::tracing::TraceEventRecord) -> Option<TraceSubje
             record.subject_spawn_serial,
             record.subject_dispatch_ptr,
         )
+        .map(|identity| ActorIdentity {
+            actor_type: identity
+                .actor_type
+                .or_else(|| record.subject_supervisor.as_deref().map(str::to_owned)),
+            ..identity
+        })
     } else {
         None
     };

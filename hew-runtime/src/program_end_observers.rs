@@ -2,6 +2,8 @@
 
 use super::queued_messages;
 use crate::actor_native::wait_graph::join;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::actor_native::wait_graph::TaskRoot;
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::util::MutexExt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +43,9 @@ pub(crate) struct Observers {
     pub(crate) joins: BTreeMap<u64, join::Join>,
     pub(crate) calls: BTreeMap<u64, std::sync::Arc<join::Pending>>,
     pub(crate) holds: BTreeMap<u64, (ActorIncarnation, Owner, bool)>,
+    /// Tasks that wait for a set to take in the member they started.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) starts: BTreeMap<u64, (Owner, TaskRoot)>,
     waits: BTreeMap<u64, (Owner, Notification)>,
 }
 
@@ -52,6 +57,8 @@ pub(crate) fn observers() -> MutexGuard<'static, Observers> {
         joins: BTreeMap::new(),
         calls: BTreeMap::new(),
         holds: BTreeMap::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        starts: BTreeMap::new(),
     });
     OBSERVERS.lock_or_recover()
 }
@@ -63,6 +70,7 @@ pub(super) fn reset() {
         observers.closed = false;
         observers.joins.clear();
         observers.holds.clear();
+        observers.starts.clear();
         (
             std::mem::take(&mut observers.calls),
             std::mem::take(&mut observers.waits),

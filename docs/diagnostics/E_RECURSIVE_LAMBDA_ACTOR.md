@@ -2,20 +2,19 @@
 
 A lambda actor refers to the variable that holds its own handle.
 
-A lambda actor (`actor |x: T| { ... }`) cannot call or capture its own handle:
-the actor's state would then own a reference to itself.
+A captured value becomes part of the actor's state. Capturing its own
+handle would make the actor own a reference to itself. A direct call to the
+same handle has a separate [compiler limit](E_LIMIT_LAMBDA_ACTOR_CALL.md).
 
 ## Example
 
-```hew,ignore
+```hew,compile_fail
 fn main() {
-    let countdown = actor |n: i64| {
+    let worker = actor |n: i64| {
+        let _handle = worker;
         println(n);
-        if n > 0 {
-            countdown(n - 1).expect("send");
-        }
     };
-    countdown(3).expect("send");
+    worker(3).expect("send");
 }
 ```
 

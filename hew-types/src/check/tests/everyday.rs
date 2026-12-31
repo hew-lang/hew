@@ -92,6 +92,41 @@ fn consumed_capture_has_no_move_advice() {
 }
 
 #[test]
+fn checker_owns_lowering_refusals() {
+    for (src, kind) in [
+        (
+            "fn get(xs: Vec<*const u8>) { let _ = xs[0]; }",
+            TypeErrorKind::VecElementLimit,
+        ),
+        (
+            "fn main() { let xs = [|x: i64| x + 1]; let _ = xs[0..1]; }",
+            TypeErrorKind::VecElementLimit,
+        ),
+        (
+            "impl<T> Option<T> { fn value(self) -> i64 { 0 } }",
+            TypeErrorKind::ImplReceiver,
+        ),
+        (
+            "fn main() { let inner = actor |y: i64| -> i64 { inner; y } ; }",
+            TypeErrorKind::RecursiveLambdaActor,
+        ),
+    ] {
+        let errors = check_source(src).errors;
+        assert_eq!(errors.len(), 1, "{src}: {errors:?}");
+        assert_eq!(errors[0].kind, kind, "{src}: {errors:?}");
+    }
+}
+
+#[test]
+fn unit_elements_can_be_read_from_a_vector() {
+    let errors = check_source(
+        "fn first(xs: Vec<()>) { xs[0] } fn some(xs: Vec<()>) -> Vec<()> { xs[0..1] }",
+    )
+    .errors;
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
 fn changed_field_and_trait_method_report_each_stale_name_once() {
     let source = "type Row { count: i64; }
         trait Cost { fn total(self) -> i64; }

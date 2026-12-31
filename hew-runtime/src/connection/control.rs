@@ -731,7 +731,7 @@ fn handle_link_req_frame(
     let status = if payload.reciprocate == 0 {
         // A reciprocal request is authorized by its existing observation below.
         // An absent actor cannot install that reciprocal target registration.
-        selected
+        let status = selected
             .and_then(|target| {
                 crate::hew_node::handle_inbound_link_req(
                     &payload,
@@ -741,7 +741,12 @@ fn handle_link_req_frame(
                     claim_token,
                 )
             })
-            .or(Some(SETUP_STATUS_TARGET_GONE))
+            .unwrap_or(SETUP_STATUS_TARGET_GONE);
+        Some(if status == SETUP_STATUS_ACCEPTED {
+            status
+        } else {
+            answer_ended_link(mgr, conn_id, claim_token, &payload).unwrap_or(status)
+        })
     } else if payload.reciprocate == 1 && payload.reciprocal_ref == 0 {
         crate::connection::claim_send(mgr_ref, conn_id, Some(claim_token))
             .ok_or(crate::internal::types::AskError::Unauthorized)
@@ -772,6 +777,29 @@ fn handle_link_req_frame(
             },
         );
     }
+}
+
+/// The peer registers its end of a link again after a dropped connection, and
+/// this end ended or was unlinked meanwhile: report that end.
+fn answer_ended_link(
+    mgr: *mut HewConnMgr,
+    conn_id: c_int,
+    claim_token: u64,
+    payload: &crate::envelope::LinkReqPayload,
+) -> Option<u8> {
+    let end = crate::runtime::rt_current_opt()?
+        .monitors
+        .ended_link(payload)?;
+    crate::hew_node::monitor_link::send_terminal_setup_notice(
+        mgr,
+        conn_id,
+        claim_token,
+        payload.ref_id,
+        payload.target,
+        end,
+        true,
+    );
+    Some(SETUP_STATUS_ACCEPTED)
 }
 
 /// Handle an inbound `CTRL_UNLINK`: a remote node retracted a prior

@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-own-method-generic-receiver"
+intent = "A method of a generic type, whose type parameters are the impl's and not the method's, fills a trait slot through a bound and `dyn`."
+source = "cases/trait-own-method-generic-receiver.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "7\n8\n9\n"
+exit = 0

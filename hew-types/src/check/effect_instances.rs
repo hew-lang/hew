@@ -578,8 +578,8 @@ impl Checker {
     }
 
     /// Whether a call of the trait method `slot` may run `declaration`: an
-    /// impl of that method, or a method of the same name that a type without
-    /// an impl meets the trait with. The receiver's type decides which.
+    /// impl of that method, or a type's own method that an impl takes for it.
+    /// The receiver's type decides which.
     fn may_fill_trait_slot(
         &self,
         declaration: crate::DefId,
@@ -590,7 +590,7 @@ impl Checker {
             .and_then(|sig| sig.impl_method.as_ref())
             .is_some_and(|implementation| {
                 implementation.trait_method == Some((declaring_trait, method))
-                    || self.defs.name(method).as_str() == implementation.name
+                    || self.own_method_slots.contains(&(declaration, method))
             })
     }
 

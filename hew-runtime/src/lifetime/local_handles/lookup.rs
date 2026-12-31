@@ -2,9 +2,25 @@
 //! to the publication. The mailbox keeps that authority until dispatch.
 
 use super::{
-    allocate, current_handles, hew_actor_handle_retain, Arc, AtomicBool, HewLocalPidId, Ordering,
-    PoisonSafe,
+    allocate, current_handles, hew_actor_handle_retain, Arc, HewLocalPidId, Ordering, PoisonSafe,
 };
+use std::sync::atomic::AtomicU8;
+
+/// Whether a publication still admits calls, and who ended it if not.
+#[derive(Debug)]
+struct Standing(AtomicU8);
+
+const LIVE: u8 = 0;
+/// Its owner closed it.
+const CLOSED: u8 = 1;
+/// The published actor ended while it was live.
+const ENDED: u8 = 2;
+
+impl Standing {
+    fn get(&self) -> u8 {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 /// Re-publishing a lookup cannot bypass its issuer. Related publications
 /// serialize just the dispatch CAS with revocation. Each has its own flag,
@@ -12,20 +28,20 @@ use super::{
 #[derive(Clone, Debug)]
 pub(crate) struct PublicationAuthority {
     dispatch: Arc<PoisonSafe<()>>,
-    revoked: Arc<[Arc<AtomicBool>]>,
+    standing: Arc<[Arc<Standing>]>,
     messages: Option<Arc<[u32]>>,
 }
 
 impl PublicationAuthority {
     pub(crate) fn new(target: HewLocalPidId) -> Self {
-        let (dispatch, mut revoked, messages) = lookup_authority(target).map_or_else(
+        let (dispatch, mut standing, messages) = lookup_authority(target).map_or_else(
             || (Arc::new(PoisonSafe::new(())), Vec::new(), None),
-            |parent| (parent.dispatch, parent.revoked.to_vec(), parent.messages),
+            |parent| (parent.dispatch, parent.standing.to_vec(), parent.messages),
         );
-        revoked.push(Arc::new(AtomicBool::new(false)));
+        standing.push(Arc::new(Standing(AtomicU8::new(LIVE))));
         Self {
             dispatch,
-            revoked: revoked.into(),
+            standing: standing.into(),
             messages,
         }
     }
@@ -44,20 +60,45 @@ impl PublicationAuthority {
     }
 
     pub(crate) fn is_live(&self) -> bool {
-        !self.revoked.iter().any(|flag| flag.load(Ordering::Acquire))
+        self.standing.iter().all(|standing| standing.get() == LIVE)
     }
 
     pub(crate) fn revoke(&self) {
+        self.leave(CLOSED);
+    }
+
+    /// Revoke because the published actor ended.
+    pub(crate) fn end(&self) {
+        self.leave(ENDED);
+    }
+
+    /// Whether the actor's own end revoked this, and no owner had closed it.
+    pub(crate) fn ended(&self) -> bool {
+        !self.is_live()
+            && self
+                .standing
+                .iter()
+                .all(|standing| standing.get() != CLOSED)
+    }
+
+    /// The first reason stays.
+    fn leave(&self, reason: u8) {
         self.dispatch.access(|()| {
-            self.revoked
-                .last()
-                .expect("publication has a flag")
-                .store(true, Ordering::Release);
+            let own = self.standing.last().expect("publication has a standing");
+            let _ = own
+                .0
+                .compare_exchange(LIVE, reason, Ordering::AcqRel, Ordering::Acquire);
         });
     }
 
     pub(crate) fn claim<T>(&self, claim: impl FnOnce() -> T) -> Option<T> {
         self.dispatch.access(|()| self.is_live().then(claim))
+    }
+
+    /// Claim to observe the published actor, which its own end does not refuse.
+    pub(crate) fn claim_end<T>(&self, claim: impl FnOnce() -> T) -> Option<T> {
+        self.dispatch
+            .access(|()| (self.is_live() || self.ended()).then(claim))
     }
 }
 

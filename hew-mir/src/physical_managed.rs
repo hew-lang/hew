@@ -122,7 +122,7 @@ impl FunctionLowerer<'_> {
                     .get(literal)
                     .ok_or_else(|| PhysicalError::new("managed bytes literal is absent"))?;
                 let length = u32::try_from(literal.len())
-                    .map_err(|_| PhysicalError::new("bytes literal exceeds its native length"))?;
+                    .map_err(|_| PhysicalError::limit("bytes literal exceeds its native length"))?;
                 (*dest, Some(0), Some(length), Vec::new(), false)
             }
             PhysicalOp::ClosureMake { dest, fields, .. } => {

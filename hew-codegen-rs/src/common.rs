@@ -1,10 +1,7 @@
 #[derive(Debug)]
 pub enum CodegenError {
     Llvm(String),
-    Unsupported(&'static str),
     FailClosed(String),
-    FailClosedAt { msg: String, span: (u32, u32) },
-    UnsupportedAt { msg: &'static str, span: (u32, u32) },
     LlvmVerify(String),
     TargetSetup { triple: String, reason: String },
     Link(String),
@@ -21,24 +18,12 @@ impl CodegenError {
             reason.to_string().trim_matches('"')
         )))
     }
-
-    /// Source byte range, when the emitter can attribute the failure.
-    #[must_use]
-    pub fn span(&self) -> Option<(u32, u32)> {
-        match self {
-            Self::FailClosedAt { span, .. } | Self::UnsupportedAt { span, .. } => Some(*span),
-            _ => None,
-        }
-    }
 }
 impl std::fmt::Display for CodegenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Llvm(message) => write!(f, "llvm: {message}"),
-            Self::Unsupported(message) | Self::UnsupportedAt { msg: message, .. } => {
-                write!(f, "unsupported construct: {message}")
-            }
-            Self::FailClosed(message) | Self::FailClosedAt { msg: message, .. } => {
+            Self::FailClosed(message) => {
                 write!(f, "fail-closed: {message}")
             }
             Self::LlvmVerify(message) => write!(f, "llvm verify rejected module: {message}"),

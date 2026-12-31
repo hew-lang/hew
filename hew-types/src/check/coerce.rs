@@ -252,10 +252,8 @@ impl Checker {
     /// explicit `impl Trait for Actor` block: the actor declares
     /// `receive fn on_data(bytes)` / `receive fn on_close()` and the runtime
     /// delivers reactor events to those handlers as mailbox messages. There is
-    /// no method-receiver, no vtable, and no `impl` — so neither
-    /// `type_implements_trait` (keyed on `trait_impls_set`) nor
-    /// `type_structurally_satisfies` (keyed on receiver-method `fn_sigs`)
-    /// recognizes the relationship. This predicate closes that gap, which is
+    /// no method-receiver, no vtable, and no `impl` — so
+    /// `type_implements_trait` does not recognize the relationship. This predicate closes that gap, which is
     /// exactly why the pre-existing `WebSocketHandler` attach pattern had no
     /// working caller.
     ///
@@ -272,8 +270,7 @@ impl Checker {
         let Some(trait_info) = self.trait_info(trait_id).cloned() else {
             return false;
         };
-        // A trait with no methods is never "satisfied" implicitly (mirrors the
-        // conservative empty-method rule in `type_structurally_satisfies`).
+        // A trait with no methods is never "satisfied" implicitly.
         if trait_info.methods.is_empty() {
             return false;
         }
@@ -525,6 +522,18 @@ impl Checker {
         true
     }
 
+    /// Offer the impls that would let `actual` become the trait object, on the
+    /// mismatch just reported.
+    fn offer_missing_impls(&mut self, expected: &Ty, actual: &Ty) {
+        let Some((actual, unmet)) = self.unmet_object_bound(expected, actual) else {
+            return;
+        };
+        let fix = self.impl_fix(&actual, &unmet);
+        if let Some(error) = self.errors.last_mut() {
+            error.fixes.extend(fix);
+        }
+    }
+
     /// Two closure literals never share a type; a binding that holds either
     /// needs the written callable type.
     fn report_type_mismatch(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
@@ -602,6 +611,7 @@ impl Checker {
                 Vec::new(),
                 help.into_iter().collect(),
             );
+            self.offer_missing_impls(expected, actual);
             let repeatable = self
                 .subst
                 .resolve(expected)
@@ -713,8 +723,8 @@ impl Checker {
         })
     }
 
-    /// Say which trait of a `dyn` target the value does not satisfy, and why.
-    fn unmet_object_bound_help(&mut self, expected: &Ty, actual: &Ty) -> Option<String> {
+    /// Which trait of a `dyn` target the value does not satisfy.
+    fn unmet_object_bound(&mut self, expected: &Ty, actual: &Ty) -> Option<(Ty, TraitRef)> {
         let Ty::TraitObject { traits } = self.subst.resolve(expected) else {
             return None;
         };
@@ -723,6 +733,12 @@ impl Checker {
             .iter()
             .filter_map(TraitRef::from_object_bound)
             .find(|bound| !self.type_satisfies_bound(&actual, bound))?;
+        Some((actual, unmet))
+    }
+
+    /// Say why the value does not satisfy a `dyn` target.
+    fn unmet_object_bound_help(&mut self, expected: &Ty, actual: &Ty) -> Option<String> {
+        let (actual, unmet) = self.unmet_object_bound(expected, actual)?;
         let lines = self.diagnose_bound_failure_suggestions(&actual, &unmet);
         (!lines.is_empty()).then(|| lines.join("; "))
     }
@@ -950,8 +966,8 @@ impl Checker {
                 //    gating on `type_implements_trait` would admit a
                 //    coercion that later fails closed with a late
                 //    `E_CODEGEN`. Reject it here with an honest type error.
-                //  - Ordinary (receiver-method) trait: an explicit or
-                //    structural impl is the satisfaction authority.
+                //  - Ordinary (receiver-method) trait: an impl is the
+                //    satisfaction authority.
                 if let Some(trait_id) = trait_id {
                     let satisfied = if self.trait_is_handler_style(trait_id) {
                         self.actor_satisfies_handler_trait(concrete_name, trait_id)
@@ -1052,9 +1068,7 @@ impl Checker {
     /// Validate one trait bound used in `dyn` position against the concrete
     /// type being erased.
     ///
-    /// Returns how the concrete type satisfies the bound: `Some(true)` for a
-    /// structural match, `Some(false)` for a nominal `impl Trait for T` or a
-    /// primitive impl. Returns `None` when the trait is not registered, its
+    /// Returns `None` when the trait is not registered, its
     /// associated types are unbound, the concrete type does not implement it,
     /// or a trait in its closure is not object-safe; the object-safety and
     /// projection checks report their own diagnostics.
@@ -1063,7 +1077,7 @@ impl Checker {
         bound: &crate::ty::TraitObjectBound,
         concrete_type: &Ty,
         span: &Span,
-    ) -> Option<bool> {
+    ) -> Option<()> {
         // Resolve the trait declaration; an unregistered trait can never be
         // object-safe (and the caller's type-implements check would already
         // have rejected it).
@@ -1088,7 +1102,7 @@ impl Checker {
                     crate::traits::MarkerTrait::of_predicate(predicate),
                 )
             };
-            return satisfied.then_some(false);
+            return satisfied.then_some(());
         }
         let trait_info = self.trait_info(trait_id).cloned()?;
         if !Self::dyn_assoc_bindings_complete(&trait_info, bound) {
@@ -1119,16 +1133,11 @@ impl Checker {
             }
         }
 
-        // Prefer the nominal impl registries; fall back to the structural
-        // match path so a bare `impl T { fn ... }` that structurally
-        // satisfies a trait also fills the table.
         let predicate = TraitRef::from_object_bound(bound)?;
         let nominal_impl = self.prove_at_instances(span, |checker| {
             checker.type_implements_trait_ref(concrete_type, &predicate)
         });
-        let structural_ok =
-            !nominal_impl && self.type_structurally_satisfies_bound(concrete_type, &predicate);
-        if !nominal_impl && !structural_ok {
+        if !nominal_impl {
             return None;
         }
         if !self.validate_dyn_assoc_binding_projections(
@@ -1139,7 +1148,7 @@ impl Checker {
         ) {
             return None;
         }
-        Some(structural_ok)
+        Some(())
     }
 
     /// Validate and record a `T → dyn Trait` coercion at `span`.  Walks every
@@ -1208,8 +1217,7 @@ impl Checker {
         {
             return None;
         }
-        // How the concrete type satisfies each bound. Bail if any bound is
-        // unsatisfied or not object-safe.
+        // Bail if any bound is unsatisfied or not object-safe.
         for bound in traits {
             self.validate_dyn_trait_bound(bound, concrete_type, span)?;
         }

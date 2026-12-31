@@ -59,7 +59,7 @@ pub enum Command {
     Live(crate::reload::LiveArgs),
     /// Debug a program, attach to a process or symbolize addresses.
     Debug(DebugArgs),
-    /// Parse and typecheck only.
+    /// Check syntax, types, ownership and effects without building an executable.
     Check(CheckArgs),
     /// Apply the compiler's machine-checked fixes to the selected sources.
     Fix(FixArgs),

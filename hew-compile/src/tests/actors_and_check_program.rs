@@ -1090,3 +1090,54 @@ fn note_on_a_root_call_routes_to_the_root_file_from_an_imported_error() {
         refused.note_sources
     );
 }
+
+#[test]
+fn public_checkers_refuse_consuming_a_borrowed_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r"#[resource]
+        type Conn { id: i64; }
+        impl Conn { fn close(consume self) { println(self.id); } }
+        fn finish(consume c: Conn) { println(c.id); }
+        fn inspect(c: Conn) { finish(c); }
+        fn main() { inspect(Conn { id: 1 }); }";
+    let path = dir.path().join("main.hew");
+    fs::write(&path, source).unwrap();
+    let input = path.to_str().unwrap();
+    let options = FrontendOptions::default();
+    let program = parse_source(source, input).unwrap();
+    for result in [
+        check_file(input, &options),
+        check_program(program, source, input, &options),
+    ] {
+        let failure = result.expect_err("the borrowed resource cannot be transferred");
+        let error = failure
+            .diagnostics
+            .iter()
+            .find(|d| d.code() == "E_OWN_CONSUME_BORROWED")
+            .expect("ownership refusal");
+        let FrontendDiagnosticKind::Message(message) = &error.kind else {
+            panic!("ownership check should have a source message")
+        };
+        assert_eq!(message.source.as_deref(), Some(source));
+        assert_eq!(&source[error.span().unwrap()], "c");
+    }
+}
+
+#[test]
+fn check_refuses_an_enum_that_exhausts_the_tag_space() {
+    use std::fmt::Write as _;
+
+    let mut source = String::from("pub enum Tags {\n");
+    for index in 0..=hew_mir::physical::MAX_VARIANT_CASES {
+        writeln!(source, "T{index};").unwrap();
+    }
+    source.push_str("}\npub fn first() -> Tags { Tags.T0 }\n");
+    let dir = tempfile::tempdir().unwrap();
+    let input = write_source(dir.path(), "tags.hew", &source);
+    let failure = check_file(&input, &FrontendOptions::default()).unwrap_err();
+    assert!(failure
+        .diagnostics
+        .iter()
+        .any(|error| error.code() == "E_LIMIT_LAYOUT"
+            && error.channel() == hew_types::error::DiagChannel::Limitation));
+}

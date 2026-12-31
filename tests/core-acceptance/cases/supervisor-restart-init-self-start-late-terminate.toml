@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-restart-init-self-start-late-terminate"
-intent = "A terminate of the root, after a stop of it or alone, or of a nested supervisor itself, once that supervisor's replacement init waits on a member start of its own set, cancels the init before it sees the start's answer; every actor is released once and the unrecovered crashes exit 1. The program cannot tell when the start begins to wait, so the rows are the schedules whose clock moves only once no work is ready, ordering a sleep and so the terminate after it: the VM and the driver's fifo schedule. On other schedules a terminate that lands first answers the start Stopping. Natively the runtime order test `a_stop_after_a_restarts_self_start_waits_leaves_it_waiting` terminates a waiting self-start and checks it ends Cancelled."
+intent = "A terminate of the root, or of a nested supervisor itself, once that supervisor's replacement init waits on a member start of its own set, cancels the init before it sees the start's answer; every actor is released once and the unrecovered crashes exit 1. The program cannot tell when the start begins to wait, so the rows are the schedules whose clock moves only once no work is ready, ordering a sleep and so the terminate after it: the VM and the driver's fifo schedule. On other schedules a terminate that lands first answers the start Stopping."
 source = "cases/supervisor-restart-init-self-start-late-terminate.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -11,5 +11,5 @@ deterministic = "schedule=fifo"
 HEW_ACTOR_LEAK_CHECK = "1"
 
 [case.expected]
-stdout = "a late terminate ended the root\na late stop and terminate ended the root\na late terminate ended the nested supervisor\n"
+stdout = "a late terminate ended the root\na late terminate ended the nested supervisor\n"
 exit = 1

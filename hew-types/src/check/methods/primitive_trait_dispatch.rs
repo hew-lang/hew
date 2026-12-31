@@ -53,18 +53,6 @@ impl Checker {
         Some(instantiate_stdlib_method_sig(sig, impl_params, type_args))
     }
 
-    /// The inherent `impl T { fn method(…) }` declaration identity, which is
-    /// what a direct `T.method(…)` call targets.  A trait slot filled by
-    /// structural satisfaction names this same declaration.
-    pub(in crate::check) fn inherent_impl_method_declaration(
-        &self,
-        receiver_ty: &Ty,
-        method: &str,
-    ) -> Option<crate::DefId> {
-        let key = self.named_source_method_dispatch_key(receiver_ty, method)?;
-        self.impl_method_declaration_ids.get(&key).copied()
-    }
-
     /// The selected impl supplies the concrete signature. A trait slot written
     /// with `Self` additionally relates that position to an open receiver, so
     /// a required argument or result width participates in inference.

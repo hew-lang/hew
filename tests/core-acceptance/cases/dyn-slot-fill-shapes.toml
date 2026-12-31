@@ -1,6 +1,6 @@
 [[case]]
 id = "dyn-slot-fill-shapes"
-intent = "Nominal, default, generic and structural implementations fill checked trait-object slots. Mutable plain and resource receivers return their updated state through erased dispatch on success and faults before or after mutation, and the resource closes exactly once."
+intent = "Written, default, generic and empty implementations fill checked trait-object slots. Mutable plain and resource receivers return their updated state through erased dispatch on success and faults before or after mutation, and the resource closes exactly once."
 source = "cases/dyn-slot-fill-shapes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

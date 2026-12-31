@@ -1,0 +1,12 @@
+[[case]]
+id = "dyn-undeclared-defaults-reject"
+intent = "A trait whose methods all carry defaults still needs an impl."
+source = "cases/dyn-undeclared-defaults-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_MISMATCH"
+line = 5
+column = 23

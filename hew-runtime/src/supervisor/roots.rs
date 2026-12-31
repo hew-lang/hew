@@ -44,38 +44,39 @@ pub(crate) fn has_pending_guest_transition() -> bool {
 fn guest_supervisor_work(backoffs: bool) -> bool {
     use crate::util::MutexExt;
 
-    unsafe fn pending(supervisor: *mut HewSupervisor, backoffs: bool) -> bool {
+    unsafe fn pending(supervisor: *mut HewSupervisor) -> bool {
         // SAFETY: the caller retains the roots lock or a live child pin.
         // The guest runs no user code during this tree observation.
         let Some(supervisor) = (unsafe { supervisor.as_ref() }) else {
             return false;
         };
-        if backoffs && supervisor.restart_timers.has_armed() {
+        if supervisor.builder.is_busy() {
             return true;
         }
         let roster = supervisor.roster.lock_or_recover();
-        roster.pending_group_restart.is_some()
-            || !roster.construction_events.is_empty()
-            || roster
-                .retiring_children
-                .iter()
-                .any(|child| !child.is_finished())
-            || roster.child_supervisor_tokens.iter().any(|&token| {
+        roster
+            .retiring_children
+            .iter()
+            .any(|child| !child.is_finished())
+            || roster.nested.iter().any(|nested| {
                 // A nested stop can free the child before the parent handles
                 // its notification. Only a pin proves the incarnation live.
-                crate::lifetime::local_handles::pin_current_supervisor(token).is_some_and(|pin| {
-                    // SAFETY: the pin spans the recursive observation.
-                    unsafe { pending(pin.supervisor(), backoffs) }
-                })
+                crate::lifetime::local_handles::pin_current_supervisor(nested.token).is_some_and(
+                    |pin| {
+                        // SAFETY: the pin spans the recursive observation.
+                        unsafe { pending(pin.supervisor()) }
+                    },
+                )
             })
     }
 
-    with_supervisor_roots(|roots| {
-        roots.iter().any(|root| {
-            // SAFETY: the roots lock retains the registered supervisor.
-            unsafe { pending(root.0, backoffs) }
+    super::tree::is_restarting(backoffs)
+        || with_supervisor_roots(|roots| {
+            roots.iter().any(|root| {
+                // SAFETY: the roots lock retains the registered supervisor.
+                unsafe { pending(root.0) }
+            })
         })
-    })
 }
 
 /// Register a top-level supervisor for ordered shutdown.

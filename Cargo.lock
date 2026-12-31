@@ -1930,6 +1930,7 @@ name = "hew-lexer"
 version = "0.15.0-rc1"
 dependencies = [
  "logos",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -2224,6 +2225,7 @@ name = "hew-testutil"
 version = "0.15.0-rc1"
 dependencies = [
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
 ]

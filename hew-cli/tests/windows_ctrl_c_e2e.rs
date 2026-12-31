@@ -35,12 +35,8 @@ fn press_ctrl_c(pid: u32) {
 }
 
 fn ctrl_c_ends(work: &str, after: &[&str]) {
-    require_codegen();
-    let directory = tempdir();
-    let source = directory.path().join("p.hew");
-    std::fs::write(
-        &source,
-        format!(
+    ctrl_c_ends_program(
+        &format!(
             r#"import std.os;
 
 actor Saver {{
@@ -63,8 +59,15 @@ fn main() {{
 }}
 "#
         ),
-    )
-    .unwrap();
+        after,
+    );
+}
+
+fn ctrl_c_ends_program(program: &str, after: &[&str]) {
+    require_codegen();
+    let directory = tempdir();
+    let source = directory.path().join("p.hew");
+    std::fs::write(&source, program).unwrap();
     let binary = directory.path().join("p.exe");
     let mut build = Command::new(hew_binary());
     build.arg("build").arg(&source).arg("-o").arg(&binary);
@@ -94,7 +97,7 @@ fn main() {{
         }
         if Instant::now() > deadline {
             let _ = program.kill();
-            panic!("Ctrl-C left the program running: {work}");
+            panic!("Ctrl-C left the program running");
         }
         std::thread::sleep(Duration::from_millis(10));
     };
@@ -108,7 +111,7 @@ fn main() {{
     let mut rest: Vec<_> = stdout.lines().map(Result::unwrap).collect();
     // An accepted turn and the clean-up of `main` overlap.
     rest.sort();
-    assert_eq!(rest, after, "{work}: {status} {report}");
+    assert_eq!(rest, after, "{status} {report}");
     assert_eq!(
         status.code(),
         Some(STATUS_CONTROL_C_EXIT.cast_signed()),
@@ -140,4 +143,20 @@ fn ctrl_c_leaves_the_end_to_a_main_that_waits_for_it() {
         "os.wait_for_shutdown(); saver.save().expect(\"save\");",
         &["CLEANUP", "END", "SAVED"],
     );
+}
+
+#[test]
+fn ctrl_c_runs_the_cleanup_of_a_program_without_actors() {
+    for work in [
+        "sleep(1h);",
+        "var x = 1; for i in 0..1000000000000 { x = (x * 31 + i) % 1000003; } println(x);",
+    ] {
+        ctrl_c_ends_program(
+            &format!(
+                "fn main() {{ defer {{ println(\"CLEANUP\"); }} println(\"READY\"); {work} \
+                 println(\"END\"); }}"
+            ),
+            &["CLEANUP"],
+        );
+    }
 }

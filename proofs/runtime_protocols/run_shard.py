@@ -45,7 +45,6 @@ SHARDS = {
     "faults-exec": {
         "features": [
             "fault_records",
-            "restart",
             "executor",
             "reactor",
             "pipeline",
@@ -55,7 +54,6 @@ SHARDS = {
         "mutations": [
             "fault_records",
             "fault_loom",
-            "restart",
             "failure_properties",
             "executor",
             "executor_loom",

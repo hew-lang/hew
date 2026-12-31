@@ -3241,6 +3241,12 @@ impl Checker {
                         // The actor's recursive receiver denotes its current turn,
                         // not an owned capture from the enclosing environment.
                         self.record_local_resolution(*name, &func.1);
+                        self.report_error_with_suggestions(
+                            TypeErrorKind::LambdaActorCallLimit,
+                            &func.1,
+                            format!("a lambda actor cannot yet call its own handle `{name}`"),
+                            vec!["declare a named actor and send the next message with `mailbox(self)`".into()],
+                        );
                     }
                 } else {
                     self.synthesize(&func.0, &func.1);

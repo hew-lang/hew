@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-terminate-cuts-a-stopping-tree"
+intent = "terminate cuts the stop hook of a tree whose stop is already under way."
+source = "cases/supervisor-terminate-cuts-a-stopping-tree.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "true\nhook begins\napp ended\n"
+exit = 0

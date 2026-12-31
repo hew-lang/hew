@@ -1,5 +1,5 @@
 // A generic method that a trait bound reaches is checked in the instances the
-// program builds. A default that no impl inherits builds none.
+// program builds. A default that every impl replaces builds none.
 trait Walk {
     fn walk(self) -> i64;
     fn twice(self) -> i64 {
@@ -22,6 +22,8 @@ impl<T: Clone> Direct<T> {
     }
 }
 
+impl<T: Clone> Walk for Direct<T> {}
+
 type Forwarded<T> {
     x: T;
 }
@@ -36,6 +38,8 @@ impl<T: Clone> Forwarded<T> {
         2
     }
 }
+
+impl<T: Clone> Walk for Forwarded<T> {}
 
 // An impl that replaces the default is checked through the bound as well.
 type Declared<T> {
@@ -114,6 +118,8 @@ impl<T: Go> Quick<T> {
         Slow {}.go()
     }
 }
+
+impl<T: Go> Walk for Quick<T> {}
 
 trait Later {
     fn walk(self) -> i64;

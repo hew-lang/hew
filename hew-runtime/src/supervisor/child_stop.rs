@@ -1,23 +1,14 @@
-//! One child's stop (spec 5.10.2): the value a supervisor's teardown and its
-//! group restart hold while a child ends, and the only holder of a `stop:`
-//! bound. A teardown that interrupts a group restart takes the group's stops
-//! over and finishes them inside their own bounds.
+//! One child's stop (spec 5.10.2) in its supervisor's teardown, and the bound
+//! a graceful stop carries, which belongs to the stopping actor's own end.
 #[allow(
     clippy::wildcard_imports,
     reason = "submodule split from a single large file; re-exports its parent scope"
 )]
 use super::*;
 
-/// What a stop's bound does when it passes: it cuts the incarnation itself,
-/// then wakes its holder.
+/// The incarnation a stop's bound cuts when it passes.
 #[derive(Debug)]
-struct Bound {
-    /// The incarnation the bound cuts.
-    actor: crate::lifetime::live_actors::ActorIncarnation,
-    /// The holder that looks again when the bound passes: a group restart's
-    /// waker. A teardown looks again on the idle edge the bound raises.
-    waker: Option<Arc<crate::wake::OwnedWaker>>,
-}
+struct Bound(crate::lifetime::live_actors::ActorIncarnation);
 
 /// A graceful stop's bound, armed on the process wheel: when it passes it ends
 /// the incarnation with `Bound` if the stop has not finished. Dropping it
@@ -39,12 +30,8 @@ unsafe impl Send for StopBound {}
 impl StopBound {
     /// Arm a bound on `actor` at the runtime-clock instant `at_ns`. A wheel
     /// that cannot hold it cuts at once.
-    pub(crate) fn arm(
-        actor: crate::lifetime::live_actors::ActorIncarnation,
-        at_ns: u64,
-        waker: Option<Arc<crate::wake::OwnedWaker>>,
-    ) -> Self {
-        let bound = Arc::new(Bound { actor, waker });
+    pub(crate) fn arm(actor: crate::lifetime::live_actors::ActorIncarnation, at_ns: u64) -> Self {
+        let bound = Arc::new(Bound(actor));
         Self {
             timer: arm_stop_bound(bound, at_ns),
             at_ns,
@@ -74,240 +61,106 @@ impl Drop for StopBound {
     }
 }
 
-/// Stop a child no slot holds, one never published or one removed, within
-/// its declaration's `stop:` bound (`stop_ns`, negative for none). The
-/// runtime frees it once the stop ends; the bound, once armed, cuts it by
-/// itself.
-///
-/// # Safety
-///
-/// `child` is live and owned by the caller.
-pub(super) unsafe fn stop_detached(child: *mut HewActor, stop_ns: i64) {
-    if stop_ns == 0 {
-        // SAFETY: forwarded from this function's contract.
-        unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
-        return;
-    }
-    // SAFETY: as above.
-    unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
-    if let Ok(stop_ns) = u64::try_from(stop_ns) {
-        // SAFETY: as above.
-        let a = unsafe { &*child };
-        // Nothing holds this stop: the bound fires once and releases itself.
-        std::mem::forget(StopBound::arm(
-            crate::lifetime::live_actors::ActorIncarnation::from_parts(a.id, a.local_pid_id),
+/// Stop a child no role holds, one its supervisor refused, within its
+/// declaration's `stop:` bound (`stop_ns`, negative for none).
+pub(super) fn stop_detached(child: &crate::lifetime::live_actors::ActorPin, stop_ns: i64) {
+    use crate::actor_native::EndCause;
+    let cause = if stop_ns == 0 {
+        EndCause::Bound
+    } else {
+        EndCause::Stop
+    };
+    // SAFETY: the pin keeps the child live.
+    unsafe { actor::begin_end(child.as_ptr(), cause) };
+    if let (Some(completion), Ok(stop_ns @ 1..)) =
+        (child.actor().native_completion(), u64::try_from(stop_ns))
+    {
+        completion.bound_stop(
+            incarnation(child.actor()),
             crate::clock::runtime_now_ns().saturating_add(stop_ns),
-            None,
-        ));
+        );
     }
 }
 
-/// One child's stop: begun as the supervisor stops any child, and finished
-/// when the child's cleanup, stop hooks included, has run. A graceful stop
-/// that outlasts its bound is cut by the bound; one whose supervisor's stop
-/// turns into termination is cut by its holder.
+fn incarnation(actor: &HewActor) -> crate::lifetime::live_actors::ActorIncarnation {
+    crate::lifetime::live_actors::ActorIncarnation::from_parts(actor.id, actor.local_pid_id)
+}
+
+/// One child's stop in its supervisor's teardown: begun as any graceful stop,
+/// which its own `stop:` clause bounds, and finished when the child's cleanup,
+/// stop hooks included, has run. The supervisor's own deadline can only bring
+/// the bound forward, and a stop that turns into termination cuts it.
 pub(super) struct ChildStop {
-    /// The stopping actor; null for a nested supervisor, which its own
-    /// teardown stops and frees.
-    child: *mut HewActor,
-    completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
-    /// The stopping supervisor's control: the bound it inherits and whether
-    /// its stop terminates.
-    control: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
-    bound: Option<StopBound>,
+    child: crate::lifetime::live_actors::ActorIncarnation,
+    completion: Arc<crate::actor_native::NativeActorCompletion>,
+    control: Arc<crate::lifetime::local_handles::SupervisorControl>,
     cut: bool,
 }
 
-// SAFETY: the holder owns the detached child until its stop ends; whichever
-// one thread polls the holder holds the stop.
-unsafe impl Send for ChildStop {}
-
 impl ChildStop {
-    /// Begin stopping `child`, detached from its slot: `stop: 0s` cuts it at
-    /// once, as does a supervisor stop that already terminates; otherwise its
-    /// running turn and queued requests finish first, within the child's own
-    /// `stop:` bound and the bound its supervisor's stop inherits. `group`
-    /// names the group restart the stop belongs to, `waker` is woken when the
-    /// bound passes, and `taken_over` is the bound of a stop of the child
-    /// already under way.
-    ///
-    /// # Safety
-    ///
-    /// The caller owns the live, detached `child` until the stop ends.
-    pub(super) unsafe fn begin(
-        child: *mut HewActor,
-        stop_ns: i64,
-        taken_over: Option<StopBound>,
-        group: Option<Arc<GroupStop>>,
-        control: Option<Arc<crate::lifetime::local_handles::SupervisorControl>>,
-        waker: Option<Arc<crate::wake::OwnedWaker>>,
-    ) -> Self {
-        // SAFETY: the caller owns the live child.
-        let completion = unsafe { (*child).native_completion().cloned() };
-        let mut stop = Self {
+    /// Begin stopping `child`, or `None` when it is gone already.
+    pub(super) fn begin(
+        child: crate::lifetime::live_actors::ActorIncarnation,
+        control: &Arc<crate::lifetime::local_handles::SupervisorControl>,
+    ) -> Option<Self> {
+        use crate::supervision::Request;
+        let pin = crate::lifetime::live_actors::pin_incarnation(child)?;
+        let completion = Arc::clone(pin.actor().native_completion()?);
+        let cut = control.terminating();
+        let request = if cut {
+            Request::Terminate
+        } else {
+            Request::Stop
+        };
+        // SAFETY: the pin keeps the child live.
+        unsafe { actor::begin_end(pin.as_ptr(), executor::end_cause(&pin, request)) };
+        if let Some(remaining) = control.remaining_stop_ms().filter(|_| !cut) {
+            completion.bound_stop(
+                child,
+                crate::clock::runtime_now_ns().saturating_add(remaining.saturating_mul(1_000_000)),
+            );
+        }
+        Some(Self {
             child,
             completion,
-            control,
-            bound: None,
-            cut: false,
-        };
-        // SAFETY: as above.
-        let groups = unsafe { record_stop_origin(child, group, stop.control.clone()) };
-        if stop_ns == 0 {
-            stop.cut = true;
-            // SAFETY: as above.
-            unsafe { actor::begin_end(child, crate::actor_native::EndCause::Bound) };
-        } else if stop.terminating() {
-            stop.cut = true;
-            // SAFETY: as above.
-            unsafe { actor::begin_end(child, crate::actor_native::EndCause::Terminate) };
-        } else {
-            // SAFETY: as above.
-            unsafe { actor::begin_end(child, crate::actor_native::EndCause::Stop) };
-            // A stop already under way keeps its own bound: the holder takes
-            // it over, and arms another only for an earlier one it inherits.
-            stop.bound = match (stop.bound_at(stop_ns), taken_over) {
-                (Some(at_ns), Some(taken)) if taken.at_ns() <= at_ns => Some(taken),
-                (None, taken) => taken,
-                (Some(at_ns), _) => {
-                    // SAFETY: as above.
-                    let a = unsafe { &*child };
-                    Some(StopBound::arm(
-                        crate::lifetime::live_actors::ActorIncarnation::from_parts(
-                            a.id,
-                            a.local_pid_id,
-                        ),
-                        at_ns,
-                        waker,
-                    ))
-                }
-            };
-        }
-        for group in &groups {
-            group.wake_waits();
-        }
-        stop
+            control: Arc::clone(control),
+            cut,
+        })
     }
 
-    /// The stop of a nested supervisor a group restart detached: its own
-    /// teardown bounds and finishes it, and this waits for its completion.
-    pub(super) fn nested(completion: Arc<crate::actor_native::NativeActorCompletion>) -> Self {
-        Self {
-            child: ptr::null_mut(),
-            completion: Some(completion),
-            control: None,
-            bound: None,
-            cut: false,
-        }
-    }
-
-    /// The runtime-clock instant at which the stop is cut: the earlier of the
-    /// child's own bound and the one its supervisor's stop inherits, neither
-    /// when there is none.
-    fn bound_at(&self, stop_ns: i64) -> Option<u64> {
-        let own = u64::try_from(stop_ns).ok();
-        let inherited = self
-            .control
-            .as_ref()
-            .and_then(|control| control.remaining_stop_ms())
-            .map(|remaining| remaining.saturating_mul(1_000_000));
-        let bound = match (own, inherited) {
-            (Some(own), Some(inherited)) => Some(own.min(inherited)),
-            (own, inherited) => own.or(inherited),
-        }?;
-        Some(crate::clock::runtime_now_ns().saturating_add(bound))
-    }
-
-    fn terminating(&self) -> bool {
-        self.control
-            .as_ref()
-            .is_some_and(|control| control.terminating())
-    }
-
-    /// The stopping actor, null for a nested supervisor.
-    pub(super) fn child(&self) -> *mut HewActor {
-        self.child
-    }
-
-    /// The state of the completion that reports this stop's end, if any.
     #[cfg(feature = "stall-dump")]
-    pub(super) fn describe_completion(&self) -> String {
-        self.completion
-            .as_ref()
-            .map_or_else(|| String::from("none"), |completion| completion.describe())
+    pub(super) fn describe(&self) -> String {
+        format!("{:?} {}", self.child, self.completion.describe())
     }
 
-    /// Whether a completion wakes the holder when the stop ends. An actor
-    /// built through the raw spawn API has none: its end shows only as the
-    /// program's next idle edge.
-    pub(super) fn reports_end(&self) -> bool {
-        self.completion.is_some()
-    }
-
-    /// The child's cleanup, stop hooks included, has finished. A stop hook
-    /// parked at a suspension point leaves the actor Suspended, which is not
-    /// Running yet is not finished either.
-    pub(super) fn finished(&self) -> bool {
-        self.completion.as_ref().map_or_else(
-            || {
-                // SAFETY: the holder owns the detached child until its stop
-                // ends.
-                let child = unsafe { &*self.child };
-                // No terminate callback is still running.
-                let callback_done = !child.terminate_called.load(Ordering::Acquire)
-                    || child.terminate_finished.load(Ordering::Acquire);
-                callback_done && actor_is_supervisor_quiescent(self.child)
-            },
-            |completion| completion.is_finished(),
-        )
-    }
-
-    /// Whether the holder is due to cut the stop: graceful still, and its
-    /// supervisor's stop now terminates. A bound cuts by itself.
+    /// Whether the supervisor's stop turned into termination since.
     fn due(&self) -> bool {
-        !self.cut && !self.child.is_null() && self.terminating()
+        !self.cut && self.control.terminating()
     }
 
     /// Whether a stall left the child behind: its cleanup can never finish,
     /// so the child is never freed.
     pub(super) fn left(&self) -> bool {
-        self.completion
-            .as_ref()
-            .is_some_and(|completion| completion.is_left())
+        self.completion.is_left()
     }
 
     /// Whether a poll would find the stop further on.
     pub(super) fn can_advance(&self) -> bool {
-        self.finished() || self.left() || self.due()
+        self.completion.is_settled() || self.due()
     }
 
-    /// Take the stop as far as it goes: cut it when it is due, and report
-    /// whether it has ended.
+    /// Cut the stop when it is due, and report whether it has ended.
     pub(super) fn poll(&mut self) -> bool {
-        if self.finished() {
-            return true;
+        if !self.completion.is_finished() && self.due() {
+            self.cut = true;
+            if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(self.child) {
+                // SAFETY: the pin keeps the child live.
+                unsafe {
+                    actor::begin_end(pin.as_ptr(), crate::actor_native::EndCause::Terminate);
+                }
+            }
         }
-        if self.due() {
-            self.cut_for(crate::actor_native::EndCause::Terminate);
-        }
-        self.finished()
-    }
-
-    /// A worker-less runtime finishes a stop begun while workers ran at once:
-    /// nothing else will run the actor's remaining turns, so it is cut.
-    pub(super) fn finish_now(&mut self) {
-        if self.child.is_null() || self.finished() {
-            return;
-        }
-        self.cut_for(crate::actor_native::EndCause::Terminate);
-    }
-
-    fn cut_for(&mut self, cause: crate::actor_native::EndCause) {
-        self.cut = true;
-        self.bound = None;
-        // SAFETY: the holder owns the detached child until its stop ends, and
-        // an unfinished one has not been freed.
-        unsafe { actor::begin_end(self.child, cause) };
+        self.completion.is_finished()
     }
 }
 
@@ -315,12 +168,9 @@ unsafe extern "C" fn stop_bound_elapsed(data: *mut c_void) {
     // SAFETY: the bound handed this timer one reference; firing releases it.
     let bound = unsafe { Arc::from_raw(data.cast::<Bound>()) };
     // A stop that has finished left no incarnation to pin.
-    if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(bound.actor) {
+    if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(bound.0) {
         // SAFETY: the pin keeps the incarnation live while its end is cut.
         unsafe { actor::begin_end(pin.as_ptr(), crate::actor_native::EndCause::Bound) };
-    }
-    if let Some(waker) = &bound.waker {
-        waker.wake();
     }
     crate::program_end::idle_edge();
 }

@@ -29,9 +29,9 @@ def fingerprint(suite):
     paths.update(ROOT.glob("hew-*/Cargo.toml"))
     folders = [ROOT / "hew-runtime/src", ROOT / "hew-cabi/src"]
     if suite == "tla":
-        folders += [HERE / "supervision", HERE / "distributed_reconnect"]
+        folders += [HERE / "role_calls", HERE / "distributed_reconnect"]
         paths.add(HERE / "tla_check.py")
-        paths.add(HERE / "supervision/checks.json")
+        paths.add(HERE / "role_calls/checks.json")
         paths.add(HERE / "distributed_reconnect/checks.json")
         paths.add(ROOT / ".github/actions/setup-tla/action.yml")
     elif suite == "runtime":

@@ -1,0 +1,37 @@
+// A long stream whose chunks never end on a line keeps only its unread bytes:
+// the reader fits in a heap far smaller than the stream.
+import std.stream;
+
+#[max_heap(262144)]
+actor Reader {
+    receive fn count(consume input: Stream<bytes>) -> i64 {
+        var lines = 0;
+        for line in input.lines() {
+            if line.len() == 63 {
+                lines += 1;
+            }
+        }
+        lines
+    }
+}
+
+actor Writer {
+    receive fn write(consume output: Sink<bytes>) {
+        let row = "x".repeat(63) + "\n";
+        // Each chunk starts and ends in the middle of a line.
+        let chunk = ("y".repeat(31) + "\n" + row.repeat(63) + "y".repeat(32)).to_bytes();
+        for _ in 0..512 {
+            output.send(chunk).expect("send");
+        }
+        output.finish();
+    }
+}
+
+fn main() {
+    let (output, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(4).expect("pipe");
+    let writer = spawn Writer;
+    let reader = spawn Reader;
+    let written = fork writer.write(output);
+    println(reader.count(input).expect("count"));
+    println((await written).is_ok());
+}

@@ -277,7 +277,7 @@ fn socket_ready(
     };
     // SAFETY: one live socket in a local array.
     let ready = unsafe { WSAPoll(&raw mut poll, 1, timeout_ms) };
-    // A poll failure supplies no readiness evidence.
+    // A `SOCKET_ERROR` (-1) result supplies no readiness evidence; fail closed.
     ready > 0
 }
 

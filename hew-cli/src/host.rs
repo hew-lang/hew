@@ -49,7 +49,7 @@ pub(super) fn emit(
         emit_semantic_error(
             "E_TYPECHECK_REQUIRED",
             "C export requires a type-checked program",
-            DiagChannel::User,
+            DiagChannel::Internal,
         )
     })?;
     let session = hew_compile::Session::from_frontend_options(&frontend);

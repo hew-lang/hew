@@ -1,5 +1,6 @@
-// The read that meets a generator's failure gets it. The generator is finished
-// then, so a later read finds no item, and the reader goes on.
+// Each read after a generator's failure reports it again. A body that its
+// reader's own cancellation or deadline ended is finished: a later read finds
+// no item, and the reader goes on.
 import std.stream;
 
 gen fn fails(label: string) -> i64 {
@@ -38,8 +39,11 @@ fn main() {
     } handle _ {
         println("panics: failed");
     };
-    println(panics.next() ?? 0);
-    println(panics.next() ?? 0);
+    scope {
+        let _ = panics.next();
+    } handle _ {
+        println("panics: failed again");
+    };
     let loops = spin("loops");
     println(loops.next() ?? 0);
     scope within 50ms {
@@ -55,7 +59,11 @@ fn main() {
     } handle _ {
         println("stream: failed");
     };
-    println(items.recv() ?? 0);
+    scope {
+        let _ = items.recv();
+    } handle _ {
+        println("stream: failed again");
+    };
     let cancelled = stream.from_generator(scoped("cancelled"));
     scope {
         println(cancelled.recv() ?? 0);

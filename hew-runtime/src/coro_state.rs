@@ -310,6 +310,17 @@ unsafe fn move_below(execution: &mut InvocationContext, reader: *mut HewCancella
     }
 }
 
+/// Bind a suspended invocation to a consumer outside every actor turn.
+/// # Safety
+/// The caller exclusively owns the suspended invocation.
+pub(crate) unsafe fn unbind_consumer(state: *mut HewCoroState) {
+    // SAFETY: the caller owns this invocation exclusively.
+    let execution = unsafe { (*state).execution_mut() };
+    execution.actor_turn = crate::lifetime::live_actors::ActorIncarnation::NONE;
+    execution.actor_message_type = crate::execution_context::NO_MESSAGE;
+    execution.set_construction(None);
+}
+
 /// Replace the poll suppression `lent` to a suspended producer by its last
 /// consumer with that of `consumer`, beside what its own regions hold.
 /// # Safety

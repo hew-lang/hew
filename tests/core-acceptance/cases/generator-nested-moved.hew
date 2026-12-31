@@ -1,0 +1,73 @@
+// A generator that reads another one takes it along when it moves. The inner
+// body's wait then belongs to the actor that reads the outer generator, so a
+// real cycle through it is reported.
+import std.stream;
+
+actor Peer {
+    receive fn ask(reader: Reader) -> i64 {
+        // Let the reader wait first.
+        sleep(200ms);
+        reader.probe() handle _ { -9 }
+    }
+}
+
+// Keeps the program alive, so that a missed cycle is not found as a stall.
+actor Clock {
+    #[every(50ms)]
+    receive fn tick() {}
+}
+
+actor Reader {
+    receive fn probe() -> i64 {
+        5
+    }
+    receive fn read(consume items: stream.Stream<i64>) -> i64 {
+        items.recv() ?? -1
+    }
+}
+
+gen fn inner(peer: Peer, reader: Reader) -> i64 {
+    yield peer.ask(reader) handle _ { -8 };
+}
+
+gen fn in_task(peer: Peer, reader: Reader) -> i64 {
+    let answer = fork {
+        let items = inner(peer, reader);
+        items.next() ?? -1
+    };
+    yield 1;
+    yield await answer;
+}
+
+gen fn direct(peer: Peer, reader: Reader) -> i64 {
+    let items = inner(peer, reader);
+    yield items.next() ?? -1;
+}
+
+actor Maker {
+    receive fn pass(peer: Peer, reader: Reader) -> i64 {
+        let items = stream.from_generator(in_task(peer, reader));
+        println(f"first {items.recv() ?? -1}");
+        sleep(50ms);
+        reader.read(items) handle _ { -1 }
+    }
+    receive fn make(peer: Peer, reader: Reader) -> stream.Stream<i64> {
+        let items = stream.from_generator(direct(peer, reader));
+        println(f"empty {items.try_recv() == .None}");
+        items
+    }
+}
+
+fn main() {
+    let _clock = spawn Clock;
+    let maker = spawn Maker;
+    let peer = spawn Peer;
+    let reader = spawn Reader;
+    println(f"to an actor {(maker.pass(peer, reader) handle _ { -1 }) < 0}");
+    let other = spawn Peer;
+    let last = spawn Reader;
+    match maker.make(other, last) {
+        .Ok(items) => println(f"through main {(last.read(items) handle _ { -1 }) < 0}"),
+        .Err(_) => println("no stream"),
+    }
+}

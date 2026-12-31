@@ -66,9 +66,18 @@
   an earlier turn had started. A generator that yields in a `scope` of its own,
   or that forks, still belongs to the reader that started it, and a `select` or
   `try_recv` doesn't change its reader either.
-- A generator whose body panicked, was cancelled or ran out of time is finished:
-  the next read finds no item. That read ended its program, handler or task
-  without a message, and a program ended this way exited 0.
+- A program that handles a generator's fault and reads the generator again gets
+  that fault again, as from a failed pipe. The read ended its program, handler
+  or task without a message, with exit status 0 for a program, or crashed. If
+  the reader's own cancellation or time limit ended the body, the generator is
+  finished and the next read finds no item.
+- A `try_recv` on a generator that waits for an actor no longer leaves that wait
+  registered as the caller's, which could report a wait cycle that did not
+  exist. A read that does wait for a moved generator now finds a real cycle.
+- Moving a generator to an actor after its body has finished an `await` no longer
+  uses freed memory.
+- `try_recv` of a string or bytes item from a generator no longer aborts the
+  process in an actor with `#[max_heap]`.
 - A crash of a replacement in its `init` is reported with the role it was made
   for, such as `supervised as App#3/worker`, and appears in the crash list that
   `hew observe` shows. The report named the supervisor as the failed actor.

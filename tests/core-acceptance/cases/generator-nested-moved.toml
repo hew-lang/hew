@@ -1,0 +1,16 @@
+[[case]]
+id = "generator-nested-moved"
+intent = "A wait inside a nested generator moves with the outer one to the actor that reads it, where a real wait cycle is reported."
+source = "cases/generator-nested-moved.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+first 1
+to an actor true
+empty true
+through main true
+"""
+exit = 1

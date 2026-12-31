@@ -4,16 +4,17 @@
 //! edges own cancellation and drain; synchronous release is legal only after
 //! that drain (or before the lazy body has ever been invoked).
 
-use crate::actor_native::wait_graph::Alternatives;
+use crate::actor_native::wait_graph::{Alternatives, Waiter};
 use crate::callable::HewCallableValue;
 use crate::cancel_token::RetainedToken;
 use crate::cont::{hew_cont_destroy, hew_cont_done, hew_cont_resume};
 use crate::coro_state::{
-    hew_coro_state_cancel, hew_coro_state_free, hew_coro_state_new, hew_coro_state_resume_yield,
-    hew_coro_state_status, hew_coro_state_token, hew_coro_state_waker, CoroStatus, HewCoroState,
+    cancel_requested, hew_coro_state_cancel, hew_coro_state_free, hew_coro_state_new,
+    hew_coro_state_resume_yield, hew_coro_state_status, hew_coro_state_token, hew_coro_state_waker,
+    CoroStatus, HewCoroState,
 };
 use crate::execution_context::{current_context, set_current_context, HewExecutionContext};
-use crate::fault::{hew_fault_drop, HewFault};
+use crate::fault::{hew_fault_drop, HewFault, HEW_FAULT_CANCELLED, HEW_FAULT_DEADLINE};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
 use crate::util::MutexExt;
@@ -99,10 +100,18 @@ pub struct HewCheckedGenerator {
     frame: *mut c_void,
     fault: *mut HewFault,
     producer_fault: *mut HewFault,
+    /// The fault its reader took. A later read reports it again.
+    reported: Option<HewFault>,
+    /// Whether the body ended after its last reader's scope had.
+    cut: bool,
     closed: bool,
     release: Option<Box<ReleaseDriver>>,
-    /// The actors its pending body waits on, when a selection polled it there.
+    /// The actors its pending body waits on, when a selection or a `try_recv`
+    /// polled it there.
     parked: Option<Vec<ActorIncarnation>>,
+    /// The reader its pending body last registered its waits for, or none
+    /// when a selection or a `try_recv` kept them to itself.
+    registered: Option<Waiter>,
     /// The reader deadline installed on the last poll of this generator.
     polled_deadline: crate::request_deadline::RequestDeadline,
     /// The part of the body's poll suppression that its last reader lent it.
@@ -220,9 +229,12 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         frame: ptr::null_mut(),
         fault: ptr::null_mut(),
         producer_fault: ptr::null_mut(),
+        reported: None,
+        cut: false,
         closed: false,
         release: None,
         parked: None,
+        registered: None,
         polled_deadline: crate::request_deadline::RequestDeadline::default(),
         lent_suppression: 0,
         first_reader: None,
@@ -311,6 +323,9 @@ pub unsafe extern "C" fn hew_managed_visit_generator(
         );
         if status == 0 && (*visitor).kind == hew_cabi::managed::HewManagedWalkKind::CommitTransfer {
             generator.value_owner = crate::owned_value_budget::transfer::destination_owner(visitor);
+            // Its wait was registered in the turn it left. A reader that moves
+            // with it, a task, would otherwise count it as registered here.
+            generator.registered = None;
         }
         status
     }
@@ -369,13 +384,17 @@ pub(crate) unsafe fn poll(
         Some(state) => state.status(),
         None => CoroStatus::Pending as i32,
     };
-    // A body that failed hands its fault to the read that met it. Later reads
-    // find a finished generator.
+    // A body that failed hands its fault to each read. One that its reader's
+    // own cancellation or deadline ended is finished for later reads.
     if (before == CoroStatus::Fault as i32 || before == CoroStatus::Cancelled as i32)
         && !closing
         && generator.fault.is_null()
     {
-        return CoroStatus::Complete as i32;
+        let Some(reported) = &generator.reported else {
+            return CoroStatus::Complete as i32;
+        };
+        generator.fault = Box::into_raw(Box::new(reported.clone()));
+        return CoroStatus::Fault as i32;
     }
     if closing && generator.state.is_null() {
         // SAFETY: the lazy environment is retained until its captures finish cleanup.
@@ -477,9 +496,18 @@ pub(crate) unsafe fn poll(
         // SAFETY: output is uninitialized and this owner resumes exclusively.
         unsafe { hew_coro_state_resume_yield(generator.state) };
     }
+    // A body that another reader left waiting, or a selection or a `try_recv`,
+    // has no wait registered for this reader. It runs again to register them.
+    let unregistered = before == CoroStatus::Pending as i32
+        && !Alternatives::collecting()
+        && !generator
+            .registered
+            .as_ref()
+            .is_some_and(Waiter::is_current);
     let ready = std::mem::take(&mut generator.relay.inner.lock_or_recover().0);
     if starting
         || resuming_yield
+        || unregistered
         || (before == CoroStatus::Pending as i32 && (ready || deadline_changed))
     {
         generator.polled_deadline = rebound_deadline;
@@ -544,9 +572,13 @@ pub(crate) unsafe fn poll(
             unsafe { hew_cont_resume(generator.frame) };
         }
         let _installed = set_current_context(previous);
+        let selecting = collecting.is_some();
         generator.parked = collecting.and_then(Alternatives::end);
         // SAFETY: execution returned; publication precedes this status read.
         let status = unsafe { hew_coro_state_status(generator.state) };
+        if status == CoroStatus::Pending as i32 {
+            generator.registered = (!selecting).then(Waiter::current);
+        }
         if status == CoroStatus::Yielded as i32 {
             generator.initialized = Some(generator.yielded);
         } else if status == CoroStatus::Complete as i32 {
@@ -579,6 +611,8 @@ pub(crate) unsafe fn poll(
                 std::mem::take(&mut generator.producer_fault),
             )
         };
+        // SAFETY: the terminal state still belongs to its last reader's scope.
+        generator.cut = unsafe { cancel_requested(generator.state) };
         if closing {
             // SAFETY: terminal output remains owned through recursive cleanup.
             if !unsafe { generator.release_owned(parent, false) } {
@@ -626,7 +660,8 @@ pub unsafe extern "C" fn hew_checked_generator_take(
     }
 }
 
-/// Transfer a terminal producer fault to its checked consumer cleanup edge.
+/// Transfer a terminal producer fault to its checked consumer cleanup edge. A
+/// reader can handle it and read again, so the generator keeps a copy.
 ///
 /// # Safety
 /// The caller exclusively owns a terminal generator and a writable fault slot.
@@ -637,8 +672,18 @@ pub unsafe extern "C" fn hew_checked_generator_take_fault(
 ) -> i32 {
     // SAFETY: move one fault obligation, leaving the producer slot empty.
     unsafe {
-        *output = ptr::replace(&raw mut (*generator).fault, ptr::null_mut());
-        (*output).as_ref().map_or(0, HewFault::code)
+        let generator = &mut *generator;
+        *output = std::mem::replace(&mut generator.fault, ptr::null_mut());
+        let fault = (*output).as_ref();
+        // The last reader's own deadline or cancellation concerns no later one.
+        let cut = generator.cut
+            && fault.is_some_and(|fault| {
+                matches!(fault.code(), HEW_FAULT_CANCELLED | HEW_FAULT_DEADLINE)
+            });
+        if !generator.closed && !cut {
+            generator.reported = fault.cloned();
+        }
+        fault.map_or(0, HewFault::code)
     }
 }
 

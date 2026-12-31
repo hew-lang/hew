@@ -1,0 +1,19 @@
+// Dropping a generator does not report a fault that no read returned.
+import std.stream;
+
+gen fn late() -> i64 {
+    sleep(10ms);
+    panic("late");
+}
+
+fn dropped() {
+    let items = stream.from_generator(late());
+    println(f"empty {items.try_recv() == .None}");
+    sleep(60ms);
+    println("drop");
+}
+
+fn main() {
+    dropped();
+    println("end");
+}

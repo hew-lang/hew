@@ -195,21 +195,26 @@ impl TaskWait {
         last.then_some(turn.owner)
     }
 
-    /// Move a task that no one runs to the turn of the actor that took over
-    /// its frame. The actor whose turn it left with only parked tasks.
-    pub(crate) fn rehome(self: &Arc<Self>, next: &Arc<TurnTasks>) -> Option<ActorIncarnation> {
+    /// Move a task that no one runs to the turn that took over its frame, or
+    /// out of every turn. The actor whose turn it left with only parked tasks.
+    pub(crate) fn rehome(
+        self: &Arc<Self>,
+        next: Option<&Arc<TurnTasks>>,
+    ) -> Option<ActorIncarnation> {
         let mut membership = lock(&self.membership);
         let pending = self.slot.is_pending();
-        if !pending {
+        if let (Some(next), false) = (next, pending) {
             next.unparked.fetch_add(1, Ordering::SeqCst);
         }
         let previous = membership.upgrade();
         if let Some(previous) = &previous {
             previous.remove(self);
         }
-        next.insert(Arc::clone(self));
-        self.joined.store(true, Ordering::Relaxed);
-        *membership = Arc::downgrade(next);
+        if let Some(next) = next {
+            next.insert(Arc::clone(self));
+        }
+        self.joined.store(next.is_some(), Ordering::Relaxed);
+        *membership = next.map_or_else(Weak::new, Arc::downgrade);
         let previous = previous?;
         let last = if pending {
             previous.all_parked()

@@ -1,6 +1,6 @@
 [[case]]
 id = "generator-read-after-failure"
-intent = "The read that meets a generator's failure or cancellation gets it, and a later read finds a finished generator instead of ending the reader without a message."
+intent = "The read that meets a generator's failure or cancellation gets it, a later read gets the failure again, and a read after a cancellation finds a finished generator."
 source = "cases/generator-read-after-failure.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2]
 
 [case.expected]
-stdout = "1\npanics: closed\npanics: failed\n0\n0\n1\nloops: closed\nloops: out of time\n0\n1\nstream: closed\nstream: failed\n0\n1\ncancelled: gave up\ncancelled: closed\ncancelled: failed\n0\nend\n"
+stdout = "1\npanics: closed\npanics: failed\npanics: failed again\n1\nloops: closed\nloops: out of time\n0\n1\nstream: closed\nstream: failed\nstream: failed again\n1\ncancelled: gave up\ncancelled: closed\ncancelled: failed\n0\nend\n"
 exit = 0

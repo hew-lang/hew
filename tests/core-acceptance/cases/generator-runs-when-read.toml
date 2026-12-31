@@ -1,0 +1,30 @@
+[[case]]
+id = "generator-runs-when-read"
+intent = "A try_recv runs a generator until it has an item or waits, nothing runs it further until the next read, and dropping it reports its cleanup fault."
+source = "cases/generator-runs-when-read.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+start
+a 1
+next
+b 2
+c -1
+d -1
+slow 7
+e 7
+f -1
+slow again 7
+g 8
+lost
+after select
+gated 20
+h 20
+i -1
+drop
+Fault: cleanup
+"""
+exit = 0

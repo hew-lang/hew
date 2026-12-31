@@ -1,0 +1,11 @@
+[[case]]
+id = "generator-tasks-moved"
+intent = "A task that a moved generator forked waits for the actor that reads the generator now, and no longer for the one that made it."
+source = "cases/generator-tasks-moved.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads"]
+
+[case.expected]
+stdout = "empty true\nread -8\nempty true\ncycle -8\nempty true\n"
+exit = 1

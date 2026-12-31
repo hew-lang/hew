@@ -1,6 +1,7 @@
 //! A stream retains the ordinary checked generator and its polling invocation.
 
 use super::{HewStream, Item, StreamBacking};
+use crate::actor_native::wait_graph::Alternatives;
 use crate::coro_state::{self, CoroStatus, HewCoroState};
 use crate::generator_checked::{self, HewCheckedGenerator};
 use crate::vec::HewValueLayout;
@@ -52,11 +53,20 @@ impl GeneratorStream {
         if self.progress == Progress::Yielded {
             return 1;
         }
-        let parent = if parent.is_null() {
-            // A try_recv uses the stream's private wake target but the current
-            // reader's deadline, even after transfer to another turn.
-            // SAFETY: the exclusive stream loan retains this polling invocation.
+        let tries = parent.is_null();
+        let parent = if tries {
+            // A `try_recv` runs the body as its reader would, under the reader's
+            // deadline, but the stream takes the wake that the reader does not
+            // wait for.
+            let reader = crate::turn_poll::published_invocation();
+            // SAFETY: the exclusive stream loan retains this polling
+            // invocation, and a published reader is live while its code runs.
             unsafe {
+                if reader.is_null() {
+                    coro_state::unbind_consumer(self.polling);
+                } else {
+                    coro_state::rebind_consumer(self.polling, reader);
+                }
                 (*self.polling).execution_mut().request_deadline =
                     crate::request_deadline::RequestDeadline::current();
             };
@@ -64,6 +74,11 @@ impl GeneratorStream {
         } else {
             parent
         };
+        // The reader goes on without the wait a `try_recv` leaves behind, so
+        // that wait must not count as the reader's.
+        // SAFETY: the polling invocation is live, and the collection ends with
+        // this call.
+        let _collecting = tries.then(|| unsafe { Alternatives::begin(parent) });
         // SAFETY: the unique Stream loan retains the generator and polling parent.
         let status = unsafe { generator_checked::poll(self.generator, parent, kind) };
         if status == CoroStatus::Yielded as i32 {
@@ -141,34 +156,6 @@ impl GeneratorStream {
                 .map(|(slot, layout)| ReleaseItem::Value { slot, layout }),
         );
     }
-
-    pub(super) unsafe fn poll(
-        &mut self,
-        parent: *mut HewCoroState,
-        layout: &HewValueLayout,
-    ) -> (i32, Option<Item>) {
-        // SAFETY: this foreign content helper holds the unique Stream loan.
-        let status = unsafe { self.poll_native(parent) };
-        if status == 1 {
-            let allocation = std::alloc::Layout::from_size_align(layout.size.max(1), layout.align)
-                .unwrap_or_else(|_| std::process::abort());
-            // SAFETY: the exact checked item layout determines this temporary transfer slot.
-            let slot = unsafe { std::alloc::alloc(allocation) }.cast::<c_void>();
-            if slot.is_null() {
-                std::alloc::handle_alloc_error(allocation);
-            }
-            // SAFETY: one published yield transfers into this exact slot, then into its envelope.
-            let item = unsafe {
-                self.take_native(slot);
-                let item =
-                    crate::channel_common::move_elem_envelope(slot, layout, "generator stream");
-                std::alloc::dealloc(slot.cast(), allocation);
-                item
-            };
-            return (1, Some(item));
-        }
-        (status, None)
-    }
 }
 
 impl StreamBacking for GeneratorStream {
@@ -192,13 +179,11 @@ impl StreamBacking for GeneratorStream {
         )
     }
 
-    fn try_next(&mut self, layout: &HewValueLayout) -> Option<Item> {
-        // SAFETY: this exclusive stream retains its polling state across single polls.
-        let (status, item) = unsafe { self.poll(ptr::null_mut(), layout) };
-        if status == 3 {
-            std::process::abort();
-        }
-        item
+    fn try_next(&mut self, _layout: &HewValueLayout) -> Option<Item> {
+        crate::channel_common::abort_elem_witness(
+            "generator stream",
+            "receives require the checked poll path",
+        )
     }
 
     fn close(&mut self) {

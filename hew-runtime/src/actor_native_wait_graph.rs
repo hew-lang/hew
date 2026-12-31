@@ -734,6 +734,16 @@ impl Waiter {
         }
     }
 
+    /// Whether this thread polls this continuation now.
+    pub(crate) fn is_current(&self) -> bool {
+        match (self, Current::get()) {
+            (Self::Handler(actor), Current::Handler { actor: current, .. }) => *actor == current,
+            (Self::Task(task), current) => current.is_task(task),
+            (Self::Outside, Current::Outside) => true,
+            _ => false,
+        }
+    }
+
     /// Withdraw the continuation's wait before its wake resumes it.
     pub(crate) fn ready(&self) {
         match self {
@@ -795,10 +805,11 @@ pub(crate) fn fork(actor: ActorIncarnation) -> Arc<TaskWait> {
     task
 }
 
-/// Move a frozen task to the turn of the actor that took over its frame.
+/// Move a frozen task to the turn of the actor that took over its frame, or
+/// out of every turn when none did.
 pub(crate) fn rehome(task: &Arc<TaskWait>, actor: ActorIncarnation) {
     let turn = with_turn(actor, |turn| turn.share_tasks(actor));
-    if let Some(left) = turn.and_then(|turn| task.rehome(&turn)) {
+    if let Some(left) = task.rehome(turn.as_ref()) {
         report_closed(left);
     }
 }
@@ -901,42 +912,14 @@ pub(crate) fn select_alternatives(targets: Vec<ActorIncarnation>) -> *mut HewAct
     HewActorWaitEdge::alloc(targets.next(), targets.collect(), 3)
 }
 
+/// Create a wait on `target`, also outside every actor turn: a generator's
+/// body can start an operation there that an actor waits on later.
 #[inline]
-pub(crate) fn new_edge(
-    state: &HewCoroState,
-    target: Option<ActorIncarnation>,
-    operation: i32,
-) -> *mut HewActorWaitEdge {
-    let execution = state.execution();
+pub(crate) fn new_edge(target: Option<ActorIncarnation>, operation: i32) -> *mut HewActorWaitEdge {
     match target.filter(|target| !target.is_none()) {
-        Some(target) if Current::registers(execution) => {
-            HewActorWaitEdge::alloc(Some(target), Box::default(), operation)
-        }
-        _ => ptr::null_mut(),
+        Some(target) => HewActorWaitEdge::alloc(Some(target), Box::default(), operation),
+        None => ptr::null_mut(),
     }
-}
-
-/// Create a candidate for an exact local actor dependency; null means the
-/// invocation does not hold a proven actor turn or the destination has retired.
-///
-/// # Safety
-/// `state` is the live invocation state for this operation.
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_wait_edge_new(
-    state: *const HewCoroState,
-    target: local_handles::HewLocalPidId,
-    operation: i32,
-) -> *mut HewActorWaitEdge {
-    // SAFETY: the caller holds its invocation state throughout construction.
-    if !Current::registers(unsafe { &*state }.execution()) {
-        return ptr::null_mut();
-    }
-    // SAFETY: the invocation remains live through edge construction.
-    new_edge(
-        unsafe { &*state },
-        local_handles::resolve_current_actor(target),
-        operation,
-    )
 }
 
 /// Create a dependency on the target incarnation already captured by a
@@ -944,10 +927,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new(
 /// live-actor registry lookup.
 ///
 /// # Safety
-/// `state` and `call` remain live through this call.
+/// `call` remains live through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
-    state: *const HewCoroState,
     call: *const crate::actor_call_native::HewActorCall,
     operation: i32,
 ) -> *mut HewActorWaitEdge {
@@ -956,12 +938,7 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
         return ptr::null_mut();
     };
     if call.target.is_some() {
-        // SAFETY: the invocation remains live through edge construction.
-        return new_edge(unsafe { &*state }, call.target, operation);
-    }
-    // SAFETY: the caller holds its invocation state throughout construction.
-    if !Current::registers(unsafe { &*state }.execution()) {
-        return ptr::null_mut();
+        return new_edge(call.target, operation);
     }
     let Some(escape) = call.remote_escape() else {
         return ptr::null_mut();
@@ -978,15 +955,14 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
 /// restart.
 ///
 /// # Safety
-/// `state` and `wait` remain live through this call.
+/// `wait` remains live through this call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_wait_edge_new_for_wait(
-    state: *const HewCoroState,
     wait: *const crate::actor_native::HewNativeActorWait,
     operation: i32,
 ) -> *mut HewActorWaitEdge {
     // SAFETY: the caller retains this wait until the edge is created.
-    unsafe { new_edge(&*state, Some((*wait).target), operation) }
+    new_edge(Some(unsafe { (*wait).target }), operation)
 }
 
 /// Arm before checking the operation predicate, closing registration/wake races.

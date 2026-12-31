@@ -45,9 +45,14 @@ a registry under such a name still install.
 
 `hew` is checked against the running compiler. `hew check` and `hew pkg publish`
 refuse a range that does not parse or that excludes the compiler, with
-`E_PKG_COMPILER_RANGE`. `hew pkg install` skips registry versions whose range
-excludes the compiler and picks the highest version that admits it; when every
-matching version is excluded, the error names each version and its range.
+`E_PKG_COMPILER_RANGE`. `hew pkg install` skips registry versions that need a
+newer compiler and picks the highest version that admits this one. It stops at a
+version whose range ends before this compiler: the package was made for an
+earlier Hew, and an even older version would fail inside its own code. When no
+version is left, the error names each version it looked at and its range.
+
+Before Hew 1.0, a minor release can break a package, so give the range an upper
+limit, such as `hew = ">=0.16.0, <0.17.0"`.
 
 ## Modules in a package
 
@@ -232,6 +237,20 @@ builds, and AddressSanitizer when the runtime is built with it. Flags in
 `cflags`, `cxxflags` and `asflags` use the GNU driver spelling on every platform,
 Windows included.
 
+A package may set these flags; a build stops at any other one and names it:
+
+| Flags                                                                       | Purpose                                                                                                            |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `-std=`, `-stdlib=`, `-ansi`, `-pedantic`, `-pedantic-errors`, `-ObjC`      | Language and standard library                                                                                      |
+| `-W<name>`, `-w`                                                            | Warnings                                                                                                           |
+| `-O<level>`, `-g<kind>`                                                     | Optimization and debug records                                                                                     |
+| `-D`, `-U`, `-I`, `-isystem`, `-iquote`                                     | Definitions, and headers in the package or at an absolute path                                                     |
+| `-m<feature>`, `-pthread`                                                   | Target features and threads                                                                                        |
+| `-f<name>` and `-fno-<name>`                                                | Code generation, such as `-fPIC`, `-fvisibility=hidden`, `-fno-exceptions`, `-fwrapv`, `-ffast-math` or `-fopenmp` |
+| `-Wa,--noexecstack`; `-x assembler` or `-x assembler-with-cpp` in `asflags` | Assembly                                                                                                           |
+
+Name libraries in `link-libs` and their directories in `lib-dirs`.
+
 Assembly receives `include-dirs` and `asflags`, without C/C++-only flags.
 Preprocessed assembly also receives `defines`. To preprocess an upstream lowercase `.s` file intentionally, set
 `asflags = ["-x", "assembler-with-cpp"]`. Joined `-xassembler-with-cpp` also
@@ -273,9 +292,9 @@ libstdc++ on Linux, libc++ on macOS and FreeBSD, and the MSVC STL on Windows.
 
 `pkg-config` is the portable way to find a system library where the platform
 provides it: Linux distributions, Homebrew on macOS and FreeBSD ports all ship
-`.pc` files. Hew runs `pkg-config`, or the program `PKG_CONFIG` names. When it
-cannot run, or does not know a package, the build stops with
-`E_NATIVE_PKG_CONFIG`.
+`.pc` files. Each entry is a package name, not a path. Hew runs `pkg-config`, or
+the program `PKG_CONFIG` names. When it cannot run, or does not know a package,
+the build stops with `E_NATIVE_PKG_CONFIG`.
 
 A `link-libs` name links as `-lNAME`: `libNAME.so` or `libNAME.a` on Linux and
 FreeBSD, `libNAME.dylib` or `libNAME.a` on macOS, and `NAME.lib` on Windows. A

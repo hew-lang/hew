@@ -1,0 +1,12 @@
+[[case]]
+id = "keyed-cache-eviction-and-faults"
+intent = "Index-linked cache preserves FIFO/LRU eviction order, resource close order on eviction/replacement/prune/invalidate, slot reuse without retaining removed values, and cache integrity across faulting key Clone/Hash."
+source = "cases/keyed-cache-eviction-and-faults.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "== lru close order ==\nclose 2\nclose 1\nclose 3\nclose 10\nclose 4\n== slot reuse liveness ==\nclose 22\nclose 23\nclose 21\nclose 20\n== prune close order ==\nclose 32\nclose 31\nclose 33\n== key faults ==\nclose 43\nclose 44\nclose 42\nclose 41\nclose 45\ncache eviction and faults passed\n"
+exit = 0

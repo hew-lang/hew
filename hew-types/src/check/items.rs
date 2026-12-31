@@ -1677,6 +1677,10 @@ impl Checker {
             declared
                 .as_result()
                 .map_or(Ty::Error, |(success, _)| success.clone())
+        } else if *declared == Ty::Never {
+            // Every type accepts a diverging value, so the body is held to the
+            // type that has no other values.
+            Ty::never_type()
         } else {
             declared.clone()
         }
@@ -1889,6 +1893,7 @@ impl Checker {
         self.check_actor_interceptor(ad, identity);
         let mut on_start_seen: Option<Span> = None;
         let mut on_down_seen: Option<Span> = None;
+        let mut on_crash_seen: Option<Span> = None;
         // The crash hook is checked after every other body so that it sees
         // each state field any of them consumes.
         let mut crash_hooks = Vec::new();
@@ -1927,6 +1932,7 @@ impl Checker {
             let seen = match hook_kind_str {
                 "start" => Some(&mut on_start_seen),
                 "down" => Some(&mut on_down_seen),
+                "crash" => Some(&mut on_crash_seen),
                 _ => None,
             };
             if let Some(first) = seen {
@@ -3226,6 +3232,46 @@ impl Checker {
         );
     }
 
+    /// Whether a handler's declaration is refused for carrying `ty`. A message
+    /// leaves its sender's heap, so a parameter or reply that is not `Send`
+    /// would make a handler nobody can call. A type parameter is judged where
+    /// the actor is instantiated, and a generator at the call, which knows
+    /// what it captures.
+    pub(in crate::check) fn message_type_is_refused(&self, ty: &Ty) -> bool {
+        fn undecided(ty: &Ty) -> bool {
+            matches!(
+                ty,
+                Ty::Error
+                    | Ty::Var(_)
+                    | Ty::Named {
+                        head: crate::TypeHead::Param(_),
+                        ..
+                    }
+            ) || ty.any_child(&undecided)
+        }
+        let ty = self.subst.resolve(ty);
+        !undecided(&ty) && !ty.contains_generator() && !self.type_is_send(&ty)
+    }
+
+    fn reject_unsendable_message_type(&mut self, ty: &Ty, span: &Span) {
+        if !self.message_type_is_refused(ty) {
+            return;
+        }
+        let ty = self.subst.resolve(ty);
+        self.report_error_with_suggestions(
+            TypeErrorKind::InvalidSend,
+            span,
+            format!(
+                "`{}` cannot be part of a message: type is not Send",
+                ty.user_facing()
+            ),
+            vec![
+                "send the value it holds, or keep it in one actor's state and message that actor"
+                    .to_string(),
+            ],
+        );
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "receive body checking establishes actor and callable contexts"
@@ -3316,9 +3362,13 @@ impl Checker {
         for p in &rf.params {
             self.check_shadowing(p.name, &p.name_span);
             let ty = self.resolve_type_expr(&p.ty);
+            let reported = self.errors.len();
             self.require_actor_callable_send(&ty, &p.ty.1);
             self.reject_opaque_message_payload(&ty, &p.ty.1, &qualified_name);
             self.reject_dyn_message_type(&ty, &p.ty.1);
+            if self.errors.len() == reported {
+                self.reject_unsendable_message_type(&ty, &p.ty.1);
+            }
             self.env
                 .define_param_with_span(p.name, ty, p.is_mutable, p.name_span.clone());
             self.record_local_resolution(p.name, &p.name_span);
@@ -3346,7 +3396,11 @@ impl Checker {
                     .map_or(Ty::Unit, |ty| self.resolve_type_expr(ty))
             });
         if let Some((_, return_span)) = &rf.return_type {
+            let reported = self.errors.len();
             self.reject_dyn_message_type(&declared_ret, return_span);
+            if self.errors.len() == reported {
+                self.reject_unsendable_message_type(&declared_ret, return_span);
+            }
         }
         // A `fails` handler spells failure exactly as every `fails` fn does:
         // `return error e`, `?`, and a bare success tail the compiler wraps.

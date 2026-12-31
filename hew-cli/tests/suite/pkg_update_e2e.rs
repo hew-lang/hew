@@ -32,6 +32,7 @@ struct Published {
     name: String,
     version: String,
     yanked: bool,
+    signed: bool,
     archive: PackResult,
 }
 
@@ -70,22 +71,32 @@ impl Registry {
     }
 
     fn publish(&self, name: &str, version: &str, dependencies: &str) {
+        let tables = format!("\n[dependencies]\n{dependencies}");
+        self.publish_source(name, version, &tables, "pub fn f() {}\n");
+    }
+
+    /// Publish a package whose manifest goes on with `manifest`.
+    fn publish_source(&self, name: &str, version: &str, manifest: &str, code: &str) {
         let source = support::tempdir();
         std::fs::write(
             source.path().join("hew.toml"),
-            format!(
-                "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n\
-                 [dependencies]\n{dependencies}"
-            ),
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n{manifest}"),
         )
         .unwrap();
-        std::fs::write(source.path().join(format!("{name}.hew")), "pub fn f() {}\n").unwrap();
+        std::fs::write(source.path().join(format!("{name}.hew")), code).unwrap();
         self.packages.lock().unwrap().push(Published {
             name: name.to_owned(),
             version: version.to_owned(),
             yanked: false,
+            signed: true,
             archive: hew_pkg::tarball::pack(source.path(), &[], &[]).unwrap(),
         });
+    }
+
+    fn remove_signature(&self, name: &str, version: &str) {
+        for package in self.packages.lock().unwrap().iter_mut() {
+            package.signed &= package.name != name || package.version != version;
+        }
     }
 
     fn yank(&self, name: &str, version: &str) {
@@ -161,6 +172,17 @@ fn answer(
                     package.name, package.version, package.archive.checksum
                 );
                 let registry_sig = signers.registry.sign(canonical.as_bytes());
+                if !package.signed {
+                    return serde_json::json!({
+                        "name": package.name,
+                        "vers": package.version,
+                        "yanked": package.yanked,
+                        "cksum": package.archive.checksum,
+                        "sig": "",
+                        "key_fp": "",
+                        "dl": format!("http://{address}/archives/{}-{}", package.name, package.version),
+                    });
+                }
                 serde_json::json!({
                     "name": package.name,
                     "vers": package.version,
@@ -224,6 +246,12 @@ impl Project {
     }
 
     fn hew(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        support::assert_success(&output, &args.join(" "));
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
         let mut command = hew_command();
         command
             .args(args)
@@ -232,9 +260,7 @@ impl Project {
             .env("HEW_REGISTRY", format!("http://{}", self.registry.address))
             .env("NO_PROXY", "127.0.0.1")
             .env_remove("HEW_FORMAT");
-        let output = support::run_bounded_command(command, format!("hew {}", args.join(" ")));
-        support::assert_success(&output, &args.join(" "));
-        String::from_utf8(output.stdout).unwrap()
+        support::run_bounded_command(command, format!("hew {}", args.join(" ")))
     }
 
     /// Each locked package and its version.
@@ -318,4 +344,71 @@ fn a_requirement_that_excludes_the_locked_version_moves_it() {
     project.manifest("base = \"^1.1.0\"\ntop = \"^1.0.0\"\n");
     project.hew(&["check"]);
     assert_eq!(project.locked(), ["base 1.2.0", "top 1.0.0"]);
+}
+
+#[test]
+fn a_locked_unsigned_package_installs_once_it_is_accepted() {
+    let project = Project::new("plain = \"^1.0.0\"\n");
+    project.registry.publish("plain", "1.0.0", "");
+    project.registry.remove_signature("plain", "1.0.0");
+    project.hew(&["pkg", "install", "--allow-unsigned"]);
+
+    // Another checkout has the lock file, but neither the cache nor the packages.
+    let fresh_checkout = || {
+        std::fs::remove_dir_all(project.root.path().join("home")).unwrap();
+        std::fs::remove_dir_all(project.root.path().join("app/.hew")).unwrap();
+    };
+    fresh_checkout();
+    let refused = project.run(&["pkg", "install", "--locked"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("--allow-unsigned"), "{stderr}");
+    project.hew(&["pkg", "install", "--locked", "--allow-unsigned"]);
+    project.hew(&["check"]);
+
+    project.registry.publish("plain", "1.1.0", "");
+    project.registry.remove_signature("plain", "1.1.0");
+    assert!(!project.run(&["update"]).status.success());
+    assert_eq!(
+        project.hew(&["update", "--allow-unsigned"]),
+        "Updated plain 1.0.0 \u{2192} 1.1.0\n"
+    );
+
+    let manifest = project.root.path().join("app/hew.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace(
+        "[dependencies]",
+        "authors = [\"A\"]\ndescription = \"d\"\nlicense = \"MIT\"\n\n[dependencies]",
+    );
+    std::fs::write(&manifest, text).unwrap();
+    let refused = project.run(&["pkg", "publish", "--dry-run"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("--allow-unsigned"), "{stderr}");
+    project.hew(&["pkg", "publish", "--dry-run", "--allow-unsigned"]);
+}
+
+#[test]
+fn an_error_inside_a_package_names_the_hew_it_was_made_for() {
+    let project = Project::new("old = \"^1.0.0\"\n");
+    project.registry.publish_source(
+        "old",
+        "1.0.0",
+        "hew = \">=0.10.0\"\n",
+        "pub fn f() -> i64 { true }\n",
+    );
+    std::fs::write(
+        project.root.path().join("app/main.hew"),
+        "import old;\n\nfn main() { println(old.f()); }\n",
+    )
+    .unwrap();
+    project.hew(&["pkg", "install"]);
+    let failed = project.run(&["check"]);
+    assert!(!failed.status.success());
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(
+        stderr
+            .matches("note: old 1.0.0 was made for Hew 0.10; this is Hew ")
+            .count(),
+        1,
+        "{stderr}"
+    );
 }

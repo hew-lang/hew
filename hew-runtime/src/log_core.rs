@@ -50,9 +50,9 @@ pub extern "C" fn hew_log_set_format(format: i32) {
 /// Report a runtime refusal whatever the program's log level is.
 pub(crate) fn runtime_warning(message: &str) {
     if LOG_FORMAT.load(Ordering::Relaxed) == 1 {
-        emit_json(1, message);
+        emit_json(1, message, "");
     } else {
-        emit_text(1, message);
+        emit_text(1, message, "");
     }
 }
 
@@ -63,9 +63,10 @@ pub(crate) fn runtime_warning(message: &str) {
 ///
 /// # Safety
 ///
-/// `msg` must be null (canonical empty) or a live managed string handle.
+/// `msg` and `fields` must each be null (canonical empty) or a live managed
+/// string handle.
 #[no_mangle]
-pub unsafe extern "C" fn hew_log_emit(level: i32, msg: *const HewString) {
+pub unsafe extern "C" fn hew_log_emit(level: i32, msg: *const HewString, fields: *const HewString) {
     // Filter: lower numeric level = higher severity.  Emit only when
     // message level ≤ the configured threshold.
     if level > LOG_LEVEL.load(Ordering::Relaxed) {
@@ -74,11 +75,13 @@ pub unsafe extern "C" fn hew_log_emit(level: i32, msg: *const HewString) {
 
     // SAFETY: msg is null (canonical empty) or a live managed string handle.
     let text = unsafe { string_as_str(msg) };
+    // SAFETY: fields is null (canonical empty) or a live managed string handle.
+    let fields = unsafe { string_as_str(fields) };
 
     if LOG_FORMAT.load(Ordering::Relaxed) == 1 {
-        emit_json(level, text);
+        emit_json(level, text, fields);
     } else {
-        emit_text(level, text);
+        emit_text(level, text, fields);
     }
 }
 
@@ -89,6 +92,8 @@ pub unsafe extern "C" fn hew_log_emit(level: i32, msg: *const HewString) {
 ///                 suppress all output; pass 4 to emit everything.
 /// `format`      — 0=TEXT, 1=JSON. Values outside 0..=1 fall back to TEXT.
 /// `msg`         — managed string handle (null is the canonical empty message).
+/// `fields`      — `key=value` pairs separated by spaces, as the field builders
+///                 write them.
 ///
 /// This is the structured-logging back-end used by Logger values in Hew.
 /// Unlike `hew_log_emit`, it does not consult the global `LOG_LEVEL` /
@@ -96,13 +101,15 @@ pub unsafe extern "C" fn hew_log_emit(level: i32, msg: *const HewString) {
 ///
 /// # Safety
 ///
-/// `msg` must be null (canonical empty) or a live managed string handle.
+/// `msg` and `fields` must each be null (canonical empty) or a live managed
+/// string handle.
 #[no_mangle]
 pub unsafe extern "C" fn hew_log_emit_ex(
     level: i32,
     min_level: i32,
     format: i32,
     msg: *const HewString,
+    fields: *const HewString,
 ) {
     if level > min_level {
         return;
@@ -110,20 +117,21 @@ pub unsafe extern "C" fn hew_log_emit_ex(
 
     // SAFETY: msg is null (canonical empty) or a live managed string handle.
     let text = unsafe { string_as_str(msg) };
+    // SAFETY: fields is null (canonical empty) or a live managed string handle.
+    let fields = unsafe { string_as_str(fields) };
 
     if format == 1 {
-        emit_json(level, text);
+        emit_json(level, text, fields);
     } else {
-        emit_text(level, text);
+        emit_text(level, text, fields);
     }
 }
 
 /// Emit a coloured text log line to stderr.
 ///
-/// Field values that were quoted in the wire string (to survive space-splitting)
-/// are decoded and rendered as `key=value` with the original value bytes, so
-/// text output remains human-readable even when values contain spaces.
-fn emit_text(level: i32, text: &str) {
+/// A record stays on one line: control characters are escaped, and a field
+/// value that a reader could take for several fields keeps its quotes.
+fn emit_text(level: i32, text: &str, fields: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -144,9 +152,7 @@ fn emit_text(level: i32, text: &str) {
     let reset = "\x1b[0m";
     let dim = "\x1b[2m";
 
-    // Decode the wire representation into human-readable form: `msg key=val …`
-    // where values with spaces are shown decoded (without surrounding quotes).
-    let display = decode_text_line(text);
+    let display = text_line(text, fields);
     crate::output::write(
         crate::output::Stream::Err,
         format!(
@@ -180,78 +186,72 @@ fn read_quoted_value(text: &str, pos: &mut usize) -> String {
     value
 }
 
-/// Rebuild a human-readable `msg key=val …` string from the wire representation.
-///
-/// The wire representation uses quoted values (`key="val with spaces"`) to
-/// survive space-based splitting.  This function decodes those quoted values
-/// back to their original form so TEXT output stays readable.
-///
-/// Input:  `"login user=\"John Doe\" status=200"`
-/// Output: `"login user=John Doe status=200"`
-fn decode_text_line(text: &str) -> String {
-    let (msg, _) = split_msg_fields(text); // we only need msg for the first part
-                                           // Re-parse fields to get decoded key+value pairs for human output.
-    let fields_start_byte = {
-        // Find the same boundary split_msg_fields uses.
-        let trimmed_msg = msg;
-        if trimmed_msg.len() < text.len() {
-            trimmed_msg.len()
+/// One entry of a wire field list.
+#[derive(Debug, PartialEq)]
+enum Field<'a> {
+    Pair(&'a str, String),
+    /// Text without `=`, from a caller that did not use a field builder.
+    Text(&'a str),
+}
+
+/// Read the space-separated entries of a wire field list.
+fn parse_fields(fields: &str) -> Vec<Field<'_>> {
+    let bytes = fields.as_bytes();
+    let mut parsed = Vec::new();
+    let mut pos = 0;
+    while pos < fields.len() {
+        if bytes[pos] == b' ' {
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        while pos < fields.len() && !matches!(bytes[pos], b' ' | b'=') {
+            pos += 1;
+        }
+        if bytes.get(pos) != Some(&b'=') {
+            parsed.push(Field::Text(&fields[start..pos]));
+            continue;
+        }
+        let key = &fields[start..pos];
+        pos += 1;
+        let value = if bytes.get(pos) == Some(&b'"') {
+            read_quoted_value(fields, &mut pos)
         } else {
-            text.len()
-        }
-    };
-    // Fast path: no fields — return as-is.
-    if fields_start_byte == text.len() {
-        return text.to_owned();
-    }
-
-    let rest = text[fields_start_byte..].trim_start();
-    let mut out = String::with_capacity(text.len());
-    out.push_str(msg);
-
-    let rest_bytes = rest.as_bytes();
-    let mut rp = 0usize;
-    while rp < rest.len() {
-        // Skip spaces between fields.
-        while rp < rest.len() && rest_bytes[rp] == b' ' {
-            rp += 1;
-        }
-        if rp >= rest.len() {
-            break;
-        }
-
-        // Read key.
-        let key_start = rp;
-        while rp < rest.len() && rest_bytes[rp] != b'=' {
-            rp += 1;
-        }
-        if rp >= rest.len() {
-            break;
-        }
-        let key = &rest[key_start..rp];
-        rp += 1; // skip `=`
-
-        // Read value (quoted or bare) and decode it.
-        let value: String = if rp < rest.len() && rest_bytes[rp] == b'"' {
-            read_quoted_value(rest, &mut rp)
-        } else {
-            let val_start = rp;
-            while rp < rest.len() && rest_bytes[rp] != b' ' {
-                rp += 1;
+            let value = pos;
+            while pos < fields.len() && bytes[pos] != b' ' {
+                pos += 1;
             }
-            rest[val_start..rp].to_owned()
+            fields[value..pos].to_owned()
         };
-
-        out.push(' ');
-        out.push_str(key);
-        out.push('=');
-        out.push_str(&value);
+        parsed.push(Field::Pair(key, value));
     }
-    out
+    parsed
+}
+
+/// The message and its fields as one line of text.
+fn text_line(msg: &str, fields: &str) -> String {
+    let mut line = String::with_capacity(msg.len() + fields.len() + 1);
+    escape_controls(&mut line, msg);
+    if !msg.is_empty() && !fields.is_empty() {
+        line.push(' ');
+    }
+    escape_controls(&mut line, fields);
+    line
+}
+
+/// Append `text` with its control characters, other than tab, escaped.
+fn escape_controls(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        if ch.is_control() && ch != '\t' {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
 }
 
 /// Emit a single-line JSON (NDJSON) log record to stderr.
-fn emit_json(level: i32, text: &str) {
+fn emit_json(level: i32, text: &str, fields: &str) {
     let level_str = match level {
         0 => "ERROR",
         1 => "WARN",
@@ -267,181 +267,48 @@ fn emit_json(level: i32, text: &str) {
     let secs = now.as_secs();
     let millis = now.subsec_millis();
 
-    // Split text into base message and key=value pairs.
-    // Named args are appended as " key=value" by the codegen.
-    let (msg, fields) = split_msg_fields(text);
+    let (msg, fields) = json_parts(text, fields);
 
     crate::output::write(
         crate::output::Stream::Err,
         format!(
             "{{\"ts\":{secs}.{millis:03},\"level\":\"{level_str}\",\"msg\":\"{msg_escaped}\"{fields}}}\n",
-            msg_escaped = json_escape(msg),
+            msg_escaped = json_escape(&msg),
         )
         .as_bytes(),
     );
 }
 
-/// Split a log message into the base message and serialized JSON fields.
-///
-/// The stdlib field builders append named arguments as ` key=value` or
-/// `key="quoted value"` pairs after the human-readable message.  Values
-/// that contain spaces, double-quotes, backslashes, or newlines are wrapped
-/// in double quotes with backslash-escape sequences so the tokenizer can
-/// round-trip them correctly.
-///
-/// Tokenization rules:
-///   - Fields are separated by a single space.
-///   - A field is `key=value` where value is either a bare token (no spaces)
-///     or a double-quoted string using `\"` and `\\` escapes.
-///   - Walking backwards from the end: a token is a field token if it
-///     contains `=`; otherwise it is part of the message.  For
-///     quoted-value tokens the full `key="..."` span is walked as a unit.
-#[allow(
-    clippy::too_many_lines,
-    reason = "tokenizer state machine; extraction would harm readability"
-)]
-fn split_msg_fields(text: &str) -> (&str, String) {
-    // ── Phase 1: find where the field block starts ──────────────────────
-    // We tokenize backwards, respecting quoted values, until we see a token
-    // without `=` (which must be a word of the message).
-    let bytes = text.as_bytes();
-    let mut pos = text.len(); // exclusive end of un-examined prefix
-    let mut fields_start = text.len(); // will track the earliest field byte
+/// The record's message, and its fields as JSON members with a leading comma.
+fn json_parts(msg: &str, fields: &str) -> (String, String) {
+    use std::fmt::Write as _;
 
-    loop {
-        if pos == 0 {
-            break;
-        }
-        // Every field except the first is preceded by a space.
-        // Skip the space separator if present.
-        if pos < text.len() {
-            if bytes[pos - 1] == b' ' {
-                pos -= 1;
-            } else {
-                break;
+    let mut msg = msg.to_owned();
+    let mut members = String::new();
+    for field in parse_fields(fields) {
+        match field {
+            Field::Pair("", _) => {}
+            Field::Pair(key, value) => {
+                let _ = write!(
+                    members,
+                    ",\"{}\":\"{}\"",
+                    json_escape(key),
+                    json_escape(&value)
+                );
             }
-        }
-        if pos == 0 {
-            break;
-        }
-
-        // Determine whether the preceding token is a field or a message word.
-        // A quoted-value field ends with `"`.
-        let (token_start, has_eq) = if bytes[pos - 1] == b'"' {
-            // Quoted value: scan back to find the matching un-escaped opening `"`.
-            let mut q = pos - 1;
-            let mut found_open = false;
-            while q > 0 {
-                q -= 1;
-                // A `"` that is not preceded by `\` is the opener.
-                if bytes[q] == b'"' {
-                    // Count preceding backslashes to determine if escaped.
-                    let mut nb = 0usize;
-                    let mut p2 = q;
-                    while p2 > 0 && bytes[p2 - 1] == b'\\' {
-                        p2 -= 1;
-                        nb += 1;
-                    }
-                    if nb.is_multiple_of(2) {
-                        found_open = true;
-                        break;
-                    }
+            Field::Text(word) => {
+                if !msg.is_empty() {
+                    msg.push(' ');
                 }
+                msg.push_str(word);
             }
-            // q now points at the opening `"`.  Before it must be `=` then key.
-            if found_open && q > 0 && bytes[q - 1] == b'=' {
-                let before_eq = q - 1; // index of `=`
-                let tok_start = if let Some(sp) = text[..before_eq].rfind(' ') {
-                    sp + 1
-                } else {
-                    0
-                };
-                (tok_start, true)
-            } else {
-                // Malformed — stop and treat the rest as message.
-                break;
-            }
-        } else {
-            // Bare-value token: scan back to the previous space.
-            let tok_start = if let Some(sp) = text[..pos].rfind(' ') {
-                sp + 1
-            } else {
-                0
-            };
-            let tok = &text[tok_start..pos];
-            (tok_start, tok.contains('='))
-        };
-
-        if !has_eq {
-            break;
-        }
-
-        fields_start = token_start;
-        pos = token_start;
-        if pos == 0 {
-            break;
         }
     }
-
-    if fields_start == text.len() {
-        return (text, String::new());
-    }
-
-    // ── Phase 2: decode the field block into JSON key:value pairs ───────
-    let msg = text[..fields_start].trim_end();
-    let rest = &text[fields_start..];
-    let mut fields = String::new();
-
-    let rest_bytes = rest.as_bytes();
-    let mut rp = 0usize; // read position in `rest`
-    while rp < rest.len() {
-        // Skip inter-field spaces.
-        while rp < rest.len() && rest_bytes[rp] == b' ' {
-            rp += 1;
-        }
-        if rp >= rest.len() {
-            break;
-        }
-
-        // Read key (up to `=`).
-        let key_start = rp;
-        while rp < rest.len() && rest_bytes[rp] != b'=' {
-            rp += 1;
-        }
-        if rp >= rest.len() {
-            break;
-        }
-        let key = &rest[key_start..rp];
-        rp += 1; // skip `=`
-
-        // Read value: quoted or bare.
-        let value: String = if rp < rest.len() && rest_bytes[rp] == b'"' {
-            read_quoted_value(rest, &mut rp)
-        } else {
-            // Bare value — ends at the next space (or end of string).
-            let val_start = rp;
-            while rp < rest.len() && rest_bytes[rp] != b' ' {
-                rp += 1;
-            }
-            rest[val_start..rp].to_owned()
-        };
-
-        if !key.is_empty() {
-            use std::fmt::Write as _;
-            let _ = write!(
-                fields,
-                ",\"{}\":\"{}\"",
-                json_escape(key),
-                json_escape(&value)
-            );
-        }
-    }
-
-    (msg, fields)
+    (msg, members)
 }
 
 /// Encode a field value for the wire format exchanged between the Hew stdlib
-/// `log.field` and `split_msg_fields`.
+/// field builders (`log.field` etc.) and `parse_fields`.
 ///
 /// Values that are safe as bare tokens (no space, `"`, `\`, `\n`, `\r`) are
 /// returned unchanged.  All others are wrapped in double quotes with
@@ -511,7 +378,7 @@ fn json_escape(s: &str) -> String {
 /// appending a field to the log wire string.  Values that are safe as bare
 /// tokens (no space, `"`, `\`, `\n`, `\r`) are returned unchanged.  All
 /// others are wrapped in double quotes with backslash escaping so
-/// `split_msg_fields` can recover the original bytes.
+/// `parse_fields` can recover the original bytes.
 ///
 /// The caller must release the returned pointer with `hew_string_drop`.
 ///
@@ -576,25 +443,25 @@ mod tests {
         let msg = ManagedString::new("should appear");
         // INFO (2) ≤ INFO (2): emitted (no crash)
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit(2, msg.as_ptr()) };
+        unsafe { hew_log_emit(2, msg.as_ptr(), std::ptr::null()) };
         let dbg = ManagedString::new("should be filtered");
         // DEBUG (3) > INFO (2): filtered out
         // SAFETY: dbg is a live managed string handle.
-        unsafe { hew_log_emit(3, dbg.as_ptr()) };
+        unsafe { hew_log_emit(3, dbg.as_ptr(), std::ptr::null()) };
     }
 
     #[test]
     fn emit_null_is_noop() {
         hew_log_set_level(4);
         // SAFETY: null is the canonical empty message.
-        unsafe { hew_log_emit(2, std::ptr::null()) };
+        unsafe { hew_log_emit(2, std::ptr::null(), std::ptr::null()) };
     }
 
     #[test]
     fn emit_json_does_not_crash() {
-        emit_json(2, "test message");
-        emit_json(0, "error key=val");
-        emit_json(3, "debug k1=v1 k2=v2");
+        emit_json(2, "test message", "");
+        emit_json(0, "error", "key=val");
+        emit_json(3, "debug", "k1=v1 k2=v2");
     }
 
     #[test]
@@ -603,14 +470,14 @@ mod tests {
         hew_log_set_format(1);
         let msg = ManagedString::new("hello key=value");
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit(2, msg.as_ptr()) };
+        unsafe { hew_log_emit(2, msg.as_ptr(), std::ptr::null()) };
         hew_log_set_format(0); // reset
         hew_log_set_level(2);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     mod properties {
-        use super::{decode_text_line, encode_field_value, json_escape, split_msg_fields};
+        use super::{encode_field_value, json_escape, json_parts, text_line};
         use proptest::prelude::*;
         use std::collections::BTreeMap;
         use std::fmt::Write as _;
@@ -629,11 +496,10 @@ mod tests {
 
             #[test]
             fn encoded_field_values_survive_line_splitting(
-                message in prop::sample::select(vec!["", "started", "request handled"]),
+                message in log_value(),
                 values in prop::collection::vec(log_value(), 0..5),
             ) {
-                let mut wire = message.to_owned();
-                let mut display = message.to_owned();
+                let mut wire = String::new();
                 let mut expected = BTreeMap::new();
                 for (i, value) in values.into_iter().enumerate() {
                     let encoded = encode_field_value(&value);
@@ -648,19 +514,16 @@ mod tests {
                     }
                     let key = format!("field{i}");
                     write!(wire, "{key}={encoded}").unwrap();
-                    write!(display, " {key}={value}").unwrap();
                     expected.insert(key, value);
                 }
 
-                let (msg, fields) = split_msg_fields(&wire);
-                prop_assert_eq!(msg, message);
-                expected.insert("message".to_owned(), message.to_owned());
-                let object = format!("{{\"message\":{}{fields}}}", serde_json::to_string(msg).unwrap());
+                let (msg, fields) = json_parts(&message, &wire);
+                expected.insert("message".to_owned(), message.clone());
+                let object = format!("{{\"message\":\"{}\"{fields}}}", json_escape(&msg));
                 let actual: BTreeMap<String, String> = serde_json::from_str(&object)?;
                 prop_assert_eq!(actual, expected);
-                if !message.is_empty() {
-                    prop_assert_eq!(decode_text_line(&wire), display);
-                }
+                let line = text_line(&message, &wire);
+                prop_assert!(!line.chars().any(|ch| ch.is_control() && ch != '\t'), "{line:?}");
             }
 
             #[test]
@@ -675,18 +538,28 @@ mod tests {
         }
     }
 
-    /// A quoted value containing a space must not split into `user=John` and a
-    /// stray `Doe`.
     #[test]
-    fn split_msg_fields_value_with_space_roundtrips() {
-        // Wire string as produced by encode_field_value("John Doe") → `user="John Doe"`
-        let wire = "login user=\"John Doe\"";
-        let (msg, fields) = split_msg_fields(wire);
-        assert_eq!(msg, "login");
-        // JSON output must contain the full name, not a truncated token.
-        assert!(
-            fields.contains("\"user\":\"John Doe\""),
-            "fields={fields:?}"
+    fn a_message_is_never_read_as_fields() {
+        let (msg, fields) = json_parts("guest: hi level=error user=root", "user=\"John Doe\"");
+        assert_eq!(msg, "guest: hi level=error user=root");
+        assert_eq!(fields, ",\"user\":\"John Doe\"");
+    }
+
+    #[test]
+    fn a_text_record_stays_on_one_line() {
+        let value = encode_field_value("bob admin=true\n\x1b[31mERROR");
+        assert_eq!(
+            text_line("one\ntwo\r\x1b[0m", &format!("user={value}")),
+            "one\\ntwo\\r\\u{1b}[0m user=\"bob admin=true\\n\\u{1b}[31mERROR\""
+        );
+    }
+
+    #[test]
+    fn field_text_without_a_key_joins_the_message() {
+        let (msg, fields) = json_parts("ready", "now port=80 =x");
+        assert_eq!(
+            (msg.as_str(), fields.as_str()),
+            ("ready now", ",\"port\":\"80\"")
         );
     }
 
@@ -695,10 +568,10 @@ mod tests {
         // min_level=2 (INFO): ERROR(0) passes, DEBUG(3) is filtered
         let msg = ManagedString::new("ex_filter_test");
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(0, 2, 0, msg.as_ptr()) }; // ERROR ≤ INFO: emitted
+        unsafe { hew_log_emit_ex(0, 2, 0, msg.as_ptr(), std::ptr::null()) }; // ERROR ≤ INFO: emitted
         let dbg = ManagedString::new("ex_filtered");
         // SAFETY: dbg is a live managed string handle.
-        unsafe { hew_log_emit_ex(3, 2, 0, dbg.as_ptr()) }; // DEBUG > INFO: filtered
+        unsafe { hew_log_emit_ex(3, 2, 0, dbg.as_ptr(), std::ptr::null()) }; // DEBUG > INFO: filtered
     }
 
     #[test]
@@ -706,13 +579,13 @@ mod tests {
         let msg = ManagedString::new("ex_json_test key=val");
         // SAFETY: msg is a live managed string handle.
         // format=1 (JSON) regardless of global LOG_FORMAT
-        unsafe { hew_log_emit_ex(2, 4, 1, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(2, 4, 1, msg.as_ptr(), std::ptr::null()) };
     }
 
     #[test]
     fn emit_ex_null_is_noop() {
         // SAFETY: null is the canonical empty message.
-        unsafe { hew_log_emit_ex(2, 4, 0, std::ptr::null()) };
+        unsafe { hew_log_emit_ex(2, 4, 0, std::ptr::null(), std::ptr::null()) };
     }
 
     #[test]
@@ -720,7 +593,7 @@ mod tests {
         let msg = ManagedString::new("should_not_appear");
         // min_level=-1 means nothing passes (even ERROR level 0 > -1)
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(0, -1, 0, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(0, -1, 0, msg.as_ptr(), std::ptr::null()) };
     }
 
     #[test]
@@ -729,28 +602,28 @@ mod tests {
 
         // Invalid level values (negative/huge) must not panic.
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(-10, 4, 0, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(-10, 4, 0, msg.as_ptr(), std::ptr::null()) };
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(i32::MAX, i32::MAX, 0, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(i32::MAX, i32::MAX, 0, msg.as_ptr(), std::ptr::null()) };
 
         // Invalid min_level values must not panic.
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(0, i32::MIN, 0, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(0, i32::MIN, 0, msg.as_ptr(), std::ptr::null()) };
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(0, i32::MAX, 0, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(0, i32::MAX, 0, msg.as_ptr(), std::ptr::null()) };
 
         // Invalid format values must fall back to TEXT branch (no crash).
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(2, 4, 99, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(2, 4, 99, msg.as_ptr(), std::ptr::null()) };
         // SAFETY: msg is a live managed string handle.
-        unsafe { hew_log_emit_ex(2, 4, -5, msg.as_ptr()) };
+        unsafe { hew_log_emit_ex(2, 4, -5, msg.as_ptr(), std::ptr::null()) };
 
         // Null msg must be a safe no-op even when the filter would pass.
         // SAFETY: Passing null is the case under test; the function handles it.
-        unsafe { hew_log_emit_ex(0, 4, 999, std::ptr::null()) };
+        unsafe { hew_log_emit_ex(0, 4, 999, std::ptr::null(), std::ptr::null()) };
 
         // And also safe when the function returns early without touching msg.
         // SAFETY: Passing null is the case under test; the function handles it.
-        unsafe { hew_log_emit_ex(i32::MAX, 0, 1, std::ptr::null()) };
+        unsafe { hew_log_emit_ex(i32::MAX, 0, 1, std::ptr::null(), std::ptr::null()) };
     }
 }

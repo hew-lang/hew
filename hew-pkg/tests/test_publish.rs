@@ -1343,7 +1343,7 @@ fn a_package_cached_without_a_proof_is_fetched_again_once_keys_are_known() {
     mock.set_tamper(Tamper::NoProof);
     let (installed, stderr) = run(&["install"]);
     assert!(!installed, "{stderr}");
-    assert!(stderr.contains("pass --allow-unsigned"), "{stderr}");
+    assert!(stderr.contains("pass `--allow-unsigned`"), "{stderr}");
     let (installed, stderr) = run(&["install", "--allow-unsigned"]);
     assert!(installed, "{stderr}");
     assert!(stderr.contains("is unsigned"), "{stderr}");

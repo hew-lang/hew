@@ -494,6 +494,7 @@ stable = [
   "hew_string_concat",
   "hew_string_contains",
   "hew_string_cursor_step",
+  "hew_string_cursor_step_back",
   "hew_string_drop",
   "hew_string_ends_with",
   "hew_string_equals",
@@ -1524,6 +1525,13 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
+symbol = "hew_string_cursor_step_back"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
 symbol = "hew_string_ends_with"
 result = "none"
 params = ["borrow", "borrow"]
@@ -2150,14 +2158,14 @@ discharge-depth = "none"
 [[ownership.contracts]]
 symbol = "hew_log_emit"
 result = "none"
-params = ["borrow", "borrow"]
+params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_log_emit_ex"
 result = "none"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

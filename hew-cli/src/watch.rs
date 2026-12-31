@@ -121,7 +121,7 @@ type Sources = BTreeMap<PathBuf, Option<Stamp>>;
 /// files, which `hew test --doc` reads.
 fn scan(root: &Path, recursive: bool, include_markdown: bool, sources: &mut Sources) {
     let entries = walkdir::WalkDir::new(root)
-        .follow_links(false)
+        .follow_links(true)
         .max_depth(if recursive { usize::MAX } else { 1 })
         .into_iter()
         // The root itself may be a directory called `target`.
@@ -688,22 +688,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn symlinks_inside_watched_root_are_not_followed() {
+    fn sources_behind_symlinks_are_watched() {
         let directory = tempfile::tempdir().unwrap();
         let watched = directory.path().join("project");
-        let outside = directory.path().join("outside");
+        let shared = directory.path().join("shared");
         std::fs::create_dir_all(&watched).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
         std::fs::write(watched.join("main.hew"), "fn main() {}\n").unwrap();
-        std::fs::write(outside.join("secret.hew"), "fn secret() {}\n").unwrap();
-        std::os::unix::fs::symlink(&outside, watched.join("escape_dir")).unwrap();
-        std::os::unix::fs::symlink(outside.join("secret.hew"), watched.join("escape.hew")).unwrap();
+        std::fs::write(shared.join("shape.hew"), "fn area() {}\n").unwrap();
+        std::os::unix::fs::symlink(&shared, watched.join("linked_dir")).unwrap();
+        std::os::unix::fs::symlink(shared.join("shape.hew"), watched.join("linked.hew")).unwrap();
 
         let mut sources = Sources::new();
         scan(&watched, true, false, &mut sources);
         assert!(sources.contains_key(&watched.join("main.hew")));
-        assert!(!sources.contains_key(&watched.join("escape_dir")));
-        assert!(!sources.contains_key(&watched.join("escape_dir/secret.hew")));
-        assert!(!sources.contains_key(&watched.join("escape.hew")));
+        assert!(sources.contains_key(&watched.join("linked_dir/shape.hew")));
+        assert!(sources.contains_key(&watched.join("linked.hew")));
     }
 }

@@ -37,6 +37,9 @@ pub enum DependencyCommand {
     Update {
         /// Package to update (all if omitted)
         package: Option<String>,
+        /// Allow packages without publisher or registry signatures
+        #[arg(long)]
+        allow_unsigned: bool,
     },
     /// Remove a dependency
     Remove {
@@ -99,6 +102,9 @@ pub enum PkgCommand {
         /// Build and validate the archive without uploading it
         #[arg(long)]
         dry_run: bool,
+        /// Allow dependencies without publisher or registry signatures
+        #[arg(long)]
+        allow_unsigned: bool,
         /// Publish every member of the enclosing workspace, in dependency
         /// order
         #[arg(long)]
@@ -310,8 +316,17 @@ pub fn dispatch_dependency(cmd: &DependencyCommand, native_target: &str) {
     match cmd {
         DependencyCommand::Add(command) => cmd_add(command),
         DependencyCommand::Tree { format } => cmd_tree(&registry, *format),
-        DependencyCommand::Update { package } => {
-            cmd_update(package.as_deref(), &registry, &cfg, native_target);
+        DependencyCommand::Update {
+            package,
+            allow_unsigned,
+        } => {
+            cmd_update(
+                package.as_deref(),
+                &registry,
+                &cfg,
+                native_target,
+                *allow_unsigned,
+            );
         }
         DependencyCommand::Remove { package } => cmd_remove(package),
     }
@@ -352,6 +367,7 @@ pub fn dispatch(
             registry: reg,
             local,
             dry_run,
+            allow_unsigned,
             workspace,
             native_archives,
             auth,
@@ -361,6 +377,7 @@ pub fn dispatch(
             &PublishFlags {
                 local: *local,
                 dry_run: *dry_run,
+                allow_unsigned: *allow_unsigned,
                 workspace: *workspace,
                 native_archives: native_archives.clone(),
                 auth: *auth,
@@ -1531,6 +1548,7 @@ fn fetch_locked_packages(
     lockfile: &lockfile::LockFile,
     registry: &registry::Registry,
     sources: &resolver::RegistrySources,
+    allow_unsigned: bool,
 ) -> Result<(), Failure> {
     let mut missing = Vec::new();
     for entry in lockfile.packages.iter().filter(|e| e.source == "registry") {
@@ -1579,7 +1597,7 @@ fn fetch_locked_packages(
         registry,
         &mut BTreeMap::new(),
         Select::Pinned,
-        false,
+        allow_unsigned,
     )
 }
 
@@ -1697,7 +1715,8 @@ pub(crate) fn install_dependencies(
         let lf = current_lock(root, m, registry_sources)?;
         let unreplaceable = |error: Failure| unreplaceable_copy(root, &lf, registry, error);
         if !mode.offline {
-            fetch_locked_packages(&lf, registry, registry_sources).map_err(unreplaceable)?;
+            fetch_locked_packages(&lf, registry, registry_sources, mode.allow_unsigned)
+                .map_err(unreplaceable)?;
         }
         let pinned = verify_locked_registry_packages(&lf, registry)
             .map_err(|error| unreplaceable(error.into()))?;
@@ -2822,7 +2841,7 @@ fn cmd_publish(
     let install = InstallMode {
         lock: LockUse::Resolve,
         offline: flags.local,
-        allow_unsigned: false,
+        allow_unsigned: flags.allow_unsigned,
         write_lock: false,
         progress: Progress::Stdout,
     };
@@ -3003,9 +3022,14 @@ fn pack_publish_members(
 
 /// `hew pkg publish` switches that shape the run.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each field is one independent command-line switch"
+)]
 struct PublishFlags {
     local: bool,
     dry_run: bool,
+    allow_unsigned: bool,
     workspace: bool,
     native_archives: Vec<PathBuf>,
     auth: PublishAuth,
@@ -3604,6 +3628,7 @@ fn cmd_update(
     registry: &registry::Registry,
     cfg: &config::PkgConfig,
     native_target: &str,
+    allow_unsigned: bool,
 ) {
     let mut found = package.is_none();
     let mut changes = BTreeSet::new();
@@ -3625,7 +3650,7 @@ fn cmd_update(
         let mode = InstallMode {
             lock: LockUse::Resolve,
             offline: false,
-            allow_unsigned: false,
+            allow_unsigned,
             write_lock: true,
             progress: Progress::Stderr,
         };

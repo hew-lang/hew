@@ -8,33 +8,29 @@ use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
 
 use crate::package_fs::{CACHE_ARCHIVE_FILE, CACHE_METADATA_FILE};
 
 const MIB: usize = 1024 * 1024;
 
 /// The most bytes an archive may have, compressed and extracted, as the
-/// registry limits them too, and the longest that one transfer may take.
+/// registry limits them too.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub packed: usize,
     pub unpacked: u64,
-    pub transfer: Duration,
 }
 
 /// For a package's source.
 pub const SOURCE_LIMITS: Limits = Limits {
     packed: 10 * MIB,
     unpacked: 64 * MIB as u64,
-    transfer: Duration::from_mins(5),
 };
 
 /// For a prebuilt native library, which holds every crate it was built from.
 pub const NATIVE_LIMITS: Limits = Limits {
     packed: 32 * MIB,
     unpacked: 256 * MIB as u64,
-    transfer: Duration::from_mins(20),
 };
 
 /// A native library compresses to three quarters of the size at this level.
@@ -174,7 +170,11 @@ fn pack_files(
     let mut tar_data = Vec::new();
     {
         let mut builder = tar::Builder::new(&mut tar_data);
+        let mut paths = ArchivePaths::default();
         for file in files {
+            let (path, canonical_path) = normalize_archive_path(Path::new(&file.path))?;
+            reject_reserved_package_path(&path)?;
+            paths.register(&path, &canonical_path, false)?;
             let mut header = tar::Header::new_gnu();
             header.set_size(file.contents.len() as u64);
             header.set_mode(0o644);
@@ -371,14 +371,13 @@ pub(crate) fn unpacked_tree_checksum(data: &[u8]) -> Result<String, TarballError
 
 fn reject_reserved_package_path(path: &Path) -> Result<(), TarballError> {
     let has_skipped_directory = path.components().any(|component| {
-        component
-            .as_os_str()
-            .to_str()
-            .is_some_and(crate::package_fs::is_skipped_package_dir)
+        component.as_os_str().to_str().is_some_and(|name| {
+            crate::package_fs::is_skipped_package_dir(&name.to_ascii_lowercase())
+        })
     });
     let is_cache_file = path.file_name().is_some_and(|name| {
-        name == std::ffi::OsStr::new(CACHE_METADATA_FILE)
-            || name == std::ffi::OsStr::new(CACHE_ARCHIVE_FILE)
+        name.eq_ignore_ascii_case(CACHE_METADATA_FILE)
+            || name.eq_ignore_ascii_case(CACHE_ARCHIVE_FILE)
     });
     if has_skipped_directory || is_cache_file {
         Err(TarballError::InvalidPath(path.to_path_buf()))
@@ -393,27 +392,33 @@ fn is_windows_reserved_name(component: &str) -> bool {
         .next()
         .unwrap_or(component)
         .trim_end_matches(' ');
-    let bytes = stem.as_bytes();
-    if bytes.len() == 3 {
-        bytes.eq_ignore_ascii_case(b"CON")
-            || bytes.eq_ignore_ascii_case(b"PRN")
-            || bytes.eq_ignore_ascii_case(b"AUX")
-            || bytes.eq_ignore_ascii_case(b"NUL")
-    } else if bytes.len() == 4 {
-        matches!(bytes[3], b'1'..=b'9')
-            && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
-    } else {
-        false
+    let stem = stem.to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
     }
+    // Windows reads the superscript digits as port numbers too.
+    stem.strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|port| {
+            let mut port = port.chars();
+            matches!(port.next(), Some('0'..='9' | '¹' | '²' | '³')) && port.next().is_none()
+        })
 }
 
 fn normalize_archive_path(path: &Path) -> Result<(PathBuf, String), TarballError> {
     let raw = path
         .to_str()
         .ok_or_else(|| TarballError::InvalidPath(path.to_path_buf()))?;
-    // Reject backslashes and ASCII control characters before calling
-    // `path.components()` so Windows does not split `a\b` into two components.
-    if raw.bytes().any(|b| b == b'\\' || b.is_ascii_control()) {
+    // Reject the characters that Windows cannot store before calling
+    // `path.components()`: it splits `a\b` into two components and reads `a:b`
+    // as a drive or as a second stream of the file `a`.
+    if raw
+        .bytes()
+        .any(|b| br#"\:<>"|?*"#.contains(&b) || b.is_ascii_control())
+    {
         return Err(TarballError::InvalidPath(path.to_path_buf()));
     }
 
@@ -924,6 +929,8 @@ mod tests {
             b"bad\x01.hew".as_slice(),
             b"bad\n.hew".as_slice(),
             b"bad\x7f.hew".as_slice(),
+            b"what?.hew".as_slice(),
+            b"a<b.hew".as_slice(),
         ] {
             let tarball = compressed_raw_tar(&[(b"hew.toml", manifest), (bad, b"x")]);
             let dst = tempfile::tempdir().unwrap();
@@ -983,7 +990,7 @@ mod tests {
             "console.hew",
             "control.hew",
             "com10.hew",
-            "lpt0.hew",
+            "lpt.hew",
             "auxiliary.hew",
             "nullable.hew",
             "printf.hew",
@@ -993,6 +1000,30 @@ mod tests {
                 unpacked_tree_checksum(&tarball).is_ok(),
                 "expected {allowed:?} to be accepted"
             );
+        }
+    }
+
+    #[test]
+    fn packing_refuses_what_unpacking_would() {
+        let file = |path: &str| crate::package_fs::PackageFile {
+            path: path.to_string(),
+            contents: Vec::new(),
+        };
+        assert!(pack_files(
+            &[file("hew.toml"), file("src/lib.hew")],
+            zstd::DEFAULT_COMPRESSION_LEVEL,
+            SOURCE_LIMITS
+        )
+        .is_ok());
+        for files in [
+            [file("hew.toml"), file("aux.hew")],
+            [file("hew.toml"), file("Hew.toml")],
+            [file("hew.toml"), file("Target/x.hew")],
+        ] {
+            assert!(matches!(
+                pack_files(&files, zstd::DEFAULT_COMPRESSION_LEVEL, SOURCE_LIMITS),
+                Err(TarballError::InvalidPath(_))
+            ));
         }
     }
 

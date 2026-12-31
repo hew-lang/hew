@@ -234,7 +234,8 @@ pub(crate) fn verify_source(
 fn accept_unsigned(allowed: bool, name: &str, version: &str, lack: &str) -> Result<(), String> {
     if !allowed {
         return Err(format!(
-            "package {name}@{version} {lack}; pass --allow-unsigned to install unsigned packages"
+            "package {name}@{version} {lack}; pass `--allow-unsigned` to `hew pkg \
+             install`, `hew update` or `hew pkg publish` to accept unsigned packages"
         ));
     }
     hew_compile::errln!("warning: package {name}@{version} {lack} (--allow-unsigned)");

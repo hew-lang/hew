@@ -302,10 +302,7 @@ impl RegistryClient {
             &descriptor.version,
             &descriptor.identity,
         )?;
-        let put = || {
-            let request = self.http()?.put(&url).bearer_auth(token);
-            Ok::<_, ApiError>(request.timeout(crate::tarball::NATIVE_LIMITS.transfer))
-        };
+        let put = || Ok::<_, ApiError>(self.http()?.put(&url).bearer_auth(token));
         let mut response = put()?
             .header("Content-Type", "application/zstd")
             .header("X-Checksum-Sha256", &checksum)
@@ -402,7 +399,17 @@ impl RegistryClient {
             token: None,
             http: Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(30))
-                .timeout(crate::tarball::SOURCE_LIMITS.transfer)
+                .timeout(std::time::Duration::from_mins(30))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    let from = attempt.previous().last().map_or("", |url| url.as_str());
+                    if attempt.previous().len() >= 10 {
+                        attempt.error("too many redirects")
+                    } else if let Err(error) = validate_download_url(from, attempt.url().as_str()) {
+                        attempt.error(error.to_string())
+                    } else {
+                        attempt.follow()
+                    }
+                }))
                 .build(),
         }
     }
@@ -958,11 +965,7 @@ impl RegistryClient {
             use std::io::Read as _;
 
             validate_download_url(&self.api_url, download_url)?;
-            let resp = self
-                .http()?
-                .get(download_url)
-                .timeout(limits.transfer)
-                .send()?;
+            let resp = self.http()?.get(download_url).send()?;
 
             if resp.status().as_u16() != 200 {
                 return Err(self.parse_error_response(resp));

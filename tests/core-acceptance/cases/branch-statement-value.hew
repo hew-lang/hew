@@ -1,0 +1,46 @@
+// A value that a branch of an `if` or `match` statement would drop needs a `;`.
+fn number() -> i64 {
+    1
+}
+
+fn log() {
+    println("log");
+}
+
+fn tail(on: bool) {
+    if on {
+        log()
+    }
+}
+
+fn main() {
+    let on = true;
+    if on {
+        number()
+    } else {
+        2
+    }
+    match number() {
+        1 => number(),
+        _ => 0,
+    }
+    if let .Some(n) = Option.Some(4) {
+        n
+    }
+    for i in 0..3 {
+        if i == 1 {
+            number()
+        }
+    }
+    if on {
+        number();
+    }
+    match number() {
+        1 => log(),
+        _ => {
+            _ = number();
+        }
+    }
+    let used = if on { number() } else { 2 };
+    tail(used == 1);
+}

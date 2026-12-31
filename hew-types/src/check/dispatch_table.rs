@@ -26,6 +26,8 @@ pub enum MethodSelection {
     Ambiguous(Vec<(DefId, DefId)>),
     /// Equally specific inherent methods supplied by distinct packages.
     AmbiguousExtensions(Vec<DefId>),
+    /// Only an inherent method that the caller may not see has the name.
+    Hidden(DefId),
     Missing,
 }
 
@@ -136,7 +138,8 @@ impl DispatchTable {
     }
 
     /// Select at one specificity at a time. An exact visible implementation
-    /// still wins over a generic implementation of the same method.
+    /// still wins over a generic implementation of the same method. `Err` names
+    /// a method that is there but not visible to the caller.
     pub(super) fn select_inherent(
         &self,
         head: ReceiverHead,
@@ -144,7 +147,7 @@ impl DispatchTable {
         name: Symbol,
         imported: impl Fn(DefId) -> bool,
         visible: impl Fn(DefId) -> bool,
-    ) -> Option<MethodSelection> {
+    ) -> Result<MethodSelection, Option<DefId>> {
         let exact = instance.and_then(|instance| self.specialized.get(&(instance.clone(), name)));
         let mut hidden = None;
         for entries in [exact, self.by_head.get(&(head, name))]
@@ -171,14 +174,13 @@ impl DispatchTable {
                 }
             }
             if !conflicts.is_empty() {
-                return Some(MethodSelection::AmbiguousExtensions(conflicts));
+                return Ok(MethodSelection::AmbiguousExtensions(conflicts));
             }
             if let Some(id) = found {
-                return Some(MethodSelection::Unique(MethodOwner::Inherent, id, None));
+                return Ok(MethodSelection::Unique(MethodOwner::Inherent, id, None));
             }
         }
-        // Preserve the ordinary access diagnostic if no visible method won.
-        hidden.map(|id| MethodSelection::Unique(MethodOwner::Inherent, id, None))
+        Err(hidden)
     }
 
     pub(super) fn inherent_methods(

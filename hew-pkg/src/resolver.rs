@@ -182,14 +182,15 @@ pub enum ResolveError {
     },
     /// A requirement on a workspace member does not admit its version.
     WorkspaceRequirement(crate::workspace::WorkspaceError),
-    /// Every package version matching the requirements declares a compiler
-    /// range that excludes the running compiler.
+    /// No package version matching the requirements supports the running
+    /// compiler, or the newest one was made for an earlier compiler.
     CompilerRange {
         /// The requested package.
         package: String,
         /// The requirements the excluded versions matched.
         requirements: Vec<String>,
-        /// Each excluded `(version, hew range)`.
+        /// Each excluded `(version, hew range)`, newest first. When the last
+        /// range ends before this compiler, older versions were not tried.
         excluded: Vec<(String, String)>,
     },
     /// A resolver pass repeated without changing its accumulated state.
@@ -317,13 +318,24 @@ impl fmt::Display for ResolveError {
             } => {
                 write!(
                     f,
-                    "E_PKG_COMPILER_RANGE: every version of `{package}` matching [{}] excludes \
+                    "E_PKG_COMPILER_RANGE: no version of `{package}` matching [{}] supports \
                      this compiler ({}):",
                     requirements.join(", "),
                     hew_compile::COMPILER_VERSION
                 )?;
                 for (version, range) in excluded {
                     write!(f, "\n  {package}@{version} requires hew `{range}`")?;
+                }
+                if excluded
+                    .last()
+                    .is_some_and(|(_, range)| hew_compile::compiler_is_past(range))
+                {
+                    write!(
+                        f,
+                        "\n  help: `{package}` was made for an earlier Hew. It needs a version for \
+                         Hew {}, or use a Hew version that it supports.",
+                        hew_compile::COMPILER_VERSION
+                    )?;
                 }
                 Ok(())
             }
@@ -1171,7 +1183,14 @@ fn best_compatible<T>(
     for (version, candidate) in candidates.into_iter().rev() {
         if let Some(range) = compiler_range(&version, &candidate)? {
             if !hew_compile::compiler_supports(&range).unwrap_or(false) {
+                // A package that stopped before this compiler did not start
+                // supporting it earlier: an older version without a limit
+                // would only fail inside its own code.
+                let past = hew_compile::compiler_is_past(&range);
                 excluded.push((version.to_string(), range));
+                if past {
+                    break;
+                }
                 continue;
             }
         }
@@ -1605,8 +1624,9 @@ pub struct ResolvedEntry {
 }
 
 /// The highest non-yanked entry matching every requirement whose compiler
-/// range admits the running compiler. An entry whose `hew` range does not
-/// parse is skipped too: its compatibility cannot be confirmed.
+/// range admits the running compiler, unless a higher one was made for an
+/// earlier compiler. An entry whose `hew` range does not parse is skipped: its
+/// compatibility cannot be confirmed.
 fn best_matching_entry<'a>(
     entries: &'a [IndexEntry],
     requirements: &[String],
@@ -3049,7 +3069,8 @@ mod tests {
                     prop::sample::select(&[
                         (None, true),
                         (Some("*"), true),
-                        (Some("<0.0.0"), false),
+                        (Some("<0.0.1"), false),
+                        (Some(">=9999.0.0"), false),
                         (Some("invalid"), false),
                     ][..]),
                 ), 0..20),
@@ -3057,8 +3078,13 @@ mod tests {
                 let mut entries = Vec::new();
                 let mut candidates = Vec::new();
                 let mut compiler_excluded_match = false;
+                let mut newest_past = None;
+                let mut published = std::collections::BTreeSet::new();
                 for (major, minor, patch, yanked, tombstone, (compiler_range, compatible)) in rows {
                     let version = semver::Version::new(major, minor, patch);
+                    if !published.insert(version.clone()) {
+                        continue;
+                    }
                     let mut entry = sample_entry("pkg", &version.to_string());
                     entry.yanked = if yanked && tombstone {
                         crate::index::YankStatus::Tombstone("withdrawn".to_owned())
@@ -3071,6 +3097,9 @@ mod tests {
                             candidates.push((version, entry.cksum.clone()));
                         } else {
                             compiler_excluded_match = true;
+                            if compiler_range == Some("<0.0.1") {
+                                newest_past = newest_past.max(Some(version));
+                            }
                         }
                     }
                     entries.push(entry);
@@ -3082,7 +3111,8 @@ mod tests {
                     many => resolve_version_from_entries_with_requirements(&entries, many),
                 };
                 let expected = candidates.into_iter().max();
-                if expected.is_none() && compiler_excluded_match {
+                let stopped = newest_past > expected.as_ref().map(|(version, _)| version.clone());
+                if stopped || (expected.is_none() && compiler_excluded_match) {
                     prop_assert!(matches!(actual, Err(ResolveError::CompilerRange { .. })), "{actual:?}");
                 } else {
                     let selected = actual?.map(|entry| (entry.version, entry.checksum));
@@ -3109,6 +3139,27 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(resolved.version, "2.0.0");
+    }
+
+    #[test]
+    fn from_entries_stop_at_a_version_made_for_an_earlier_compiler() {
+        let unlimited = sample_entry("pkg", "0.7.4");
+        let mut limited = sample_entry("pkg", "0.7.5");
+        limited.hew = Some(">=0.0.1, <0.0.2".to_string());
+        let mut future = sample_entry("pkg", "0.7.6");
+        future.hew = Some(">=9999.0.0".to_string());
+        let error = resolve_version_from_entries(&[unlimited, limited, future], "^0.7")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("pkg@0.7.5 requires hew `>=0.0.1, <0.0.2`"),
+            "{error}"
+        );
+        assert!(
+            error.contains("`pkg` was made for an earlier Hew"),
+            "{error}"
+        );
+        assert!(!error.contains("0.7.4"), "{error}");
     }
 
     #[test]

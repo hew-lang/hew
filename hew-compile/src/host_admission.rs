@@ -153,6 +153,21 @@ enum Projection {
 }
 type CandidateVisit = (CallableCandidate, Vec<Projection>, ResolvedContext);
 
+/// Whether a value erased into `target` can be a `released` trait object. The
+/// type arguments of `released` may still be parameters, so only the traits
+/// decide.
+fn erases_into(target: &ResolvedTy, released: &Ty) -> bool {
+    let (ResolvedTy::TraitObject { traits: target }, Ty::TraitObject { traits: released }) =
+        (target, released)
+    else {
+        return true;
+    };
+    target.len() == released.len()
+        && released
+            .iter()
+            .all(|bound| target.iter().any(|other| other.trait_id == bound.trait_id))
+}
+
 fn resolve_candidates(
     output: &TypeCheckOutput,
     candidates: &IndirectCallCandidates,
@@ -2458,12 +2473,13 @@ fn check_profile(
                                             // Outside confinement, a dropped trait object
                                             // whose erasure site was lost (e.g. through a
                                             // collection) can release any checked erasure
-                                            // of that trait object.
+                                            // into that trait object.
                                             for (coercion_site, coercion) in
                                                 &output.dyn_trait_coercions
                                             {
-                                                if released_erased_targets
-                                                    .insert(coercion_site.clone())
+                                                if erases_into(&coercion.target, &ty)
+                                                    && released_erased_targets
+                                                        .insert(coercion_site.clone())
                                                 {
                                                     releases.extend(
                                                         output
@@ -3708,6 +3724,39 @@ fn main() {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_dropped_trait_object_reaches_only_erasures_into_its_own_trait() {
+        let source = |probe: &str| {
+            format!(
+                "import std.net;
+trait Shape {{ fn area(self) -> i64; }}
+trait Conn {{ fn id(self) -> i64; }}
+#[resource] type Square {{ side: i64; }}
+impl Square {{ fn close(consume self) {{ println(self.side); }} }}
+impl Shape for Square {{ fn area(self) -> i64 {{ self.side * self.side }} }}
+#[resource] type Socket {{ id: i64; }}
+impl Socket {{ fn close(consume self) {{ let _ = net.listen(\":0\"); }} }}
+impl Conn for Socket {{ fn id(self) -> i64 {{ self.id }} }}
+fn shapes() {{ var all: Vec<dyn Shape> = []; all.push(Square {{ side: 2 }}); }}
+fn sockets() {{ var all: Vec<dyn Conn> = []; all.push(Socket {{ id: 1 }}); }}
+#[test] fn probe() {{ {probe}(); }}
+fn main() {{}}"
+            )
+        };
+        let shapes = source("shapes");
+        let selection = selected_test(&shapes, "probe");
+        check_source(&shapes, HostAdmission::Tests(vec![selection])).unwrap();
+
+        let sockets = source("sockets");
+        let selection = selected_test(&sockets, "probe");
+        let failure = check_source(&sockets, HostAdmission::Tests(vec![selection]))
+            .expect_err("closing the socket listens");
+        assert!(
+            failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
+            "{failure}"
+        );
     }
 
     #[test]

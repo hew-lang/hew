@@ -305,10 +305,18 @@ fn fstring_string_routes_through_user_display_impl() {
     );
     let calls = collect_calls(&output);
     assert!(
-        calls.iter().any(|c| c == "string::fmt"),
+        calls.iter().any(|c| is_program_method(c, "string", "fmt")),
         "f-string interpolation of a `string` value must route through the \
-         user `impl Display for string` (`string::fmt`); observed calls: {calls:?}"
+         user `impl Display for string`; observed calls: {calls:?}"
     );
+}
+
+/// Whether `call` names a method that the program, not the library, implements
+/// for a built-in type that has a library method of the same name.
+fn is_program_method(call: &str, receiver: &str, method: &str) -> bool {
+    call.strip_prefix(receiver)
+        .and_then(|rest| rest.strip_suffix(method))
+        .is_some_and(|rest| rest.starts_with("$i$") && rest.ends_with("::"))
 }
 
 /// Assert a lowered program raised no `UnresolvedBuiltinOverload` — i.e. the
@@ -418,7 +426,7 @@ fn dotted_trait_ufcs_on_primitive_i64_lowers_with_rewrite() {
     );
     let calls = collect_calls(&output);
     assert!(
-        calls.iter().any(|c| c == "i64::fmt"),
-        "dotted trait UFCS on i64 must lower to `i64::fmt`; observed calls: {calls:?}"
+        calls.iter().any(|c| is_program_method(c, "i64", "fmt")),
+        "dotted trait UFCS on i64 must lower to the program's own `fmt`; observed calls: {calls:?}"
     );
 }

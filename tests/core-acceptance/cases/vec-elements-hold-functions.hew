@@ -1,0 +1,46 @@
+// A vector element may hold a function in a field, a variant, a tuple or an
+// option, whatever the function captures.
+type Step {
+    run: fn(i64) -> i64;
+    label: string;
+}
+
+enum Action {
+    Call(fn(i64) -> i64);
+    Skip;
+}
+
+fn add(amount: i64) -> Step {
+    let label = f"add {amount}";
+    Step { run: |x| x + amount + label.len() - label.len(), label: label }
+}
+
+fn main() {
+    var steps = [add(1), add(2), add(3)];
+    steps[0] = add(7);
+    println((steps[0].run)(10));
+    let last = steps.remove(2);
+    println(f"{last.label} {(last.run)(10)}");
+    steps.push(add(9));
+    println((steps.pop().run)(10));
+    for step in steps {
+        println(step.label);
+    }
+
+    let text = f"abc{1}";
+    let actions = [Action.Call(|x| x + text.len()), Action.Skip];
+    for action in actions {
+        match action {
+            .Call(run) => println(run(10)),
+            .Skip => println("skip"),
+        }
+    }
+
+    let optional: Vec<Option<fn(i64) -> i64>> = [.Some(|x| x * text.len()), .None];
+    println(optional.len());
+    let double: fn(i64) -> i64 = |x| x * 2;
+    let pairs = [(double, "double")];
+    for pair in pairs {
+        println(f"{pair.1} {(pair.0)(21)}");
+    }
+}

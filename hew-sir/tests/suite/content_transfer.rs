@@ -406,3 +406,37 @@ fn elements_with_an_authored_clone_keep_the_parameter_owned() {
         SemParamPassing::Consume
     );
 }
+
+#[test]
+fn a_var_parameter_that_the_body_changes_is_owned_whatever_callers_do() {
+    for body in ["lines.push(1);", "lines = [lines.len()];", "lines[0] = 1;"] {
+        assert_eq!(
+            passing(&format!(
+                "fn work(var lines: Vec<i64>) -> i64 {{ {body} lines.len() }}
+                fn main() {{ let kept = [1]; println(work(kept)); println(kept.len()); }}"
+            )),
+            SemParamPassing::Consume,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_owned_parameter_can_be_given_up_in_turn() {
+    // `main` keeps its value, but `outer` has a copy that it hands to `work`.
+    assert_eq!(
+        passing(
+            "fn work(index: i64, lines: Vec<i64>) -> Vec<i64> {
+                var edited = lines;
+                edited[0] = index;
+                edited
+            }
+            fn outer(var lines: Vec<i64>) -> i64 {
+                for index in 0..3 { lines = work(index, lines); }
+                lines[0]
+            }
+            fn main() { let kept = [1]; println(outer(kept)); println(kept.len()); }"
+        ),
+        SemParamPassing::Consume
+    );
+}

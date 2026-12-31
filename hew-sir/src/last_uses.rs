@@ -9,7 +9,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Owner {
     Place(PlaceId),
     Value(ValueId),
@@ -55,9 +55,14 @@ impl Contents {
 
 pub(crate) struct LastUses<'a> {
     function: &'a SemFunction,
-    blocks: HashMap<BlockId, &'a SemBlock>,
+    positions: HashMap<BlockId, usize>,
+    /// The positions of the blocks after each block.
+    next: Vec<Vec<usize>>,
     borrows: HashMap<ValueId, &'a SemOpKind>,
     owned: HashSet<ValueId>,
+    /// The blocks that name an owner; the others need no search.
+    named: HashMap<Owner, HashSet<usize>>,
+    deferred: Vec<&'a SemOp>,
 }
 
 impl<'a> LastUses<'a> {
@@ -86,12 +91,50 @@ impl<'a> LastUses<'a> {
                 .terminator
                 .visit_results(|result| define(result.id, result.own));
         }
-        Self {
+        let blocks = function.blocks.iter().enumerate();
+        let positions: HashMap<_, _> = blocks.map(|(at, block)| (block.id, at)).collect();
+        let successors = |block: &SemBlock| {
+            let mut next = Vec::new();
+            block
+                .terminator
+                .visit_successors(|edge| next.push(positions[&edge.target]));
+            next
+        };
+        let mut uses = Self {
             function,
-            blocks: function.blocks.iter().map(|b| (b.id, b)).collect(),
+            next: function.blocks.iter().map(successors).collect(),
+            positions,
             borrows,
             owned,
+            named: HashMap::new(),
+            deferred: Vec::new(),
+        };
+        for (at, block) in function.blocks.iter().enumerate() {
+            let args = block.args.iter().map(|arg| Owner::Value(arg.value));
+            let mut owners: HashSet<_> = args.collect();
+            for op in block.operations() {
+                op.kind.visit_places(|place| {
+                    owners.insert(uses.place(place).owner);
+                });
+                op.kind.visit_operands(|_, operand| {
+                    owners.insert(uses.contents(operand.value).owner);
+                });
+                owners.extend(op.results.iter().map(|result| Owner::Value(result.id)));
+                if matches!(op.kind, SemOpKind::RegisterDefer { .. }) {
+                    uses.deferred.push(op);
+                }
+            }
+            block.terminator.visit_operands(|_, operand| {
+                owners.insert(uses.contents(operand.value).owner);
+            });
+            block.terminator.visit_results(|result| {
+                owners.insert(Owner::Value(result.id));
+            });
+            for owner in owners {
+                uses.named.entry(owner).or_default().insert(at);
+            }
         }
+        uses
     }
 
     pub(crate) fn contents(&self, value: ValueId) -> Contents {
@@ -172,53 +215,44 @@ impl<'a> LastUses<'a> {
     /// Whether nothing reads `contents` after operation `index` of `block`.
     /// The terminator counts as the operation after the last one.
     pub(crate) fn finished(&self, contents: &Contents, block: &'a SemBlock, index: usize) -> bool {
-        let deferred = self
-            .function
-            .blocks
-            .iter()
-            .flat_map(SemBlock::operations)
-            .any(|op| {
-                matches!(op.kind, SemOpKind::RegisterDefer { .. }) && self.reads(op, contents)
-            });
-        if deferred {
+        if self.deferred.iter().any(|op| self.reads(op, contents)) {
             return false;
         }
-        let mut seen = HashSet::new();
-        let mut pending = vec![(block, index)];
-        while let Some((block, start)) = pending.pop() {
-            let mut replaced = false;
-            for op in block.operations().skip(start) {
-                replaced = self.replaces(op, contents);
-                if replaced {
-                    break;
+        let named = self.named.get(&contents.owner);
+        let is_owner = |value| contents.owner == Owner::Value(value);
+        let mut seen = vec![false; self.next.len()];
+        let mut pending = vec![(self.positions[&block.id], index)];
+        'paths: while let Some((at, start)) = pending.pop() {
+            if named.is_some_and(|blocks| blocks.contains(&at)) {
+                let block = &self.function.blocks[at];
+                // A jump that gives the block its arguments starts new contents.
+                if start == 0 && block.args.iter().any(|arg| is_owner(arg.value)) {
+                    continue;
                 }
-                if self.reads(op, contents) {
+                for op in block.operations().skip(start) {
+                    if self.replaces(op, contents) {
+                        continue 'paths;
+                    }
+                    if self.reads(op, contents) {
+                        return false;
+                    }
+                }
+                if start <= block.ops.len() && self.ends_with_read(&block.terminator, contents) {
                     return false;
                 }
+                let mut defined = false;
+                block
+                    .terminator
+                    .visit_results(|result| defined |= is_owner(result.id));
+                if defined {
+                    continue;
+                }
             }
-            if replaced {
-                continue;
-            }
-            if start <= block.ops.len() && self.ends_with_read(&block.terminator, contents) {
-                return false;
-            }
-            let mut defined = false;
-            block
-                .terminator
-                .visit_results(|result| defined |= contents.owner == Owner::Value(result.id));
-            if defined {
-                continue;
-            }
-            block.terminator.visit_successors(|edge| {
-                let next = self.blocks[&edge.target];
-                let defined = next
-                    .args
-                    .iter()
-                    .any(|arg| contents.owner == Owner::Value(arg.value));
-                if !defined && seen.insert(edge.target) {
+            for &next in &self.next[at] {
+                if !std::mem::replace(&mut seen[next], true) {
                     pending.push((next, 0));
                 }
-            });
+            }
         }
         true
     }

@@ -52,8 +52,8 @@ struct Summary {
 
 #[derive(Default)]
 struct Uses {
-    /// Parameters a body changes in place through a mutable call.
-    changed: Vec<Slot>,
+    /// Parameters whose own storage a body changes or takes from.
+    changed: HashSet<Slot>,
     copied: Vec<Slot>,
     forwards: HashMap<Slot, Vec<Slot>>,
     has_private_slots: bool,
@@ -442,13 +442,18 @@ impl Uses {
         let last =
             forwards(&|caller, value, target| self.finished.contains(&(caller, value, target)));
         let rewritten = reached(self.rewritten.drain(..), &last);
-        let given = reached(self.given.drain(..), &self.given_forwards);
-        let gains = |slot: &Slot| given.contains(slot) || !self.silent.contains(slot);
+        // These are owned whatever the callers do, so their bodies can give the
+        // value up in turn.
+        let always = |slot: &Slot| self.changed.contains(slot) || !self.silent.contains(slot);
+        let always: HashSet<_> = owning.iter().copied().filter(always).collect();
+        let given = reached(
+            self.given.iter().chain(&always).copied(),
+            &self.given_forwards,
+        );
         owning
             .into_iter()
             .chain(rewritten)
-            .filter(|slot| borrowed.contains(slot) && gains(slot))
-            .chain(self.changed.iter().copied())
+            .filter(|slot| borrowed.contains(slot) && given.contains(slot))
             .collect()
     }
 
@@ -499,7 +504,7 @@ impl Uses {
                 | SemOpKind::LoadCopy { place }
                 | SemOpKind::StoreAssign { place, .. } => {
                     if let Some(&slot) = private.get(&place) {
-                        self.copied.push(slot);
+                        self.changed.insert(slot);
                     }
                 }
                 _ => {}
@@ -507,7 +512,9 @@ impl Uses {
         }
         let mut record = |decision, slot| match decision {
             BoundaryDecision::Borrow => {}
-            BoundaryDecision::BorrowMut => self.changed.push(slot),
+            BoundaryDecision::BorrowMut => {
+                self.changed.insert(slot);
+            }
             _ => self.copied.push(slot),
         };
         let mut forward = |target, first: usize, args: &[BoundaryOperand]| {

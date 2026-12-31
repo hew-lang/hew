@@ -113,6 +113,7 @@ struct Current {
 }
 
 thread_local! {
+    static RECORDED: RefCell<Option<String>> = const { RefCell::new(None) };
     static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
 }
 
@@ -236,10 +237,23 @@ pub fn write_out(text: fmt::Arguments<'_>) {
 ///
 /// As `eprint!` does, when the process's standard error cannot be written.
 pub fn write_err(text: fmt::Arguments<'_>) {
+    RECORDED.with_borrow_mut(|recorded| {
+        if let Some(recorded) = recorded {
+            let _ = fmt::Write::write_fmt(recorded, text);
+        }
+    });
     match console() {
         Some(console) => console.write_err(text),
         None => print_err(text),
     }
+}
+
+/// Run `work` and also return what it writes to the command's standard error,
+/// which it still writes.
+pub fn record_err<T>(work: impl FnOnce() -> T) -> (T, String) {
+    RECORDED.set(Some(String::new()));
+    let result = work();
+    (result, RECORDED.take().unwrap_or_default())
 }
 
 /// `print!` for the command that runs on this thread.

@@ -497,6 +497,12 @@ impl SourceSnapshot {
         self.documents.inputs()
     }
 
+    /// What this admission asked the file system. See [`crate::Observation`].
+    #[must_use]
+    pub fn observations(&self) -> Vec<crate::Observation> {
+        self.documents.observations()
+    }
+
     /// The checked root text and its diagnostic label.
     #[must_use]
     pub fn root(&self) -> (&str, &str) {

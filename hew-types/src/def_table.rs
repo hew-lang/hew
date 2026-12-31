@@ -270,6 +270,9 @@ pub fn lambda_actor_handler_path(actor_path: &str) -> String {
 pub struct DefId(u32);
 
 impl DefId {
+    /// The first id, where a range over ordered ids starts.
+    pub(crate) const FIRST: Self = Self(0);
+
     /// Library file and row within it. The compiler catalogue and
     /// program declarations have no library allocation.
     #[must_use]

@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use crate::util::MutexExt;
 
-/// Where a thread can be held. `who` is the supervisor's address, or the
-/// actor's id at [`Point::ActorEnd`] and [`Point::TurnOver`].
+/// Where a thread can be held. `who` is the supervisor's address, the
+/// actor's id at [`Point::ActorEnd`] and [`Point::TurnOver`], or the
+/// supervisor's token at [`Point::GiveUpDecided`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
     /// A restart of this supervisor is about to build a replacement.
@@ -32,6 +33,8 @@ pub(crate) enum Point {
     /// This supervisor's teardown found workers to run it and is about to be
     /// queued for them.
     TeardownQueueing,
+    /// This supervisor's budget is spent, which is about to be reported.
+    GiveUpDecided,
     /// This actor's turn is over and its worker is about to release it.
     TurnOver,
 }

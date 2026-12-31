@@ -1059,7 +1059,7 @@ WASM_HOST_NODE ?= node
 BROWSER_COMPILER_DIR = $(CARGO_TARGET_ROOT)/browser-compiler
 .PHONY: browser-compiler browser-compiler-test browser-compiler-cases
 browser-compiler: ## Build: compile the opt-in browser compiler and its web bindings
-	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --no-opt --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
+	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
 	cp hew-browser-compiler/package.json hew-browser-compiler/README.md "$(BROWSER_COMPILER_DIR)/"
 
 .PHONY: browser-compiler-host-test
@@ -1479,7 +1479,7 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 NEXTEST_ARCHIVE_PROGRAMS ?= not (package(hew-wasm) - kind(lib))
 nextest-archive:
 	@mkdir -p "$(CARGO_TARGET_ROOT)"
-	$(TEST_RUN_ENV) cargo nextest archive $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_ARCHIVE_PROGRAMS)' --archive-file "$(NEXTEST_ARCHIVE)"
+	$(TEST_RUN_ENV) cargo nextest archive $(NEXTEST_BUILD_ARGS) $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_ARCHIVE_PROGRAMS)' --archive-file "$(NEXTEST_ARCHIVE)"
 
 # The tests a change needs, as a nextest filterset. The test-plan program in
 # hew-testutil chooses it; the default is every test.
@@ -1668,11 +1668,13 @@ CORE_SAFETY_HEW = $(call _abspath,$(CORE_SAFETY_TARGET_DIR))/debug/hew
 # this one finds the instrumented archive.
 CORE_SAFETY_LIB = $(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/libhew_native.a
 CORE_SAFETY_XTASK = $(or $(XTASK_BIN),$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/debug/xtask)
-.PHONY: core-safety core-safety-build
-core-safety-build:
-	@test "$$(uname -s)" = Linux || { echo "core-safety requires Linux ASan/LSan" >&2; exit 1; }
+.PHONY: core-safety core-safety-build core-safety-lib
+core-safety-build: core-safety-lib
 	CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
 		cargo build --config .github/ci-compiler.toml -p hew-cli -p xtask --bin hew --bin xtask
+
+core-safety-lib:
+	@test "$$(uname -s)" = Linux || { echo "core-safety requires Linux ASan/LSan" >&2; exit 1; }
 	RUSTUP_TOOLCHAIN=$(RUST_NIGHTLY) CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
 		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer" \
 		cargo build -p hew-runtime -p hew-lib --target "$(SANITIZER_RUST_TARGET)" $(HOST_BUILD_ARGS)

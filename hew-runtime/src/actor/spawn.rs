@@ -89,7 +89,7 @@ pub(crate) unsafe fn deep_copy_state(src: *mut c_void, size: usize) -> *mut c_vo
 pub type HewNativeCrashFn = hew_cabi::value::HewValueReleaseStart;
 
 /// Configuration shared by the public actor spawn functions.
-struct ActorSpawnConfig {
+struct ActorSpawnConfig<'a> {
     initial_state: HewActorState,
     native: Option<crate::actor_native::NativeActor>,
     native_state_release: Option<hew_cabi::value::HewValueReleaseStart>,
@@ -121,6 +121,9 @@ struct ActorSpawnConfig {
     /// `actor.init_state`. Required to avoid byte-aliasing the cloned
     /// wrapper's owned fields with a sibling `init_state` byte-copy.
     adopt: bool,
+    /// Runs with the actor's id before its `spawn` event, for a supervisor's
+    /// own actor, which is named by its id.
+    name: Option<&'a mut dyn FnMut(u64)>,
 }
 
 unsafe fn free_spawn_mailbox(mailbox: *mut c_void) {
@@ -138,7 +141,7 @@ unsafe fn free_spawn_mailbox(mailbox: *mut c_void) {
 /// - `config.state` and `init_state` must be allocations owned by the spawn path,
 ///   or null.
 /// - `config.mailbox` must be a mailbox pointer transferred to the spawn path, or null.
-unsafe fn cleanup_failed_spawn(config: &ActorSpawnConfig, init_state: *mut c_void) {
+unsafe fn cleanup_failed_spawn(config: &ActorSpawnConfig<'_>, init_state: *mut c_void) {
     // SAFETY: caller guarantees these pointers are owned by the in-progress spawn.
     unsafe {
         if let Some(start) = config.native_state_release {
@@ -225,7 +228,7 @@ fn next_spawn_actor_identity() -> Option<SpawnIdentity> {
 }
 
 fn build_spawned_actor(
-    config: ActorSpawnConfig,
+    config: ActorSpawnConfig<'_>,
     identity: SpawnIdentity,
     init_state: *mut c_void,
 ) -> Box<HewActor> {
@@ -342,7 +345,7 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
 ///
 /// - `config.state` must be a deep-copied allocation (or null for zero-sized state).
 /// - `config.mailbox` must be a valid mailbox pointer (already configured).
-unsafe fn spawn_actor_internal(config: ActorSpawnConfig) -> *mut HewActor {
+unsafe fn spawn_actor_internal(mut config: ActorSpawnConfig<'_>) -> *mut HewActor {
     // Adopt-state path (set by hew_actor_spawn_opts_adopt): `config.state` is
     // already an independently-owned deep clone (state_clone_fn output); skip
     // the second `deep_copy_state` and leave `init_state` null so the spec's
@@ -371,6 +374,9 @@ unsafe fn spawn_actor_internal(config: ActorSpawnConfig) -> *mut HewActor {
         unsafe { cleanup_failed_spawn(&config, init_state) };
         return ptr::null_mut();
     };
+    if let Some(name) = config.name.take() {
+        name(identity.id);
+    }
     let rejected_state_release = config.rejected_state_release;
     let state_release = config.native_state_release;
     // SAFETY: the caller transfers a valid, still unpublished mailbox.
@@ -461,6 +467,39 @@ pub unsafe extern "C" fn hew_actor_spawn(
             coalesce_match_fn: None,
             cycle_capable: false,
             adopt: false,
+            name: None,
+        })
+    }
+}
+
+/// Spawn a supervisor's own actor, which has no state and runs `dispatch` only.
+/// `name` registers its type name under its id.
+pub(crate) fn spawn_supervisor_actor(
+    dispatch: HewSysDispatchFn,
+    name: &mut dyn FnMut(u64),
+) -> *mut HewActor {
+    // SAFETY: the new mailbox is handed to the new actor, which has no state.
+    unsafe {
+        let mailbox = mailbox::hew_mailbox_new();
+        mailbox::hew_mailbox_set_coalesce_config(mailbox, None, HewOverflowPolicy::DropOld);
+        spawn_actor_internal(ActorSpawnConfig {
+            initial_state: HewActorState::Idle,
+            native: None,
+            native_state_release: None,
+            rejected_state_release: ptr::null_mut(),
+            terminate_fn: None,
+            state_drop_fn: None,
+            state_clone_fn: None,
+            state: ptr::null_mut(),
+            state_size: 0,
+            dispatch: None,
+            sys_dispatch: Some(dispatch),
+            mailbox: mailbox.cast(),
+            budget: HEW_MSG_BUDGET,
+            coalesce_match_fn: None,
+            cycle_capable: false,
+            adopt: false,
+            name: Some(name),
         })
     }
 }
@@ -532,6 +571,7 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
             coalesce_match_fn: opts.coalesce_match_fn,
             cycle_capable: opts.cycle_capable != 0,
             adopt: false,
+            name: None,
         })
     }
 }
@@ -633,6 +673,7 @@ pub unsafe extern "C" fn hew_actor_spawn_opts_adopt(
             coalesce_match_fn: opts.coalesce_match_fn,
             cycle_capable: opts.cycle_capable != 0,
             adopt: true,
+            name: None,
         })
     }
 }
@@ -792,6 +833,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             coalesce_match_fn: coalesce_match,
             cycle_capable: false,
             adopt: true,
+            name: None,
         })
     };
     if actor.is_null() {
@@ -1620,6 +1662,7 @@ pub unsafe extern "C" fn hew_actor_spawn_bounded(
             coalesce_match_fn: None,
             cycle_capable: false,
             adopt: false,
+            name: None,
         })
     }
 }

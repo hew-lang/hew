@@ -1065,18 +1065,27 @@ impl Checker {
         let direct = crate::DefTable::as_predicate(required).is_some()
             || self.trait_impls.contains_key(&(key.clone(), required))
             || self.has_blanket_impl(required);
-        self.trait_impls
-            .iter()
+        let mut keys = [key, &Self::BLANKET_KEY];
+        keys.sort_unstable();
+        let keys = if keys[0] == keys[1] {
+            &keys[1..]
+        } else {
+            &keys[..]
+        };
+        keys.iter()
+            .flat_map(|key| {
+                self.trait_impls
+                    .range(((*key).clone(), crate::DefId::FIRST)..)
+                    .take_while(move |((implemented, _), _)| implemented == *key)
+            })
             .filter(|((implemented, declared), _)| {
                 // A blanket impl's own bounds must already supply the
                 // supertraits, so it proves nothing but its own trait.
-                let blanket = *implemented == Self::BLANKET_KEY;
-                (implemented == key || blanket)
-                    && if direct || blanket {
-                        *declared == required
-                    } else {
-                        self.bound_provides(*declared, required)
-                    }
+                if direct || *implemented == Self::BLANKET_KEY {
+                    *declared == required
+                } else {
+                    self.bound_provides(*declared, required)
+                }
             })
             .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
             .collect()

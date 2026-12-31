@@ -2467,6 +2467,58 @@ fn driver_version(name: &str) -> Option<String> {
     answer.clone()
 }
 
+/// The files outside a program that decide how it is linked for `target`: the
+/// runtimes beside this compiler and every tool that a link may choose.
+pub(crate) fn toolchain_files(target: &TargetSpec) -> Vec<PathBuf> {
+    let runtimes = [
+        find_shared_hew_lib(target).ok(),
+        find_hew_lib(
+            target.hew_lib_name(),
+            target.normalized_triple(),
+            target.can_run_on_host(),
+        )
+        .ok(),
+    ];
+    let mut files = runtimes
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    let folders = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let driver = std::env::var_os("HEW_CC").map(PathBuf::from);
+    let names = ["clang", "cc", "ld"].into_iter().chain(FAST_LINKER);
+    for name in names.map(PathBuf::from).chain(driver) {
+        // A path with a folder in it is not looked up; joining keeps it.
+        let direct = (name.components().count() > 1).then(|| name.clone());
+        let found = direct.or_else(|| {
+            folders
+                .iter()
+                .map(|folder| {
+                    let path = folder.join(&name);
+                    if cfg!(windows) && path.extension().is_none_or(|end| end != "exe") {
+                        let mut path = path.into_os_string();
+                        path.push(".exe");
+                        return PathBuf::from(path);
+                    }
+                    path
+                })
+                .find(|path| path.is_file())
+        });
+        files.extend(found);
+    }
+    if cfg!(target_os = "macos") {
+        // `/usr/bin/clang` only starts the one in the selected toolchain.
+        let selected = std::fs::canonicalize("/var/db/xcode_select_link")
+            .unwrap_or_else(|_| PathBuf::from("/Library/Developer/CommandLineTools"));
+        for bin in ["usr/bin", "Toolchains/XcodeDefault.xctoolchain/usr/bin"] {
+            files.extend(["clang", "ld"].map(|tool| selected.join(bin).join(tool)));
+        }
+    }
+    files
+}
+
 /// Start probing the tools that a native link asks for, so that their answers
 /// are ready when code generation ends. The link itself reports a missing one.
 pub(crate) fn probe_native_tools() {

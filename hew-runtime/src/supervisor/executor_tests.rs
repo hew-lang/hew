@@ -214,6 +214,46 @@ fn an_init_fault_after_a_requested_stop_is_a_crash() {
     crate::exit_status::reset_process_exit_status();
 }
 
+/// A supervisor that gives up says so, though a terminate from another thread
+/// ends it between the decision and the report.
+#[test]
+fn a_terminated_supervisor_still_reports_that_it_gave_up() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    crate::exit_status::reset_process_exit_status();
+    let before = crate::observe::supervisor_giveups();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let sup = spawn_tree(
+            STRATEGY_ONE_FOR_ONE,
+            0,
+            &[role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain)],
+        );
+        let end = Arc::clone(&(*sup).completion);
+        let token = (*sup).local_pid_id;
+        let child = (*sup).roster.lock_or_recover().children[0];
+        order::hold(Point::GiveUpDecided, token.as_usize());
+        actor::hew_actor_trap(child, 1);
+        order::wait_held(Point::GiveUpDecided);
+        let book = &(*sup).book;
+        book.tree.report(Event::RequestNode {
+            node: book.node,
+            request: Request::Terminate,
+        });
+        lifecycle::end_node(token, Request::Terminate, true);
+        assert!(!end.is_finished(), "it ends before its report");
+        order::release(Point::GiveUpDecided);
+        wait_until(|| end.is_finished());
+    }
+    assert_eq!(
+        crate::observe::supervisor_giveups(),
+        before + 1,
+        "the give-up was not reported"
+    );
+    crate::exit_status::reset_process_exit_status();
+}
+
 child_constructor!(
     spawn_trapping,
     actor::hew_actor_spawn(ptr::null_mut(), 0, Some(noop_child_dispatch))

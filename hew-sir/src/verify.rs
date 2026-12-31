@@ -7234,6 +7234,13 @@ pub(crate) fn at_user_source(
         }
         return diagnostics;
     }
+    // The search reads every function of the program.
+    if !diagnostics
+        .iter()
+        .any(|diagnostic| matches!(diagnostic.kind, SirDiagnosticKind::UnconsumedLinear { .. }))
+    {
+        return diagnostics;
+    }
     let Some((span, origin)) = user_request_site(module, function.callable) else {
         return diagnostics;
     };

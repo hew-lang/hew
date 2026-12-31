@@ -236,6 +236,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           cache-shared-key: playground-wasm
+          cache-crates: "true"
       - name: Install wasm-pack and Binaryen
         uses: ./.github/actions/setup-wasm-pack
       - run: make wasm
@@ -273,6 +274,7 @@ jobs:
         with:
           tools: nextest@0.9.120
           cache-shared-key: browser-tests
+          cache-crates: "true"
           cache-dependencies: "true"
       - name: Build browser comparison tests
         run: >-
@@ -383,6 +385,7 @@ jobs:
         with:
           targets: wasm32-wasip1
           cache-shared-key: compiled-hew-linux
+          cache-crates: "true"
           cache-dependencies: "true"
 
       - name: Build compiler, native archive, WASI runtime and xtask once
@@ -447,7 +450,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   stack-switch-asan:
     name: Pooled stacks under ASan
-    needs: plan
+    needs: [plan, compiled-hew-linux]
     if: ${{ needs.plan.outputs.asan == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -468,7 +471,7 @@ jobs:
       - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
         # Refreshes only apt.llvm.org: a third-party source on the image
         # must not fail the install.
-        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }}
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
@@ -479,18 +482,31 @@ jobs:
           path: |
             ~/.cargo/registry/
             ~/.cargo/git/
-            target/core-safety/
+            target/core-safety/x86_64-unknown-linux-gnu/
             target/sanitizer-runtime-asan/
-          key: stack-switch-asan-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: stack-switch-asan-${{ runner.os }}-
+          key: fiber-asan-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: fiber-asan-${{ runner.os }}-
 
       - name: Fiber unit tests under ASan
         run: make asan ASAN_TEST_ARGS=--lib "ASAN_TEST_FILTER=fiber::"
 
+      - name: Download compiled Hew bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-hew-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/compiled-hew-download
+
+      - name: Build the instrumented runtime
+        run: make core-safety-lib
+
       - name: Turns that start, park and finish under ASan
-        run: >-
-          make core-safety CORE_ACCEPTANCE_ARGS="--match actor-call-
-          --match close-safepoints --match program-end-deadline"
+        # The compiler itself is an ordinary build, so it comes from the bundle.
+        run: |
+          tar --zstd -xf "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.zst" \
+            -C target/core-safety --strip-components=1 \
+            compiled-hew/debug/hew compiled-hew/debug/xtask compiled-hew/std
+          make -o core-safety-build core-safety CORE_ACCEPTANCE_ARGS="--match actor-call- \
+            --match close-safepoints --match program-end-deadline"
 
   # ─────────────────────────────────────────────────────────────────────────
   # Compiled-Hew suites — stable O0/O2 hash partitions
@@ -701,8 +717,10 @@ jobs:
           HEW_FULL_INVENTORY="${{ runner.temp }}/compiled-hew-full.txt"
           HEW_SHARD_COUNT="${{ needs.compiled-hew-shards.outputs.count }}"
 
+      # A newer push cancels the shards but not this job, and a missing report
+      # would read as failed tests.
       - name: Finalize compiled Hew JUnit reports
-        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' && needs.compiled-hew-shards.result != 'cancelled' }}
         env:
           HEW_XTASK_BIN: ${{ runner.temp }}/compiled-hew-artifact/compiled-hew/debug/xtask
         run: >-
@@ -713,7 +731,7 @@ jobs:
           --prerequisites-succeeded "${{ steps.hew-ratchet.outcome == 'success' && steps.o2-differential.outcome == 'success' }}"
 
       - name: Upload compiled Hew test reports
-        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' && needs.compiled-hew-shards.result != 'cancelled' }}
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: "${{ runner.temp }}/compiled-hew-published/*.xml"
@@ -928,10 +946,13 @@ jobs:
           tools: nextest@0.9.120
           cache-shared-key: nextest
           cache-dependencies: "true"
+          cache-crates: "true"
       - name: Build workspace tests
         env:
           NEXTEST_ARCHIVE_PROGRAMS: ${{ needs.plan.outputs.archive }}
-        run: make nextest-archive NEXTEST_ARCHIVE="$RUNNER_TEMP/nextest.tar.zst"
+        run: >-
+          make nextest-archive NEXTEST_ARCHIVE="$RUNNER_TEMP/nextest.tar.zst"
+          NEXTEST_BUILD_ARGS="--config .github/ci-tests.toml"
       - name: Upload workspace tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1134,6 +1155,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           cache-shared-key: browser-compiler
+          cache-crates: "true"
       - uses: ./.github/actions/setup-wasm-pack
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -1166,7 +1188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: &wasm-shards [1, 2, 3, 4]
+        shard: &wasm-shards [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:

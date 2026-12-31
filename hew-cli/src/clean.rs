@@ -20,6 +20,11 @@ pub struct CleanArgs {
     /// installs them again. They stay if Hew never installed there.
     #[arg(long)]
     pub deps: bool,
+    /// Remove the finished programs that `hew run` and `hew build` keep for
+    /// every package, instead of this package's files. With `--dry-run`, show
+    /// where they are and how much space they take.
+    #[arg(long, conflicts_with_all = ["input", "deps", "package", "workspace"])]
+    pub cache: bool,
     /// List what would be removed without removing it.
     #[arg(long)]
     pub dry_run: bool,
@@ -59,6 +64,10 @@ pub(crate) fn cmd_clean(args: &CleanArgs) {
 }
 
 fn clean(args: &CleanArgs) -> Result<(Vec<PathBuf>, u64), Failure> {
+    if args.cache {
+        let kept = crate::program_cache::directory().filter(|path| path.exists());
+        return remove(kept.into_iter().collect(), args.dry_run);
+    }
     let roots = match args
         .members
         .select_in(args.input.as_deref(), members::Scope::Every)?
@@ -69,24 +78,32 @@ fn clean(args: &CleanArgs) -> Result<(Vec<PathBuf>, u64), Failure> {
     let mut removed = Vec::new();
     let mut bytes = 0;
     for root in &roots {
-        for path in outputs(root, args.deps) {
-            bytes += size(&path);
-            if !args.dry_run {
-                hew_pkg::cli::remove_entry(&path).map_err(|error| {
-                    Failure::new(
-                        Kind::File,
-                        format!("cannot remove {}: {error}", path.display()),
-                    )
-                })?;
-            }
-            removed.push(path);
-        }
+        let (paths, size) = remove(outputs(root, args.deps), args.dry_run)?;
+        removed.extend(paths);
+        bytes += size;
         if !args.dry_run {
             // Only an emptied directory goes away.
             let _ = std::fs::remove_dir(root.join("target"));
         }
     }
     Ok((removed, bytes))
+}
+
+/// Remove `paths`, or only count them, and return them with their size.
+fn remove(paths: Vec<PathBuf>, dry_run: bool) -> Result<(Vec<PathBuf>, u64), Failure> {
+    let mut bytes = 0;
+    for path in &paths {
+        bytes += size(path);
+        if !dry_run {
+            hew_pkg::cli::remove_entry(path).map_err(|error| {
+                Failure::new(
+                    Kind::File,
+                    format!("cannot remove {}: {error}", path.display()),
+                )
+            })?;
+        }
+    }
+    Ok((paths, bytes))
 }
 
 /// Resolve links before walking up, just as starting in the directory would.

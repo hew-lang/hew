@@ -385,6 +385,11 @@ pub(crate) fn record_supervisor_giveup() {
     SUPERVISOR_GIVEUPS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
+#[cfg(test)]
+pub(crate) fn supervisor_giveups() -> u64 {
+    SUPERVISOR_GIVEUPS_TOTAL.load(Ordering::Relaxed)
+}
+
 /// The calling thread's worker index plus one; zero off the worker pool.
 #[must_use]
 pub(crate) fn current_worker_id() -> u32 {

@@ -1,16 +1,9 @@
 // Serve only static assets through Playwright. All compilation happens in the page.
-import { createRequire } from "node:module";
+import { browserAssets, chromium, host } from "./assets.mjs";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import { runInWorker } from "../../hew-wasm-host/src/index.js";
-const host = new URL("../../hew-wasm-host/", import.meta.url);
-const { chromium } = createRequire(host)("playwright");
 const [runtimePath, manifest, pattern] = process.argv.slice(2);
-const pkg = resolve(
-  process.env.CARGO_TARGET_DIR ?? "target",
-  "browser-compiler",
-);
 const limited = new Set(
   readFileSync(new URL("test/browser-stack-limited.txt", host), "utf8").split(
     /\r?\n/,
@@ -71,11 +64,7 @@ const cases = manifest
         stdout: "",
       },
     ];
-const assets = new Map([["/runtime.wasm", resolve(runtimePath)]]);
-for (const name of ["worker.js", "index.js", "wasi.js"])
-  assets.set("/" + name, new URL("src/" + name, host));
-for (const name of ["hew_browser_compiler.js", "hew_browser_compiler_bg.wasm"])
-  assets.set("/" + name, resolve(pkg, name));
+const assets = browserAssets(runtimePath);
 const browser = await chromium.launch();
 let passed = 0;
 try {
@@ -191,6 +180,7 @@ try {
     });
   }
   await init();
+  if (!manifest) await page.evaluate(checkEdits);
   for (const [index, c] of cases.entries()) {
     if (index > 0 && index % 50 === 0) await init();
     const r = await page.evaluate((c) => window.testCase(c), c);
@@ -216,3 +206,48 @@ try {
 console.log(JSON.stringify({ passed, nodeMatches, total: cases.length }));
 if (passed + nodeMatches !== cases.length || !cases.length)
   process.exitCode = 1;
+
+// A new JS module creates a fresh wasm instance, including its editor cache.
+// Reuse the compiled wasm so this exercises state isolation without rebuilding it.
+async function checkEdits() {
+  const module = await WebAssembly.compileStreaming(
+    fetch("/hew_browser_compiler_bg.wasm"),
+  );
+  const runtime = new Uint8Array(
+    await (await fetch("/runtime.wasm")).arrayBuffer(),
+  );
+  async function open(name) {
+    const api = await import("/hew_browser_compiler.js?" + name);
+    await api.default({ module_or_path: module });
+    const compiler = new api.Compiler(runtime);
+    return { api, compiler };
+  }
+  const shared = await open("shared");
+  shared.compiler.warm_up();
+  const source = "import data.{value}; fn main() { println(value()); }";
+  const edits = ["1", "missing", "2", "(", "1"];
+  for (const [index, expr] of edits.entries()) {
+    const sibling = "pub fn value() -> i64 { " + expr + " }";
+    const files = new Map([["data.hew", sibling]]);
+    function results({ api, compiler }) {
+      const analysis = api.analyze(source, files);
+      const compiled = compiler.compile_project(
+        "main.hew",
+        ["main.hew", "data.hew"],
+        [source, sibling],
+      );
+      const checked = api.type_check(source, files);
+      if (Boolean(compiled.bytes) !== (expr === "1" || expr === "2"))
+        throw Error(
+          "Unexpected project diagnostics " +
+            JSON.stringify(compiled.diagnostics),
+        );
+      return JSON.stringify({ analysis, compiled, checked });
+    }
+    const fresh = await open(index);
+    if (results(shared) !== results(fresh))
+      throw Error("Editor or compiler retained project data at edit " + index);
+    fresh.compiler.free();
+  }
+  shared.compiler.free();
+}

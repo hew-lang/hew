@@ -238,6 +238,8 @@ mod pkg_update_e2e;
 mod plain_messages_e2e;
 #[path = "suite/primitive_direct_fmt_parity_e2e.rs"]
 mod primitive_direct_fmt_parity_e2e;
+#[path = "suite/program_cache_e2e.rs"]
+mod program_cache_e2e;
 #[path = "suite/query_cow_e2e.rs"]
 mod query_cow_e2e;
 #[path = "suite/quic_service_smoke_e2e.rs"]

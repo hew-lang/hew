@@ -26,12 +26,36 @@ workspace = true
 # require the nontrapping-float-to-int feature during optimization.
 wasm-opt = ["-O1", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
 
+[features]
+# The standalone package also supplies bytecode and the VM's host bridges.
+# The WASI compiler needs just the editor and the shared embedded library.
+default = ["sandbox"]
+sandbox = [
+  "hew-types/sandbox-schema",
+  "dep:rustc-hash",
+  "dep:hew-auth",
+  "dep:hew-calendar",
+  "dep:hew-codec",
+  "dep:hew-mir",
+  "dep:hew-sir",
+  "dep:glob",
+  "dep:regex",
+  "dep:finl_unicode",
+  "dep:hmac",
+  "dep:sha2",
+  "dep:subtle",
+  "dep:url",
+  "dep:toml",
+  "dep:schemars",
+  "dep:ts-rs",
+]
+
 [dependencies]
-rustc-hash = { workspace = true }
-hew-auth = { path = "../hew-auth" }
-hew-calendar = { path = "../hew-calendar" }
+rustc-hash = { optional = true, workspace = true }
+hew-auth = { optional = true, path = "../hew-auth" }
+hew-calendar = { optional = true, path = "../hew-calendar" }
 hew-analysis = { path = "../hew-analysis" }
-hew-codec = { path = "../hew-codec", features = [
+hew-codec = { optional = true, path = "../hew-codec", features = [
   "markdown",
   "sandbox-schema",
   "xml",
@@ -39,28 +63,75 @@ hew-codec = { path = "../hew-codec", features = [
 hew-compile = { path = "../hew-compile" }
 hew-hir = { path = "../hew-hir" }
 hew-lexer = { path = "../hew-lexer" }
-hew-mir = { path = "../hew-mir" }
-hew-sir = { path = "../hew-sir" }
+hew-mir = { optional = true, path = "../hew-mir" }
+hew-sir = { optional = true, path = "../hew-sir" }
 hew-parser = { path = "../hew-parser" }
-hew-types = { path = "../hew-types", features = ["sandbox-schema"] }
+hew-types = { path = "../hew-types" }
 wasm-bindgen = "0.2.128"
 js-sys = "0.3"
-glob = "0.3"
-regex = "1"
+glob = { optional = true, version = "0.3" }
+regex = { optional = true, version = "1" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["unbounded_depth"] }
-finl_unicode = { version = "=1.5.0", default-features = false, features = [
+finl_unicode = { optional = true, version = "=1.5.0", default-features = false, features = [
   "categories",
 ] }
-hmac.workspace = true
-sha2.workspace = true
-subtle.workspace = true
-url = "2"
-toml.workspace = true
-schemars = "1.2"
+hmac = { optional = true, workspace = true }
+sha2 = { optional = true, workspace = true }
+subtle = { optional = true, workspace = true }
+url = { optional = true, version = "2" }
+toml = { optional = true, workspace = true }
+schemars = { optional = true, version = "1.2" }
 # The present-null deserializer preserves wire presence; it does not change TS types.
-ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
+ts-rs = { optional = true, version = "12", features = [
+  "serde-json-impl",
+  "no-serde-warnings",
+] }
 
 [dev-dependencies]
 hew-testutil = { path = "../hew-testutil" }
 tempfile.workspace = true
+
+[[test]]
+name = "sandbox_actor_package"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_embedded_std"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_encoding_parity"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_failure_facts"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_ios_subset"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_parity"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_playground"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_project"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_spread_profile"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_test_entry"
+required-features = ["sandbox"]
+
+[[test]]
+name = "sandbox_wire_compatibility"
+required-features = ["sandbox"]

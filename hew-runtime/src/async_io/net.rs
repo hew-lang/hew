@@ -44,12 +44,12 @@ pub(crate) fn parked_stdin_task(operation: &HewAsyncIo) -> Option<Owner> {
 }
 
 impl NetOp {
-    pub(super) fn lock_action(&self) -> impl Sized + '_ {
+    pub(super) fn lock_action(&self) -> impl std::ops::Deref<Target = Action> + '_ {
         self.action.lock()
     }
 }
 
-enum Action {
+pub(super) enum Action {
     Read,
     /// Completes once a read would make progress, consuming nothing: a
     /// selection's watch on a socket stream it must not read.
@@ -84,7 +84,7 @@ impl Action {
     }
 }
 
-enum WriteData {
+pub(super) enum WriteData {
     Owned(Arc<super::content::Content>),
     Pending(hew_cabi::sink::PendingBytes),
     /// The caller's bytes, borrowed until the operation is freed. Only the
@@ -112,8 +112,8 @@ impl WriteData {
 
 enum Attempt {
     Done(Result<IoValue, IoFailure>),
-    /// A write chunk succeeded while an inactivity timer is active; refresh
-    /// that timer outside the action lock before writing the next chunk.
+    /// A write chunk succeeded and the socket has a timeout: let its timer and
+    /// other owners of the action lock in before the next chunk.
     Progressed,
     /// The syscall would block; `progressed` reports a partial write.
     Blocked {
@@ -346,6 +346,16 @@ impl NetOp {
         IoFailure::take_recorded()
     }
 
+    #[cfg(test)]
+    pub(super) fn is_ready_for_test(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_ready_for_test(&self) {
+        self.ready.store(false, Ordering::SeqCst);
+    }
+
     pub(super) fn written(&self) -> usize {
         self.written.load(Ordering::Acquire)
     }
@@ -353,6 +363,18 @@ impl NetOp {
 
 fn io_timed_out() -> IoFailure {
     super::deadline::timed_out("TCP I/O timeout")
+}
+
+/// Whether the wait that a timer would end is over: the socket can make
+/// progress.
+/// Writes keep to the caller's deadline however ready their socket is.
+pub(super) fn wait_is_over(operation: &HewAsyncIo, net: &NetOp, action: &Action) -> bool {
+    match action {
+        Action::Write { .. } => {
+            !operation.cap.expired() && net.slot.stream().is_some_and(crate::reactor::writable)
+        }
+        action => action.probes_readiness(net.direction) && net.slot.watch_ready(),
+    }
 }
 
 /// Try the operation's syscall on this worker; on `WouldBlock`, register it
@@ -404,23 +426,36 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         if !operation.is_pending() {
             return;
         }
-        match attempt(operation, net, &action, timeout.is_some()) {
+        let attempted = attempt(operation, net, &action, timeout.is_some());
+        // Under the lock, so that a timer already waiting for it finds that
+        // the wait it was to end has made progress.
+        if timeout.is_some()
+            && matches!(
+                attempted,
+                Attempt::Progressed | Attempt::Blocked { progressed: true }
+            )
+        {
+            operation.end_socket_wait();
+        }
+        match attempted {
             Attempt::Done(result) => {
                 operation.complete_with_guard(result, Some(action));
                 return;
             }
             Attempt::Progressed => {
                 drop(action);
-                if let Some(timeout) = timeout {
-                    operation.set_deadline(timeout, io_timed_out);
-                }
                 if !operation.can_start() {
                     return;
                 }
             }
-            Attempt::Blocked { progressed } => {
+            Attempt::Blocked { .. } => {
                 drop(action);
-                if reading && !operation.has_deadline() && !operation.arm_reader_deadline(timeout) {
+                let armed = if reading {
+                    operation.has_deadline() || operation.arm_reader_deadline(timeout)
+                } else {
+                    operation.arm_write_timeout(timeout)
+                };
+                if !armed {
                     return;
                 }
                 match net.slot.wait(net.direction, operation) {
@@ -429,13 +464,6 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
                     Err(error) => {
                         operation.complete(Err(error));
                         return;
-                    }
-                }
-                // A read deadline counts from the operation's start; a write
-                // deadline measures inactivity, so progress restarts it.
-                if progressed {
-                    if let Some(timeout) = timeout {
-                        operation.set_deadline(timeout, io_timed_out);
                     }
                 }
                 return;
@@ -589,15 +617,14 @@ unsafe fn start_on(
         .net
         .as_ref()
         .expect("installed readiness operation");
-    if !reading {
-        if let Some(timeout) = net.slot.timeout(direction) {
-            operation.set_deadline(timeout, io_timed_out);
-        } else if !operation.admit() {
-            return Arc::into_raw(operation);
-        }
-        if !operation.can_start() {
-            return Arc::into_raw(operation);
-        }
+    // A write's timers limit its wait, so they start when one begins.
+    let may_start = match direction {
+        _ if reading => true,
+        Direction::Write => operation.can_start(),
+        Direction::Read => operation.admit(),
+    };
+    if !may_start {
+        return Arc::into_raw(operation);
     }
     let admitted = admit(&net.slot, &net.action.lock(), direction);
     match admitted {

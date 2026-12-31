@@ -1,0 +1,36 @@
+// An impl may name only the associated types its trait declares, and an impl
+// without a trait has none.
+type Point {
+    x: i64;
+}
+
+trait Source {
+    type Item;
+    fn next(self) -> Self.Item;
+}
+
+impl Add for Point {
+    type Output = Point;
+    fn add(self, other: Point) -> Point {
+        Point { x: self.x + other.x }
+    }
+}
+
+impl Source for Point {
+    type Item = i64;
+    type Itme = i64;
+    fn next(self) -> i64 {
+        self.x
+    }
+}
+
+impl Point {
+    type Output = Point;
+    fn get(self) -> i64 {
+        self.x
+    }
+}
+
+fn main() {
+    println((Point { x: 1 } + Point { x: 2 }).get());
+}

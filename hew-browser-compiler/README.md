@@ -22,52 +22,78 @@ matching `Cargo.lock` on `PATH` and set `WASM_PACK_MODE=no-install`.
 make browser-compiler wasm-runtime-release
 ```
 
-The npm package will be `@hew-lang/browser-compiler`; it is not published yet. Import its default
-initializer and named `Compiler` export. For a page without a bundler, serve the
-contents of `target/browser-compiler/` together with
-`target/wasm32-wasip1/release/hew_runtime.wasm` and the JavaScript files from
-`hew-wasm-host/src/`. Once these assets load, compilation and execution stay in
-the browser. The compiler embeds the Hew standard library sources.
+## One worker for the editor and compiler
+
+Import the default initializer and named editor functions from
+`@hew-lang/browser-compiler` in place of `@hew-lang/wasm`. The editor uses the
+same inputs, UTF-8 byte offsets and JSON results, including optional input
+files for `analyze`, `type_check` and `semantic_tokens`. Pages that use the
+sandbox bytecode VM and its host bridges still need `@hew-lang/wasm`.
+
+Without a bundler, serve the contents of `target/browser-compiler/` together
+with `target/wasm32-wasip1/release/hew_runtime.wasm` and the JavaScript files
+from `hew-wasm-host/src/`. Serve WebAssembly with MIME type `application/wasm`
+so the initializer can compile the download as it arrives. Compilation and
+execution stay in the browser.
+
+Load this module worker when the page opens. Initialization and runtime
+download overlap. Keep the compiler alive so later edits reuse the checked
+standard library. Each compile gets fresh project files and diagnostics.
 
 ```js
-import init, { Compiler } from "./hew_browser_compiler.js";
+import init, { Compiler, hover } from "./hew_browser_compiler.js";
 import { runInWorker } from "./index.js";
 
-await init();
-const bytes = new Uint8Array(
-  await (await fetch("./hew_runtime.wasm")).arrayBuffer(),
-);
+const [bytes] = await Promise.all([
+  fetch("./hew_runtime.wasm").then((response) => response.arrayBuffer()),
+  init(),
+]);
 const runtime = await WebAssembly.compile(bytes);
-const compiler = new Compiler(bytes);
-const worker = new Worker("./worker.js", { type: "module" });
-const output = new TextDecoder();
-try {
-  const { bytes: program, diagnostics } = compiler.compile(
-    'fn main() { println("hello"); }',
-  );
-  for (const item of diagnostics) console.log(item.severity, item.message);
-  if (!program) throw new Error("Hew compilation failed");
-  const { result } = runInWorker(
-    worker,
-    { runtime, program, timeLimitMs: 5000 },
-    {
-      stdout: (chunk) => console.log(output.decode(chunk, { stream: true })),
-    },
-  );
-  console.log(await result);
-} finally {
-  worker.terminate();
-  compiler.free();
-}
+const compiler = new Compiler(new Uint8Array(bytes));
+compiler.warm_up();
+self.postMessage({ ready: true });
+
+self.onmessage = async ({ data: { source, offset } }) => {
+  if (offset !== undefined) {
+    self.postMessage({ hover: JSON.parse(hover(source, offset)) });
+    return;
+  }
+  const { bytes: program, diagnostics } = compiler.compile(source);
+  self.postMessage({ diagnostics });
+  if (!program) return;
+
+  const worker = new Worker("./worker.js", { type: "module" });
+  try {
+    const { result } = runInWorker(
+      worker,
+      { runtime, program, timeLimitMs: 5000 },
+      { stdout: (chunk) => self.postMessage({ chunk }) },
+    );
+    self.postMessage({ result: await result });
+  } finally {
+    worker.terminate();
+  }
+};
 ```
 
-Reuse the compiler across edits. Compilation is synchronous. Both methods return
-a `CompileResult`. Its `diagnostics` array has the same fields as the checker in
-`@hew-lang/wasm`, including warnings, fixes, notes and suggestions. Positions
-are UTF-8 byte offsets. A back-end refusal has phase `codegen` and carries the
-call site when known. Only successful results include `bytes`, a `Uint8Array`.
-The constructor throws for an invalid runtime. For a responsive editor, load the
-compiler in its own worker. For a project, pass
+Wait for `{ ready: true }` before enabling Run. The optional `warm_up()`
+compiles an empty `main` to prepare the implicit standard library and the
+code generator. It discards the module without running it. Editor calls
+reuse their own checked library because they check 64-bit sandbox programs
+and the compiler targets 32-bit WASI.
+
+Post `{ source }` to run or `{ source, offset }` for a hover. Decode the
+output chunks with a streaming `TextDecoder`. The runtime module can be
+shared with each execution worker. The host creates fresh instances for
+every run. Call `compiler.free()` if you discard it while keeping its
+worker alive.
+
+Both synchronous compile methods return a `CompileResult`. Its `diagnostics`
+array has the same fields as the checker in `@hew-lang/wasm`, including
+warnings, fixes, notes and suggestions. A back-end refusal has phase
+`codegen` and carries the call site when known. Only successful results
+include `bytes`, a `Uint8Array`.
+The constructor throws for an invalid runtime. For a project, pass
 `compile_project(entry, paths, contents)` the entry path and two parallel arrays
 of relative paths and source strings. Include the entry and its text at the same
 index. The compiler checks imports against the runtime and writes its build ID
@@ -116,3 +142,33 @@ output and exit status is accepted.
 `make fuzz-parity` runs the same compiler bundle in Node as the `browser`
 engine, alongside native O0 and O2, Wasmtime and the sandbox VM. Set
 `FUZZ_PARITY_SEEDS=0..100` to compare 100 generated programs.
+
+## Measure the wait
+
+After building the compiler and release runtime, run from the repository root.
+
+```sh
+timeout -k 10 2500 node hew-browser-compiler/test/measure.mjs target/wasm32-wasip1/release/hew_runtime.wasm
+```
+
+The optional second argument is a regular expression over manifest IDs and
+`milestone`. Set `TRIALS` for independent cold starts per example, `RATES`
+for a comma-separated list of CPU rates (default 1,4,6), or `STREAM=1` for
+streaming compilation. The harness serves Brotli files on loopback with
+caching disabled. It checks the full output and records milliseconds to the
+first chunk in the page, along with per-stage timings, asset sizes and load.
+Fetches and module compilation overlap. With streaming the compilation
+columns measure the remaining wait after download.
+
+The cold click starts with a new page. A separate page loads both modules
+and calls `warm_up()` before its first click. The harness
+reports that preparation separately. The first click, a repeated click and
+two edits share that page's worker, compiler and runtime module. Group medians
+give each program equal weight. Chromium applies DevTools CPU throttling
+to the page and may leave the dedicated worker at full speed. Use `PAGE=1`
+as a control to run the same code on the throttled page thread.
+
+The harness drives Playwright's Chromium over the DevTools pipe. It leaves
+network recording off because capturing response bodies skews the timings
+for modules of different sizes. Set `CHROMIUM_EXECUTABLE_PATH` to select
+another local Chromium executable.

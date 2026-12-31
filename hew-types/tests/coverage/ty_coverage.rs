@@ -897,17 +897,27 @@ fn substitution_lookup_missing() {
 }
 
 #[test]
-fn substitution_mappings_returns_all() {
-    let v1 = TypeVar(8030);
-    let v2 = TypeVar(8031);
+fn restoring_a_substitution_undoes_later_inserts_and_keeps_earlier_ones() {
+    let var = |index: u32| TypeVar(8100 + index);
     let mut subst = Substitution::new();
-    subst.insert(v1, &Ty::I32).unwrap();
-    subst.insert(v2, &Ty::Bool).unwrap();
-
-    let m = subst.mappings();
-    assert_eq!(m.len(), 2);
-    assert_eq!(m.get(&v1), Some(&Ty::I32));
-    assert_eq!(m.get(&v2), Some(&Ty::Bool));
+    let mut snapshots = Vec::new();
+    for index in 0..300 {
+        if index % 70 == 0 {
+            snapshots.push((index, subst.snapshot()));
+        }
+        subst.insert(var(index), &Ty::I32).unwrap();
+    }
+    subst.insert(var(0), &Ty::Bool).unwrap();
+    assert_eq!(subst.lookup(var(0)), Some(&Ty::Bool));
+    while let Some((count, snapshot)) = snapshots.pop() {
+        subst.restore(snapshot);
+        for index in 0..300 {
+            let expected = (index < count).then_some(&Ty::I32);
+            assert_eq!(subst.lookup(var(index)), expected, "{index} of {count}");
+        }
+        subst.insert(var(count), &Ty::Bool).unwrap();
+        assert_eq!(subst.lookup(var(count)), Some(&Ty::Bool));
+    }
 }
 
 // ===========================================================================

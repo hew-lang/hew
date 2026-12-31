@@ -16,8 +16,8 @@ use std::{ffi::c_void, ptr, sync::atomic::Ordering};
 #[path = "reply_channel_native_operation.rs"]
 mod operation;
 pub use operation::{
-    hew_actor_reply_free_native, hew_actor_reply_poll_native, hew_actor_reply_start_native,
-    hew_actor_reply_take_cleanup_native, HewNativeReply,
+    hew_actor_reply_direct_native, hew_actor_reply_free_native, hew_actor_reply_poll_native,
+    hew_actor_reply_start_native, hew_actor_reply_take_cleanup_native, HewNativeReply,
 };
 
 #[derive(Default)]

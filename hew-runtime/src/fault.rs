@@ -669,6 +669,18 @@ pub unsafe extern "C" fn hew_fault_from_cancellation(
                     return Box::into_raw(Box::new(native.cancellation_fault(code)));
                 }
             }
+        } else {
+            // SAFETY: an installed dispatch context retains its actor for the
+            // duration of the turn.
+            let native = unsafe {
+                crate::execution_context::current_context()
+                    .as_ref()
+                    .and_then(|ctx| ctx.actor.as_ref())
+                    .and_then(|actor| actor.native.as_ref())
+            };
+            if let Some(native) = native {
+                return Box::into_raw(Box::new(native.cancellation_fault(code)));
+            }
         }
     }
     hew_fault_new(code)

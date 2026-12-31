@@ -50,8 +50,10 @@ pub fn deadline_expired(deadline_ns: i64) -> bool {
 }
 
 fn replace_io_cap(next: impl FnOnce(RequestDeadline) -> RequestDeadline) -> i64 {
-    // SAFETY: ordinary calls borrow the active segment's live context.
-    if let Some(state) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+    // SAFETY: ordinary calls borrow the active segment's live context; a
+    // direct actor handler lazily opens its invocation so enter and leave
+    // always pair on the same `io_deadline` slot.
+    if let Some(state) = unsafe { crate::actor_native::ensure_direct_actor_invocation().as_ref() } {
         let cap = &state.execution().io_deadline;
         return cap.replace(next(cap.get())).raw();
     }

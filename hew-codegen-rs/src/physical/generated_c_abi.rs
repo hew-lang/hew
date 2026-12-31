@@ -37,6 +37,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_actor_publish_native", Some(Abi::Scalar("wpwppi", "")), Some(Abi::Scalar("wpwppi", ""))),
     ("hew_actor_register_background", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_actor_register_type", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
+    ("hew_actor_reply_direct_native", Some(Abi::Scalar("ppppp", "u")), Some(Abi::Scalar("ppppp", "u"))),
     ("hew_actor_reply_free_native", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
     ("hew_actor_reply_poll_native", Some(Abi::Scalar("ppi", "u")), Some(Abi::Scalar("ppi", "u"))),
     ("hew_actor_reply_start_native", Some(Abi::Scalar("ppppp", "")), Some(Abi::Scalar("ppppp", ""))),

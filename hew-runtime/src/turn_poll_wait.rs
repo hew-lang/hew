@@ -296,6 +296,7 @@ unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
 /// operation is freed.
 #[no_mangle]
 pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
+    let parent = crate::actor_native::ensure_direct_actor_invocation();
     let signal = crate::recycle::arc(
         &SIGNALS,
         WaitSignal::for_waiter(crate::actor_native::wait_graph::Waiter::current()),
@@ -303,9 +304,7 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.
-    unsafe {
-        crate::coro_state::wait_child(super::published_invocation(), &waker, super::suppressed())
-    }
+    unsafe { crate::coro_state::wait_child(parent, &waker, super::suppressed()) }
 }
 
 /// Whether the invocation ordinary code runs for is cancelled, as a wait
@@ -326,12 +325,25 @@ pub extern "C" fn hew_stackful_cancelled() -> i32 {
     // SAFETY: an installed context and its token are live for the dispatch
     // that runs this code.
     let token = unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |c| c.cancel_token);
-    if token.is_null() {
-        0
-    } else {
+    if !token.is_null() {
         // SAFETY: the installed context retains this non-null token.
-        unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) }
+        let requested = unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) };
+        if requested != 0 {
+            return requested;
+        }
     }
+    if let Some(actor) = crate::turn_wait::turn_actor() {
+        // SAFETY: the running turn owns the actor activation and mailbox.
+        if unsafe { crate::actor_native::turn_stop_requested(actor) } {
+            let state = crate::actor_native::ensure_direct_actor_invocation();
+            crate::actor_native::poll_turn_stop();
+            if !state.is_null() {
+                // SAFETY: the newly published actor invocation stays live for this turn.
+                return unsafe { crate::coro_state::hew_coro_state_is_cancelled(state) };
+            }
+        }
+    }
+    0
 }
 
 /// Make `state` the invocation the ordinary code that follows belongs to,
@@ -360,7 +372,7 @@ pub extern "C" fn hew_stackful_suppress(change: i32) {
 /// Returns the invocation to give back to [`hew_stackful_close_leave`].
 #[no_mangle]
 pub extern "C" fn hew_stackful_close_enter() -> *mut HewCoroState {
-    let outer = super::published_invocation();
+    let outer = crate::actor_native::ensure_direct_actor_invocation();
     // SAFETY: the published invocation is live while code that belongs to
     // it runs; a null one has no cleanup child.
     let cleanup = unsafe { crate::coro_state::hew_coro_state_cleanup_child(outer) };

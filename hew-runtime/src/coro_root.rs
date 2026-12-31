@@ -234,8 +234,11 @@ pub unsafe extern "C" fn hew_coro_run_hook(
             }
         }
     };
-    // SAFETY: a published invocation is live while its segment runs.
-    if let Some(parent) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+    // SAFETY: a published invocation is live while its segment runs; a direct
+    // actor handler lazily opens its invocation so authored hooks inherit its
+    // deadline, cancellation, and budget.
+    if let Some(parent) = unsafe { crate::actor_native::ensure_direct_actor_invocation().as_ref() }
+    {
         if deferred {
             // A deferred region runs its copies to their end although its
             // function is unwinding, as a close does.

@@ -876,6 +876,7 @@ non-declarable = [
   "hew_actor_publish_native",
   "hew_actor_register_background",
   "hew_actor_register_type",
+  "hew_actor_reply_direct_native",
   "hew_actor_reply_free_native",
   "hew_actor_reply_poll_native",
   "hew_actor_reply_start_native",

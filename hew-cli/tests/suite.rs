@@ -84,6 +84,8 @@ mod diagnostic_source_e2e;
 mod diagnostic_suggestion_truth_e2e;
 #[path = "suite/diagnostics_cascade_e2e.rs"]
 mod diagnostics_cascade_e2e;
+#[path = "suite/direct_handler_e2e.rs"]
+mod direct_handler_e2e;
 #[path = "suite/directory_module_demo.rs"]
 mod directory_module_demo;
 #[path = "suite/directory_module_entry_spelling.rs"]

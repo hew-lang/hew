@@ -234,26 +234,74 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
     }
 }
 
-/// Poll publication without blocking the current scheduler worker.
-/// Recipient quota refusal terminates normally and leaves the value for cleanup.
-/// # Safety
-/// Operation and parent invocation remain exclusively borrowed through the poll.
+/// Complete a handler reply synchronously when possible, returning null; return
+/// a pending [`HewNativeReply`] only when publication must wait for room or a
+/// concurrent receiver transfer.
 ///
-/// # Panics
-/// Panics if the retained reply operation violates its internal lifecycle contract.
+/// Return contract:
+/// - Non-null `*mut HewNativeReply`: `value` was consumed into the returned
+///   operation, which the caller must drive through [`hew_actor_reply_poll_native`],
+///   [`hew_actor_reply_take_cleanup_native`], and [`hew_actor_reply_free_native`].
+/// - Null with `*out_status != 0`: preflight failed before consuming `value`
+///   (e.g. sender `HEAP_EXCEEDED`); the caller retains ownership of `value`.
+/// - Null with `*out_status == 0`: publication is complete; the caller must
+///   drain `*out_cleanup` if non-null.
+///
+/// # Safety
+/// `value` matches the immutable `layout` and remains owned by the caller on a
+/// null return with `*out_status != 0`. `out_status` and `out_cleanup` must be
+/// disjoint writable output slots.
 #[no_mangle]
+pub unsafe extern "C-unwind" fn hew_actor_reply_direct_native(
+    value: *mut c_void,
+    layout: *const HewValueLayout,
+    out_status: *mut i32,
+    out_cleanup: *mut *mut HewReleaseCursor,
+) -> *mut HewNativeReply {
+    if out_status.is_null() || out_cleanup.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: generated code supplies writable output slots.
+    unsafe {
+        out_status.write(0);
+        out_cleanup.write(ptr::null_mut());
+        if layout.is_null() || ((*layout).size != 0 && value.is_null()) {
+            out_status.write(hew_cabi::managed::UNDESCRIBED);
+            return ptr::null_mut();
+        }
+        // A one-way message to a handler without a result has nothing to publish.
+        if (*layout).size == 0 && crate::execution_context::hew_get_reply_channel().is_null() {
+            return ptr::null_mut();
+        }
+        let operation = hew_actor_reply_start_native(value, layout, ptr::null_mut(), out_status);
+        if operation.is_null() {
+            return ptr::null_mut();
+        }
+        if poll_native_inner(operation, None) == CoroStatus::Complete as i32 {
+            out_cleanup.write(hew_actor_reply_take_cleanup_native(operation));
+            hew_actor_reply_free_native(operation);
+            ptr::null_mut()
+        } else {
+            operation
+        }
+    }
+}
+
+/// Shared reply state machine used by both [`hew_actor_reply_poll_native`]
+/// (`parent = Some(state)`) and [`hew_actor_reply_direct_native`]
+/// (`parent = None`, non-blocking probe).
 #[expect(
     clippy::too_many_lines,
     reason = "checked reply polling sequences terminal, cancel, and transfer gates"
 )]
-pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
+unsafe fn poll_native_inner(
     operation: *mut HewNativeReply,
-    parent: *mut HewCoroState,
+    parent: Option<*mut HewCoroState>,
 ) -> i32 {
     if operation.is_null() {
         return CoroStatus::Complete as i32;
     }
-    // SAFETY: the checked continuation owns this operation until terminal cleanup.
+    // SAFETY: the caller owns this operation until terminal cleanup.
     unsafe {
         let identity = operation as usize;
         let operation = &mut *operation;
@@ -265,39 +313,61 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
             operation.terminal = true;
             return CoroStatus::Complete as i32;
         }
-        if parent.is_null() {
-            operation.transfer = None;
-            release_gate(channel, identity);
-            operation.channel = ptr::null_mut();
-            super::super::hew_reply_channel_publish_task_failed(channel);
-            operation.terminal = true;
-            return CoroStatus::Complete as i32;
-        }
-        if crate::coro_state::hew_coro_state_is_cancelled(parent) != 0 {
-            operation.transfer = None;
-            release_gate(channel, identity);
-            operation.channel = ptr::null_mut();
-            // The established cancellation publisher retires this sender ref
-            // and wakes both checked and foreign-thread reply observers.
-            super::super::hew_reply_channel_publish_cancelled(channel);
-            operation.terminal = true;
-            return CoroStatus::Complete as i32;
-        }
-        if (*channel).cancelled.load(Ordering::Acquire) {
-            operation.transfer = None;
-            release_gate(channel, identity);
-            operation.terminal = true;
-            return CoroStatus::Complete as i32;
-        }
-        let waker_ptr = crate::coro_state::hew_coro_state_waker(parent);
-        if waker_ptr.is_null() {
-            operation.transfer = None;
-            release_gate(channel, identity);
-            operation.channel = ptr::null_mut();
-            super::super::hew_reply_channel_publish_task_failed(channel);
-            operation.terminal = true;
-            return CoroStatus::Complete as i32;
-        }
+        let waker_ptr = match parent {
+            Some(parent) if parent.is_null() => {
+                operation.transfer = None;
+                release_gate(channel, identity);
+                operation.channel = ptr::null_mut();
+                super::super::hew_reply_channel_publish_task_failed(channel);
+                operation.terminal = true;
+                return CoroStatus::Complete as i32;
+            }
+            Some(parent) => {
+                if crate::coro_state::hew_coro_state_is_cancelled(parent) != 0 {
+                    operation.transfer = None;
+                    release_gate(channel, identity);
+                    operation.channel = ptr::null_mut();
+                    // The established cancellation publisher retires this sender ref
+                    // and wakes both checked and foreign-thread reply observers.
+                    super::super::hew_reply_channel_publish_cancelled(channel);
+                    operation.terminal = true;
+                    return CoroStatus::Complete as i32;
+                }
+                if (*channel).cancelled.load(Ordering::Acquire) {
+                    operation.transfer = None;
+                    release_gate(channel, identity);
+                    operation.terminal = true;
+                    return CoroStatus::Complete as i32;
+                }
+                let waker_ptr = crate::coro_state::hew_coro_state_waker(parent);
+                if waker_ptr.is_null() {
+                    operation.transfer = None;
+                    release_gate(channel, identity);
+                    operation.channel = ptr::null_mut();
+                    super::super::hew_reply_channel_publish_task_failed(channel);
+                    operation.terminal = true;
+                    return CoroStatus::Complete as i32;
+                }
+                Some(waker_ptr)
+            }
+            None => {
+                if crate::turn_poll::cancellation_is_pending() {
+                    operation.transfer = None;
+                    release_gate(channel, identity);
+                    operation.channel = ptr::null_mut();
+                    super::super::hew_reply_channel_publish_cancelled(channel);
+                    operation.terminal = true;
+                    return CoroStatus::Complete as i32;
+                }
+                if (*channel).cancelled.load(Ordering::Acquire) {
+                    operation.transfer = None;
+                    release_gate(channel, identity);
+                    operation.terminal = true;
+                    return CoroStatus::Complete as i32;
+                }
+                None
+            }
+        };
         // Fast path: when no transfer gate is active and the reply transfer is
         // inert, publish directly in one lock acquisition without retaining a
         // publisher waker or entering/leaving the transfer gate.
@@ -322,13 +392,16 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
                 }
                 return CoroStatus::Complete as i32;
             }
-            let wake = OwnedWaker::retain(&*waker_ptr);
-            if !owner.claim(identity, Some(wake)) {
+            if let Some(waker_ptr) = waker_ptr {
+                let wake = OwnedWaker::retain(&*waker_ptr);
+                if !owner.claim(identity, Some(wake)) {
+                    return CoroStatus::Pending as i32;
+                }
+            } else if owner.has_active_gate() || !owner.claim(identity, None) {
                 return CoroStatus::Pending as i32;
             }
             (owner.value_owner.clone(), owner.binding.clone())
         };
-        let wake = OwnedWaker::retain(&*waker_ptr);
         let inert = operation.transfer.is_none()
             && crate::owned_value_budget::transfer::is_inert(
                 operation.owner.as_ref(),
@@ -362,7 +435,9 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
                 ptr::from_ref(&operation.payload).cast(),
             );
             transfer.set_destination_binding(binding);
-            transfer.set_waker(wake);
+            if let Some(waker_ptr) = waker_ptr {
+                transfer.set_waker(OwnedWaker::retain(&*waker_ptr));
+            }
             operation.transfer = Some(transfer);
         }
         // An inert transfer has no graph to prepare or commit.
@@ -371,7 +446,16 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
             .as_mut()
             .map_or(Ok(true), |transfer| transfer.poll_prepare())
         {
-            Ok(false) => return CoroStatus::Pending as i32,
+            Ok(false) => {
+                if waker_ptr.is_none() {
+                    // Direct probe has no waker; abort the tentative prepare
+                    // and release the gate so the coroutine wait path enters
+                    // with its real waker.
+                    operation.transfer = None;
+                    release_gate(channel, identity);
+                }
+                return CoroStatus::Pending as i32;
+            }
             Err(_) => {
                 operation.transfer = None;
                 release_gate(channel, identity);
@@ -401,6 +485,22 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
         }
         CoroStatus::Complete as i32
     }
+}
+
+/// Poll publication without blocking the current scheduler worker.
+/// Recipient quota refusal terminates normally and leaves the value for cleanup.
+/// # Safety
+/// Operation and parent invocation remain exclusively borrowed through the poll.
+///
+/// # Panics
+/// Panics if the retained reply operation violates its internal lifecycle contract.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
+    operation: *mut HewNativeReply,
+    parent: *mut HewCoroState,
+) -> i32 {
+    // SAFETY: forwarded from caller.
+    unsafe { poll_native_inner(operation, Some(parent)) }
 }
 
 unsafe fn free_reply_storage(value: *mut c_void) {
@@ -1118,6 +1218,204 @@ mod tests {
             hew_actor_reply_free_native(operation);
             super::super::super::hew_reply_channel_free(channel);
             crate::coro_state::hew_coro_state_free(parent);
+        }
+    }
+
+    #[test]
+    fn direct_reply_publishes_inline_synchronously() {
+        let _runtime = crate::runtime_test_guard();
+        let (ready, wake) = Readiness::new();
+        // SAFETY: fixture owns channel and value cleanly.
+        unsafe {
+            let channel = super::super::hew_reply_channel_new_native(
+                wake.descriptor(),
+                None,
+                None,
+                &raw const SCALAR,
+            );
+            super::super::super::hew_reply_channel_retain(channel);
+            {
+                let _context = TestExecutionContext::install(HewExecutionContext {
+                    reply_channel: channel.cast(),
+                    ..HewExecutionContext::default()
+                });
+                let mut value = 77_u64;
+                let mut status = -1;
+                let mut cleanup = ptr::null_mut();
+                let pending = hew_actor_reply_direct_native(
+                    (&raw mut value).cast(),
+                    &raw const SCALAR,
+                    &raw mut status,
+                    &raw mut cleanup,
+                );
+                assert!(pending.is_null());
+                assert_eq!(status, 0);
+                assert!(cleanup.is_null());
+            }
+            assert!(ready.take_ready());
+            let mut output = 0_u64;
+            assert_eq!(
+                super::super::hew_reply_channel_poll_native(channel, 8, (&raw mut output).cast()),
+                0
+            );
+            assert_eq!(output, 77);
+            super::super::super::hew_reply_channel_free(channel);
+        }
+    }
+
+    #[test]
+    fn direct_reply_returns_pending_op_when_channel_is_gated() {
+        let _runtime = crate::runtime_test_guard();
+        let (_ready, wake) = Readiness::new();
+        // SAFETY: fixture owns channel, value, transfer, and pending operation.
+        unsafe {
+            let source = ValueOwner::new(Some(8));
+            let original = ValueOwner::new(Some(8));
+            let destination = ValueOwner::new(Some(8));
+            let channel =
+                crate::owned_value_budget::with_value_owner(&Some(original.clone()), || {
+                    super::super::hew_reply_channel_new_native(
+                        wake.descriptor(),
+                        None,
+                        None,
+                        &raw const SCALAR,
+                    )
+                });
+            super::super::super::hew_reply_channel_retain(channel);
+            let _context = TestExecutionContext::install(HewExecutionContext {
+                reply_channel: channel.cast(),
+                ..HewExecutionContext::default()
+            });
+            let mut transfer = ValueTransfer::begin(
+                Some(original.clone()),
+                Some(destination.clone()),
+                &raw const CHANNEL,
+                (&raw const channel).cast(),
+            );
+            transfer.set_waker(OwnedWaker::retain(wake.descriptor()));
+            assert!(transfer.poll_prepare().unwrap());
+
+            let mut value = 123_u64;
+            let mut status = -1;
+            let mut cleanup = ptr::null_mut();
+            let pending =
+                crate::owned_value_budget::with_value_owner(&Some(source.clone()), || {
+                    hew_actor_reply_direct_native(
+                        (&raw mut value).cast(),
+                        &raw const SCALAR,
+                        &raw mut status,
+                        &raw mut cleanup,
+                    )
+                });
+            assert!(!pending.is_null(), "gated channel must return pending op");
+            assert_eq!(status, 0);
+            assert!(cleanup.is_null());
+            assert_eq!(source.live_bytes(), 8);
+            assert_eq!(destination.live_bytes(), 0);
+
+            let parent = crate::coro_state::hew_coro_state_new(wake.descriptor(), ptr::null_mut());
+            assert_eq!(
+                hew_actor_reply_poll_native(pending, parent),
+                CoroStatus::Pending as i32
+            );
+            transfer.commit().unwrap();
+            assert_eq!(
+                hew_actor_reply_poll_native(pending, parent),
+                CoroStatus::Complete as i32
+            );
+            assert!(hew_actor_reply_take_cleanup_native(pending).is_null());
+            hew_actor_reply_free_native(pending);
+            assert_eq!(source.live_bytes(), 0);
+            assert_eq!(destination.live_bytes(), 8);
+            let mut output = 0_u64;
+            assert_eq!(
+                super::super::hew_reply_channel_poll_native(channel, 8, (&raw mut output).cast()),
+                0
+            );
+            assert_eq!(output, 123);
+            assert_eq!(destination.live_bytes(), 0);
+            super::super::super::hew_reply_channel_free(channel);
+            crate::coro_state::hew_coro_state_free(parent);
+        }
+    }
+
+    #[test]
+    fn direct_reply_handles_sender_and_receiver_quota_refusal() {
+        let _runtime = crate::runtime_test_guard();
+        let (_ready, wake) = Readiness::new();
+        // SAFETY: fixture owns channel, accounts, and reply slots.
+        unsafe {
+            // Receiver quota refusal returns cleanup cursor via out_cleanup.
+            let small_dest = ValueOwner::new(Some(7));
+            let channel =
+                crate::owned_value_budget::with_value_owner(&Some(small_dest.clone()), || {
+                    super::super::hew_reply_channel_new_native(
+                        wake.descriptor(),
+                        None,
+                        None,
+                        &raw const SCALAR,
+                    )
+                });
+            super::super::super::hew_reply_channel_retain(channel);
+            {
+                let _context = TestExecutionContext::install(HewExecutionContext {
+                    reply_channel: channel.cast(),
+                    ..HewExecutionContext::default()
+                });
+                let mut value = 99_u64;
+                let mut status = -1;
+                let mut cleanup = ptr::null_mut();
+                let pending = hew_actor_reply_direct_native(
+                    (&raw mut value).cast(),
+                    &raw const SCALAR,
+                    &raw mut status,
+                    &raw mut cleanup,
+                );
+                assert!(pending.is_null());
+                assert_eq!(status, 0);
+                assert!(!cleanup.is_null());
+                crate::release_walker::hew_release_sync(cleanup);
+            }
+            assert_eq!(
+                super::super::hew_reply_channel_status_native(channel, 8),
+                -1
+            );
+            assert_eq!(small_dest.live_bytes(), 0);
+            super::super::super::hew_reply_channel_free(channel);
+
+            // Sender quota refusal fails preflight without consuming channel.
+            let tiny_sender = ValueOwner::new(Some(4));
+            let channel = super::super::hew_reply_channel_new_native(
+                wake.descriptor(),
+                None,
+                None,
+                &raw const SCALAR,
+            );
+            super::super::super::hew_reply_channel_retain(channel);
+            {
+                let _context = TestExecutionContext::install(HewExecutionContext {
+                    reply_channel: channel.cast(),
+                    ..HewExecutionContext::default()
+                });
+                let mut value = 99_u64;
+                let mut status = 0;
+                let mut cleanup = ptr::null_mut();
+                let pending =
+                    crate::owned_value_budget::with_value_owner(&Some(tiny_sender.clone()), || {
+                        hew_actor_reply_direct_native(
+                            (&raw mut value).cast(),
+                            &raw const SCALAR,
+                            &raw mut status,
+                            &raw mut cleanup,
+                        )
+                    });
+                assert!(pending.is_null());
+                assert_eq!(status, hew_cabi::managed::HEAP_EXCEEDED);
+                assert!(cleanup.is_null());
+            }
+            // Sender reference was not consumed on preflight refusal.
+            super::super::super::hew_reply_channel_free(channel);
+            super::super::super::hew_reply_channel_free(channel);
         }
     }
 }

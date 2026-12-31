@@ -212,7 +212,7 @@ impl Checker {
             state.module_registry.attach_inputs(Arc::clone(provider));
         }
         state.library_declarations = std::mem::take(&mut self.library_declarations);
-        state.embedded_std_files = std::mem::take(&mut self.embedded_std_files);
+        state.shipped_std_files = std::mem::take(&mut self.shipped_std_files);
         state.lint_levels = self.lint_levels.clone();
         state.lint_sources = std::mem::take(&mut self.lint_sources);
         state.entry_selection = self.entry_selection.take();
@@ -265,8 +265,8 @@ impl Checker {
         state
             .library_declarations
             .retain(|file, _| selected_files.contains(file));
-        state.embedded_std_files = self
-            .embedded_std_files
+        state.shipped_std_files = self
+            .shipped_std_files
             .iter()
             .filter(|path| sources.contains_key(*path))
             .cloned()
@@ -635,6 +635,7 @@ impl Unit {
                     let _ = state.env.use_binding_range(start..end);
                     let indices = Arc::clone(&state.file_span_indices);
                     let request = BTreeMap::from([(item, HashSet::from_iter([id]))]);
+                    let declared = state.defs.len();
                     state.check_dependency_module_bodies(
                         &module.id,
                         module,
@@ -648,6 +649,11 @@ impl Unit {
                     assert!(
                         state.next_default_span <= (1_usize << 31) + range.end as usize,
                         "library default argument span range exhausted"
+                    );
+                    assert_eq!(
+                        state.defs.len(),
+                        declared,
+                        "a shared library body added a declaration"
                     );
                     let body = state.take_body();
                     let mut writers = self

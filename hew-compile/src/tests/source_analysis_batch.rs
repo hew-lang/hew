@@ -1081,6 +1081,28 @@ fn std_body_demand_follows_private_helpers_per_root() {
 }
 
 #[test]
+fn an_imported_std_module_checks_only_the_bodies_a_program_reaches() {
+    use hew_types::def_table::StdBody;
+
+    let dir = tempfile::tempdir().unwrap();
+    let options = test_options();
+    let mut batch = SourceAnalysisBatch::new(options.clone());
+    for (file, call, checked) in [
+        ("idle.hew", "", false),
+        ("active.hew", "println(url.encode(\"a b\"));", true),
+    ] {
+        let source = format!("import std.net.url; fn main() {{ {call} }}");
+        let label = dir.path().join(file);
+        let state = assert_equivalent(&source, label.to_str().unwrap(), &options, &mut batch);
+        assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
+        let output = state.typecheck_result.unwrap().tco.unwrap();
+        let id = output.defs.lookup_path("std.net.url.encode_impl").unwrap();
+        let body = output.defs.std_body(id);
+        assert_eq!(matches!(body, Some(StdBody::Checked)), checked, "{body:?}");
+    }
+}
+
+#[test]
 fn editing_a_root_changes_demand_without_mutating_the_shared_seed() {
     use hew_types::def_table::StdBody;
 

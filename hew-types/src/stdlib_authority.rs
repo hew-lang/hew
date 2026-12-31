@@ -31,6 +31,18 @@ pub const IMPLICIT_PRELUDE_STD_SOURCES: [(&str, &str); 5] = [
     ("string", include_str!("../../std/string.hew")),
 ];
 
+include!(concat!(env!("OUT_DIR"), "/shipped_std.rs"));
+
+/// Whether `text` is a standard-library source as this compiler was built
+/// with it. An edited copy is not, so it gets a complete check.
+pub(crate) fn is_shipped_std(text: &str) -> bool {
+    use sha2::{Digest, Sha256};
+
+    SHIPPED_STD
+        .binary_search(&Sha256::digest(text).into())
+        .is_ok()
+}
+
 /// Prelude declarations loaded through ordinary import resolution, including
 /// their transitive modules. Empty selections expose no root bindings.
 pub const IMPLICIT_PRELUDE_MODULE_LOADS: [&str; 2] = ["link_monitor", "stream"];

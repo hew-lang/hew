@@ -1113,11 +1113,15 @@ pub(crate) fn record_rc_survivors(
 /// `discriminator` is carried in the event's `msg_type` slot and is
 /// decision-specific (restart strategy, within-window restart count, or
 /// scheduled backoff delay in ms).
-pub(crate) fn record_supervisor_event(actor_id: u64, event_type: i32, discriminator: i32) {
+pub(crate) fn record_supervisor_event(
+    ctx: HewTraceContext,
+    actor_id: u64,
+    event_type: i32,
+    discriminator: i32,
+) {
     let Some(generation) = recording_generation() else {
         return;
     };
-    let ctx = supervisor_context();
     record_event_for_generation(
         generation,
         HewTraceEvent {
@@ -1415,10 +1419,12 @@ pub(crate) fn system_context() -> HewTraceContext {
 /// The trace a supervisor's decision belongs to: the one installed on this
 /// thread, or a sampled root of its own. A decision is often made after the
 /// turn that led to it is over, when no trace is installed.
-fn supervisor_context() -> HewTraceContext {
+/// `None` while nothing is recorded.
+pub(crate) fn supervisor_context() -> Option<HewTraceContext> {
+    recording_generation()?;
     if let Some(ctx) = trace_context_silent() {
         if ctx.trace_id_hi != 0 || ctx.trace_id_lo != 0 {
-            return ctx;
+            return Some(ctx);
         }
     }
     let root = HewTraceContext {
@@ -1432,7 +1438,7 @@ fn supervisor_context() -> HewTraceContext {
         // What the thread does next joins the same trace.
         write_trace_context(root);
     }
-    root
+    Some(root)
 }
 
 #[cfg(test)]
@@ -2282,7 +2288,8 @@ mod tests {
         assert_ne!(ctx.span_id, 0);
 
         // Emit a restart decision carrying strategy discriminator 2.
-        record_supervisor_event(7, SPAN_SUPERVISOR_RESTART, 2);
+        let context = supervisor_context().expect("tracing is on");
+        record_supervisor_event(context, 7, SPAN_SUPERVISOR_RESTART, 2);
 
         let json = drain_events_json();
         let parsed: serde_json::Value =

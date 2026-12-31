@@ -2,7 +2,6 @@
 // generator, so its body may reassign and mutate it. A `gen { }` block that
 // assigns a captured `var` changes its own copy; the enclosing binding keeps
 // its value.
-import std.iter;
 
 gen fn count_down(var n: i64) -> i64 {
     while n > 0 {
@@ -39,7 +38,7 @@ fn main() {
     for word in drain(words) {
         println(f"drain {word}");
     }
-    for n in iter.take(doubled(naturals()), 3) {
+    for n in doubled(naturals()).take(3) {
         println(f"doubled {n}");
     }
     var label = "start";

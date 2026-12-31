@@ -2227,7 +2227,7 @@ impl Checker {
     /// registration. When no binding exists for the declaring application,
     /// the carrier passes through. Qualified projection resolution and
     /// generic bound enforcement diagnose unmet trait requirements.
-    pub(super) fn project_assoc_types(&self, ty: &Ty) -> Ty {
+    pub(crate) fn project_assoc_types(&self, ty: &Ty) -> Ty {
         self.project_assoc_types_inner(ty, &mut Projecting::default())
     }
 

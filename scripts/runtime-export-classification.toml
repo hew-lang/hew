@@ -750,11 +750,10 @@ stable-stdlib = [
   "hew_regex_capture_index_one",
   "hew_regex_capture_name_one",
   "hew_regex_capture_width",
-  "hew_regex_captures_flat",
+  "hew_regex_captures",
   "hew_regex_clone",
   "hew_regex_find",
   "hew_regex_find_all",
-  "hew_regex_find_all_submatch_flat",
   "hew_regex_free",
   "hew_regex_is_match",
   "hew_regex_is_valid",
@@ -1180,6 +1179,7 @@ non-declarable = [
   "hew_hashmap_new_with_layout_checked",
   "hew_hashmap_cursor_next_layout",
   "hew_hashmap_probe_begin",
+  "hew_hashmap_probe_ready",
   "hew_hashmap_probe_contains",
   "hew_hashmap_probe_free",
   "hew_hashmap_probe_get_borrow",
@@ -5801,13 +5801,6 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_regex_captures_flat"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "deep"
-
-[[ownership.contracts]]
 symbol = "hew_regex_clone"
 result = "fresh"
 params = ["borrow"]
@@ -5830,7 +5823,7 @@ release-symbol = "hew_vec_free"
 discharge-depth = "deep"
 
 [[ownership.contracts]]
-symbol = "hew_regex_find_all_submatch_flat"
+symbol = "hew_regex_captures"
 result = "fresh"
 params = ["borrow", "borrow"]
 release-symbol = "hew_vec_free"

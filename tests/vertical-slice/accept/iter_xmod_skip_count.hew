@@ -8,7 +8,6 @@
 //
 // Countdown{5} yields [5,4,3,2,1]; skip(3) discards [5,4,3] then yields [2,1];
 // count returns 2.
-import std.iter;
 
 type Countdown {
     n: i64;
@@ -28,6 +27,6 @@ impl Iterator for Countdown {
 }
 
 pub fn main() -> i64 {
-    let s = iter.skip(Countdown { n: 5 }, 3);
-    iter.count(s)
+    let s = Countdown { n: 5 }.skip(3);
+    s.count()
 }

@@ -1038,7 +1038,7 @@ use tree::Orders;
 pub(crate) use tree::Tree;
 pub(crate) use tree::{
     cut_restarts, delayed_returns, program_end, reset as reset_trees, restarting_faults,
-    resume_restarts, Membership,
+    resume_restarts, write_reports, Membership,
 };
 
 pub use child::*;

@@ -2193,8 +2193,8 @@ fn main() {
 
     // std.encoding.xml (parse, inspect, serialize, well-formedness)
     let doc = xml.parse("<root id=\"7\"><item>ok</item></root>").expect("xml parse");
-    println(xml.get_attribute(doc, "id") + "|" + xml.to_string(doc));
-    println(xml.is_wellformed("<unclosed"));
+    println(doc.get_attribute("id") + "|" + doc.to_string());
+    println(xml.parse("<unclosed").is_ok());
     doc.close();
 }
 "##,

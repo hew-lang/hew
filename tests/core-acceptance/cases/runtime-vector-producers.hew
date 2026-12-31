@@ -1,5 +1,3 @@
-import std.iter;
-
 import std.os;
 
 import std.process;
@@ -29,7 +27,7 @@ fn main() {
     assert(lines.len() == 2);
     lines[1] = "changed";
     assert(lines.contains("changed"));
-    var characters = iter.collect("Aé🙂".iter());
+    var characters = "Aé🙂".iter().collect();
     let original = characters;
     characters.push('雪');
     characters.push('\0');

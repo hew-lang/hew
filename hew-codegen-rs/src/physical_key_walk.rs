@@ -465,18 +465,19 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
 
         self.builder.position_at_end(item);
         let left_key = self.handle(key_out)?;
-        store(
-            probe_slot,
-            request(
-                "hew_hashmap_probe_begin",
-                &[right.into(), left_key.into(), int.const_zero().into()],
-            )?,
+        let _ = request(
+            "hew_hashmap_probe_begin",
+            &[
+                probe_slot.into(),
+                right.into(),
+                left_key.into(),
+                int.const_zero().into(),
+            ],
         )?;
         self.jump(advance)?;
 
         self.builder.position_at_end(advance);
-        let probe = self.handle(probe_slot)?;
-        let status = request("hew_hashmap_probe_step", &[probe.into()])?.into_int_value();
+        let status = request("hew_hashmap_probe_step", &[probe_slot.into()])?.into_int_value();
         self.builder
             .build_switch(
                 status,
@@ -492,33 +493,29 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             .llvm_ctx("select requested key capability")?;
 
         self.builder.position_at_end(hash);
-        let queried = request("hew_hashmap_probe_left", &[probe.into()])?.into_pointer_value();
-        let start = request("hew_hashmap_probe_hash_state", &[probe.into()])?.into_int_value();
+        let queried = request("hew_hashmap_probe_left", &[probe_slot.into()])?.into_pointer_value();
+        let start = request("hew_hashmap_probe_hash_state", &[probe_slot.into()])?.into_int_value();
         let hashed = self.component_as(ValueCapability::Hash, key, queried, None, Some(start))?;
-        let probe = self.handle(probe_slot)?;
         tell(
             "hew_hashmap_probe_submit_hash",
-            &[probe.into(), hashed.into()],
+            &[probe_slot.into(), hashed.into()],
         )?;
         self.jump(advance)?;
 
         self.builder.position_at_end(eq);
-        let probe = self.handle(probe_slot)?;
-        let stored = request("hew_hashmap_probe_left", &[probe.into()])?.into_pointer_value();
-        let queried = request("hew_hashmap_probe_right", &[probe.into()])?.into_pointer_value();
+        let stored = request("hew_hashmap_probe_left", &[probe_slot.into()])?.into_pointer_value();
+        let queried =
+            request("hew_hashmap_probe_right", &[probe_slot.into()])?.into_pointer_value();
         let same = self.component_as(ValueCapability::Eq, key, stored, Some(queried), None)?;
-        let probe = self.handle(probe_slot)?;
         tell(
             "hew_hashmap_probe_submit_eq",
-            &[probe.into(), self.truth(same)?.into()],
+            &[probe_slot.into(), self.truth(same)?.into()],
         )?;
         self.jump(advance)?;
 
         self.builder.position_at_end(ready);
-        let probe = self.handle(probe_slot)?;
-        let found = request("hew_hashmap_probe_value", &[probe.into()])?.into_pointer_value();
-        tell("hew_hashmap_probe_free", &[probe.into()])?;
-        store(probe_slot, ptr.const_null().into())?;
+        let found = request("hew_hashmap_probe_value", &[probe_slot.into()])?.into_pointer_value();
+        tell("hew_hashmap_probe_free", &[probe_slot.into()])?;
         let present = self
             .builder
             .build_is_not_null(found, "keyed.present")

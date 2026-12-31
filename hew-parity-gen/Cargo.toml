@@ -16,8 +16,7 @@ workspace = true
 arbitrary = "1"
 
 [dev-dependencies]
-hew-parser = { path = "../hew-parser" }
-hew-types = { path = "../hew-types" }
+hew-compile = { path = "../hew-compile" }
 
 [[bin]]
 name = "parity_gen"

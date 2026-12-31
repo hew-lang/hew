@@ -152,6 +152,8 @@ mod machine_event_send_e2e;
 mod machine_transition_watch_e2e;
 #[path = "suite/main_entry_exit.rs"]
 mod main_entry_exit;
+#[path = "suite/map_probe_cleanup_e2e.rs"]
+mod map_probe_cleanup_e2e;
 #[path = "suite/module_membership_e2e.rs"]
 mod module_membership_e2e;
 #[path = "suite/module_type_identity_e2e.rs"]
@@ -292,6 +294,8 @@ mod supervisor_init_args_e2e;
 mod symbolize_e2e;
 #[path = "suite/task_entry_composite_cancel_e2e.rs"]
 mod task_entry_composite_cancel_e2e;
+#[path = "suite/task_turn_base_e2e.rs"]
+mod task_turn_base_e2e;
 #[path = "suite/test_runner_e2e.rs"]
 mod test_runner_e2e;
 #[path = "suite/transport_reads.rs"]

@@ -2,7 +2,6 @@
 // `Iterator.next` through a where-clause bound, so each terminal resolves the
 // concrete `next` of the adapter it was handed. Both the free-function and the
 // fluent `VecIter` spellings are exercised, over scalars and over records.
-import std.iter;
 
 type Line {
     label: string;
@@ -53,40 +52,40 @@ fn lines() -> Vec<Line> {
 }
 
 fn main() {
-    let replaced = iter.collect(ReplacingIterator { remaining: 2, action: first_value });
+    let replaced = ReplacingIterator { remaining: 2, action: first_value }.collect();
     assert(replaced == [11, 22]);
 
     // map + collect: the mapped vector is owned here and released at scope end.
-    let doubled = iter.collect(iter.map(counts().into_iter(), |x: i64| x * 2));
+    let doubled = counts().into_iter().map(|x: i64| x * 2).collect();
     println(doubled.len());
     println(doubled[0]);
     println(doubled[5]);
 
     // filter + count
-    println(iter.count(iter.filter(counts().into_iter(), |x: i64| x % 2 == 0)));
+    println(counts().into_iter().filter(|x: i64| x % 2 == 0).count());
 
     // take + fold
-    println(iter.fold(iter.take(counts().into_iter(), 3), 0, |acc: i64, x: i64| acc + x));
+    println(counts().into_iter().take(3).fold(0, |acc: i64, x: i64| acc + x));
 
     // enumerate + fold over the (index, item) pairs
-    println(iter.fold(iter.enumerate(counts().into_iter()), 0, |acc: i64, pair: (i64, i64)| acc + pair.0 * pair.1));
+    println(counts().into_iter().enumerate().fold(0, |acc: i64, pair: (i64, i64)| acc + pair.0 * pair.1));
 
     // any / find
-    println(iter.any(counts().into_iter(), |x: i64| x == 5));
-    println(iter.any(counts().into_iter(), |x: i64| x > 99));
-    match iter.find(counts().into_iter(), |x: i64| x > 4) {
+    println(counts().into_iter().any(|x: i64| x == 5));
+    println(counts().into_iter().any(|x: i64| x > 99));
+    match counts().into_iter().find(|x: i64| x > 4) {
         .Some(found) => println(found),
         .None => println(-1),
     }
     // The fluent VecIter spelling selects the same implementations.
     println(counts().into_iter().fold(0, |acc: i64, x: i64| acc + x));
-    println(iter.count(counts().into_iter().skip(4)));
+    println(counts().into_iter().skip(4).count());
     println(counts().into_iter().all(|x: i64| x > 0));
 
     // Records through into_iter: the projection owns its strings.
-    let quantities = iter.collect(iter.map(lines().into_iter(), |l: Line| l.qty));
-    println(iter.fold(quantities.into_iter(), 0, |acc: i64, x: i64| acc + x));
-    let busy = iter.collect(iter.filter(lines().into_iter(), |l: Line| l.qty > 3));
+    let quantities = lines().into_iter().map(|l: Line| l.qty).collect();
+    println(quantities.into_iter().fold(0, |acc: i64, x: i64| acc + x));
+    let busy = lines().into_iter().filter(|l: Line| l.qty > 3).collect();
     println(busy.len());
     println(busy[0].label);
     println(busy[1].label);
@@ -101,7 +100,7 @@ fn main() {
     let forward = members.into_iter().collect();
     let backward = members.into_iter().rev().collect();
     assert(forward.len() == 3 && backward == forward.into_iter().rev().collect());
-    let restored = iter.collect(iter.rev(iter.rev(counts().into_iter())));
+    let restored = counts().into_iter().rev().rev().collect();
     assert(restored == counts());
     let labels = lines().into_iter().rev().map(|line: Line| line.label).collect();
     assert(labels == ["washer", "nut", "bolt"]);
@@ -115,9 +114,9 @@ fn main() {
     assert(backwards.next().expect("reverse front") == 3);
     assert(backwards.next_back().expect("reverse middle") == 2);
     assert(backwards.next().is_none());
-    let observed = iter.collect(iter.rev(iter.map([1, 2, 3].into_iter(), |x: i64| {
+    let observed = [1, 2, 3].into_iter().map(|x: i64| {
         println(f"mapped {x}");
         x
-    })));
+    }).rev().collect();
     assert(observed == [3, 2, 1]);
 }

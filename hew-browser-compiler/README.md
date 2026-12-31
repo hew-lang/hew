@@ -1,26 +1,119 @@
 # Compile Hew in a browser
 
 **Experimental.** The interface can change in any release. The compiler
-does few optimizations: in four benchmarks, programs took 1.2 to 2.1 times as
-long as the module LLVM makes at `--opt-level 2`. Sockets, HTTP, processes, distributed nodes and C code are
+does a few optimizations, including keeping comparisons on the WebAssembly
+stack for branches. For compute-heavy loops, LLVM at `--opt-level 2` is
+still faster. Sockets, HTTP, processes, distributed nodes and C code are
 refused with a diagnostic.
 
-**Deep recursion.** Browsers give WebAssembly about 1 MB of native stack, and a
-page cannot raise it. A program that recurses past that ends with status
-`trapped` and the browser's own message, `Maximum call stack size exceeded` in
-Chromium. Hew's `StackOverflow` check does not get to run, so no supervisor
-restarts the failed actor. It never hangs or prints a wrong result. The same
-module runs normally in Node through `hew-wasm-run`, which gives it a larger
-stack. [`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
-lists the 15 acceptance cases that reach the limit.
+## Run a program in a page
 
-Build from the repository root with wasm-pack and the Rust target
-`wasm32-unknown-unknown`. In managed environments, put the wasm-bindgen CLI
-matching `Cargo.lock` on `PATH` and set `WASM_PACK_MODE=no-install`.
+Install the compiler and the host that runs what it compiles, from the same
+release. For a release candidate, add `@next` to both names.
 
 ```sh
-make browser-compiler wasm-runtime-release
+npm install @hew-lang/browser-compiler @hew-lang/wasm-host
 ```
+
+The compiler package contains `hew_runtime.wasm`, the runtime and standard
+library that compiled programs link against. Save this as `index.html` next to
+`node_modules`:
+
+```html
+<!doctype html>
+<pre id="output"></pre>
+<script type="importmap">
+  {
+    "imports": {
+      "@hew-lang/browser-compiler": "./node_modules/@hew-lang/browser-compiler/hew_browser_compiler.js",
+      "@hew-lang/browser-compiler/": "./node_modules/@hew-lang/browser-compiler/",
+      "@hew-lang/wasm-host": "./node_modules/@hew-lang/wasm-host/src/index.js",
+      "@hew-lang/wasm-host/worker": "./node_modules/@hew-lang/wasm-host/src/worker.js"
+    }
+  }
+</script>
+<script type="module">
+  import init, { Compiler } from "@hew-lang/browser-compiler";
+  import { runInWorker } from "@hew-lang/wasm-host";
+
+  const source = `
+actor Counter {
+    var count: i64;
+
+    receive fn increment(n: i64) -> i64 {
+        count = count + n;
+        count
+    }
+}
+
+fn main() {
+    let counter = spawn Counter { count: 0 };
+    println(counter.increment(5).expect("the counter replies"));
+    println(counter.increment(3).expect("the counter replies"));
+}
+`;
+
+  const output = document.querySelector("#output");
+  const url = import.meta
+    .resolve("@hew-lang/browser-compiler/hew_runtime.wasm");
+  const [bytes] = await Promise.all([
+    fetch(url).then((response) => response.arrayBuffer()),
+    init(),
+  ]);
+  const runtime = await WebAssembly.compile(bytes);
+  const compiler = new Compiler(new Uint8Array(bytes));
+
+  const { bytes: program, diagnostics } = compiler.compile(source);
+  for (const { severity, message } of diagnostics) {
+    output.append(`${severity}: ${message}\n`);
+  }
+  if (program) {
+    const worker = new Worker(
+      import.meta.resolve("@hew-lang/wasm-host/worker"),
+      {
+        type: "module",
+      },
+    );
+    const text = new TextDecoder();
+    const show = (chunk) => output.append(text.decode(chunk, { stream: true }));
+    const { result } = runInWorker(
+      worker,
+      { runtime, program, timeLimitMs: 5000 },
+      { stdout: show, stderr: show },
+    );
+    const { status, exitCode } = await result;
+    output.append(`${status} ${exitCode}\n`);
+    worker.terminate();
+  }
+</script>
+```
+
+Serve the folder over HTTP, for example with `python3 -m http.server`, and open
+the page. It prints `5`, `8` and `exited 0`. Nothing is sent to a server: the
+page downloads these files once, then compiles and runs in the browser.
+
+With Vite, drop the import map and let it find the three files:
+
+```js
+import compilerUrl from "@hew-lang/browser-compiler/compiler.wasm?url";
+import runtimeUrl from "@hew-lang/browser-compiler/hew_runtime.wasm?url";
+import HewWorker from "@hew-lang/wasm-host/worker?worker";
+```
+
+Pass `{ module_or_path: compilerUrl }` to `init`, fetch `runtimeUrl`, and start
+the worker with `new HewWorker()`. The worker is an ES module, so set
+`worker: { format: "es" }` in the Vite configuration.
+
+## Deep recursion
+
+A browser sets the native stack size, often about 1 MB, and a page cannot
+raise it. If the engine runs out of stack before Hew's own check fires,
+`@hew-lang/wasm-host` writes `hew: failure: StackOverflow (215)` to stderr
+and returns exit code 1. The guest stack is already gone, so deferred cleanup
+and supervisor recovery cannot run. The Node runner `hew-wasm-run` gives the
+same module a larger stack.
+[`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
+lists the 15 acceptance cases that reach the limit.
 
 ## One worker for the editor and compiler
 
@@ -30,11 +123,12 @@ same inputs, UTF-8 byte offsets and JSON results, including optional input
 files for `analyze`, `type_check` and `semantic_tokens`. Pages that use the
 sandbox bytecode VM and its host bridges still need `@hew-lang/wasm`.
 
-Without a bundler, serve the contents of `target/browser-compiler/` together
-with `target/wasm32-wasip1/release/hew_runtime.wasm` and the JavaScript files
-from `hew-wasm-host/src/`. Serve WebAssembly with MIME type `application/wasm`
-so the initializer can compile the download as it arrives. Compilation and
-execution stay in the browser.
+A worker does not use the page's import map. Without a bundler, copy
+`hew_browser_compiler.js`, `hew_browser_compiler_bg.wasm` and
+`hew_runtime.wasm` from the compiler package and the files in `src/` from the
+host package into one folder, and put this worker beside them. Serve
+WebAssembly with MIME type `application/wasm` so the initializer can compile
+the download as it arrives.
 
 Load this module worker when the page opens. Initialization and runtime
 download overlap. Keep the compiler alive so later edits reuse the checked
@@ -88,20 +182,40 @@ shared with each execution worker. The host creates fresh instances for
 every run. Call `compiler.free()` if you discard it while keeping its
 worker alive.
 
-Both synchronous compile methods return a `CompileResult`. Its `diagnostics`
-array has the same fields as the checker in `@hew-lang/wasm`, including
-warnings, fixes, notes and suggestions. A back-end refusal has phase
-`codegen` and carries the call site when known. Only successful results
-include `bytes`, a `Uint8Array`.
-The constructor throws for an invalid runtime. For a project, pass
+## Use the compiler
+
+Reuse the compiler across edits. Compilation is synchronous. Both methods return
+a `CompileResult`. Its `diagnostics` array has the same fields as the checker in
+`@hew-lang/wasm`, including warnings, fixes, notes and suggestions. Positions
+are UTF-8 byte offsets. A back-end refusal has phase `codegen` and carries the
+call site when known. Only successful results include `bytes`, a `Uint8Array`.
+The constructor throws for an invalid runtime. For a responsive editor, load the
+compiler in its own worker. For a project, pass
 `compile_project(entry, paths, contents)` the entry path and two parallel arrays
 of relative paths and source strings. Include the entry and its text at the same
 index. The compiler checks imports against the runtime and writes its build ID
 into the side module. The host checks the ID again before running the program.
 
+A program needs a `main`; a file with only tests or a library is refused with
+`E_NO_MAIN`.
+
 Use `hew_browser_compiler::Compiler` for a Rust host. The corresponding result
 holds `Option<Vec<u8>>` and a vector of diagnostics. The `compile` example
 accepts a runtime path followed by pairs of source and destination paths.
+
+## Build from source
+
+Build from the repository root with wasm-pack and the Rust target
+`wasm32-unknown-unknown`. In managed environments, put the wasm-bindgen CLI
+matching `Cargo.lock` on `PATH` and set `WASM_PACK_MODE=no-install`.
+
+```sh
+make browser-compiler wasm-runtime-release
+```
+
+The compiler is in `target/browser-compiler/` and the runtime in
+`target/wasm32-wasip1/release/`. `make npm-packages` stages the npm packages
+under `target/npm/`. The compiler embeds the Hew standard library sources.
 
 ## Implementation
 

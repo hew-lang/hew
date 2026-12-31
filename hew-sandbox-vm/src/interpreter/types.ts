@@ -178,7 +178,6 @@ export interface CompiledRegex {
   capture(text: string, group: bigint): string | undefined;
   captureNamed(text: string, group: string): string | undefined;
   captures(text: string): string[];
-  findAllSubmatch(text: string): string[];
   captureWidth(): number;
   replace(text: string, replacement: string): string;
   captureSpans(text: string): BigInt64Array;

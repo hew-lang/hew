@@ -137,6 +137,12 @@ fn compile_reports_fixes_and_locates_an_unresolved_import() {
     );
     assert!(!lint.fixes.is_empty());
 
+    let tests_only = compiler.compile("#[test] fn adds() { assert(1 + 1 == 2); }");
+    assert!(tests_only.bytes.is_none());
+    assert!(tests_only
+        .diagnostics
+        .iter()
+        .any(|d| d.kind == "E_NO_MAIN" && d.channel == "user"));
     let source = r#"extern "C" { fn unlinked() -> i64; }
 fn main() { unsafe { println(unlinked()); } }"#;
     let rejected = compiler.compile(source);

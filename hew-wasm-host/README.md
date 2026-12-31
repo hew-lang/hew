@@ -10,7 +10,7 @@ hew build main.hew --target wasm32-wasi --link=dynamic -o main.wasm
 
 is a side module of a few kilobytes. It imports the runtime and standard
 library from `hew_runtime.wasm`, which ships in the WASI SDK of the same
-release (`lib/wasm32-wasip1/`). A page downloads and compiles the runtime
+release (`lib/wasm32-wasip1/`) and in `@hew-lang/browser-compiler`. A page downloads and compiles the runtime
 once; each program then loads in milliseconds. Both modules carry a
 `hew.runtime` identity, and the host refuses a program built against a
 different runtime.
@@ -74,10 +74,13 @@ What a program sees:
   runs queued on that worker. `maxOutputBytes` limits
   stdout plus stderr.
 
-Browsers give wasm about 1 MB of native stack, so very deep recursion traps
-with the engine's stack-exhaustion error before the runtime's own
-`StackOverflow` check fires. `test/browser-stack-limited.txt` lists the
-acceptance cases this affects.
+A worker can exhaust its native stack before Hew's own stack check fires.
+In that case the host writes `hew: failure: StackOverflow (215)` to stderr
+and returns `{ status: "exited", exitCode: 1, error: "StackOverflow (215)", … }`.
+The `error` field distinguishes this from a program that exits with code 1.
+The engine has already unwound the guest, so the host cannot run deferred
+cleanup or restart a supervised actor. The diagnostic counts toward
+`maxOutputBytes`. See `test/browser-stack-limited.txt` for affected cases.
 
 ## Testing
 

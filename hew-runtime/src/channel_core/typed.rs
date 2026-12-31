@@ -1909,4 +1909,128 @@ mod tests {
         core.close_typed_sync();
         assert_eq!(receiver.live_bytes(), 0);
     }
+
+    fn stream_layout() -> HewValueLayout {
+        HewValueLayout {
+            managed: &raw const STREAM,
+            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            ..layout(false)
+        }
+    }
+    /// The new hold a move takes before it ends the old one.
+    fn hold(owner: &ValueOwner, core: &Arc<ChannelCore>) {
+        let slot = Arc::as_ptr(core);
+        // SAFETY: the slot names the live channel for the whole walk.
+        unsafe { owner.acquire_value(&stream_layout(), (&raw const slot).cast()) }
+            .unwrap()
+            .commit();
+    }
+    fn end_hold(owner: &ValueOwner, core: &Arc<ChannelCore>) {
+        let slot = Arc::as_ptr(core);
+        // SAFETY: as in `hold`.
+        unsafe { owner.release_value(&stream_layout(), (&raw const slot).cast()) }.unwrap();
+    }
+    fn write(core: &Arc<ChannelCore>, layout: HewValueLayout) -> i32 {
+        let mut value = 7_i64;
+        with_value_owner(&Some(ValueOwner::new(Some(64))), || {
+            send(core.clone(), (&raw mut value).cast(), layout).poll()
+        })
+    }
+
+    thread_local! {
+        static MOVE_DURING: std::cell::RefCell<
+            Option<(ValueOwner, Arc<ChannelCore>, HewManagedWalkKind)>,
+        > = const { std::cell::RefCell::new(None) };
+    }
+    /// Payload walk of a write, which runs between its reservation and commit.
+    unsafe extern "C" fn move_the_stream(
+        _: *const c_void,
+        visitor: *const HewManagedStorageVisitor,
+    ) -> i32 {
+        // SAFETY: the runtime lends a live visitor.
+        let kind = unsafe { (*visitor).kind };
+        let due = MOVE_DURING.with_borrow_mut(|pending| {
+            pending
+                .take_if(|(_, _, during)| *during == kind)
+                .map(|(owner, core, _)| (owner, core))
+        });
+        if let Some((owner, core)) = due {
+            hold(&owner, &core);
+        }
+        0
+    }
+    static MOVING: HewManagedValueDescriptor = HewManagedValueDescriptor {
+        slot_bytes: 8,
+        visit: Some(move_the_stream),
+    };
+
+    #[test]
+    fn a_stream_may_move_while_a_write_waits_to_commit() {
+        let payload = || HewValueLayout {
+            managed: &raw const MOVING,
+            ..layout(false)
+        };
+        for kind in [
+            HewManagedWalkKind::PrepareTransfer,
+            HewManagedWalkKind::ResumeTransfer,
+        ] {
+            for queued in [0, 3] {
+                let owner = ValueOwner::new(Some(1024));
+                let core = core(&owner, 16, payload());
+                for _ in 0..queued {
+                    assert_eq!(write(&core, payload()), 1);
+                }
+                MOVE_DURING.set(Some((owner.clone(), core.clone(), kind)));
+                assert_eq!(write(&core, payload()), 1);
+                assert!(MOVE_DURING.take().is_none(), "the write walks its payload");
+                assert_eq!(owner.live_bytes(), 8 * (queued + 1));
+                end_hold(&owner, &core);
+                assert_eq!(owner.live_bytes(), 8 * (queued + 1));
+                let mut read = TypedRead::new(core.clone(), waker());
+                assert_eq!(read.poll(), 1);
+                let mut out = 0_i64;
+                // SAFETY: the read was admitted and the slot is an `i64`.
+                assert!(unsafe { read.take((&raw mut out).cast()) });
+                assert_eq!((out, owner.live_bytes()), (7, 8 * queued));
+                with_value_owner(&Some(owner.clone()), || core.close_typed_sync());
+                assert_eq!(owner.live_bytes(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_may_move_before_a_committed_write_is_queued() {
+        let owner = ValueOwner::new(Some(1024));
+        let core = core(&owner, 16, layout(false));
+        let identity = Arc::as_ptr(&core) as usize;
+        let empty = ManagedStorage { identity, bytes: 0 };
+        owner
+            .prepare_in_place_change(empty, 8)
+            .unwrap()
+            .commit(identity);
+        // Every walk still reads an empty queue.
+        for _ in 0..2 {
+            hold(&owner, &core);
+            assert_eq!(owner.live_bytes(), 8);
+            end_hold(&owner, &core);
+            assert_eq!(owner.live_bytes(), 8);
+        }
+        with_value_owner(&Some(owner.clone()), || core.close_typed_sync());
+        assert_eq!(owner.live_bytes(), 0);
+    }
+
+    #[test]
+    fn a_write_during_a_move_needs_room_for_its_own_value_only() {
+        let owner = ValueOwner::new(Some(64));
+        let core = core(&owner, 16, layout(false));
+        for _ in 0..5 {
+            assert_eq!(write(&core, layout(false)), 1);
+        }
+        hold(&owner, &core);
+        assert_eq!(write(&core, layout(false)), 1);
+        assert_eq!(owner.live_bytes(), 48);
+        end_hold(&owner, &core);
+        with_value_owner(&Some(owner.clone()), || core.close_typed_sync());
+        assert_eq!(owner.live_bytes(), 0);
+    }
 }

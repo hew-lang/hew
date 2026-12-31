@@ -209,6 +209,21 @@ impl Compiler {
                 return None;
             }
         };
+        if output.semantics().module.entry_callable.is_none() {
+            diagnostics.push(Diagnostic {
+                channel: "user",
+                kind: "E_NO_MAIN".into(),
+                suggestions: vec!["add `fn main() { ... }`".into()],
+                ..refusal(
+                    entry,
+                    Some(sources.root().0),
+                    "codegen",
+                    format!("{entry} has no `fn main`, so it cannot be run as a program"),
+                    None,
+                )
+            });
+            return None;
+        }
         match self.generate(entry, sources, types, output) {
             Ok(bytes) => Some(bytes),
             Err(error) => {

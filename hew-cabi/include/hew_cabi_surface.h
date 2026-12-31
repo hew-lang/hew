@@ -3257,10 +3257,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_probe_begin",
-     "{\"native\": \"fn hew_hashmap_probe_begin( *mut HewLayoutHashMap, *const "
-     "c_void, i32, ) -> *mut HewLayoutMapProbe\", \"wasm32-wasip1\": \"fn "
-     "hew_hashmap_probe_begin( *mut HewLayoutHashMap, *const c_void, i32, ) -> "
-     "*mut HewLayoutMapProbe\"}",
+     "{\"native\": \"fn hew_hashmap_probe_begin( *mut HewLayoutMapProbe, *mut "
+     "HewLayoutHashMap, *const c_void, i32, ) -> bool\", \"wasm32-wasip1\": "
+     "\"fn hew_hashmap_probe_begin( *mut HewLayoutMapProbe, *mut "
+     "HewLayoutHashMap, *const c_void, i32, ) -> bool\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_probe_contains",
@@ -3351,6 +3351,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "hew_hashmap_probe_open_slot_checked_layout( *mut HewLayoutMapProbe, *mut "
      "*mut HewLayoutHashMap, *mut i64, *mut c_void, *mut c_void, *mut i32, ) "
      "-> bool\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_hashmap_probe_ready",
+     "{\"native\": \"fn hew_hashmap_probe_ready( *mut HewLayoutMapProbe, *mut "
+     "HewLayoutHashMap, *const c_void, i32, i32, ) -> bool\", "
+     "\"wasm32-wasip1\": \"fn hew_hashmap_probe_ready( *mut HewLayoutMapProbe, "
+     "*mut HewLayoutHashMap, *const c_void, i32, i32, ) -> bool\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_probe_remove_take",
@@ -3548,10 +3555,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashset_probe_begin",
-     "{\"native\": \"fn hew_hashset_probe_begin( *mut HewLayoutHashSet, *const "
-     "c_void, i32, ) -> *mut HewLayoutMapProbe\", \"wasm32-wasip1\": \"fn "
-     "hew_hashset_probe_begin( *mut HewLayoutHashSet, *const c_void, i32, ) -> "
-     "*mut HewLayoutMapProbe\"}",
+     "{\"native\": \"fn hew_hashset_probe_begin( *mut HewLayoutMapProbe, *mut "
+     "HewLayoutHashSet, *const c_void, i32, ) -> bool\", \"wasm32-wasip1\": "
+     "\"fn hew_hashset_probe_begin( *mut HewLayoutMapProbe, *mut "
+     "HewLayoutHashSet, *const c_void, i32, ) -> bool\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashset_probe_insert_clone_checked",
@@ -5529,11 +5536,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "i64\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_regex_captures_flat",
-     "{\"native\": \"fn hew_regex_captures_flat( *const HewRegex, *const "
-     "HewString, ) -> *mut HewVec\", \"wasm32-wasip1\": \"fn "
-     "hew_regex_captures_flat( *const HewRegex, *const HewString, ) -> *mut "
-     "HewVec\"}",
+    {"hew_regex_captures",
+     "{\"native\": \"fn hew_regex_captures( *const HewRegex, *const HewString, "
+     ") -> *mut HewVec\", \"wasm32-wasip1\": \"fn hew_regex_captures( *const "
+     "HewRegex, *const HewString, ) -> *mut HewVec\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free"},
     {"hew_regex_clone",
@@ -5558,13 +5564,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "{\"native\": \"fn hew_regex_find_all( *const HewRegex, *const HewString, "
      ") -> *mut HewVec\", \"wasm32-wasip1\": \"fn hew_regex_find_all( *const "
      "HewRegex, *const HewString, ) -> *mut HewVec\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free"},
-    {"hew_regex_find_all_submatch_flat",
-     "{\"native\": \"fn hew_regex_find_all_submatch_flat( *const HewRegex, "
-     "*const HewString, ) -> *mut HewVec\", \"wasm32-wasip1\": \"fn "
-     "hew_regex_find_all_submatch_flat( *const HewRegex, *const HewString, ) "
-     "-> *mut HewVec\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free"},
     {"hew_regex_free",

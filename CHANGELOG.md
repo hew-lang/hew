@@ -68,6 +68,29 @@
 - A supervisor with thousands of children restarts them faster. The time for a
   group restart, or for a crash or stop of many children at once, grew with the
   square of their number, and now it grows with the number.
+- Several restarts of one supervisor at the same time no longer lose a child or
+  miscount a crash. It took a restart delay or a slow `init`, together with
+  another crash, a `stop` or a `terminate`:
+  - Stopping a child that waited out its delay could leave a sibling down that
+    had crashed too, although its kind brings it back.
+  - A crash could count as unrecovered, so that the program exited 1, although
+    its child came back. The other way round, a crash could count as recovered
+    although a `stop` had ended its restart.
+  - When a member of a `children` set failed in its `init` during a group
+    restart, children that were already back could be restarted once more.
+  - A call to a child, `restarted` and `stopped` could take a child for gone
+    that was still to come back, or the other way round.
+  - A child that crashed with the restart budget spent read as gone, and its
+    supervisor gave up, although a sibling's restart delay was about to end in a
+    group restart that takes both.
+  - When a shutdown cancelled one restart of a group, another that was still to
+    run left the children both take down, and counted their crashes as recovered.
+- When a program cannot finish, or its shutdown deadline passes, `main` and the
+  waiting handlers are cancelled before the children they wait for read as gone.
+  Code after a `restarted` could run although the program was already ending.
+- `shutdown()` and SIGTERM end a program whose supervisor and a supervisor
+  below it both restart children. With one more crash waiting for its restart,
+  the runtime failed and the program never exited.
 - A supervisor that gives up always says so, on stderr and in traces. When a
   `terminate` arrived at the same moment, the report could be missing.
   A nested supervisor that its parent leaves down also has its
@@ -267,17 +290,16 @@
 - When thousands of dynamic children crash and are all stopped while a slow
   `init` holds up their restarts, stopping them takes time that grows with
   the square of their number: about 35 s for 4,000.
-- A SIGTERM or `shutdown()` that arrives while a supervisor restarts its
-  group and a supervisor below it restarts its own can leave the program
-  running until it is killed with SIGKILL.
-- When two restarts of one supervisor overlap with a stop, a crash can be
-  counted wrongly, so that the program exits with the wrong status, or a
-  sibling can stay down after another child's delayed restart is declined.
 - When a supervisor is stopped while it rebuilds a nested supervisor that
   failed, children still starting in the rebuild are cut without their stop
   hooks, though they report `Stopped`.
 - A stop of a supervisor whose children keep crashing can wait until its
   restart budget runs out.
+- In the browser sandbox, overlapping failures of one supervisor can go
+  differently than in a compiled program. A child can read `Restarting` though
+  the restart budget is spent, a group can restart twice and bring back a child
+  that was stopped, `terminate` can wait, and the exit status can be 1 instead
+  of 0. Check such a program with `hew run`.
 - A generator stays tied to the cancellation of whoever read it first. If the
   first read is inside `scope within 10ms { ... }` and that time later runs
   out, the next read outside the scope fails with a Deadline fault: in an

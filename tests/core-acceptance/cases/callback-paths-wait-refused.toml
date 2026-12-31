@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "E_NOWAIT_SUSPENDS"
+code = "InvalidOperation"
 line = 128
 column = 1

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hew_compile::Observation;
 use hew_parser::ast::{Item, Program, Spanned};
 use hew_pkg::manifest::{self, HewManifest};
 use hew_pkg::project::{LOCK_FILE, MANIFEST_FILE};
@@ -44,6 +45,8 @@ pub struct ProgramInputs {
     pub sources: Vec<PathBuf>,
     /// Owning packages, each once, in first-reached order.
     pub packages: Vec<InputPackage>,
+    /// What finding the packages asked the file system.
+    pub observations: Vec<Observation>,
 }
 
 impl ProgramInputs {
@@ -100,6 +103,12 @@ impl ProgramInputs {
                     }
                 }
             }
+        }
+        for (dir, owner) in walk.owners.0 {
+            let found = owner.as_ref() == Some(&dir);
+            walk.inputs
+                .observations
+                .push(Observation::file(dir.join(MANIFEST_FILE), found));
         }
         Ok(walk.inputs)
     }
@@ -178,6 +187,9 @@ impl Walk {
             return Ok(());
         }
         let manifest_path = root.join(MANIFEST_FILE);
+        self.inputs
+            .observations
+            .push(Observation::contents(manifest_path.clone()));
         let native = manifest::parse_native_manifest(&manifest_path)
             .map_err(|error| format!("cannot load {}: {error}", manifest_path.display()))?;
         self.inputs.packages.push(InputPackage { root, native });

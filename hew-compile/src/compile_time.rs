@@ -37,7 +37,7 @@ impl Inputs {
             std::env::current_dir().unwrap_or_default().join(source)
         };
         if self.documents.filesystem {
-            super::buffer_identity(&source).unwrap_or(source)
+            self.documents.disk_identity(&source).unwrap_or(source)
         } else {
             normalize(&source)
         }
@@ -106,13 +106,17 @@ impl InputProvider for Inputs {
             })
             .unwrap_or(source_dir);
         let root = if self.documents.filesystem {
-            root.canonicalize().unwrap_or_else(|_| normalize(root))
+            self.documents
+                .resolve(root)
+                .unwrap_or_else(|| normalize(root))
         } else {
             normalize(root)
         };
         let candidate = source_dir.join(relative);
         let resolved = if self.documents.filesystem {
-            super::buffer_identity(&candidate).unwrap_or_else(|| normalize(&candidate))
+            self.documents
+                .disk_identity(&candidate)
+                .unwrap_or_else(|| normalize(&candidate))
         } else {
             normalize(&candidate)
         };

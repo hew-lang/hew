@@ -463,7 +463,10 @@ fn source_files(
                 source.display = display;
                 source
             } else {
-                let text = std::fs::read_to_string(path).ok()?;
+                // The text this run compiled, not one saved since.
+                let text = snapshot
+                    .and_then(|snapshot| snapshot.documents.admitted_text(path))
+                    .or_else(|| std::fs::read_to_string(path).ok().map(Into::into))?;
                 hew_mir::physical::PhysicalSourceFile::new(canonical, display, &text)
             };
             source.debug_path = debug_path;

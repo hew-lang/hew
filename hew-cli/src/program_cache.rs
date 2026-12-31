@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) const VARIABLE: &str = "HEW_CACHE";
 
 /// Changes with the layout of an entry and with the parts of a key.
-const FORMAT: &str = "hew program 1";
+const FORMAT: &str = "hew program 2";
 
 /// Variables other than Hew's own that a C driver, a linker or a system SDK
 /// reads.
@@ -106,6 +106,17 @@ pub(crate) struct Build<'a> {
     pub target: &'a TargetSpec,
     pub opt_level: hew_codegen_rs::OptLevel,
     pub options: &'a CompileOptions,
+    /// The runtime to link, when the caller found it.
+    pub hew_lib: Option<&'a Path>,
+}
+
+/// What a build gives besides the program.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Built {
+    /// Every file the build read.
+    pub prerequisites: Vec<PathBuf>,
+    /// The values each test takes, in the order of the program's tests.
+    pub properties: Vec<Vec<hew_codec::property::Shape>>,
 }
 
 /// The place in the cache of the program that `build` makes.
@@ -118,11 +129,11 @@ pub(crate) struct Slot<'a> {
 
 /// What an entry holds besides the program.
 #[derive(Debug, Serialize, Deserialize)]
-struct Record {
+struct Record<B, T> {
     observations: Vec<Observation>,
-    prerequisites: Vec<PathBuf>,
+    built: B,
     /// What the build printed: the program's warnings.
-    printed: String,
+    printed: T,
 }
 
 impl<'a> Slot<'a> {
@@ -137,37 +148,31 @@ impl<'a> Slot<'a> {
     }
 
     /// Write the kept program to `program`, print what its build printed and
-    /// return the files it was built from.
-    pub(crate) fn load(&self, program: &Path) -> Option<Vec<PathBuf>> {
+    /// return what else it gave.
+    pub(crate) fn load(&self, program: &Path) -> Option<Built> {
         let _phase = Phase::start("program cache");
         let entry = self.store.load(&self.key)?;
-        let record = serde_json::from_slice::<Record>(entry.notes()).ok()?;
+        let record = serde_json::from_slice::<Record<Built, String>>(entry.notes()).ok()?;
         if !record.observations.iter().all(Observation::holds) {
             return None;
         }
         write_program(program, entry.product()).ok()?;
         hew_compile::err!("{}", record.printed);
-        Some(record.prerequisites)
+        Some(record.built)
     }
 
     /// Keep the program that this build made.
-    pub(crate) fn keep(
-        &self,
-        observations: Vec<Observation>,
-        prerequisites: &[PathBuf],
-        printed: String,
-    ) {
+    pub(crate) fn keep(&self, observations: Vec<Observation>, built: &Built, printed: &str) {
         let _phase = Phase::start("program cache");
         // A tool that was replaced during the build may have made some of it.
         if key(&self.build).as_ref() != Some(&self.key) {
             return;
         }
-        let record = Record {
+        let record = serde_json::to_vec(&Record {
             observations,
-            prerequisites: prerequisites.to_vec(),
+            built,
             printed,
-        };
-        let record = serde_json::to_vec(&record);
+        });
         if let Ok((record, program)) = record
             .map_err(Into::into)
             .and_then(|record| std::fs::read(self.build.output).map(|program| (record, program)))
@@ -195,6 +200,7 @@ fn key(build: &Build<'_>) -> Option<String> {
         target,
         opt_level,
         options,
+        hew_lib,
     } = *build;
     // Every option is named, so a new one has to be placed here.
     let CompileOptions {
@@ -227,9 +233,6 @@ fn key(build: &Build<'_>) -> Option<String> {
         && documents.is_empty()
         && handler_order.is_empty()
         && coverage_map.is_none()
-        && module_search_paths.is_none()
-        && entry_selection.is_none()
-        && test_entry_selections.is_empty()
         && !target.is_wasm();
     if !plain {
         return None;
@@ -251,7 +254,8 @@ fn key(build: &Build<'_>) -> Option<String> {
     let asked = format!(
         "{target:?} {opt_level:?} {no_typecheck} {werror} {pkg_path:?} {project_dir:?} \
          {import_dirs:?} {host_admission:?} {repl_fragment} {lints:?} {runtime:?} {temporary} \
-         {rpath:?} {relocatable} {node_support:?} {:?}",
+         {rpath:?} {relocatable} {node_support:?} {module_search_paths:?} {entry_selection:?} \
+         {test_entry_selections:?} {:?}",
         hew_compile::source_path_policy(),
     );
     add(asked.as_bytes());
@@ -261,7 +265,8 @@ fn key(build: &Build<'_>) -> Option<String> {
         add(value.as_encoded_bytes());
     }
     add(&identity(&std::env::current_exe().ok()?));
-    for file in link::toolchain_files(target) {
+    let found = hew_lib.map(Path::to_path_buf);
+    for file in link::toolchain_files(target).into_iter().chain(found) {
         add(&identity(&file));
     }
     Some(hew_codegen_rs::store::key(parts.iter().map(Vec::as_slice)))

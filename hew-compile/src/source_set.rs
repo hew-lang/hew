@@ -181,7 +181,9 @@ impl SourceSet {
 
     /// Resolve the existing prefix of an input, including missing directories.
     pub(crate) fn disk_identity(&self, path: &Path) -> Option<PathBuf> {
-        identity_through(path, |ancestor| self.resolve(ancestor))
+        let identity = buffer_identity(path);
+        self.observe(path, Answer::Identity(identity.clone()));
+        identity
     }
 
     fn read_content(&self, path: &Path, text: bool) -> std::io::Result<SourceContent> {
@@ -612,13 +614,9 @@ pub fn source_fingerprint(content: &[u8]) -> String {
 }
 
 /// Resolve the existing prefix of an input, including missing directories.
-fn buffer_identity(path: &Path) -> Option<PathBuf> {
-    identity_through(path, |ancestor| ancestor.canonicalize().ok())
-}
-
-fn identity_through(path: &Path, resolve: impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn buffer_identity(path: &Path) -> Option<PathBuf> {
     for ancestor in path.ancestors() {
-        if let Some(canonical) = resolve(ancestor) {
+        if let Ok(canonical) = ancestor.canonicalize() {
             return Some(compile_time::normalize(
                 &canonical.join(path.strip_prefix(ancestor).ok()?),
             ));

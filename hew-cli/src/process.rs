@@ -31,13 +31,20 @@ const REPORT_GRACE: Duration = Duration::from_secs(1);
 const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 
 /// Retry only the kernel spawn operation when temporary process-table pressure
-/// reports `EAGAIN`/`WouldBlock`. The child command is never re-run after a
+/// reports `EAGAIN`/`WouldBlock`, or when the executable is still busy: a
+/// process that another thread is starting holds this one's open files, and so
+/// a program just written here, until it runs its own. The child command is never re-run after a
 /// successful spawn, so program failures remain program failures.
 fn spawn_with_retry(mut spawn: impl FnMut() -> std::io::Result<Child>) -> std::io::Result<Child> {
     let deadline = Instant::now() + SPAWN_RETRY_TIMEOUT;
     loop {
         match spawn() {
-            Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::ExecutableFileBusy
+                ) && Instant::now() < deadline =>
+            {
                 std::thread::sleep(SPAWN_RETRY_INTERVAL);
             }
             result => return result,

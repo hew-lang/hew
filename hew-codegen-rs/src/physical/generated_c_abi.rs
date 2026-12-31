@@ -1085,7 +1085,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_stream_pipe_native", Some(Abi::Scalar("lppp", "")), Some(Abi::Scalar("lppp", ""))),
     ("hew_stream_pop_layout", Some(Abi::Scalar("pppi", "")), Some(Abi::Scalar("pppi", ""))),
     ("hew_stream_read_poll_native", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
-    ("hew_stream_read_ready_native", Some(Abi::Scalar("ppppi", "")), Some(Abi::Scalar("ppppi", ""))),
+    ("hew_stream_read_ready_native", Some(Abi::Scalar("pppppi", "")), Some(Abi::Scalar("pppppi", ""))),
     ("hew_stream_read_start_native", Some(Abi::Scalar("pppppp", "")), Some(Abi::Scalar("pppppp", ""))),
     ("hew_stream_read_take_native", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_stream_release_begin", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),

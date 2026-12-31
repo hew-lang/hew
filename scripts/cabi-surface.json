@@ -19110,8 +19110,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, ) -> i32",
-        "wasm32-wasip1": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, ) -> i32"
+        "native": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, *mut HewCoroState, ) -> i32",
+        "wasm32-wasip1": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, *mut HewCoroState, ) -> i32"
       },
       "symbol": "hew_stream_read_ready_native"
     },

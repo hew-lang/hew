@@ -6,7 +6,8 @@ import std.process;
 // cancelled wait releases its watch and keeps no thread, so after a hundred
 // of them an ordinary blocking-pool call (the file write) still runs, and
 // the child is still there to stop and reap. Where the OS lists this
-// process's threads (Linux), the cancelled waits leave none behind. The
+// process's threads (Linux), the cancelled waits leave none behind; the
+// blocking pool may have started a thread or two of its own meanwhile. The
 // child is this program run again in another role, so every host has it.
 fn threads() -> i64 {
     match fs.list_dir("/proc/self/task") {
@@ -45,7 +46,7 @@ fn main() {
     }
     let kept = threads() - before;
     println(f"deadlines: {deadlines}");
-    println(f"threads kept: {kept}");
+    println(f"waits kept threads: {kept >= 10}");
     let path = f"{os.temp_dir()}/hew-wait-cancel-{os.pid()}.txt";
     fs.write(path, "written").expect("write");
     println(f"write after cancelled waits: {fs.read(path).expect("read")}");

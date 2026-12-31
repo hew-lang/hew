@@ -4,8 +4,10 @@ import pipeline_support.items;
 
 fn main() {
     let closed = semaphore.new(0).expect("valid permit count");
+    // Filled before the deadline starts, so that it can't cut the filling.
+    let input = items.source(closed);
     scope within 100ms {
-        for _index in pipeline.map(items.source(closed), |item: items.Item| {
+        for _index in pipeline.map(input, |item: items.Item| {
             sleep(1h);
             item.index
         }, concurrency: 2) {

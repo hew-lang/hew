@@ -1096,7 +1096,7 @@ fn match_reads_match_native() {
 fn vm_cases() -> Vec<VmCase> {
     let root = repo_root().join("tests/core-acceptance");
     let mut cases = Vec::new();
-    for id in hew_testutil::core_cases::engine_cases(repo_root(), "vm") {
+    for id in hew_testutil::core_cases::engine_cases(repo_root(), &["vm"]) {
         let path = root.join("cases").join(id).with_extension("toml");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));

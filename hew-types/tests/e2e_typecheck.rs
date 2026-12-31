@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::{
     parse_and_typecheck_inline, repo_root, typecheck as typecheck_inline,
-    typecheck_wasm as typecheck_inline_wasm,
+    typecheck_wasm as typecheck_inline_wasm, typecheck_wasm_side_module,
 };
 use hew_parser::ast::{Expr, Item, Stmt};
 use hew_types::check::SpanKey;
@@ -1972,6 +1972,33 @@ fn wasm_http_server_surface_rejected_before_codegen() {
         count >= 7,
         "expected http server module and handle surfaces to be rejected on WASM, got: {:#?}",
         output.errors
+    );
+}
+
+#[test]
+fn a_module_host_supplies_http_but_no_sockets() {
+    let source = |import: &str, call: &str| {
+        format!("import std.net;\nimport {import};\nfn main() {{ let _ = {call}; }}\n")
+    };
+    for (import, call) in [
+        ("std.net.http.server", "server.listen(\":8080\", .None)"),
+        (
+            "std.net.http.client",
+            "client.get(\"http://localhost:8080\")",
+        ),
+    ] {
+        let source = source(import, call);
+        let refused = typecheck_inline_wasm(&source);
+        assert!(!refused.errors.is_empty(), "{source}");
+        let admitted = typecheck_wasm_side_module(&source);
+        assert!(admitted.errors.is_empty(), "{:#?}", admitted.errors);
+    }
+    let sockets = typecheck_wasm_side_module(&source("std.os", "net.listen(\":8080\")"));
+    assert_eq!(
+        platform_limitation_error_count(&sockets, "TCP networking operations"),
+        1,
+        "{:#?}",
+        sockets.errors
     );
 }
 

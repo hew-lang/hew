@@ -69,7 +69,7 @@ impl Compiler {
     #[wasm_bindgen(constructor)]
     pub fn new(runtime: &[u8]) -> Result<Self, String> {
         let runtime = Runtime::parse(runtime)?;
-        let target = SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, browser::TRIPLE);
+        let target = SessionTarget::wasm_side_module(browser::TRIPLE);
         let mut opts = FrontendOptions {
             target,
             check_recovered_parse: true,

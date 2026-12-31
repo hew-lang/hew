@@ -16,7 +16,7 @@ pub(crate) fn shutdown_timer_reactor() {}
 
 #[inline]
 pub(crate) fn host_driver_work_in_flight() -> bool {
-    false
+    crate::async_io::library::host_can_answer()
 }
 
 #[inline]
@@ -24,7 +24,9 @@ pub(crate) fn notify_driver_host_published() {}
 
 #[inline]
 pub(crate) fn wait_driver_for_host<T>(
-    _guard: std::sync::MutexGuard<'_, T>,
-    _timeout: std::time::Duration,
+    guard: std::sync::MutexGuard<'_, T>,
+    timeout: std::time::Duration,
 ) {
+    drop(guard);
+    crate::async_io::library::wait_for_host(timeout);
 }

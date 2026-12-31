@@ -30,6 +30,11 @@ parity is established by source execution tests, not matching refusals.
 single-threaded cooperative actor scheduler and provides a meaningful subset of
 the native runtime capabilities.
 
+`hew build --target=wasm32-wasi --link=dynamic` and the browser compiler build a
+**side module** for a module host such as `@hew-lang/wasm-host`, in a page or in
+Node. A row marked "Side modules only" is admitted there, because the host
+supplies the operation, and refused in a standalone WASI program.
+
 Native `hew eval` compiles an expression or script ahead of time and executes a
 child process; its prompt loads each line into one long-lived worker. Hew supports native AOT, WASI runtime execution, and browser sandbox
 execution.
@@ -78,10 +83,10 @@ is identified directly; its runtime-status cell states the current behaviour.
 | `shutdown-observation` | `std.os.wait_for_shutdown` | Shutdown observation | Pass | — | Waits for Close on the WASI driver and sandbox VM. A program can request shutdown on either engine. |
 | `termination-signals` | `std.os.shutdown_signal` | Termination signal subscriptions | Reject (`TerminationSignals`) | termination requests arrive through native signal handlers and a dispatcher thread; a wasm32 module receives no SIGTERM or console control events | Native-only signal dispatcher |
 | `descriptor-readiness` | `std.io.watch_readable`, `std.io.watch_writable` | Descriptor readiness watches | Reject (`DescriptorReadiness`) | a readiness watch waits on the native I/O reactor, which is not compiled for wasm32 | Native-only reactor watch |
-| `http-client` | `std.net.http.client.*`, `client.Response.*` | std.net.http.client operations | Reject (`HttpClient`) | the std.net.http.client wrappers are native-only and have no wasm32 networking bridge | Native-only wrapper module |
+| `http-client` | `std.net.http.client.*`, `client.Response.*` | std.net.http.client operations | Side modules only (`HttpClient`) | a WASI program has no network; `hew build --link=dynamic` builds a module for a host that carries HTTP | A module host carries the messages: `@hew-lang/wasm-host` routes local addresses to the same program and fetches others |
 | `smtp` | `std.net.smtp.*`, `smtp.Conn.*` | std.net.smtp operations | Reject (`Smtp`) | the std.net.smtp transport is native-only and has no wasm32 SMTP bridge | Native-only transport wrapper |
 | `websocket` | `websocket.connect`, `websocket.listen`, `websocket.Conn.*`, `websocket.Server.*` | std.net.websocket operations | Reject (`WebSocket`) | the std.net.websocket transport uses native sockets and OS threads and has no wasm32 WebSocket bridge | Native-only socket and reader-thread transport |
-| `http-server` | `http.listen`, `http.Server.*`, `http.Request.*` | HTTP server operations | Reject (`HttpServer`) | the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation | Native-only runtime module |
+| `http-server` | `http.listen`, `http.Server.*`, `http.Request.*` | HTTP server operations | Side modules only (`HttpServer`) | a WASI program has no network; `hew build --link=dynamic` builds a module for a host that carries HTTP | A module host carries the messages: `@hew-lang/wasm-host` routes local addresses to the same program and fetches others |
 | `endpoint-parsing` | `net.parse_endpoint`, `net.port_arg`, `net.size_arg`, `net.duration_ms`, `tls.options`, `websocket.options` | Endpoint validation and connection settings | Pass | — | Validating an address and constructing options use ordinary values without opening a socket |
 | `tcp-networking` | `net.listen`, `net.connect`, `net.Listener.*`, `net.Connection.*` | TCP networking operations | Reject (`TcpNetworking`) | hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32 | Native-only runtime module |
 | `process-settings` | `process.command`, `process.inherited_options` and `http.Limits` | Command and server configuration | Pass | — | Arguments, spawn options and HTTP limits are ordinary values. Launching a child or binding a socket requires a native host. |

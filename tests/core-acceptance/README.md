@@ -25,7 +25,7 @@ environment and harness defaults.
 
 ## Engines
 
-`engines = ["threads", "driver", "wasi", "vm"]` names every engine that runs the
+`engines = ["threads", "driver", "wasi", "module", "vm"]` names every engine that runs the
 case; one manifest is the only list of them. Without `engines` a case runs once,
 natively, under `[case.env]` as written.
 
@@ -33,6 +33,9 @@ natively, under `[case.env]` as written.
   `workers` (one run at the default count when `workers` is absent).
 - `driver` runs it under the deterministic driver with `HEW_DETERMINISTIC` set
   to `deterministic` (the driver's default schedule when absent).
+- `module` runs a case as a side module under `hew-wasm-host` only, in Node and
+  in browsers. It is for programs whose host supplies what plain WASI lacks,
+  such as HTTP; `wasi` already includes this run.
 - `wasi` and `vm` name the engines that `hew-cli/tests/wasi_run_e2e.rs` and
   `hew-wasm/tests/sandbox_parity.rs` select from the manifests: they run the
   case under `wasmtime` and in the sandbox VM and compare the manifest's stdout,

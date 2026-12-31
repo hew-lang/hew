@@ -26,6 +26,9 @@ pub struct SessionTarget {
     pub hir_arch: hew_hir::TargetArch,
     /// Interpreter admission is independent of the language pointer width.
     pub sandbox: bool,
+    /// The program is a wasm side module, run by a host that supplies the
+    /// runtime and may carry its HTTP messages.
+    pub wasm_module_host: bool,
     /// Optional LLVM target triple from which backend `TargetData` is chosen.
     /// `None` for non-codegen hosts (such as [`Self::browser`]) and check-only
     /// sessions that never enter code generation.
@@ -44,6 +47,7 @@ impl SessionTarget {
         Self {
             hir_arch: hew_hir::TargetArch::host(),
             sandbox: false,
+            wasm_module_host: false,
             codegen_triple: None,
         }
     }
@@ -62,6 +66,7 @@ impl SessionTarget {
         Self {
             hir_arch: hew_hir::TargetArch::X86_64,
             sandbox: true,
+            wasm_module_host: false,
             codegen_triple: None,
         }
     }
@@ -73,6 +78,16 @@ impl SessionTarget {
             hir_arch,
             codegen_triple: Some(codegen_triple.into()),
             sandbox: false,
+            wasm_module_host: false,
+        }
+    }
+
+    /// A wasm side module, for a host that loads it beside the shared runtime.
+    #[must_use]
+    pub fn wasm_side_module(codegen_triple: impl Into<String>) -> Self {
+        Self {
+            wasm_module_host: true,
+            ..Self::for_codegen(hew_hir::TargetArch::Wasm32, codegen_triple)
         }
     }
 

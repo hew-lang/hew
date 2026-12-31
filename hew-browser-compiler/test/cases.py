@@ -18,7 +18,7 @@ cases = []
 module_dirs = [d for d in (root / "cases").iterdir() if d.is_dir()]
 for manifest in sorted((root / "cases").glob("*.toml")):
     for case in tomllib.loads(manifest.read_text())["case"]:
-        if "wasi" not in case.get("engines", []):
+        if not {"wasi", "module"} & set(case.get("engines", [])):
             continue
         expected = case["expected"]
         stdout = expected.get("stdout")
@@ -54,7 +54,16 @@ for manifest in sorted((root / "cases").glob("*.toml")):
                 source=source,
                 args=[case["id"] + "-O0.wasm", *case.get("argv", [])],
                 env={
-                    "HEW_DETERMINISTIC": case.get("deterministic", "schedule=fifo"),
+                    # What only a module host supplies has no virtual clock.
+                    **(
+                        {}
+                        if "module" in case["engines"]
+                        else {
+                            "HEW_DETERMINISTIC": case.get(
+                                "deterministic", "schedule=fifo"
+                            )
+                        }
+                    ),
                     **case.get("env", {}),
                 },
                 files=files,

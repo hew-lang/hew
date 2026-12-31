@@ -4681,6 +4681,7 @@ impl Checker {
         )
         .for_new_program();
         let wasm_target = self.wasm_target;
+        let wasm_module_host = self.wasm_module_host;
         let sandbox_target = self.sandbox_target;
         let pointer_width = self.pointer_width;
         let repl_fragment = self.repl_fragment;
@@ -4692,6 +4693,7 @@ impl Checker {
 
         *self = Self::new(module_registry);
         self.wasm_target = wasm_target;
+        self.wasm_module_host = wasm_module_host;
         self.sandbox_target = sandbox_target;
         self.pointer_width = pointer_width;
         self.repl_fragment = repl_fragment;

@@ -17,6 +17,7 @@ use crate::{FrontendOptions, SourceSet};
 enum Mode {
     Native,
     Wasm,
+    WasmModule,
     Sandbox,
 }
 
@@ -167,7 +168,9 @@ impl FrontendOptions {
             roots,
             filesystem,
             width: self.target.pointer_width(),
-            mode: if self.target.is_wasm_target() {
+            mode: if self.target.wasm_module_host {
+                Mode::WasmModule
+            } else if self.target.is_wasm_target() {
                 Mode::Wasm
             } else if self.target.sandbox {
                 Mode::Sandbox

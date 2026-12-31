@@ -115,6 +115,49 @@ const results = await page.evaluate(async (cases) => {
   return out;
 }, payload);
 
+// The page sends requests to a program that serves them, and gives up on one.
+const servingIndex = cases.findIndex((c) => c.id.startsWith('http-serves-host'));
+const fromPage = servingIndex < 0 ? null : await page.evaluate(async (module) => {
+  const { runInWorker } = await import('/src/index.js');
+  const text = (bytes) => new TextDecoder().decode(bytes);
+  const [runtime, program] = await Promise.all(
+    ['/runtime.wasm', module].map((url) => WebAssembly.compileStreaming(fetch(url))),
+  );
+  const worker = new Worker('/src/worker.js', { type: 'module' });
+  const ports = [];
+  let listening;
+  const port = new Promise((ok) => (listening = ok));
+  const { result, request } = runInWorker(
+    worker,
+    // The server outlives this limit, because it only waits.
+    { runtime, program, args: ['main', 'host'], timeLimitMs: 300 },
+    { onListen: (port, open) => { ports.push(open); listening(port); } },
+  );
+  const to = await port;
+  const ask = async (target, extra, options) => {
+    const { status, headers, body } = await request({ port: to, target, ...extra }, options);
+    return `${status} ${new Map(headers).get('content-type')} ${text(body)}`;
+  };
+  const out = [await ask('/')];
+  await new Promise((ok) => setTimeout(ok, 500));
+  out.push(await ask('/echo', { method: 'POST', headers: [['content-type', 'text/x']], body: 'héllo' }));
+  out.push(await ask('/', { method: 'HEAD' }));
+  const chunks = [];
+  let head;
+  out.push(await ask('/stream', {}, { onHead: ({ status }) => (head = status), onChunk: (c) => chunks.push(text(c)) }));
+  out.push([head, ...chunks].join(' '));
+  out.push(await ask('/drop'));
+  const abort = new AbortController();
+  const left = request({ port: to, target: '/' }, { signal: abort.signal });
+  abort.abort();
+  out.push(await left.catch((error) => error.message));
+  out.push(await request({ port: 1 }).catch((error) => error.message));
+  out.push(await ask('/stop'));
+  const { status, exitCode } = await result;
+  worker.terminate();
+  return [...out, `${status} ${exitCode} ${ports}`, await ask('/').catch((error) => error.message)];
+}, payload[servingIndex].module);
+
 // `/src/missing.js` is a 404; `/throws.js` loads and then throws.
 const workerErrors = await page.evaluate(async () => {
   const { runInWorker } = await import('/src/index.js');
@@ -138,6 +181,23 @@ let failed = 0;
 if (workerErrors.missing !== 'the Hew worker could not load' || !workerErrors.throws.includes('worker start-up failed')) {
   failed++;
   console.log(`worker errors: ${JSON.stringify(workerErrors)}`);
+}
+const wantServed = [
+  '200 text/html; charset=utf-8 <h1>Visit 1</h1>',
+  '201 text/plain; charset=utf-8 POST text/x héllo',
+  '200 text/html; charset=utf-8 ',
+  '200 text/plain; charset=utf-8 ',
+  '200 chunk 0; chunk 1; chunk 2;',
+  '500 undefined ',
+  'the request was cancelled',
+  'nothing listens on port 1 (connection refused)',
+  '200 text/plain; charset=utf-8 bye',
+  'exited 0 true,false',
+  'the program is not running',
+];
+if (fromPage && JSON.stringify(fromPage) !== JSON.stringify(wantServed)) {
+  failed++;
+  console.log(`requests from the page: ${JSON.stringify(fromPage, null, 2)}`);
 }
 const limitedButPassed = [];
 for (const [index, r] of results.entries()) {

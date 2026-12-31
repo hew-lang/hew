@@ -102,10 +102,10 @@ impl WasmUnsupportedFeature {
         match self {
             Self::TerminationSignals => "termination requests arrive through native signal handlers and a dispatcher thread; a wasm32 module receives no SIGTERM or console control events",
             Self::DescriptorReadiness => "a readiness watch waits on the native I/O reactor, which is not compiled for wasm32",
-            Self::HttpClient => "the std.net.http.client wrappers are native-only and have no wasm32 networking bridge",
+            Self::HttpClient => "a WASI program has no network; `hew build --link=dynamic` builds a module for a host that carries HTTP",
             Self::Smtp => "the std.net.smtp transport is native-only and has no wasm32 SMTP bridge",
             Self::WebSocket => "the std.net.websocket transport uses native sockets and OS threads and has no wasm32 WebSocket bridge",
-            Self::HttpServer => "the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation",
+            Self::HttpServer => "a WASI program has no network; `hew build --link=dynamic` builds a module for a host that carries HTTP",
             Self::TcpNetworking => "hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32",
             Self::ProcessExecution => "hew_process_start_shell / hew_process_start require the native OS process model; the process runtime module is not compiled for wasm32",
             Self::Tls => "the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge",
@@ -114,6 +114,12 @@ impl WasmUnsupportedFeature {
             Self::OsEnv => "WASI supplies no host name or process ID",
             Self::Distributed => "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32",
         }
+    }
+
+    /// Whether a host that loads the program as a side module supplies this.
+    #[must_use]
+    pub const fn module_host_supplies(self) -> bool {
+        matches!(self, Self::HttpClient | Self::HttpServer)
     }
 }
 

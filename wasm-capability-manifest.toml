@@ -7,6 +7,9 @@
 #
 #   - checker = "pass" admits implemented, cooperative or host-dependent code.
 #   - checker = "reject" names a native-only operation, enum_variant and reason.
+#   - checker = "module-host" is refused for a WASI program and admitted for a
+#     side module (`--link=dynamic` or the browser compiler), whose host
+#     supplies the operation. It names the same fields as a reject row.
 #   - enum_variant values are unique and stable.
 #   - Native-only entries use unique, canonical declarations on reject rows.
 #     List a receiver for a native handle or name individual operations on
@@ -347,10 +350,10 @@ deterministic_endpoints = ["hew_http_request_hew"]
 enum_variant = "HttpClient"
 label = "std.net.http.client operations"
 prose_label = "`std.net.http.client.*`, `client.Response.*`"
-reason = "the std.net.http.client wrappers are native-only and have no wasm32 networking bridge"
-checker = "reject"
-runtime = "native-only"
-runtime_status = "Native-only wrapper module"
+reason = "a WASI program has no network; `hew build --link=dynamic` builds a module for a host that carries HTTP"
+checker = "module-host"
+runtime = "host-dependent"
+runtime_status = "A module host carries the messages: `@hew-lang/wasm-host` routes local addresses to the same program and fetches others"
 categories = ["stdlib", "networking"]
 native_only_receivers = ["std.net.http.client.Response"]
 native_only_modules = ["std.net.http.client"]
@@ -437,10 +440,10 @@ deterministic_endpoints = [
 enum_variant = "HttpServer"
 label = "HTTP server operations"
 prose_label = "`http.listen`, `http.Server.*`, `http.Request.*`"
-reason = "the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation"
-checker = "reject"
-runtime = "native-only"
-runtime_status = "Native-only runtime module"
+reason = "a WASI program has no network; `hew build --link=dynamic` builds a module for a host that carries HTTP"
+checker = "module-host"
+runtime = "host-dependent"
+runtime_status = "A module host carries the messages: `@hew-lang/wasm-host` routes local addresses to the same program and fetches others"
 categories = ["stdlib", "networking"]
 native_only_receivers = [
   "std.net.http.server.Server",

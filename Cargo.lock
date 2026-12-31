@@ -3495,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "pulldown-cmark"
-version = "0.13.5"
+version = "0.13.6"
 dependencies = [
  "bitflags",
  "memchr",

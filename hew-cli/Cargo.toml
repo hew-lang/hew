@@ -45,7 +45,7 @@ hew-pkg = { path = "../hew-pkg" }
 clap.workspace = true
 clap_complete.workspace = true
 getrandom = "0.4"
-pulldown-cmark = { version = "0.13.5", default-features = false, features = [
+pulldown-cmark = { version = "0.13.6", default-features = false, features = [
   "html",
 ] }
 rustyline = { version = "18", default-features = false, features = [

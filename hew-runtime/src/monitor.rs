@@ -1966,47 +1966,38 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
             }
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
-            for _ in 0..2 {
-                let target = match crate::supervisor::current_actor_role(token) {
-                    crate::supervisor::RoleOccupant::Occupied(target) => target,
-                    crate::supervisor::RoleOccupant::Vacant(last) => {
-                        let state = monitor_state();
-                        let ref_id = state
-                            .next_observation_id()
-                            .unwrap_or_else(|| observation_ids_exhausted());
-                        // This role has no current incarnation. Report the
-                        // stable role identity once with how its last occupant
-                        // ended; a later replacement is a separate observation.
-                        deliver_down_message(watcher_id, HewDownMessage::role(ref_id, token, last));
-                        // SAFETY: inherited from this function's writable
-                        // output pointer contract.
-                        unsafe { *out_monitor_id = ref_id };
-                        return 0;
-                    }
-                };
-                // Pin the exact incarnation selected under the supervisor's
-                // roster lock; a replacement carries a different id.
-                let status = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
-                    // SAFETY: the activation owns watcher; `pin` retains the
-                    // selected target through registration.
-                    unsafe {
-                        register_local_monitor(
-                            watcher_id,
-                            target.actor_id(),
-                            Some(pin.actor()),
-                            out_monitor_id,
-                        )
-                    }
-                });
-                if let Some(status) = status {
-                    return if status == 0 {
-                        0
-                    } else {
-                        -crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
-                    };
+            let (target, pin) = match crate::supervisor::pin_current_actor_role(token) {
+                Ok(held) => held,
+                Err(last) => {
+                    let state = monitor_state();
+                    let ref_id = state
+                        .next_observation_id()
+                        .unwrap_or_else(|| observation_ids_exhausted());
+                    // This role has no current incarnation. Report the stable
+                    // role identity once with how its last occupant ended; a
+                    // later replacement is a separate observation.
+                    deliver_down_message(watcher_id, HewDownMessage::role(ref_id, token, last));
+                    // SAFETY: inherited from this function's writable output
+                    // pointer contract.
+                    unsafe { *out_monitor_id = ref_id };
+                    return 0;
                 }
+            };
+            // SAFETY: the activation owns watcher; `pin` retains the selected
+            // target through registration.
+            let status = unsafe {
+                register_local_monitor(
+                    watcher_id,
+                    target.actor_id(),
+                    Some(pin.actor()),
+                    out_monitor_id,
+                )
+            };
+            if status == 0 {
+                0
+            } else {
+                -crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
             }
-            -crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED
         }
     }
 }

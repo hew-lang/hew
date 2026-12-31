@@ -252,6 +252,26 @@ pub(crate) unsafe fn spawn_under(
     token
 }
 
+/// The stable handle of the first actor role of `sup`.
+///
+/// # Safety
+/// `sup` is live.
+pub(crate) unsafe fn first_actor_role(sup: *mut HewSupervisor) -> HewLocalPidId {
+    // SAFETY: forwarded from this function's contract.
+    let owner = unsafe { (*sup).local_pid_id };
+    local_handles::current_supervisor_role_owner(owner, 0, local_handles::SupervisorRoleKind::Actor)
+}
+
+/// End every restart delay in the tree of `sup` now.
+///
+/// # Safety
+/// `sup` is live.
+pub(crate) unsafe fn end_delays(sup: *mut HewSupervisor) {
+    // SAFETY: forwarded from this function's contract.
+    let book = unsafe { &(*sup).book };
+    book.tree.end_delays(book.node);
+}
+
 /// Build and start a top-level supervisor over `roles`.
 ///
 /// # Safety

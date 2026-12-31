@@ -231,6 +231,37 @@ pub(crate) fn current_actor_role(
     last.completion.end().map_or(stopped, RoleOccupant::Vacant)
 }
 
+/// Pin the child an observation of the role `token` answers for, or say how the
+/// one that last held it ended. A child that ends and is freed between the two
+/// looks has left the role, so the role is read again.
+pub(crate) fn pin_current_actor_role(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+) -> Result<
+    (ActorIncarnation, crate::lifetime::live_actors::ActorPin),
+    crate::monitor::TerminalMonitorReason,
+> {
+    let mut freed = None;
+    loop {
+        let actor = match current_actor_role(token) {
+            RoleOccupant::Occupied(actor) if freed == Some(actor) => {
+                return Err(crate::monitor::recorded_end(actor.actor_id())
+                    .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped));
+            }
+            RoleOccupant::Occupied(actor) => actor,
+            RoleOccupant::Vacant(end) => return Err(end),
+        };
+        #[cfg(test)]
+        super::order_hooks::hit(
+            super::order_hooks::Point::RoleObserved,
+            usize::try_from(actor.actor_id()).unwrap_or(usize::MAX),
+        );
+        if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(actor) {
+            return Ok((actor, pin));
+        }
+        freed = Some(actor);
+    }
+}
+
 /// Resolve a stable actor role to its current exact incarnation. The caller
 /// must still pin that incarnation before acting on it.
 pub(crate) fn current_actor_role_identity(

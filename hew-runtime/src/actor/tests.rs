@@ -7504,7 +7504,8 @@ fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
     let watcher = Location::direct(NodeId::from_bytes([93; 16]), 19, 1).unwrap();
     let monitors = &crate::runtime::rt_current_opt().expect("runtime").monitors;
     assert_eq!(
-        crate::lifetime::local_handles::observation_target(destination.target()),
+        crate::lifetime::local_handles::observation_target(destination.target())
+            .and_then(|target| target.actor()),
         Some(incarnation),
         "a named identity stays observable"
     );
@@ -7516,10 +7517,7 @@ fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
     }
 
     crate::lifetime::local_handles::hew_actor_handle_release(token);
-    assert_eq!(
-        crate::lifetime::local_handles::observation_target(destination.target()),
-        None
-    );
+    assert!(crate::lifetime::local_handles::observation_target(destination.target()).is_none());
     assert_eq!(
         monitors.register_admitted_watcher(incarnation, destination, watcher, 8, false, 17, 0),
         RemoteWatcherSetup::TargetGone

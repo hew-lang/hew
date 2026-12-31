@@ -37,7 +37,7 @@ mod remote_call;
 pub(crate) mod service;
 pub(crate) mod service_api;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use self::api::*;
 pub use self::dist_probes::*;

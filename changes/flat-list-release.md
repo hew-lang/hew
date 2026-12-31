@@ -1,4 +1,4 @@
 ### Changed
 
-- Dropping a list of strings or byte buffers takes about a third of the time it
+- Dropping a list of strings or byte buffers takes about a third of the work it
   did, and `split` on a one-byte separator no longer grows its list as it goes.

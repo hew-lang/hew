@@ -456,7 +456,9 @@ fn main() {
 "#;
 
 const ROOT_DEEP_SOURCE: &str = r#"
-// The root recurses deeply, then waits while an actor looks at the memory.
+// The root recurses deeply, then waits while an actor looks at the memory. The
+// actor can look before the root has parked, so it looks again until the pages
+// are back or ten seconds have passed.
 import std.fs;
 fn anon_kb() -> i64 {
     match fs.read("/proc/self/smaps_rollup") {
@@ -465,11 +467,21 @@ fn anon_kb() -> i64 {
     }
 }
 fn deep(n: i64) -> i64 { if n == 0 { return 0; } let below = deep(n - 1); (below * 3 + n) % 1000003 }
-actor Meter { receive fn read() -> i64 { anon_kb() } }
+actor Meter {
+    receive fn read() -> i64 { anon_kb() }
+    receive fn settled(before: i64) -> i64 {
+        for _ in 0..200 {
+            let now = anon_kb();
+            if now - before < 1024 { return now; }
+            sleep(50ms);
+        }
+        anon_kb()
+    }
+}
 fn measure(meter: Meter) {
     let before = meter.read().expect("a reading");
     let v = deep(80000);
-    let after = meter.read().expect("a reading");
+    let after = meter.settled(before).expect("a reading");
     println(f"root {v} growth_kb={after - before}");
 }
 fn main() { measure(spawn Meter); }

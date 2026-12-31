@@ -375,14 +375,14 @@ pub(crate) fn fetch(
             return Err("native artifact cache integrity check failed".to_string());
         }
         let bytes = client
-            .download_tarball(&record.dl)
+            .download_native_archive(&record.dl)
             .map_err(|error| format!("cannot download advertised native artifact: {error}"))?;
         if crate::tarball::checksum_bytes(&bytes) != record.cksum {
             return Err("native artifact integrity check failed".to_string());
         }
         let staged = StagedDir::new(&slot)
             .map_err(|error| format!("cannot stage native artifact: {error}"))?;
-        crate::tarball::unpack(&bytes, staged.path()).map_err(|error| error.to_string())?;
+        crate::tarball::unpack_native(&bytes, staged.path()).map_err(|error| error.to_string())?;
         validate_descriptor(staged.path(), manifest, source_checksum, identity)?;
         Registry::write_cache_metadata(
             staged.path(),
@@ -486,13 +486,13 @@ pub fn build(root: &Path, target: &str) -> Result<crate::tarball::PackResult, St
             contents: std::fs::read(artifact).map_err(|error| error.to_string())?,
         },
     ];
-    crate::tarball::pack_files(&files).map_err(|error| error.to_string())
+    crate::tarball::pack_native(&files).map_err(|error| error.to_string())
 }
 
 pub(crate) fn inspect(bytes: &[u8], staging_parent: &Path) -> Result<NativeDescriptor, String> {
     let staged = StagedDir::new(&staging_parent.join("native-inspect"))
         .map_err(|error| error.to_string())?;
-    crate::tarball::unpack(bytes, staged.path()).map_err(|error| error.to_string())?;
+    crate::tarball::unpack_native(bytes, staged.path()).map_err(|error| error.to_string())?;
     let descriptor = descriptor(staged.path())?;
     let manifest = crate::manifest::parse_manifest(&staged.path().join("hew.toml"))
         .map_err(|error| error.to_string())?;

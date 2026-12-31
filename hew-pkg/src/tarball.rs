@@ -11,11 +11,31 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::package_fs::{CACHE_ARCHIVE_FILE, CACHE_METADATA_FILE};
 
-/// Maximum compressed tarball size (10 MB).
-pub const MAX_TARBALL_SIZE: usize = 10 * 1024 * 1024;
+const MIB: usize = 1024 * 1024;
 
-/// Maximum cumulative number of bytes extracted from a tarball.
-pub const MAX_UNPACKED_TARBALL_BYTES: u64 = 64 * 1024 * 1024;
+/// The most bytes an archive may have, compressed and extracted. The registry
+/// has the same limits.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub packed: usize,
+    pub unpacked: u64,
+}
+
+/// For a package's source.
+pub const SOURCE_LIMITS: Limits = Limits {
+    packed: 10 * MIB,
+    unpacked: 64 * MIB as u64,
+};
+
+/// For a prebuilt native library, which holds every crate it was built from.
+pub const NATIVE_LIMITS: Limits = Limits {
+    packed: 32 * MIB,
+    unpacked: 256 * MIB as u64,
+};
+
+/// A native library compresses to three quarters of the size at this level.
+/// Unpacking takes no longer.
+const NATIVE_COMPRESSION: i32 = 19;
 
 /// Errors from tarball operations.
 #[derive(Debug)]
@@ -100,7 +120,7 @@ pub struct PackResult {
 /// # Errors
 ///
 /// Returns [`TarballError::MissingManifest`] if no `hew.toml` is found,
-/// [`TarballError::TooLarge`] if the result exceeds [`MAX_TARBALL_SIZE`],
+/// [`TarballError::TooLarge`] if the result exceeds [`SOURCE_LIMITS`],
 /// or [`TarballError::Io`] on I/O failures.
 pub fn pack(
     dir: &Path,
@@ -127,7 +147,14 @@ pub(crate) fn pack_with_manifest(
 
     crate::native_archive::prepare(dir, &mut files)?;
 
-    pack_files(&files)
+    pack_files(&files, zstd::DEFAULT_COMPRESSION_LEVEL, SOURCE_LIMITS)
+}
+
+/// Pack a prebuilt native library with its descriptor.
+pub(crate) fn pack_native(
+    files: &[crate::package_fs::PackageFile],
+) -> Result<PackResult, TarballError> {
+    pack_files(files, NATIVE_COMPRESSION, NATIVE_LIMITS)
 }
 
 /// Whether the `exclude` and `include` patterns pack the file at `path`.
@@ -135,8 +162,10 @@ pub(crate) fn is_packed(path: &str, exclude: &[String], include: &[String]) -> b
     (include.is_empty() || matches_any_glob(path, include)) && !matches_any_glob(path, exclude)
 }
 
-pub(crate) fn pack_files(
+fn pack_files(
     files: &[crate::package_fs::PackageFile],
+    level: i32,
+    limits: Limits,
 ) -> Result<PackResult, TarballError> {
     let mut tar_data = Vec::new();
     {
@@ -155,13 +184,13 @@ pub(crate) fn pack_files(
         builder.finish()?;
     }
 
-    let compressed = zstd::encode_all(tar_data.as_slice(), zstd::DEFAULT_COMPRESSION_LEVEL)
+    let compressed = zstd::encode_all(tar_data.as_slice(), level)
         .map_err(|e| TarballError::Io(io::Error::other(e)))?;
 
-    if compressed.len() > MAX_TARBALL_SIZE {
+    if compressed.len() > limits.packed {
         return Err(TarballError::TooLarge {
             size: compressed.len() as u64,
-            max: MAX_TARBALL_SIZE as u64,
+            max: limits.packed as u64,
         });
     }
 
@@ -179,7 +208,12 @@ pub(crate) fn pack_files(
 /// Returns [`TarballError`] when the archive is malformed, unsafe, or exceeds
 /// the cumulative extraction limit.
 pub fn unpack(data: &[u8], target: &Path) -> Result<(), TarballError> {
-    unpack_with_limit(data, target, MAX_UNPACKED_TARBALL_BYTES)
+    unpack_with_limit(data, target, SOURCE_LIMITS.unpacked)
+}
+
+/// Unpack a prebuilt native library, which may be larger than a source archive.
+pub(crate) fn unpack_native(data: &[u8], target: &Path) -> Result<(), TarballError> {
+    unpack_with_limit(data, target, NATIVE_LIMITS.unpacked)
 }
 
 fn unpack_with_limit(data: &[u8], target: &Path, max_bytes: u64) -> Result<(), TarballError> {
@@ -266,6 +300,7 @@ fn unpack_with_limit(data: &[u8], target: &Path, max_bytes: u64) -> Result<(), T
     Ok(())
 }
 
+/// The checksum of the files in an archive of either kind.
 pub(crate) fn unpacked_tree_checksum(data: &[u8]) -> Result<String, TarballError> {
     use std::collections::BTreeMap;
 
@@ -300,10 +335,10 @@ pub(crate) fn unpacked_tree_checksum(data: &[u8]) -> Result<String, TarballError
         let mut contents = Vec::new();
         entry.read_to_end(&mut contents)?;
         total_bytes = total_bytes.saturating_add(contents.len() as u64);
-        if total_bytes > MAX_UNPACKED_TARBALL_BYTES {
+        if total_bytes > NATIVE_LIMITS.unpacked {
             return Err(TarballError::TooLarge {
                 size: total_bytes,
-                max: MAX_UNPACKED_TARBALL_BYTES,
+                max: NATIVE_LIMITS.unpacked,
             });
         }
         files.insert(canonical_path, contents);

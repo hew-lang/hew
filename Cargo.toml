@@ -147,6 +147,10 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Native archives are compressed hard, which takes minutes without optimization.
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
 # Keep debugger fixtures independent of cached split-DWARF files.
 [profile.debugger]
 inherits = "dev"

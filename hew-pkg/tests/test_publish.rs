@@ -123,17 +123,19 @@ impl MockRegistry {
                     let method = request.method().as_str().to_owned();
                     let url = request.url().to_owned();
                     let path = url.split('?').next().unwrap().to_owned();
-                    let bearer = request
-                        .headers()
-                        .iter()
-                        .find(|header| header.field.equiv("Authorization"))
-                        .map(|header| {
-                            header
-                                .value
-                                .as_str()
-                                .trim_start_matches("Bearer ")
-                                .to_owned()
-                        });
+                    let header = |name: &'static str| {
+                        let headers = request.headers().iter();
+                        let mut named = headers.filter(|header| header.field.equiv(name));
+                        named.next().map(|header| header.value.as_str().to_owned())
+                    };
+                    let bearer = header("Authorization")
+                        .map(|value| value.trim_start_matches("Bearer ").to_owned());
+                    let native = NativeHeaders {
+                        content_type: header("Content-Type"),
+                        checksum: header("X-Checksum-Sha256"),
+                        signature: header("X-Signature"),
+                        key_fingerprint: header("X-Key-Fingerprint"),
+                    };
                     let mut body = Vec::new();
                     let _ = request.as_reader().read_to_end(&mut body);
                     let (status, reply) =
@@ -147,6 +149,7 @@ impl MockRegistry {
                                 &registry_key,
                                 &origin,
                                 (&method, &path, bearer.as_deref()),
+                                &native,
                                 &body,
                             )
                         };
@@ -444,6 +447,7 @@ fn route(
     registry_key: &KeyPair,
     origin: &str,
     (method, path, bearer): (&str, &str, Option<&str>),
+    native: &NativeHeaders,
     body: &[u8],
 ) -> (u16, Vec<u8>) {
     let mut state = state.lock().unwrap();
@@ -458,7 +462,7 @@ fn route(
         }
         "PUT" => {
             let reply = if path.contains("/native/") {
-                accept_native_upload(&mut state, registry_key, path, body)
+                accept_native_upload(&mut state, registry_key, path, native, body)
             } else {
                 accept_upload(&mut state, registry_key, path, body)
             };
@@ -478,26 +482,32 @@ fn route(
     }
 }
 
+/// What a native upload says about its body, which is the archive.
+struct NativeHeaders {
+    content_type: Option<String>,
+    checksum: Option<String>,
+    signature: Option<String>,
+    key_fingerprint: Option<String>,
+}
+
 fn accept_native_upload(
     state: &mut State,
     registry_key: &KeyPair,
     path: &str,
-    body: &[u8],
+    headers: &NativeHeaders,
+    bytes: &[u8],
 ) -> (u16, Vec<u8>) {
     let (source_path, route) = path.split_once("/native/").unwrap();
     let (name, version) = package_version(source_path).unwrap();
     let Some(source) = state.records.get(&(name.clone(), version.clone())) else {
         return not_found();
     };
-    let body: Value = serde_json::from_slice(body).unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body["tarball"].as_str().unwrap())
-        .unwrap();
-    let archive = publish::NativeArchive::from_bytes(bytes.clone()).unwrap();
+    assert_eq!(headers.content_type.as_deref(), Some("application/zstd"));
+    let archive = publish::NativeArchive::from_bytes(bytes.to_vec()).unwrap();
     assert_eq!(archive.descriptor().source_checksum, source["cksum"]);
-    let checksum = hew_pkg::tarball::checksum_bytes(&bytes);
-    assert_eq!(body["checksum"], checksum);
-    let signature = body["signature"].as_str().unwrap();
+    let checksum = hew_pkg::tarball::checksum_bytes(bytes);
+    assert_eq!(headers.checksum.as_ref(), Some(&checksum));
+    let signature = headers.signature.as_deref().unwrap();
     let source_checksum = source["cksum"].as_str().unwrap();
     let proof = make_proof(
         registry_key,
@@ -507,7 +517,7 @@ fn accept_native_upload(
             name.replace('/', "."),
             route.replace('/', "\n"),
         ),
-        &state.keys[body["key_fingerprint"].as_str().unwrap()],
+        &state.keys[headers.key_fingerprint.as_deref().unwrap()],
         signature,
     );
     let record = json!({"cksum": checksum, "source_checksum": source_checksum, "proof": proof});
@@ -515,7 +525,9 @@ fn accept_native_upload(
         return (409, b"conflict".to_vec());
     }
     state.native_records.insert(path.to_owned(), record);
-    state.native_archives.insert(path.to_owned(), bytes);
+    state
+        .native_archives
+        .insert(path.to_owned(), bytes.to_vec());
     if state.native_conflict {
         state.native_conflict = false;
         return (409, b"racing publisher".to_vec());
@@ -2423,6 +2435,10 @@ fn native_package() -> (TempDir, PackedPackage) {
 }
 
 fn native_archive(root: &Path, source_checksum: &str) -> Vec<u8> {
+    native_archive_of(root, source_checksum, b"!<arch>\n")
+}
+
+fn native_archive_of(root: &Path, source_checksum: &str, library: &[u8]) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     fs::copy(root.join("hew.toml"), dir.path().join("hew.toml")).unwrap();
     fs::write(dir.path().join("native.json"), serde_json::to_vec(&json!({
@@ -2430,7 +2446,7 @@ fn native_archive(root: &Path, source_checksum: &str) -> Vec<u8> {
         "identity":{"target":"x86_64-unknown-linux-gnu","hew":"0.6.3","rustc_release":"1.96.0","rustc_host":"x86_64-unknown-linux-gnu"},
         "library":"libwidget.a"
     })).unwrap()).unwrap();
-    fs::write(dir.path().join("libwidget.a"), b"!<arch>\n").unwrap();
+    fs::write(dir.path().join("libwidget.a"), library).unwrap();
     let mut builder = tar::Builder::new(Vec::new());
     for name in ["hew.toml", "native.json", "libwidget.a"] {
         let data = fs::read(dir.path().join(name)).unwrap();
@@ -2459,6 +2475,46 @@ impl publish::Auth for NativeAuth<'_> {
             token: "token".into(),
         })
     }
+}
+
+#[test]
+fn a_native_library_may_be_larger_than_a_source_archive() {
+    let mock = MockRegistry::start();
+    let (dir, package) = native_package();
+    // Bytes that do not compress, then many that do: over the limits of a
+    // source archive both packed and unpacked.
+    let mut next = 1_u32;
+    let mut library: Vec<u8> = std::iter::repeat_with(|| {
+        next ^= next << 13;
+        next ^= next >> 17;
+        next ^= next << 5;
+        next.to_le_bytes()
+    })
+    .take(3 << 20)
+    .flatten()
+    .collect();
+    library.resize(70 << 20, 0);
+    let archive = native_archive_of(dir.path(), &package.archive.checksum, &library);
+    assert!(archive.len() > hew_pkg::tarball::SOURCE_LIMITS.packed);
+    let archives = [publish::NativeArchive::from_bytes(archive).unwrap()];
+    let source = [package];
+    let mut auth = NativeAuth {
+        mock: &mock,
+        keypair: KeyPair::generate().unwrap(),
+        calls: 0,
+    };
+    let plan = publish::prepare_with_native(&mock.client(), &source, &archives).unwrap();
+    // Publishing downloads the archive again and compares it.
+    publish::publish_prepared(
+        mock.client(),
+        &plan,
+        false,
+        &mut auth,
+        &no_sleep,
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert!(mock.put_paths()[1].contains("/native/"));
 }
 
 #[test]

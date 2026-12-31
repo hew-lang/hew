@@ -291,8 +291,6 @@ impl RegistryClient {
         signature: &str,
         fingerprint: &str,
     ) -> Result<(), ApiError> {
-        use base64::Engine as _;
-
         let token = self.token.as_ref().ok_or(ApiError::NotAuthenticated)?;
         let url = Self::native_url(
             &self.api_url,
@@ -301,17 +299,15 @@ impl RegistryClient {
             &descriptor.version,
             &descriptor.identity,
         )?;
-        let body = serde_json::json!({
-            "tarball": base64::engine::general_purpose::STANDARD.encode(bytes),
-            "checksum": crate::tarball::checksum_bytes(bytes),
-            "signature": signature,
-            "key_fingerprint": fingerprint,
-        });
         let response = self
             .http()?
             .put(&url)
             .bearer_auth(token)
-            .json(&body)
+            .header("Content-Type", "application/zstd")
+            .header("X-Checksum-Sha256", crate::tarball::checksum_bytes(bytes))
+            .header("X-Signature", signature)
+            .header("X-Key-Fingerprint", fingerprint)
+            .body(bytes.to_vec())
             .send()?;
         if !matches!(response.status().as_u16(), 200 | 201) {
             return Err(self.parse_error_response(response));
@@ -913,8 +909,8 @@ impl RegistryClient {
     /// # Errors
     ///
     /// Returns [`ApiError`] on HTTP failures.
-    pub fn download_tarball(&self, url: &str) -> Result<Vec<u8>, ApiError> {
-        self.download_tarball_with_package(url, None)
+    pub fn download_native_archive(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        self.download(url, None, crate::tarball::NATIVE_LIMITS)
     }
 
     /// Download an identified package, using explicit CDN and mirror archive
@@ -932,13 +928,14 @@ impl RegistryClient {
     ) -> Result<Vec<u8>, ApiError> {
         package_name::to_wire(name, self.wire_names).map_err(ApiError::Parse)?;
         validate_version(version)?;
-        self.download_tarball_with_package(url, Some((name, version)))
+        self.download(url, Some((name, version)), crate::tarball::SOURCE_LIMITS)
     }
 
-    fn download_tarball_with_package(
+    fn download(
         &self,
         url: &str,
         package: Option<(&str, &str)>,
+        limits: crate::tarball::Limits,
     ) -> Result<Vec<u8>, ApiError> {
         let do_download = |download_url: &str| -> Result<Vec<u8>, ApiError> {
             use std::io::Read as _;
@@ -949,10 +946,10 @@ impl RegistryClient {
                 return Err(self.parse_error_response(resp));
             }
             let mut data = Vec::new();
-            resp.take(crate::tarball::MAX_TARBALL_SIZE as u64 + 1)
+            resp.take(limits.packed as u64 + 1)
                 .read_to_end(&mut data)
                 .map_err(|e| ApiError::Http(e.to_string()))?;
-            if data.len() > crate::tarball::MAX_TARBALL_SIZE {
+            if data.len() > limits.packed {
                 return Err(ApiError::Parse(
                     "archive exceeds compressed size limit".to_string(),
                 ));

@@ -187,7 +187,8 @@ strings and vectors differently in memory.
 Published Rust `staticlib` packages may provide native prebuilts beside their
 source archives. `hew pkg native build` packs the static library Cargo reports
 and names that file in the archive's descriptor; a crate that builds no
-`staticlib` has no prebuilt. `hew pkg install` selects the host artifact and
+`staticlib` has no prebuilt. A prebuilt may have 32 MiB, and 256 MiB unpacked;
+a source archive 10 MiB and 64 MiB. `hew pkg install` selects the host artifact and
 `hew build` selects the requested native target. Compatibility requires the exact compiler
 build version and runtime rustc release/host stamp. The Rust compiler host stamp
 is independent of the selected native target, including for cross-built SDKs.

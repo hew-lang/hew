@@ -967,7 +967,7 @@ fn verify_native_record(
     trust::verify_native(api_client, &subject, &native, record).map_err(fail)?;
     let mut delays = READBACK_DOWNLOAD_BACKOFF.iter();
     let served = loop {
-        match api_client.download_tarball(&record.dl) {
+        match api_client.download_native_archive(&record.dl) {
             Ok(bytes) => break bytes,
             Err(error) => match (&error, delays.next()) {
                 (ApiError::Server { status: 404, .. }, Some(delay)) => sleep(*delay),

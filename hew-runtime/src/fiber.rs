@@ -23,7 +23,9 @@
 mod imp;
 
 #[cfg(hew_stack_switch)]
-pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};
+pub(crate) use imp::{
+    can_park, can_yield, is_stack_base, park, run_turn, run_waiting_turn, ParkedTurn, Turn,
+};
 
 #[cfg(not(hew_stack_switch))]
 mod imp {
@@ -74,7 +76,17 @@ mod imp {
     pub(crate) fn park() -> bool {
         false
     }
+
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "only a Unix turn walks its stack")
+    )]
+    pub(crate) fn is_stack_base(_pc: usize) -> bool {
+        false
+    }
 }
 
 #[cfg(not(hew_stack_switch))]
-pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};
+pub(crate) use imp::{
+    can_park, can_yield, is_stack_base, park, run_turn, run_waiting_turn, ParkedTurn, Turn,
+};

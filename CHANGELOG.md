@@ -213,6 +213,10 @@
   close fails. It could report a clean stop.
 - `hew observe` shows for how long a cluster link has been quiet. Its `ACTIVE`
   column showed when the link was last active, counted from the program's start.
+- A task no longer gives way to another while a C function that called back
+  into Hew is still running, whatever the C function was built with. If its
+  code had no unwind tables, as in a Rust library with `panic = "abort"` on
+  macOS, another task could run in the middle of the C function.
 
 ### Removed
 

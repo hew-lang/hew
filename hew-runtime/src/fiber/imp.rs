@@ -307,6 +307,18 @@ extern "C" {
 /// A run's body, returning the stack pointer its last switch goes to.
 type Entry = unsafe extern "C" fn(*mut u8) -> *mut u8;
 
+/// Whether `pc`, the last one a walk of a pooled stack found, is where the
+/// run's entry returns: the walk then saw every frame. One that ends earlier
+/// met a frame whose code has no unwind tables.
+pub(crate) fn is_stack_base(pc: usize) -> bool {
+    /// The length of the trampoline up to and including its call.
+    #[cfg(target_arch = "x86_64")]
+    const CALL_END: usize = 6;
+    #[cfg(target_arch = "aarch64")]
+    const CALL_END: usize = 8;
+    pc == hew_fiber_trampoline as *const () as usize + CALL_END
+}
+
 /// Lay out a fresh stack so that switching to the returned pointer calls
 /// `entry(arg)` from the trampoline, which then switches to the stack
 /// pointer `entry` returns.

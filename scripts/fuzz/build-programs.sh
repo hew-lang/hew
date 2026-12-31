@@ -9,7 +9,7 @@
 #
 # CRATE is a crate with a cargo-fuzz folder, `hew-oracle` for the compiler and
 # its library, or `hew-native`, which needs `hew-oracle` in the same OUT.
-# LLVM's clang must come first on PATH.
+# LLVM's clang and lld must come first on PATH.
 set -euo pipefail
 
 if (($# < 2)); then
@@ -25,9 +25,11 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 target="$(rustc -vV | sed -n 's/^host: //p')"
 cd "$root"
 
+RUSTFLAGS="-Clink-arg=-Wl,--compress-debug-sections=zlib"
+# hew-cli's programs outgrow the reach of an arm64 call, which GNU ld refuses.
+RUSTFLAGS+=" -Clink-arg=-fuse-ld=lld"
 # The service names a crash after the file and line that failed, so these paths
 # must stay as they are: a new prefix would report every known crash again.
-RUSTFLAGS="-Clink-arg=-Wl,--compress-debug-sections=zlib"
 RUSTFLAGS+=" --remap-path-prefix=$root=/var/lib/hew-fuzz/src"
 RUSTFLAGS+=" --remap-path-prefix=$cargo_home=/var/lib/hew-fuzz/.cargo"
 export RUSTFLAGS
@@ -41,11 +43,12 @@ build_cargo_fuzz() {
     names="$(cd "$crate" && cargo fuzz list --fuzz-dir "$root/$crate/fuzz")"
     for name in $names; do
         cp "target/fuzz-programs/$target/release/$name" "$dir/"
-        # One empty input shows that the program loads and runs.
-        (cd "$scratch" && "$dir/$name" -runs=1 >"$name.log" 2>&1) || {
+        # One empty input shows that the program runs and has its coverage.
+        if ! (cd "$scratch" && "$dir/$name" -runs=1 >"$name.log" 2>&1) ||
+            ! grep -H --label="$name" 'inline 8-bit counters' <"$scratch/$name.log"; then
             cat "$scratch/$name.log" >&2
             return 1
-        }
+        fi
     done
 }
 

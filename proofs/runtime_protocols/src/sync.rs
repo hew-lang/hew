@@ -4,7 +4,6 @@
     feature = "loom",
     feature = "executor_loom",
     feature = "channel_loom",
-    feature = "fault_loom",
     feature = "reactor_loom",
     feature = "periodic_loom",
     feature = "worker_wake_loom"
@@ -14,7 +13,6 @@ pub use loom::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU64,
     feature = "loom",
     feature = "executor_loom",
     feature = "channel_loom",
-    feature = "fault_loom",
     feature = "reactor_loom",
     feature = "periodic_loom",
     feature = "worker_wake_loom"
@@ -24,7 +22,6 @@ pub use loom::sync::{Condvar, Mutex, MutexGuard};
     feature = "loom",
     feature = "executor_loom",
     feature = "channel_loom",
-    feature = "fault_loom",
     feature = "reactor_loom",
     feature = "periodic_loom",
     feature = "worker_wake_loom"
@@ -34,7 +31,6 @@ pub use std::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicPtr, AtomicU64, 
     feature = "loom",
     feature = "executor_loom",
     feature = "channel_loom",
-    feature = "fault_loom",
     feature = "reactor_loom",
     feature = "periodic_loom",
     feature = "worker_wake_loom"

@@ -79,24 +79,20 @@ impl Display for CacheError {
     }
 }
 
-type Entry<V> {
-    value: V;
-    inserted: instant;
-}
-
-type Links<K> {
-    older: Option<K>;
-    newer: Option<K>;
-}
-
 /// An owning value cache. Eviction and invalidation release retained values
 /// automatically; no close operation is needed.
 pub type Cache<K: Hash + Eq, V> {
-    private entries: HashMap<K, Entry<V>>;
-    // Eviction order. Reads can update links without copying cached values.
-    private links: HashMap<K, Links<K>>;
-    private first: Option<K>;
-    private last: Option<K>;
+    private entries: HashMap<K, i64>;
+    // Parallel slot storage for an index-linked eviction list. Free slots hold
+    // `.None` in `keys` and `values` so removed values are never kept alive.
+    private keys: Vec<Option<K>>;
+    private values: Vec<Option<V>>;
+    private inserted: Vec<instant>;
+    private older: Vec<i64>;
+    private newer: Vec<i64>;
+    private free: Vec<i64>;
+    private first: i64;
+    private last: i64;
     private capacity: Option<i64>;
     private ttl: Option<duration>;
     private eviction: Eviction;
@@ -109,9 +105,14 @@ pub fn new<K: Hash + Eq + Clone, V: Clone>(capacity: Option<i64> = .None, ttl: O
     validate_limits(capacity, ttl)?;
     Cache {
         entries: HashMap.new(),
-        links: HashMap.new(),
-        first: .None,
-        last: .None,
+        keys: Vec.new(),
+        values: Vec.new(),
+        inserted: Vec.new(),
+        older: Vec.new(),
+        newer: Vec.new(),
+        free: Vec.new(),
+        first: -1,
+        last: -1,
         capacity: capacity,
         ttl: ttl,
         eviction: eviction,
@@ -178,10 +179,10 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
 
     /// Return an independent value and record an LRU hit. An expired entry is removed.
     pub fn get(var self, key: K, now: instant = instant.now()) -> Option<V> {
-        match self.live_entry(key, now) {
-            .Some(entry) => {
-                self.record_access(key);
-                .Some(entry.value)
+        match self.live_slot(key, now) {
+            .Some(idx) => {
+                self.record_access(idx);
+                self.values[idx]
             }
             .None => .None,
         }
@@ -190,12 +191,12 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
     /// Restart the TTL of a live entry and mark it as recently used under LRU.
     /// Return false for an absent or expired key.
     pub fn touch(var self, key: K, now: instant = instant.now()) -> bool {
-        match self.live_entry(key, now) {
-            .Some(entry) => {
-                if self.ttl.is_some() && now > entry.inserted {
-                    self.entries[key].inserted = now;
+        match self.live_slot(key, now) {
+            .Some(idx) => {
+                if self.ttl.is_some() && now > self.inserted[idx] {
+                    self.inserted[idx] = now;
                 }
-                self.record_access(key);
+                self.record_access(idx);
                 true
             }
             .None => false,
@@ -209,20 +210,53 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         if self.capacity == .Some(0) || self.ttl == .Some(0ns) {
             return;
         }
-        if self.entries.contains_key(key) {
-            self.invalidate(key);
+        if let .Some(idx) = self.entries.get(key) {
+            self.values[idx] = .Some(value);
+            self.keys[idx] = .Some(key);
+            self.inserted[idx] = now;
+            self.move_to_back(idx);
+            if self.ttl.is_some() {
+                if self.entries.len() == 1 {
+                    self.oldest = .Some(now);
+                } else {
+                    self.oldest = .Some(earliest(self.oldest, now));
+                }
+            }
+            return;
         }
-        match self.capacity {
-            .Some(limit) => if self.entries.len() >= limit {
+        // Clone and map the new key before evicting or mutating slot storage so
+        // a faulting `Clone`, `Hash`, or `Eq` leaves existing entries intact.
+        let stored_key = key.clone();
+        let reused = self.free.len() > 0;
+        let idx = if reused { self.free[self.free.len() - 1] } else { self.values.len() };
+        self.entries.insert(key, idx);
+        if reused {
+            let _ = self.free.pop();
+            self.keys[idx] = .Some(stored_key);
+            self.values[idx] = .Some(value);
+            self.inserted[idx] = now;
+            self.older[idx] = -1;
+            self.newer[idx] = -1;
+        } else {
+            self.keys.push(.Some(stored_key));
+            self.values.push(.Some(value));
+            self.inserted.push(now);
+            self.older.push(-1);
+            self.newer.push(-1);
+        }
+        self.link_back(idx);
+        if let .Some(limit) = self.capacity {
+            if self.entries.len() > limit {
                 self.evict_first();
             }
-            .None => {}
         }
         if self.ttl.is_some() {
-            self.oldest = .Some(earliest(self.oldest, now));
+            if self.entries.len() == 1 {
+                self.oldest = .Some(now);
+            } else {
+                self.oldest = .Some(earliest(self.oldest, now));
+            }
         }
-        self.append(key);
-        self.entries.insert(key, Entry { value: value, inserted: now });
     }
 
     /// Return a hit or run the explicit loader once. Failed loads retain no
@@ -240,15 +274,13 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
 
     /// Remove a key regardless of its age. Return whether it was retained.
     pub fn invalidate(var self, key: K) -> bool {
-        if self.entries.remove(key).is_none() {
-            return false;
+        match self.entries.remove(key) {
+            .Some(idx) => {
+                self.release_slot(idx);
+                true
+            }
+            .None => false,
         }
-        let links = self.links.remove(key).expect("retained key has eviction links");
-        self.detach(links);
-        if self.entries.is_empty() {
-            self.oldest = .None;
-        }
-        true
     }
 
     /// Reclaim all entries whose TTL has elapsed. Return the number removed.
@@ -266,17 +298,18 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
             }
         }
         var oldest_retained: Option<instant> = .None;
-        var next = self.first;
+        var idx = self.first;
         var removed: i64 = 0;
-        while let .Some(key) = next {
-            next = self.links[key].newer;
-            let inserted = self.entries[key].inserted;
+        while idx >= 0 {
+            let next = self.newer[idx];
+            let inserted = self.inserted[idx];
             if expired(inserted, lifetime, now) {
-                self.invalidate(key);
+                self.evict_slot(idx);
                 removed += 1;
             } else {
                 oldest_retained = .Some(earliest(oldest_retained, inserted));
             }
+            idx = next;
         }
         self.oldest = oldest_retained;
         removed
@@ -291,61 +324,96 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
     /// Release every retained key and value, preserving the configured limits.
     pub fn clear(var self) {
         self.entries.clear();
-        self.links.clear();
-        self.first = .None;
-        self.last = .None;
+        self.keys.clear();
+        self.values.clear();
+        self.inserted.clear();
+        self.older.clear();
+        self.newer.clear();
+        self.free.clear();
+        self.first = -1;
+        self.last = -1;
         self.oldest = .None;
     }
 
-    fn live_entry(var self, key: K, now: instant) -> Option<Entry<V>> {
+    fn live_slot(var self, key: K, now: instant) -> Option<i64> {
         match self.entries.get(key) {
-            .Some(entry) => {
+            .Some(idx) => {
                 if let .Some(lifetime) = self.ttl {
-                    if expired(entry.inserted, lifetime, now) {
-                        self.invalidate(key);
+                    if expired(self.inserted[idx], lifetime, now) {
+                        let _ = self.entries.remove(key);
+                        self.release_slot(idx);
                         return .None;
                     }
                 }
-                .Some(entry)
+                .Some(idx)
             }
             .None => .None,
         }
     }
 
+    fn release_slot(var self, idx: i64) {
+        self.detach(idx);
+        self.values[idx] = .None;
+        self.keys[idx] = .None;
+        self.free.push(idx);
+        if self.entries.is_empty() {
+            self.oldest = .None;
+        }
+    }
+
+    fn evict_slot(var self, idx: i64) {
+        let key = self.keys[idx].expect("live cache slot has key");
+        let _ = self.entries.remove(key);
+        self.release_slot(idx);
+    }
+
     fn evict_first(var self) {
-        self.invalidate(self.first.expect("cache has an eviction candidate"));
+        let idx = self.first;
+        if idx < 0 {
+            panic("cache has an eviction candidate");
+        }
+        self.evict_slot(idx);
     }
 
-    fn detach(var self, links: Links<K>) {
-        if let .Some(key) = links.older {
-            self.links[key].newer = links.newer;
+    fn detach(var self, idx: i64) {
+        let prev = self.older[idx];
+        let next = self.newer[idx];
+        if prev >= 0 {
+            self.newer[prev] = next;
         } else {
-            self.first = links.newer;
+            self.first = next;
         }
-        if let .Some(key) = links.newer {
-            self.links[key].older = links.older;
+        if next >= 0 {
+            self.older[next] = prev;
         } else {
-            self.last = links.older;
+            self.last = prev;
+        }
+        self.older[idx] = -1;
+        self.newer[idx] = -1;
+    }
+
+    fn link_back(var self, idx: i64) {
+        let prev = self.last;
+        self.older[idx] = prev;
+        self.newer[idx] = -1;
+        if prev >= 0 {
+            self.newer[prev] = idx;
+        } else {
+            self.first = idx;
+        }
+        self.last = idx;
+    }
+
+    fn move_to_back(var self, idx: i64) {
+        if self.last != idx {
+            self.detach(idx);
+            self.link_back(idx);
         }
     }
 
-    fn append(var self, key: K) {
-        let last = self.last;
-        if let .Some(previous) = last {
-            self.links[previous].newer = .Some(key);
-        } else {
-            self.first = .Some(key);
-        }
-        self.links.insert(key, Links { older: last, newer: .None });
-        self.last = .Some(key);
-    }
-
-    fn record_access(var self, key: K) {
+    fn record_access(var self, idx: i64) {
         if let .Lru = self.eviction {
-            if self.last != .Some(key) {
-                self.detach(self.links[key]);
-                self.append(key);
-            }
+            self.move_to_back(idx);
         }
     }
 }

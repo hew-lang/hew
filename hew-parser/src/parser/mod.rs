@@ -1359,13 +1359,13 @@ pub use attributes::{
 
 #[cfg(test)]
 mod diagnostic_kind_totality_tests {
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet as HashSet;
 
     use super::ParseDiagnosticKind;
 
     #[test]
     fn every_parse_diagnostic_kind_has_unique_code_and_summary() {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for kind in ParseDiagnosticKind::all_sample_variants() {
             let code = kind.as_kind_str();
             assert!(!code.is_empty(), "empty code for {kind:?}");

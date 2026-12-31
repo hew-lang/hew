@@ -154,7 +154,8 @@ use hew_runtime::vec::HewTypeOwnershipKind;
 use hew_types::runtime_call::{
     FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth, MathIntrinsic,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use hew_types::{

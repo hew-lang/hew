@@ -585,7 +585,7 @@ impl Checker {
             return;
         }
         let bounds = signature.bounds.clone();
-        let mut substitution: HashMap<crate::ParamHead, Ty> = HashMap::new();
+        let mut substitution: HashMap<crate::ParamHead, Ty> = HashMap::default();
         if sig_type_params.len() == sig_type_args.len() {
             for (param, arg) in sig_type_params.iter().zip(sig_type_args) {
                 substitution.insert(*param, self.subst.resolve(arg));
@@ -702,7 +702,7 @@ impl Checker {
         };
         self.note_trait_import_use(Some(declaring), None);
         let mut substitution =
-            HashMap::from([(crate::ParamHead::receiver(declaring), receiver.clone())]);
+            HashMap::from_iter([(crate::ParamHead::receiver(declaring), receiver.clone())]);
         if let Some(info) = self.trait_info(declaring) {
             substitution.extend(info.type_params.iter().copied().zip(applied.args));
         }
@@ -797,7 +797,7 @@ impl Checker {
             self.record_generic_instantiation_site(
                 self.current_callable_declaration(),
                 body,
-                HashMap::new(),
+                HashMap::default(),
                 span,
             );
         }
@@ -929,7 +929,7 @@ impl Checker {
         sites: Vec<GenericFnInstantiationSite>,
     ) -> (Vec<(Dispatch, PendingInstantiation)>, GenericEdges) {
         let mut roots = Vec::new();
-        let mut edges = GenericEdges::new();
+        let mut edges = GenericEdges::default();
         for site in sites {
             let substitution: HashMap<crate::ParamHead, Ty> = site
                 .substitution
@@ -1830,7 +1830,7 @@ impl Checker {
         }
         let mut work = vec![Visit::Enter(root.clone())];
         // The path from the root to the instance being visited.
-        let mut active = HashSet::new();
+        let mut active = HashSet::default();
         while let Some(visit) = work.pop() {
             let instance = match visit {
                 Visit::Enter(instance) => instance,
@@ -1939,7 +1939,7 @@ impl Checker {
         roots: &[(Dispatch, PendingInstantiation)],
     ) -> (GenericEdges, HashSet<crate::DefId>) {
         // A trait dispatch can reach any method that could fill its slot.
-        let mut fillers: HashMap<&str, Vec<crate::DefId>> = HashMap::new();
+        let mut fillers: HashMap<&str, Vec<crate::DefId>> = HashMap::default();
         for (declaration, signature) in &self.fn_sigs {
             if let Some(implementation) = &signature.impl_method {
                 fillers
@@ -1948,8 +1948,8 @@ impl Checker {
                     .push(*declaration);
             }
         }
-        let mut callers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
-        let mut dispatchers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
+        let mut callers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::default();
+        let mut dispatchers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::default();
         for (caller, calls) in edges {
             for call in calls.iter().filter(|call| !call.counted) {
                 match call.dispatch {
@@ -1961,7 +1961,7 @@ impl Checker {
                 .push(*caller);
             }
         }
-        let mut reaching: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
+        let mut reaching: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::default();
         let slots: HashSet<_> = roots
             .iter()
             .filter(|(dispatch, _)| *dispatch == Dispatch::Trait)
@@ -1978,7 +1978,7 @@ impl Checker {
             }
         }
         let mut demanded: HashSet<_> = requirements.keys().filter_map(|owner| *owner).collect();
-        let mut demanded_slots = HashSet::new();
+        let mut demanded_slots = HashSet::default();
         let mut pending_owners: Vec<_> = demanded.iter().copied().collect();
         while let Some(owner) = pending_owners.pop() {
             let mut reached: Vec<_> = callers.get(&owner).into_iter().flatten().collect();
@@ -2088,7 +2088,7 @@ impl Checker {
         sites: Vec<GenericFnInstantiationSite>,
         settled: Option<&GenericRequirementMemo>,
     ) -> (GenericDemands, GenericEdges) {
-        let mut generic = settled.map_or_else(HashMap::new, |settled| settled.generic.clone());
+        let mut generic = settled.map_or_else(HashMap::default, |settled| settled.generic.clone());
         let (mut roots, edges) = self.generic_call_graph(sites, settled);
         let mut requirements = self.settle_generic_requirements(requirements);
         let mut service =
@@ -2159,7 +2159,7 @@ impl Checker {
 
     /// Each requirement at its settled type, under the body that settles it.
     fn settle_generic_requirements(&self, requirements: GenericDemands) -> GenericDemands {
-        let mut settled = GenericDemands::new();
+        let mut settled = GenericDemands::default();
         let mut requirements: Vec<_> = requirements.into_iter().collect();
         requirements.sort_by_key(|(owner, _)| *owner);
         for (owner, demands) in requirements {
@@ -2230,13 +2230,13 @@ impl Checker {
             self.unbounded_instantiations = UnboundedInstantiations::default();
             return;
         }
-        let empty = GenericDemands::new();
+        let empty = GenericDemands::default();
         let requirements = settled.map_or(&empty, |settled| &settled.generic);
         let service = TypeFactService::new(self.type_fact_context(), BTreeMap::new());
         let mut graph = InstanceGraph {
             edges: &edges,
             requirements,
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             nodes: Vec::new(),
         };
         let declarations: HashSet<_> = roots
@@ -2248,7 +2248,7 @@ impl Checker {
             .collect();
         self.unbounded_instantiations = UnboundedInstantiations {
             edges: if declarations.is_empty() {
-                GenericEdges::new()
+                GenericEdges::default()
             } else {
                 edges
             },
@@ -2292,7 +2292,7 @@ impl Checker {
         let mut graph = InstanceGraph {
             edges,
             requirements,
-            ids: HashMap::new(),
+            ids: HashMap::default(),
             nodes: Vec::new(),
         };
         roots.retain(|(dispatch, root)| {
@@ -2343,7 +2343,7 @@ impl Checker {
             }
             Ok(None) | Err(SelectionFailure::Unsettled(_)) => return None,
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         // Each reached instance and the one that called it.
         let mut reached: Vec<(usize, Option<usize>)> = Vec::new();
         let mut work = vec![(start, None)];
@@ -2509,11 +2509,11 @@ impl Checker {
         service: &mut TypeFactService,
         new_errors: &mut Vec<TypeError>,
     ) {
-        let mut relevant = HashMap::new();
+        let mut relevant = HashMap::default();
         // A call refuses each type once for a copy and once for a rendering,
         // however many places in the callee demand it.
-        let mut refused: HashSet<(bool, Span, Option<String>, Ty)> = HashSet::new();
-        let mut visited: HashSet<(GenericInstantiation, Span, Option<String>)> = HashSet::new();
+        let mut refused: HashSet<(bool, Span, Option<String>, Ty)> = HashSet::default();
+        let mut visited: HashSet<(GenericInstantiation, Span, Option<String>)> = HashSet::default();
         for root in roots {
             // The calls of an inherited default answer for its body.
             if root.inherited {

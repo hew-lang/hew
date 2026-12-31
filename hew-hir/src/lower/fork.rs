@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{BinaryOp, Expr, Span, Spanned};
 use hew_types::{CallTarget, MethodCallReceiverKind, MethodCallRewrite, ResolvedTy, SpanKey};
@@ -120,7 +120,7 @@ impl LowerCtx<'_> {
         let key = self.mk_key(&source.1);
         let mut inputs = ForkCallInputs {
             root: key.clone(),
-            values: HashMap::new(),
+            values: HashMap::default(),
         };
         let mut captures = Vec::new();
         let mut late_receiver = None;

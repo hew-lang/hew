@@ -406,8 +406,11 @@ fn a_call_of_an_actor_method_resolves_its_callee_token_to_the_method() {
             crate::check::scope::Resolution::Def(id) => output.defs.path(*id),
             other => panic!("callee resolves to a declaration, found {other:?}"),
         })
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(callee, std::collections::HashSet::from(["Counter::helper"]));
+        .collect::<rustc_hash::FxHashSet<_>>();
+    assert_eq!(
+        callee,
+        rustc_hash::FxHashSet::from_iter(["Counter::helper"])
+    );
 }
 
 #[test]

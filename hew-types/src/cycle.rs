@@ -5,7 +5,8 @@
 //! components (cycles). Actors in cycles are returned as "cycle-capable"
 //! so the runtime can selectively enable cycle scanning for them.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::VecDeque;
 
 use crate::check::{TypeDef, TypeDefKind, TypeDefView, VariantDef};
 use crate::ty::Ty;
@@ -22,7 +23,7 @@ pub fn detect_actor_ref_cycles(types: TypeDefView<'_>) -> (HashSet<String>, Vec<
         .filter_map(|(&id, definition)| (definition.kind == TypeDefKind::Actor).then_some(id))
         .collect();
     if actors.is_empty() {
-        return (HashSet::new(), Vec::new());
+        return (HashSet::default(), Vec::new());
     }
     let mut summaries = actor_reference_summaries(types);
     let adj: HashMap<_, _> = actors
@@ -35,7 +36,7 @@ pub fn detect_actor_ref_cycles(types: TypeDefView<'_>) -> (HashSet<String>, Vec<
     actors.sort_by_cached_key(|id| path(*id));
     let sccs = tarjan_scc(&actors, &adj);
 
-    let mut cycle_capable = HashSet::new();
+    let mut cycle_capable = HashSet::default();
     let mut cycles = Vec::new();
 
     for scc in &sccs {
@@ -104,7 +105,7 @@ fn summarize_strong_rc(
     summaries: &HashMap<NominalId, StrongRcSummary>,
 ) -> (StrongRcSummary, HashSet<NominalId>) {
     let mut summary = StrongRcSummary::default();
-    let mut dependencies = HashSet::new();
+    let mut dependencies = HashSet::default();
     let mut pending: Vec<_> = stored_members(td)
         .into_iter()
         .map(|ty| (ty, false))
@@ -151,7 +152,7 @@ fn strong_rc_summaries(types: TypeDefView<'_>) -> HashMap<NominalId, StrongRcSum
         .keys()
         .map(|id| (*id, StrongRcSummary::default()))
         .collect();
-    let mut dependents: HashMap<NominalId, HashSet<NominalId>> = HashMap::new();
+    let mut dependents: HashMap<NominalId, HashSet<NominalId>> = HashMap::default();
     let mut pending: VecDeque<_> = types.type_defs.keys().copied().collect();
     let mut queued: HashSet<_> = pending.iter().copied().collect();
     while let Some(id) = pending.pop_front() {
@@ -200,8 +201,8 @@ pub fn detect_strong_rc_cycles(types: TypeDefView<'_>) -> Vec<Vec<String>> {
         .collect();
     nodes.sort_by_key(|id| types.defs.path(id.declaration()));
     let summaries = strong_rc_summaries(types);
-    let mut adj = HashMap::new();
-    let mut rc_adj = HashMap::new();
+    let mut adj = HashMap::default();
+    let mut rc_adj = HashMap::default();
     for &id in &nodes {
         let summary = &summaries[&id];
         adj.insert(id, summary.references.keys().copied().collect());
@@ -267,9 +268,9 @@ pub struct ValueTypeCycle {
 #[must_use]
 pub fn detect_recursive_value_type_cycles(types: TypeDefView<'_>) -> Vec<ValueTypeCycle> {
     let path = |id: NominalId| types.defs.path(id.declaration()).to_string();
-    let mut adj: HashMap<NominalId, HashSet<NominalId>> = HashMap::new();
-    let mut edges: HashMap<(NominalId, NominalId), ValueTypeCycleEdge> = HashMap::new();
-    let mut direct_edges: HashSet<(NominalId, NominalId)> = HashSet::new();
+    let mut adj: HashMap<NominalId, HashSet<NominalId>> = HashMap::default();
+    let mut edges: HashMap<(NominalId, NominalId), ValueTypeCycleEdge> = HashMap::default();
+    let mut direct_edges: HashSet<(NominalId, NominalId)> = HashSet::default();
 
     // Graph identity is the declaration; `TypeDef::name` is only the source
     // leaf, and same-leaf types from different modules stay distinct.
@@ -283,7 +284,7 @@ pub fn detect_recursive_value_type_cycles(types: TypeDefView<'_>) -> Vec<ValueTy
 
     for &id in &value_types {
         let td = &types.type_defs[&id];
-        let mut refs = HashSet::new();
+        let mut refs = HashSet::default();
         collect_value_type_edges_for_def(td, types, &mut refs, &mut edges, &mut direct_edges, id);
         adj.insert(id, refs);
     }
@@ -390,8 +391,8 @@ fn collect_value_type_edges_for_def(
                                 def_key,
                                 &member_desc,
                                 true,
-                                &mut HashSet::new(),
-                                &mut HashSet::new(),
+                                &mut HashSet::default(),
+                                &mut HashSet::default(),
                             );
                         }
                     }
@@ -410,8 +411,8 @@ fn collect_value_type_edges_for_def(
                                 def_key,
                                 &member_desc,
                                 true,
-                                &mut HashSet::new(),
-                                &mut HashSet::new(),
+                                &mut HashSet::default(),
+                                &mut HashSet::default(),
                             );
                         }
                     }
@@ -430,8 +431,8 @@ fn collect_value_type_edges_for_def(
                     def_key,
                     &member_desc,
                     true,
-                    &mut HashSet::new(),
-                    &mut HashSet::new(),
+                    &mut HashSet::default(),
+                    &mut HashSet::default(),
                 );
             }
         }
@@ -686,8 +687,8 @@ fn is_value_type_node(td: &TypeDef) -> bool {
 /// substituting generic arguments into them would repeat discovery and can
 /// create unbounded types.
 fn actor_reference_summaries(types: TypeDefView<'_>) -> HashMap<NominalId, HashSet<NominalId>> {
-    let mut summaries = HashMap::new();
-    let mut dependents: HashMap<NominalId, HashSet<NominalId>> = HashMap::new();
+    let mut summaries = HashMap::default();
+    let mut dependents: HashMap<NominalId, HashSet<NominalId>> = HashMap::default();
     let mut pending = VecDeque::new();
     for (&id, definition) in types.type_defs {
         if !matches!(
@@ -696,8 +697,8 @@ fn actor_reference_summaries(types: TypeDefView<'_>) -> HashMap<NominalId, HashS
         ) {
             continue;
         }
-        let mut actors = HashSet::new();
-        let mut dependencies = HashSet::new();
+        let mut actors = HashSet::default();
+        let mut dependencies = HashSet::default();
         for member in stored_members(definition) {
             collect_actor_reference_edges(member, types, &mut actors, &mut dependencies);
         }
@@ -825,9 +826,9 @@ pub(crate) fn tarjan_scc<K: Copy + Eq + std::hash::Hash>(
     let mut state = State {
         index_counter: 0,
         stack: Vec::new(),
-        on_stack: HashSet::new(),
-        index: HashMap::new(),
-        lowlink: HashMap::new(),
+        on_stack: HashSet::default(),
+        index: HashMap::default(),
+        lowlink: HashMap::default(),
         result: Vec::new(),
     };
 
@@ -870,15 +871,15 @@ mod tests {
         let mut definitions = crate::LayeredMap::from([
             make_struct(
                 "T0",
-                HashMap::from([("peer".to_string(), actor_handle("B"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("B"))]),
             ),
             make_actor(
                 "A",
-                HashMap::from([("value".to_string(), named_type("T28"))]),
+                HashMap::from_iter([("value".to_string(), named_type("T28"))]),
             ),
             make_actor(
                 "B",
-                HashMap::from([("peer".to_string(), actor_handle("A"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("A"))]),
             ),
         ]);
         for level in 1..=28 {
@@ -888,7 +889,7 @@ mod tests {
             );
             let (id, definition) = make_struct(
                 &format!("T{level}"),
-                HashMap::from([
+                HashMap::from_iter([
                     ("left".to_string(), child.clone()),
                     ("right".to_string(), child),
                 ]),
@@ -896,7 +897,10 @@ mod tests {
             definitions.insert(id, definition);
         }
         let (capable, cycles) = actor_cycles(&definitions);
-        assert_eq!(capable, HashSet::from(["A".to_string(), "B".to_string()]));
+        assert_eq!(
+            capable,
+            HashSet::from_iter(["A".to_string(), "B".to_string()])
+        );
         assert_eq!(cycles.len(), 1);
     }
 
@@ -907,7 +911,7 @@ mod tests {
             make_record(
                 "Grow",
                 vec![parameter],
-                HashMap::from([
+                HashMap::from_iter([
                     (
                         "next".to_string(),
                         Ty::builtin_named(
@@ -926,18 +930,21 @@ mod tests {
             ),
             make_actor(
                 "A",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "value".to_string(),
                     Ty::named_for_test("Grow", vec![Ty::I64]),
                 )]),
             ),
             make_actor(
                 "B",
-                HashMap::from([("peer".to_string(), actor_handle("A"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("A"))]),
             ),
         ]);
         let (capable, cycles) = actor_cycles(&definitions);
-        assert_eq!(capable, HashSet::from(["A".to_string(), "B".to_string()]));
+        assert_eq!(
+            capable,
+            HashSet::from_iter(["A".to_string(), "B".to_string()])
+        );
         assert_eq!(cycles.len(), 1);
     }
 
@@ -945,10 +952,10 @@ mod tests {
     fn actor_reference_summaries_scan_nested_phantom_arguments() {
         let parameter = crate::ParamHead::for_test("T");
         let definitions = crate::LayeredMap::from([
-            make_record("Phantom", vec![parameter], HashMap::new()),
+            make_record("Phantom", vec![parameter], HashMap::default()),
             make_actor(
                 "A",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "value".to_string(),
                     Ty::named_for_test(
                         "Phantom",
@@ -964,15 +971,18 @@ mod tests {
             ),
             make_actor(
                 "B",
-                HashMap::from([("peer".to_string(), actor_handle("A"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("A"))]),
             ),
             make_actor(
                 "C",
-                HashMap::from([("peer".to_string(), actor_handle("A"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("A"))]),
             ),
         ]);
         let (capable, cycles) = actor_cycles(&definitions);
-        assert_eq!(capable, HashSet::from(["A".to_string(), "B".to_string()]));
+        assert_eq!(
+            capable,
+            HashSet::from_iter(["A".to_string(), "B".to_string()])
+        );
         assert_eq!(cycles.len(), 1);
     }
 
@@ -982,7 +992,7 @@ mod tests {
         let payload_parameter = crate::ParamHead::for_test("P");
         let mut payload = make_enum(
             "Payload",
-            HashMap::from([
+            HashMap::from_iter([
                 (
                     "Tuple".to_string(),
                     VariantDef::Tuple(vec![Ty::named_for_test(
@@ -1001,7 +1011,7 @@ mod tests {
             make_record(
                 "Wrapper",
                 vec![parameter],
-                HashMap::from([
+                HashMap::from_iter([
                     ("value".to_string(), Ty::param(parameter)),
                     ("peer".to_string(), actor_handle("B")),
                 ]),
@@ -1009,24 +1019,24 @@ mod tests {
             payload,
             make_actor(
                 "A",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "payload".to_string(),
                     Ty::named_for_test("Payload", vec![Ty::I64]),
                 )]),
             ),
             make_actor(
                 "B",
-                HashMap::from([("peer".to_string(), actor_handle("A"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("A"))]),
             ),
             make_actor(
                 "C",
-                HashMap::from([("peer".to_string(), actor_handle("A"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("A"))]),
             ),
         ]);
         let (capable, cycles) = actor_cycles(&definitions);
         assert_eq!(
             capable,
-            HashSet::from(["A".to_string(), "B".to_string(), "C".to_string()])
+            HashSet::from_iter(["A".to_string(), "B".to_string(), "C".to_string()])
         );
         assert_eq!(cycles.len(), 1);
     }
@@ -1034,13 +1044,13 @@ mod tests {
     #[test]
     fn actor_reference_summaries_stop_at_handles_and_borrowed_values() {
         let parameter = crate::ParamHead::for_test("T");
-        let mut actor_b = make_actor("B", HashMap::new());
+        let mut actor_b = make_actor("B", HashMap::default());
         actor_b.1.type_params.push(parameter);
         let definitions = crate::LayeredMap::from([
             actor_b,
             make_actor(
                 "A",
-                HashMap::from([
+                HashMap::from_iter([
                     (
                         "handle".to_string(),
                         Ty::actor_for_test("B", vec![actor_handle("C")]),
@@ -1070,7 +1080,7 @@ mod tests {
             ),
             make_actor(
                 "C",
-                HashMap::from([("peer".to_string(), actor_handle("A"))]),
+                HashMap::from_iter([("peer".to_string(), actor_handle("A"))]),
             ),
         ]);
         let (capable, cycles) = actor_cycles(&definitions);
@@ -1091,7 +1101,7 @@ mod tests {
     fn strong_rc_shared_member_graph_retains_completed_reachability() {
         let mut definitions = crate::LayeredMap::from([make_struct(
             "T0",
-            HashMap::from([("value".to_string(), Ty::I64)]),
+            HashMap::from_iter([("value".to_string(), Ty::I64)]),
         )]);
         for level in 1..=28 {
             let child = Ty::builtin_named(
@@ -1100,7 +1110,7 @@ mod tests {
             );
             let (id, definition) = make_struct(
                 &format!("T{level}"),
-                HashMap::from([
+                HashMap::from_iter([
                     ("left".to_string(), child.clone()),
                     ("right".to_string(), child),
                 ]),
@@ -1152,14 +1162,14 @@ mod tests {
     fn strong_rc_cycle_preserves_storage_strength_and_breaks() {
         let a = make_struct(
             "A",
-            HashMap::from([(
+            HashMap::from_iter([(
                 "next".to_string(),
                 Ty::builtin_named(crate::BuiltinType::Rc, vec![named_type("B")]),
             )]),
         );
         let b = make_struct(
             "B",
-            HashMap::from([(
+            HashMap::from_iter([(
                 "next".to_string(),
                 Ty::builtin_named(crate::BuiltinType::Vec, vec![named_type("A")]),
             )]),
@@ -1175,17 +1185,17 @@ mod tests {
                 pointee: Box::new(named_type("A")),
             },
         ] {
-            let b = make_struct("B", HashMap::from([("next".to_string(), backedge)]));
+            let b = make_struct("B", HashMap::from_iter([("next".to_string(), backedge)]));
             assert!(strong_cycles(&crate::LayeredMap::from([a.clone(), b])).is_empty());
         }
         let definitions = crate::LayeredMap::from([
             make_struct(
                 "A",
-                HashMap::from([("next".to_string(), actor_handle("B"))]),
+                HashMap::from_iter([("next".to_string(), actor_handle("B"))]),
             ),
             make_actor(
                 "B",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "next".to_string(),
                     Ty::builtin_named(crate::BuiltinType::Rc, vec![named_type("A")]),
                 )]),
@@ -1212,11 +1222,11 @@ mod tests {
                 make_record(
                     "Wrapper",
                     vec![parameter],
-                    HashMap::from([("value".to_string(), field)]),
+                    HashMap::from_iter([("value".to_string(), field)]),
                 ),
                 make_struct(
                     "Owner",
-                    HashMap::from([(
+                    HashMap::from_iter([(
                         "wrapped".to_string(),
                         Ty::named_for_test("Wrapper", vec![named_type("Owner")]),
                     )]),
@@ -1235,11 +1245,11 @@ mod tests {
             make_record(
                 "Wrapper",
                 vec![parameter],
-                HashMap::from([("value".to_string(), Ty::param(parameter))]),
+                HashMap::from_iter([("value".to_string(), Ty::param(parameter))]),
             ),
             make_struct(
                 "Owner",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "wrapped".to_string(),
                     Ty::Tuple(vec![
                         Ty::named_for_test(
@@ -1270,7 +1280,7 @@ mod tests {
             make_record(
                 "Grow",
                 vec![parameter],
-                HashMap::from([
+                HashMap::from_iter([
                     (
                         "value".to_string(),
                         Ty::builtin_named(crate::BuiltinType::Rc, vec![Ty::param(parameter)]),
@@ -1292,7 +1302,7 @@ mod tests {
             ),
             make_struct(
                 "Owner",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "grow".to_string(),
                     Ty::named_for_test("Grow", vec![named_type("Owner")]),
                 )]),
@@ -1310,9 +1320,9 @@ mod tests {
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
                 fields,
-                variants: HashMap::new(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -1329,9 +1339,9 @@ mod tests {
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
                 fields,
-                variants: HashMap::new(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -1355,10 +1365,10 @@ mod tests {
                 name: name.to_string(),
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::new(),
+                fields: HashMap::default(),
                 variants,
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -1379,9 +1389,9 @@ mod tests {
                 type_params,
                 bounds: crate::check::ParamBounds::default(),
                 fields,
-                variants: HashMap::new(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -1401,9 +1411,15 @@ mod tests {
     fn no_cycles_linear() {
         // A -> B -> C (no cycle)
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
-            make_actor("A", HashMap::from([("b".to_string(), actor_handle("B"))])),
-            make_actor("B", HashMap::from([("c".to_string(), actor_handle("C"))])),
-            make_actor("C", HashMap::from([("x".to_string(), Ty::I32)])),
+            make_actor(
+                "A",
+                HashMap::from_iter([("b".to_string(), actor_handle("B"))]),
+            ),
+            make_actor(
+                "B",
+                HashMap::from_iter([("c".to_string(), actor_handle("C"))]),
+            ),
+            make_actor("C", HashMap::from_iter([("x".to_string(), Ty::I32)])),
         ]
         .into_iter()
         .collect();
@@ -1417,7 +1433,7 @@ mod tests {
     fn recursive_value_type_detects_self_recursive_enum() {
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [make_enum(
             "Tree",
-            HashMap::from([
+            HashMap::from_iter([
                 ("Leaf".to_string(), VariantDef::Unit),
                 (
                     "Node".to_string(),
@@ -1440,11 +1456,11 @@ mod tests {
     fn qualified_table_keys_need_not_match_source_local_type_names() {
         let (_, crash_kind) = make_enum(
             "CrashKind",
-            HashMap::from([("Crashed".to_string(), VariantDef::Unit)]),
+            HashMap::from_iter([("Crashed".to_string(), VariantDef::Unit)]),
         );
         let (_, down_reason) = make_enum(
             "DownReason",
-            HashMap::from([(
+            HashMap::from_iter([(
                 "Crashed".to_string(),
                 VariantDef::Tuple(vec![named_type("failure.CrashKind")]),
             )]),
@@ -1466,11 +1482,11 @@ mod tests {
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
             make_enum(
                 "A",
-                HashMap::from([("A1".to_string(), VariantDef::Tuple(vec![named_type("B")]))]),
+                HashMap::from_iter([("A1".to_string(), VariantDef::Tuple(vec![named_type("B")]))]),
             ),
             make_enum(
                 "B",
-                HashMap::from([("B1".to_string(), VariantDef::Tuple(vec![named_type("A")]))]),
+                HashMap::from_iter([("B1".to_string(), VariantDef::Tuple(vec![named_type("A")]))]),
             ),
         ]
         .into_iter()
@@ -1492,14 +1508,14 @@ mod tests {
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
             make_enum(
                 "Inner",
-                HashMap::from([
+                HashMap::from_iter([
                     ("A".to_string(), VariantDef::Unit),
                     ("B".to_string(), VariantDef::Tuple(vec![Ty::I64])),
                 ]),
             ),
             make_enum(
                 "Outer",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "D".to_string(),
                     VariantDef::Tuple(vec![named_type("Inner")]),
                 )]),
@@ -1519,14 +1535,14 @@ mod tests {
             make_record(
                 "Wrapper",
                 vec![crate::ParamHead::for_test("T")],
-                HashMap::from([(
+                HashMap::from_iter([(
                     "value".to_string(),
                     Ty::param(crate::ParamHead::for_test("T")),
                 )]),
             ),
             make_enum(
                 "Tree",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "Node".to_string(),
                     VariantDef::Tuple(vec![Ty::named_for_test(
                         "Wrapper",
@@ -1549,7 +1565,7 @@ mod tests {
     fn recursive_value_type_allows_heap_and_pointer_indirection() {
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [make_enum(
             "Tree",
-            HashMap::from([
+            HashMap::from_iter([
                 (
                     "VecNode".to_string(),
                     VariantDef::Tuple(vec![Ty::builtin_named(
@@ -1598,8 +1614,14 @@ mod tests {
     fn simple_two_actor_cycle() {
         // A holds B's actor handle, B holds A's
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
-            make_actor("A", HashMap::from([("b".to_string(), actor_handle("B"))])),
-            make_actor("B", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor(
+                "A",
+                HashMap::from_iter([("b".to_string(), actor_handle("B"))]),
+            ),
+            make_actor(
+                "B",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1615,7 +1637,7 @@ mod tests {
         // A holds its own actor handle
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [make_actor(
             "A",
-            HashMap::from([("me".to_string(), actor_handle("A"))]),
+            HashMap::from_iter([("me".to_string(), actor_handle("A"))]),
         )]
         .into_iter()
         .collect();
@@ -1629,9 +1651,18 @@ mod tests {
     fn transitive_through_struct() {
         // A has field of struct S, S holds B's actor handle, B holds A's
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
-            make_actor("A", HashMap::from([("s".to_string(), named_type("S"))])),
-            make_struct("S", HashMap::from([("b".to_string(), actor_handle("B"))])),
-            make_actor("B", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor(
+                "A",
+                HashMap::from_iter([("s".to_string(), named_type("S"))]),
+            ),
+            make_struct(
+                "S",
+                HashMap::from_iter([("b".to_string(), actor_handle("B"))]),
+            ),
+            make_actor(
+                "B",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1648,9 +1679,12 @@ mod tests {
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
             make_actor(
                 "A",
-                HashMap::from([("b".to_string(), Ty::option(actor_handle("B")))]),
+                HashMap::from_iter([("b".to_string(), Ty::option(actor_handle("B")))]),
             ),
-            make_actor("B", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor(
+                "B",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1667,12 +1701,15 @@ mod tests {
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
             make_actor(
                 "A",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "bs".to_string(),
                     Ty::named_for_test("Vec", vec![actor_handle("B")]),
                 )]),
             ),
-            make_actor("B", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor(
+                "B",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1688,9 +1725,12 @@ mod tests {
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
             make_actor(
                 "A",
-                HashMap::from([("bs".to_string(), Ty::Array(Box::new(actor_handle("B")), 3))]),
+                HashMap::from_iter([("bs".to_string(), Ty::Array(Box::new(actor_handle("B")), 3))]),
             ),
-            make_actor("B", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor(
+                "B",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1704,9 +1744,18 @@ mod tests {
     fn three_actor_cycle() {
         // A -> B -> C -> A
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
-            make_actor("A", HashMap::from([("b".to_string(), actor_handle("B"))])),
-            make_actor("B", HashMap::from([("c".to_string(), actor_handle("C"))])),
-            make_actor("C", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor(
+                "A",
+                HashMap::from_iter([("b".to_string(), actor_handle("B"))]),
+            ),
+            make_actor(
+                "B",
+                HashMap::from_iter([("c".to_string(), actor_handle("C"))]),
+            ),
+            make_actor(
+                "C",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1722,10 +1771,19 @@ mod tests {
     fn mixed_cycle_and_no_cycle() {
         // A <-> B cycle, C -> D no cycle
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
-            make_actor("A", HashMap::from([("b".to_string(), actor_handle("B"))])),
-            make_actor("B", HashMap::from([("a".to_string(), actor_handle("A"))])),
-            make_actor("C", HashMap::from([("d".to_string(), actor_handle("D"))])),
-            make_actor("D", HashMap::from([("x".to_string(), Ty::I32)])),
+            make_actor(
+                "A",
+                HashMap::from_iter([("b".to_string(), actor_handle("B"))]),
+            ),
+            make_actor(
+                "B",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
+            make_actor(
+                "C",
+                HashMap::from_iter([("d".to_string(), actor_handle("D"))]),
+            ),
+            make_actor("D", HashMap::from_iter([("x".to_string(), Ty::I32)])),
         ]
         .into_iter()
         .collect();
@@ -1742,8 +1800,11 @@ mod tests {
     fn struct_without_actor_ref_no_false_positive() {
         // A has struct S with only i32 fields, no actor handle
         let type_defs: crate::LayeredMap<NominalId, TypeDef> = [
-            make_actor("A", HashMap::from([("s".to_string(), named_type("S"))])),
-            make_struct("S", HashMap::from([("x".to_string(), Ty::I32)])),
+            make_actor(
+                "A",
+                HashMap::from_iter([("s".to_string(), named_type("S"))]),
+            ),
+            make_struct("S", HashMap::from_iter([("x".to_string(), Ty::I32)])),
         ]
         .into_iter()
         .collect();
@@ -1762,13 +1823,13 @@ mod tests {
                 name: "Wrapper".to_string(),
                 type_params: vec![crate::ParamHead::for_test("T")],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::from([(
+                fields: HashMap::from_iter([(
                     "target".to_string(),
                     Ty::param(crate::ParamHead::for_test("T")),
                 )]),
-                variants: HashMap::new(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -1778,12 +1839,15 @@ mod tests {
             generic_wrapper,
             make_actor(
                 "A",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "wrapper".to_string(),
                     Ty::named_for_test("Wrapper", vec![actor_handle("B")]),
                 )]),
             ),
-            make_actor("B", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor(
+                "B",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();
@@ -1807,13 +1871,13 @@ mod tests {
                 name: "Wrapper".to_string(),
                 type_params: vec![crate::ParamHead::for_test("T")],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::from([(
+                fields: HashMap::from_iter([(
                     "target".to_string(),
                     Ty::param(crate::ParamHead::for_test("T")),
                 )]),
-                variants: HashMap::new(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -1823,7 +1887,7 @@ mod tests {
             generic_wrapper,
             make_actor(
                 "A",
-                HashMap::from([(
+                HashMap::from_iter([(
                     "combo".to_string(),
                     Ty::Tuple(vec![
                         Ty::named_for_test("Wrapper", vec![actor_handle("B")]),
@@ -1831,8 +1895,11 @@ mod tests {
                     ]),
                 )]),
             ),
-            make_actor("B", HashMap::new()),
-            make_actor("C", HashMap::from([("a".to_string(), actor_handle("A"))])),
+            make_actor("B", HashMap::default()),
+            make_actor(
+                "C",
+                HashMap::from_iter([("a".to_string(), actor_handle("A"))]),
+            ),
         ]
         .into_iter()
         .collect();

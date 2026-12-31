@@ -4,7 +4,7 @@
 //! Integer operations share one target-width range and overflow authority;
 //! ordinary source functions are never executed by this evaluator.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{BinaryOp, Expr, Literal, Spanned, UnaryOp};
 
@@ -33,7 +33,7 @@ impl ConstEnv {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            values: HashMap::new(),
+            values: HashMap::default(),
         }
     }
 

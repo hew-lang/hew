@@ -298,10 +298,7 @@ impl Checker {
     /// has a body where they stand for its own types.
     fn settle_default_body_layouts(
         &self,
-        layouts: &mut std::collections::HashMap<
-            Vec<crate::ty::TraitObjectBound>,
-            TraitObjectLayout,
-        >,
+        layouts: &mut rustc_hash::FxHashMap<Vec<crate::ty::TraitObjectBound>, TraitObjectLayout>,
     ) {
         let written: Vec<_> = layouts
             .iter()

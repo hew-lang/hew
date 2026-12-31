@@ -295,7 +295,7 @@ mod tests {
             RuntimeCallingConvention::Pointer.canonical_token(),
             RuntimeCallingConvention::LayoutDescriptor.canonical_token(),
         ];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = rustc_hash::FxHashSet::default();
         for tok in tokens {
             assert!(
                 seen.insert(tok),
@@ -400,11 +400,11 @@ mod tests {
                 name: name.to_string(),
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
-                fields: std::collections::HashMap::new(),
+                fields: rustc_hash::FxHashMap::default(),
                 field_order: vec![],
-                variants: std::collections::HashMap::new(),
-                implicit_variant_fields: std::collections::HashMap::default(),
-                methods: std::collections::HashMap::new(),
+                variants: rustc_hash::FxHashMap::default(),
+                implicit_variant_fields: rustc_hash::FxHashMap::default(),
+                methods: rustc_hash::FxHashMap::default(),
                 doc_comment: None,
                 is_indirect,
             },

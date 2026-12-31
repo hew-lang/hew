@@ -60,7 +60,7 @@ fn import_completion_offers_visible_modules_and_their_public_names() {
     let selected = offered(4);
     assert_eq!(
         selected,
-        HashSet::from(["Square", "grow"].map(String::from))
+        HashSet::from_iter(["Square", "grow"].map(String::from))
     );
 }
 
@@ -74,7 +74,7 @@ fn completions_include_keywords() {
         parse_result,
         type_output: None,
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     let items = hew_analysis::completions::complete(
@@ -134,7 +134,7 @@ fn dot_completions_for_struct() {
         parse_result,
         type_output: Some(type_output),
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     // Offset right after the dot in `p.x`
@@ -263,7 +263,7 @@ fn dot_completions_for_actor_handle_surface_its_receive_handlers() {
         parse_result,
         type_output: Some(type_output),
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     // Cursor right after `c.` in `c.increment(1)`.
@@ -320,7 +320,7 @@ fn completions_enum_variant_after_dot() {
         parse_result,
         type_output: Some(type_output),
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     let offset = source.find("Color.Blue").unwrap() + "Color.".len();
@@ -353,7 +353,7 @@ fn spawn_completions_only_actors() {
         parse_result,
         type_output: None,
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     let spawn_offset = source.find("spawn ").unwrap() + 7;
@@ -400,7 +400,7 @@ fn is_rhs_completion_includes_builtin_primitive_types() {
         parse_result,
         type_output: Some(type_output),
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     // Position the cursor immediately after the trailing `is`.
@@ -444,7 +444,7 @@ fn completions_include_local_variables() {
         parse_result,
         type_output: Some(type_output),
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     let offset = source.find("0 }").unwrap();
@@ -487,7 +487,7 @@ fn completions_do_not_leak_if_block_locals_after_if() {
         parse_result,
         type_output: None,
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
     let offset = source.rfind("outside\n").unwrap();
@@ -561,7 +561,7 @@ impl Worker {
         parse_result,
         type_output: None,
         dependency_uris: None,
-        diagnostics_by_uri: HashMap::new(),
+        diagnostics_by_uri: HashMap::default(),
         cost_report: None,
     };
 

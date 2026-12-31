@@ -8,8 +8,9 @@
 mod types;
 
 use super::{CodegenError, CodegenResult, LlvmResultExt, StorageId};
+use rustc_hash::FxHashMap as HashMap;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -333,7 +334,7 @@ impl<'ctx> DebugEmitter<'ctx> {
             subprogram,
             file,
             lines: source.map(|(_, lines)| lines.clone()),
-            blocks: HashMap::new(),
+            blocks: HashMap::default(),
             locals: RefCell::new(BTreeMap::new()),
             held: RefCell::new(BTreeSet::new()),
         };

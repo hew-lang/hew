@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rustc-hash = { workspace = true }
 inkwell = { package = "hew-wasm-ir", path = "../hew-wasm-ir" }
 
 hew-cabi = { path = "../hew-cabi" }

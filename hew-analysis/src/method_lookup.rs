@@ -1,7 +1,7 @@
 use hew_parser::ast::Symbol;
 use hew_types::check::{FnSig, SpanKey, TypeDef};
 use hew_types::{method_resolution, Ty, TypeCheckOutput, TypeHead};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 pub(crate) fn find_receiver_type(tc: &TypeCheckOutput, end_offset: usize) -> Option<&Ty> {
     find_receiver(tc, end_offset).map(|(_, ty)| ty)
@@ -55,7 +55,7 @@ pub(crate) fn collect_method_sigs_for_receiver(
         )
         .into_iter()
         .filter(|(_, sig)| method_visible_from_root(tc, sig))
-        .collect::<std::collections::HashMap<_, _>>();
+        .collect::<rustc_hash::FxHashMap<_, _>>();
         if let Some(receiver) = hew_types::ResolvedTy::from_ty(receiver_ty)
             .ok()
             .and_then(|ty| ty.impl_receiver_instance())
@@ -168,14 +168,14 @@ pub(crate) fn lookup_type_def_for_receiver(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap as HashMap;
 
     use super::*;
 
     #[test]
     fn receiver_type_uses_the_editor_buffer_module() {
         let tc = TypeCheckOutput {
-            expr_types: HashMap::from([
+            expr_types: HashMap::from_iter([
                 (
                     SpanKey {
                         start: 12,

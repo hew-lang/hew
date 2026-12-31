@@ -63,7 +63,7 @@ impl Checker {
         if type_params.len() != expected_args.len() || type_params.is_empty() {
             return None;
         }
-        let mut named: HashSet<&str> = HashSet::new();
+        let mut named: HashSet<&str> = HashSet::default();
         for (field_name, (_, field_span)) in fields {
             if !named.insert(field_name.name.as_str()) {
                 self.report_error(
@@ -301,7 +301,7 @@ impl Checker {
                     Ty::Function { ret, .. } | Ty::Closure { ret, .. } => {
                         let mut non_send_captures = vec![];
                         if let Ty::Closure { captures, .. } = &lambda_ty {
-                            let mut seen = HashSet::new();
+                            let mut seen = HashSet::default();
                             for capture in captures {
                                 if !self.type_is_send(capture) && seen.insert(capture.clone()) {
                                     non_send_captures.push(capture.clone());

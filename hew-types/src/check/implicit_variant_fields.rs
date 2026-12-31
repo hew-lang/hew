@@ -1,6 +1,6 @@
 //! Internal variant slots retain physical value semantics while the checker
 //! explicitly supplies their omitted initialization.
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use super::{
     Checker, TypeDef, VariantConstructorField, VariantConstructorPlan, VariantConstructorValue,

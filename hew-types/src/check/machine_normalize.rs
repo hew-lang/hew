@@ -12,7 +12,7 @@
     )
 )]
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -232,11 +232,11 @@ impl NormalizedProgram {
         if self.head_bindings.is_empty() {
             return;
         }
-        let mut copies: HashMap<usize, usize> = HashMap::new();
+        let mut copies: HashMap<usize, usize> = HashMap::default();
         for (binding, _) in self.head_bindings.values() {
             *copies.entry(*binding).or_default() += 1;
         }
-        let mut unused: HashMap<usize, usize> = HashMap::new();
+        let mut unused: HashMap<usize, usize> = HashMap::default();
         for warning in warnings.iter() {
             if warning.kind == TypeErrorKind::UnusedVariable {
                 if let Some((binding, _)) = self.head_bindings.get(&warning.span) {
@@ -244,7 +244,7 @@ impl NormalizedProgram {
                 }
             }
         }
-        let mut reported = std::collections::HashSet::new();
+        let mut reported = rustc_hash::FxHashSet::default();
         let mut keep = |diagnostic: &mut TypeError| {
             let Some((binding, name)) = self.head_bindings.get(&diagnostic.span) else {
                 return true;
@@ -397,26 +397,26 @@ pub(super) fn normalize_over(
     }
     let mut builder = Builder {
         next_span: next_free_span(program).max(base.map_or(0, NormalizedProgram::next_free_span)),
-        source_spans: HashMap::new(),
+        source_spans: HashMap::default(),
         origin: 0..0,
-        expansions: HashMap::new(),
+        expansions: HashMap::default(),
         payloads: Vec::new(),
-        hierarchies: HashMap::new(),
-        head_bindings: HashMap::new(),
+        hierarchies: HashMap::default(),
+        head_bindings: HashMap::default(),
         evaluator_pairs: Vec::new(),
-        head_binding_ids: HashMap::new(),
+        head_binding_ids: HashMap::default(),
         expansion: 0,
-        configuration_types: HashMap::new(),
+        configuration_types: HashMap::default(),
         configuration_hierarchy: None,
         configuration_root: None,
         initializing: false,
         history_slots: Vec::new(),
         history_target: None,
         history_sites: Vec::new(),
-        authored_payload_spans: HashMap::new(),
+        authored_payload_spans: HashMap::default(),
         copying_authored_payloads: false,
-        authored_variants: HashMap::new(),
-        node_variants: HashMap::new(),
+        authored_variants: HashMap::default(),
+        node_variants: HashMap::default(),
         synthesized_body: None,
     };
     if let Some(base) = base {

@@ -11,6 +11,7 @@ keywords = ["hew", "compiler", "mir"]
 categories = ["compilers"]
 
 [dependencies]
+rustc-hash = { workspace = true }
 hew-debug-abi = { path = "../hew-debug-abi" }
 hew-sir = { path = "../hew-sir" }
 md-5 = "0.11"

@@ -83,7 +83,8 @@ mod wasmtime;
 mod watch;
 mod wire;
 
-use std::collections::{BTreeSet, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -2599,7 +2600,7 @@ fn check_sources(
         mut rest,
         label,
     } = sources;
-    let mut reported = HashSet::new();
+    let mut reported = HashSet::default();
     let mut worst = 0;
     let mut next = Some(first);
     while let Some(source) = next {

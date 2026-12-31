@@ -2327,7 +2327,7 @@ fn bind_pattern_struct_fields_substitute_generic_type_args() {
 #[test]
 fn or_pattern_binding_helper_rejects_mutability_mismatch() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    let names = HashSet::from(["x".to_string()]);
+    let names = HashSet::from_iter(["x".to_string()]);
     let mut left_env = crate::env::TypeEnv::new();
     let mut right_env = crate::env::TypeEnv::new();
     left_env.define_with_span(Ident::new("x"), Ty::I64, true, 0..1);
@@ -2579,7 +2579,7 @@ fn in_scope_type_param_not_false_flagged_in_any_item_signature_path() {
 // ── Struct init literal coercion tests ─────────────────────────────
 
 fn register_generic_wrapper(checker: &mut Checker) {
-    let mut fields = HashMap::new();
+    let mut fields = HashMap::default();
     fields.insert(
         "value".to_string(),
         Ty::param(crate::ParamHead::for_test("T")),
@@ -2593,9 +2593,9 @@ fn register_generic_wrapper(checker: &mut Checker) {
             type_params: vec![crate::ParamHead::for_test("T")],
             bounds: crate::check::ParamBounds::default(),
             fields,
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             field_order: vec![],
             is_indirect: false,
@@ -3918,7 +3918,7 @@ fn generic_structural_eq_dedup_distinguishes_equal_spans_in_different_modules() 
                 caller_type_params: Vec::new(),
                 callee: declaration,
                 dispatch: crate::check::types::Dispatch::Direct,
-                substitution: std::collections::HashMap::from([(
+                substitution: rustc_hash::FxHashMap::from_iter([(
                     crate::ParamHead::for_test("T"),
                     ineligible.clone(),
                 )]),

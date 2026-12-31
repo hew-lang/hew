@@ -53,7 +53,7 @@ impl Checker {
         // independently of the expression table's hash iteration order.
         instances.sort_by_key(|(_, site)| (site.module_idx, site.start, site.end));
         let indices = std::sync::Arc::clone(&self.file_span_indices);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = rustc_hash::FxHashSet::default();
         for (instance, site) in instances {
             if instance.has_inference_var() {
                 continue;

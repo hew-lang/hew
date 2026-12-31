@@ -46,7 +46,7 @@ pub struct AssociatedTypeSchemas {
     /// Where each binder's projection is in `parameters`.
     binder_positions: HashMap<crate::TypeParamId, (ProjectionKey, usize)>,
     /// The functions refused because each call needs a longer projection.
-    pub(super) unbounded: std::collections::HashSet<crate::DefId>,
+    pub(super) unbounded: rustc_hash::FxHashSet<crate::DefId>,
 }
 
 /// How many of `sizes` exceed every size before them.
@@ -129,7 +129,7 @@ impl AssociatedTypeSchemas {
         ty: &Ty,
         bindings: &HashMap<crate::ParamHead, Ty>,
     ) -> Ty {
-        let expanding = std::cell::RefCell::new(std::collections::HashSet::new());
+        let expanding = std::cell::RefCell::new(rustc_hash::FxHashSet::default());
         self.instantiate(ty, bindings, &|projection| {
             self.project_implementation(projection, &expanding)
         })
@@ -205,7 +205,7 @@ impl AssociatedTypeSchemas {
     fn project_implementation(
         &self,
         projection: &Ty,
-        expanding: &std::cell::RefCell<std::collections::HashSet<Ty>>,
+        expanding: &std::cell::RefCell<rustc_hash::FxHashSet<Ty>>,
     ) -> Option<Ty> {
         let Ty::AssocType {
             base,
@@ -226,7 +226,7 @@ impl AssociatedTypeSchemas {
         if !expanding.borrow_mut().insert(projection.clone()) {
             return None;
         }
-        let result = self.instantiate(&supplied, &HashMap::new(), &|projection| {
+        let result = self.instantiate(&supplied, &HashMap::default(), &|projection| {
             self.project_implementation(projection, expanding)
         });
         expanding.borrow_mut().remove(projection);
@@ -305,7 +305,7 @@ impl AssociatedTypeSchemas {
     #[must_use]
     pub fn binders(&self, parameters: &[crate::ParamHead]) -> Vec<crate::ParamHead> {
         let mut expanded = Vec::new();
-        let mut known = std::collections::HashSet::new();
+        let mut known = rustc_hash::FxHashSet::default();
         let mut pending: Vec<_> = parameters.iter().rev().copied().collect();
         while let Some(parameter) = pending.pop() {
             if !known.insert(parameter) {
@@ -400,7 +400,7 @@ impl Checker {
                     .map(|(parameter, ty)| {
                         (
                             *parameter,
-                            self.instantiate_schema_type(ty, &HashMap::new()),
+                            self.instantiate_schema_type(ty, &HashMap::default()),
                         )
                     })
                     .collect();
@@ -530,7 +530,7 @@ impl Checker {
     /// for.
     fn prepare_demanded_associated_schema_parameters(&mut self) {
         let demands = self.schema_demands();
-        let mut suppliers: HashMap<crate::ParamHead, Vec<usize>> = HashMap::new();
+        let mut suppliers: HashMap<crate::ParamHead, Vec<usize>> = HashMap::default();
         let mut pending = Vec::new();
         for (index, demand) in demands.iter().enumerate().rev() {
             for formal in &demand.formals {
@@ -547,8 +547,8 @@ impl Checker {
                     .map(|binder| (index, Some(binder))),
             );
         }
-        let mut reasons: HashMap<crate::TypeParamId, BinderDemand> = HashMap::new();
-        let mut refused = std::collections::HashSet::new();
+        let mut reasons: HashMap<crate::TypeParamId, BinderDemand> = HashMap::default();
+        let mut refused = rustc_hash::FxHashSet::default();
         while let Some((index, formal)) = pending.pop() {
             let demand = &demands[index];
             let supplied = match formal {

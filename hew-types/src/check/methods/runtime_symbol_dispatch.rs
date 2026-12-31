@@ -30,8 +30,8 @@ impl Checker {
     /// semantic capability service, independently of target representation.
     pub(in crate::check) fn finalize_lowering_facts(&mut self) -> HashMap<SpanKey, LoweringFact> {
         let pending = std::mem::take(&mut self.pending_lowering_facts);
-        let mut result = HashMap::new();
-        let mut reported_vars = HashSet::new();
+        let mut result = HashMap::default();
+        let mut reported_vars = HashSet::default();
         for (site, fact) in pending {
             let ty = self
                 .subst

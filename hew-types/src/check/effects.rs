@@ -7,7 +7,8 @@
 //! the invocation effect. Discharge their obligations once every body is known.
 
 use crate::error::ActorMethodRefusal;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeSet;
 
 use hew_parser::ast::{Expr, Span, Spanned};
 
@@ -967,7 +968,7 @@ impl Checker {
         receiver: &Ty,
         trait_ref: &super::TraitRef,
     ) {
-        let mut substitutions = HashMap::from([(
+        let mut substitutions = HashMap::from_iter([(
             crate::ParamHead::receiver(trait_ref.trait_id),
             receiver.clone(),
         )]);
@@ -1542,7 +1543,7 @@ impl Checker {
     /// declaration. An unresolved or indirect edge has no declaration to
     /// propagate; its own HIR lowering still verifies the checked call fact.
     pub(super) fn checked_impl_body_callees(&self) -> HashMap<crate::DefId, Vec<crate::DefId>> {
-        let mut result: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
+        let mut result: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::default();
         for body in self.effect_graph.bodies.keys() {
             if let EffectBody::Declaration(id) = body {
                 if self.defs.kind(*id) == crate::DeclarationKind::ImplMethod {
@@ -1596,7 +1597,7 @@ impl Checker {
             .get(&declaration)
             .and_then(|signature| signature.impl_method.as_ref())
         else {
-            return HashMap::new();
+            return HashMap::default();
         };
         let receiver = self.instantiate_schema_type(&self.subst.resolve(receiver), enclosing);
         crate::method_resolution::impl_receiver_substitution(
@@ -1615,9 +1616,9 @@ impl Checker {
         enclosing: &HashMap<crate::ParamHead, Ty>,
     ) -> HashMap<crate::ParamHead, Ty> {
         let Some(signature) = self.fn_sigs.get(&declaration) else {
-            return HashMap::new();
+            return HashMap::default();
         };
-        let mut substitutions = receiver.map_or_else(HashMap::new, |receiver| {
+        let mut substitutions = receiver.map_or_else(HashMap::default, |receiver| {
             self.receiver_cleanup_substitutions(declaration, receiver, enclosing)
         });
         let arguments = site
@@ -1746,7 +1747,7 @@ impl Checker {
         if self.effect_graph.constrained.is_empty() {
             return;
         }
-        let mut incoming = HashMap::new();
+        let mut incoming = HashMap::default();
         for (site, arguments) in flows {
             let offset = arguments
                 .len()
@@ -1942,7 +1943,7 @@ impl Checker {
             ),
             None => EffectSolver::new(self, &graph, flows),
         };
-        let mut conservative = HashSet::new();
+        let mut conservative = HashSet::default();
         for body in graph.bodies.keys() {
             let suspends = match memo {
                 Some(memo) if memo.settled.contains(body) => memo.suspending.contains(body),
@@ -2120,7 +2121,7 @@ impl Checker {
             })
             .map(|(owed, _)| &owed.body)
             .collect();
-        let mut reported_obligations = HashSet::new();
+        let mut reported_obligations = HashSet::default();
         for (obligation, failures) in graph.obligations.iter().zip(failures) {
             if matches!(obligation.body, EffectBody::Declaration(_))
                 && !graph.bodies.contains_key(&obligation.body)
@@ -2301,7 +2302,7 @@ impl Checker {
             for requirement in requirements.iter_mut() {
                 requirement.ty = self.finalize_type_for_handoff(&requirement.ty);
             }
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             requirements.retain(|requirement| seen.insert(requirement.clone()));
         }
         self.check_generator_obligations(&mut output, &graph);

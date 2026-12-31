@@ -13,6 +13,7 @@ categories = ["compilers", "parser-implementations"]
 workspace = true
 
 [dependencies]
+rustc-hash = { workspace = true }
 logos = "0.16"
 serde.workspace = true
 

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -304,8 +304,8 @@ fn std_http_sources(root: &Path, documents: &SourceSet) -> Vec<std::path::PathBu
     let roots = [root.to_path_buf()];
     let mut ctx = ImportResolutionContext {
         import_dirs: &[],
-        in_progress_imports: HashSet::new(),
-        resolved_imports: HashMap::new(),
+        in_progress_imports: HashSet::default(),
+        resolved_imports: HashMap::default(),
         manifest_deps: None,
         extra_pkg_path: None,
         locked_versions: None,
@@ -443,8 +443,8 @@ fn embedded_directory_modules_resolve_peers_from_relative_roots() {
         let roots = [root.to_path_buf()];
         let mut context = ImportResolutionContext {
             import_dirs: &[],
-            in_progress_imports: HashSet::new(),
-            resolved_imports: HashMap::new(),
+            in_progress_imports: HashSet::default(),
+            resolved_imports: HashMap::default(),
             manifest_deps: None,
             extra_pkg_path: None,
             locked_versions: None,
@@ -498,8 +498,8 @@ fn manifest_errors(manifest: &str, files: &[(&str, &str)], main: &str) -> Vec<St
     let documents = SourceSet::new();
     let ctx = ImportResolutionContext {
         import_dirs: &[],
-        in_progress_imports: HashSet::new(),
-        resolved_imports: HashMap::new(),
+        in_progress_imports: HashSet::default(),
+        resolved_imports: HashMap::default(),
         manifest_deps: manifest_deps.as_deref(),
         extra_pkg_path: None,
         locked_versions: None,
@@ -687,8 +687,8 @@ fn stdlib_directory_peer_imports_share_one_complete_module_owner() {
         let documents = SourceSet::new();
         let mut ctx = ImportResolutionContext {
             import_dirs: &[],
-            in_progress_imports: HashSet::new(),
-            resolved_imports: HashMap::new(),
+            in_progress_imports: HashSet::default(),
+            resolved_imports: HashMap::default(),
             manifest_deps: None,
             extra_pkg_path: None,
             locked_versions: None,
@@ -879,8 +879,8 @@ fn user_directory_peer_import_is_refused() {
     let documents = SourceSet::new();
     let mut ctx = ImportResolutionContext {
         import_dirs: &[],
-        in_progress_imports: HashSet::new(),
-        resolved_imports: HashMap::new(),
+        in_progress_imports: HashSet::default(),
+        resolved_imports: HashMap::default(),
         manifest_deps: None,
         extra_pkg_path: None,
         locked_versions: None,

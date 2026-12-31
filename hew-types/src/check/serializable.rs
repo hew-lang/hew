@@ -4,7 +4,8 @@
 //! `#[wire]` declaration check all ask it, so SIR's codec plan never meets a
 //! value the checker admitted without a shape.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 
 use hew_codec::Member;
 use hew_parser::ast::{SerialField, Span, TypeBodyItem, TypeDecl, VariantKind};
@@ -301,7 +302,7 @@ impl Checker {
     /// Refuse a field or variant declared twice. A type with one has no
     /// layout: its two members would answer to one name.
     fn refuse_repeated_members(&mut self, td: &TypeDecl) -> bool {
-        let mut seen: HashMap<&str, &Span> = HashMap::new();
+        let mut seen: HashMap<&str, &Span> = HashMap::default();
         let mut repeated = false;
         for item in &td.body {
             let (what, name, span) = match item {
@@ -325,7 +326,7 @@ impl Checker {
     }
 
     fn refuse_key_collisions(&mut self, td: &TypeDecl, members: &[SerialMember]) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for member in members {
             if !seen.insert(member.key.as_str()) {
                 let (what, help) = if td.kind == hew_parser::ast::TypeDeclKind::Enum {

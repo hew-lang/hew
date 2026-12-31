@@ -28,8 +28,8 @@ impl Runtime {
         let mut identity = None;
         let mut types = vec![];
         let mut funcs = vec![];
-        let mut exports = HashMap::new();
-        let mut loader = HashMap::new();
+        let mut exports = HashMap::default();
+        let mut loader = HashMap::default();
         for item in wasmparser::Parser::new(0).parse_all(bytes) {
             match item.map_err(|e| e.to_string())? {
                 P::TypeSection(r) => {
@@ -348,7 +348,7 @@ impl Module<'_> {
             ir,
             slots: vec![ValueSlot::default(); ir.nodes.len()],
             types,
-            helpers: HashMap::new(),
+            helpers: HashMap::default(),
             callback,
         };
         let mut m = w::Module::new();
@@ -628,7 +628,7 @@ mod tests {
     fn runtime() -> Runtime {
         Runtime {
             identity: "test".into(),
-            exports: HashMap::new(),
+            exports: HashMap::default(),
         }
     }
 

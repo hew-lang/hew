@@ -1,6 +1,6 @@
 //! Authored machine presentation. This projection records scopes and source
 //! logic; transition selection remains the checker's/evaluator's responsibility.
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fmt::Write as _;
 
 use hew_parser::ast::{
@@ -70,7 +70,7 @@ impl<'a> Chart<'a> {
     )]
     pub(super) fn new(machine: &'a MachineDecl, name: &'a str) -> Self {
         let mut nodes = Vec::new();
-        let mut declarations = HashMap::new();
+        let mut declarations = HashMap::default();
         for (index, state) in machine.states.iter().enumerate() {
             declarations.insert(state.name, nodes.len());
             nodes.push(Node {

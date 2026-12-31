@@ -672,7 +672,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .as_global_value()
                     .as_pointer_value()
             } else {
-                if self.queues_nodes(ty, &mut HashSet::new()) {
+                if self.queues_nodes(ty, &mut HashSet::default()) {
                     self.llvm.add_function(
                         &format!("__hew_managed_walk_{index}"),
                         walk,

@@ -64,11 +64,11 @@ mod canonical_type_publication_tests {
             name: "Dog".to_string(),
             type_params: Vec::new(),
             bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
+            fields: HashMap::default(),
             field_order: Vec::new(),
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         };
@@ -150,7 +150,7 @@ mod failure_surface_lockstep_tests {
             "embedded FAILURE_HEW must parse cleanly: {:?}",
             parsed.errors
         );
-        let declared: std::collections::HashSet<String> = parsed
+        let declared: rustc_hash::FxHashSet<String> = parsed
             .program
             .items
             .iter()

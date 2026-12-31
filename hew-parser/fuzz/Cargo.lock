@@ -693,6 +693,7 @@ dependencies = [
  "hew-parser",
  "hew-sir",
  "hew-types",
+ "rustc-hash",
  "semver",
  "serde",
  "sha2",
@@ -709,6 +710,7 @@ version = "0.15.0-rc1"
 dependencies = [
  "hew-lexer",
  "hew-parser",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -717,6 +719,7 @@ version = "0.15.0-rc1"
 dependencies = [
  "hew-parser",
  "hew-types",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -724,6 +727,7 @@ name = "hew-lexer"
 version = "0.15.0-rc1"
 dependencies = [
  "logos",
+ "rustc-hash",
  "serde",
 ]
 
@@ -736,6 +740,7 @@ dependencies = [
  "hew-sir",
  "hew-types",
  "md-5",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -752,6 +757,7 @@ dependencies = [
  "finl_unicode",
  "hew-lexer",
  "regex-syntax",
+ "rustc-hash",
  "serde",
  "stacker",
 ]
@@ -806,6 +812,7 @@ dependencies = [
  "hew-hir",
  "hew-parser",
  "hew-types",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -818,6 +825,7 @@ dependencies = [
  "hew-parser",
  "indexmap",
  "regex",
+ "rustc-hash",
  "serde",
  "serde_json",
  "sha2",

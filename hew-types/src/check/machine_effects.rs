@@ -4,7 +4,8 @@
 //! resources and linear values, must be demonstrably pure. Stored machine
 //! payloads have their own declaration check in `machine_payloads`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeSet;
 
 use hew_parser::ast::{
     DeclarationOrigin, Expr, FnDecl, Item, Program, Span, Spanned, Stmt, StringPart,
@@ -78,7 +79,7 @@ pub(super) fn validate(
     if normalized.hierarchies.is_empty() {
         return Vec::new();
     }
-    let mut bodies = HashMap::new();
+    let mut bodies = HashMap::default();
     let mut machines = Vec::new();
     let mut missing_steps = Vec::new();
     collect_bodies(
@@ -104,8 +105,8 @@ pub(super) fn validate(
         return Vec::new();
     }
     let facts = TypeFactService::new(output.type_fact_context.clone(), output.type_facts.clone());
-    let mut summaries = HashMap::new();
-    let mut release_cache = ReleaseCache::new();
+    let mut summaries = HashMap::default();
+    let mut release_cache = ReleaseCache::default();
     for (declaration, body) in &bodies {
         let mut visitor = EffectVisitor {
             output,
@@ -136,8 +137,8 @@ pub(super) fn validate(
         let source_module = bodies
             .get(&declaration)
             .and_then(|body| body.source_module.clone());
-        let mut visiting = HashSet::new();
-        let mut proven = HashSet::new();
+        let mut visiting = HashSet::default();
+        let mut proven = HashSet::default();
         let proof = prove(
             &output.defs,
             declaration,
@@ -172,7 +173,7 @@ fn released_resources(
         return found.clone();
     }
     let mut found = BTreeSet::new();
-    collect_released_resources(ty, output, &mut found, &mut HashSet::new());
+    collect_released_resources(ty, output, &mut found, &mut HashSet::default());
     cache.insert(ty.clone(), found.clone());
     found
 }

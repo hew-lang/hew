@@ -3,7 +3,8 @@
 //! The capability manifest owns the operation set. Checker call targets and
 //! declaration identities own edges; spellings are used only for diagnostics.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -1041,7 +1042,7 @@ fn call_graph(
     stdlib: &StdlibSources<'_>,
 ) -> HashMap<CallableNode, Vec<CallEdge>> {
     let owner_for = |span: &SpanKey| output.suspension_effects.call_owners.get(span).cloned();
-    let mut edges: HashMap<CallableNode, Vec<CallEdge>> = HashMap::new();
+    let mut edges: HashMap<CallableNode, Vec<CallEdge>> = HashMap::default();
     for (span, target) in &output.direct_call_targets {
         let owner = owner_for(span);
         if let Some(owner) = owner {
@@ -1745,15 +1746,15 @@ fn check_profile(
             return diagnostics;
         }
     }
-    let mut reported = HashSet::new();
-    let mut reported_confined = HashSet::new();
-    let mut reported_indirect = HashSet::new();
-    let mut reported_extern = HashSet::new();
+    let mut reported = HashSet::default();
+    let mut reported_confined = HashSet::default();
+    let mut reported_indirect = HashSet::default();
+    let mut reported_extern = HashSet::default();
     let mut value_facts = confined.then(|| {
         hew_types::TypeFactService::new(output.type_fact_context.clone(), output.type_facts.clone())
     });
     let mut pending_roots: VecDeque<_> = roots.into_iter().collect();
-    let mut covered_boundaries = HashSet::new();
+    let mut covered_boundaries = HashSet::default();
     while let Some(root) = pending_roots.pop_front().or_else(|| {
         confined
             .then(|| {
@@ -1778,7 +1779,7 @@ fn check_profile(
             AdmissionPath::default(),
             None::<DefId>,
         )]);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some((
             caller,
             user_site,
@@ -1949,7 +1950,7 @@ fn check_profile(
                             implicit_releases.extend(output.owned_release_targets(
                                 facts,
                                 &ty,
-                                &HashMap::new(),
+                                &HashMap::default(),
                                 &candidates,
                             ));
                         }
@@ -1960,7 +1961,7 @@ fn check_profile(
                             implicit_releases.extend(output.owned_release_targets(
                                 facts,
                                 &calls.iterator,
-                                &HashMap::new(),
+                                &HashMap::default(),
                                 &IndirectCallCandidates::unknown(),
                             ));
                         }
@@ -2156,7 +2157,7 @@ fn check_profile(
                         .into_iter()
                         .map(|target| (target, caller_env.clone())),
                 );
-                let mut released_callables = HashSet::new();
+                let mut released_callables = HashSet::default();
                 while let Some((release, release_env)) = releases.pop_front() {
                     use hew_types::check::cleanup_effects::CleanupTarget;
                     match release {

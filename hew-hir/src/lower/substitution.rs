@@ -13,9 +13,9 @@ use super::*;
               un-substituted parameter clones identically to the leaf \
               fall-through"
 )]
-pub fn substitute_ty<S: std::hash::BuildHasher>(
+pub fn substitute_ty(
     ty: &ResolvedTy,
-    subst: &HashMap<hew_types::ParamHead, ResolvedTy, S>,
+    subst: &HashMap<hew_types::ParamHead, ResolvedTy>,
 ) -> ResolvedTy {
     match ty {
         // Only a binder is substituted: a nominal of the same spelling is a

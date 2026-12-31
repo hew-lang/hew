@@ -10,7 +10,7 @@
 use super::{walk_block, walk_expr, NodeVisitor};
 use crate::error::{TypeError, TypeErrorKind};
 use hew_parser::ast::{Block, Expr, Ident, MachineDecl, Span, Spanned, Stmt};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 #[derive(Default)]
 struct Scopes {

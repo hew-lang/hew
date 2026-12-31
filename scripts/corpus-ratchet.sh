@@ -779,11 +779,6 @@ is_separately_gated_or_reject_fixture() {
         # deliberately wrong programs reports.
         return 0
         ;;
-    hew-compile/tests/fixtures/determinism_*.hew)
-        # diagnostic_determinism.rs checks that these deliberately diagnosed
-        # sources report identically on every check.
-        return 0
-        ;;
     hew-sandbox-vm/fixtures/09-compile-type-error/main.hew | hew-sandbox-vm/fixtures/29-mixed-scalar-compare-rejected/main.hew)
         # The VM fixture manifest expects a compile error for each source.
         return 0

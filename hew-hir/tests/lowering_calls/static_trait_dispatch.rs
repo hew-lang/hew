@@ -49,7 +49,7 @@ fn multi_module_program(root_src: &str, modules: &[(&str, &str)]) -> Program {
     );
     let root_id = ModulePath::root();
     let mut graph = ModuleGraph::new(root_id.clone());
-    let mut source_items = std::collections::HashMap::new();
+    let mut source_items = rustc_hash::FxHashMap::default();
 
     for (name, source) in modules {
         let parsed = hew_parser::parse(source);

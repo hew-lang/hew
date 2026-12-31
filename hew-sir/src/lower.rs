@@ -4,8 +4,9 @@ mod passing;
 #[path = "lower_wire.rs"]
 mod wire;
 
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 
 use crate::model::dyn_passing_admits;
@@ -487,14 +488,14 @@ fn sweep_unreached_bodies(
         return Vec::new();
     };
     sweep.lower_pending();
-    let lowered: std::collections::HashSet<_> = ordinary
+    let lowered: rustc_hash::FxHashSet<_> = ordinary
         .table
         .callables
         .iter()
         .filter(|callable| ordinary.callable_status(callable.id) != SirLoweringStatus::NotReached)
         .map(|callable| (callable.declaration, &callable.instance))
         .collect();
-    let unreached_callables: std::collections::HashSet<_> = sweep
+    let unreached_callables: rustc_hash::FxHashSet<_> = sweep
         .table
         .callables
         .iter()
@@ -525,7 +526,7 @@ fn sweep_unreached_bodies(
 
 impl InstanceService<'_> {
     fn finish(self, debug: crate::SemDebugFacts) -> LoweredModule {
-        let mut counts = HashMap::new();
+        let mut counts = HashMap::default();
         for (key, &callable) in &self.by_instance {
             let (instances, failed) = counts.entry(key.template.declaration).or_insert((0, 0));
             *instances += 1;
@@ -638,10 +639,10 @@ impl<'a> CallableTable<'a> {
     fn from_hir(module: &'a HirModule) -> Self {
         let direct_symbols = hew_hir::dispatch::build_direct_call_symbol_index(&module.items);
         let mut pending = Vec::new();
-        let mut ineligible = HashMap::new();
-        let mut templates = HashMap::new();
-        let mut admissible = HashMap::new();
-        let mut functions_by_item = HashMap::new();
+        let mut ineligible = HashMap::default();
+        let mut templates = HashMap::default();
+        let mut admissible = HashMap::default();
+        let mut functions_by_item = HashMap::default();
         for item in &module.items {
             let HirItem::Function(function) = item else {
                 continue;
@@ -677,7 +678,7 @@ impl<'a> CallableTable<'a> {
             root_unit_callables: Vec::new(),
             entry_callable: None,
             entry_exit_plan: module.entry_exit_plan.clone(),
-            monomorphic_by_declaration: HashMap::new(),
+            monomorphic_by_declaration: HashMap::default(),
             admissible,
             admissible_order,
             templates,
@@ -774,7 +775,7 @@ struct InstanceService<'a> {
     whole_matches: Vec<(hew_hir::SiteId, std::ops::Range<u32>)>,
     /// Matches and arms whose value is still needed afterwards, so that reading
     /// it whole would copy it.
-    loaned_matches: std::collections::HashSet<(CallableId, hew_hir::SiteId)>,
+    loaned_matches: rustc_hash::FxHashSet<(CallableId, hew_hir::SiteId)>,
     /// A body lowering widened a loop header and must run again.
     loop_header_widened: bool,
     /// Dispatch tables demanded by the erasure sites this module lowered.
@@ -789,7 +790,7 @@ struct InstanceService<'a> {
     scanned_record_closes: usize,
     /// Authored opaque `#[resource]` closes already demanded, so a repeated
     /// projection scan does not queue the same body twice.
-    demanded_opaque_closes: std::collections::HashSet<(hew_types::DefId, ResolvedTy)>,
+    demanded_opaque_closes: rustc_hash::FxHashSet<(hew_types::DefId, ResolvedTy)>,
     pending: VecDeque<CallableId>,
     functions: Vec<SemFunction>,
     aggregate_shapes: Vec<SemAggregateShape>,
@@ -799,7 +800,7 @@ struct InstanceService<'a> {
     /// Cached whole-value effects over completed release graphs.
     release_effects: std::cell::RefCell<BTreeMap<ResolvedTy, crate::ReleaseProperties>>,
     /// Successfully admitted transitive shape graphs for this immutable HIR module.
-    completed_shape_closures: std::collections::HashSet<ResolvedTy>,
+    completed_shape_closures: rustc_hash::FxHashSet<ResolvedTy>,
     string_literals: BTreeMap<StringLiteralId, String>,
     bytes_literals: BTreeMap<BytesLiteralId, Vec<u8>>,
     wire_plans: HashMap<ResolvedTy, std::sync::Arc<crate::SemWirePlans>>,
@@ -2058,7 +2059,7 @@ struct ControlState {
     scope_loans: Vec<ValueId>,
     scope_loan_floors: Vec<usize>,
     release_groups: Vec<cleanup::ReleaseGroup>,
-    ended_loans: std::collections::HashSet<ValueId>,
+    ended_loans: rustc_hash::FxHashSet<ValueId>,
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
     cleanup_may_fail: bool,
@@ -2270,7 +2271,7 @@ struct Builder<'hir, 'service> {
     /// and a later read of the binding is refused by name.
     binding_loans: Vec<BindingLoans>,
     /// Scope loans already ended ahead of their scope's exit.
-    ended_loans: std::collections::HashSet<ValueId>,
+    ended_loans: rustc_hash::FxHashSet<ValueId>,
     /// Open conditional constructs: `if`, and every form of `match`.
     branch_depth: usize,
     /// Every source binding this body declares, parameters first and then
@@ -2289,7 +2290,7 @@ struct Builder<'hir, 'service> {
     /// Loans a destructure holds for the patterns nested in it, and the
     /// carriers of those patterns that are still to be read.
     pattern_loans: Vec<ValueId>,
-    pattern_carriers: std::collections::HashSet<BindingId>,
+    pattern_carriers: rustc_hash::FxHashSet<BindingId>,
     /// Names a guard binds that its arm would own once selected. A guard
     /// that consumes one meets the guard rule, not the loan it reads through.
     guard_owners: HashSet<BindingId>,

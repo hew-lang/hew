@@ -27,6 +27,7 @@ workspace = true
 wasm-opt = ["-O1", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
 
 [dependencies]
+rustc-hash = { workspace = true }
 hew-auth = { path = "../hew-auth" }
 hew-calendar = { path = "../hew-calendar" }
 hew-analysis = { path = "../hew-analysis" }

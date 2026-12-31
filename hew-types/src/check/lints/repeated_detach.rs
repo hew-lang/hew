@@ -51,7 +51,7 @@ impl NodeVisitor for Loops<'_> {
         let Some(paths) = join(end, flow.loops[0].continues.take()) else {
             return;
         };
-        let mut emitted = std::collections::HashSet::new();
+        let mut emitted = rustc_hash::FxHashSet::default();
         for hit in paths {
             if !hit.observed || !emitted.insert(hit.start.clone()) {
                 continue;

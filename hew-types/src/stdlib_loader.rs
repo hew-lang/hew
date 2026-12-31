@@ -4,7 +4,7 @@
 //! clean name mappings, handle types, and handle method mappings.
 
 use hew_parser::ast::Ident;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 

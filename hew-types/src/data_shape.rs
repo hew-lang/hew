@@ -7,7 +7,7 @@
 //! instantiation; recursion is admitted. `#[wire]` adds stable tags on the
 //! same shape, and remote payloads require them.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use crate::traits::MarkerTrait;
 use crate::{BuiltinType, ResolvedTy, TypeFactService};
@@ -85,7 +85,7 @@ impl NotData {
 impl TypeFactService {
     /// Property generation keeps presence explicit, so nested options are data.
     pub(crate) fn property_error(&self, ty: &ResolvedTy) -> Option<NotData> {
-        self.data_error_within(ty, false, true, &|_, _| false, &mut HashSet::new())
+        self.data_error_within(ty, false, true, &|_, _| false, &mut HashSet::default())
     }
 
     /// The one `Serializable` admission check. `tagged` adds the remote-payload
@@ -98,7 +98,7 @@ impl TypeFactService {
         tagged: bool,
         param: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
     ) -> Option<NotData> {
-        self.data_error_within(ty, tagged, false, param, &mut HashSet::new())
+        self.data_error_within(ty, tagged, false, param, &mut HashSet::default())
     }
 }
 

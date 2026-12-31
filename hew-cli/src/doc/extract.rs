@@ -1,6 +1,6 @@
 //! Walk a parsed Hew AST and extract documentation items.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{
     Expr, Item, Literal, Program, TypeBodyItem, TypeDeclKind, UnaryOp, VariantKind, Visibility,
@@ -647,7 +647,7 @@ fn extract_enum_variants(body: &[TypeBodyItem]) -> Vec<DocEnumVariant> {
     reason = "sequential match over each Item variant"
 )]
 pub fn extract_docs(program: &Program, module_name: &str) -> DocModule {
-    let mut trait_implementations: HashMap<String, Vec<String>> = HashMap::new();
+    let mut trait_implementations: HashMap<String, Vec<String>> = HashMap::default();
     for (item, _) in &program.items {
         let Item::Impl(implementation) = item else {
             continue;

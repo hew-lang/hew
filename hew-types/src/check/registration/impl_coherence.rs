@@ -1,6 +1,6 @@
 //! Source impl admission precedes associated-type and method publication.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{ImplDecl, Span};
 
@@ -388,7 +388,7 @@ impl Checker {
         {
             return true;
         }
-        let mut methods = HashMap::new();
+        let mut methods = HashMap::default();
         for method in &id.methods {
             if let Some(previous) = methods.insert(method.name.name, method.fn_span.clone()) {
                 let source = self.impl_diagnostic_source(declaration);
@@ -425,7 +425,7 @@ impl Checker {
             }),
             params,
             bounds,
-            methods: HashMap::new(),
+            methods: HashMap::default(),
         };
         let replaces_prelude = self.source_impl_declarations.get(&key).is_some_and(|rows| {
             rows.iter()

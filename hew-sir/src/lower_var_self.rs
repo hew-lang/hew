@@ -271,8 +271,7 @@ impl Builder<'_, '_> {
         // Argument temporaries end with their evaluation (D634(2)), after
         // the receiver is back in its place. Only what acquiring the receiver
         // makes belongs to this call.
-        let mut outside: std::collections::HashSet<ValueId> =
-            self.owned_live.keys().copied().collect();
+        let mut outside: rustc_hash::FxHashSet<ValueId> = self.owned_live.keys().copied().collect();
 
         // Later arguments may replace this binding or one of its sibling fields.
         // Acquire its current value only after those effects have completed.

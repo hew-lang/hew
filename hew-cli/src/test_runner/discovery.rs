@@ -5,7 +5,7 @@ use hew_parser::ParseError;
 #[cfg(test)]
 use hew_parser::Severity;
 use hew_types::{DeclarationKind, DeclarationOccurrence};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 
 /// A discovered test case.

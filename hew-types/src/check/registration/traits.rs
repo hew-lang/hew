@@ -60,9 +60,9 @@ impl Checker {
                     .iter()
                     .map(|param| param.name.to_string())
                     .collect(),
-                variants: HashMap::new(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 is_indirect: false,
             },
@@ -136,8 +136,8 @@ impl Checker {
         module: Option<crate::ModuleId>,
         actor: &ActorDecl,
     ) {
-        let mut fields: HashMap<Symbol, &Span> = HashMap::new();
-        let mut members: HashMap<Symbol, &Span> = HashMap::new();
+        let mut fields: HashMap<Symbol, &Span> = HashMap::default();
+        let mut members: HashMap<Symbol, &Span> = HashMap::default();
         let mut collisions = Vec::new();
         for field in &actor.fields {
             if let Some(previous) = fields.insert(field.name.name, &field.name_span) {
@@ -247,7 +247,7 @@ impl Checker {
                 .push(type_param_bounds.clone());
         }
 
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         let mut field_order: Vec<String> = Vec::new();
         let mut hole_vars = Vec::new();
         for field in &ad.fields {
@@ -263,9 +263,9 @@ impl Checker {
             bounds: type_param_bounds.clone(),
             fields,
             field_order,
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: ad.doc_comment.clone(),
             is_indirect: false,
         };
@@ -500,7 +500,7 @@ impl Checker {
     ) -> TraitInfo {
         let mut methods = Vec::new();
         let mut associated_types: Vec<TraitAssociatedTypeInfo> = Vec::new();
-        let mut seen_assoc: HashMap<String, Span> = HashMap::new();
+        let mut seen_assoc: HashMap<String, Span> = HashMap::default();
         for item in &tr.items {
             match item {
                 TraitItem::Method(m) => methods.push(m.clone()),
@@ -581,7 +581,7 @@ impl Checker {
         self.impl_alias_scopes.push(ImplAliasScope {
             span: span.clone(),
             entries,
-            missing_reported: HashSet::new(),
+            missing_reported: HashSet::default(),
             report_missing: enforce,
         });
         let implemented_trait = self.impl_trait_ref_in_scope(id);
@@ -1085,8 +1085,8 @@ impl Checker {
     /// The strongly connected components of the supertrait graph over
     /// `traits` (Tarjan's algorithm, without recursion).
     fn supertrait_components(&self, traits: &[crate::DefId]) -> Vec<Vec<crate::DefId>> {
-        let mut index: HashMap<crate::DefId, (usize, usize)> = HashMap::new();
-        let mut on_stack: HashSet<crate::DefId> = HashSet::new();
+        let mut index: HashMap<crate::DefId, (usize, usize)> = HashMap::default();
+        let mut on_stack: HashSet<crate::DefId> = HashSet::default();
         let mut stack: Vec<crate::DefId> = Vec::new();
         let mut components = Vec::new();
         for &root in traits {
@@ -1153,7 +1153,7 @@ impl Checker {
         start: crate::DefId,
         component: &[crate::DefId],
     ) -> Option<Vec<crate::DefId>> {
-        let mut previous: HashMap<crate::DefId, crate::DefId> = HashMap::new();
+        let mut previous: HashMap<crate::DefId, crate::DefId> = HashMap::default();
         let mut queue = std::collections::VecDeque::from([start]);
         while let Some(node) = queue.pop_front() {
             for next in self.trait_supers(node) {
@@ -1407,7 +1407,7 @@ impl Checker {
             .collect();
         declarations
             .sort_by(|(left, _), (right, _)| self.defs.path(*left).cmp(self.defs.path(*right)));
-        let mut defaults = HashMap::new();
+        let mut defaults = HashMap::default();
         for (trait_id, info) in declarations {
             self.current_module.clone_from(&info.source_module);
             self.current_module_idx = info.file_index;
@@ -1478,8 +1478,8 @@ impl Checker {
             return Some((methods.clone(), methods));
         }
         let info = self.trait_info(trait_id)?;
-        let mut required = HashSet::new();
-        let mut known = HashSet::new();
+        let mut required = HashSet::default();
+        let mut known = HashSet::default();
         for m in &info.methods {
             known.insert(m.name.to_string());
             if m.body.is_none() {
@@ -1586,7 +1586,7 @@ impl Checker {
         // inherited method from `missing` here keeps redeclared and non-redeclared
         // inherited methods behaving identically; the per-method signature check
         // (`declaring_trait_of`) still validates any inline copy.
-        let mut inherited: HashSet<String> = HashSet::new();
+        let mut inherited: HashSet<String> = HashSet::default();
         if !ordering_predicate {
             self.collect_super_trait_method_names(trait_id, &mut inherited);
         }

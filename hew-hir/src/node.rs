@@ -1,7 +1,5 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::sync::Arc;
 
 use hew_parser::ast::{BinaryOp, Span, UnaryOp};
 use hew_types::RcIntrinsicOp;

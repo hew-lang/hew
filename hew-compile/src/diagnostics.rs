@@ -1,6 +1,6 @@
 //! Frontend diagnostic types, warning policy, and admitted source attribution.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -486,7 +486,7 @@ impl SourceSnapshot {
         Self {
             root_source: source.into(),
             root_filename: filename.into(),
-            modules: HashMap::new(),
+            modules: HashMap::default(),
             documents: SourceSet::in_memory(),
         }
     }
@@ -623,7 +623,7 @@ pub(crate) fn build_module_source_map(
         root_filename: documents
             .standalone_origin(Path::new(root_filename))
             .map_or_else(|| root_filename.to_string(), display_path),
-        modules: HashMap::new(),
+        modules: HashMap::default(),
         documents: documents.clone(),
     };
     let Some(ref module_graph) = program.module_graph else {
@@ -1269,7 +1269,7 @@ pub fn ownership_diagnostics_to_frontend(
 
 #[cfg(test)]
 mod session_error_totality_tests {
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet as HashSet;
 
     use super::*;
     use crate::SessionError;

@@ -50,7 +50,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         service.require_signature_shapes(&callable.signature)?;
         let entry = BlockId(0);
         let mut values = u32::try_from(receiver_count).expect("at most one receiver");
-        let mut bindings = HashMap::new();
+        let mut bindings = HashMap::default();
         let params = source_params.iter()
             .zip(callable.signature.params.iter().skip(receiver_count))
             .enumerate()
@@ -136,29 +136,29 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             binding_declarations,
             owned_live,
             live_loans: BTreeSet::new(),
-            borrow_parents: HashMap::new(),
-            value_sites: HashMap::new(),
-            value_authored_sites: HashMap::new(),
+            borrow_parents: HashMap::default(),
+            value_sites: HashMap::default(),
+            value_authored_sites: HashMap::default(),
             scope_loans: Vec::new(),
             metadata: None,
             scope_loan_floors: vec![0],
             release_groups: vec![super::cleanup::ReleaseGroup::default()],
             binding_loans: Vec::new(),
-            ended_loans: std::collections::HashSet::new(),
+            ended_loans: rustc_hash::FxHashSet::default(),
             branch_depth: 0,
             scopes: vec![Vec::new()],
             scope_exit_sites: vec![body_exit_site],
-            place_scope_sites: HashMap::new(),
+            place_scope_sites: HashMap::default(),
             source_bindings,
             params,
             loops: Vec::new(),
             places: Vec::new(),
-            capture_places: HashMap::new(),
-            session_places: HashMap::new(),
+            capture_places: HashMap::default(),
+            session_places: HashMap::default(),
             argument_receiver_loans: Vec::new(),
             pattern_loans: Vec::new(),
-            pattern_carriers: std::collections::HashSet::new(),
-            guard_owners: std::collections::HashSet::new(),
+            pattern_carriers: rustc_hash::FxHashSet::default(),
+            guard_owners: rustc_hash::FxHashSet::default(),
             defers: Vec::new(),
             defer_bodies: Vec::new(),
             recovery_bodies: Vec::new(),
@@ -170,7 +170,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             seats: super::deferred::SeatState::default(),
             state_takes: BTreeMap::new(),
             slot_recovery: Vec::new(),
-            indexed_receiver_loans: HashMap::new(),
+            indexed_receiver_loans: HashMap::default(),
             scope_parks: BTreeMap::new(),
             stream_sink,
             receiver_seat: None,
@@ -1501,7 +1501,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     pub(super) fn retain_bindings(
         bindings: &HashMap<BindingId, BindingTarget>,
-        retained: &std::collections::HashSet<BindingId>,
+        retained: &rustc_hash::FxHashSet<BindingId>,
     ) -> HashMap<BindingId, BindingTarget> {
         bindings
             .iter()
@@ -1523,7 +1523,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         &mut self,
         root_live: &BTreeMap<ValueId, ResolvedTy>,
         root_loans: usize,
-        outer_bindings: &std::collections::HashSet<BindingId>,
+        outer_bindings: &rustc_hash::FxHashSet<BindingId>,
     ) -> Result<(), SirLoweringError> {
         self.cleanup_match_candidate_at(root_live, root_loans, outer_bindings, None)
     }
@@ -1532,7 +1532,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         &mut self,
         root_live: &BTreeMap<ValueId, ResolvedTy>,
         root_loans: usize,
-        outer_bindings: &std::collections::HashSet<BindingId>,
+        outer_bindings: &rustc_hash::FxHashSet<BindingId>,
         exit_site: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         self.end_loans_since(root_loans)?;

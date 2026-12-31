@@ -973,7 +973,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
     /// Whether copying a value runs an authored `clone`, which can fail. A
     /// collection, shared handle or erased box shares its backing instead.
     pub(super) fn calls_clone(&self, action: CloneAction) -> bool {
-        self.reaches_clone(action, &mut HashSet::new())
+        self.reaches_clone(action, &mut HashSet::default())
     }
 
     fn reaches_clone(&self, action: CloneAction, seen: &mut HashSet<PhysicalVariantId>) -> bool {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -105,7 +105,7 @@ fn source_epoch_keeps_binary_inputs_until_the_next_request() {
     let snapshot = SourceSnapshot {
         root_source: "fn main() {}".into(),
         root_filename: "main.hew".into(),
-        modules: HashMap::new(),
+        modules: HashMap::default(),
         documents: binary,
     };
     let diagnostic = type_diagnostic_to_frontend(
@@ -157,7 +157,7 @@ fn physical_declarations(output: &hew_types::TypeCheckOutput) -> Vec<String> {
 
 pub(super) fn checked_resolutions(output: &hew_types::TypeCheckOutput) -> Vec<String> {
     use hew_types::check::scope::Resolution;
-    let mut local_sites = HashMap::new();
+    let mut local_sites = HashMap::default();
     for (span, resolution) in &output.resolutions {
         if let Resolution::Local(binding) = resolution {
             let span = format!("{span:?}");

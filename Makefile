@@ -437,7 +437,7 @@ NEXTEST_WORKSPACE_EXCLUDE ?=
 # Linux x86-64 runs them for all platforms and the others set
 # NEXTEST_SKIP_PORTABLE. The type checker's file lookups stay on every platform.
 NEXTEST_PORTABLE_CRATES := hew-lexer hew-parser hew-hir hew-sir hew-mir
-NEXTEST_PORTABLE := binary(diagnostic_determinism) | (package(hew-types) - test(/^(module_registry|def_table)::/))
+NEXTEST_PORTABLE := package(hew-types) - test(/^(module_registry|def_table)::/)
 ifdef NEXTEST_SKIP_PORTABLE
 NEXTEST_WORKSPACE_EXCLUDE += $(NEXTEST_PORTABLE_CRATES)
 endif

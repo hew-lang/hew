@@ -6,8 +6,8 @@
 
 use crate::builtin_names::BuiltinNamedType;
 use crate::builtin_type::{lookup_builtin_type, BuiltinType};
+use rustc_hash::FxHashMap as HashMap;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU32, Ordering};

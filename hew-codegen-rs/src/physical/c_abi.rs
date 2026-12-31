@@ -22,7 +22,7 @@
 //! before LLVM verification, so an unwidened narrow argument cannot reach an
 //! object file.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::OnceLock;
 
 use inkwell::attributes::{Attribute, AttributeLoc};
@@ -384,7 +384,7 @@ pub(super) fn seal_c_scalar_widening(module: &Module<'_>) -> CodegenResult<()> {
         }
     };
 
-    let mut contracts: HashMap<_, CalleeContract> = HashMap::new();
+    let mut contracts: HashMap<_, CalleeContract> = HashMap::default();
     for function in module.get_functions() {
         // Intrinsics are LLVM's own contract, and some take tokens, which have
         // no basic type to inspect.

@@ -97,7 +97,7 @@ impl Checker {
     /// without calling it locally, so call-site tracking alone would report
     /// that provider import as unused.
     pub(in crate::check) fn credit_public_impl_provider_imports(&mut self) {
-        let importers: std::collections::HashSet<_> = self
+        let importers: rustc_hash::FxHashSet<_> = self
             .reportable_imports
             .iter()
             .filter(|import| import.source_module.is_some())
@@ -107,7 +107,7 @@ impl Checker {
             return;
         }
 
-        let providers: std::collections::HashSet<_> = self
+        let providers: rustc_hash::FxHashSet<_> = self
             .fn_sigs
             .iter()
             .filter_map(|(declaration, sig)| {
@@ -544,7 +544,7 @@ impl Checker {
         } else {
             decl.path.to_string()
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut valid = true;
 
         for (binding, source_name) in &candidates {
@@ -1339,8 +1339,8 @@ impl Checker {
         item_source_paths: &[std::path::PathBuf],
     ) {
         let importer_source = self.current_item_source.clone();
-        let mut current_import_pub_spans = HashMap::new();
-        let mut skipped_type_names = HashSet::new();
+        let mut current_import_pub_spans = HashMap::default();
+        let mut skipped_type_names = HashSet::default();
 
         for (index, (item, span)) in items.iter().enumerate() {
             self.current_item_source = item_source_paths.get(index).cloned();
@@ -1743,10 +1743,10 @@ impl Checker {
         program: &Program,
     ) -> HashSet<String> {
         let Some(mg) = program.module_graph.as_ref() else {
-            return HashSet::new();
+            return HashSet::default();
         };
         let preferred = collision_preferred_package_module_ids(program);
-        let mut colliding: HashSet<String> = HashSet::new();
+        let mut colliding: HashSet<String> = HashSet::default();
         for module in mg.modules.values() {
             for (item, _) in module.items.iter() {
                 let name = match item {

@@ -10,7 +10,7 @@
 //! variants. Every segment resolved is recorded in `resolutions` by span so
 //! tooling and lowering read the answer instead of resolving again.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
 use hew_parser::ast::{Ident, Span, Spanned, Symbol, SyntaxContext};
@@ -612,7 +612,7 @@ impl Scopes {
             })
             .collect();
         modules.sort_unstable_by_key(|(site, alias, _)| (site.start, site.end, *alias));
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         modules
             .into_iter()
             .map(|(_, _, module)| module)
@@ -713,7 +713,7 @@ impl Scopes {
                 defs.module_path(*module),
             )
         });
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some((module, route)) = pending.pop_front() {
             let namespace = self.namespace_of(module);
             if namespace == provider {
@@ -808,7 +808,7 @@ impl Scopes {
         span: Span,
         names: impl IntoIterator<Item = (Ident, Span)>,
     ) {
-        let mut parameters = HashMap::new();
+        let mut parameters = HashMap::default();
         let mut written = Vec::new();
         for (index, (name, span)) in names.into_iter().enumerate() {
             let id = TypeParamId::new(declaration, index);
@@ -835,7 +835,7 @@ impl Scopes {
             owner,
             file,
             span,
-            parameters: HashMap::from([(
+            parameters: HashMap::from_iter([(
                 Ident::new("Self"),
                 TypeParamId::new(owner, usize::from(u16::MAX)),
             )]),
@@ -896,7 +896,7 @@ impl Scopes {
         &self,
     ) -> HashMap<DefId, (ModuleId, Vec<Span>, Vec<crate::ParamHead>)> {
         let mut facts: HashMap<DefId, (ModuleId, Vec<Span>, Vec<crate::ParamHead>)> =
-            HashMap::new();
+            HashMap::default();
         for scope in self.generic_scopes() {
             let entry = facts.entry(scope.owner).or_insert_with(|| {
                 (

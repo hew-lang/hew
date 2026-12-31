@@ -777,7 +777,7 @@ fn span_of(key: &SpanKey) -> OffsetSpan {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap as HashMap;
 
     use hew_types::check::scope::Resolution;
     use hew_types::check::SpanKey;
@@ -791,7 +791,7 @@ mod tests {
         let left = Resolution::Builtin(BuiltinType::Option);
         let right = Resolution::Builtin(BuiltinType::Result);
         let output = TypeCheckOutput {
-            resolutions: HashMap::from([
+            resolutions: HashMap::from_iter([
                 (
                     SpanKey {
                         start: 4,

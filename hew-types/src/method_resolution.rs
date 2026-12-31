@@ -1,6 +1,6 @@
 //! Shared builtin and named method resolution helpers.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::builtin_names::{builtin_named_kind, builtin_type_def as builtin_named_type_def};
 #[cfg(test)]
@@ -342,7 +342,7 @@ pub fn collect_method_sigs_for_receiver(
     let Some((head, _)) = receiver_head_and_args(receiver_ty) else {
         return Vec::new();
     };
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     if let Some(definition) = lookup_type_def(defs, type_defs, head) {
         names.extend(definition.methods.keys().map(|name| Symbol::intern(name)));
     }
@@ -399,10 +399,10 @@ mod tests {
                 name: "Stream".to_string(),
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::new(),
-                variants: HashMap::new(),
+                fields: HashMap::default(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -452,10 +452,10 @@ mod tests {
                 name: "Wrapper".to_string(),
                 type_params: vec![crate::ParamHead::for_test("T")],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::new(),
-                variants: HashMap::new(),
+                fields: HashMap::default(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -515,11 +515,11 @@ mod tests {
                 name: "Sink".to_string(),
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::new(),
-                variants: HashMap::new(),
+                fields: HashMap::default(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
                 methods: {
-                    let mut methods = HashMap::new();
+                    let mut methods = HashMap::default();
                     methods.insert(
                         "send".to_string(),
                         FnSig {
@@ -537,7 +537,7 @@ mod tests {
             },
         );
 
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = HashMap::default();
         fn_sigs.insert(
             "Sink::send".to_string(),
             FnSig {
@@ -572,11 +572,11 @@ mod tests {
                 name: "Stream".to_string(),
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::new(),
-                variants: HashMap::new(),
+                fields: HashMap::default(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
                 methods: {
-                    let mut methods = HashMap::new();
+                    let mut methods = HashMap::default();
                     methods.insert(
                         "recv".to_string(),
                         FnSig {
@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn lookup_method_sig_collection_clone_returns_receiver_type() {
         let type_defs = crate::LayeredMap::new();
-        let fn_sigs: HashMap<String, FnSig> = HashMap::new();
+        let fn_sigs: HashMap<String, FnSig> = HashMap::default();
         for receiver_ty in [
             Ty::Named {
                 head: crate::TypeHead::Builtin(BuiltinType::Vec),

@@ -458,7 +458,7 @@ impl Checker {
         self.capture_takes = previous.takes;
         self.lambda_capture_depth = previous.depth;
         let observed = self.env.finish_capture_observation(previous.observation);
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut captures = Vec::new();
         for mut capture in raw {
             if !seen.insert(capture.binding_id) {
@@ -592,7 +592,7 @@ impl Checker {
         types: &mut HashMap<super::SpanKey, Ty>,
     ) -> HashSet<super::SpanKey> {
         let mut environments = self.generator_environments();
-        let mut views = HashSet::new();
+        let mut views = HashSet::default();
         for (body, sources) in std::mem::take(&mut self.generator_frame_sources) {
             for (index, candidates) in sources {
                 let ty = &self.registry.generator_frame_types[&body][index];
@@ -863,7 +863,7 @@ impl Checker {
             .filter_map(|(site, _)| output.call_owners.get(site).cloned());
         let constructed = self.construction_contexts(graph, owners);
         for (site, requirements) in &output.send_obligations {
-            let mut checked = HashSet::new();
+            let mut checked = HashSet::default();
             let mut accepted = true;
             for requirement in requirements {
                 let ty = &requirement.ty;
@@ -879,7 +879,7 @@ impl Checker {
                         None => (Vec::new(), Some((effects::Unproven::Unowned, None))),
                     }
                 } else {
-                    (vec![(HashMap::new(), None)], None)
+                    (vec![(HashMap::default(), None)], None)
                 };
                 // An instance this cannot list is not proven Send.
                 if let Some((unproven, entered)) = unproven {

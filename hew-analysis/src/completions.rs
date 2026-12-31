@@ -1,6 +1,7 @@
 //! Completions analysis: build completion suggestions at a given cursor offset.
 
-use std::collections::{BTreeSet, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::BTreeSet;
 
 use hew_parser::ast::{
     Block, ConditionItem, Expr, Item, Pattern, Span, Spanned, Stmt, StringPart, TraitItem,
@@ -213,7 +214,7 @@ fn names_and_keywords(
         let b_rich = b.detail.is_some() || b.documentation.is_some();
         b_rich.cmp(&a_rich).then_with(|| a.label.cmp(&b.label))
     });
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     items.retain(|item| seen.insert(item.label.clone()));
 
     items
@@ -634,7 +635,7 @@ fn receiver_members(
             .head()
             .and_then(|head| head.declaration(&tc.defs));
         // Fields read at the receiver's own type arguments.
-        let arguments: std::collections::HashMap<hew_types::ParamHead, hew_types::Ty> =
+        let arguments: rustc_hash::FxHashMap<hew_types::ParamHead, hew_types::Ty> =
             match receiver_ty {
                 hew_types::Ty::Named { args, .. } => type_def
                     .type_params
@@ -642,7 +643,7 @@ fn receiver_members(
                     .copied()
                     .zip(args.iter().cloned())
                     .collect(),
-                _ => std::collections::HashMap::new(),
+                _ => rustc_hash::FxHashMap::default(),
             };
         for (field_name, field_ty) in &type_def.fields {
             let field_ty = field_ty.substitute_type_params_parallel(&arguments);
@@ -673,7 +674,7 @@ fn receiver_members(
     }
     // Fields and methods come from hash tables; list them by label.
     items.sort_by(|a, b| a.label.cmp(&b.label));
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     items.retain(|item| seen.insert(item.label.clone()));
     items
 }
@@ -752,7 +753,7 @@ fn module_member_completions(
     }
     // Members come from hash tables; list them by label.
     items.sort_by(|a, b| a.label.cmp(&b.label));
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     items.retain(|item| seen.insert(item.label.clone()));
     Some(items)
 }
@@ -1008,7 +1009,7 @@ fn try_struct_init_completions(
 
     // Use parsed labels, so nested literals, strings and comments cannot
     // supply a field of this record. Keep the label being edited available.
-    let mut supplied = HashSet::new();
+    let mut supplied = HashSet::default();
     if let Some(Expr::StructInit {
         fields,
         field_labels,

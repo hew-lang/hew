@@ -4,7 +4,7 @@ use super::{CallableId, DefId, HashMap, InstanceService, OpId, TypeCheckOutput};
 use hew_types::check::effects::SuspensionEffect;
 use hew_types::ty::EffectBody;
 use hew_types::{CallableCandidate, IndirectCallCandidates, SpanKey};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 pub(super) struct CallableFacts<'a> {
     pub(super) checked: &'a TypeCheckOutput,
@@ -70,12 +70,12 @@ impl<'a> CallableFacts<'a> {
     pub(super) fn new(checked: &'a TypeCheckOutput) -> Self {
         Self {
             checked,
-            calls: HashMap::new(),
-            values: HashMap::new(),
-            opaque_entries: HashSet::new(),
+            calls: HashMap::default(),
+            values: HashMap::default(),
+            opaque_entries: HashSet::default(),
             nonwaiting_applications: std::collections::BTreeSet::new(),
             nonwaiting_generators: std::collections::BTreeSet::new(),
-            indirect_sites: HashMap::new(),
+            indirect_sites: HashMap::default(),
         }
     }
 
@@ -227,7 +227,7 @@ impl InstanceService<'_> {
     }
 
     pub(super) fn project_callable_targets(&mut self) {
-        let mut projected = HashMap::new();
+        let mut projected = HashMap::default();
         for function in &self.functions {
             for block in &function.blocks {
                 let crate::SemTerminator::IndirectCall { id, signature, .. } = &block.terminator

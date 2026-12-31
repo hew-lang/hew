@@ -132,7 +132,7 @@ impl Checker {
             self.type_fact_context(),
             std::collections::BTreeMap::new(),
         );
-        let mut visiting = std::collections::HashSet::new();
+        let mut visiting = rustc_hash::FxHashSet::default();
         if ty.is_builtin(BuiltinType::HashMap) {
             let [key, value] = args.as_slice() else {
                 return Some("a TOML document is a table".to_string());
@@ -161,7 +161,7 @@ impl Checker {
         &self,
         facts: &crate::TypeFactService,
         ty: &ResolvedTy,
-        visiting: &mut std::collections::HashSet<ResolvedTy>,
+        visiting: &mut rustc_hash::FxHashSet<ResolvedTy>,
     ) -> Option<String> {
         match ty {
             ResolvedTy::Unit => Some("TOML has no null to represent `()`".to_string()),

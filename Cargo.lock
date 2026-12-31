@@ -1654,6 +1654,7 @@ dependencies = [
  "hew-lexer",
  "hew-parser",
  "hew-types",
+ "rustc-hash",
  "serde",
  "sha2 0.11.0",
 ]
@@ -1765,6 +1766,7 @@ dependencies = [
  "proptest",
  "pulldown-cmark",
  "quinn",
+ "rustc-hash",
  "rustix",
  "rustls",
  "rustyline",
@@ -1830,6 +1832,7 @@ dependencies = [
  "inkwell",
  "llvm-sys",
  "object 0.40.0",
+ "rustc-hash",
  "serde_json",
  "sha2 0.11.0",
  "shlex",
@@ -1848,6 +1851,7 @@ dependencies = [
  "hew-runtime",
  "hew-types",
  "hew-wasm-ir",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -1862,6 +1866,7 @@ dependencies = [
  "hew-sir",
  "hew-types",
  "libc",
+ "rustc-hash",
  "semver",
  "serde",
  "sha2 0.11.0",
@@ -1879,6 +1884,7 @@ version = "0.15.0-rc1"
 dependencies = [
  "hew-lexer",
  "hew-parser",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -1887,6 +1893,7 @@ version = "0.15.0-rc1"
 dependencies = [
  "hew-parser",
  "hew-types",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -1895,6 +1902,7 @@ version = "0.15.0-rc1"
 dependencies = [
  "logos",
  "proptest",
+ "rustc-hash",
  "serde",
  "serde_json",
 ]
@@ -1944,6 +1952,7 @@ dependencies = [
  "hew-parser",
  "hew-pkg",
  "hew-types",
+ "rustc-hash",
  "serde",
  "serde_json",
  "tokio",
@@ -1964,6 +1973,7 @@ dependencies = [
  "hew-types",
  "md-5",
  "proptest",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -2008,6 +2018,7 @@ dependencies = [
  "hew-lexer",
  "proptest",
  "regex-syntax",
+ "rustc-hash",
  "serde",
  "serde_json",
  "stacker",
@@ -2121,6 +2132,7 @@ dependencies = [
  "hew-parser",
  "hew-types",
  "proptest",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -2209,6 +2221,7 @@ dependencies = [
  "indexmap",
  "proptest",
  "regex",
+ "rustc-hash",
  "schemars",
  "serde",
  "serde_json",
@@ -2240,6 +2253,7 @@ dependencies = [
  "hmac",
  "js-sys",
  "regex",
+ "rustc-hash",
  "schemars",
  "serde",
  "serde_json",
@@ -2257,6 +2271,7 @@ name = "hew-wasm-ir"
 version = "0.15.0-rc1"
 dependencies = [
  "hew-cabi",
+ "rustc-hash",
  "wasm-encoder 0.262.0",
  "wasmparser 0.262.0",
 ]

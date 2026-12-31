@@ -249,7 +249,7 @@ fn peer_files_resolve_same_module_alias_from_their_own_imports() {
         })
         .map(|(_, owner)| owner.as_str())
         .collect();
-    assert_eq!(owners, HashSet::from(["alpha", "beta"]));
+    assert_eq!(owners, HashSet::from_iter(["alpha", "beta"]));
 }
 
 #[test]

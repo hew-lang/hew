@@ -42,6 +42,9 @@ fn main() {
         .cpp_link_stdlib(None)
         .std("c++20")
         .file("src/coro_llvm.cpp")
+        // A resume must be a tail jump in debug builds too, so that generated
+        // code returns to the function that opened the turn.
+        .opt_level(2)
         .flag(if msvc { "/EHsc" } else { "-fexceptions" })
         .compile("hew_coro_llvm");
 

@@ -1,0 +1,38 @@
+// Pointer-width integers and unit are `Hash`, so they are keys both directly
+// and through a generic bound.
+
+type Slot {
+    at: usize;
+    mark: ();
+}
+
+fn tally<K: Hash + Eq + Clone>(keys: Vec<K>, missing: K) -> string {
+    var counts: HashMap<K, i64> = HashMap.new();
+    var seen: HashSet<K> = HashSet.new();
+    for key in keys {
+        counts.insert(key.clone(), (counts.get(key) ?? 0) + 1);
+        seen.insert(key.clone());
+    }
+    var total: i64 = 0;
+    for key in keys {
+        total += counts.get(key) ?? 0;
+    }
+    let gone = counts.remove(keys[0]) ?? 0;
+    f"{seen.len()} total={total} gone={gone} left={counts.len()} missing={counts.contains_key(missing)}"
+}
+
+fn main() {
+    let signed: Vec<isize> = [-1, 0, 1, -1, 2147483647, -2147483648];
+    println(tally(signed, 5));
+    let unsigned: Vec<usize> = [0, 1, 4294967295, 1];
+    println(tally(unsigned, 5));
+    let units: Vec<()> = [(), (), ()];
+    println(tally(units, ()));
+    let slots: Vec<Slot> = [Slot { at: 1, mark: () }, Slot { at: 2, mark: () }, Slot { at: 1, mark: () }];
+    println(tally(slots, Slot { at: 3, mark: () }));
+    var direct: HashMap<usize, string> = HashMap.new();
+    direct.insert(7, "seven");
+    println(direct.get(7) ?? "none");
+    var once: HashSet<()> = HashSet.new();
+    println(f"{once.insert(())} {once.insert(())} {once.len()}");
+}

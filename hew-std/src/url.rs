@@ -152,7 +152,7 @@ pub unsafe extern "C" fn hew_url_path(url: *const HewUrl) -> *mut HewString {
 ///
 /// Returns one owned managed string. Release it with `hew_string_drop`.
 /// Returns null if the URL has no query or `url` is null. The `.hew` wrapper
-/// (`UrlMethods::query`) returns this value directly as a `string`, so an
+/// (`Url::query`) returns this value directly as a `string`, so an
 /// absent query and a present-but-empty query (`?` with nothing after it)
 /// were already indistinguishable before this migration; the managed
 /// canonical-empty convention preserves that.

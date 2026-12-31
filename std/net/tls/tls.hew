@@ -147,12 +147,16 @@ pub trait TlsHandler {
 }
 
 // ── TlsStream methods ────────────────────────────────────────────────
-/// Methods available on a `TlsStream`.
-pub trait TlsStreamMethods {
+impl TlsStream {
     /// Write raw bytes to the TLS stream.
     ///
     /// Returns the number of bytes written, or `Err(net.NetError)` on failure.
-    fn write(self, data: bytes) -> Result<i64, net.NetError>;
+    #[io_timeout]
+    pub fn write(self, data: bytes) -> Result<i64, net.NetError> {
+        tls_write_result(unsafe {
+            hew_tls_write_result(self, data)
+        })
+    }
 
     /// Read up to `size` bytes from the TLS stream.
     ///
@@ -163,7 +167,13 @@ pub trait TlsStreamMethods {
     /// read may consume bytes whose result is abandoned.
     ///
     /// Do not call after `attach()` — the runtime owns the read side.
-    fn read(self, size: i64) -> Result<bytes, net.NetError>;
+    #[io_timeout]
+    pub fn read(self, size: i64) -> bytes fails net.NetError {
+        let checked = net.size_arg("tls.TlsStream.read", size)?;
+        tls_read_result(unsafe {
+            hew_tls_read_result(self, checked as i32) // INTERNAL-ABI: range-checked above
+        })?
+    }
 
     /// Attach this TLS stream to an actor (Erlang-style active mode).
     ///
@@ -176,28 +186,8 @@ pub trait TlsStreamMethods {
     /// `handler` is the actor that will receive `on_data` and `on_close`.
     /// The compiler synthesizes both protocol message IDs from the concrete
     /// actor type behind the handle.
-    fn attach(self, handler: TlsHandler);
-}
-
-impl TlsStreamMethods for TlsStream {
-    #[io_timeout]
-    fn write(self, data: bytes) -> Result<i64, net.NetError> {
-        tls_write_result(unsafe {
-            hew_tls_write_result(self, data)
-        })
-    }
-    #[io_timeout]
-    fn read(self, size: i64) -> bytes fails net.NetError {
-        let checked = net.size_arg("tls.TlsStream.read", size)?;
-        tls_read_result(unsafe {
-            hew_tls_read_result(self, checked as i32) // INTERNAL-ABI: range-checked above
-        })?
-    }
-    /// Compiler-lowered active-mode attach.
-    ///
-    /// The runtime delivers owned messages using the selected actor handlers.
     #[runtime(family = TlsAttachLocal, authority = Service, symbol = hew_tls_attach_native, lowering = actor_ingress, target = native, classification = "non-declarable-stdlib", receiver = opaque, data = on_data, close = on_close)]
-    fn attach(self, handler: TlsHandler) {}
+    pub fn attach(self, handler: TlsHandler) {}
 }
 
 impl TlsStream {

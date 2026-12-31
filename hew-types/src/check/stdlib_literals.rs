@@ -463,8 +463,8 @@ impl Checker {
                 }
             }
             _ => {
-                // Trait-dispatched receiver methods whose declaring owner may
-                // be the trait (`MessageMethods`) or impl.
+                // Receiver methods: the declaring owner is the type, and the
+                // receiver names it when a trait declares the method.
                 self.check_receiver_stdlib_method(
                     module_path.as_str(),
                     owner_name.as_deref(),
@@ -485,7 +485,7 @@ impl Checker {
         args: &[CallArg],
     ) {
         let is_protobuf_message = module_path == "std.encoding.protobuf"
-            && (matches!(owner_name, Some("Message" | "MessageMethods"))
+            && (owner_name == Some("Message")
                 || receiver_key == Some("std.encoding.protobuf.Message"));
         if is_protobuf_message
             && matches!(

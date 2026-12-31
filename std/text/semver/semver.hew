@@ -31,61 +31,43 @@ type Version {
     pat: string;
 }
 
-/// Methods available on a parsed `Version`.
-pub trait VersionMethods {
+impl Version {
     /// Return the major version number.
-    fn major(self) -> i64 fails VersionError;
-
-    /// Return the minor version number.
-    fn minor(self) -> i64 fails VersionError;
-
-    /// Return the patch version number.
-    fn patch(self) -> i64 fails VersionError;
-
-    /// Return the pre-release label, or `None` for a release version.
-    fn pre(self) -> Option<string>;
-
-    /// Compare this version to another. Returns -1, 0, or 1.
-    fn compare(self, other: Version) -> i64;
-
-    /// Test whether this version satisfies a version requirement string.
-    fn matches(self, req: string) -> bool;
-
-    /// Return the version as a string.
-    fn to_string(self) -> string;
-}
-
-impl VersionMethods for Version {
-    /// Return the major version number.
-    fn major(self) -> i64 fails VersionError {
+    pub fn major(self) -> i64 fails VersionError {
         component_as_i64("major", self.maj)?
     }
+
     /// Return the minor version number.
-    fn minor(self) -> i64 fails VersionError {
+    pub fn minor(self) -> i64 fails VersionError {
         component_as_i64("minor", self.min)?
     }
+
     /// Return the patch version number.
-    fn patch(self) -> i64 fails VersionError {
+    pub fn patch(self) -> i64 fails VersionError {
         component_as_i64("patch", self.pat)?
     }
+
     /// Return the pre-release label, or `None` for a release version.
-    fn pre(self) -> Option<string> {
+    pub fn pre(self) -> Option<string> {
         if self.pre_release.is_empty() { .None } else { .Some(self.pre_release) }
     }
-    /// Compare this version to another. Return -1, 0, or 1.
-    fn compare(self, other: Version) -> i64 {
+
+    /// Compare this version to another. Returns -1, 0, or 1.
+    pub fn compare(self, other: Version) -> i64 {
         // Bind to local to prevent extract_call_target from finding a direct
         // call, which would bypass this body via handle-method rewriting.
         let result = compare_versions(self, other);
         result
     }
+
     /// Test whether this version satisfies a version requirement string.
-    fn matches(self, req: string) -> bool {
+    pub fn matches(self, req: string) -> bool {
         let result = matches_req(self, req);
         result
     }
+
     /// Return the version as a string.
-    fn to_string(self) -> string {
+    pub fn to_string(self) -> string {
         let result = version_to_string(self);
         result
     }

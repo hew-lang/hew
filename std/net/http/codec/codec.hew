@@ -104,32 +104,24 @@ pub enum ResponseError {
 
 impl Error for ResponseError {}
 
-/// Accessors for a successfully parsed HTTP response.
-pub trait ResponseMethods {
+impl Response {
     /// The validated HTTP status code (e.g. 200, 404).
-    fn status(self) -> i64;
-
-    /// The response body as a string.
-    fn body(self) -> string;
-
-    /// Look up a response header by name (case-insensitive), or `None` if absent.
-    fn header(self, name: string) -> Option<string>;
-
-    /// The `Content-Type` response header, or `None` if absent.
-    fn content_type(self) -> Option<string>;
-}
-
-impl ResponseMethods for Response {
-    fn status(self) -> i64 {
+    pub fn status(self) -> i64 {
         self.code
     }
-    fn body(self) -> string {
+
+    /// The response body as a string.
+    pub fn body(self) -> string {
         self.body_text
     }
-    fn header(self, name: string) -> Option<string> {
+
+    /// Look up a response header by name (case-insensitive), or `None` if absent.
+    pub fn header(self, name: string) -> Option<string> {
         find_header(self.header_section, name)
     }
-    fn content_type(self) -> Option<string> {
+
+    /// The `Content-Type` response header, or `None` if absent.
+    pub fn content_type(self) -> Option<string> {
         find_header(self.header_section, "Content-Type")
     }
 }

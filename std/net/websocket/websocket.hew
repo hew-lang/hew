@@ -191,19 +191,11 @@ impl Conn {
 pub type Server {
 }
 
-/// Methods available on a WebSocket `Server`.
-pub trait ServerMethods {
+impl Server {
     /// Wait for the next client to complete a WebSocket handshake.
     /// A scope deadline cancels this wait without closing the listener.
-    fn accept(self) -> Conn fails net.NetError;
-
-    /// Get the port the server is listening on.
-    fn port(self) -> i64;
-}
-
-impl ServerMethods for Server {
     #[io_timeout]
-    fn accept(self) -> Conn fails net.NetError {
+    pub fn accept(self) -> Conn fails net.NetError {
         let connection = unsafe {
             hew_ws_server_accept(self)
         };
@@ -215,7 +207,9 @@ impl ServerMethods for Server {
             return error last_net_error();
         }
     }
-    fn port(self) -> i64 {
+
+    /// Get the port the server is listening on.
+    pub fn port(self) -> i64 {
         unsafe {
             hew_ws_server_port(self) as i64
         }

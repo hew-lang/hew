@@ -32,9 +32,9 @@ pub enum SubscribeError {
 impl Display for SubscribeError {
     fn fmt(self) -> string {
         match self {
-            .Closed => "observation closed",
-            .Limit => "subscriber limit reached",
-            .Exhausted => "subscription identity exhausted",
+            .Closed => "Closed: the observation has ended",
+            .Limit => "Limit: the subscriber limit is reached",
+            .Exhausted => "Exhausted: no subscription numbers are left",
         }
     }
 }
@@ -344,8 +344,8 @@ pub enum WatchConfigError {
 impl Display for WatchConfigError {
     fn fmt(self) -> string {
         match self {
-            WatchConfigError.InvalidCapacity(capacity) => f"observation capacity must be positive, got {capacity}",
-            WatchConfigError.InvalidSubscriberLimit(limit) => f"observation subscriber limit must be positive, got {limit}",
+            WatchConfigError.InvalidCapacity(capacity) => f"InvalidCapacity: capacity must be positive, got {capacity}",
+            WatchConfigError.InvalidSubscriberLimit(limit) => f"InvalidSubscriberLimit: the limit must be positive, got {limit}",
         }
     }
 }

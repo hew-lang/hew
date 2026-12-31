@@ -73,8 +73,8 @@ impl Error for CacheError {}
 impl Display for CacheError {
     fn fmt(self) -> string {
         match self {
-            .InvalidCapacity(capacity) => f"cache: capacity must be nonnegative, got {capacity}",
-            .InvalidTtl(ttl) => f"cache: TTL must be nonnegative, got {ttl}",
+            .InvalidCapacity(capacity) => f"InvalidCapacity: capacity must be nonnegative, got {capacity}",
+            .InvalidTtl(ttl) => f"InvalidTtl: TTL must be nonnegative, got {ttl}",
         }
     }
 }

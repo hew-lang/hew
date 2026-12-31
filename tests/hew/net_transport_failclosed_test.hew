@@ -11,7 +11,7 @@ fn test_negative_pipe_capacity_is_rejected() {
         .Ok(_) => panic("expected negative pipe capacity to fail"),
         .Err(stream.PipeError.InvalidCapacity(cap)) => {
             assert(cap == -1);
-            assert(to_string(stream.PipeError.InvalidCapacity(cap)) == "stream.pipe: invalid capacity -1 (must be >= 0)");
+            assert(to_string(stream.PipeError.InvalidCapacity(cap)) == "InvalidCapacity: -1 (must be >= 0)");
         }
         .Err(other) => panic(f"expected InvalidCapacity, got {other}"),
     }

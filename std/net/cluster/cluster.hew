@@ -14,8 +14,8 @@ pub enum ObserveError {
 impl Display for ObserveError {
     fn fmt(self) -> string {
         match self {
-            .NotRunning => "the observed node is not running",
-            .Limit => "node observation subscription limit reached",
+            .NotRunning => "NotRunning: the observed node is not running",
+            .Limit => "Limit: the subscription limit is reached",
         }
     }
 }

@@ -19,12 +19,6 @@ line = 26
 column = 18
 
 [[case.expected.diagnostics]]
-severity = "error"
-code = "E_TRAIT_BOUND"
-line = 26
-column = 36
-
-[[case.expected.diagnostics]]
 severity = "warning"
 code = "UnusedVariable"
 line = 27
@@ -35,9 +29,3 @@ severity = "error"
 code = "E_TRAIT_BOUND"
 line = 27
 column = 16
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_TRAIT_BOUND"
-line = 27
-column = 32

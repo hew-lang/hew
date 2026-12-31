@@ -93,9 +93,9 @@ fn format_dyn(res: Result<i64, dyn Error>) -> string {
 #[test]
 fn test_stdlib_errors_coerce_to_dyn_error() {
     assert(format_dyn(fail_env()).len() > 0);
-    assert(format_dyn(fail_path()) == "bad glob");
+    assert(format_dyn(fail_path()) == "InvalidPattern: bad glob");
     assert(format_dyn(fail_process()).len() > 0);
-    assert(format_dyn(fail_value_parse()) == "bad document");
+    assert(format_dyn(fail_value_parse()) == "Invalid: bad document");
     assert(format_dyn(fail_value_encode()).len() > 0);
     assert(format_dyn(fail_value_access()).len() > 0);
     assert(format_dyn(fail_utf8()).contains("invalid UTF-8"));

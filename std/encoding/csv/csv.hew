@@ -78,9 +78,9 @@ pub enum CsvError {
 impl Display for CsvError {
     fn fmt(self) -> string {
         match self {
-            CsvError.UnescapedQuote { row, column } => f"csv: unescaped quote at line {row}, column {column}",
-            CsvError.TextAfterQuote { row, column } => f"csv: unexpected text after closing quote at line {row}, column {column}",
-            CsvError.UnterminatedQuote { row, column } => f"csv: unterminated quoted field starting at line {row}, column {column}",
+            CsvError.UnescapedQuote { row, column } => f"UnescapedQuote: line {row}, column {column}",
+            CsvError.TextAfterQuote { row, column } => f"TextAfterQuote: line {row}, column {column}",
+            CsvError.UnterminatedQuote { row, column } => f"UnterminatedQuote: the field starts at line {row}, column {column}",
         }
     }
 }

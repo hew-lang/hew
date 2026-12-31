@@ -216,7 +216,7 @@ fn msgpack_last_error_result_is_transferred() {
     assert_result_is_transferred(
         "hew_msgpack_last_error",
         &induce,
-        "msgpack: invalid input buffer",
+        "invalid input buffer",
         crate::msgpack::hew_msgpack_last_error,
     );
 }

@@ -47,10 +47,10 @@ pub enum CompressError {
 impl Display for CompressError {
     fn fmt(self) -> string {
         match self {
-            CompressError.InvalidLimit(limit) => f"compress: invalid output limit {limit}",
-            CompressError.OutputLimitExceeded(limit) => f"compress: output exceeded {limit} byte limit",
-            CompressError.CorruptInput(reason) => f"compress: corrupt input: {reason}",
-            CompressError.CodecFailed(reason) => f"compress: codec failed: {reason}",
+            CompressError.InvalidLimit(limit) => f"InvalidLimit: {limit}",
+            CompressError.OutputLimitExceeded(limit) => f"OutputLimitExceeded: the output passes {limit} bytes",
+            CompressError.CorruptInput(reason) => f"CorruptInput: {reason}",
+            CompressError.CodecFailed(reason) => f"CodecFailed: {reason}",
         }
     }
 }

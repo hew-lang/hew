@@ -255,6 +255,8 @@ mod query_cow_e2e;
 mod quic_service_smoke_e2e;
 #[path = "suite/rc_allocations_e2e.rs"]
 mod rc_allocations_e2e;
+#[path = "suite/ready_reads_e2e.rs"]
+mod ready_reads_e2e;
 #[path = "suite/record_builtin_handle_overwrite_failclosed.rs"]
 mod record_builtin_handle_overwrite_failclosed;
 #[path = "suite/request_costs_e2e.rs"]

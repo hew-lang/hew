@@ -5050,7 +5050,8 @@ mod tests {
                     ptr::null_mut(),
                     ptr::null(),
                     ptr::null_mut(),
-                    ptr::null_mut()
+                    ptr::null_mut(),
+                    ptr::null_mut(),
                 ),
                 2
             );

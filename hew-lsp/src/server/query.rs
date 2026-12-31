@@ -22,7 +22,7 @@ use tower_lsp_server::ls_types::{
 use tower_lsp_server::LspService;
 
 use super::handlers::navigation::Uses;
-use super::uri::FileUriExt as _;
+use super::uri::{source_file_key, FileUriExt as _};
 use super::{analysis, handlers, position_to_offset, workspace, DocumentState, HewLanguageServer};
 
 /// A range of source text.
@@ -97,6 +97,32 @@ pub struct Session {
     service: LspService<HewLanguageServer>,
     roots: Vec<PathBuf>,
     pkg_paths: Vec<PathBuf>,
+    editor: EditorNames,
+}
+
+/// How an editor spells the files that a session knows by their real path. A
+/// folder can sit behind a link, and Windows has short names for long ones.
+#[derive(Default)]
+struct EditorNames {
+    /// The open documents, by the URI of the real path.
+    open: HashMap<Uri, Uri>,
+    /// Each root's real path and the editor's.
+    roots: Vec<(PathBuf, PathBuf)>,
+}
+
+impl EditorNames {
+    fn of(&self, uri: Uri) -> Uri {
+        if let Some(open) = self.open.get(&uri) {
+            return open.clone();
+        }
+        let spelled = uri.to_checked_file_path().and_then(|path| {
+            self.roots.iter().find_map(|(real, spelled)| {
+                let inside = path.strip_prefix(real).ok()?;
+                Uri::from_checked_file_path(spelled.join(inside))
+            })
+        });
+        spelled.unwrap_or(uri)
+    }
 }
 
 impl std::fmt::Debug for Session {
@@ -120,6 +146,7 @@ impl Session {
             service,
             roots: vec![root],
             pkg_paths,
+            editor: EditorNames::default(),
         }
     }
 
@@ -131,17 +158,35 @@ impl Session {
         documents: Vec<(Uri, DocumentState)>,
     ) -> Self {
         let mut session = Self::new(PathBuf::new(), pkg_paths);
-        session.roots = roots;
+        session.editor.roots = roots
+            .into_iter()
+            .map(|root| (workspace::normalize_workspace_path(&root), root))
+            .collect();
+        session.roots = session
+            .editor
+            .roots
+            .iter()
+            .map(|(real, _)| real.clone())
+            .collect();
         for (uri, document) in documents {
-            session.server().documents.insert(uri, document);
+            let key = source_file_key(&uri);
+            session.server().documents.insert(key.clone(), document);
+            session.editor.open.insert(key, uri);
         }
         session
     }
 
     /// Every use that an editor lists for a position.
     pub(super) fn editor_references(&self, params: &ReferenceParams) -> Option<Vec<Location>> {
+        let mut params = params.clone();
+        let asked = &mut params.text_document_position.text_document.uri;
+        *asked = source_file_key(asked);
         self.load_mentions(&params.text_document_position);
-        handlers::navigation::references(self.server(), params)
+        let mut found = handlers::navigation::references(self.server(), &params)?;
+        for location in &mut found {
+            location.uri = self.editor.of(location.uri.clone());
+        }
+        Some(found)
     }
 
     /// The type, signature and documentation of what the cursor is on, as

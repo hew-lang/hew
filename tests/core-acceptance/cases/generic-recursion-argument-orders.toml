@@ -1,0 +1,11 @@
+[[case]]
+id = "generic-recursion-argument-orders"
+intent = "A generic recursion that passes copies of its arguments in different orders is checked once for each order, not for each path."
+source = "cases/generic-recursion-argument-orders.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "15\n"
+exit = 0

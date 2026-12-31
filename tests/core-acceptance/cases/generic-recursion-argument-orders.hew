@@ -1,0 +1,18 @@
+// Each call passes copies of its arguments in another order, so no two paths
+// through the recursion have the same types and callers.
+fn drain<A: Clone, B: Clone, C: Clone, D: Clone>(a: A, b: B, c: C, d: D, n: i64) -> i64 {
+    var total: i64 = 0;
+    let head = a.clone();
+    for v in gen { let _keep = head; yield 1; } {
+        total += v;
+    }
+    if n > 0 {
+        total += drain(b.clone(), c.clone(), d.clone(), a.clone(), n - 1);
+        total += drain(b.clone(), a.clone(), c.clone(), d.clone(), n - 1);
+    }
+    total
+}
+
+fn main() {
+    println(drain(1, "x", true, 2.5, 3));
+}

@@ -267,12 +267,6 @@
   from one, insert from its sorted keys instead of looping over the map
   itself. Sets and maps keyed by whole numbers stored as `f64` are also slow
   to fill, and these workarounds don't help them.
-- A recursive generic function with four or more type parameters, a
-  generator in its body, and two recursive calls that pass its arguments in
-  different orders can make the compiler run out of memory when an argument
-  is a copy, such as `a.clone()`. Pass the arguments in the same order at
-  both calls, or pass the parameters themselves (`drain(b, c, d, a, n - 1)`)
-  with no copies.
 
 ## [0.15.0-rc2] - 2026-12-29
 

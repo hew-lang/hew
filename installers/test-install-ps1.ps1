@@ -413,6 +413,51 @@ else { . $Installer -DryRun -Prefix $Prefix }
     $output = & $shell -NoProfile -File $installerPath -Stable -Version '0.10.0' -DryRun -Prefix $prefix 2>&1 | Out-String
     if ($LASTEXITCODE -eq 0 -or $output -notmatch 'mutually exclusive') { throw "Conflicting options were accepted: $output" }
     Assert-Equal $false (Test-Path -LiteralPath $prefix) 'conflicting options created an installation'
+
+    # `irm ... | iex` runs the installer inside the user's session, which must
+    # outlive it unchanged. An alias takes precedence over the installer's own
+    # function, so the current install leaves the real registry alone.
+    $session = Join-Path $selectionRoot 'session.ps1'
+    @'
+param([string]$Installer, [string]$Prefix)
+$env:HEW_HOME = $Prefix
+function Invoke-RestMethod {
+    param($Uri, $Headers, [switch]$UseBasicParsing)
+    [pscustomobject]@{ tag_name = 'v0.1.0' }
+}
+function Invoke-WebRequest { throw 'injected download failure' }
+function Skip-UserEnvironment { $false }
+Set-Alias Set-UserEnvironment Skip-UserEnvironment
+Set-StrictMode -Off
+$ErrorActionPreference = 'Continue'
+try { Invoke-Expression (Get-Content -LiteralPath $Installer -Raw) }
+catch { Write-Host "caught: $_" }
+Write-Host "after: $ErrorActionPreference [$undefinedVariable]"
+exit 7
+'@ | Set-Content -LiteralPath $session
+    $current = Join-Path $selectionRoot 'current'
+    New-ToolchainTree -Root $current -Prefix 'current'
+    Set-Content -LiteralPath (Join-Path $current '.hew-version') -Value '0.1.0' -NoNewline
+    foreach ($case in @(
+        @($current, 'already installed'),
+        @((Join-Path $selectionRoot 'absent'), 'caught: Failed to download Hew v0.1.0')
+    )) {
+        $output = & $shell -NoProfile -File $session -Installer $installerPath -Prefix $case[0] 2>&1 | Out-String
+        Assert-Equal 7 $LASTEXITCODE "session status after '$($case[1])': $output"
+        foreach ($expected in @($case[1], 'after: Continue []')) {
+            if (-not $output.Contains($expected)) { throw "The session is missing '${expected}': $output" }
+        }
+    }
+
+    $harness = Join-Path $selectionRoot 'failure.ps1'
+    @'
+param([string]$Installer, [string]$Prefix)
+function Invoke-WebRequest { throw 'injected download failure' }
+& $Installer -Version 0.1.0 -Prefix $Prefix
+exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath $harness
+    $output = & $shell -NoProfile -File $harness -Installer $installerPath -Prefix (Join-Path $selectionRoot 'absent') 2>&1 | Out-String
+    Assert-Equal 1 $LASTEXITCODE "a failed install run as a file: $output"
 }
 finally {
     Remove-Item -LiteralPath $selectionRoot -Recurse -Force -ErrorAction SilentlyContinue

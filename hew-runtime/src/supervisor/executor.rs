@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
 
-use super::tree::{token_of, Tree};
+use super::tree::{token_of, Order, Tree};
 use super::{lifecycle, HewSupervisor};
 use crate::actor_native::EndCause;
 use crate::exit_status::{FaultRecord, FaultRuling};
@@ -18,7 +18,7 @@ use crate::lifetime::local_handles::{pin_current_supervisor, SupervisorPin};
 use crate::supervision::{Command, NodeId, Outcome, Request};
 
 enum Step {
-    Command(Command),
+    Command(Order),
     /// Everything an event led to is under way, so whatever waits for the
     /// tree can look again: a start in a cancelled construction then finds
     /// the cancellation, not what the event left it to join.
@@ -45,7 +45,7 @@ impl Drop for Running {
 }
 
 /// Carry out `commands`, after whatever this thread is already carrying out.
-pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
+pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Order>) {
     let running = QUEUE.with_borrow_mut(|queue| {
         queue.steps.extend(
             commands
@@ -69,7 +69,7 @@ pub(super) fn drain() -> bool {
     let mut any = false;
     while let Some((tree, step)) = QUEUE.with_borrow_mut(|queue| queue.steps.pop_front()) {
         match step {
-            Step::Command(command) => execute(&tree, &command),
+            Step::Command((reporter, command)) => execute(&tree, &command, reporter.as_ref()),
             Step::Changed => tree.changed(),
         }
         any = true;
@@ -120,7 +120,15 @@ fn trace(supervisor: *mut HewSupervisor, span: i32, value: i32) {
     crate::tracing::record_supervisor_event(super::supervisor_actor_id(supervisor), span, value);
 }
 
-fn execute(tree: &Arc<Tree>, command: &Command) {
+/// `reporter` is the supervisor a report is about.
+fn execute(tree: &Arc<Tree>, command: &Command, reporter: Option<&SupervisorPin>) {
+    #[cfg(test)]
+    if let Command::Exhausted { node, .. } = *command {
+        super::order_hooks::hit(
+            super::order_hooks::Point::GiveUpDecided,
+            token_of(node.0).as_usize(),
+        );
+    }
     match *command {
         Command::EndActor { actor, request, .. } => end_actor(actor, request),
         // It never ran, so it has nothing to stop gracefully (spec 5.3).
@@ -162,7 +170,7 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
             arming,
             delay,
         } => {
-            if let Some(pin) = pin(node) {
+            if let Some(pin) = reporter {
                 trace(
                     pin.supervisor(),
                     crate::tracing::SPAN_SUPERVISOR_BACKOFF,
@@ -186,8 +194,8 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
                 super::declaration::spend(unsafe { &*pin.supervisor() }, role);
             }
         }
-        Command::Restarting { node, .. } => {
-            if let Some(pin) = pin(node) {
+        Command::Restarting { .. } => {
+            if let Some(pin) = reporter {
                 trace(
                     pin.supervisor(),
                     crate::tracing::SPAN_SUPERVISOR_RESTART,
@@ -197,12 +205,8 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
                 crate::observe::record_actor_restart();
             }
         }
-        Command::Exhausted {
-            node,
-            role,
-            restarts,
-        } => {
-            if let Some(pin) = pin(node) {
+        Command::Exhausted { role, restarts, .. } => {
+            if let Some(pin) = reporter {
                 trace(
                     pin.supervisor(),
                     crate::tracing::SPAN_SUPERVISOR_MAX_RESTARTS,
@@ -212,8 +216,8 @@ fn execute(tree: &Arc<Tree>, command: &Command) {
                 lifecycle::report_giveup(unsafe { &*pin.supervisor() }, role, restarts);
             }
         }
-        Command::Escalated { node } => {
-            if let Some(pin) = pin(node) {
+        Command::Escalated { .. } => {
+            if let Some(pin) = reporter {
                 // SAFETY: as above.
                 let place = unsafe { &*pin.supervisor() }.place();
                 trace(

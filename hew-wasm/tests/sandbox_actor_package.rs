@@ -1188,6 +1188,77 @@ fn a_nested_give_up_after_a_graceful_stop_succeeds() {
 }
 
 #[test]
+fn restarted_waits_for_failures_the_budget_cannot_restart() {
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/supervisor-restarted-before-give-up.hew"
+    ));
+    assert_eq!(
+        stdout(&trace),
+        "a nested supervisor stops: replaced\n\
+         a sibling stops: replaced\n\
+         a sibling crashes: replaced\n\
+         Stopped\n"
+    );
+    assert_eq!(trace["final_state"]["exit_code"], 0);
+}
+
+/// The supervisor's replacement is still starting when its budget is spent.
+#[test]
+fn restarted_waits_for_a_replacement_that_will_give_up() {
+    let trace = execute(
+        r#"actor Gate {
+    var starts: i64 = 0;
+    receive fn next() -> i64 { starts += 1; starts }
+}
+actor Fails {
+    let turn: i64;
+    init(gate: Gate) { turn = gate.next().expect("gate"); }
+    #[every(1ms)]
+    receive fn tick() {
+        if turn == 2 { panic("boom"); }
+    }
+}
+actor Slow {
+    init() { sleep(30ms); }
+    receive fn ping() {}
+}
+actor Worker {
+    var turns: i64 = 0;
+    receive fn ping() -> i64 { turns += 1; turns }
+}
+supervisor Inner(gate: Gate) {
+    intensity: 0 within 60s;
+    child fails: Fails { gate: gate };
+    child slow: Slow;
+}
+supervisor Group(gate: Gate) {
+    intensity: 1 within 60s;
+    child worker: Worker;
+    child inner: Inner { gate: gate };
+}
+supervisor App(gate: Gate) {
+    intensity: 5 within 60s;
+    child group: Group { gate: gate };
+}
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let worker = app.group.worker;
+    let _ = worker.ping();
+    stop(app.group.inner);
+    sleep(10ms);
+    restarted(worker);
+    println(f"{worker.ping():?}");
+    stop(app);
+    println(f"{stopped(app):?}");
+    stop(gate);
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "Ok(1)\nStopped\n");
+}
+
+#[test]
 fn simultaneous_sibling_faults_settle_after_effective_group_recovery() {
     let source = r#"actor Worker {
     var value: i64 = 7;

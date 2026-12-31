@@ -1,8 +1,11 @@
 //! Authored jumps must close over authored loops before fragments acquire the
 //! evaluator's internal reaction loop. Check both source and rewritten fragments.
-#![expect(
-    clippy::result_large_err,
-    reason = "machine control uses the shared checker diagnostic value"
+#![cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "machine control uses the shared checker diagnostic value"
+    )
 )]
 use super::{walk_block, walk_expr, NodeVisitor};
 use crate::error::{TypeError, TypeErrorKind};

@@ -216,6 +216,9 @@ fn attempt(
                     Attempt::Done(Ok(IoValue::Connection(AcceptedConnection(handle))))
                 }
                 Ok(None) => Attempt::Blocked { progressed: false },
+                Err(_) if crate::reactor::listener_admission_closed() => {
+                    Attempt::Done(Err(IoFailure::shutting_down("accept")))
+                }
                 Err(error) => failed(true, "accept TCP connection", &error),
             }
         }
@@ -270,10 +273,14 @@ fn attempt(
 }
 
 /// Accept a connection already pending on a non-blocking listener and give
-/// it a slot; `None` when none is pending.
-fn accept_ready(listener: &std::net::TcpListener) -> io::Result<Option<c_int>> {
+/// it a slot; `None` when none is pending. A listener that has stopped, or
+/// stops during the call, is an error.
+fn accept_ready(listener: &crate::reactor::Listener) -> io::Result<Option<c_int>> {
+    let Some(socket) = listener.socket() else {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    };
     loop {
-        match listener.accept() {
+        match socket.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nodelay(true);
                 crate::transport::count_accept();
@@ -300,9 +307,12 @@ pub(crate) fn accept_now(slot: &Slot) -> io::Result<Option<c_int>> {
         return Err(io::Error::from_raw_os_error(libc::EBADF));
     };
     slot.ensure_nonblocking()?;
-    accept_ready(listener).inspect_err(|error| {
-        crate::transport::record_tcp_error_kind(error.kind());
-    })
+    match accept_ready(listener) {
+        Err(_) if crate::reactor::listener_admission_closed() => Ok(None),
+        accepted => accepted.inspect_err(|error| {
+            crate::transport::record_tcp_error_kind(error.kind());
+        }),
+    }
 }
 
 /// Try a single read without registering a waiter or consuming a losing arm.

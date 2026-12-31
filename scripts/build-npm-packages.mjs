@@ -5,6 +5,7 @@
  * Packages produced:
  *   target/npm/@hew-lang/wasm          ← hew-wasm crate (wasm-pack --target web)
  *   target/npm/@hew-lang/sandbox-vm    ← hew-sandbox-vm (tsc)
+ *   target/npm/@hew-lang/browser-compiler ← hew-browser-compiler (wasm-pack --target web)
  *   target/npm/@hew-lang/wasm-host     ← hew-wasm-host (plain ESM)
  *
  * Environment:
@@ -60,6 +61,7 @@ function buildWasmCrate({ crate, outName, version, source }) {
 
   console.log(`\n==> Building ${crate} (profile: ${wasmProfile}) → @hew-lang/${outName}`);
 
+  const browser = crate === "hew-browser-compiler";
   // wasm-pack outputs to <crate>/pkg by default; use --out-dir to target our stage location.
   rmSync(stagingDir, { recursive: true, force: true });
   mkdirSync(stagingDir, { recursive: true });
@@ -69,13 +71,20 @@ function buildWasmCrate({ crate, outName, version, source }) {
     crate,
     "--target", "web",
     "--scope", "hew-lang",
+    "--mode", process.env.WASM_PACK_MODE ?? "normal",
+    ...(browser ? ["--no-opt", "--no-pack"] : []),
     `--${wasmProfile}`,
     "--out-dir", stagingDir,
-    "--out-name", outName.replace(/-/g, "_"),
+    "--out-name", browser ? "hew_browser_compiler" : outName.replace(/-/g, "_"),
   ]);
 
   // Patch package.json: rename, stamp version, set publishConfig.
   const pkgPath = join(stagingDir, "package.json");
+  if (browser) {
+    for (const file of ["package.json", "README.md"]) {
+      cpSync(join(REPO_ROOT, crate, file), join(stagingDir, file));
+    }
+  }
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   pkg.name = `@hew-lang/${outName}`;
   pkg.version = version;
@@ -84,7 +93,7 @@ function buildWasmCrate({ crate, outName, version, source }) {
   pkg.repository = {
     type: "git",
     url: "git+https://github.com/hew-lang/hew.git",
-    directory: "hew-wasm",
+    directory: crate,
   };
   // Remove the .gitignore wasm-pack emits so `npm pack` captures all files.
   delete pkg[".gitignore"];
@@ -242,6 +251,7 @@ async function main() {
   mkdirSync(STAGING_ROOT, { recursive: true });
 
   stageNotices(buildWasmCrate({ crate: "hew-wasm", outName: "wasm", version, source }));
+  stageNotices(buildWasmCrate({ crate: "hew-browser-compiler", outName: "browser-compiler", version, source }));
   stageNotices(buildSandboxVm({ version, source }));
   stageNotices(buildWasmHost({ version, source }));
   if (JSON.stringify(sourceIdentity()) !== JSON.stringify(source)) {
@@ -250,6 +260,7 @@ async function main() {
 
   console.log(`\nAll packages staged under ${STAGING_ROOT}`);
   console.log(`  @hew-lang/wasm@${version}`);
+  console.log(`  @hew-lang/browser-compiler@${version}`);
   console.log(`  @hew-lang/sandbox-vm@${version}`);
   console.log(`  @hew-lang/wasm-host@${version}`);
   console.log(`\nTo verify: npm pack --dry-run  in each staged directory.`);

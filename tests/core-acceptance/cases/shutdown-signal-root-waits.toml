@@ -7,5 +7,5 @@ suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "bumped 1\nrecv 4 bytes\nclient end\nchild Exited(3)\nstdin end\nstart admitted\nrun admitted\nconnect admitted\nlisten admitted\n"
+stdout = "bumped 1\nrecv 4 bytes\nclient end\nchild Exited(3)\nstdin end\nstart admitted\nrun admitted\nconnect attempted\nlisten admitted\n"
 exit = 0

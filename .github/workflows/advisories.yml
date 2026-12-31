@@ -13,6 +13,8 @@ on:
       - .github/workflows/advisories.yml
       - Cargo.lock
       - deny.toml
+      - scripts/check-vendored-advisories.sh
+      - vendor/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -38,6 +40,9 @@ jobs:
 
       - name: Rust workspace advisories
         run: cargo deny --all-features --locked check advisories --deny warnings
+
+      - name: Vendored crate advisories
+        run: scripts/check-vendored-advisories.sh
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

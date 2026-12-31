@@ -7,57 +7,7 @@ use inkwell::targets::{
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-#[derive(Debug)]
-pub enum CodegenError {
-    Llvm(String),
-    FailClosed(String),
-    LlvmVerify(String),
-    TargetSetup { triple: String, reason: String },
-    Link(String),
-    Io(std::io::Error),
-}
-impl CodegenError {
-    /// The output at `path` could not be written.
-    pub(crate) fn unwritable(path: &std::path::Path, reason: impl std::fmt::Display) -> Self {
-        Self::Io(std::io::Error::other(format!(
-            "cannot write `{}`: {}",
-            path.display(),
-            // LLVM's own messages print in quotes.
-            reason.to_string().trim_matches('"')
-        )))
-    }
-}
-impl std::fmt::Display for CodegenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Llvm(message) => write!(f, "llvm: {message}"),
-            Self::FailClosed(message) => {
-                write!(f, "fail-closed: {message}")
-            }
-            Self::LlvmVerify(message) => write!(f, "llvm verify rejected module: {message}"),
-            Self::TargetSetup { triple, reason } => {
-                write!(f, "target setup for `{triple}` failed: {reason}")
-            }
-            Self::Link(message) => write!(f, "link: {message}"),
-            Self::Io(error) => write!(f, "{error}"),
-        }
-    }
-}
-impl std::error::Error for CodegenError {}
-impl From<std::io::Error> for CodegenError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-pub(crate) type CodegenResult<T> = Result<T, CodegenError>;
-pub(crate) trait LlvmResultExt<T> {
-    fn llvm_ctx(self, context: &'static str) -> CodegenResult<T>;
-}
-impl<T, E: std::fmt::Debug> LlvmResultExt<T> for Result<T, E> {
-    fn llvm_ctx(self, context: &'static str) -> CodegenResult<T> {
-        self.map_err(|error| CodegenError::Llvm(format!("{context}: {error:?}")))
-    }
-}
+include!("common.rs");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OptLevel {
     #[default]
@@ -261,15 +211,6 @@ pub fn link_freestanding_wasm_module(obj: &Path, out: &Path) -> CodegenResult<()
     )))
 }
 
-/// The private process-entry body symbol; the platform entry remains an adapter.
-#[must_use]
-pub fn entry_body_symbol_for_triple(triple: &str) -> &'static str {
-    if triple.starts_with("wasm32") {
-        "__original_main"
-    } else {
-        "__hew_main_body"
-    }
-}
 /// Returns the target triple to use when emitting native object files.
 ///
 /// On macOS, `TargetMachine::get_default_triple()` returns the *system* triple

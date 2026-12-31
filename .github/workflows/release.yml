@@ -1173,10 +1173,12 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # npm packages — @hew-lang/wasm (hew-wasm), @hew-lang/sandbox-vm and
   # @hew-lang/wasm-host, built, executed and packed once; the publish jobs
-  # upload these exact tarballs.
+  # upload these exact tarballs. @hew-lang/browser-compiler is built and
+  # executed with them but is not released yet.
   # ─────────────────────────────────────────────────────────────────────────
   build-npm-packages:
-    needs: validate
+    needs: [validate, build-portable-release-libs]
+    if: ${{ !cancelled() && needs.validate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -1220,10 +1222,17 @@ jobs:
         with:
           node-version: 24
 
+      - name: Load the release runtime for the browser compiler smoke test
+        if: needs.build-portable-release-libs.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portable-release-libs
+          path: build/portable-release-libs
       - name: Build and execute all npm packages
         run: make npm-packages
         env:
           NPM_WASM_PROFILE: release
+          HEW_TEST_RUNTIME: ${{ needs.build-portable-release-libs.result == 'success' && 'build/portable-release-libs/wasm32-wasip1/hew_runtime.wasm' || '' }}
 
       - name: Verify packaged source revision
         env:

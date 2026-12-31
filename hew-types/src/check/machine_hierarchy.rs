@@ -1,8 +1,11 @@
 //! Checked declaration identity, initial descent and transition boundaries.
 
-#![expect(
-    clippy::result_large_err,
-    reason = "hierarchy checking uses the shared checker diagnostic value"
+#![cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "hierarchy checking uses the shared checker diagnostic value"
+    )
 )]
 
 use std::collections::HashMap;

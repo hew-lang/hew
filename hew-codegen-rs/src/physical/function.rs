@@ -30,6 +30,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         builder.position_at_end(prologue);
         // A body with debug info keeps a current location for every
         // instruction it builds: LLVM requires one on each inlinable call.
+        #[cfg(feature = "llvm")]
         let debug = match (
             &module.debug,
             module.module.debug.functions.get(&callable.id),
@@ -81,6 +82,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             // precedes no call. Put it under the first statement's line so a
             // breakpoint on the function stops there, with the parameters
             // already homed, instead of at the first instruction.
+            #[cfg(feature = "llvm")]
             if let Some((emitter, function_debug, attribution)) = &debug {
                 if let Some(site) = debug::first_site_from(function, attribution, function.entry) {
                     builder.set_current_debug_location(emitter.location(ctx, function_debug, site));
@@ -88,6 +90,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             let mut frame =
                 coro::begin(ctx, target_data, &module.llvm, &builder, value, execution)?;
+            #[cfg(feature = "llvm")]
             if let Some((emitter, function_debug, _)) = &debug {
                 let unattributed = emitter.unattributed_location(ctx, function_debug);
                 builder.set_current_debug_location(unattributed);
@@ -109,6 +112,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             None
         };
         let slots = partial::allocate_storage(module, function, callable, value, &builder)?;
+        #[cfg(feature = "llvm")]
         if let Some((emitter, function_debug, attribution)) = &debug {
             debug::declare_locals(
                 ctx,
@@ -215,6 +219,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?,
             };
             values.store_value(slots[storage_id.0 as usize], param_layout, loaded)?;
+            #[cfg(feature = "llvm")]
             if !parameter.is_struct_value() && !parameter.is_array_value() {
                 if let Some((emitter, function_debug, _)) = &debug {
                     emitter.bind_argument(
@@ -266,6 +271,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // The branch into the body is the first instruction of the first
         // statement, so `prologue_end` lands on it, after every parameter
         // store, and a function breakpoint sees the arguments.
+        #[cfg(feature = "llvm")]
         if let Some((emitter, function_debug, attribution)) = &debug {
             if let Some(site) = debug::first_site_from(function, attribution, function.entry) {
                 builder.set_current_debug_location(emitter.location(ctx, function_debug, site));
@@ -304,101 +310,37 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             fault_drains: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
             task_scopes,
+            #[cfg(feature = "llvm")]
             debug,
         })
     }
 
-    pub(super) fn emit(self, plan: &hew_mir::physical::PhysicalLoopPlan) -> CodegenResult<()> {
-        for block in &self.function.blocks {
-            let tail = self.value.get_last_basic_block();
-            self.emit_block(block, plan)?;
-            self.keep_with_block(block, tail);
-        }
-        self.group_by_line();
-        Ok(())
-    }
-
-    /// Lay the blocks of an unoptimized debug build out line by line.
-    ///
-    /// Physical blocks follow block ids, and a source line's code (checked
-    /// arithmetic's fault landings, join and exit blocks) lands in several of
-    /// them, so a line would resume after later lines and start a second
-    /// statement. Grouping blocks by the line they open with, in order of
-    /// first appearance, keeps each line's code contiguous. A block with no
-    /// line of its own stays with the block before it. The optimizer lays out
-    /// optimized builds itself, so those are left alone.
-    fn group_by_line(&self) {
-        let Some((emitter, ..)) = &self.debug else {
-            return;
-        };
-        if emitter.optimized() {
-            return;
-        }
-        let mut groups: Vec<(u32, Vec<BasicBlock<'ctx>>)> = Vec::new();
-        let mut current = 0;
-        let mut blocks = self.value.get_basic_blocks().into_iter();
-        let Some(entry) = blocks.next() else {
-            return;
-        };
-        for block in blocks {
-            let line = block
-                .get_instructions()
-                .filter_map(|instruction| instruction.get_debug_location())
-                .map(|location| location.get_line())
-                .find(|line| *line != 0);
-            if let Some(line) = line {
-                current = line;
-            }
-            match groups.iter_mut().find(|(key, _)| *key == current) {
-                Some((_, members)) => members.push(block),
-                None => groups.push((current, vec![block])),
-            }
-        }
-        let mut anchor = entry;
-        for block in groups.into_iter().flat_map(|(_, members)| members) {
-            if block.move_after(anchor).is_ok() {
-                anchor = block;
-            }
-        }
-    }
-
-    /// Lay the LLVM blocks a physical block's emission created (checked
-    /// arithmetic's fault and continuation arms, call status dispatch)
-    /// directly after it, in creation order, with the fault landings it
-    /// branches to. A source line's code then stays
-    /// contiguous, so it starts one statement, instead of resuming after
-    /// whichever physical blocks the function's tail happened to hold.
-    fn keep_with_block(&self, block: &PhysicalBlock, tail: Option<BasicBlock<'ctx>>) {
-        let mut created = Vec::new();
-        let mut next = tail.and_then(|tail| tail.get_next_basic_block());
-        while let Some(current) = next {
-            created.push(current);
-            next = current.get_next_basic_block();
-        }
-        let mut anchor = self.blocks[&block.id];
-        while let Some(last) = anchor
-            .get_next_basic_block()
-            .filter(|candidate| created.first() == Some(candidate))
+    fn emit_coverage(&self, block: &PhysicalBlock) -> CodegenResult<()> {
+        if let Some(counter) = self
+            .module
+            .coverage
+            .get(&(self.function.callable, block.id))
         {
-            anchor = last;
-            created.remove(0);
+            let hit = get_or_declare_external(
+                self.llvm,
+                "hew_coverage_hit",
+                self.ctx
+                    .void_type()
+                    .fn_type(&[self.ctx.i32_type().into()], false),
+            )?;
+            self.builder
+                .build_call(
+                    hit,
+                    &[self
+                        .ctx
+                        .i32_type()
+                        .const_int(u64::from(counter.id), false)
+                        .into()],
+                    "",
+                )
+                .llvm_ctx("record source coverage")?;
         }
-        for moved in created {
-            moved.move_after(anchor).ok();
-            anchor = moved;
-        }
-        // A checked operation's fault landing runs on the operation's own
-        // line, so it follows the operation instead of reopening that line
-        // after later code.
-        if let PhysicalTerminator::CheckedBinary { failures, .. } = &block.terminator {
-            for failure in failures {
-                if let Some(landing) = self.blocks.get(&failure.edge.target) {
-                    if *landing != anchor && landing.move_after(anchor).is_ok() {
-                        anchor = *landing;
-                    }
-                }
-            }
-        }
+        Ok(())
     }
 
     fn emit_block(
@@ -422,170 +364,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 }
                 return Ok(());
             }
-            // Blocks are emitted in id order, not execution order, so a block
-            // opens on its own first source point rather than inheriting the
-            // line of whichever block was emitted before it.
-            let leading_binding = self.enter_block(block);
-            if let Some(counter) = self
-                .module
-                .coverage
-                .get(&(self.function.callable, block.id))
-            {
-                let hit = get_or_declare_external(
-                    self.llvm,
-                    "hew_coverage_hit",
-                    self.ctx
-                        .void_type()
-                        .fn_type(&[self.ctx.i32_type().into()], false),
-                )?;
-                self.builder
-                    .build_call(
-                        hit,
-                        &[self
-                            .ctx
-                            .i32_type()
-                            .const_int(u64::from(counter.id), false)
-                            .into()],
-                        "",
-                    )
-                    .llvm_ctx("record source coverage")?;
-            }
-            for (index, operation) in block.ops.iter().enumerate() {
-                self.locate(block.id, index);
-                self.emit_op(operation)?;
-                self.debug_changes(block.id, index);
-                if leading_binding == Some(index) {
-                    self.open_first_line(block);
-                }
-            }
-            self.locate_terminator(block);
+            self.emit_operations(block)?;
             self.emit_terminator(block, plan.calls.contains_key(&block.id))?;
         }
         Ok(())
-    }
-
-    /// Open a block at the earliest source point anything in it names, or at
-    /// line 0 when it names none: such a block is cleanup or fault plumbing.
-    ///
-    /// A block that follows a call or a suspension can begin by storing the
-    /// result in its local. The store names no source point, and under the next
-    /// statement's line a breakpoint there would stop before the local holds its
-    /// value. It runs on line 0; the returned operation is the last such store,
-    /// after which [`Self::open_first_line`] begins the statement.
-    fn enter_block(&self, block: &PhysicalBlock) -> Option<usize> {
-        let (emitter, function_debug, attribution) = self.debug.as_ref()?;
-        let leading_binding = if block.id == self.function.entry {
-            None
-        } else {
-            attribution
-                .changes
-                .range((block.id, 0)..=(block.id, u32::MAX))
-                .take_while(|((_, index), _)| {
-                    attribution
-                        .sites
-                        .range((block.id, 0)..=(block.id, *index))
-                        .next()
-                        .is_none()
-                })
-                .filter(|(_, change)| !change.bound.is_empty())
-                .last()
-                .map(|((_, index), _)| *index as usize)
-        };
-        if leading_binding.is_some() {
-            self.builder.set_current_debug_location(
-                emitter.unattributed_location(self.ctx, function_debug),
-            );
-        } else {
-            self.open_first_line(block);
-        }
-        // Unoptimized value ranges follow the order blocks are laid out, not
-        // the order they run, so each block states which locals hold a value
-        // on entry. A debugger then never carries one block's reading into
-        // another.
-        if let Some(insertion) = self.builder.get_insert_block() {
-            let held = attribution.available.get(&block.id).cloned();
-            emitter.restate_locals(
-                self.ctx,
-                function_debug,
-                held.unwrap_or_default(),
-                insertion,
-            );
-        }
-        leading_binding
-    }
-
-    /// Point the builder at the earliest source point a block names.
-    fn open_first_line(&self, block: &PhysicalBlock) {
-        let Some((emitter, function_debug, attribution)) = &self.debug else {
-            return;
-        };
-        let first = attribution
-            .sites
-            .range((block.id, 0)..=(block.id, u32::MAX))
-            .next()
-            .map(|(_, site)| *site)
-            // The entry's own jump to the first statement is that statement's
-            // first instruction, where `prologue_end` lands. An entry that
-            // first moves its parameters into place does so before it.
-            .or_else(|| {
-                (block.id == self.function.entry && block.ops.is_empty())
-                    .then(|| debug::first_site_from(self.function, attribution, block.id))
-                    .flatten()
-            });
-        let location = first.map_or_else(
-            || emitter.unattributed_location(self.ctx, function_debug),
-            |site| emitter.location(self.ctx, function_debug, site),
-        );
-        self.builder.set_current_debug_location(location);
-    }
-
-    /// Point the builder at the source this operation lowered from. An
-    /// operation with no source point keeps the location of the last one in
-    /// this block that had one.
-    fn locate(&self, block: BlockId, index: usize) {
-        let Some((emitter, function_debug, attribution)) = &self.debug else {
-            return;
-        };
-        let Ok(index) = u32::try_from(index) else {
-            return;
-        };
-        let Some(site) = attribution.sites.get(&(block, index)) else {
-            return;
-        };
-        self.builder
-            .set_current_debug_location(emitter.location(self.ctx, function_debug, *site));
-    }
-
-    /// Point the builder at the source a terminator lowered from.
-    ///
-    /// A safepoint or stack check has no source of its own: it runs on the way
-    /// into the code it continues with. It takes that code's first source point,
-    /// so the entry poll belongs to the first statement (where `prologue_end`
-    /// lands, after every parameter is stored) and a loop's back-edge poll to
-    /// the loop header, instead of opening a line of its own.
-    fn locate_terminator(&self, block: &PhysicalBlock) {
-        let Some((emitter, function_debug, attribution)) = &self.debug else {
-            return;
-        };
-        let index = u32::try_from(block.ops.len())
-            .expect("verified physical operation count fits a u32 index");
-        if attribution.sites.contains_key(&(block.id, index)) {
-            self.locate(block.id, block.ops.len());
-            return;
-        }
-        let normal = match &block.terminator {
-            PhysicalTerminator::Safepoint { normal, .. }
-            | PhysicalTerminator::StackCheck { normal, .. } => normal,
-            PhysicalTerminator::Goto(edge) if block.id == self.function.entry => edge,
-            _ => return,
-        };
-        if let Some(site) = debug::first_site_from(self.function, attribution, normal.target) {
-            self.builder.set_current_debug_location(emitter.location(
-                self.ctx,
-                function_debug,
-                site,
-            ));
-        }
     }
 
     pub(super) fn load(&self, id: StorageId, name: &str) -> CodegenResult<BasicValueEnum<'ctx>> {
@@ -629,23 +411,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     ) -> CodegenResult<()> {
         self.value_emitter()
             .store_value(self.slots[id.0 as usize], self.slot_layout(id)?, value)
-    }
-
-    /// Apply what the verifier proved about which locals hold a value after
-    /// operation `index` of `block`.
-    fn debug_changes(&self, block: BlockId, index: usize) {
-        let (Some((emitter, function_debug, attribution)), Some(insertion)) =
-            (&self.debug, self.builder.get_insert_block())
-        else {
-            return;
-        };
-        let Some(change) = u32::try_from(index)
-            .ok()
-            .and_then(|index| attribution.changes.get(&(block, index)))
-        else {
-            return;
-        };
-        emitter.change_locals(self.ctx, function_debug, change, insertion);
     }
 
     pub(super) fn clear_owned(&self, id: StorageId) -> CodegenResult<()> {
@@ -1613,5 +1378,294 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let value = self.load(source, "destroy.source")?;
         self.clear_owned(source)?;
         self.release_loaded(value, self.slot_layout(source)?, action)
+    }
+}
+
+// Without native source locations, walk blocks in their physical order.
+#[cfg(not(feature = "llvm"))]
+impl FunctionEmitter<'_, '_> {
+    pub(super) fn emit(self, plan: &hew_mir::physical::PhysicalLoopPlan) -> CodegenResult<()> {
+        for block in &self.function.blocks {
+            self.emit_block(block, plan)?;
+            self.ctx.site.set(None);
+        }
+        Ok(())
+    }
+
+    fn emit_operations(&self, block: &PhysicalBlock) -> CodegenResult<()> {
+        self.emit_coverage(block)?;
+        // The final site in a block belongs to its terminator. Keep the site
+        // on generated instructions so a later import refusal points to the call.
+        let attribution = self.module.debug.functions.get(&self.function.callable);
+        let locate = |index: usize| {
+            self.ctx.site.set(attribution.and_then(|body| {
+                let site = body.sites.get(&(block.id, index as u32))?;
+                Some(inkwell::SourceSite {
+                    file: body.file,
+                    offset: site.offset,
+                })
+            }));
+        };
+        for (index, operation) in block.ops.iter().enumerate() {
+            locate(index);
+            self.emit_op(operation)?;
+        }
+        locate(block.ops.len());
+        Ok(())
+    }
+}
+
+#[cfg(feature = "llvm")]
+impl<'ctx> FunctionEmitter<'_, 'ctx> {
+    pub(super) fn emit(self, plan: &hew_mir::physical::PhysicalLoopPlan) -> CodegenResult<()> {
+        for block in &self.function.blocks {
+            let tail = self.value.get_last_basic_block();
+            self.emit_block(block, plan)?;
+            self.keep_with_block(block, tail);
+        }
+        self.group_by_line();
+        Ok(())
+    }
+
+    fn emit_operations(&self, block: &PhysicalBlock) -> CodegenResult<()> {
+        // Blocks are emitted in id order, not execution order, so a block
+        // opens on its own first source point rather than inheriting the
+        // line of whichever block was emitted before it.
+        let leading_binding = self.enter_block(block);
+        self.emit_coverage(block)?;
+        for (index, operation) in block.ops.iter().enumerate() {
+            self.locate(block.id, index);
+            self.emit_op(operation)?;
+            self.debug_changes(block.id, index);
+            if leading_binding == Some(index) {
+                self.open_first_line(block);
+            }
+        }
+        self.locate_terminator(block);
+        Ok(())
+    }
+
+    /// Lay the blocks of an unoptimized debug build out line by line.
+    ///
+    /// Physical blocks follow block ids, and a source line's code (checked
+    /// arithmetic's fault landings, join and exit blocks) lands in several of
+    /// them, so a line would resume after later lines and start a second
+    /// statement. Grouping blocks by the line they open with, in order of
+    /// first appearance, keeps each line's code contiguous. A block with no
+    /// line of its own stays with the block before it. The optimizer lays out
+    /// optimized builds itself, so those are left alone.
+    fn group_by_line(&self) {
+        let Some((emitter, ..)) = &self.debug else {
+            return;
+        };
+        if emitter.optimized() {
+            return;
+        }
+        let mut groups: Vec<(u32, Vec<BasicBlock<'ctx>>)> = Vec::new();
+        let mut current = 0;
+        let mut blocks = self.value.get_basic_blocks().into_iter();
+        let Some(entry) = blocks.next() else {
+            return;
+        };
+        for block in blocks {
+            let line = block
+                .get_instructions()
+                .filter_map(|instruction| instruction.get_debug_location())
+                .map(|location| location.get_line())
+                .find(|line| *line != 0);
+            if let Some(line) = line {
+                current = line;
+            }
+            match groups.iter_mut().find(|(key, _)| *key == current) {
+                Some((_, members)) => members.push(block),
+                None => groups.push((current, vec![block])),
+            }
+        }
+        let mut anchor = entry;
+        for block in groups.into_iter().flat_map(|(_, members)| members) {
+            if block.move_after(anchor).is_ok() {
+                anchor = block;
+            }
+        }
+    }
+
+    /// Lay the LLVM blocks a physical block's emission created (checked
+    /// arithmetic's fault and continuation arms, call status dispatch)
+    /// directly after it, in creation order, with the fault landings it
+    /// branches to. A source line's code then stays
+    /// contiguous, so it starts one statement, instead of resuming after
+    /// whichever physical blocks the function's tail happened to hold.
+    fn keep_with_block(&self, block: &PhysicalBlock, tail: Option<BasicBlock<'ctx>>) {
+        let mut created = Vec::new();
+        let mut next = tail.and_then(|tail| tail.get_next_basic_block());
+        while let Some(current) = next {
+            created.push(current);
+            next = current.get_next_basic_block();
+        }
+        let mut anchor = self.blocks[&block.id];
+        while let Some(last) = anchor
+            .get_next_basic_block()
+            .filter(|candidate| created.first() == Some(candidate))
+        {
+            anchor = last;
+            created.remove(0);
+        }
+        for moved in created {
+            moved.move_after(anchor).ok();
+            anchor = moved;
+        }
+        // A checked operation's fault landing runs on the operation's own
+        // line, so it follows the operation instead of reopening that line
+        // after later code.
+        if let PhysicalTerminator::CheckedBinary { failures, .. } = &block.terminator {
+            for failure in failures {
+                if let Some(landing) = self.blocks.get(&failure.edge.target) {
+                    if *landing != anchor && landing.move_after(anchor).is_ok() {
+                        anchor = *landing;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Open a block at the earliest source point anything in it names, or at
+    /// line 0 when it names none: such a block is cleanup or fault plumbing.
+    ///
+    /// A block that follows a call or a suspension can begin by storing the
+    /// result in its local. The store names no source point, and under the next
+    /// statement's line a breakpoint there would stop before the local holds its
+    /// value. It runs on line 0; the returned operation is the last such store,
+    /// after which [`Self::open_first_line`] begins the statement.
+    fn enter_block(&self, block: &PhysicalBlock) -> Option<usize> {
+        let (emitter, function_debug, attribution) = self.debug.as_ref()?;
+        let leading_binding = if block.id == self.function.entry {
+            None
+        } else {
+            attribution
+                .changes
+                .range((block.id, 0)..=(block.id, u32::MAX))
+                .take_while(|((_, index), _)| {
+                    attribution
+                        .sites
+                        .range((block.id, 0)..=(block.id, *index))
+                        .next()
+                        .is_none()
+                })
+                .filter(|(_, change)| !change.bound.is_empty())
+                .last()
+                .map(|((_, index), _)| *index as usize)
+        };
+        if leading_binding.is_some() {
+            self.builder.set_current_debug_location(
+                emitter.unattributed_location(self.ctx, function_debug),
+            );
+        } else {
+            self.open_first_line(block);
+        }
+        // Unoptimized value ranges follow the order blocks are laid out, not
+        // the order they run, so each block states which locals hold a value
+        // on entry. A debugger then never carries one block's reading into
+        // another.
+        if let Some(insertion) = self.builder.get_insert_block() {
+            let held = attribution.available.get(&block.id).cloned();
+            emitter.restate_locals(
+                self.ctx,
+                function_debug,
+                held.unwrap_or_default(),
+                insertion,
+            );
+        }
+        leading_binding
+    }
+
+    /// Point the builder at the earliest source point a block names.
+    fn open_first_line(&self, block: &PhysicalBlock) {
+        let Some((emitter, function_debug, attribution)) = &self.debug else {
+            return;
+        };
+        let first = attribution
+            .sites
+            .range((block.id, 0)..=(block.id, u32::MAX))
+            .next()
+            .map(|(_, site)| *site)
+            // The entry's own jump to the first statement is that statement's
+            // first instruction, where `prologue_end` lands. An entry that
+            // first moves its parameters into place does so before it.
+            .or_else(|| {
+                (block.id == self.function.entry && block.ops.is_empty())
+                    .then(|| debug::first_site_from(self.function, attribution, block.id))
+                    .flatten()
+            });
+        let location = first.map_or_else(
+            || emitter.unattributed_location(self.ctx, function_debug),
+            |site| emitter.location(self.ctx, function_debug, site),
+        );
+        self.builder.set_current_debug_location(location);
+    }
+
+    /// Point the builder at the source this operation lowered from. An
+    /// operation with no source point keeps the location of the last one in
+    /// this block that had one.
+    fn locate(&self, block: BlockId, index: usize) {
+        let Some((emitter, function_debug, attribution)) = &self.debug else {
+            return;
+        };
+        let Ok(index) = u32::try_from(index) else {
+            return;
+        };
+        let Some(site) = attribution.sites.get(&(block, index)) else {
+            return;
+        };
+        self.builder
+            .set_current_debug_location(emitter.location(self.ctx, function_debug, *site));
+    }
+
+    /// Point the builder at the source a terminator lowered from.
+    ///
+    /// A safepoint or stack check has no source of its own: it runs on the way
+    /// into the code it continues with. It takes that code's first source point,
+    /// so the entry poll belongs to the first statement (where `prologue_end`
+    /// lands, after every parameter is stored) and a loop's back-edge poll to
+    /// the loop header, instead of opening a line of its own.
+    fn locate_terminator(&self, block: &PhysicalBlock) {
+        let Some((emitter, function_debug, attribution)) = &self.debug else {
+            return;
+        };
+        let index = u32::try_from(block.ops.len())
+            .expect("verified physical operation count fits a u32 index");
+        if attribution.sites.contains_key(&(block.id, index)) {
+            self.locate(block.id, block.ops.len());
+            return;
+        }
+        let normal = match &block.terminator {
+            PhysicalTerminator::Safepoint { normal, .. }
+            | PhysicalTerminator::StackCheck { normal, .. } => normal,
+            PhysicalTerminator::Goto(edge) if block.id == self.function.entry => edge,
+            _ => return,
+        };
+        if let Some(site) = debug::first_site_from(self.function, attribution, normal.target) {
+            self.builder.set_current_debug_location(emitter.location(
+                self.ctx,
+                function_debug,
+                site,
+            ));
+        }
+    }
+
+    /// Apply what the verifier proved about which locals hold a value after
+    /// operation `index` of `block`.
+    fn debug_changes(&self, block: BlockId, index: usize) {
+        let (Some((emitter, function_debug, attribution)), Some(insertion)) =
+            (&self.debug, self.builder.get_insert_block())
+        else {
+            return;
+        };
+        let Some(change) = u32::try_from(index)
+            .ok()
+            .and_then(|index| attribution.changes.get(&(block, index)))
+        else {
+            return;
+        };
+        emitter.change_locals(self.ctx, function_debug, change, insertion);
     }
 }

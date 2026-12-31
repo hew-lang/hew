@@ -1,0 +1,29 @@
+fn factorial(n: i64) -> i64 {
+    if n <= 1 { return 1; }
+    n * factorial(n - 1)
+}
+
+actor Counter {
+    var total: i64 = 0;
+
+    receive fn add(n: i64) {
+        sleep(1ms);
+        total += n;
+    }
+
+    receive fn value() -> i64 {
+        total
+    }
+}
+
+fn main() {
+    let values: Vec<i64> = [factorial(5), 3];
+    let counter = spawn Counter;
+    counter.add(values[0]).expect("first");
+    counter.add(values[1]).expect("second");
+    println("answer".to_upper() + ":");
+    println(counter.value().expect("query"));
+    println(1.5 * 3.0);
+    stop(counter);
+    stopped(counter);
+}

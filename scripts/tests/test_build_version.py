@@ -297,7 +297,9 @@ class VersionBump(unittest.TestCase):
                     'const version = "0.6.5";\n'
                     "const bounds = [-9223372036854775808n, 9223372036854775807n];\n"
                 ),
+                "hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
                 "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
+                "hew-browser-compiler/package-lock.json": '{"version": "0.6.5"}\n',
                 "hew-wasm-host/package-lock.json": '{"version": "0.6.5"}\n',
             }
             for name, content in inputs.items():
@@ -356,7 +358,9 @@ class VersionBump(unittest.TestCase):
                 "hew-sandbox-vm/package.json": '{"version": "0.6.5"}\n',
                 "hew-sandbox-vm/bytecode/package-v1.md": "Hew 0.6.5\n",
                 "hew-sandbox-vm/test/bounds.mjs": 'const version = "0.6.5";\n',
+                "hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
                 "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
+                "hew-browser-compiler/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
                 "hew-wasm-host/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
             }
             for name, content in inputs.items():

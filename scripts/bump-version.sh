@@ -38,9 +38,11 @@ else
         hew-sandbox-vm/package.json \
         hew-sandbox-vm/bytecode/package-v1.md \
         hew-sandbox-vm/test/*.mjs \
+        hew-browser-compiler/package.json \
         hew-wasm-host/package.json \
         --optional \
         hew-sandbox-vm/package-lock.json \
+        hew-browser-compiler/package-lock.json \
         hew-wasm-host/package-lock.json <<'PY'
 from pathlib import Path
 import sys

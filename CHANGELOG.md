@@ -57,6 +57,12 @@
   `terminate` arrived at the same moment, the report could be missing.
   A nested supervisor that its parent leaves down also has its
   `supervisor_escalate` trace event again.
+- The trace events and stderr lines of a supervisor tree appear in the order the
+  decisions were made. When two children crashed at the same moment, a
+  supervisor's restart could follow its own give-up, or a give-up could follow
+  the one that it caused. A program that calls `exit` also writes the reports
+  that were still due, and a supervisor that gives up no longer waits for a slow
+  reader of stderr before it ends its children.
 - A nested supervisor whose restart was cancelled because the program is ending
   no longer counts against its parent when it gives up. The parent could give up
   too and stop children that still had work.

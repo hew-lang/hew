@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
 
-use super::tree::{token_of, Order, Tree};
-use super::{lifecycle, HewSupervisor};
+use super::lifecycle;
+use super::tree::{token_of, Report, Tree};
 use crate::actor_native::EndCause;
 use crate::exit_status::{FaultRecord, FaultRuling};
 use crate::lifetime::live_actors::{pin_actor, ActorPin};
@@ -18,7 +18,7 @@ use crate::lifetime::local_handles::{pin_current_supervisor, SupervisorPin};
 use crate::supervision::{Command, NodeId, Outcome, Request};
 
 enum Step {
-    Command(Order),
+    Command(Command),
     /// Everything an event led to is under way, so whatever waits for the
     /// tree can look again: a start in a cancelled construction then finds
     /// the cancellation, not what the event left it to join.
@@ -45,7 +45,7 @@ impl Drop for Running {
 }
 
 /// Carry out `commands`, after whatever this thread is already carrying out.
-pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Order>) {
+pub(super) fn carry_out(tree: &Arc<Tree>, commands: Vec<Command>) {
     let running = QUEUE.with_borrow_mut(|queue| {
         queue.steps.extend(
             commands
@@ -69,7 +69,7 @@ pub(super) fn drain() -> bool {
     let mut any = false;
     while let Some((tree, step)) = QUEUE.with_borrow_mut(|queue| queue.steps.pop_front()) {
         match step {
-            Step::Command((reporter, command)) => execute(&tree, &command, reporter.as_ref()),
+            Step::Command(command) => execute(&tree, &command),
             Step::Changed => tree.changed(),
         }
         any = true;
@@ -116,19 +116,56 @@ fn pin(node: NodeId) -> Option<SupervisorPin> {
     pin_current_supervisor(token_of(node.0))
 }
 
-fn trace(supervisor: *mut HewSupervisor, span: i32, value: i32) {
-    crate::tracing::record_supervisor_event(super::supervisor_actor_id(supervisor), span, value);
+/// Tell traces and stderr what a supervisor decided.
+pub(super) fn write(report: &Report) {
+    let supervisor = report.supervisor.supervisor();
+    // SAFETY: the report's pin keeps the supervisor live.
+    let sup = unsafe { &*supervisor };
+    let trace = |span, value| {
+        if let Some(context) = report.trace {
+            let actor = super::supervisor_actor_id(supervisor);
+            crate::tracing::record_supervisor_event(context, actor, span, value);
+        }
+    };
+    match report.decision {
+        Command::Arm { delay, .. } => trace(
+            crate::tracing::SPAN_SUPERVISOR_BACKOFF,
+            i32::try_from(delay.div_ceil(1_000_000)).unwrap_or(i32::MAX),
+        ),
+        Command::Restarting { .. } => {
+            trace(crate::tracing::SPAN_SUPERVISOR_RESTART, sup.strategy);
+            crate::observe::record_actor_restart();
+        }
+        Command::Exhausted { role, restarts, .. } => {
+            trace(
+                crate::tracing::SPAN_SUPERVISOR_MAX_RESTARTS,
+                i32::try_from(restarts).unwrap_or(i32::MAX),
+            );
+            lifecycle::report_giveup(sup, role, restarts);
+        }
+        Command::Escalated { .. } => trace(
+            crate::tracing::SPAN_SUPERVISOR_ESCALATE,
+            sup.place()
+                .map_or(0, |seat| i32::try_from(seat.slot.index).unwrap_or(i32::MAX)),
+        ),
+        _ => {}
+    }
 }
 
-/// `reporter` is the supervisor a report is about.
-fn execute(tree: &Arc<Tree>, command: &Command, reporter: Option<&SupervisorPin>) {
-    #[cfg(test)]
-    if let Command::Exhausted { node, .. } = *command {
-        super::order_hooks::hit(
-            super::order_hooks::Point::GiveUpDecided,
-            token_of(node.0).as_usize(),
-        );
+/// Where a test can hold a thread between a decision and its report.
+#[cfg(test)]
+fn decided(command: &Command) {
+    use super::order_hooks::{hit, Point};
+    match *command {
+        Command::Restarting { node, .. } => hit(Point::RestartDecided, token_of(node.0).as_usize()),
+        Command::Exhausted { node, .. } => hit(Point::GiveUpDecided, token_of(node.0).as_usize()),
+        _ => {}
     }
+}
+
+fn execute(tree: &Arc<Tree>, command: &Command) {
+    #[cfg(test)]
+    decided(command);
     match *command {
         Command::EndActor { actor, request, .. } => end_actor(actor, request),
         // It never ran, so it has nothing to stop gracefully (spec 5.3).
@@ -170,13 +207,7 @@ fn execute(tree: &Arc<Tree>, command: &Command, reporter: Option<&SupervisorPin>
             arming,
             delay,
         } => {
-            if let Some(pin) = reporter {
-                trace(
-                    pin.supervisor(),
-                    crate::tracing::SPAN_SUPERVISOR_BACKOFF,
-                    i32::try_from(delay.div_ceil(1_000_000)).unwrap_or(i32::MAX),
-                );
-            }
+            tree.write_reports();
             tree.arm(node, arming, delay);
         }
         Command::Disarm { arming } => tree.disarm(arming),
@@ -194,38 +225,8 @@ fn execute(tree: &Arc<Tree>, command: &Command, reporter: Option<&SupervisorPin>
                 super::declaration::spend(unsafe { &*pin.supervisor() }, role);
             }
         }
-        Command::Restarting { .. } => {
-            if let Some(pin) = reporter {
-                trace(
-                    pin.supervisor(),
-                    crate::tracing::SPAN_SUPERVISOR_RESTART,
-                    // SAFETY: as above.
-                    unsafe { (*pin.supervisor()).strategy },
-                );
-                crate::observe::record_actor_restart();
-            }
-        }
-        Command::Exhausted { role, restarts, .. } => {
-            if let Some(pin) = reporter {
-                trace(
-                    pin.supervisor(),
-                    crate::tracing::SPAN_SUPERVISOR_MAX_RESTARTS,
-                    i32::try_from(restarts).unwrap_or(i32::MAX),
-                );
-                // SAFETY: as above.
-                lifecycle::report_giveup(unsafe { &*pin.supervisor() }, role, restarts);
-            }
-        }
-        Command::Escalated { .. } => {
-            if let Some(pin) = reporter {
-                // SAFETY: as above.
-                let place = unsafe { &*pin.supervisor() }.place();
-                trace(
-                    pin.supervisor(),
-                    crate::tracing::SPAN_SUPERVISOR_ESCALATE,
-                    place.map_or(0, |seat| i32::try_from(seat.slot.index).unwrap_or(i32::MAX)),
-                );
-            }
+        Command::Restarting { .. } | Command::Exhausted { .. } | Command::Escalated { .. } => {
+            tree.write_reports();
         }
         Command::FailProgram => crate::program_end::request_for_failed_tree(),
     }

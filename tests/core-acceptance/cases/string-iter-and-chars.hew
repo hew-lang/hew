@@ -1,0 +1,173 @@
+// Exercises byte-offset string iteration (forward, reverse, interleaved,
+// snapshot mutation/drop, break, early return), in-place string.push(char)
+// across ASCII, shared COW, and non-ASCII index boundaries, and ASCII/Unicode
+// char predicates and case mappings (including multi-scalar mappings).
+
+fn find_first_digit_forward(s: string) -> char {
+    for ch in s {
+        if ch.is_digit() {
+            return ch;
+        }
+    }
+    '?'
+}
+
+fn find_first_digit_reverse(s: string) -> char {
+    for ch in s.iter().rev() {
+        if ch.is_digit() {
+            return ch;
+        }
+    }
+    '?'
+}
+
+fn mutate_during_loop() -> string {
+    var s = "aé中🙂z";
+    var out = "";
+    for ch in s.iter() {
+        s.push('!');
+        out.push(ch);
+    }
+    assert(s == "aé中🙂z!!!!!");
+    out
+}
+
+fn drop_source_during_iter() -> string {
+    var it = {
+        let local = "hello" + "🌍";
+        local.iter()
+    };
+    var out = "";
+    while let .Some(ch) = it.next_back() {
+        out.push(ch);
+    }
+    out
+}
+
+fn main() {
+    // Empty string iteration in both directions.
+    var empty_count: i64 = 0;
+    for _ch in "" {
+        empty_count += 1;
+    }
+    for _ch in "".iter() {
+        empty_count += 1;
+    }
+    for _ch in "".iter().rev() {
+        empty_count += 1;
+    }
+    var empty_it = "".iter();
+    assert(empty_it.next().is_none());
+    assert(empty_it.next_back().is_none());
+    assert(empty_count == 0);
+
+    // Forward, reverse, and interleaved iteration over mixed ASCII & UTF-8.
+    let sample = "aé中🙂z";
+    var fwd = "";
+    for ch in sample {
+        fwd.push(ch);
+    }
+    assert(fwd == sample);
+
+    var fwd_iter = "";
+    for ch in sample.iter() {
+        fwd_iter.push(ch);
+    }
+    assert(fwd_iter == sample);
+
+    var rev_iter = "";
+    for ch in sample.iter().rev() {
+        rev_iter.push(ch);
+    }
+    assert(rev_iter == "z🙂中éa");
+
+    // Interleaved next / next_back meeting in the middle.
+    var mid_it = sample.iter();
+    assert(mid_it.next() == .Some('a'));
+    assert(mid_it.next_back() == .Some('z'));
+    assert(mid_it.next() == .Some('é'));
+    assert(mid_it.next_back() == .Some('🙂'));
+    assert(mid_it.next() == .Some('中'));
+    assert(mid_it.next().is_none());
+    assert(mid_it.next_back().is_none());
+
+    // Embedded NUL byte.
+    let with_nul = "x\0é";
+    var nul_rev = "";
+    for ch in with_nul.iter().rev() {
+        nul_rev.push(ch);
+    }
+    assert(nul_rev == "é\0x");
+
+    // Break and early return.
+    var before_break = "";
+    for ch in sample.iter() {
+        if ch == '中' {
+            break;
+        }
+        before_break.push(ch);
+    }
+    assert(before_break == "aé");
+
+    var before_break_rev = "";
+    for ch in sample.iter().rev() {
+        if ch == 'é' {
+            break;
+        }
+        before_break_rev.push(ch);
+    }
+    assert(before_break_rev == "z🙂中");
+
+    assert(find_first_digit_forward("ab3c7") == '3');
+    assert(find_first_digit_reverse("ab3c7") == '7');
+
+    // Mutation and drop of source during iteration.
+    assert(mutate_during_loop() == sample);
+    assert(drop_source_during_iter() == "🌍olleh");
+
+    // Push on unique, shared (COW), and ASCII -> non-ASCII transition past index stride.
+    var built = "";
+    built.push('A');
+    let snap = built;
+    built.push('b');
+    assert(snap == "A");
+    assert(built == "Ab");
+    var i: i64 = 0;
+    while i < 80 {
+        if i == 20 {
+            built.push('é');
+        } else if i % 7 == 0 {
+            built.push('🙂');
+        } else {
+            built.push('x');
+        }
+        i += 1;
+    }
+    assert(built.len() == 82);
+    assert(built[0] == 'A');
+    assert(built[1] == 'b');
+    assert(built[22] == 'é');
+    assert(built[81] == 'x');
+
+    // Char predicates and case functions: ASCII, Unicode, symbols vs punctuation,
+    // and multi-scalar case mappings (must keep today's single-scalar behaviour).
+    assert('A'.is_ascii() && 'A'.is_upper() && 'A'.is_letter() && 'A'.is_alphanumeric());
+    assert(!'A'.is_lower() && !'A'.is_digit() && !'A'.is_whitespace() && !'A'.is_control());
+    assert('A'.to_lower() == 'a' && 'a'.to_upper() == 'A' && 'a'.to_title() == 'A');
+    assert('5'.is_digit() && '5'.is_alphanumeric() && !'5'.is_letter());
+    assert(' '.is_whitespace() && '\t'.is_whitespace() && '\n'.is_whitespace() && '\r'.is_whitespace());
+    assert('\0'.is_control() && '\n'.is_control() && !' '.is_control());
+    assert('!'.is_punctuation() && '_'.is_punctuation() && '{'.is_punctuation() && '@'.is_punctuation());
+    assert(!'$'.is_punctuation() && !'+'.is_punctuation() && !'='.is_punctuation() && !'~'.is_punctuation());
+    assert('a'.len_utf8() == 1 && 'é'.len_utf8() == 2 && '中'.len_utf8() == 3 && '🙂'.len_utf8() == 4);
+
+    // Non-ASCII and multi-scalar case mappings stay exact.
+    assert(!'é'.is_ascii() && 'é'.is_lower() && 'é'.is_letter() && 'é'.to_upper() == 'É');
+    assert('É'.is_upper() && 'É'.to_lower() == 'é');
+    assert('ß'.to_upper() == 'ß');
+    assert('İ'.to_lower() == 'İ');
+    assert('ﬀ'.to_upper() == 'ﬀ');
+    assert('ǳ'.to_title() == 'ǲ');
+
+    println("string iter and chars ok");
+}

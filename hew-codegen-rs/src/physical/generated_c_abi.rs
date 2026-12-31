@@ -1126,6 +1126,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_string_concat", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),
     ("hew_string_contains", Some(Abi::Scalar("ppb", "r")), Some(Abi::Scalar("ppb", "r"))),
     ("hew_string_cursor_step", Some(Abi::RecordResult("pl", "", &c_records::string_cursor_step::RECORD)), Some(Abi::RecordResult("pl", "", &c_records::string_cursor_step::RECORD))),
+    ("hew_string_cursor_step_back", Some(Abi::RecordResult("pl", "", &c_records::string_cursor_step::RECORD)), Some(Abi::RecordResult("pl", "", &c_records::string_cursor_step::RECORD))),
     ("hew_string_drop", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_string_drop_managed", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_string_ends_with", Some(Abi::Scalar("ppb", "r")), Some(Abi::Scalar("ppb", "r"))),

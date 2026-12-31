@@ -171,6 +171,14 @@ impl Checker {
             .is_none_or(|origin| self.missing_method_import(origin.declaration).is_none())
     }
 
+    /// Whether the code being checked may call the method behind `signature`.
+    pub(super) fn method_visible(&self, signature: &super::FnSig) -> bool {
+        signature.impl_method.as_ref().is_none_or(|origin| {
+            self.current_declaration_module()
+                .is_none_or(|file| self.declaration_is_visible_from(origin.declaration, file))
+        })
+    }
+
     pub(super) fn hidden_method_provider(&self, receiver: &Ty, method: &str) -> Option<ModuleId> {
         let (head, instance) = self.dispatch_receiver(receiver)?;
         let id = self.dispatch.inherent_method(

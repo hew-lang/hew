@@ -1535,6 +1535,14 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     })?,
                 );
             }
+            RuntimeCallFamily::StringCursorStep | RuntimeCallFamily::StringCursorStepBack => {
+                self.emit_string_cursor_step(
+                    action.family,
+                    arguments,
+                    (source(0)?, source(1)?),
+                    required_result()?,
+                )?;
+            }
             // Every remaining operation is an ordinary declared call: the row
             // carries its symbol, its operand contract and its C return. An
             // operation whose result needs a physical carrier is handled above,

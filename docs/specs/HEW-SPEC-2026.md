@@ -2633,8 +2633,9 @@ A visible associated function can be passed as a callable, as in
 `issue(model.Card.make)`. An explicit owner such as `Holder<i64>.make` fixes
 the owner type arguments. Method type arguments can be inferred or supplied
 separately, as in `Holder<i64>.pair<string>`.
-Selecting a private or package method from outside that boundary produces
-`E_VISIBILITY_PRIVATE` or `E_VISIBILITY_PACKAGE`. Trait methods keep the
+A call from outside that boundary passes over a private or package method and
+selects a trait method of the same name, a blanket impl's included. When there
+is none, the call produces `E_VISIBILITY_PRIVATE` or `E_VISIBILITY_PACKAGE`. Trait methods keep the
 visibility of the trait contract, whether the call goes through a value, a
 generic bound or a trait object. When several traits provide the name, those
 the calling file cannot see are set aside before the call is ambiguous.
@@ -2928,8 +2929,8 @@ fn main() {
   (`E_CONFLICTING_IMPL`), whatever the bounds.
 - Its bounds must supply the trait's supertraits. It implements its own trait
   alone, never a supertrait.
-- A dot call looks at the type's own methods, its built-in ones included, and
-  then at blanket impls. An own method that comes from another trait's impl is
+- A dot call looks at the type's own methods that the caller can see, its
+  built-in ones included, and then at blanket impls. An own method that comes from another trait's impl is
   ambiguous with the blanket one. A dot call sees a blanket impl's trait under
   the visibility rule for tuples below; `Trait.method(value)` and bounds always
   reach it.

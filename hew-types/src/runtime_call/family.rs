@@ -345,6 +345,7 @@ pub enum RuntimeCallFamily {
     StringFind,
     StringIndex,
     StringCursorStep,
+    StringCursorStepBack,
     StringLen,
     /// `s.repeat(n)` - a fresh string of `n` concatenated copies.
     StringRepeat,
@@ -451,6 +452,7 @@ pub enum CanonicalExternTy {
     OptionU8,
     OptionI64,
     OptionChar,
+    TupleCharI64,
     VecString,
     VecChar,
     Duration,
@@ -497,6 +499,10 @@ impl CanonicalExternTy {
             Self::OptionChar => matches!(
                 ty,
                 crate::Ty::Named { head: crate::TypeHead::Builtin(crate::BuiltinType::Option), args, .. } if matches!(args.as_slice(), [crate::Ty::Char])
+            ),
+            Self::TupleCharI64 => matches!(
+                ty,
+                crate::Ty::Tuple(elems) if matches!(elems.as_slice(), [crate::Ty::Char, crate::Ty::I64])
             ),
         }
     }
@@ -749,6 +755,24 @@ const HANDWRITTEN_STD_IO_EXTERN_SIGNATURES: &[CanonicalStdlibExternSignature] = 
         family: RuntimeCallFamily::StringByteLen,
         params: EMPTY,
         result: CanonicalExternTy::I64,
+    },
+    CanonicalStdlibExternSignature {
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "cursor_step",
+        symbol: "hew_string_cursor_step",
+        family: RuntimeCallFamily::StringCursorStep,
+        params: I64,
+        result: CanonicalExternTy::TupleCharI64,
+    },
+    CanonicalStdlibExternSignature {
+        receiver: CanonicalExternTy::String,
+        has_receiver: true,
+        name: "cursor_step_back",
+        symbol: "hew_string_cursor_step_back",
+        family: RuntimeCallFamily::StringCursorStepBack,
+        params: I64,
+        result: CanonicalExternTy::TupleCharI64,
     },
     CanonicalStdlibExternSignature {
         receiver: CanonicalExternTy::String,
@@ -1294,6 +1318,7 @@ impl RuntimeCallFamily {
             | Self::StringFind
             | Self::StringIndex
             | Self::StringCursorStep
+            | Self::StringCursorStepBack
             | Self::StringLen
             | Self::StringRepeat
             | Self::StringPadLeft

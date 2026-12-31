@@ -435,16 +435,25 @@ pub unsafe fn string_from_ascii_unchecked(bytes: &[u8]) -> *mut HewString {
     }
 }
 
-// Fast scalar count: pure-ASCII strings have scalar_len == byte_len and
-// avoid a byte-by-byte UTF-8 continuation scan.
+// Fast scalar count: pure-ASCII strings have scalar_len == byte_len; for
+// non-ASCII UTF-8, every non-continuation byte (`(b as i8) >= -64`) starts one
+// scalar, which auto-vectorizes without decoding codepoints.
 #[inline]
 fn count_utf8_scalars(bytes: &[u8]) -> usize {
     if bytes.is_ascii() {
         bytes.len()
     } else {
-        // SAFETY: callers only pass valid UTF-8 byte slices.
-        unsafe { str::from_utf8_unchecked(bytes) }.chars().count()
+        count_utf8_scalars_nonascii(bytes)
     }
+}
+
+#[inline]
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "UTF-8 continuation bytes are 0x80..=0xBF, i.e. i8 < -64"
+)]
+fn count_utf8_scalars_nonascii(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| (b as i8) >= -64).count()
 }
 
 // Shared allocator for the private null-empty and public non-null-empty views.
@@ -462,8 +471,7 @@ unsafe fn string_alloc_nonnull(source: *const u8, len: usize) -> *mut HewString 
         // SAFETY: `bytes` is pure ASCII.
         unsafe { string_alloc_ascii_slice(bytes) }
     } else {
-        // SAFETY: caller guarantees valid UTF-8; non-ASCII means scalar_len != len.
-        let scalar_len = unsafe { str::from_utf8_unchecked(bytes) }.chars().count();
+        let scalar_len = count_utf8_scalars_nonascii(bytes);
         // SAFETY: valid non-ASCII UTF-8 with its exact scalar count.
         unsafe { string_alloc_indexed_slice(bytes, scalar_len) }
     }
@@ -858,7 +866,7 @@ pub fn string_from_utf8(value: &[u8]) -> Result<*mut HewString, Utf8Error> {
         return Ok(unsafe { string_from_ascii_unchecked(value) });
     }
     let text = str::from_utf8(value)?;
-    let scalar_len = text.chars().count();
+    let scalar_len = count_utf8_scalars_nonascii(text.as_bytes());
     // SAFETY: `text` is valid non-ASCII UTF-8 with its exact scalar count.
     Ok(unsafe { string_alloc_indexed_slice(text.as_bytes(), scalar_len) })
 }
@@ -1139,6 +1147,73 @@ pub unsafe fn string_append_str(value: *mut HewString, text: &str) -> *mut HewSt
     unsafe { append_utf8(value, text.as_bytes(), count_utf8_scalars(text.as_bytes())) }
 }
 
+/// Append one pre-encoded UTF-8 scalar (`bytes.len()` in `1..=4`) in place
+/// when `value` is a uniquely owned buffer with spare capacity and the scalar
+/// does not require adding an index table to an unindexed ASCII string.
+///
+/// Returns `true` if written in place, or `false` if the caller must grow or
+/// detach storage.
+///
+/// # Safety
+/// `value` must be null or a live managed string owner; `bytes` must encode
+/// one valid Unicode scalar (`1..=4` bytes).
+#[inline]
+#[must_use]
+pub unsafe fn string_try_push_bytes_in_place(value: *mut HewString, bytes: &[u8]) -> bool {
+    if value.is_null() {
+        return false;
+    }
+    // SAFETY: `value` is a live managed allocation owned by the caller.
+    unsafe {
+        if (*header(value)).rc.load(Ordering::Acquire) != 1 {
+            return false;
+        }
+        // Only a sole owner may hold the header exclusively.
+        let hdr = &mut *value.cast::<HewStringHeader>();
+        let old_len = hdr.byte_len;
+        let old_scalars = hdr.scalar_len;
+        let old_capacity = hdr.capacity;
+        let old_indexed = old_scalars != old_len;
+        let added = bytes.len();
+        // Adding a non-ASCII scalar to an unindexed ASCII string requires
+        // reallocating to append the scalar index table.
+        if (added > 1 && !old_indexed) || old_capacity - old_len < added {
+            return false;
+        }
+        if added == 1 {
+            data(value).cast_mut().add(old_len).write(bytes[0]);
+        } else {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                data(value).cast_mut().add(old_len),
+                added,
+            );
+        }
+        if old_indexed && old_scalars.is_multiple_of(INDEX_STRIDE) {
+            index_table(value)
+                .cast_mut()
+                .add(old_scalars / INDEX_STRIDE)
+                .write(old_len);
+        }
+        hdr.byte_len = old_len + added;
+        hdr.scalar_len = old_scalars + 1;
+        true
+    }
+}
+
+/// Append one pre-encoded UTF-8 scalar (`bytes.len()` in `1..=4`) to an owned
+/// receiver, growing or detaching shared storage.
+///
+/// # Safety
+/// `value` transfers one live owner or is null; `bytes` must be one valid
+/// UTF-8 scalar (`1..=4` bytes).
+#[must_use]
+pub unsafe fn string_push_bytes(value: *mut HewString, bytes: &[u8]) -> *mut HewString {
+    debug_assert!(!bytes.is_empty() && bytes.len() <= 4);
+    // SAFETY: `bytes` encodes one valid Unicode scalar.
+    unsafe { append_utf8(value, bytes, 1) }
+}
+
 /// Append one scalar to an owned receiver, copying shared storage.
 ///
 /// # Safety
@@ -1147,7 +1222,7 @@ pub unsafe fn string_append_str(value: *mut HewString, text: &str) -> *mut HewSt
 pub unsafe fn string_push(value: *mut HewString, scalar: char) -> *mut HewString {
     let mut bytes = [0u8; 4];
     // SAFETY: char encoding is valid UTF-8 and contains exactly one scalar.
-    unsafe { append_utf8(value, scalar.encode_utf8(&mut bytes).as_bytes(), 1) }
+    unsafe { string_push_bytes(value, scalar.encode_utf8(&mut bytes).as_bytes()) }
 }
 
 /// Exact payload capacity and COW uniqueness before appending UTF-8 bytes.
@@ -1254,7 +1329,24 @@ unsafe fn append_utf8(
         );
         if indexed {
             if old_indexed {
-                write_index(value, old_len, old_scalars);
+                if added_scalars == 1 {
+                    if old_scalars.is_multiple_of(INDEX_STRIDE) {
+                        index_table(value)
+                            .cast_mut()
+                            .add(old_scalars / INDEX_STRIDE)
+                            .write(old_len);
+                    }
+                } else {
+                    write_index(value, old_len, old_scalars);
+                }
+            } else if added_scalars == 1 {
+                // Every prior scalar in `0..old_scalars` is single-byte ASCII,
+                // so each stride boundary sits at `group * INDEX_STRIDE`.
+                let table = index_table(value).cast_mut();
+                let groups = new_scalars.div_ceil(INDEX_STRIDE);
+                for group in 0..groups {
+                    table.add(group).write(group * INDEX_STRIDE);
+                }
             } else {
                 write_index(value, 0, 0);
             }

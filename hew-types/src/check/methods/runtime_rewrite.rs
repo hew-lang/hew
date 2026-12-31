@@ -573,7 +573,8 @@ impl Checker {
                 self.lookup_named_method_sig(receiver_ty.head()?, type_args, method)?
             }
             crate::check::dispatch_table::MethodSelection::Ambiguous(_)
-            | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => return None,
+            | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_)
+            | crate::check::dispatch_table::MethodSelection::Hidden(_) => return None,
         };
         sig.extern_symbol.as_ref()?;
         let method_key = format!("{receiver_type_name}::{method}");

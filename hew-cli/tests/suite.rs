@@ -234,6 +234,8 @@ mod pkg_publish_fail_closed_e2e;
 mod pkg_resolver_e2e;
 #[path = "suite/pkg_update_e2e.rs"]
 mod pkg_update_e2e;
+#[path = "suite/plain_messages_e2e.rs"]
+mod plain_messages_e2e;
 #[path = "suite/primitive_direct_fmt_parity_e2e.rs"]
 mod primitive_direct_fmt_parity_e2e;
 #[path = "suite/query_cow_e2e.rs"]

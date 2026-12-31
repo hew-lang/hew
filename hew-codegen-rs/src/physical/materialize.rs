@@ -201,9 +201,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.emit_op(operation)?;
                 return self.emit_edge(normal);
             }
-            // A weak or actor handle still needs its physical retain, but
-            // owns no budgeted backing.
-            if !self.module.managed_types[ty].shape.has_managed_children() {
+            // A weak, actor handle, or plain composite still needs its physical
+            // retain/copy, but owns no budgeted backing.
+            if !self.module.managed_types[ty].has_managed_children {
                 self.emit_op(operation)?;
                 return self.emit_edge(normal);
             }

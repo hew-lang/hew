@@ -1277,20 +1277,21 @@ pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
     };
     let span_id = next_random_id();
 
+    let has_parent_trace = parent.trace_id_hi != 0 || parent.trace_id_lo != 0;
     let ctx = HewTraceContext {
-        trace_id_hi: if parent.trace_id_hi != 0 || parent.trace_id_lo != 0 {
+        trace_id_hi: if has_parent_trace {
             parent.trace_id_hi
         } else {
             next_random_id()
         },
-        trace_id_lo: if parent.trace_id_hi != 0 || parent.trace_id_lo != 0 {
+        trace_id_lo: if has_parent_trace {
             parent.trace_id_lo
         } else {
             next_random_id()
         },
         span_id,
         parent_span_id: parent.span_id,
-        flags: parent.flags,
+        flags: if has_parent_trace { parent.flags } else { 1 },
     };
 
     if !write_trace_context(ctx) {
@@ -1383,18 +1384,25 @@ pub(crate) fn current_context() -> HewTraceContext {
     trace_context_silent().unwrap_or_default()
 }
 
-/// Only an actual user send without a parent needs a new trace root.
+/// Only an actual user send without a parent needs a new trace root, and only
+/// while tracing is enabled. When tracing is off and no span is installed,
+/// return the zero context without minting random identifiers; if tracing is
+/// switched on before the receiver runs, `hew_trace_begin` mints a fresh
+/// sampled root there.
 pub(crate) fn for_send() -> HewTraceContext {
     let ctx = current_context();
     if ctx.span_id != 0 {
         return ctx;
+    }
+    if !TRACING_ENABLED.load(Ordering::Acquire) {
+        return HewTraceContext::default();
     }
     HewTraceContext {
         trace_id_hi: next_random_id(),
         trace_id_lo: next_random_id(),
         span_id: next_random_id(),
         parent_span_id: 0,
-        flags: u8::from(TRACING_ENABLED.load(Ordering::Acquire)),
+        flags: 1,
     }
 }
 
@@ -2359,14 +2367,15 @@ mod tests {
         hew_trace_end(42, 5);
         assert_eq!(current_context(), HewTraceContext::default());
         assert_eq!(TRACE_IDS.with(Cell::get), previous);
-        assert_ne!(for_send().span_id, 0);
-        assert_ne!(TRACE_IDS.with(Cell::get), previous);
+        assert_eq!(for_send(), HewTraceContext::default());
+        assert_eq!(TRACE_IDS.with(Cell::get), previous);
     }
 
     /// S3 (external-send seam): with tracing enabled and NO execution context
     /// installed (a send originating outside any actor dispatch), the captured
     /// context is a fresh SAMPLED root with a non-zero trace id and a zero
-    /// parent. Disabling event recording still supplies unsampled identifiers.
+    /// parent. With tracing disabled, `for_send` mints nothing and leaves the
+    /// thread-local RNG untouched.
     #[test]
     fn external_send_mints_sampled_root_only_when_recording() {
         let _runtime_guard = crate::runtime_test_guard();
@@ -2392,11 +2401,50 @@ mod tests {
         );
 
         hew_trace_enable(0);
+        let before = TRACE_IDS.with(Cell::get);
         let off = for_send();
-        assert_ne!((off.trace_id_hi, off.trace_id_lo), (0, 0));
-        assert_ne!(off.span_id, 0);
-        assert_eq!(off.flags, 0);
+        assert_eq!(off, HewTraceContext::default());
+        assert_eq!(TRACE_IDS.with(Cell::get), before);
 
+        hew_trace_reset();
+    }
+
+    /// Switching tracing on while a message sent with tracing off is already
+    /// queued still produces a valid sampled root span when the receiver runs.
+    #[test]
+    fn tracing_switched_on_mid_flight_mints_root_at_receiver() {
+        let _runtime_guard = crate::runtime_test_guard();
+        let _guard = tracing_test_guard();
+        hew_trace_reset();
+        hew_trace_enable(0);
+
+        // Message sent while tracing is off carries no minted ids.
+        let in_flight = for_send();
+        assert_eq!(in_flight, HewTraceContext::default());
+
+        // Tracing turns on before the receiver dispatches the queued message.
+        hew_trace_enable(1);
+        let _ctx = TestExecutionContext::install(HewExecutionContext {
+            actor_id: 77,
+            trace: in_flight,
+            ..HewExecutionContext::default()
+        });
+        hew_trace_begin(77, 3);
+        let active = current_context();
+        assert!(
+            active.trace_id_hi != 0 || active.trace_id_lo != 0,
+            "receiver must mint a trace id when tracing switched on mid-flight"
+        );
+        assert_ne!(active.span_id, 0);
+        assert_eq!(active.parent_span_id, 0);
+        assert_eq!(active.flags, 1);
+
+        // Any follow-up send inside that dispatch inherits the minted root.
+        let forwarded = for_send();
+        assert_eq!(forwarded, active);
+
+        hew_trace_end(77, 3);
+        assert_eq!(hew_trace_event_count(), 2);
         hew_trace_reset();
     }
 

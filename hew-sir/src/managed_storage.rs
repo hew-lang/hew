@@ -106,13 +106,67 @@ pub enum ManagedStorageShape {
 }
 
 impl ManagedStorageShape {
-    /// Whether a stored value can retain managed storage beyond its own slot.
+    /// Whether a stored value can retain managed storage beyond its own slot,
+    /// inspecting composite fields recursively (terminating on cycles).
     #[must_use]
-    pub const fn has_managed_children(&self) -> bool {
-        !matches!(
-            self,
-            Self::Scalar | Self::Handle(_) | Self::Shared { weak: true, .. }
-        )
+    pub fn has_managed_children<'a>(
+        &self,
+        lookup: &impl Fn(&ResolvedTy) -> Option<&'a Self>,
+    ) -> bool {
+        let mut visiting = BTreeSet::new();
+        self.has_managed_children_inner(lookup, &mut visiting)
+    }
+
+    fn has_managed_children_inner<'a>(
+        &self,
+        lookup: &impl Fn(&ResolvedTy) -> Option<&'a Self>,
+        visiting: &mut BTreeSet<ResolvedTy>,
+    ) -> bool {
+        match self {
+            Self::Scalar | Self::Handle(_) | Self::Shared { weak: true, .. } => false,
+            Self::Array { element, length } => {
+                *length > 0 && Self::ty_has_managed_children(element, lookup, visiting)
+            }
+            Self::Aggregate { fields } => fields
+                .iter()
+                .any(|field| Self::ty_has_managed_children(field, lookup, visiting)),
+            Self::Variant {
+                indirect, cases, ..
+            } => {
+                *indirect
+                    || cases
+                        .iter()
+                        .flatten()
+                        .any(|field| Self::ty_has_managed_children(field, lookup, visiting))
+            }
+            Self::String
+            | Self::Bytes
+            | Self::Vector { .. }
+            | Self::Slice { .. }
+            | Self::Map { .. }
+            | Self::Set { .. }
+            | Self::Callable { .. }
+            | Self::Shared { weak: false, .. }
+            | Self::Dynamic
+            | Self::Generator { .. }
+            | Self::ActorCall { .. }
+            | Self::Provider { .. } => true,
+        }
+    }
+
+    fn ty_has_managed_children<'a>(
+        ty: &ResolvedTy,
+        lookup: &impl Fn(&ResolvedTy) -> Option<&'a Self>,
+        visiting: &mut BTreeSet<ResolvedTy>,
+    ) -> bool {
+        if !visiting.insert(ty.clone()) {
+            return false;
+        }
+        // Fail closed when a child type lacks a registered shape.
+        let has_children =
+            lookup(ty).is_none_or(|shape| shape.has_managed_children_inner(lookup, visiting));
+        visiting.remove(ty);
+        has_children
     }
 }
 
@@ -635,5 +689,108 @@ mod tests {
             managed_storage_shape(&module, &children).unwrap(),
             ManagedStorageShape::Handle(ManagedHandleKind::Actor)
         );
+    }
+
+    #[test]
+    fn has_managed_children_inspects_composites_and_terminates_on_cycles() {
+        use std::collections::BTreeMap;
+
+        let key = |tag: usize| ResolvedTy::Tuple(vec![ResolvedTy::U8; tag]);
+        let plain_inner = key(1);
+        let plain_outer = key(2);
+        let enum_with_string = key(3);
+        let plain_enum = key(4);
+        let indirect_list = key(5);
+        let cyclic_inline = key(6);
+        let stream_msg = key(7);
+        let stream_ty = ResolvedTy::Named {
+            head: TypeHead::Builtin(BuiltinType::Stream),
+            args: vec![ResolvedTy::I64],
+            is_opaque: false,
+        };
+
+        let shapes: BTreeMap<ResolvedTy, ManagedStorageShape> = BTreeMap::from([
+            (ResolvedTy::I64, ManagedStorageShape::Scalar),
+            (ResolvedTy::String, ManagedStorageShape::String),
+            (
+                plain_inner.clone(),
+                ManagedStorageShape::Aggregate {
+                    fields: vec![ResolvedTy::I64, ResolvedTy::I64],
+                },
+            ),
+            (
+                plain_outer.clone(),
+                ManagedStorageShape::Aggregate {
+                    fields: vec![plain_inner.clone(), ResolvedTy::I64],
+                },
+            ),
+            (
+                plain_enum.clone(),
+                ManagedStorageShape::Variant {
+                    indirect: false,
+                    payload_bytes: 4,
+                    cases: vec![vec![], vec![ResolvedTy::I64]],
+                },
+            ),
+            (
+                enum_with_string.clone(),
+                ManagedStorageShape::Variant {
+                    indirect: false,
+                    payload_bytes: 12,
+                    cases: vec![vec![], vec![ResolvedTy::String]],
+                },
+            ),
+            (
+                indirect_list.clone(),
+                ManagedStorageShape::Variant {
+                    indirect: true,
+                    payload_bytes: 8,
+                    cases: vec![vec![], vec![ResolvedTy::I64, indirect_list.clone()]],
+                },
+            ),
+            (
+                cyclic_inline.clone(),
+                ManagedStorageShape::Aggregate {
+                    fields: vec![cyclic_inline.clone()],
+                },
+            ),
+            (
+                stream_ty.clone(),
+                ManagedStorageShape::Provider {
+                    kind: ManagedProviderKind::Stream,
+                    children: vec![ResolvedTy::I64],
+                },
+            ),
+            (
+                stream_msg.clone(),
+                ManagedStorageShape::Aggregate {
+                    fields: vec![ResolvedTy::I64, stream_ty.clone()],
+                },
+            ),
+        ]);
+        let lookup = |ty: &ResolvedTy| shapes.get(ty);
+
+        assert!(!shapes[&plain_inner].has_managed_children(&lookup));
+        assert!(!shapes[&plain_outer].has_managed_children(&lookup));
+        assert!(!shapes[&plain_enum].has_managed_children(&lookup));
+        assert!(shapes[&enum_with_string].has_managed_children(&lookup));
+        assert!(shapes[&indirect_list].has_managed_children(&lookup));
+        assert!(!shapes[&cyclic_inline].has_managed_children(&lookup));
+        assert!(shapes[&stream_msg].has_managed_children(&lookup));
+        assert!(!ManagedStorageShape::Array {
+            element: plain_outer,
+            length: 4,
+        }
+        .has_managed_children(&lookup));
+        assert!(ManagedStorageShape::Array {
+            element: enum_with_string,
+            length: 2,
+        }
+        .has_managed_children(&lookup));
+        assert!(!ManagedStorageShape::Array {
+            element: ResolvedTy::String,
+            length: 0,
+        }
+        .has_managed_children(&lookup));
     }
 }

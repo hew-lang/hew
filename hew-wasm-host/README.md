@@ -10,7 +10,7 @@ hew build main.hew --target wasm32-wasi --link=dynamic -o main.wasm
 
 is a side module of a few kilobytes. It imports the runtime and standard
 library from `hew_runtime.wasm`, which ships in the WASI SDK of the same
-release (`lib/wasm32-wasip1/`). A page downloads and compiles the runtime
+release (`lib/wasm32-wasip1/`) and in `@hew-lang/browser-compiler`. A page downloads and compiles the runtime
 once; each program then loads in milliseconds. Both modules carry a
 `hew.runtime` identity, and the host refuses a program built against a
 different runtime.

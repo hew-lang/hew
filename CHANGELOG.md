@@ -31,7 +31,7 @@
 - Experimental: Hew compiles and runs inside a web page, with no server and no
   LLVM. `@hew-lang/browser-compiler` turns source into a WebAssembly module and
   returns the checker's diagnostics. The module runs with `@hew-lang/wasm-host`
-  and the `hew_runtime.wasm` it was compiled against, actors and supervisors
+  and the `hew_runtime.wasm` in the compiler's package, actors and supervisors
   included. The code it writes is not optimized, so a program that spends its
   time in tight loops runs several times slower than one built with
   `hew build --target wasm32-wasi`, or worse. Sockets, HTTP, processes,

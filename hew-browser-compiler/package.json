@@ -6,14 +6,16 @@
   "files": [
     "*.js",
     "*.wasm",
-    "*.d.ts"
+    "*.d.ts",
+    "WASI-LIBC-LICENSES"
   ],
   "exports": {
     ".": {
       "types": "./hew_browser_compiler.d.ts",
       "import": "./hew_browser_compiler.js"
     },
-    "./compiler.wasm": "./hew_browser_compiler_bg.wasm"
+    "./compiler.wasm": "./hew_browser_compiler_bg.wasm",
+    "./hew_runtime.wasm": "./hew_runtime.wasm"
   },
   "license": "MIT OR Apache-2.0"
 }

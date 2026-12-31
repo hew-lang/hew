@@ -202,6 +202,11 @@ impl OneShot {
 
 unsafe extern "C" fn fired(data: *mut c_void) {
     // SAFETY: the wheel transfers the raw Arc for this fired entry exactly once.
+    unsafe { fired_at(data, crate::timer_wheel::now_for_wheel()) };
+}
+
+unsafe fn fired_at(data: *mut c_void, now: Deadline) {
+    // SAFETY: the wheel transfers the raw Arc for this fired entry exactly once.
     let timer = unsafe { Arc::from_raw(data.cast::<OneShot>()) };
     let envelope = {
         let mut request = timer
@@ -213,9 +218,14 @@ unsafe extern "C" fn fired(data: *mut c_void) {
             Firing::Deliver(envelope) => {
                 let envelope = envelope.as_ptr();
                 if let Some(overdue) = timer.overdue_ns {
-                    let deadline = crate::timer_wheel::now_for_wheel()
-                        .checked_add(std::time::Duration::from_nanos(overdue))
-                        .expect("nanosecond durations fit the wheel");
+                    let Some(deadline) = now.checked_add(std::time::Duration::from_nanos(overdue))
+                    else {
+                        drop(request);
+                        timer.lost(Loss::Deadline);
+                        // SAFETY: firing took the receiver-bound envelope.
+                        unsafe { crate::cow_envelope::release(envelope) };
+                        return;
+                    };
                     request.protocol.arm_overdue(deadline);
                     if !timer.arm(&mut request, deadline) {
                         drop(request);
@@ -252,6 +262,25 @@ unsafe extern "C" fn fired(data: *mut c_void) {
             NonNull::new(envelope).expect("fired envelope"),
         );
     }
+}
+
+fn validate_deadlines(
+    now: Deadline,
+    after_ns: i64,
+    overdue_ns: i64,
+    has_overdue: bool,
+) -> Option<(Deadline, Option<u64>)> {
+    let deadline = now.checked_add(std::time::Duration::from_nanos(
+        u64::try_from(after_ns).unwrap_or(0),
+    ))?;
+    let overdue = if has_overdue {
+        let overdue = u64::try_from(overdue_ns).unwrap_or(0);
+        deadline.checked_add(std::time::Duration::from_nanos(overdue))?;
+        Some(overdue)
+    } else {
+        None
+    };
+    Some((deadline, overdue))
 }
 
 /// Schedule a checked one-shot request. A non-null result owns one handle Arc.
@@ -415,8 +444,11 @@ unsafe fn timer_new_with_envelope(
             if wheel.is_null() {
                 return None;
             }
-            let deadline = crate::timer_wheel::now_for_wheel().checked_add(
-                std::time::Duration::from_nanos(u64::try_from(after_ns).unwrap_or(0)),
+            let (deadline, overdue_ns) = validate_deadlines(
+                crate::timer_wheel::now_for_wheel(),
+                after_ns,
+                overdue_ns,
+                has_overdue,
             )?;
             // SAFETY: the actor is pinned and this envelope is unpublished.
             if !unsafe { crate::cow_envelope::bind_receiver(envelope, target) } {
@@ -431,7 +463,7 @@ unsafe fn timer_new_with_envelope(
                 due_at: deadline,
                 reject,
                 admission: Admission::default(),
-                overdue_ns: has_overdue.then(|| u64::try_from(overdue_ns).unwrap_or(0)),
+                overdue_ns,
                 request: Mutex::new(Request {
                     protocol: Protocol::new(NonNull::new(envelope)?),
                     pending: None,
@@ -822,6 +854,66 @@ mod tests {
             hew_coro_state_free(state);
             drop(actor);
             mailbox::hew_mailbox_free(mailbox);
+        }
+    }
+
+    #[test]
+    fn overdue_deadline_overflow_validates_and_fails_closed_without_panicking() {
+        static RELEASED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_release(_: *mut c_void) {
+            RELEASED.fetch_add(1, Ordering::SeqCst);
+        }
+
+        // Registration rejects `overdue_ns` that overflows `Deadline` from `due_at`.
+        assert!(
+            validate_deadlines(Deadline::from_millis(u64::MAX - 1), 0, 2_000_000, true).is_none()
+        );
+        assert!(
+            validate_deadlines(Deadline::from_millis(u64::MAX - 1), 0, 2_000_000, false).is_some()
+        );
+
+        // Firing near `Deadline::from_millis(u64::MAX)` handles overdue overflow
+        // cleanly by reporting `Loss::Deadline` and releasing the envelope once.
+        let _runtime = crate::runtime_test_guard();
+        // SAFETY: the test owns the wheel, mailbox, actor, and envelope, and
+        // releases all of them before teardown.
+        unsafe {
+            let mailbox = mailbox::hew_mailbox_new_with_policy(1, OverflowPolicy::Block);
+            let mut stub = stub_actor();
+            stub.mailbox = mailbox.cast();
+            let actor = TrackedTestActor::install(stub);
+            let wheel = crate::timer_wheel::hew_timer_wheel_new();
+            let payload = crate::actor_native::hew_actor_payload_alloc(1);
+            let envelope = mailbox::hew_msg_envelope_new(payload, 1, Some(count_release));
+            let timer = Arc::new(OneShot {
+                actor: actor.incarnation(),
+                registry_key: actor.ptr() as usize,
+                message: 7,
+                wheel,
+                due_at: Deadline::from_millis(u64::MAX),
+                overdue_ns: Some(1_000_000),
+                reject: false,
+                admission: Admission::default(),
+                request: Mutex::new(Request {
+                    protocol: Protocol::new(NonNull::new(envelope).unwrap()),
+                    pending: None,
+                }),
+            });
+            assert!(crate::timer_periodic::register_one_shot(
+                actor.ptr(),
+                Arc::clone(&timer)
+            ));
+            fired_at(
+                Arc::into_raw(Arc::clone(&timer)).cast_mut().cast(),
+                Deadline::from_millis(u64::MAX),
+            );
+            assert!(!timer.admission.held());
+            assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
+            assert_eq!(Arc::strong_count(&timer), 1);
+            drop(timer);
+            drop(actor);
+            mailbox::hew_mailbox_free(mailbox);
+            crate::timer_wheel::hew_timer_wheel_free(wheel);
         }
     }
 }

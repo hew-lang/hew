@@ -8,7 +8,7 @@ workload="${repo_root}/examples/observe/recovery_workbench.hew"
 mode="${1:-run}"
 listen_addr="${HEW_OBSERVE_DEMO_ADDR:-127.0.0.1:6067}"
 endpoint="http://${listen_addr}"
-artifact_dir="${HEW_OBSERVE_ARTIFACT_DIR:-/tmp/hew-observe-workbench}"
+artifact_dir="${HEW_OBSERVE_ARTIFACT_DIR:-}"
 demo_seconds="${HEW_OBSERVE_DEMO_SECONDS:-18}"
 demo_rows="${HEW_OBSERVE_DEMO_ROWS:-36}"
 demo_cols="${HEW_OBSERVE_DEMO_COLS:-120}"
@@ -29,7 +29,8 @@ Usage: examples/observe/workbench-demo.sh [run|snapshot|record-tui|replay]
 Environment:
   HEW_OBSERVE_DEMO_ADDR       profiler address (default 127.0.0.1:6067)
   HEW_OBSERVE_ARTIFACT_DIR    private output directory
-                              (default /tmp/hew-observe-workbench)
+                              (default: mktemp directory under $TMPDIR or /tmp;
+                              required for replay)
   HEW_OBSERVE_DEMO_SECONDS    terminal recording limit (default 18)
   HEW_OBSERVE_DEMO_ROWS       recorded terminal rows (default 36)
   HEW_OBSERVE_DEMO_COLS       recorded terminal columns (default 120)
@@ -50,8 +51,16 @@ run_workload() {
         hew run --profile "${workload}"
 }
 
+prepare_artifact_dir() {
+    if [[ -z "${artifact_dir}" ]]; then
+        artifact_dir="$(mktemp -d "${TMPDIR:-/tmp}/hew-observe-workbench.XXXXXX")"
+    else
+        mkdir -p "${artifact_dir}"
+    fi
+}
+
 start_workload() {
-    mkdir -p "${artifact_dir}"
+    prepare_artifact_dir
     run_workload >"${artifact_dir}/workload.log" 2>&1 &
     workload_pid=$!
 }
@@ -176,7 +185,7 @@ record-tui)
             --command "${script_command}" || record_status=$?
         printf 'recording: %s\n' "${artifact_dir}/observe-workbench.typescript"
         printf 'timing:    %s\n' "${artifact_dir}/observe-workbench.timing"
-        printf 'replay:    %s replay\n' "$0"
+        printf 'replay:    HEW_OBSERVE_ARTIFACT_DIR=%q %s replay\n' "${artifact_dir}" "$0"
     else
         echo "neither asciinema nor util-linux script is installed" >&2
         exit 1
@@ -186,6 +195,10 @@ record-tui)
     fi
     ;;
 replay)
+    if [[ -z "${artifact_dir}" ]]; then
+        echo "replay requires HEW_OBSERVE_ARTIFACT_DIR pointing to a recorded directory" >&2
+        exit 2
+    fi
     if ! command -v scriptreplay >/dev/null 2>&1; then
         echo "scriptreplay is not installed" >&2
         exit 1

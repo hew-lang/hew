@@ -120,3 +120,39 @@ fn dist_partition_probe_is_inert_without_test_signal() {
         "an inert probe must leave the pending entry registered"
     );
 }
+
+/// The SWIM gossip injection probe is INERT without `HEW_DIST_TEST_PROBE=1`,
+/// returning `-1` and leaving cluster membership untouched even when a live
+/// node is installed.
+#[test]
+fn dist_inject_swim_gossip_is_inert_without_test_signal() {
+    let _guard = crate::runtime_test_guard();
+    assert!(
+        !dist_test_probe_enabled(),
+        "HEW_DIST_TEST_PROBE must be unset in the unit-test process"
+    );
+
+    let bind = std::ffi::CString::new("127.0.0.1:0").expect("valid bind address");
+    // SAFETY: `bind` is a valid NUL-terminated string.
+    let node = unsafe { hew_node_new(42, bind.as_ptr()) };
+    assert!(!node.is_null(), "test node must construct");
+    // SAFETY: `node` was created above and is stopped before returning.
+    assert_eq!(unsafe { hew_node_start(node) }, 0, "test node must start");
+
+    let rc = hew_dist_inject_swim_gossip(99, 0, 5);
+    let member_state = hew_dist_member_state(99);
+
+    // SAFETY: `node` was started above and is owned by this test.
+    let _ = unsafe { hew_node_stop(node) };
+    // SAFETY: `node` was created by `hew_node_new` and has been stopped.
+    unsafe { hew_node_free(node) };
+
+    assert_eq!(
+        rc, -1,
+        "hew_dist_inject_swim_gossip must return -1 when HEW_DIST_TEST_PROBE is unset"
+    );
+    assert_eq!(
+        member_state, -1,
+        "an inert SWIM injection probe must not add or mutate cluster members"
+    );
+}

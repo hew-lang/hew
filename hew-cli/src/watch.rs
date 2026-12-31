@@ -121,7 +121,7 @@ type Sources = BTreeMap<PathBuf, Option<Stamp>>;
 /// files, which `hew test --doc` reads.
 fn scan(root: &Path, recursive: bool, include_markdown: bool, sources: &mut Sources) {
     let entries = walkdir::WalkDir::new(root)
-        .follow_links(true)
+        .follow_links(false)
         .max_depth(if recursive { usize::MAX } else { 1 })
         .into_iter()
         // The root itself may be a directory called `target`.
@@ -135,7 +135,7 @@ fn scan(root: &Path, recursive: bool, include_markdown: bool, sources: &mut Sour
             if recursive || entry.depth() == 0 {
                 sources.entry(path.to_path_buf()).or_insert(None);
             }
-        } else if is_source(path, include_markdown) {
+        } else if entry.file_type().is_file() && is_source(path, include_markdown) {
             if let Some(stamp) = entry
                 .metadata()
                 .ok()
@@ -684,5 +684,26 @@ mod tests {
             changed(false, false, &["main.hew", "src/lib.hew"]),
             below(&["main.hew"])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_inside_watched_root_are_not_followed() {
+        let directory = tempfile::tempdir().unwrap();
+        let watched = directory.path().join("project");
+        let outside = directory.path().join("outside");
+        std::fs::create_dir_all(&watched).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(watched.join("main.hew"), "fn main() {}\n").unwrap();
+        std::fs::write(outside.join("secret.hew"), "fn secret() {}\n").unwrap();
+        std::os::unix::fs::symlink(&outside, watched.join("escape_dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.hew"), watched.join("escape.hew")).unwrap();
+
+        let mut sources = Sources::new();
+        scan(&watched, true, false, &mut sources);
+        assert!(sources.contains_key(&watched.join("main.hew")));
+        assert!(!sources.contains_key(&watched.join("escape_dir")));
+        assert!(!sources.contains_key(&watched.join("escape_dir/secret.hew")));
+        assert!(!sources.contains_key(&watched.join("escape.hew")));
     }
 }

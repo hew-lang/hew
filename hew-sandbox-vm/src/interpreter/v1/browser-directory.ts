@@ -1,3 +1,4 @@
+import { chargeAllocation, SLOT_BYTES } from "../allocation.js";
 import type { RunOptions } from "../types.js";
 import { expandGlob } from "./browser-glob.js";
 import type { Pipes } from "./pipes.js";
@@ -667,13 +668,17 @@ export class BrowserDirectories {
       if (access === "read") {
         const file = await handle.getFile();
         if (cancelled()) return { value: fallback, error: null };
-        const bytes = new Uint8Array(
-          await file.slice(owner?.cursor ?? 0).arrayBuffer(),
-        );
+        const start = owner?.cursor ?? 0;
+        const expectedBytes = Math.max(0, file.size - start);
+        chargeAllocation(expectedBytes * SLOT_BYTES);
+        const bytes = new Uint8Array(await file.slice(start).arrayBuffer());
         checkActive(cancelled);
+        if (bytes.length > expectedBytes) {
+          chargeAllocation((bytes.length - expectedBytes) * SLOT_BYTES);
+        }
         if (owner) owner.cursor += bytes.length;
         return {
-          value: bytesValue(bytes),
+          value: bytesValue(bytes, true),
           error: null,
         };
       }
@@ -707,6 +712,13 @@ export class BrowserDirectories {
       if (owner) owner.cursor += bytes.length;
       return { value: { kind: "i64", value: 0n }, error: null };
     } catch (error) {
+      if (
+        error instanceof Error &&
+        "status" in error &&
+        error.status === "budget_exhausted"
+      ) {
+        throw error;
+      }
       return { value: fallback, error: errorOf(error) };
     }
   }

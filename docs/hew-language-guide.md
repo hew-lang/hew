@@ -609,7 +609,7 @@ fn code(c: Colour) -> i64 {
 }
 ```
 
-Omit `_` when matching a closed enum so the compiler forces every variant. A missing variant is a hard error naming it. The same rule covers tuple and record scrutinees (D464): a match that does not cover every combination of a slot's constructors, literals, wildcards and bindings is a compile error naming the missing case, never a runtime fallthrough.
+Omit `_` when matching a closed enum so the compiler forces every variant. A missing variant is a hard error naming it. The same rule covers tuple and record scrutinees: a match that does not cover every combination of a slot's constructors, literals, wildcards and bindings is a compile error naming the missing case, never a runtime fallthrough.
 
 Declare an enum `#[open]` when its package may add variants. Inside the
 package, a match may list every known variant. Outside the package, end
@@ -878,7 +878,7 @@ fn main() {
 ```
 
 Prefer for-in for read-only traversal of any element type, including
-`Vec<enum>`. for-in iterates a snapshot taken when the loop starts (D474), so
+`Vec<enum>`. for-in iterates a snapshot taken when the loop starts, so
 mutating `v` in the loop body — push, remove, reassign an index — is defined,
 not undefined behaviour: the loop keeps reading its own copy and never
 observes the mutation.
@@ -6264,7 +6264,7 @@ itself in a `HashMap`/`HashSet` lookup, and dedup over records works correctly.
 The hash of a float field is computed from the same bit pattern, so `==`
 implies an equal hash and a float-bearing `record` is a sound `HashMap` key.
 
-> **Every container agrees (D476):** `Vec<f64>.contains`, `HashSet<f64>`
+> **Every container agrees:** `Vec<f64>.contains`, `HashSet<f64>`
 > membership and `HashMap<f64, V>` keys all compare by bit pattern, the same
 > rule as a float-bearing record field. `[nan].contains(nan)` is `true`
 > (reflexive bitwise equality), even though the bare scalar expression

@@ -30,17 +30,19 @@ pub struct TypeCheckResult {
     pub module_registry: hew_types::module_registry::ModuleRegistry,
 }
 
-/// `true` when `input` is a compiler-owned, import-only stdlib substrate in a
-/// Hew source checkout. Recognized by canonical path shape plus an enclosing
-/// checkout root, so lookalike external paths cannot skip deep gates.
-fn is_embedded_stdlib_substrate(input: &str, source: &str) -> bool {
-    let Ok(path) = std::path::Path::new(input).canonicalize() else {
+/// `true` when `input` is a compiler-owned, import-only stdlib substrate under
+/// one of the active `std_roots`. Comparing canonical paths against the active
+/// standard-library roots prevents lookalike external files (such as an
+/// unrelated `.../std/builtins.hew`) from skipping deep verification gates.
+fn is_embedded_stdlib_substrate(input: &str, source: &str, std_roots: &[PathBuf]) -> bool {
+    let Ok(path) = Path::new(input).canonicalize() else {
         return false;
     };
-    if !path.ends_with(source) {
-        return false;
-    }
-    hew_types::module_registry::find_enclosing_hew_root(&path).is_some()
+    std_roots.iter().any(|root| {
+        root.join(source)
+            .canonicalize()
+            .is_ok_and(|canonical| canonical == path)
+    })
 }
 
 impl TypeCheckResult {
@@ -64,8 +66,9 @@ impl TypeCheckResult {
         // imports are consumed by later user programs. Their type-check above is
         // authoritative, so do not lower their imported implementation bodies as
         // though they belonged to a standalone executable.
-        if is_embedded_stdlib_substrate(input, "std/builtins.hew")
-            || is_embedded_stdlib_substrate(input, "std/prelude.hew")
+        let std_roots = self.module_registry.std_roots();
+        if is_embedded_stdlib_substrate(input, "std/builtins.hew", std_roots)
+            || is_embedded_stdlib_substrate(input, "std/prelude.hew", std_roots)
         {
             return Ok(None);
         }
@@ -1211,7 +1214,8 @@ pub(crate) fn companion_import_path(source_file: &Path, companion: &Path) -> Str
 
 #[cfg(test)]
 mod embedded_stdlib_tests {
-    use super::is_embedded_stdlib_substrate;
+    use super::{check_file_with_state, is_embedded_stdlib_substrate};
+    use crate::{CheckSet, FrontendOptions};
     use std::path::PathBuf;
 
     #[test]
@@ -1220,17 +1224,100 @@ mod embedded_stdlib_tests {
             .parent()
             .expect("hew-compile is in the workspace root")
             .to_path_buf();
+        let std_roots = [root.clone()];
         assert!(is_embedded_stdlib_substrate(
             &root.join("std/builtins.hew").display().to_string(),
-            "std/builtins.hew"
+            "std/builtins.hew",
+            &std_roots
         ));
         assert!(is_embedded_stdlib_substrate(
             &root.join("std/prelude.hew").display().to_string(),
-            "std/prelude.hew"
+            "std/prelude.hew",
+            &std_roots
         ));
         assert!(!is_embedded_stdlib_substrate(
             &root.join("std/prelude.hew").display().to_string(),
-            "std/builtins.hew"
+            "std/builtins.hew",
+            &std_roots
         ));
+        assert!(!is_embedded_stdlib_substrate(
+            &root.join("std/builtins.hew").display().to_string(),
+            "std/builtins.hew",
+            &[]
+        ));
+    }
+
+    #[test]
+    fn external_std_builtins_path_cannot_bypass_deep_verification() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("hew-compile is in the workspace root")
+            .to_path_buf();
+        let temp = tempfile::tempdir().expect("create temp directory");
+        let fake_std = temp.path().join("std");
+        std::fs::create_dir_all(&fake_std).expect("create fake std directory");
+        let fake_builtins = fake_std.join("builtins.hew");
+        let fake_prelude = fake_std.join("prelude.hew");
+        std::fs::write(&fake_builtins, "fn main() { println(42); }\n")
+            .expect("write fake builtins.hew");
+        std::fs::write(&fake_prelude, "fn main() { println(42); }\n")
+            .expect("write fake prelude.hew");
+
+        let std_roots = [root];
+        assert!(
+            !is_embedded_stdlib_substrate(
+                &fake_builtins.display().to_string(),
+                "std/builtins.hew",
+                &std_roots
+            ),
+            "external .../std/builtins.hew must not match active std_roots"
+        );
+        assert!(
+            !is_embedded_stdlib_substrate(
+                &fake_prelude.display().to_string(),
+                "std/prelude.hew",
+                &std_roots
+            ),
+            "external .../std/prelude.hew must not match active std_roots"
+        );
+
+        let options = FrontendOptions::default();
+        let input = fake_builtins.display().to_string();
+        let (_output, state) =
+            check_file_with_state(&input, &options).expect("type-check external builtins.hew");
+        let session = state
+            .typecheck_result
+            .check_semantics(
+                &state.program,
+                &input,
+                options.target.clone(),
+                CheckSet::Check,
+            )
+            .expect("deep verification runs cleanly on valid external file");
+        assert!(
+            session.is_some(),
+            "deep SIR/ownership/effect verification must run for an external .../std/builtins.hew"
+        );
+
+        let real_builtins = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("hew-compile is in the workspace root")
+            .join("std/builtins.hew");
+        let real_input = real_builtins.display().to_string();
+        let (_real_output, real_state) =
+            check_file_with_state(&real_input, &options).expect("type-check checkout builtins.hew");
+        let real_session = real_state
+            .typecheck_result
+            .check_semantics(
+                &real_state.program,
+                &real_input,
+                options.target,
+                CheckSet::Check,
+            )
+            .expect("active stdlib substrate skips standalone lowering");
+        assert!(
+            real_session.is_none(),
+            "active compiler-owned std/builtins.hew should still skip standalone lowering"
+        );
     }
 }

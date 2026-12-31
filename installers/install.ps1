@@ -110,22 +110,40 @@ function Write-ErrorAndExit {
     exit 1
 }
 
-# Append a folder to the Path value of a registry key unless an entry already
-# names it. [Environment]::GetEnvironmentVariable returns the value expanded,
-# and writing that back would replace entries such as %USERPROFILE%\bin.
-function Add-PathEntry {
-    param([Microsoft.Win32.RegistryKey]$Key, [string]$Entry)
-    $raw = [string]$Key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-    foreach ($existing in $raw.Split(";")) {
-        if ([System.Environment]::ExpandEnvironmentVariables($existing).TrimEnd("\") -eq $Entry.TrimEnd("\")) {
-            return $false
+# Return a Path value that names a folder. The folder takes the place of the
+# one it replaces, so that the replaced one isn't found first; otherwise it goes
+# at the end.
+function Join-PathEntry {
+    param([string]$Path, [string]$Entry, [string]$Replaces)
+    $wanted = $Entry.TrimEnd("\")
+    $replaced = $Replaces.TrimEnd("\")
+    $entries = $Path.Split(";")
+    $expanded = @($entries | ForEach-Object { [System.Environment]::ExpandEnvironmentVariables($_).TrimEnd("\") })
+    if ($replaced -and $replaced -ne $wanted -and $expanded -contains $replaced) {
+        $present = $false
+        $kept = for ($i = 0; $i -lt $entries.Count; $i++) {
+            if ($expanded[$i] -ne $replaced -and $expanded[$i] -ne $wanted) { $entries[$i] }
+            elseif (-not $present) { $present = $true; $Entry }
         }
+        return $kept -join ";"
     }
+    if ($expanded -contains $wanted) { return $Path }
+    if ($Path) { return $Path.TrimEnd(";") + ";" + $Entry }
+    return $Entry
+}
+
+# Add a folder to the Path value of a registry key. Returns whether the value
+# changed. [Environment]::GetEnvironmentVariable returns the value expanded, and
+# writing that back would replace entries such as %USERPROFILE%\bin.
+function Add-PathEntry {
+    param([Microsoft.Win32.RegistryKey]$Key, [string]$Entry, [string]$Replaces)
+    $raw = [string]$Key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $value = Join-PathEntry -Path $raw -Entry $Entry -Replaces $Replaces
+    if ($value -ceq $raw) { return $false }
     $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
     if ($Key.GetValueNames() -contains "Path") {
         $kind = $Key.GetValueKind("Path")
     }
-    $value = if ($raw) { $raw.TrimEnd(";") + ";" + $Entry } else { $Entry }
     $Key.SetValue("Path", $value, $kind)
     return $true
 }
@@ -134,14 +152,16 @@ function Add-PathEntry {
 # changed.
 function Set-UserEnvironment {
     param([string]$InstallDir)
+    $user = [System.EnvironmentVariableTarget]::User
+    $previousHome = [System.Environment]::GetEnvironmentVariable("HEW_HOME", $user)
+    $previousBin = if ($previousHome) { $previousHome.TrimEnd("\") + "\bin" } else { "" }
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
     try {
-        $pathUpdated = Add-PathEntry -Key $key -Entry (Join-Path $InstallDir "bin")
+        $pathUpdated = Add-PathEntry -Key $key -Entry (Join-Path $InstallDir "bin") -Replaces $previousBin
     }
     finally {
         $key.Dispose()
     }
-    $user = [System.EnvironmentVariableTarget]::User
     $variables = @{ HEW_HOME = $InstallDir; HEW_STD = (Join-Path $InstallDir "std") }
     foreach ($name in $variables.Keys) {
         # Setting a variable also tells running programs, Explorer included, to

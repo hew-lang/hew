@@ -1095,8 +1095,8 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
          AlreadyExists(20): File exists\n\
          TimedOut(73): Operation timed out\n\
          Cancelled(11): Operation canceled\n\
-         OS error(17): Destination address required\n\
-         OS error(125): Success\n\
+         Message: OS error(17): Destination address required\n\
+         Message: OS error(125): Success\n\
          NotFound(44): No such file or directory\n",
         "stderr:\n{}",
         String::from_utf8_lossy(&output.stderr)

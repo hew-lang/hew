@@ -317,6 +317,10 @@ impl Checker {
                     |id| self.defs.path(id).to_string(),
                 );
                 if let Some((prev_span, _)) = self.fn_def_spans.get(&scoped_name) {
+                    // The inventory already named both defining files for a peer collision.
+                    if self.reported_declaration_collisions.contains(&scoped_name) {
+                        return;
+                    }
                     let display_name = if self.current_module.is_none() {
                         fd.name.name.as_str()
                     } else {

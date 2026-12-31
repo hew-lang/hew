@@ -1666,12 +1666,9 @@ impl Checker {
         let source_module = test_mode
             .then_some(self.test_entry_module.as_ref())
             .flatten();
-        let (owner, items) = if let Some(source_module) = source_module {
-            let Some(module) = program
-                .module_graph
-                .as_ref()
-                .and_then(|graph| graph.modules.get(source_module))
-            else {
+        let graph = program.module_graph.as_ref();
+        let (owner, items, merged) = if let Some(source_module) = source_module {
+            let Some(module) = graph.and_then(|graph| graph.modules.get(source_module)) else {
                 self.errors.push(TypeError::new(
                     TypeErrorKind::TestSignature,
                     selected_entry.span(),
@@ -1682,14 +1679,10 @@ impl Checker {
             (
                 self.defs.module_for_path(&source_module.dotted()),
                 module.items.as_slice(),
+                module.source_paths.len() > 1,
             )
         } else {
-            (self.defs.root_module(), program.items.as_slice())
-        };
-        let selected_entry = if selected_entry.module().is_none() {
-            selected_entry.with_module(owner)
-        } else {
-            selected_entry
+            (self.defs.root_module(), program.items.as_slice(), false)
         };
         let matched = items
             .iter()
@@ -1698,14 +1691,25 @@ impl Checker {
                 let Item::Function(declaration) = item else {
                     return None;
                 };
+                let file = source_module
+                    .and_then(|id| graph?.item_source(id, item_index))
+                    .and_then(|path| self.defs.module_for_source(path))
+                    .or(owner);
                 let occurrence = crate::DeclarationOccurrence::new_with_synthetic_ordinal(
-                    owner,
+                    file,
                     span,
                     item_index,
                     crate::DeclarationKind::Function,
                     0,
                 );
-                (selected_entry == occurrence).then_some((occurrence, declaration, span))
+                let matches = if selected_entry.module().is_some() {
+                    selected_entry == occurrence
+                } else if merged {
+                    selected_entry == crate::DeclarationOccurrence::test_item(span, item_index)
+                } else {
+                    selected_entry.with_module(file) == occurrence
+                };
+                matches.then_some((occurrence, declaration, span))
             });
         if matched.is_none() {
             self.errors.push(TypeError::new(
@@ -1976,101 +1980,122 @@ impl Checker {
         };
         let mut seen = HashSet::new();
         let mut plans = Vec::with_capacity(selections.len());
-        let mut invalid = false;
+        let count = selections.len();
         for selection in selections {
             let Some((occurrence, declaration, span)) =
                 self.selected_entry_item(program, selection, true)
             else {
-                invalid = true;
                 continue;
             };
-            if !seen.insert(occurrence) {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::TestSignature,
-                    occurrence.span(),
-                    "the same test root was selected more than once",
-                ));
-                invalid = true;
-                continue;
-            }
-            if declaration
-                .type_params
-                .as_ref()
-                .is_some_and(|params| !params.is_empty())
-                || declaration.where_clause.is_some()
-                || declaration.is_generator
+            let mark = self.errors.len();
+            if let Some(plan) =
+                self.classify_test_entry(occurrence, declaration, span, resolved_fn_sigs, &mut seen)
             {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::TestSignature,
-                    span.clone(),
-                    format!(
-                        "test `{}` must have no type parameters and cannot be a generator",
-                        declaration.name
-                    ),
-                ));
-                invalid = true;
-                continue;
+                plans.push(plan);
             }
-            let Some(entry) = self.defs.declaration(occurrence) else {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::TestSignature,
-                    span.clone(),
-                    "selected test has no checker declaration identity",
-                ));
-                invalid = true;
-                continue;
-            };
-            let Some(signature) = resolved_fn_sigs.get(&entry) else {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::TestSignature,
-                    span.clone(),
-                    "selected test has no resolved signature",
-                ));
-                invalid = true;
-                continue;
-            };
-            let error_mark = self.errors.len();
-            let action = self.classify_entry_exit_action(
-                signature.return_type.clone(),
-                span,
-                resolved_fn_sigs,
-            );
-            let Some(action) = action else {
-                for error in &mut self.errors[error_mark..] {
-                    error.kind = TypeErrorKind::TestSignature;
-                    error.message = error.message.replace("process entry", "test");
+            if self.test_entry_module.is_some() && self.errors.len() > mark {
+                let file = occurrence
+                    .module()
+                    .and_then(|id| self.defs.module_source(id));
+                for error in &mut self.errors[mark..] {
+                    if error.source_module.is_none() {
+                        error.source_module = file.map(|path| path.display().to_string());
+                    }
                 }
-                if self.errors.len() == error_mark {
-                    self.errors.push(TypeError::new(
-                        TypeErrorKind::TestSignature,
-                        span.clone(),
-                        "test return type has no executable exit conversion",
-                    ));
-                }
-                invalid = true;
-                continue;
-            };
-            let benchmark = declaration
-                .attributes
-                .iter()
-                .any(|attribute| attribute.name == "bench");
-            let Some(arguments) = self.classify_test_entry_arguments(signature, benchmark, span)
-            else {
-                invalid = true;
-                continue;
-            };
-            plans.push(TestEntryPlan {
-                benchmark,
-                entry,
-                action,
-                arguments,
-            });
+            }
         }
-        if invalid {
-            Vec::new()
-        } else {
+        if plans.len() == count {
             plans
+        } else {
+            Vec::new()
         }
+    }
+
+    fn classify_test_entry(
+        &mut self,
+        occurrence: crate::DeclarationOccurrence,
+        declaration: &FnDecl,
+        span: &Span,
+        resolved_fn_sigs: &HashMap<crate::DefId, FnSig>,
+        seen: &mut HashSet<crate::DeclarationOccurrence>,
+    ) -> Option<TestEntryPlan> {
+        if !seen.insert(occurrence) {
+            self.errors.push(TypeError::new(
+                TypeErrorKind::TestSignature,
+                occurrence.span(),
+                "the same test root was selected more than once",
+            ));
+            return None;
+        }
+        if declaration
+            .type_params
+            .as_ref()
+            .is_some_and(|params| !params.is_empty())
+            || declaration.where_clause.is_some()
+            || declaration.is_generator
+        {
+            self.errors.push(TypeError::new(
+                TypeErrorKind::TestSignature,
+                span.clone(),
+                format!(
+                    "test `{}` must have no type parameters and cannot be a generator",
+                    declaration.name
+                ),
+            ));
+            return None;
+        }
+        let Some(entry) = self.defs.declaration(occurrence) else {
+            // A duplicate has already been diagnosed at both definitions.
+            if self
+                .errors
+                .iter()
+                .any(|error| error.kind == TypeErrorKind::DuplicateDefinition)
+            {
+                return None;
+            }
+            self.errors.push(TypeError::new(
+                TypeErrorKind::TestSignature,
+                span.clone(),
+                "selected test has no checker declaration identity",
+            ));
+            return None;
+        };
+        let Some(signature) = resolved_fn_sigs.get(&entry) else {
+            self.errors.push(TypeError::new(
+                TypeErrorKind::TestSignature,
+                span.clone(),
+                "selected test has no resolved signature",
+            ));
+            return None;
+        };
+        let error_mark = self.errors.len();
+        let action =
+            self.classify_entry_exit_action(signature.return_type.clone(), span, resolved_fn_sigs);
+        let Some(action) = action else {
+            for error in &mut self.errors[error_mark..] {
+                error.kind = TypeErrorKind::TestSignature;
+                error.message = error.message.replace("process entry", "test");
+            }
+            if self.errors.len() == error_mark {
+                self.errors.push(TypeError::new(
+                    TypeErrorKind::TestSignature,
+                    span.clone(),
+                    "test return type has no executable exit conversion",
+                ));
+            }
+            return None;
+        };
+        let benchmark = declaration
+            .attributes
+            .iter()
+            .any(|attribute| attribute.name == "bench");
+        let arguments = self.classify_test_entry_arguments(signature, benchmark, span)?;
+        Some(TestEntryPlan {
+            benchmark,
+            entry,
+            action,
+            arguments,
+        })
     }
 
     fn classify_test_entry_arguments(

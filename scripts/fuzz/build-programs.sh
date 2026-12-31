@@ -31,6 +31,8 @@ RUSTFLAGS="-Clink-arg=-Wl,--compress-debug-sections=zlib"
 RUSTFLAGS+=" --remap-path-prefix=$root=/var/lib/hew-fuzz/src"
 RUSTFLAGS+=" --remap-path-prefix=$cargo_home=/var/lib/hew-fuzz/.cargo"
 export RUSTFLAGS
+# The compiler and the targets that run it read the standard library here.
+export HEW_STD="$root/std"
 
 build_cargo_fuzz() {
     local crate="$1" dir="$out/$1" name names
@@ -59,7 +61,7 @@ build_native() {
     mkdir -p "$scratch/sdk/bin" "$scratch/sdk/lib"
     cp "$out/hew-oracle/hew" "$scratch/sdk/bin/"
     cp "$out/hew-oracle/libhew.a" "$scratch/sdk/lib/"
-    HEW_STD="$root/std" HEW_SANITIZE_ADDRESS=1 "$scratch/sdk/bin/hew" build \
+    HEW_SANITIZE_ADDRESS=1 "$scratch/sdk/bin/hew" build \
         --emit-obj --opt-level 2 --emit-llvm --export-c fuzz_input=hxfuzz_input \
         hew-native/fuzz/stdlib_text.hew -o "$scratch/fuzz_stdlib_text.o"
     clang -O1 -g -fno-omit-frame-pointer -Wno-override-module \

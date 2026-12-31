@@ -1026,6 +1026,8 @@ async fn references_reach_closed_files_of_a_project_behind_a_link() {
     .await;
 }
 
+const CLOSED_MANIFEST: &str =
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
 const CLOSED_MAIN: &str = "import app.shapes.{self, Sized};\n\
     type Crate { size: i64; }\n\
     fn main() { println(shapes.Box { side: 3 }.size()); }\n\
@@ -1047,16 +1049,12 @@ async fn check_references_in_closed_files(
          {method}\n"
     );
     let size = u32::try_from(method.find("size").unwrap()).unwrap();
-    let root = make_temp_workspace_dir(&[
-        (
-            "hew.toml",
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
-        ),
+    let root = spell(&make_temp_workspace_dir(&[
+        ("hew.toml", CLOSED_MANIFEST),
         ("shapes.hew", saved),
         ("main.hew", CLOSED_MAIN),
         ("shapes_test.hew", CLOSED_TEST),
-    ]);
-    let root = spell(&root);
+    ]));
     let uri = Url::from_checked_file_path(root.join("shapes.hew")).unwrap();
     let (service, _socket) = tower_lsp_server::LspService::new(|client| {
         HewLanguageServer::new_with_options(client, Vec::new())

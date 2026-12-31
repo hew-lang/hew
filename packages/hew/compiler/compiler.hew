@@ -41,7 +41,7 @@ pub type Limits {
     /// takes longer.
     time: duration;
     /// Memory of the compiler's process, in MiB. The standard library takes
-    /// about 50 of it. Only Linux enforces this limit.
+    /// about 50 of it.
     memory_mb: i64;
     /// Total length of the source, in bytes.
     source_bytes: i64;
@@ -235,8 +235,9 @@ impl Worker {
 
     fn ending(self) -> string {
         match self.child.wait() {
-            .Ok(.Signalled(6)) => "it needed more memory than Limits.memory_mb",
-            .Ok(.Signalled(11)) => "the source is nested too deeply",
+            .Ok(.Signalled(6)) | .Ok(.Exited(12)) => "it needed more memory than Limits.memory_mb",
+            // macOS can report a full stack as a bus error, which is 10.
+            .Ok(.Signalled(11)) | .Ok(.Signalled(10)) => "the source is nested too deeply",
             .Ok(status) => f"{status}",
             .Err(error) => f"{error}",
         }

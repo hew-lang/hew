@@ -9,6 +9,7 @@
  *   target/npm/@hew-lang/wasm-host     ← hew-wasm-host (plain ESM)
  *
  * Environment:
+ *   HEW_NPM_RUNTIME        — the release hew_runtime.wasm that the browser compiler ships
  *   NPM_WASM_PROFILE=dev   — use debug wasm-pack profile (fast local builds)
  *
  * Usage:
@@ -84,6 +85,9 @@ function buildWasmCrate({ crate, outName, version, source }) {
     for (const file of ["package.json", "README.md"]) {
       cpSync(join(REPO_ROOT, crate, file), join(stagingDir, file));
     }
+    // Compiled programs link against the runtime of the same release.
+    cpSync(resolve(REPO_ROOT, process.env.HEW_NPM_RUNTIME), join(stagingDir, "hew_runtime.wasm"));
+    cpSync(join(REPO_ROOT, "licenses/WASI-LIBC-LICENSES"), join(stagingDir, "WASI-LIBC-LICENSES"));
   }
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   pkg.name = `@hew-lang/${outName}`;

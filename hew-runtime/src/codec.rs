@@ -181,12 +181,7 @@ pub unsafe extern "C" fn hew_ser_take_fault(
             refusal
         }
     };
-    refusal.map_or(core::ptr::null_mut(), |message| {
-        Box::into_raw(Box::new(crate::fault::HewFault::with_message(
-            crate::internal::types::HEW_TRAP_USER_PANIC,
-            message.into(),
-        )))
-    })
+    refusal.map_or(core::ptr::null_mut(), encode_fault)
 }
 
 /// Whether the walk has refused its value. The callback of a type that contains
@@ -447,38 +442,52 @@ unsafe fn finish(s: *mut c_void) -> Vec<u8> {
         .finish()
 }
 
-/// Consume the sink and write its binary document to `out`.
-///
-/// If the walk exceeded the `BytesTriple` length limit or latched a refusal,
-/// `out` receives an empty `BytesTriple` without panicking across the C ABI.
+/// Consume the sink and write its binary document to `out`. A document longer
+/// than `bytes` can hold leaves `out` empty and returns a fault; any other
+/// document returns null.
 ///
 /// # Safety
 /// `s` is a live sink holding one complete value, transferred here; `out` is
 /// writable `BytesTriple` storage.
 #[no_mangle]
-pub unsafe extern "C" fn hew_ser_finish_bytes(s: *mut c_void, out: *mut BytesTriple) {
+pub unsafe extern "C" fn hew_ser_finish_bytes(
+    s: *mut c_void,
+    out: *mut BytesTriple,
+) -> *mut crate::fault::HewFault {
     // SAFETY: the caller transfers its sole handle here.
     let encoder = unsafe { Box::from_raw(s.cast::<General>()) };
-    let empty = BytesTriple {
-        ptr: core::ptr::null_mut(),
-        offset: 0,
-        len: 0,
-    };
-    let value = if encoder.refusal().is_some() {
-        empty
-    } else {
-        let document = encoder.writer.finish();
-        if encoder
-            .max_bytes
-            .is_some_and(|limit| document.len() as u64 > limit)
-        {
-            empty
-        } else {
-            owned_bytes(&document).unwrap_or(empty)
-        }
+    let result = encoder.refusal().map_or_else(
+        || {
+            let limit = encoder.max_bytes;
+            let document = encoder.writer.finish();
+            if limit.is_some_and(|limit| document.len() as u64 > limit) {
+                return Err(SIZE_REFUSAL);
+            }
+            owned_bytes(&document).ok_or(SIZE_REFUSAL)
+        },
+        Err,
+    );
+    let (value, fault) = match result {
+        Ok(value) => (value, core::ptr::null_mut()),
+        Err(message) => (
+            BytesTriple {
+                ptr: core::ptr::null_mut(),
+                offset: 0,
+                len: 0,
+            },
+            encode_fault(message),
+        ),
     };
     // SAFETY: `out` is writable and receives the sole owner.
     unsafe { out.write(value) };
+    fault
+}
+
+fn encode_fault(message: &str) -> *mut crate::fault::HewFault {
+    Box::into_raw(Box::new(crate::fault::HewFault::with_message(
+        crate::internal::types::HEW_TRAP_USER_PANIC,
+        message.into(),
+    )))
 }
 
 /// Take the encoded CBOR value unless the schema walk refused it.
@@ -1216,7 +1225,8 @@ mod tests {
             len: 0,
         };
         // SAFETY: the sink is complete and transferred; `out` is writable.
-        unsafe { hew_ser_finish_bytes(encode(CBOR), &raw mut out) };
+        let fault = unsafe { hew_ser_finish_bytes(encode(CBOR), &raw mut out) };
+        assert!(fault.is_null());
         // SAFETY: `out` holds the fresh document.
         assert_eq!(unsafe { bytes_of(&raw const out) }, [0xa1, 0x01, 0x07]);
         // SAFETY: the test owns the fresh buffer.
@@ -1284,8 +1294,7 @@ mod tests {
             assert_eq!(fault.message(), SIZE_REFUSAL);
         }
 
-        // 2. Calling `hew_ser_finish_bytes` directly on a size-refused encoder
-        //    returns an empty `BytesTriple` cleanly without panicking.
+        // 2. Finishing a refused encoder reports the same fault.
         let s = General::start(Sink::new(Format::Cbor), Some(8));
         let mut out = BytesTriple {
             ptr: core::ptr::null_mut(),
@@ -1296,14 +1305,15 @@ mod tests {
         unsafe {
             hew_ser_bytes(s, &raw const bytes);
             assert_eq!(hew_ser_refused(s), 1);
-            hew_ser_finish_bytes(s, &raw mut out);
+            let fault = Box::from_raw(hew_ser_finish_bytes(s, &raw mut out));
+            assert_eq!(fault.message(), SIZE_REFUSAL);
         }
         assert!(out.ptr.is_null());
         assert_eq!(out.offset, 0);
         assert_eq!(out.len, 0);
 
-        // 3. Even if the lower-bound tracker stayed within budget during the
-        //    walk, an oversized final document still finishes cleanly without panicking.
+        // 3. The walk counts a lower bound, so only the finished document shows
+        //    that this one is too long.
         //    `{x: 7}` encodes to 3 bytes `[0xa1, 0x01, 0x07]`, while the lower
         //    bound charges 2 bytes (record header + i64).
         let s = General::start(Sink::new(Format::Cbor), Some(2));
@@ -1319,7 +1329,8 @@ mod tests {
             hew_ser_i64(s, 7);
             hew_ser_record_end(s);
             assert_eq!(hew_ser_refused(s), 0);
-            hew_ser_finish_bytes(s, &raw mut out);
+            let fault = Box::from_raw(hew_ser_finish_bytes(s, &raw mut out));
+            assert_eq!(fault.message(), SIZE_REFUSAL);
         }
         assert!(out.ptr.is_null());
         assert_eq!(out.offset, 0);

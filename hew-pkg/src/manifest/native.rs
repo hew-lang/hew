@@ -140,12 +140,10 @@ impl NativeInputs {
             ("cxxflags", &self.cxxflags),
             ("asflags", &self.asflags),
         ] {
-            for flag in flags {
-                validate_driver_flag(table, field, flag)?;
-            }
+            validate_driver_flags(table, field, flags)?;
         }
         for name in &self.pkg_config {
-            if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
+            if !is_pkg_config_name(name) {
                 return Err(format!(
                     "{table} pkg-config entry \"{name}\" must be one pkg-config package name"
                 ));
@@ -203,39 +201,217 @@ impl<'a> LinkLib<'a> {
     }
 }
 
-fn validate_driver_flag(table: &str, field: &str, flag: &str) -> Result<(), String> {
-    if flag.trim().is_empty() {
-        return Err(format!("{table} {field} entries must not be empty"));
-    }
-    if flag.starts_with('@') {
-        return Err(format!(
-            "{table} {field} entry \"{flag}\" is a response-file flag and is not allowed"
-        ));
-    }
-    let disallowed_exact = [
-        "-B", "-specs", "-Xlinker", "-wrapper", "-plugin", "-Xclang", "-load",
-    ];
-    let disallowed_prefixes = [
-        "-B",
-        "-specs=",
-        "-Wl,",
-        "-Xlinker=",
-        "-fplugin=",
-        "-fplugin-arg-",
-        "-wrapper=",
-        "--specs=",
-        "-o",
-    ];
-    if disallowed_exact.contains(&flag)
-        || disallowed_prefixes
-            .iter()
-            .any(|prefix| flag.starts_with(prefix))
-    {
-        return Err(format!(
-            "{table} {field} entry \"{flag}\" is not allowed in package native flags"
-        ));
+/// `-f` flags that a package may set, each also in its `-fno-` form.
+const CODE_GENERATION_FLAGS: &[&str] = &[
+    "PIC",
+    "PIE",
+    "associative-math",
+    "asynchronous-unwind-tables",
+    "blocks",
+    "builtin",
+    "char8_t",
+    "common",
+    "coroutines",
+    "cx-limited-range",
+    "data-sections",
+    "delete-null-pointer-checks",
+    "exceptions",
+    "fast-math",
+    "finite-math-only",
+    "freestanding",
+    "function-sections",
+    "gnu89-inline",
+    "honor-infinities",
+    "honor-nans",
+    "hosted",
+    "inline",
+    "inline-functions",
+    "jump-tables",
+    "lto",
+    "math-errno",
+    "merge-all-constants",
+    "ms-compatibility",
+    "ms-extensions",
+    "non-call-exceptions",
+    "objc-arc",
+    "omit-frame-pointer",
+    "openmp",
+    "openmp-simd",
+    "optimize-sibling-calls",
+    "permissive",
+    "pic",
+    "pie",
+    "plt",
+    "reciprocal-math",
+    "rounding-math",
+    "rtti",
+    "semantic-interposition",
+    "short-enums",
+    "signaling-nans",
+    "signed-char",
+    "signed-zeros",
+    "sized-deallocation",
+    "slp-vectorize",
+    "stack-clash-protection",
+    "stack-protector",
+    "stack-protector-all",
+    "stack-protector-strong",
+    "strict-aliasing",
+    "strict-enums",
+    "strict-overflow",
+    "threadsafe-statics",
+    "trapping-math",
+    "trapv",
+    "tree-vectorize",
+    "unroll-loops",
+    "unsafe-math-optimizations",
+    "unsigned-char",
+    "unwind-tables",
+    "vectorize",
+    "visibility-inlines-hidden",
+    "wrapv",
+    "zero-initialized-in-bss",
+];
+
+/// `-f<name>=<value>` flags that a package may set.
+const CODE_GENERATION_SETTINGS: &[&str] = &[
+    "cf-protection",
+    "constexpr-depth",
+    "constexpr-steps",
+    "excess-precision",
+    "fp-contract",
+    "inline-limit",
+    "lto",
+    "openmp",
+    "strict-flex-arrays",
+    "tls-model",
+    "trivial-auto-var-init",
+    "visibility",
+];
+
+/// Refuse every driver flag that is not known to only affect how the
+/// package's own sources compile. An installed package's flags reach the
+/// driver of whoever builds it, and a driver has flags that load code, run
+/// other programs or write other files.
+fn validate_driver_flags(table: &str, field: &str, flags: &[String]) -> Result<(), String> {
+    let refuse = |flag: &str| {
+        let hint = if flag.starts_with("-l") || flag.starts_with("-L") || flag.starts_with("-Wl,") {
+            "; name libraries in link-libs and their directories in lib-dirs"
+        } else {
+            ""
+        };
+        Err(format!(
+            "{table} {field} entry \"{flag}\" is not allowed in package native flags{hint}"
+        ))
+    };
+    let mut flags = flags.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        if flag.trim().is_empty() {
+            return Err(format!("{table} {field} entries must not be empty"));
+        }
+        // These flags take their value joined or as the next entry.
+        let valued = ["-isystem", "-iquote", "-I", "-D", "-U", "-x"]
+            .into_iter()
+            .find_map(|name| flag.strip_prefix(name).map(|joined| (name, joined)));
+        let Some((name, joined)) = valued else {
+            if !is_plain_driver_flag(flag) {
+                return refuse(flag);
+            }
+            continue;
+        };
+        let value = if joined.is_empty() {
+            flags
+                .next()
+                .ok_or_else(|| format!("{table} {field} entry \"{flag}\" needs a value"))?
+        } else {
+            joined
+        };
+        let allowed = match name {
+            "-D" => is_c_identifier(value.split_once('=').map_or(value, |(name, _)| name)),
+            "-U" => is_c_identifier(value),
+            "-x" => field == "asflags" && matches!(value, "assembler" | "assembler-with-cpp"),
+            // The driver reads `@file` as more flags. Some flags take the next
+            // entry as their value, so a value that is itself a flag could
+            // leave the driver to read the entry after it as one.
+            _ if value.starts_with(['-', '@']) => false,
+            _ if is_absolute_anywhere(value) => true,
+            _ => {
+                package_relative(table, field, value)?;
+                true
+            }
+        };
+        if !allowed {
+            return refuse(&if joined.is_empty() {
+                format!("{flag} {value}")
+            } else {
+                flag.to_string()
+            });
+        }
     }
     Ok(())
+}
+
+/// Whether `flag` is one complete, allowed driver flag.
+fn is_plain_driver_flag(flag: &str) -> bool {
+    let word = |text: &str, punctuation: &str| {
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || punctuation.contains(c))
+    };
+    if matches!(
+        flag,
+        "-w" | "-ansi"
+            | "-pedantic"
+            | "-pedantic-errors"
+            | "-pthread"
+            | "-ObjC"
+            | "-ObjC++"
+            | "-Wa,--noexecstack"
+    ) {
+        return true;
+    }
+    if let Some(standard) = flag.strip_prefix("-std=") {
+        return !standard.is_empty() && word(standard, "+:");
+    }
+    if let Some(library) = flag.strip_prefix("-stdlib=") {
+        return !library.is_empty() && word(library, "+");
+    }
+    if let Some(level) = flag.strip_prefix("-O") {
+        return word(level, "");
+    }
+    // Neither a warning nor a debug or machine flag needs a path or a list,
+    // which leaves out `-Wl,`, `-Wp,` and `-Wa,`.
+    if let Some(warning) = flag.strip_prefix("-W") {
+        return word(warning, "-+=_#");
+    }
+    if let Some(debug) = flag.strip_prefix("-g") {
+        return !debug.starts_with("cc") && !debug.starts_with("en-") && word(debug, "-=_");
+    }
+    if let Some(machine) = flag.strip_prefix("-m") {
+        let takes_next_entry = ["llvm", "mlir", "odule", "thread-model"]
+            .iter()
+            .any(|name| machine.starts_with(name));
+        return !machine.is_empty() && !takes_next_entry && word(machine, "-+=._");
+    }
+    let Some(setting) = flag.strip_prefix("-f") else {
+        return false;
+    };
+    match setting.split_once('=') {
+        Some((name, value)) => CODE_GENERATION_SETTINGS.contains(&name) && word(value, "-"),
+        None => CODE_GENERATION_FLAGS.contains(&setting.strip_prefix("no-").unwrap_or(setting)),
+    }
+}
+
+/// Whether `name` can only be the name of a `pkg-config` package. pkg-config
+/// also takes the path of a `.pc` file, which would let a package bring its own.
+fn is_pkg_config_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pc"))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-._".contains(c))
 }
 
 fn validate_link_lib(table: &str, lib: &str) -> Result<(), String> {
@@ -548,7 +724,7 @@ mod tests {
                 "sources = [\"a.c\"]\n[linux]\nsources = [\"a.c\"]\n",
                 "[native.linux] sources lists \"a.c\" more than once",
             ),
-            ("cflags = [\"@evil.rsp\"]\n", "response-file flag"),
+            ("cflags = [\"@evil.rsp\"]\n", "not allowed"),
             ("cflags = [\"-B/tmp/bin\"]\n", "not allowed"),
             ("cflags = [\"-specs=/tmp/evil.spec\"]\n", "not allowed"),
             ("cxxflags = [\"-Wl,--as-needed\"]\n", "not allowed"),
@@ -559,6 +735,14 @@ mod tests {
             ("cflags = [\"-o\"]\n", "not allowed"),
             ("cflags = [\"-o/tmp/evil\"]\n", "not allowed"),
             ("cxxflags = [\"-oout.o\"]\n", "not allowed"),
+            ("cxxflags = [\"-L/opt/lib\"]\n", "lib-dirs"),
+            ("cflags = [\"-D\"]\n", "needs a value"),
+            ("cflags = [\"-I\", \"../other\"]\n", "inside the package"),
+            (
+                "pkg-config = [\"native/foo.pc\"]\n",
+                "one pkg-config package name",
+            ),
+            ("pkg-config = [\"foo.pc\"]\n", "one pkg-config package name"),
         ] {
             let error = parse(text).expect_err(text);
             assert!(error.contains(expected), "{text:?}: {error}");
@@ -566,9 +750,85 @@ mod tests {
     }
 
     #[test]
-    fn optimization_flags_remain_allowed() {
-        let native = parse("cflags = [\"-O0\", \"-O2\", \"-Os\"]\n").unwrap();
-        assert_eq!(native.cflags, ["-O0", "-O2", "-Os"]);
+    fn driver_flags_are_allowed_by_name() {
+        let check = |flags: &[&str]| {
+            let flags: Vec<_> = flags.iter().map(ToString::to_string).collect();
+            validate_driver_flags("[native]", "cflags", &flags)
+        };
+        for allowed in [
+            &["-O0"][..],
+            &["-Os"],
+            &["-O"],
+            &["-g"],
+            &["-ggdb3"],
+            &["-gcodeview-command-line"],
+            &["-gsplit-dwarf"],
+            &["-w"],
+            &["-Wall"],
+            &["-Wno-error=format"],
+            &["-Wframe-larger-than=1024"],
+            &["-Wc++11-extensions"],
+            &["-Wa,--noexecstack"],
+            &["-pedantic"],
+            &["-pthread"],
+            &["-std=gnu++20"],
+            &["-std=iso9899:2011"],
+            &["-stdlib=libc++"],
+            &["-DNAME"],
+            &["-DNAME=\"a, b\""],
+            &["-D", "NAME=1"],
+            &["-UNDEBUG"],
+            &["-Iinclude"],
+            &["-I", "vendor/include"],
+            &["-isystem", "/opt/include"],
+            &["-fPIC"],
+            &["-fcommon"],
+            &["-fno-exceptions"],
+            &["-fvisibility=hidden"],
+            &["-ffp-contract=off"],
+            &["-march=x86-64-v3"],
+            &["-msse4.2"],
+            &["-mincremental-linker-compatible"],
+        ] {
+            assert_eq!(check(allowed), Ok(()), "{allowed:?}");
+        }
+        for refused in [
+            &["include/a.c"][..],
+            &["-Wl,-z,now"],
+            &["-Wp,-MD"],
+            &["-Wa,-I,x"],
+            &["-gcc-toolchain"],
+            &["-mllvm"],
+            &["-mllvm=-x"],
+            &["-fpass-plugin=x.so"],
+            &["-fuse-ld=./ld"],
+            &["-fprofile-generate=x"],
+            &["-fno-plugin"],
+            &["-ffile-prefix-map=a=b"],
+            &["--sysroot=x"],
+            &["--config=x"],
+            &["--config", "x"],
+            &["-include", "x.h"],
+            &["-imacros", "x.h"],
+            &["-resource-dir", "x"],
+            &["-ivfsoverlay", "x"],
+            &["-save-temps"],
+            &["-MF", "x"],
+            &["-dumpdir", "x"],
+            &["-x", "c++"],
+            &["-Dx y=1"],
+            &["-U", "-B."],
+            &["-I", "@include/flags"],
+            &["-I@include/flags"],
+            &["-isystem", "-fplugin=x.so"],
+            &["-isystem-after", "-I", "-fplugin=x.so"],
+            &["-gen-cdb-fragment-path", "x"],
+            &["-mmlir", "x"],
+            &["-module-dependency-dir", "x"],
+            &["-mthread-model", "posix"],
+        ] {
+            assert!(check(refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

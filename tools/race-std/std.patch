@@ -280,12 +280,30 @@
 +        }
 +    });
 +}
+--- a/std/src/sync/lock_pauses.rs
++++ b/std/src/sync/lock_pauses.rs
+@@ -0,0 +1,14 @@
++//! `lock_order` where nothing records it: only the pause before each lock.
++//!
++//! Hew's locks and their order come from the same code on every system, so the
++//! race run records them on Linux alone.
++
++pub(crate) fn asks<T: ?Sized>(_lock: *const impl Sized, _shared: bool) {
++    crate::sync::schedule_noise::before_lock();
++}
++
++pub(crate) fn holds<T: ?Sized>(_lock: *const impl Sized) {}
++
++pub(crate) fn releases(_lock: *const impl Sized) {}
++
++pub(crate) fn waits<T: ?Sized>(_lock: *const impl Sized) {}
 --- a/std/src/sync/mod.rs
 +++ b/std/src/sync/mod.rs
-@@ -205,6 +205,8 @@
+@@ -205,6 +205,9 @@
  #[expect(deprecated)]
  pub use self::once::ONCE_INIT;
  
++#[cfg_attr(not(target_os = "linux"), path = "lock_pauses.rs")]
 +pub(crate) mod lock_order;
 +pub(crate) mod schedule_noise;
  mod barrier;
@@ -434,7 +452,7 @@
      }
 --- a/std/src/sync/schedule_noise.rs
 +++ b/std/src/sync/schedule_noise.rs
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,123 @@
 +//! Hew's random pauses before a lock or an atomic write, so that thread orders
 +//! an idle host almost never produces become common.
 +//!
@@ -447,7 +465,16 @@
 +//! the moment between them. Pausing before the second holds that moment open.
 +
 +use crate::cell::Cell;
++use crate::ffi::{c_char, c_int};
 +use crate::sync::atomic::{AtomicU64, Ordering};
++use crate::thread;
++use crate::time::Duration;
++
++// Every C library has these, and std's `libc` does not cover all of them.
++unsafe extern "C" {
++    fn getenv(name: *const c_char) -> *const c_char;
++    fn atoi(text: *const c_char) -> c_int;
++}
 +
 +/// How often one kind of step pauses.
 +struct Rate {
@@ -486,16 +513,18 @@
 +    // SAFETY: the name and the value both end in NUL, and only this thread
 +    // runs before the program's constructors have returned.
 +    unsafe {
-+        let value = libc::getenv(c"HEW_SCHEDULE_NOISE".as_ptr());
++        let value = getenv(c"HEW_SCHEDULE_NOISE".as_ptr());
 +        if !value.is_null() {
-+            SEED.store(libc::atoi(value).unsigned_abs().into(), Ordering::Relaxed);
++            SEED.store(atoi(value).unsigned_abs().into(), Ordering::Relaxed);
 +            crate::sync::atomic::HEW_BEFORE_WRITE = Some(before_write);
 +        }
 +    }
 +}
 +
 +#[used]
-+#[unsafe(link_section = ".init_array")]
++#[cfg_attr(target_vendor = "apple", unsafe(link_section = "__DATA,__mod_init_func"))]
++#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
++#[cfg_attr(not(any(windows, target_vendor = "apple")), unsafe(link_section = ".init_array"))]
 +static READ_SEED: extern "C" fn() = read_seed;
 +
 +/// The state a thread's sequence starts in: never zero, which `next` keeps.
@@ -530,12 +559,9 @@
 +    if draw.is_multiple_of(rate.sleeps) && *slept < SLEEPS_PER_THREAD {
 +        *slept += 1;
 +        SLEEPS.set(sleeps);
-+        let tv_nsec = (1 + state % LONGEST_SLEEP_NANOS) as _;
-+        // SAFETY: the time lives through the call, and no remainder is asked for.
-+        unsafe { libc::nanosleep(&libc::timespec { tv_sec: 0, tv_nsec }, crate::ptr::null_mut()) };
++        thread::sleep(Duration::from_nanos(1 + state % LONGEST_SLEEP_NANOS));
 +    } else if draw.is_multiple_of(rate.yields) {
-+        // SAFETY: yielding has no preconditions.
-+        unsafe { libc::sched_yield() };
++        thread::yield_now();
 +    }
 +    PAUSING.set(false);
 +}

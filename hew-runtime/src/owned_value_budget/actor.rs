@@ -73,12 +73,12 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
             transfer.set_waker(crate::wake::OwnedWaker::retain(
                 &*crate::coro_state::hew_coro_state_waker(construction),
             ));
-            *pending = Some(ConstructionBudget { transfer, backing });
+            *pending = Some(Box::new(ConstructionBudget { transfer, backing }));
         }
         match pending.as_mut().unwrap().transfer.poll_prepare() {
             Ok(false) => 0,
             Ok(true) => {
-                let prepared = pending.take().unwrap();
+                let prepared = *pending.take().unwrap();
                 if prepared.transfer.commit().is_err() {
                     std::process::abort();
                 }

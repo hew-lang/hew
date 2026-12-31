@@ -1734,8 +1734,10 @@ impl Drop for CapacityRegistration {
     }
 }
 
-/// Keeps the consumer's end of the user queue off the cache line that producers
-/// write: 128 bytes on aarch64, where lines are fetched in pairs.
+/// Keeps the consumer's end of the user queue off the cache line where every
+/// producer swaps `head`: 128 bytes on aarch64, where lines are fetched in
+/// pairs. The end can still share a line with the mailbox's counters, which
+/// both sides write for every message.
 const USER_QUEUE_GAP: usize = if cfg!(target_arch = "aarch64") {
     128
 } else {

@@ -12,6 +12,9 @@ use std::sync::Arc;
 /// the cleanup driver and its code, Rc and value owners, the crash hook and
 /// construction state. It is freed with the allocation; observers that outlive
 /// it, including the identity slot, keep only [`NativeActorCompletion`].
+///
+/// What only a construction or an end needs is boxed, so that an idle actor
+/// does not carry room for it.
 #[derive(Debug, Default)]
 pub(crate) struct NativeActor {
     pub(crate) completion: Arc<NativeActorCompletion>,
@@ -29,10 +32,10 @@ pub(crate) struct NativeActor {
     pub(crate) turn: crate::turn_wait::TurnRecord,
     pub(crate) construction: InlineMutex<Option<crate::coro_state::RetainedCancellation>>,
     pub(crate) construction_budget:
-        InlineMutex<Option<crate::owned_value_budget::actor::ConstructionBudget>>,
-    terminal_notice: InlineMutex<Option<crate::actor::TerminalNotification>>,
+        InlineMutex<Option<Box<crate::owned_value_budget::actor::ConstructionBudget>>>,
+    terminal_notice: InlineMutex<Option<Box<crate::actor::TerminalNotification>>>,
     /// The fault that ended the incarnation's turns.
-    fault: InlineMutex<Option<crate::fault::HewFault>>,
+    fault: InlineMutex<Option<Box<crate::fault::HewFault>>>,
     /// Callers refused by the budget, answered once the crash is published.
     refused: InlineMutex<RefusedCallers>,
     /// Why a supervisor stops this incarnation, recorded before it asks.
@@ -105,7 +108,7 @@ impl NativeActor {
     }
 
     pub(crate) fn defer_terminal_notification(&self, notice: crate::actor::TerminalNotification) {
-        let previous = self.terminal_notice.lock().replace(notice);
+        let previous = self.terminal_notice.lock().replace(Box::new(notice));
         assert!(
             previous.is_none(),
             "native terminal notification already owned"
@@ -184,7 +187,7 @@ impl NativeActor {
             // Publish before the common breakpoint and before any losing
             // requester can obtain the retained snapshot.
             fault.raise();
-            *retained = Some(fault);
+            *retained = Some(Box::new(fault));
         }
         request
     }
@@ -193,7 +196,7 @@ impl NativeActor {
     /// this incarnation. Release the lock before capturing the turn's stack.
     pub(crate) fn cancellation_fault(&self, code: i32) -> crate::fault::HewFault {
         let retained = self.fault.lock().clone();
-        crate::fault::HewFault::cancellation(code, retained.as_ref())
+        crate::fault::HewFault::cancellation(code, retained.as_deref())
     }
 
     /// Retain the complete incarnation diagnostic for every close observer.
@@ -202,7 +205,7 @@ impl NativeActor {
         if let Some(primary) = retained.as_mut() {
             primary.append(fault);
         } else {
-            *retained = Some(fault);
+            *retained = Some(Box::new(fault));
         }
         let fault = retained.as_ref().expect("retained terminal fault");
         let code = super::report_checked_failure(fault);
@@ -256,7 +259,7 @@ impl NativeActor {
         let original = self.fault.lock().clone();
         let report = if let Some(mut original) = original {
             original.append(retained);
-            original
+            *original
         } else {
             retained
         };
@@ -297,8 +300,8 @@ pub struct NativeActorCompletion {
     code: AtomicI32,
     ready: ReadinessRegistrations,
     /// The fault a failed result reports when cleanup raised none of its own.
-    fault: InlineMutex<Option<crate::fault::HewFault>>,
-    close_fault: InlineMutex<Option<crate::fault::HewFault>>,
+    fault: InlineMutex<Option<Box<crate::fault::HewFault>>>,
+    close_fault: InlineMutex<Option<Box<crate::fault::HewFault>>>,
     /// How an actor incarnation ended, as its monitors heard it: set before
     /// they hear it, and before the allocation can retire.
     end: std::sync::OnceLock<crate::monitor::TerminalMonitorReason>,
@@ -443,24 +446,24 @@ impl NativeActorCompletion {
         if let Some(primary) = retained.as_mut() {
             primary.append(fault);
         } else {
-            *retained = Some(fault);
+            *retained = Some(Box::new(fault));
         }
-        retained.as_ref().expect("retained close fault").clone()
+        (**retained.as_ref().expect("retained close fault")).clone()
     }
 
     pub(crate) fn close_fault_payload(&self) -> Option<(i32, String)> {
         self.close_fault
             .lock()
             .as_ref()
-            .map(crate::fault::HewFault::remote_payload)
+            .map(|fault| fault.remote_payload())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_remote(&self, close_fault: Option<(i32, String)>) {
         // A fault in the remote actor's cleanup reaches its monitors; a
         // caller waiting in `stopped` returns (spec 4.10).
-        *self.close_fault.lock() =
-            close_fault.map(|(code, message)| crate::fault::HewFault::from_remote(code, message));
+        *self.close_fault.lock() = close_fault
+            .map(|(code, message)| Box::new(crate::fault::HewFault::from_remote(code, message)));
         self.finish(0);
     }
 
@@ -565,7 +568,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
         .close_fault
         .lock()
         .as_ref()
-        .map(crate::fault::HewFault::code);
+        .map(|fault| fault.code());
     // A crash was reported when it happened and already counts toward the
     // exit status (or its supervisor's ruling). A fault raised by terminal
     // cleanup, in a stop hook or a close, is reported to observers as the
@@ -622,7 +625,7 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
                 },
             )
         },
-        crate::actor::TerminalNotification::reason,
+        |notice| notice.reason(),
     );
     let _ = completion.end.set(ended);
     // Cleanup is complete, including the crash hook's decision, but close

@@ -976,6 +976,30 @@ pub(crate) fn release_identity(target: ActorIncarnation) {
     }
 }
 
+/// An actor identity named for as long as this lives, as a handle value names
+/// it: once the actor ends and is freed, how it ended can still be read.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct NamedIdentity(ActorIncarnation);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NamedIdentity {
+    /// `None` once the identity is reclaimed.
+    pub(crate) fn of(actor: ActorIncarnation) -> Option<Self> {
+        retain_identity(actor).then(|| Self(actor))
+    }
+
+    pub(crate) fn actor(&self) -> ActorIncarnation {
+        self.0
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for NamedIdentity {
+    fn drop(&mut self) {
+        release_identity(self.0);
+    }
+}
+
 /// The terminal completion of `target` while a handle value still names its
 /// identity, live or retired. A transient reference keeps the identity from
 /// being reclaimed while the completion is read.
@@ -1517,17 +1541,6 @@ mod native {
         visit_live(|_, actor| unsafe { is_actor_drain_blocking(actor) }.then_some(())).is_some()
     }
 
-    /// Safe to call only once worker threads are joined: the returned pointers
-    /// are unpinned, so a concurrent free would dangle them.
-    pub(crate) fn snapshot_live_actor_ptrs() -> Vec<*mut HewActor> {
-        let mut ptrs = Vec::new();
-        let _ = visit_live::<()>(|_, actor| {
-            ptrs.push(actor);
-            None
-        });
-        ptrs
-    }
-
     /// Take every tracked actor out of the live registry, retiring each live
     /// route.
     pub(crate) fn drain_all_for_cleanup() -> HashMap<u64, ActorPtr> {
@@ -1548,9 +1561,7 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{
-    drain_all_for_cleanup, has_drain_blocking_suspended_actor, snapshot_live_actor_ptrs,
-};
+pub(crate) use native::{drain_all_for_cleanup, has_drain_blocking_suspended_actor};
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_guest {
@@ -2058,7 +2069,7 @@ mod tests {
 
         let expected_remaining = (THREADS * ACTORS_PER_THREAD) / 2;
         assert_eq!(actor_count(), expected_remaining);
-        assert_eq!(snapshot_live_actor_ptrs().len(), expected_remaining);
+        assert_eq!(snapshot_live_incarnations().len(), expected_remaining);
         let drained = drain_all_for_cleanup();
         assert_eq!(drained.len(), expected_remaining);
         assert_eq!(actor_count(), 0);

@@ -995,6 +995,15 @@ fn record_event_with_attribution(
 }
 
 fn record_event_for_generation(generation: u64, event: HewTraceEvent) {
+    record_event_about(generation, event, None);
+}
+
+/// Record `event` about `subject`, or about whichever live actor its ID names.
+fn record_event_about(
+    generation: u64,
+    event: HewTraceEvent,
+    subject: Option<&crate::actor::HewActor>,
+) {
     let subject_kind = match event.event_type {
         SPAN_IO_ACCEPT | SPAN_IO_RECV | SPAN_SEND | SPAN_PARTITION_DETECTED => None,
         SPAN_DUPLEX_CREATED
@@ -1007,8 +1016,10 @@ fn record_event_for_generation(generation: u64, event: HewTraceEvent) {
     };
     let subject_id = subject_kind.map(|_| event.actor_id);
     let subject_actor_id = (subject_kind == Some("actor")).then_some(event.actor_id);
-    let (spawn_serial, dispatch) =
-        subject_actor_id.map_or((None, 0), crate::profiler::actor_registry::trace_identity);
+    let (spawn_serial, dispatch) = subject.map_or_else(
+        || subject_actor_id.map_or((None, 0), crate::profiler::actor_registry::trace_identity),
+        crate::profiler::actor_registry::trace_identity_of,
+    );
     record_event_with_attribution(
         generation,
         event,
@@ -1535,11 +1546,31 @@ pub(crate) fn record_channel_event(handle_addr: u64, event_type: i32) {
 /// dispatch trace context when available without touching `LAST_ERROR` when
 /// invoked outside an actor context (timers, main, or cleanup threads).
 pub(crate) fn record_substrate_event(actor_id: u64, event_type: i32, discriminator: i32) {
+    record_substrate_event_about(actor_id, None, event_type, discriminator);
+}
+
+/// [`record_substrate_event`] for an actor that the caller retains. What the
+/// event reports, such as a delivered exit, may already have ended the actor,
+/// and its ID then names nothing.
+pub(crate) fn record_retained_actor_event(
+    actor: &crate::actor::HewActor,
+    event_type: i32,
+    discriminator: i32,
+) {
+    record_substrate_event_about(actor.id, Some(actor), event_type, discriminator);
+}
+
+fn record_substrate_event_about(
+    actor_id: u64,
+    subject: Option<&crate::actor::HewActor>,
+    event_type: i32,
+    discriminator: i32,
+) {
     let Some(generation) = recording_generation() else {
         return;
     };
     let ctx = trace_context_silent().unwrap_or_default();
-    record_event_for_generation(
+    record_event_about(
         generation,
         HewTraceEvent {
             trace_id_hi: ctx.trace_id_hi,
@@ -1551,6 +1582,7 @@ pub(crate) fn record_substrate_event(actor_id: u64, event_type: i32, discriminat
             msg_type: discriminator,
             timestamp_ns: monotonic_ns(),
         },
+        subject,
     );
 }
 
@@ -3396,6 +3428,40 @@ mod tests {
         );
 
         hew_trace_reset();
+        crate::scheduler::hew_sched_shutdown();
+        crate::scheduler::hew_runtime_cleanup();
+    }
+
+    /// An exit or a down message can end its receiver before the delivery is
+    /// recorded, and the sender's pin is then all that still names it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delivery_names_a_receiver_that_it_already_ended() {
+        let _guard = setup();
+        crate::scheduler::init_real_scheduler_for_test();
+
+        // SAFETY: the actor is live until released, and the pin retains it after.
+        let (id, serial) = unsafe {
+            let receiver = crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, None);
+            assert!(!receiver.is_null());
+            let id = (*receiver).id;
+            let pin = crate::lifetime::live_actors::pin_actor_by_id(id).expect("a live actor");
+            crate::actor::hew_actor_stop(receiver);
+            crate::actor::release_ended_actor(receiver);
+            assert!(crate::lifetime::live_actors::pin_actor_by_id(id).is_none());
+            record_retained_actor_event(pin.actor(), SPAN_LINK_EXIT, 1);
+            (id, pin.actor().spawn_serial())
+        };
+
+        let snapshot = trace_snapshot(None, None, 64).expect("snapshot");
+        let exit = snapshot
+            .events
+            .iter()
+            .find(|record| record.event.event_type == SPAN_LINK_EXIT)
+            .expect("the exit is recorded");
+        assert_eq!(exit.subject_actor_id, Some(id));
+        assert_eq!(exit.subject_spawn_serial, Some(serial));
+
         crate::scheduler::hew_sched_shutdown();
         crate::scheduler::hew_runtime_cleanup();
     }

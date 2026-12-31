@@ -231,6 +231,48 @@ pub(crate) fn current_actor_role(
     last.completion.end().map_or(stopped, RoleOccupant::Vacant)
 }
 
+/// Take hold of the child an observation of the role `token` answers for, or say
+/// how the one that last held the role ended. `hold` finds nothing when the
+/// child ended and was freed since the role was read. It has left the role then,
+/// so the role is read again.
+pub(crate) fn observe_actor_role<T>(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    hold: impl Fn(ActorIncarnation) -> Option<T>,
+) -> Result<T, crate::monitor::TerminalMonitorReason> {
+    let mut freed = None;
+    loop {
+        let actor = match current_actor_role(token) {
+            RoleOccupant::Occupied(actor) if freed == Some(actor) => {
+                return Err(crate::monitor::recorded_end(actor.actor_id())
+                    .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped));
+            }
+            RoleOccupant::Occupied(actor) => actor,
+            RoleOccupant::Vacant(end) => return Err(end),
+        };
+        #[cfg(test)]
+        super::order_hooks::hit(
+            super::order_hooks::Point::RoleObserved,
+            usize::try_from(actor.actor_id()).unwrap_or(usize::MAX),
+        );
+        if let Some(held) = hold(actor) {
+            return Ok(held);
+        }
+        freed = Some(actor);
+    }
+}
+
+/// [`observe_actor_role`] for an observer on this node, which pins the child.
+pub(crate) fn pin_current_actor_role(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+) -> Result<
+    (ActorIncarnation, crate::lifetime::live_actors::ActorPin),
+    crate::monitor::TerminalMonitorReason,
+> {
+    observe_actor_role(token, |actor| {
+        crate::lifetime::live_actors::pin_incarnation(actor).map(|pin| (actor, pin))
+    })
+}
+
 /// Resolve a stable actor role to its current exact incarnation. The caller
 /// must still pin that incarnation before acting on it.
 pub(crate) fn current_actor_role_identity(
@@ -483,10 +525,13 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     match view.ruling {
         // The crash's report wakes this wait.
         Ruling::Live if occupant_is_crashing(&view) => return 0,
-        Ruling::Live if waits_for_group(&view) => return 0,
-        Ruling::Live if is_settling(&view) => {}
+        Ruling::Live => match standing(&view) {
+            Standing::Settled => return 1,
+            Standing::BeforeGroup => return 0,
+            Standing::Unsettled => {}
+        },
         Ruling::Returning(_) => {}
-        Ruling::Live | Ruling::Gone(_) => return 1,
+        Ruling::Gone(_) => return 1,
     }
     if let Some(owner) = restart_wait_on_own_stop(&view) {
         // SAFETY: the pin keeps the owning actor live.
@@ -495,20 +540,38 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     0
 }
 
-/// Whether a sibling's restart delay ends with a group restart that takes the
-/// role `view` shows, which runs until then.
-fn waits_for_group(view: &RoleView) -> bool {
-    view.book
-        .tree
-        .read(|forest| forest.waits_for_group(&view.address))
+/// What can still happen to a role that was read as live.
+enum Standing {
+    /// Nothing that has happened will change it.
+    Settled,
+    /// It runs until a sibling's restart delay ends with a group restart.
+    BeforeGroup,
+    /// It has changed since it was read, or it holds a supervisor with a crash
+    /// or a restart below it to settle, which can still replace it.
+    Unsettled,
 }
 
-/// Whether the supervisor in the role `view` shows has a crash or a restart
-/// below it to settle, which can still replace it.
-fn is_settling(view: &RoleView) -> bool {
-    view.book
-        .tree
-        .read(|forest| forest.is_settling(&view.address))
+/// Read what decides over the role `view` shows, with its ruling once more: a
+/// delay that ends between two reads would be missing from both.
+fn standing(view: &RoleView) -> Standing {
+    #[cfg(test)]
+    super::order_hooks::hit(
+        super::order_hooks::Point::RoleRead,
+        super::tree::token_of(view.book.node.0).as_usize(),
+    );
+    let (node, path) = (&view.book.node, &view.address.1);
+    let role = *path.last().expect("a role has a place in its supervisor");
+    view.book.tree.read(|forest| {
+        if forest.waits_for_group(&view.address) {
+            Standing::BeforeGroup
+        } else if forest.ruling(*node, role) != crate::supervision::Ruling::Live
+            || forest.is_settling(&view.address)
+        {
+            Standing::Unsettled
+        } else {
+            Standing::Settled
+        }
+    })
 }
 
 /// The actor owning the running work, when a group restart stopping it takes

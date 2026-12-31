@@ -1214,10 +1214,10 @@ pub struct SemModule {
     pub vtables: Vec<SemVtable>,
     /// Concrete named aggregate shapes mentioned by demanded SIR bodies, in
     /// module-local ID order. Tuple shapes remain structural in `ResolvedTy`.
-    pub aggregate_shapes: Vec<SemAggregateShape>,
+    pub aggregate_shapes: crate::ShapeTable<SemAggregateShape>,
     /// Concrete enum shapes mentioned by demanded SIR bodies, in module-local
     /// ID order. Variant order is the declaration-order tag contract.
-    pub variant_shapes: Vec<SemVariantShape>,
+    pub variant_shapes: crate::ShapeTable<SemVariantShape>,
     /// The §6.3 fact table for every type this module's bodies mention,
     /// projected from `TypeCheckOutput::type_facts`.
     ///
@@ -1298,9 +1298,7 @@ impl SemModule {
     /// Resolve the one exact concrete record descriptor for a semantic type.
     #[must_use]
     pub fn aggregate_shape_for_type(&self, ty: &ResolvedTy) -> Option<&SemAggregateShape> {
-        self.aggregate_shapes
-            .iter()
-            .find(|shape| &shape.aggregate_ty == ty)
+        self.aggregate_shapes.for_type(ty)
     }
 
     /// Resolve an enum shape only when its ID agrees with the canonical table
@@ -1315,17 +1313,7 @@ impl SemModule {
     /// Resolve the one exact concrete enum descriptor for a semantic type.
     #[must_use]
     pub fn variant_shape_for_type(&self, ty: &ResolvedTy) -> Option<&SemVariantShape> {
-        self.variant_shapes
-            .iter()
-            .find(|shape| &shape.enum_ty == ty)
-            .or_else(|| {
-                // A channel half is spelled with its message type at a user
-                // site and bare inside `std.channel`; one enum instance can
-                // reach here under either spelling.
-                self.variant_shapes
-                    .iter()
-                    .find(|shape| crate::call_boundary_types_match(&shape.enum_ty, ty))
-            })
+        self.variant_shapes.for_type(ty)
     }
 
     /// Find a monomorphic resolved callable from checker-owned declaration

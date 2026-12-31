@@ -1480,7 +1480,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// a quota refusal needs a new fault on the materialization edge.
     pub(super) fn initialize_acquisition_fault(&self) -> CodegenResult<()> {
         let heap = hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED;
-        if !self.value_emitter().has_authored_clone() {
+        if !self.authored_clone {
             return self.initialize_active_fault(heap);
         }
         let pointer = self.ctx.ptr_type(AddressSpace::default());

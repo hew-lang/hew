@@ -350,7 +350,7 @@ const TEST_U32_REQUEST: *const c_void = std::ptr::from_ref(&7_u32).cast();
 
 /// Register the `u32` request codec for message 1 under `dispatch`'s key,
 /// with a reply of `reply_size` bytes (zero for a unit member).
-fn inbound_test_codec(
+pub(crate) fn inbound_test_codec(
     dispatch: crate::internal::types::HewDispatchFn,
     reply_size: usize,
 ) -> *const c_void {

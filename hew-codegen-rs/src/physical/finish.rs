@@ -6,16 +6,17 @@
 //! decide the objects. [`super::objects::ObjectCache`] relies on that.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use hew_types::timing::Phase;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::targets::{FileType, TargetMachine};
 
-use super::units::Division;
-use super::{symtab, transports, units};
+use super::{symtab, transports, units, NativeUnits};
 use crate::llvm::{CodegenError, CodegenResult, OptLevel};
 use crate::sanitizer::Sanitizer;
+use crate::store::Store;
 
 /// What this stage knows of the program besides its LLVM module. The `Debug`
 /// form is part of an object's key in the cache.
@@ -34,28 +35,31 @@ pub(super) struct Facts {
     pub(super) reloadable: bool,
 }
 
-/// Emit `module` as the object at `object_path`, or return its division into
-/// units when it is large. The caller can then free the module before it emits
-/// those.
-pub(super) fn emit_or_divide<'ctx>(
+/// Emit `module` as the object at `object_path`. A large one becomes several
+/// units as well, which come from the store in `kept` if it holds them, and
+/// is then of no further use.
+pub(super) fn emit<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
     machine: &TargetMachine,
     facts: &Facts,
     ll_path: Option<&Path>,
     object_path: Option<&Path>,
-) -> CodegenResult<Option<Division>> {
+    kept: Option<(&Store, &str)>,
+) -> CodegenResult<Option<Arc<NativeUnits>>> {
     let wasm = facts.triple.starts_with("wasm");
-    if facts.divisible {
+    if let Some(path) = object_path.filter(|_| facts.divisible) {
+        let _phase = Phase::start("LLVM units");
         crate::llvm::drop_unreachable(module, machine)?;
         let hook = transports::call_hook(ctx, module)?;
-        if let Some(division) = units::divide(module, facts.opt_level, hook.is_some()) {
-            return Ok(Some(division));
+        if let Some(units) = units::emit(module, facts, hook.is_some(), path, kept)? {
+            return Ok(Some(units));
         }
         if let Some(call) = hook {
             call.erase_from_basic_block();
         }
     }
+    super::verify_bounded(module)?;
     let phase = Phase::start("LLVM optimization");
     crate::llvm::run_module_pipeline(module, machine, facts.opt_level)?;
     drop(phase);

@@ -220,6 +220,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_NAMED_ARG_MISSING`](E_NAMED_ARG_MISSING.md)                                     | A call that uses named arguments left out a parameter.                                                                    |
 | [`E_NAMED_ARG_UNKNOWN`](E_NAMED_ARG_UNKNOWN.md)                                     | A named argument does not match any parameter of the function.                                                            |
 | [`E_NAMED_ARG_UNNAMED_CALLEE`](E_NAMED_ARG_UNNAMED_CALLEE.md)                       | Named arguments were passed to a closure or function value.                                                               |
+| [`E_NATIVE_ABI`](E_NATIVE_ABI.md)                                                   | A package's native Rust crate uses the `hew-cabi` of another Hew release.                                                 |
 | [`E_NATIVE_COMPILE`](E_NATIVE_COMPILE.md)                                           | A C source file listed in `[native]` failed to compile or does not exist.                                                 |
 | [`E_NATIVE_PKG_CONFIG`](E_NATIVE_PKG_CONFIG.md)                                     | A native library could not be found with `pkg-config`.                                                                    |
 | [`E_NATIVE_TOOLCHAIN`](E_NATIVE_TOOLCHAIN.md)                                       | A package's native Rust crate needs a different Rust toolchain.                                                           |

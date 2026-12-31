@@ -499,21 +499,13 @@ fn shared_generic_type_graph_preserves_collection_and_clone_admission() {
          fn main() {{}}"
     ));
 
-    let output = check(&format!(
+    check_ok(&format!(
         "{declarations}\n\
          fn inspect() {{\n\
              let values: Vec<Node24<fn() -> i64>> = Vec.new();\n\
          }}\n\
          fn main() {{}}"
     ));
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| error.kind == TypeErrorKind::CollectionElement),
-        "generic substitutions must retain the embedded callable refusal: {:#?}",
-        output.errors,
-    );
 }
 
 #[test]

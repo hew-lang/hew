@@ -116,9 +116,9 @@ fn payload_free_machine_event_enum_is_send_and_runs() {
 
 /// Negative control: an event enum with a non-`Send` payload (`Rc<i64>`)
 /// must NOT be granted `Send` just because it is a machine's companion enum.
-/// The refusal must be the same `E_INVALID_SEND` diagnostic a hand-written
-/// enum carrying the same payload would get, naming the enum at the send
-/// call site — not a machine-specific error and not a silent accept.
+/// The refusal must be the same `E_NOT_SEND` diagnostic a hand-written enum
+/// carrying the same payload would get, naming the enum in the handler's
+/// parameter — not a machine-specific error and not a silent accept.
 #[test]
 fn machine_event_enum_with_non_send_payload_is_rejected() {
     let dir = tempdir();
@@ -136,7 +136,7 @@ fn machine_event_enum_with_non_send_payload_is_rejected() {
         "an event carrying a non-Send payload must keep the companion enum non-Send:\n{rendered}"
     );
     assert!(
-        rendered.contains("cannot send `Sensor.Event` to actor: type is not Send"),
-        "the refusal must name the event enum at the send call site:\n{rendered}"
+        rendered.contains("`Sensor.Event` cannot be part of a message: type is not Send"),
+        "the refusal must name the event enum where the handler takes it:\n{rendered}"
     );
 }

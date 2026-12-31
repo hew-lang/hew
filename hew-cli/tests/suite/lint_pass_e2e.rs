@@ -740,7 +740,7 @@ fn process(n: i64, part: Option<i64>) -> bool {
 }
 fn main() {
     let xs: Vec<i64> = [4, 7];
-    if check_value(3) { true } else { false };
+    let _ = if check_value(3) { true } else { false };
     println(grouped(0) + grouped(1));
     for i in 0..xs.len() { println(xs[i] + xs[i]); }
     println(xs.len());

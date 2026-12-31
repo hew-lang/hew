@@ -1784,8 +1784,7 @@ impl Checker {
     ///
     /// Tuple-positional form: registers a constructor `fn_sig` so that
     /// `R(1, 2)` resolves as a function call returning `Ty::Named { name: R
-    /// }`.  The `fields` map is left empty — this deliberately prevents
-    /// `.0`/`.1` index-style access (A-D2: positional destructuring only).
+    /// }`. The fields are called `0`, `1`, … in declaration order.
     ///
     /// In both cases `type_defs` receives a `TypeDef` with
     /// `kind = TypeDefKind::Record` so the field-write rejection in
@@ -1825,9 +1824,6 @@ impl Checker {
         let mut fields: HashMap<String, Ty> = HashMap::default();
         let mut field_order: Vec<String> = Vec::new();
         let mut hole_vars = Vec::new();
-        // Positional field types for tuple records, collected for marker
-        // derivation (A-4). Named-record fields come from `type_def.fields`.
-        let mut tuple_field_types: Vec<Ty> = Vec::new();
 
         match &rd.kind {
             RecordKind::Named(record_fields) => {
@@ -1844,14 +1840,13 @@ impl Checker {
                     .map(|te| self.resolve_registered_annotation_ty(te, &mut hole_vars))
                     .collect();
 
-                // Capture positional types for marker registration before moving
-                // param_tys into fn_sigs. The `fields` map intentionally stays
-                // empty — `.0`/`.1` access is not permitted on tuple records (A-D2).
-                tuple_field_types.clone_from(&param_tys);
+                for (index, field_ty) in param_tys.iter().enumerate() {
+                    field_order.push(index.to_string());
+                    fields.insert(index.to_string(), field_ty.clone());
+                }
 
                 // Register a constructor function so `R(1, 2)` resolves via
-                // `check_call`.  The `fields` map intentionally stays empty —
-                // `.0`/`.1` access is not permitted on tuple records (A-D2).
+                // `check_call`.
                 let signature = FnSig {
                     type_params: type_param_names.clone(),
                     bounds: type_param_bounds.clone(),
@@ -1881,14 +1876,8 @@ impl Checker {
         };
 
         // Register all field types for marker derivation (Eq/Hash/Send/
-        // Clone/Copy). Named-field records use type_def.fields; tuple records
-        // use the positional types captured above (type_def.fields is empty for
-        // tuple records by design — A-D2).
-        let field_types: Vec<Ty> = if tuple_field_types.is_empty() {
-            type_def.fields.values().cloned().collect()
-        } else {
-            tuple_field_types
-        };
+        // Clone/Copy).
+        let field_types: Vec<Ty> = type_def.fields.values().cloned().collect();
         let field_types = self.expand_for_marker_registration(&field_types);
         self.registry.register_type(head, field_types);
         self.registry

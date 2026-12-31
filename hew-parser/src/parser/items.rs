@@ -446,6 +446,24 @@ impl Parser<'_> {
         }
     }
 
+    /// Expansion handles imports and macro declarations before it resolves
+    /// attributes, so no attribute macro can apply to them.
+    fn refuse_attribute_macros_before_expansion(&mut self, attrs: &[Attribute]) {
+        let declaration = match self.peek() {
+            Some(Token::Pub | Token::Package) => self.peek_at(self.pos + 1),
+            token => token,
+        };
+        if !matches!(declaration, Some(Token::Import | Token::Macro)) {
+            return;
+        }
+        for attr in attrs {
+            if !super::attributes::is_builtin_attribute(&attr.name) {
+                let message = format!("E_UNKNOWN_ATTRIBUTE: unknown attribute `#[{}]`", attr.name);
+                self.attribute_expansion_error(attr, message);
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines, reason = "parser function with many branches")]
     pub(crate) fn parse_item(&mut self) -> Option<Spanned<Item>> {
         // Collect any outer doc comments (`///`) and attributes before this item.
@@ -468,6 +486,7 @@ impl Parser<'_> {
         // is a lookahead only — no tokens are consumed.
         if let Some(item_attr_position) = self.top_level_attr_position() {
             self.validate_attributes_for(&attrs, item_attr_position);
+            self.refuse_attribute_macros_before_expansion(&attrs);
         }
         // `attrs` is moved into the fn/type dispatch arms below; `#[max_heap]`
         // is wired onto the resulting `Item::Actor` post-dispatch, so its
@@ -1240,6 +1259,25 @@ impl Parser<'_> {
         Some(fields)
     }
 
+    /// A field number or modifier (`a: i64 @1 deprecated;`) on a type that is
+    /// not `#[wire]`: one error for the lot, and the field stands without it.
+    fn refuse_wire_field_suffix(&mut self) {
+        let what = match self.peek() {
+            Some(Token::At) => "number",
+            Some(Token::Optional | Token::Deprecated | Token::Identifier("repeated")) => "modifier",
+            _ => return,
+        };
+        let start = self.peek_span().start;
+        self.skip_to_body_member(start, |token| {
+            matches!(token, Token::Semicolon | Token::Comma)
+        });
+        self.error_at_with_hint(
+            format!("a field {what} belongs to a `#[wire]` type"),
+            start..self.last_token_end,
+            "add `#[wire]` before the type, or remove this",
+        );
+    }
+
     pub(crate) fn parse_type_body_item(
         &mut self,
         kind: TypeDeclKind,
@@ -1278,6 +1316,7 @@ impl Parser<'_> {
                 let name = self.expect_ident()?;
                 self.expect(&Token::Colon)?;
                 let ty = self.parse_type()?;
+                self.refuse_wire_field_suffix();
                 self.expect_member_terminator("field");
                 // peek_span().start is now the first token after the `,`,
                 // which captures any trailing comment on this field's line in the

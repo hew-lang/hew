@@ -234,3 +234,50 @@ fn mailbox_fidelity_keeps_comments_and_key_order() {
     let second = hew_parser::fmt::format_checked(&first, &parse(&first).program).unwrap();
     assert_eq!(first, second);
 }
+
+/// A mistake in one member is one error, and the members after it still count.
+#[test]
+fn a_misplaced_member_part_is_one_error() {
+    let declares_all = "receive fn work() {} } fn main() {}";
+    for (source, message) in [
+        (
+            format!("actor A {{ mailbox {{ capacity: 3; capacity: 4; }} {declares_all}"),
+            "duplicate mailbox field `capacity`",
+        ),
+        (
+            format!("actor A {{ mailbox {{ size: 4; capacity: 3; }} {declares_all}"),
+            "unknown mailbox field `size`",
+        ),
+        (
+            "type P { a: i64 @1; b: i64; } fn main() {}".to_string(),
+            "a field number belongs to a `#[wire]` type",
+        ),
+        (
+            "type P { a: Option<i64> optional; b: i64; } fn main() {}".to_string(),
+            "a field modifier belongs to a `#[wire]` type",
+        ),
+        (
+            "#[note] import other; fn main() {}".to_string(),
+            "unknown attribute `#[note]`",
+        ),
+        (
+            "#[note] macro m { () => expr { 0 }  } fn main() {}".to_string(),
+            "unknown attribute `#[note]`",
+        ),
+    ] {
+        let parsed = parse(&source);
+        assert_eq!(parsed.errors.len(), 1, "{source}\n{:#?}", parsed.errors);
+        assert!(
+            parsed.errors[0].message.contains(message),
+            "{source}\n{:#?}",
+            parsed.errors
+        );
+        assert!(parsed.program.items.len() >= 2, "{source}");
+    }
+}
+
+#[test]
+fn patterns_and_reads_of_unnamed_fields_round_trip() {
+    let source = "type Span(i64, i64);\n\nfn main() {\n    var s = Span(1, 2);\n    let Span(a, _) = s;\n    match s {\n        Span(0, _) => println(a),\n        shapes.Span(b, 1..5) => println(b),\n    }\n    s.0 = s.1;\n}\n";
+    assert_eq!(format_source(source, &parse(source).program), source);
+}

@@ -162,6 +162,7 @@ fn position_help(name: &str) -> String {
     let places: Vec<_> = positions
         .iter()
         .map(|position| match position {
+            AttrPosition::TypeDecl if name == "wire" => "a type with named fields",
             AttrPosition::TypeDecl => "a type",
             AttrPosition::EnumDecl => "an enum",
             AttrPosition::Field => "a field",

@@ -2,9 +2,8 @@
 
 `is` was used to compare values instead of handles.
 
-`is` asks whether two handles, such as actor references, refer to the same
-thing. Values like numbers, strings and records have no identity, only
-contents.
+`is` asks whether two actor references name the same actor. Values like
+numbers, strings and records have no identity, only contents.
 
 ## Example
 

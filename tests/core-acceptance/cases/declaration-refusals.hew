@@ -1,0 +1,45 @@
+// Declarations that could only fail later are refused where they stand.
+type Node {
+    parent: Rc<i64>;
+}
+
+actor Worker {
+    receive fn take(node: Node) {}
+    receive fn give() -> Rc<i64> {
+        Rc.new(1)
+    }
+    receive fn hand(work: Vec<(i64, Weak<i64>)>) {}
+    receive fn keep(value: Vec<i64>) {}
+
+    #[on(crash)]
+    fn first(info: CrashInfo) -> CrashAction {
+        .Restart
+    }
+
+    #[on(crash)]
+    fn second(info: CrashInfo) -> CrashAction {
+        .Escalate
+    }
+}
+
+fn give_up() -> Never {
+    println("still here");
+}
+
+fn stop() -> Never {
+    panic("stopped")
+}
+
+fn pick(on: bool) -> i64 {
+    if on {
+        return 1;
+    }
+    stop()
+}
+
+fn main() {
+    let worker = spawn Worker;
+    let _ = worker.take(Node { parent: Rc.new(1) });
+    println(pick(true));
+    give_up()
+}

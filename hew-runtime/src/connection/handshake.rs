@@ -170,10 +170,14 @@ unsafe fn handshake_recv(
 ) -> Option<HewHandshake> {
     let mut buf = vec![0u8; MAX_HANDSHAKE_BYTES];
     // SAFETY: the caller pins the channel throughout admission.
-    let length = unsafe { channel.recv(transport, conn_id, &mut buf) }?;
-    if length == 0 || length > buf.len() {
+    let length = unsafe { channel.recv(transport, conn_id, &mut buf) };
+    let Some(length) = length.filter(|length| (1..=buf.len()).contains(length)) else {
+        set_last_error(format!(
+            "connection {conn_id} refused: the peer closed it, did not answer in time or sent an \
+             oversized record; it may run another Hew release, or its log can say why"
+        ));
         return None;
-    }
+    };
     buf.truncate(length);
     match HewHandshake::deserialize(&buf) {
         Ok(handshake) => Some(handshake),
@@ -199,8 +203,8 @@ unsafe fn handshake_recv(
 /// Exchange node records. A record can be larger than a socket's buffers, as
 /// for Unix sockets on macOS, so the accepting end reads before it writes: two
 /// ends that both wrote first would wait for each other. It answers even a
-/// record it refuses, which tells the peer the version to match. A relay
-/// buffers whole records, so both its ends write first.
+/// record it refuses, which tells a peer on protocol 16 or later the version to
+/// match. A relay buffers whole records, so both its ends write first.
 pub(super) unsafe fn handshake_exchange(
     channel: &ChannelProtection,
     transport: *mut HewTransport,

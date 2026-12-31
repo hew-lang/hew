@@ -5,14 +5,16 @@ type Nest<K: Hash + Eq> {
     kids: HashMap<K, Nest<K>>;
 }
 
+// One entry for each level, and every key in the innermost map.
 fn nest<K: Hash + Eq + Clone>(keys: Vec<K>, flip: bool, depth: i64) -> Nest<K> {
     var kids: HashMap<K, Nest<K>> = HashMap.new();
+    let n = keys.len();
     if depth > 0 {
-        let n = keys.len();
+        kids.insert(keys[depth % n], nest(keys, flip, depth - 1));
+    } else {
         for j in 0..n {
             let i = if flip { n - 1 - j } else { j };
-            let below = if i == 0 { depth - 1 } else { 0 };
-            kids.insert(keys[i], nest(keys, flip, below));
+            kids.insert(keys[i], Nest { id: i, kids: HashMap.new() });
         }
     }
     Nest { id: depth, kids }

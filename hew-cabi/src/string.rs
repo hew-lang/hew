@@ -8,6 +8,7 @@
 
 use core::slice;
 use core::str::{self, Utf8Error};
+use std::alloc::{alloc, dealloc, realloc, Layout};
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -183,6 +184,9 @@ pub const INDEX_STRIDE: usize = 32;
 // Non-ASCII allocations keep a byte offset for every INDEX_STRIDE-th scalar
 // after the UTF-8 capacity. The table belongs to the same allocation and is
 // fully initialized before a handle can be shared.
+const _: () = assert!(core::mem::align_of::<HewStringHeader>() >= core::mem::align_of::<usize>());
+
+#[inline]
 fn try_index_offset(capacity: usize) -> Option<usize> {
     let align = core::mem::align_of::<usize>();
     core::mem::size_of::<HewStringHeader>()
@@ -191,24 +195,65 @@ fn try_index_offset(capacity: usize) -> Option<usize> {
         .map(|size| size & !(align - 1))
 }
 
+#[inline]
 fn index_offset(capacity: usize) -> usize {
     try_index_offset(capacity).unwrap_or_else(|| std::process::abort())
 }
 
-fn try_allocation_size(capacity: usize, indexed: bool) -> Option<usize> {
-    let size = if indexed {
-        let table = capacity
-            .div_ceil(INDEX_STRIDE)
-            .checked_mul(core::mem::size_of::<usize>())?;
-        try_index_offset(capacity)?.checked_add(table)?
-    } else {
-        core::mem::size_of::<HewStringHeader>().checked_add(capacity)?
-    };
+#[cold]
+#[inline(never)]
+fn abort_allocation() -> ! {
+    std::process::abort()
+}
+
+#[cold]
+#[inline(never)]
+fn try_indexed_allocation_size(capacity: usize) -> Option<usize> {
+    let table = capacity
+        .div_ceil(INDEX_STRIDE)
+        .checked_mul(core::mem::size_of::<usize>())?;
+    let size = try_index_offset(capacity)?.checked_add(table)?;
     isize::try_from(size).ok().map(|_| size)
 }
 
-fn allocation_size(capacity: usize, indexed: bool) -> usize {
-    try_allocation_size(capacity, indexed).unwrap_or_else(|| std::process::abort())
+#[inline]
+fn try_allocation_size(capacity: usize, indexed: bool) -> Option<usize> {
+    if indexed {
+        try_indexed_allocation_size(capacity)
+    } else {
+        let size = core::mem::size_of::<HewStringHeader>().checked_add(capacity)?;
+        isize::try_from(size).ok().map(|_| size)
+    }
+}
+
+#[inline]
+fn try_allocation_layout(capacity: usize, indexed: bool) -> Option<Layout> {
+    let size = try_allocation_size(capacity, indexed)?;
+    Layout::from_size_align(size, core::mem::align_of::<HewStringHeader>()).ok()
+}
+
+#[inline]
+fn allocation_layout(capacity: usize, indexed: bool) -> Layout {
+    try_allocation_layout(capacity, indexed).unwrap_or_else(|| abort_allocation())
+}
+
+#[inline]
+#[expect(
+    clippy::cast_ptr_alignment,
+    reason = "string blocks are allocated with align_of::<HewStringHeader>()"
+)]
+fn try_alloc_string_block(layout: Layout) -> *mut HewStringHeader {
+    // SAFETY: every string layout includes `HewStringHeader`, so `layout.size() > 0`.
+    unsafe { alloc(layout) }.cast::<HewStringHeader>() // ALLOCATOR-PAIRING: GlobalAlloc
+}
+
+#[inline]
+fn alloc_string_block(layout: Layout) -> *mut HewStringHeader {
+    let allocation = try_alloc_string_block(layout);
+    if allocation.is_null() {
+        abort_allocation();
+    }
+    allocation
 }
 
 unsafe fn index_table(value: *const HewString) -> *const usize {
@@ -302,6 +347,94 @@ pub unsafe fn string_alloc_utf8_unchecked(source: *const u8, len: usize) -> *mut
     unsafe { string_alloc_nonnull(source, len) }
 }
 
+/// Whether `value` contains only ASCII bytes (including empty/null), in O(1).
+///
+/// # Safety
+///
+/// `value` must be null or a live managed string handle.
+#[inline]
+#[must_use]
+pub unsafe fn string_is_ascii(value: *const HewString) -> bool {
+    if value.is_null() {
+        return true;
+    }
+    // SAFETY: a live non-null handle has an initialized header.
+    let hdr = unsafe { &*header(value) };
+    hdr.byte_len == hdr.scalar_len
+}
+
+// Allocate one exact-capacity ASCII string (no scalar index table).
+#[inline]
+unsafe fn string_alloc_ascii_slice(bytes: &[u8]) -> *mut HewString {
+    let len = bytes.len();
+    let allocation = alloc_string_block(allocation_layout(len, false));
+    // SAFETY: the allocation is aligned and writable for the header and payload.
+    unsafe {
+        allocation.write(HewStringHeader {
+            byte_len: len,
+            capacity: len,
+            scalar_len: len,
+            rc: AtomicU32::new(1),
+        });
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), data(allocation.cast()).cast_mut(), len);
+    }
+    allocation.cast()
+}
+
+// Allocate one exact-capacity non-ASCII string with its scalar index table.
+unsafe fn string_alloc_indexed_slice(bytes: &[u8], scalar_len: usize) -> *mut HewString {
+    let len = bytes.len();
+    debug_assert!(scalar_len != len);
+    let allocation = alloc_string_block(allocation_layout(len, true));
+    // SAFETY: the allocation is aligned and writable for the header, payload,
+    // and scalar index table, which is initialized before publication.
+    unsafe {
+        allocation.write(HewStringHeader {
+            byte_len: len,
+            capacity: len,
+            scalar_len,
+            rc: AtomicU32::new(1),
+        });
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), data(allocation.cast()).cast_mut(), len);
+        write_index(allocation.cast(), 0, 0);
+    }
+    allocation.cast()
+}
+
+// Allocate one exact-capacity string from one valid UTF-8 slice and its known scalar count.
+#[inline]
+unsafe fn string_alloc_slice(bytes: &[u8], scalar_len: usize) -> *mut HewString {
+    if scalar_len == bytes.len() {
+        // SAFETY: `scalar_len == bytes.len()` implies pure ASCII.
+        unsafe { string_alloc_ascii_slice(bytes) }
+    } else {
+        // SAFETY: `bytes` is valid non-ASCII UTF-8 with its exact scalar count.
+        unsafe { string_alloc_indexed_slice(bytes, scalar_len) }
+    }
+}
+
+/// Allocate one managed string from bytes already known to be pure ASCII.
+///
+/// Empty text returns the canonical null handle; single ASCII bytes return
+/// their static immortal handle.
+///
+/// # Safety
+///
+/// Every byte in `bytes` must be ASCII (`< 0x80`).
+#[inline]
+#[must_use]
+pub unsafe fn string_from_ascii_unchecked(bytes: &[u8]) -> *mut HewString {
+    debug_assert!(bytes.is_ascii());
+    match bytes {
+        [] => core::ptr::null_mut(),
+        [byte] => IMMORTAL_ASCII[*byte as usize].as_ptr(),
+        _ => {
+            // SAFETY: caller guarantees `bytes` is pure ASCII.
+            unsafe { string_alloc_ascii_slice(bytes) }
+        }
+    }
+}
+
 // Fast scalar count: pure-ASCII strings have scalar_len == byte_len and
 // avoid a byte-by-byte UTF-8 continuation scan.
 #[inline]
@@ -315,6 +448,7 @@ fn count_utf8_scalars(bytes: &[u8]) -> usize {
 }
 
 // Shared allocator for the private null-empty and public non-null-empty views.
+#[inline]
 unsafe fn string_alloc_nonnull(source: *const u8, len: usize) -> *mut HewString {
     if source.is_null() || isize::try_from(len).is_err() {
         std::process::abort();
@@ -324,9 +458,15 @@ unsafe fn string_alloc_nonnull(source: *const u8, len: usize) -> *mut HewString 
     if let Some(shared) = string_shared(bytes) {
         return shared;
     }
-    let scalar_len = count_utf8_scalars(bytes);
-    // SAFETY: one valid UTF-8 piece with its exact scalar count.
-    unsafe { string_alloc_pieces(&[bytes], scalar_len) }
+    if bytes.is_ascii() {
+        // SAFETY: `bytes` is pure ASCII.
+        unsafe { string_alloc_ascii_slice(bytes) }
+    } else {
+        // SAFETY: caller guarantees valid UTF-8; non-ASCII means scalar_len != len.
+        let scalar_len = unsafe { str::from_utf8_unchecked(bytes) }.chars().count();
+        // SAFETY: valid non-ASCII UTF-8 with its exact scalar count.
+        unsafe { string_alloc_indexed_slice(bytes, scalar_len) }
+    }
 }
 
 // Allocate one exact-capacity string holding `pieces` in order.
@@ -336,12 +476,7 @@ unsafe fn string_alloc_pieces(pieces: &[&[u8]], scalar_len: usize) -> *mut HewSt
         .try_fold(0usize, |total, piece| total.checked_add(piece.len()))
         .unwrap_or_else(|| std::process::abort());
     let indexed = scalar_len != len;
-    let total = allocation_size(len, indexed);
-    // SAFETY: the checked allocation size contains the header, bytes and index.
-    let allocation = crate::mem::buf_try_alloc(total).cast::<HewStringHeader>();
-    if allocation.is_null() {
-        std::process::abort();
-    }
+    let allocation = alloc_string_block(allocation_layout(len, indexed));
     // SAFETY: the allocation is aligned and writable for this header and its
     // complete payload. The private index is initialized before publication.
     unsafe {
@@ -387,7 +522,7 @@ pub unsafe fn string_concat(left: *const HewString, right: *const HewString) -> 
             return unsafe { string_retain(right) };
         }
         // SAFETY: `right` holds valid UTF-8 with its recorded scalar count.
-        return unsafe { string_alloc_pieces(&[right_bytes], string_scalar_len(right)) };
+        return unsafe { string_alloc_slice(right_bytes, string_scalar_len(right)) };
     }
     if right_bytes.is_empty() {
         // SAFETY: `left` is non-empty, hence a live non-null managed handle.
@@ -396,7 +531,7 @@ pub unsafe fn string_concat(left: *const HewString, right: *const HewString) -> 
             return unsafe { string_retain(left) };
         }
         // SAFETY: `left` holds valid UTF-8 with its recorded scalar count.
-        return unsafe { string_alloc_pieces(&[left_bytes], string_scalar_len(left)) };
+        return unsafe { string_alloc_slice(left_bytes, string_scalar_len(left)) };
     }
     // SAFETY: both handles remain live for reading their recorded scalar counts.
     let scalars = unsafe { string_scalar_len(left).checked_add(string_scalar_len(right)) }
@@ -430,7 +565,7 @@ pub unsafe fn string_join(parts: &[*const HewString], sep: *const HewString) -> 
                 return unsafe { string_retain(*only) };
             }
             // SAFETY: `*only` holds valid UTF-8 with its recorded scalar count.
-            return unsafe { string_alloc_pieces(&[bytes], string_scalar_len(*only)) };
+            return unsafe { string_alloc_slice(bytes, string_scalar_len(*only)) };
         }
         _ => {}
     }
@@ -473,11 +608,7 @@ pub unsafe fn string_join(parts: &[*const HewString], sep: *const HewString) -> 
     }
 
     let indexed = total_scalars != total_bytes;
-    let total = allocation_size(total_bytes, indexed);
-    let allocation = crate::mem::buf_try_alloc(total).cast::<HewStringHeader>();
-    if allocation.is_null() {
-        std::process::abort();
-    }
+    let allocation = alloc_string_block(allocation_layout(total_bytes, indexed));
 
     // SAFETY: the allocation holds the header, `total_bytes` UTF-8 payload
     // bytes, and any required scalar index table, all disjoint from inputs.
@@ -549,8 +680,8 @@ pub fn string_try_from_str(value: &str) -> Option<*mut HewString> {
     }
     let scalar_len = count_utf8_scalars(value.as_bytes());
     let indexed = scalar_len != len;
-    let total = try_allocation_size(len, indexed)?;
-    let allocation = crate::mem::buf_try_alloc(total).cast::<HewStringHeader>();
+    let layout = try_allocation_layout(len, indexed)?;
+    let allocation = try_alloc_string_block(layout);
     if allocation.is_null() {
         return None;
     }
@@ -604,8 +735,7 @@ pub unsafe fn string_try_repeat(value: *const HewString, count: usize) -> Option
     // SAFETY: the caller retains the live handle.
     let scalar_len = unsafe { string_scalar_len(value) }.checked_mul(count)?;
     let indexed = scalar_len != len;
-    let allocation =
-        crate::mem::buf_try_alloc(try_allocation_size(len, indexed)?).cast::<HewStringHeader>();
+    let allocation = try_alloc_string_block(try_allocation_layout(len, indexed)?);
     if allocation.is_null() {
         return None;
     }
@@ -681,8 +811,7 @@ pub unsafe fn string_try_pad(
         }
     }
     let indexed = width != len;
-    let allocation =
-        crate::mem::buf_try_alloc(try_allocation_size(len, indexed)?).cast::<HewStringHeader>();
+    let allocation = try_alloc_string_block(try_allocation_layout(len, indexed)?);
     if allocation.is_null() {
         return None;
     }
@@ -724,8 +853,14 @@ pub unsafe fn string_try_pad(
 ///
 /// Returns the UTF-8 validation error without allocating a managed value.
 pub fn string_from_utf8(value: &[u8]) -> Result<*mut HewString, Utf8Error> {
-    let value = str::from_utf8(value)?;
-    Ok(string_from_str(value))
+    if value.is_ascii() {
+        // SAFETY: every ASCII byte slice is valid UTF-8 with one scalar per byte.
+        return Ok(unsafe { string_from_ascii_unchecked(value) });
+    }
+    let text = str::from_utf8(value)?;
+    let scalar_len = text.chars().count();
+    // SAFETY: `text` is valid non-ASCII UTF-8 with its exact scalar count.
+    Ok(unsafe { string_alloc_indexed_slice(text.as_bytes(), scalar_len) })
 }
 
 /// Validate and copy one explicitly foreign, NUL-terminated C string.
@@ -1069,12 +1204,9 @@ unsafe fn append_utf8(
             .unwrap_or_else(|| std::process::abort());
         let indexed = new_scalars != new_len;
         let capacity = append_capacity(old_capacity, new_len);
-        let total = allocation_size(capacity, indexed);
+        let new_layout = allocation_layout(capacity, indexed);
         if old.rc.load(Ordering::Acquire) != 1 {
-            let allocation = crate::mem::buf_try_alloc(total).cast::<HewStringHeader>();
-            if allocation.is_null() {
-                std::process::abort();
-            }
+            let allocation = alloc_string_block(new_layout);
             allocation.write(HewStringHeader {
                 byte_len: new_len,
                 capacity,
@@ -1095,7 +1227,12 @@ unsafe fn append_utf8(
             return new_value;
         }
         if capacity != old_capacity || indexed != old_indexed {
-            value = crate::mem::buf_realloc(value.cast(), total).cast();
+            let old_layout = allocation_layout(old_capacity, old_indexed);
+            let grown = realloc(value.cast::<u8>(), old_layout, new_layout.size()); // ALLOCATOR-PAIRING: GlobalAlloc
+            if grown.is_null() {
+                std::process::abort();
+            }
+            value = grown.cast();
             if old_indexed {
                 // The index moves when the UTF-8 capacity grows. Copy permits
                 // overlap and runs before appended bytes overwrite its old area.
@@ -1150,6 +1287,17 @@ pub unsafe fn string_retain(value: *const HewString) -> *mut HewString {
     value.cast_mut()
 }
 
+#[cold]
+#[inline(never)]
+unsafe fn release_indexed(value: *mut HewString) {
+    // SAFETY: caller owns the final reference to a live non-ASCII allocation.
+    unsafe {
+        let hdr = &*header(value);
+        let layout = allocation_layout(hdr.capacity, true);
+        dealloc(value.cast::<u8>(), layout); // ALLOCATOR-PAIRING: GlobalAlloc
+    }
+}
+
 /// Release one owner of a managed string.
 ///
 /// Null is the canonical empty value and is a no-op.
@@ -1172,10 +1320,25 @@ pub unsafe fn string_release(value: *mut HewString) {
             // Every other owner's use happens before the free. This is a load
             // and not a fence, which ThreadSanitizer does not model.
             rc.load(Ordering::Acquire);
-            // SAFETY: this was the final owner and the handle is the allocation base.
-            unsafe { crate::mem::buf_free(value.cast()) };
+            // SAFETY: this was the final owner; read immutable layout fields
+            // from the header before returning the block to the global allocator.
+            unsafe {
+                let hdr = &*header(value);
+                if hdr.scalar_len != hdr.byte_len {
+                    release_indexed(value);
+                    return;
+                }
+                // SAFETY: every ASCII allocation was validated by
+                // `try_allocation_layout` at creation, so `HewStringHeader`
+                // plus `hdr.capacity` matches the allocated layout exactly.
+                let layout = Layout::from_size_align_unchecked(
+                    core::mem::size_of::<HewStringHeader>() + hdr.capacity,
+                    core::mem::align_of::<HewStringHeader>(),
+                );
+                dealloc(value.cast::<u8>(), layout); // ALLOCATOR-PAIRING: GlobalAlloc
+            }
         }
-        0 => std::process::abort(),
+        0 => abort_allocation(),
         _ => {}
     }
 }

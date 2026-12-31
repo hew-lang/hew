@@ -10095,24 +10095,6 @@ class ExecutorV1 {
                 stream.release = resume;
               else resume();
             };
-            // A turn whose cancellation was latched and never observed, as
-            // during a shielded abandonment action, completes cancelled even
-            // when it ran to its end: the caller learns the actor is gone,
-            // and the result is released as an undelivered reply.
-            const latched = frame.context.pendingCancellation;
-            if (latched?.kind === "panic" && latched.cancelled) {
-              this.closeValueAsync(
-                value,
-                null,
-                (closeFault) => {
-                  drained(closeFault);
-                  message.complete(null, "Dead");
-                },
-                actor,
-                actor.rcOwner,
-              );
-              return;
-            }
             this.trace.snapshot("actor.reply", {
               actor_id: actor.id,
               value: toJsonValue(value),

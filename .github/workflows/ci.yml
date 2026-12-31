@@ -245,13 +245,54 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # The browser comparison tests, built once for the two jobs below that run
+  # them. They compile Hew in their own process, so the compiler is optimized.
+  browser-tests:
+    name: Build browser comparison tests
+    needs: plan
+    if: ${{ needs.plan.outputs.browser_package == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "none"
+      CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG: "none"
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-ubuntu-dns
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install mold
+        timeout-minutes: 5
+        run: .github/scripts/install-ubuntu-packages.sh mold
+      - uses: ./.github/actions/setup-rust-build
+        with:
+          tools: nextest@0.9.120
+          cache-shared-key: browser-tests
+          cache-dependencies: "true"
+      - name: Build browser comparison tests
+        run: >-
+          make browser-tests-archive
+          BROWSER_TESTS_ARCHIVE="$RUNNER_TEMP/browser-tests.tar.zst"
+          HOST_BUILD_ARGS="--config .github/ci-compiler.toml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   # ─────────────────────────────────────────────────────────────────────────
   # Browser/playground smoke — repo-local browser tooling coverage only.
   # Runs analysis and source-to-VM tests and checks manifest freshness.
   # ─────────────────────────────────────────────────────────────────────────
   playground:
     name: Playground tests
-    needs: [plan, browser-package]
+    needs: [plan, browser-package, browser-tests]
     if: ${{ needs.plan.outputs.playground == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -275,6 +316,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust-build
         with:
+          tools: nextest@0.9.120
           cache-shared-key: playground-wasm
 
       - name: Set up Node.js for browser execution
@@ -295,10 +337,14 @@ jobs:
         with:
           name: playground-wasm-${{ github.sha }}
           path: hew-wasm/pkg
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-tests
       - name: Check repo-local playground browser/tooling smoke
         env:
           HEW_WASM_MODULE: file://${{ github.workspace }}/hew-wasm/pkg/hew_wasm.js
-        run: make playground-check HOST_BUILD_ARGS="--config .github/ci-compiler.toml"
+        run: make playground-check BROWSER_TESTS_ARCHIVE="$RUNNER_TEMP/browser-tests/browser-tests.tar.zst"
 
   # ─────────────────────────────────────────────────────────────────────────
   # Compiled-Hew artifact — one Linux build for the language-suite consumers
@@ -534,6 +580,7 @@ jobs:
         wasm-host,
         wasm-host-node,
         browser-package,
+        browser-tests,
         playground,
         shared-runtime-arm64,
         stack-switch-asan,
@@ -687,6 +734,7 @@ jobs:
           NEXTEST_BUILD: ${{ needs.nextest-build.result }}/${{ needs.plan.outputs.test_programs }}
           RUNTIME_CHECKS: ${{ needs.runtime-checks.result }}/${{ needs.plan.outputs.runtime_checks }}
           BROWSER_PACKAGE: ${{ needs.browser-package.result }}/${{ needs.plan.outputs.browser_package }}
+          BROWSER_TESTS: ${{ needs.browser-tests.result }}/${{ needs.plan.outputs.browser_package }}
           PLAYGROUND: ${{ needs.playground.result }}/${{ needs.plan.outputs.playground }}
           SANDBOX_PARITY: ${{ needs.sandbox-parity.result }}/${{ needs.plan.outputs.sandbox_parity }}
           WASM_CASES: ${{ needs.wasm-host-cases.result }}/${{ needs.plan.outputs.wasm_host }}
@@ -697,7 +745,7 @@ jobs:
           RUNTIME_PROOFS: ${{ needs.runtime-proofs.result }}/${{ needs.plan.outputs.runtime_proofs }}
         run: |
           status=0
-          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN RUNTIME_PROOFS; do
+          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE BROWSER_TESTS PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN RUNTIME_PROOFS; do
             case "${!leg}" in
               success/* | skipped/false) ;;
               *)
@@ -1236,16 +1284,16 @@ jobs:
 
   sandbox-parity:
     name: Sandbox parity (${{ matrix.part }})
-    needs: [plan, compiled-hew-linux, browser-package]
-    if: ${{ !cancelled() && needs.plan.outputs.sandbox_parity == 'true' && needs.compiled-hew-linux.result == 'success' }}
+    needs: [plan, compiled-hew-linux, browser-package, browser-tests]
+    if: ${{ !cancelled() && needs.plan.outputs.sandbox_parity == 'true' && needs.compiled-hew-linux.result == 'success' && needs.browser-tests.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         # Twelve programs run for as long as all the others together. A pull
         # request leaves them to main unless it changes the VM.
-        part: ${{ fromJSON((needs.plan.outputs.full == 'true' || needs.plan.outputs.playground == 'true') && '["all but long programs", "long programs"]' || '["all but long programs"]') }}
+        part: ${{ fromJSON((needs.plan.outputs.full == 'true' || needs.plan.outputs.playground == 'true') && '["1/2", "2/2", "long programs"]' || '["1/2", "2/2"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_INCREMENTAL: "0"
@@ -1266,6 +1314,7 @@ jobs:
           minimal: "true"
       - uses: ./.github/actions/setup-rust-build
         with:
+          tools: nextest@0.9.120
           cache-shared-key: sandbox-parity
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -1286,23 +1335,33 @@ jobs:
         with:
           name: playground-wasm-${{ github.sha }}
           path: hew-wasm/pkg
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browser-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-tests
       - name: Check sandbox VM and parity suite
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' }}
         env:
           HEW_WASM_MODULE: file://${{ github.workspace }}/hew-wasm/pkg/hew_wasm.js
           BROWSER_PACKAGE_RESULT: ${{ steps.browser_compiler.outcome }}
           PART: ${{ matrix.part }}
+          PLAYGROUND: ${{ needs.plan.outputs.playground }}
         run: |
           if [[ "$BROWSER_PACKAGE_RESULT" != success ]]; then
             echo "::error::Sandbox parity requires the browser compiler artifact."
             exit 1
           fi
           parity=(make -k -o hew-native -o wasm-runtime sandbox-parity
-            HOST_BUILD_ARGS="--config .github/ci-compiler.toml")
-          if [[ "$PART" == "long programs" ]]; then
-            "${parity[@]}" SANDBOX_PARITY_ARGS="--test sandbox_parity -- vm_long_shard_"
-            exit
+            BROWSER_TESTS_ARCHIVE="$RUNNER_TEMP/browser-tests/browser-tests.tar.zst")
+          # The playground job, when it runs, owns the tests without native Hew.
+          if [[ "$PLAYGROUND" == true ]]; then
+            parity+=(SANDBOX_PARITY_SKIP_PLAYGROUND=1)
           fi
-          # The playground job runs --lib and PLAYGROUND_CHECK_TESTS.
-          "${parity[@]}" sandbox-vm-test SANDBOX_PARITY_SKIP_PLAYGROUND=1 \
-            SANDBOX_PARITY_FILTER="-- --skip vm_long_shard_"
+          case "$PART" in
+            "long programs") "${parity[@]}" SANDBOX_PARITY_ARGS="-- vm_long_shard_" ;;
+            2/2)
+              "${parity[@]}" sandbox-vm-test \
+                SANDBOX_PARITY_ARGS="--partition count:$PART -- --skip vm_long_shard_"
+              ;;
+            *) "${parity[@]}" SANDBOX_PARITY_ARGS="--partition count:$PART -- --skip vm_long_shard_" ;;
+          esac

@@ -288,3 +288,9 @@ slow-timeout = { period = "100s", terminate-after = 3 }
 
 [profile.ci-focused.junit]
 path = "junit.xml"
+
+[profile.browser]
+# `make sandbox-parity` and `make playground-check` run hew-wasm on its own.
+default-filter = "all()"
+# A shard of the parity programs compiles and runs a hundred of them in turn.
+slow-timeout = { period = "120s", terminate-after = 10 }

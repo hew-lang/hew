@@ -3,15 +3,21 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::command::CommandResult;
-use crate::Result;
+type Result<T> = std::result::Result<T, String>;
+
+/// How a command of a batch ended.
+#[derive(Debug)]
+pub enum Ended {
+    Completed(Output),
+    TimedOut { stdout: String, stderr: String },
+}
 
 /// Replies the reader thread still owes, by request. `None` once the batch has
 /// ended, when no reply can come.
@@ -28,8 +34,9 @@ struct Reply {
     stderr: String,
 }
 
+/// Commands of one compiler that share a process. It ends with this value.
 #[derive(Debug)]
-pub(crate) struct CompilerBatch {
+pub struct CompilerBatch {
     child: Child,
     requests: Mutex<Option<ChildStdin>>,
     waiting: Waiting,
@@ -38,7 +45,15 @@ pub(crate) struct CompilerBatch {
 
 impl CompilerBatch {
     /// Start `hew` for up to `jobs` commands at once, all from `root`.
-    pub(crate) fn start(hew: &Path, root: &Path, jobs: usize) -> Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` if the process cannot start.
+    ///
+    /// # Panics
+    ///
+    /// Its reader thread panics if another panicked while it held the lock.
+    pub fn start(hew: &Path, root: &Path, jobs: usize) -> Result<Self> {
         let mut command = Command::new(hew);
         command
             .args(["tool", "batch", "--jobs", &jobs.to_string()])
@@ -47,7 +62,7 @@ impl CompilerBatch {
             .env_remove("HEW_SANITIZE_THREAD")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        hew_testutil::die_with_parent(&mut command);
+        crate::die_with_parent(&mut command);
         let mut child = command
             .spawn()
             .map_err(|error| format!("start {} tool batch: {error}", hew.display()))?;
@@ -91,7 +106,16 @@ impl CompilerBatch {
     /// Run `command`, a call of the compiler this batch started from, as its own
     /// process would. Only its arguments count: the batch has the directory and
     /// environment.
-    pub(crate) fn run(&self, command: &Command, timeout: Duration) -> Result<CommandResult> {
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` for an argument that isn't Unicode, and when the process
+    /// has ended.
+    ///
+    /// # Panics
+    ///
+    /// Panics if another thread panicked while it asked for a command.
+    pub fn run(&self, command: &Command, timeout: Duration) -> Result<Ended> {
         let args = command
             .get_args()
             .map(|argument| {
@@ -100,7 +124,6 @@ impl CompilerBatch {
                     .ok_or_else(|| format!("{} is not Unicode", argument.display()))
             })
             .collect::<Result<Vec<_>>>()?;
-        let started = SystemTime::now();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel();
         self.waiting
@@ -124,18 +147,16 @@ impl CompilerBatch {
             .recv()
             .map_err(|_| "the compiler batch ended without a reply".to_string())?;
         if reply.timed_out {
-            return Ok(CommandResult::TimedOut {
+            return Ok(Ended::TimedOut {
                 stdout: reply.stdout,
                 stderr: reply.stderr,
             });
         }
-        let status = exit_status(&reply)?;
-        Ok(CommandResult::Completed {
-            status,
-            ended: hew_testutil::exit::describe(status, command.get_program(), started),
-            stdout: reply.stdout,
-            stderr: reply.stderr,
-        })
+        Ok(Ended::Completed(Output {
+            status: exit_status(&reply)?,
+            stdout: reply.stdout.into_bytes(),
+            stderr: reply.stderr.into_bytes(),
+        }))
     }
 }
 
@@ -180,7 +201,7 @@ mod tests {
         CompilerBatch::start(&hew, directory, 2).unwrap()
     }
 
-    fn check(batch: &CompilerBatch, source: &str) -> Result<CommandResult> {
+    fn check(batch: &CompilerBatch, source: &str) -> Result<Ended> {
         let mut command = Command::new("hew");
         command.args(["check", source]);
         batch.run(&command, Duration::from_mins(1))
@@ -206,11 +227,11 @@ answer "$second"; answer "$first"
             for source in ["one.hew", "two.hew"] {
                 let batch = &batch;
                 scope.spawn(move || match check(batch, source).unwrap() {
-                    CommandResult::Completed { status, stdout, .. } => {
-                        assert_eq!(status.code(), Some(3));
-                        assert_eq!(stdout, source);
+                    Ended::Completed(output) => {
+                        assert_eq!(output.status.code(), Some(3));
+                        assert_eq!(output.stdout, source.as_bytes());
                     }
-                    CommandResult::TimedOut { .. } => panic!("{source} timed out"),
+                    Ended::TimedOut { .. } => panic!("{source} timed out"),
                 });
             }
         });

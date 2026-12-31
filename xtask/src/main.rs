@@ -6,7 +6,6 @@ use serde_json::Value;
 
 mod changes;
 mod command;
-mod compiler_batch;
 mod core_acceptance;
 mod diagnostic_codes;
 mod diagnostics_docs;

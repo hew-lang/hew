@@ -1,18 +1,20 @@
 //! Which tests a change needs before it can merge.
 //!
 //! Pull requests and `make test-affected` run the plan for the files they
-//! change: the tests of the changed code and the programs it compiles or
-//! runs. Left to `main`, unless the change is to them: the same programs in the
-//! browser hosts and the sandbox VM, and tests of the tools and services that
-//! are built on the compiler and the runtime.
+//! change: the tests of the changed crate and of every crate that depends on
+//! it, and the programs that they compile or run, in the sandbox VM too. Left
+//! to `main`, unless the change is to them: the same programs in the browser
+//! hosts, and the groups of tests named below, each with its reason.
 //!
 //! Pushes to `main` and release branches and manual runs use [`Plan::full`].
 //! Merges that land while a run on `main` is going share the next one. A path
 //! without a rule selects the full plan.
 
 use std::collections::BTreeSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
+
+use crate::core_cases;
 
 /// A group of CI jobs that a change can select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,7 +35,7 @@ pub enum Lane {
     Arm64,
     /// The browser compiler and its tests.
     Playground,
-    /// Native programs against the sandbox VM.
+    /// Native programs against the sandbox VM, and the VM's own tests.
     SandboxParity,
     /// C ABI, guest runtime and Observe tests outside the workspace run.
     RuntimeChecks,
@@ -99,25 +101,34 @@ use Lane::{
     WasmHost,
 };
 
-/// The frontend decides which programs compile and what they mean.
-const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs];
+/// The frontend decides which programs compile and what they mean. The sandbox
+/// VM runs what it produces without code generation or the runtime.
+const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs, SandboxParity];
 /// Code generation and the runtime decide how a compiled program behaves.
 const BACKEND: &[Lane] = &[Acceptance, Suites, Asan, Arm64, RuntimeChecks];
 /// Crates linked into both the compiler and compiled programs.
-const SHARED: &[Lane] = &[Acceptance, Suites, Corpus, Docs, Asan, Arm64, RuntimeChecks];
+const SHARED: &[Lane] = &[
+    Acceptance,
+    Suites,
+    Corpus,
+    Docs,
+    SandboxParity,
+    Asan,
+    Arm64,
+    RuntimeChecks,
+];
 /// The planner's own tests.
 const PLANNER: Tests = Tests::Filter("package(hew-testutil)");
 /// Crates that build from the lists of runtime exports.
 const EXPORT_READERS: Tests = Tests::Filter("package(hew-types) | package(hew-mir)");
 
-/// Tests of the commands and the editor support around the compiler. In the 67
-/// failed pull request runs of December 20 to 29, 2026, one of these failed
-/// only when the change was also to the tool.
+/// Tests of the commands and the editor support around the compiler. They link
+/// the runtime, but do not depend on how it behaves.
 const TOOLS: &str = "package(hew-lsp) | package(hew-pkg) \
      | package(hew-cli) & (kind(lib) | kind(bin) | binary(lsp_protocol) | binary(~eval) \
      | binary(~pkg) | binary(cli_contract_e2e))";
 /// Long-running programs that test the runtime's transports, reloads and
-/// shutdown.
+/// shutdown. A compiler change reaches them through the acceptance programs.
 const SERVICES: &str = "package(hew-live) \
      | package(hew-cli) & (binary(distributed_two_process_e2e) | binary(cluster_scale_e2e) \
      | binary(work_share_e2e) | binary(transport_reads) | binary(server_end_e2e) \
@@ -131,8 +142,8 @@ const COMPILER_STAGES: &str = "package(hew-types) | package(hew-hir) | package(h
 /// Checks every refused program twice, about twelve minutes of machine time.
 const REPEATS: &str = "binary(diagnostic_determinism)";
 
-const COMPILER_TESTS: Tests = Tests::OwnerExcept(&[TOOLS, SERVICES, REPEATS]);
-const PROGRAM_TESTS: Tests = Tests::OwnerExcept(&[TOOLS, REPEATS]);
+const COMPILER_TESTS: Tests = Tests::OwnerExcept(&[SERVICES, REPEATS]);
+const PROGRAM_TESTS: Tests = Tests::OwnerExcept(&[REPEATS]);
 
 const fn rule(prefix: &'static str, lanes: &'static [Lane], tests: Tests) -> Rule {
     Rule {
@@ -161,8 +172,6 @@ const RULES: &[Rule] = &[
     rule(
         "hew-runtime/",
         BACKEND,
-        // The compiler and the tools link the runtime, but their own tests do
-        // not depend on how it behaves.
         Tests::OwnerExcept(&[TOOLS, COMPILER_STAGES]),
     ),
     rule("hew-std/fuzz/", &[], Tests::None),
@@ -240,7 +249,7 @@ const RULES: &[Rule] = &[
     ),
     rule(
         "tests/core-acceptance/",
-        &[Acceptance, Corpus],
+        &[Acceptance, Corpus, SandboxParity],
         // Most changes here add a case. The compiler stages below reuse a few.
         Tests::Filter("package(hew-hir) | package(hew-sir) | package(hew-mir) | package(xtask)"),
     ),
@@ -358,6 +367,8 @@ pub struct Plan {
     full: bool,
     lanes: BTreeSet<Lane>,
     filters: BTreeSet<String>,
+    /// The shards that run the changed acceptance cases under WASI.
+    wasi_shards: BTreeSet<usize>,
     /// Paths that selected the full plan because no rule names them.
     unknown: Vec<String>,
     /// The change touches code that a runtime proof verifies. The full plan
@@ -373,6 +384,7 @@ impl Plan {
             full: true,
             lanes: Lane::ALL.into(),
             filters: BTreeSet::new(),
+            wasi_shards: BTreeSet::new(),
             unknown: Vec::new(),
             runtime_proofs: false,
         }
@@ -384,6 +396,7 @@ impl Plan {
             full: false,
             lanes: BTreeSet::new(),
             filters: BTreeSet::new(),
+            wasi_shards: BTreeSet::new(),
             unknown: Vec::new(),
             runtime_proofs: false,
         };
@@ -406,6 +419,13 @@ impl Plan {
         if path.ends_with("/Cargo.toml") {
             // Holds the check that build scripts share the CLI's crates.
             self.filters.insert("package(hew-testutil)".to_owned());
+        }
+        if let Some(shard) = path
+            .strip_prefix("tests/core-acceptance/cases/")
+            .and_then(|case| case.rsplit_once('.'))
+            .and_then(|(id, _)| core_cases::wasi_shard(repo_root(), id))
+        {
+            self.wasi_shards.insert(shard);
         }
         // Changing one integration test file selects that binary alone.
         if let Some((package, binary)) = integration_test(path) {
@@ -489,13 +509,18 @@ impl Plan {
         }
         // A change to the runtime or to code generation can break any WASI
         // program, at either level alike, so it runs them all at O2. A few
-        // shards cover the other changes; main runs everything.
+        // shards cover the other changes, besides those of the cases that the
+        // change touches; main runs everything.
         let backend = BACKEND.iter().all(|&lane| self.runs(lane));
         let level = if backend { "0" } else { "[02]" };
-        Some(format!(
+        let mut tests = format!(
             "({}) - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o{level}/)",
             self.selected()
-        ))
+        );
+        for shard in &self.wasi_shards {
+            let _ = write!(tests, " | test(=wasi_manifest_shard_{shard}::o2)");
+        }
+        Some(tests)
     }
 
     fn selected(&self) -> String {
@@ -516,7 +541,7 @@ impl Plan {
         } else {
             self.selected()
         };
-        if self.runs(WasmHost) {
+        if self.runs(WasmHost) || !self.wasi_shards.is_empty() {
             programs.push_str(" | binary_id(hew-cli::wasi_run_e2e)");
         }
         format!("({programs}) - (package(hew-wasm) - kind(lib))")
@@ -553,12 +578,16 @@ fn is_proven(path: &str, proven: &BTreeSet<PathBuf>) -> bool {
             || proven.contains(Path::new(path)))
 }
 
+fn repo_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+}
+
 /// The runtime files that the proofs verify: those the proof hosts name in a
 /// `#[path]`, with every module those files declare.
 fn proven_sources() -> BTreeSet<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root");
+    let root = repo_root();
     let mut proven = BTreeSet::new();
     let mut pending: Vec<_> = std::fs::read_dir(root.join("proofs/runtime_protocols/src"))
         .expect("read the proof hosts")
@@ -648,12 +677,6 @@ impl fmt::Display for Plan {
 mod tests {
     use super::*;
 
-    fn root() -> &'static Path {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace root")
-    }
-
     #[test]
     fn a_change_to_proven_code_runs_the_runtime_proofs() {
         for path in [
@@ -692,16 +715,19 @@ mod tests {
     }
 
     #[test]
-    fn tests_of_a_tool_run_for_the_tool_and_not_for_the_compiler() {
+    fn a_change_runs_the_tests_of_every_crate_that_depends_on_it() {
         let tests = |path| Plan::for_paths([path]).nextest().unwrap();
-        for path in ["hew-sir/src/lower.rs", "tests/vertical-slice/accept/a.hew"] {
-            assert!(
-                tests(path).contains(&format!(" - ({TOOLS} | {SERVICES}")),
-                "{path}"
-            );
+        for path in [
+            "hew-hir/src/lib.rs",
+            "hew-sir/src/lower.rs",
+            "std/string.hew",
+        ] {
+            assert!(!tests(path).contains(TOOLS), "{path}");
         }
-        assert!(tests("std/string.hew").starts_with("((rdeps(hew-types) - ("));
-        assert!(!tests("hew-runtime/src/actor.rs").contains(SERVICES));
+        assert!(tests("hew-sir/src/lower.rs").contains("(rdeps(hew-sir) - ("));
+        assert!(tests("std/string.hew").contains("(rdeps(hew-types) - ("));
+        let runtime = tests("hew-runtime/src/actor.rs");
+        assert!(runtime.contains(TOOLS) && !runtime.contains(SERVICES));
         assert!(tests("hew-cli/src/main.rs").starts_with("((rdeps(hew-cli)))"));
         assert!(tests("hew-lsp/src/server.rs").contains("package(hew-lsp)"));
     }
@@ -730,14 +756,43 @@ mod tests {
     }
 
     #[test]
-    fn only_changes_to_the_browser_engines_run_them_before_a_merge() {
-        for path in ["hew-types/src/check/mod.rs", "hew-runtime/src/actor.rs"] {
-            let plan = Plan::for_paths([path]);
-            assert!(!plan.runs(Lane::WasmHost), "{path}");
-            assert!(!plan.runs(Lane::SandboxParity), "{path}");
+    fn a_change_to_what_programs_mean_runs_them_in_the_sandbox_vm() {
+        for path in [
+            "hew-types/src/check/mod.rs",
+            "hew-mir/src/lib.rs",
+            "std/string.hew",
+            "tests/core-acceptance/cases/first-ok-payloads.toml",
+        ] {
+            assert!(Plan::for_paths([path]).runs(SandboxParity), "{path}");
         }
-        assert!(Plan::for_paths(["hew-sandbox-vm/src/vm.ts"]).runs(Lane::SandboxParity));
-        assert!(Plan::for_paths(["hew-wasm-host/index.js"]).runs(Lane::WasmHost));
+        for path in ["hew-runtime/src/actor.rs", "hew-codegen-rs/src/lib.rs"] {
+            assert!(!Plan::for_paths([path]).runs(SandboxParity), "{path}");
+        }
+        assert!(Plan::for_paths(["hew-sandbox-vm/src/vm.ts"]).runs(SandboxParity));
+    }
+
+    #[test]
+    fn only_changes_to_the_browser_hosts_run_them_before_a_merge() {
+        for path in ["hew-types/src/check/mod.rs", "hew-runtime/src/actor.rs"] {
+            assert!(!Plan::for_paths([path]).runs(WasmHost), "{path}");
+        }
+        assert!(Plan::for_paths(["hew-wasm-host/index.js"]).runs(WasmHost));
+    }
+
+    #[test]
+    fn a_changed_case_runs_under_wasi() {
+        let ids = core_cases::engine_cases(repo_root(), "wasi");
+        assert!(ids.len() > core_cases::WASI_SHARDS);
+        let path = |id: &str| format!("tests/core-acceptance/cases/{id}.hew");
+        let plan = Plan::for_paths([path(&ids[core_cases::WASI_SHARDS + 7]).as_str()]);
+        let tests = plan.nextest().unwrap();
+        assert!(
+            tests.ends_with(" | test(=wasi_manifest_shard_7::o2)"),
+            "{tests}"
+        );
+        assert!(plan.archive().contains("binary_id(hew-cli::wasi_run_e2e)"));
+        let unknown = Plan::for_paths([path("no-such-case").as_str()]);
+        assert!(!unknown.nextest().unwrap().contains("::o2)"));
     }
 
     #[test]
@@ -817,7 +872,7 @@ mod tests {
     #[test]
     fn every_rule_names_an_existing_path_and_can_match() {
         for (index, rule) in RULES.iter().enumerate() {
-            let path = root().join(rule.prefix);
+            let path = repo_root().join(rule.prefix);
             let (directory, name) = if rule.prefix.ends_with('/') {
                 (path.as_path(), "")
             } else {
@@ -862,10 +917,10 @@ mod tests {
 
     #[test]
     fn every_workspace_crate_has_a_rule() {
-        for entry in std::fs::read_dir(root()).expect("workspace root") {
+        for entry in std::fs::read_dir(repo_root()).expect("workspace root") {
             let name = entry.expect("entry").file_name();
             let name = name.to_str().expect("UTF-8 name");
-            if root().join(name).join("Cargo.toml").is_file() {
+            if repo_root().join(name).join("Cargo.toml").is_file() {
                 assert!(
                     Plan::for_paths([format!("{name}/src/lib.rs").as_str()])
                         .unknown()

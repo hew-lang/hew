@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use hew_testutil::compiler_batch::{CompilerBatch, Ended};
 use hew_testutil::schedule;
 use serde::Deserialize;
 
 use crate::command::{requests, run_command, CommandResult};
-use crate::compiler_batch::CompilerBatch;
 use crate::lock_order;
 use crate::package_copy;
 use crate::workspace_root;
@@ -1767,10 +1767,19 @@ impl Runner<'_> {
         command: &mut Command,
         timeout: Duration,
     ) -> Result<CommandResult> {
-        match &self.batch {
-            Some(batch) if self.shares(case) => batch.run(command, timeout),
-            _ => run_command(command, timeout),
-        }
+        let Some(batch) = self.batch.as_ref().filter(|_| self.shares(case)) else {
+            return run_command(command, timeout);
+        };
+        let started = SystemTime::now();
+        Ok(match batch.run(command, timeout)? {
+            Ended::Completed(output) => CommandResult::Completed {
+                status: output.status,
+                ended: hew_testutil::exit::describe(output.status, command.get_program(), started),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+            Ended::TimedOut { stdout, stderr } => CommandResult::TimedOut { stdout, stderr },
+        })
     }
 
     /// Windows has no shared runtime.
@@ -2446,6 +2455,7 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
         .flat_map(|level| cases.iter().map(move |&case| (case, level)))
         .collect();
 
+    let batch = CompilerBatch::start(Path::new(hew), &root, default_jobs())?;
     let next = AtomicUsize::new(0);
     let results: Vec<Result<serde_json::Value>> = thread::scope(|scope| {
         let workers: Vec<_> = (0..default_jobs())
@@ -2454,7 +2464,7 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
                     let mut done = Vec::new();
                     while let Some(&(case, level)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
                     {
-                        done.push(host_case(&root, Path::new(hew), out, case, level));
+                        done.push(host_case(&root, &batch, out, case, level));
                     }
                     done
                 })
@@ -2487,7 +2497,7 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
 
 fn host_case(
     root: &Path,
-    hew: &Path,
+    batch: &CompilerBatch,
     out: &Path,
     case: &Case,
     level: &str,
@@ -2504,7 +2514,7 @@ fn host_case(
     let staging = tempfile::tempdir_in(out).map_err(|e| format!("stage {name}: {e}"))?;
     let staged = staging.path().join(&name);
     let package = tempfile::tempdir().map_err(|e| format!("stage {name}: {e}"))?;
-    let mut command = Command::new(hew);
+    let mut command = Command::new("hew");
     command
         .arg("build")
         .arg(staged_case_source(
@@ -2521,12 +2531,12 @@ fn host_case(
             "-o",
         ])
         .arg(&staged);
-    let built = hew_testutil::run_command_bounded(
-        &mut command,
-        format!("build {} O{level}", case.id),
-        hew_testutil::DEFAULT_COMPILE_TIMEOUT,
-    )
-    .map_err(|e| e.to_string())?;
+    let built = match batch.run(&command, hew_testutil::DEFAULT_COMPILE_TIMEOUT)? {
+        Ended::Completed(output) => output,
+        Ended::TimedOut { stderr, .. } => {
+            return Err(format!("build {} O{level}: timed out\n{stderr}", case.id));
+        }
+    };
     if !built.status.success() {
         return Err(format!(
             "{} O{level}: build failed\n{}",

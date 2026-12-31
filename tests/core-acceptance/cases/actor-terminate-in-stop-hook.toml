@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-terminate-in-stop-hook"
+intent = "A termination asked for during a stop hook ends the hook at its next wait, also after a close in the hook polled."
+source = "cases/actor-terminate-in-stop-hook.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "inner: closed 29994\ncloses: after the close\nstate: closed 29994\nreply 1\nwaits: before the wait\nreply 2\ndone\n"
+exit = 0

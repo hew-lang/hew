@@ -32,6 +32,7 @@ members = [
   "hew-browser-compiler",
   "packages/hew/compiler",
   "hew-capability-gen",
+  "hew-test-runner",
   "hew-testutil",
   "hew-parity-gen",
   "xtask",

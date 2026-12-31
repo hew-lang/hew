@@ -452,22 +452,98 @@ pub(crate) fn crash_cuts_wait(actor: &crate::actor::HewActor) -> bool {
         && !unsafe { crate::coro_state::cancel_requested(turn.cast()) }
 }
 
-/// Observe a latched terminal request while the current strict turn computes.
-/// Cleanup invocations keep their independent cancellation ancestry.
-pub(crate) fn poll_turn_stop() {
+/// Observe a latched terminal request while the current strict turn computes in
+/// `running`, null when the code belongs to no invocation.
+///
+/// Only the turn's own code observes it. Cleanup finishes what it starts, and a
+/// request it saw for the turn would still end a handler whose result is ready:
+/// the turn answers for itself at its next safepoint or wait, if it has one.
+///
+/// # Safety
+/// `running` is null or the live invocation this thread runs.
+pub(crate) unsafe fn poll_turn_stop(running: *const crate::coro_state::HewCoroState) {
     // A supervised start installs its own carrier while the caller's turn
     // waits in init. Observe the same actor that registered the wait, even
     // inside that carrier. A task still owns its independent cancellation.
     let Some(actor) = crate::turn_wait::turn_actor() else {
         return;
     };
-    // SAFETY: this is the activation owner, which pins the mailbox.
-    if unsafe { turn_stop_requested(actor) } {
+    // SAFETY: this is the activation owner, which pins the mailbox and the
+    // checked invocation.
+    if unsafe { turn_stop_requested(actor) && runs_turn_body(actor, running) } {
         // SAFETY: this is the activation owner, not an external stopper.
         unsafe {
             cancel_checked_turn(actor);
         }
     }
+}
+
+/// Whether `running` is the turn's own code, not its cleanup.
+///
+/// # Safety
+/// The caller owns the activation, which keeps the checked invocation live, and
+/// `running` is null or the live invocation this thread runs.
+pub(crate) unsafe fn runs_turn_body(
+    actor: &crate::actor::HewActor,
+    running: *const crate::coro_state::HewCoroState,
+) -> bool {
+    if crate::turn_poll::suppressed() {
+        return false;
+    }
+    let turn = checked_turn(actor);
+    if running.is_null() || turn.is_null() || ptr::eq(running, turn) {
+        return true;
+    }
+    // A terminal hook is a turn of its own, inside the actor's release.
+    // SAFETY: both invocations are live.
+    unsafe { (*running).execution().cleanup_level <= (*turn).execution().cleanup_level }
+}
+
+/// Record, as the code in `running` gives way at a safepoint, whether the turn
+/// it runs for is in its cleanup.
+///
+/// # Safety
+/// `running` is the live invocation this thread runs.
+pub(crate) unsafe fn note_yield(running: *const crate::coro_state::HewCoroState) {
+    let Some(actor) = crate::turn_wait::turn_actor() else {
+        return;
+    };
+    // SAFETY: this is the activation owner, which pins the checked invocation.
+    unsafe {
+        if let Some(turn) = checked_turn(actor).as_ref() {
+            let in_cleanup = !runs_turn_body(actor, running);
+            turn.execution().yielded_in_cleanup.set(in_cleanup);
+        }
+    }
+}
+
+/// Whether the parked turn of `actor` gave way in its cleanup, so that it must
+/// go on before it can be cancelled. A close has no waits: it parks only where
+/// it gives way, and its wake comes at once.
+///
+/// # Safety
+/// The caller owns the activation, which keeps the checked invocation live.
+pub(crate) unsafe fn yielded_in_cleanup(actor: &crate::actor::HewActor) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe { checked_turn(actor).as_ref() }
+        .is_some_and(|turn| turn.execution().yielded_in_cleanup.get())
+}
+
+/// As [`yielded_in_cleanup`], for the resume that goes on with the cleanup.
+///
+/// # Safety
+/// As [`yielded_in_cleanup`].
+pub(crate) unsafe fn resume_in_cleanup(actor: &crate::actor::HewActor) -> bool {
+    // SAFETY: forwarded from the caller.
+    unsafe { checked_turn(actor).as_ref() }
+        .is_some_and(|turn| turn.execution().yielded_in_cleanup.take())
+}
+
+fn checked_turn(actor: &crate::actor::HewActor) -> *const crate::coro_state::HewCoroState {
+    actor
+        .checked_invocation
+        .load(std::sync::atomic::Ordering::Acquire)
+        .cast()
 }
 
 /// Whether a poll of the running turn of `actor` would cancel it for a stop:

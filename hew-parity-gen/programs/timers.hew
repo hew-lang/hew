@@ -1,0 +1,13 @@
+fn wake(delay: duration, text: string) {
+    sleep(delay);
+    println(text);
+}
+
+fn main() {
+    let last = fork wake(30ms, "last");
+    let first = fork wake(10ms, "first");
+    let middle = fork wake(20ms, "middle");
+    await last;
+    await first;
+    await middle;
+}

@@ -1066,9 +1066,11 @@ browser-compiler: ## Build: compile the opt-in browser compiler and its web bind
 
 .PHONY: browser-compiler-host-test
 browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: compile and run Hew in Chromium
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/runner.mjs
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
 
 browser-compiler-host-test: wasm-runtime-debug hew-native
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/runner.mjs --native
 	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
 
 # The package as `hew pkg publish` takes it. COMPILER_PACKAGE_REV names the Git
@@ -1087,7 +1089,7 @@ compiler-package-test: hew compiler-package ## Test: compile Hew from inside a H
 	cd "$(COMPILER_PACKAGE_DIR)" && HEW_TEST_INSTALLED="$(abspath $(COMPILER_PACKAGE_HEW))" "$(abspath $(COMPILER_PACKAGE_HEW))" test hew/compiler/tests
 
 browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
-	$(PYTHON) hew-browser-compiler/test/cases.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+	$(PYTHON) scripts/fuzz/acceptance_programs.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
 
 .PHONY: wasm-host-test wasm-host-cases wasm-host-browser-test
@@ -1229,13 +1231,28 @@ FUZZ_PARITY_SEEDS ?= 0..1000
 FUZZ_PARITY_SOURCE ?= --seeds $(FUZZ_PARITY_SEEDS)
 FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,vm,browser
 FUZZ_PARITY_ARGS ?=
-fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(findstring browser,$(FUZZ_PARITY_ENGINES)),browser-compiler wasm-runtime-debug) $(if $(findstring vm,$(FUZZ_PARITY_ENGINES)),sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm)) ## Develop: compare native, WASI, browser and sandbox VM execution
+fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(or $(findstring browser,$(FUZZ_PARITY_ENGINES)),$(findstring side,$(FUZZ_PARITY_ENGINES))),browser-compiler wasm-runtime-debug) $(if $(findstring vm,$(FUZZ_PARITY_ENGINES)),sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm)) ## Develop: compare native, WASI, browser and sandbox VM execution
 ifneq ($(findstring vm,$(FUZZ_PARITY_ENGINES)),)
 	npm --prefix hew-sandbox-vm run build
 endif
 	cargo build -p hew-parity-gen --bin parity_gen
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" $(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
 		$(FUZZ_PARITY_SOURCE) --engines $(FUZZ_PARITY_ENGINES) $(FUZZ_PARITY_ARGS)
+
+# Replay compiled behaviour with the same public web package used by the editor.
+.PHONY: browser-parity browser-parity-run
+browser-parity: hew-native wasm-runtime-debug browser-compiler sandbox-vm-deps wasm ## Test: compare generated and existing Hew programs across engines
+	cargo build -p hew-parity-gen --bin parity_gen
+	npm --prefix hew-wasm-host ci --ignore-scripts
+	$(MAKE) browser-parity-run
+
+BROWSER_PARITY_ARGS ?=
+browser-parity-run:
+	npm --prefix hew-sandbox-vm run build
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 5400 $(PYTHON) scripts/fuzz/run-parity.py \
+		--hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" --proof full \
+		--json "$(CARGO_TARGET_ROOT)/browser-parity.json" --chromium "$(CARGO_TARGET_ROOT)/browser-parity-cases.json" $(BROWSER_PARITY_ARGS)
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 2700 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-parity-cases.json"
 
 # Bounded libFuzzer smoke: nightly-only (see .github/workflows/nightly-sanitizers.yml).
 # A per-PR fuzz run is nondeterministic (a corpus mutation can trip one run
@@ -2056,7 +2073,9 @@ miri: ## Test: the curated Rust runtime Miri allowlist
 # ── Lint ────────────────────────────────────────────────────────────────────
 
 .SECONDEXPANSION:
-CLIPPY_ARGS ?= --workspace
+# The feature adds the machine proofs' code, which otherwise only the nightly
+# compiles.
+CLIPPY_ARGS ?= --workspace --features hew-types/verify-machines
 
 lint: lint-rust lint-source hew-fmt-check ## Check: run Rust lint, source contracts and Hew formatting
 

@@ -90,8 +90,7 @@ edit, `hew test` compiles only the test files that use what changed, and still
 runs every test. Hew also keeps the machine code of a large program in parts,
 and after an edit makes only the parts that changed again. Hew always builds
 WebAssembly modules, programs with `[native]` code, programs built with `-g`,
-`--link-lib` or `--emit-llvm`, and tests run with `--coverage`, `--doc` or
-`--engine vm`.
+`--link-lib` or `--emit-llvm`, and tests run with `--coverage` or `--doc`.
 
 Both are in `~/.cache/hew` (`$XDG_CACHE_HOME/hew` if that is set),
 `~/Library/Caches/hew` on macOS, or `%LOCALAPPDATA%\hew` on Windows, and Hew
@@ -7777,6 +7776,9 @@ A later turn can poll it with `try_wait()` or wait again.
 
 ## Testing — `hew test`
 
+[Run tests in a page](../hew-browser-compiler/README.md#run-tests-in-a-page)
+with the browser compiler to see results as each test finishes.
+
 ### Discovering tests: `#[test]` functions and file layout
 
 ```hew
@@ -7906,8 +7908,8 @@ fn divide_by_zero_traps() {
 
 A `#[should_panic]` test passes when the function body panics (including a
 runtime trap, like the integer division above) and fails when it completes
-normally. There is no message-matching form (no `#[should_panic(expected =
-"...")]`) — it only checks that a panic occurred.
+normally. With `#[should_panic("denied")]`, the fault kind or message must
+also contain `denied`.
 
 ### `#[ignore]` — skip by default
 
@@ -8000,9 +8002,9 @@ to store a baseline and `--compare NAME` to show the percentage change against i
 
 ### Source coverage
 
-`hew test --coverage` writes `.hew/coverage/lcov.info`. The native and VM engines
-count the same source-mapped SIR blocks. The report includes executable lines
-that no selected test reached, with a zero count.
+`hew test --coverage` counts source-mapped SIR blocks and writes
+`.hew/coverage/lcov.info`. The report gives a zero count for executable lines
+that no selected test reached.
 
 ### Output formats: text and `--format junit`
 

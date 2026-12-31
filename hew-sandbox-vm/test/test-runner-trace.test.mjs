@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { runBytecode } from "../dist/interpreter/index.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runner = path.join(root, "cli/test-runner.mjs");
@@ -75,4 +76,14 @@ test("the parity runner keeps its instruction limit separate from guest inputs",
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("a reported fault keeps its original source position", async () => {
+  const input = path.join(root, "fixtures/11-runtime-panic/bytecode.json");
+  const sites = [];
+  const trace = await runBytecode(JSON.parse(fs.readFileSync(input, "utf8")), {
+    onReportedFaultSite: (site) => sites.push(site),
+  });
+  assert.equal(trace.result, "panic");
+  assert.deepEqual(sites, [{ file: "playground.hew", line: 2, column: 11 }]);
 });

@@ -1,0 +1,93 @@
+// A termination ends a handler at the next suspension or safepoint of its own
+// code. Its cleanup finishes and doesn't end it, however long a `close` loops
+// and however often it gives way to other actors.
+#[resource]
+type Slow {
+    name: string;
+}
+
+impl Slow {
+    fn close(consume self) {
+        var sum = 0;
+        for i in 0..10000 {
+            sum += i % 7;
+        }
+        println(f"{self.name}: closed {sum}");
+    }
+}
+
+actor Worker {
+    receive fn parameter(item: Slow) -> string {
+        terminate(self);
+        "reply"
+    }
+
+    receive fn elements(items: Vec<Slow>) -> string {
+        terminate(self);
+        "reply"
+    }
+
+    receive fn inner(item: Slow) -> string {
+        terminate(self);
+        {
+            let _inner = item;
+        };
+        "reply"
+    }
+
+    // The request is not lost: the handler's own wait observes it.
+    receive fn waits(item: Slow) -> string {
+        terminate(self);
+        {
+            let _inner = item;
+        };
+        println("waits: after the close");
+        sleep(1ms);
+        println("waits: after the wait");
+        "reply"
+    }
+
+    // So does the handler's own loop.
+    receive fn loops(item: Slow) -> string {
+        terminate(self);
+        {
+            let _inner = item;
+        };
+        println("loops: after the close");
+        var sum = 0;
+        for i in 0..10000 {
+            sum += i % 7;
+        }
+        println(f"loops: after the loop {sum}");
+        "reply"
+    }
+}
+
+actor Peer {
+    receive fn compute() -> i64 {
+        var sum = 0;
+        for i in 0..200000 {
+            sum += i % 5;
+        }
+        sum
+    }
+}
+
+fn show(label: string, result: Result<string, ActorError>) {
+    match result {
+        .Ok(text) => println(f"{label}: {text}"),
+        .Err(_) => println(f"{label}: no reply"),
+    }
+}
+
+fn main() {
+    let peer = spawn Peer;
+    scope {
+        fork peer.compute();
+        show("parameter", (spawn Worker).parameter(Slow { name: "parameter" }));
+        show("elements", (spawn Worker).elements([Slow { name: "first" }, Slow { name: "second" }]));
+        show("inner", (spawn Worker).inner(Slow { name: "inner" }));
+        show("waits", (spawn Worker).waits(Slow { name: "waits" }));
+        show("loops", (spawn Worker).loops(Slow { name: "loops" }));
+    }
+}

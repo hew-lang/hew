@@ -14,7 +14,8 @@
   verification functions have changed. See
   [BREAKING.md](BREAKING.md).
 - Cluster nodes and authorities sign with ML-DSA-65 and Ed25519 together. The
-  node protocol is version 16, and every node needs a new key and enrolment.
+  node and wire protocol is version 16, and every node needs a new key and
+  enrolment. Peers on protocol 15, as 0.15.0-rc1 to rc4 speak, are refused.
   See [BREAKING.md](BREAKING.md).
 - The first Ctrl-C or SIGTERM now ends `main` in a program with actors. In
   0.14.0 it closed listeners and refused new calls from `main`, but `main`
@@ -251,12 +252,22 @@
 
 ### Known issues
 
+- `std.net.http.codec` still reads a message's head again after each read.
+  A client that sends 64 KB of headers and then single bytes can cost a
+  server seconds of CPU time. Give a read loop that serves untrusted clients
+  a deadline.
 - `restarted(sup.child)` can return although failures of other children are
   about to end that supervisor, so the next call can fail. For a nested
   supervisor, wait with `restarted(sup.nested)` instead.
-- A `#[max_heap]` actor that takes a TLS or WebSocket connection in active
-  mode traps with `HeapExceeded` if the peer sends faster than its handler
-  drains the messages. For an untrusted peer, pull data with `read` instead.
+- A crash hook must not wait for `restarted` on its own role or on a
+  supervisor above it, directly or through other actors. The program then
+  ends with "program cannot finish".
+- A request to an actor that is being terminated can be answered `Dead`
+  instead of with its reply when a resource's `close` runs a very long loop.
+- A bounded actor (`#[max_heap]`) attached to a TLS or WebSocket connection
+  with `attach` traps with `HeapExceeded` if the peer sends faster than its
+  handler drains the messages. For a peer you do not trust, read with
+  `conn.read(size)` or `recv()` instead of attaching.
 - On a machine without the Rust version Hew pins, `hew test` over several
   packages with Rust code can fail with `E_NATIVE_TOOLCHAIN`, because each
   package starts its own `rustup toolchain install` at the same time.

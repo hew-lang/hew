@@ -11,6 +11,7 @@ dyn-clone-deep-stack
 dyn-detach-deep-stack
 linear-abandon-recursion-actor
 linear-abandon-recursion-root
+map-lookups-recursion-depth
 resource-close-recursion-actor
 resource-close-recursion-root
 stack-depth-floor

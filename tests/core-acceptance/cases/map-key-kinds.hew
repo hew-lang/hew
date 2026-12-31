@@ -50,7 +50,7 @@ fn check<K: Hash + Eq + Clone>(name: string, keys: Vec<K>, missing: K) {
     for i in 0..n {
         left.insert(keys[i], i);
     }
-    let deep = nest(keys, false, 300) == nest(keys, true, 300);
+    let deep = nest(keys, false, 40) == nest(keys, true, 40);
     println(f"{name}: {right.len()} wrong={wrong} same={same} half={half} changed={changed} again={left == right} missing={left.contains_key(missing)}/{set.contains(missing)} deep={deep}");
 }
 

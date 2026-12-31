@@ -580,21 +580,9 @@ impl SourceSet {
             };
             return lookup(&path).or_else(|| lookup(path.strip_prefix("/").ok()?));
         }
-        if let Some(source) = buffer_identity(path).and_then(|path| self.sources.get(&path)) {
-            return Some(source);
-        }
-        std::env::current_dir()
-            .ok()
-            .and_then(|cwd| {
-                path.strip_prefix(cwd)
-                    .ok()
-                    .and_then(|path| self.sources.get(path))
-            })
-            .or_else(|| {
-                path.strip_prefix("/")
-                    .ok()
-                    .and_then(|path| self.sources.get(path))
-            })
+        buffer_identity(path)
+            .and_then(|path| self.sources.get(&path))
+            .or_else(|| self.sources.get(path.strip_prefix("/").ok()?))
     }
 }
 
@@ -611,9 +599,11 @@ pub fn source_fingerprint(content: &[u8]) -> String {
         })
 }
 
-/// Resolve the existing prefix of an input, including missing directories.
+/// The one path that every spelling of a buffer leads to, whether the file is
+/// on disk or not. A relative buffer is in the current directory.
 fn buffer_identity(path: &Path) -> Option<PathBuf> {
-    identity_through(path, |ancestor| ancestor.canonicalize().ok())
+    let path = std::path::absolute(path).ok()?;
+    identity_through(&path, |ancestor| ancestor.canonicalize().ok())
 }
 
 fn identity_through(path: &Path, resolve: impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {

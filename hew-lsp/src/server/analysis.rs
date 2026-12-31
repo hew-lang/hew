@@ -2170,6 +2170,16 @@ pub(super) mod tests {
         root
     }
 
+    /// `location!()` reads the text of the file it is in.
+    #[test]
+    fn an_untitled_buffer_knows_its_own_source_locations() {
+        let uri = Url::parse("untitled:Untitled-1").expect("untitled uri parses");
+        let source = "fn main() { println(location!().line); }\n";
+
+        let document = analyze_document(&uri, source, &DashMap::new(), &[]);
+        assert_eq!(document.diagnostics_by_uri[&uri], []);
+    }
+
     /// An untitled buffer has no file behind it, and it still gets checked:
     /// the editor offers types, hovers and errors before the first save.
     #[test]

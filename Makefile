@@ -981,6 +981,7 @@ sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM
 # hew-live's component host in hew-live-node.
 dependency-policy:
 	cargo deny --all-features --locked check licenses advisories sources --deny warnings
+	scripts/check-vendored-advisories.sh
 
 # Keep the committed notice intact if licence generation fails.
 licenses:

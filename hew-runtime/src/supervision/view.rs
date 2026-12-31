@@ -172,13 +172,15 @@ impl Forest {
     }
 
     /// Whether the occupant of `waiter`, or a supervisor above it, is being
-    /// stopped by a restart that also takes `target`, or a role above it:
-    /// `target` returns only once `waiter` has ended.
+    /// stopped by a restart that also takes `target` or a role above it, or
+    /// that `target` waits for because it runs below: `target` returns only
+    /// once `waiter` has ended.
     pub(crate) fn waits_on_own_stop(
         &self,
         waiter: (NodeId, RoleIx),
         target: &(NodeId, Vec<RoleIx>),
     ) -> bool {
+        let within = self.supervisor_at(target);
         let target = self.way(target);
         self.recoveries.values().any(|recovery| {
             let taken = |role: &(NodeId, RoleIx)| {
@@ -189,7 +191,38 @@ impl Forest {
                     && self
                         .role(at.0, at.1)
                         .is_some_and(|slot| slot.state == State::Taken)
-            }) && target.iter().any(taken)
+            }) && (target.iter().any(taken)
+                || within.is_some_and(|within| self.is_below(recovery.node, within)))
+        })
+    }
+
+    /// Whether something below the supervisor in `role` still has to settle: a
+    /// crash, a restart, or the end of a role that comes back. Each can end
+    /// with that supervisor replaced.
+    pub(crate) fn is_settling(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
+        self.supervisor_at(role).is_some_and(|within| {
+            let below = |node: NodeId| self.is_below(node, within);
+            self.faults.values().any(|fault| below(fault.node))
+                || self.recoveries.values().any(|restart| below(restart.node))
+                || self.nodes.iter().any(|(node, state)| {
+                    let mut roles = state.roles.iter();
+                    below(*node)
+                        && roles.any(|(role, slot)| {
+                            // A crash without a record shows only here.
+                            slot.state == State::Crashing
+                                || matches!(self.own_ruling(*node, *role), Ruling::Returning { .. })
+                        })
+                })
+        })
+    }
+
+    /// The supervisor that holds the role `path` reaches from `node`.
+    pub(super) fn supervisor_at(&self, (node, path): &(NodeId, Vec<RoleIx>)) -> Option<NodeId> {
+        path.iter().try_fold(*node, |node, role| {
+            match self.role(node, *role)?.occupant? {
+                Occupant::Supervisor(child) => Some(child),
+                Occupant::Actor(_) => None,
+            }
         })
     }
 

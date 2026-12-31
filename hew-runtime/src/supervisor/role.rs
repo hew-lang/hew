@@ -460,7 +460,8 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
 }
 
 /// Return 0 while the selected role is returning, or 1 once its ruling is
-/// `Live` or `Gone`.
+/// `Live` or `Gone`. A nested supervisor counts as returning until every crash
+/// and restart below it is settled.
 ///
 /// A turn of an actor that a group restart is stopping cannot wait for a
 /// role the same group restart takes: that role returns only after the stop
@@ -483,6 +484,7 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
         // The crash's report wakes this wait.
         Ruling::Live if occupant_is_crashing(&view) => return 0,
         Ruling::Live if waits_for_group(&view) => return 0,
+        Ruling::Live if is_settling(&view) => {}
         Ruling::Returning(_) => {}
         Ruling::Live | Ruling::Gone(_) => return 1,
     }
@@ -499,6 +501,14 @@ fn waits_for_group(view: &RoleView) -> bool {
     view.book
         .tree
         .read(|forest| forest.waits_for_group(&view.address))
+}
+
+/// Whether the supervisor in the role `view` shows has a crash or a restart
+/// below it to settle, which can still replace it.
+fn is_settling(view: &RoleView) -> bool {
+    view.book
+        .tree
+        .read(|forest| forest.is_settling(&view.address))
 }
 
 /// The actor owning the running work, when a group restart stopping it takes

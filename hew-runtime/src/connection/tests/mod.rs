@@ -41,6 +41,7 @@ mod refuting;
 mod registry_flush;
 mod removal;
 mod retention;
+mod role_observation;
 mod route_refusal;
 mod teardown;
 

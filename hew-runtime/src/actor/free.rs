@@ -288,19 +288,16 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
 /// [`abandon_parked_activation`]. The actors stay tracked, so
 /// `cleanup_all_actors` still owns reclamation; this pass owns only the frames.
 ///
-/// # Safety
-///
 /// All worker threads must be joined (the documented precondition of
-/// `hew_runtime_cleanup`), so no activation can be resumed concurrently.
+/// `hew_runtime_cleanup`), so no activation can be resumed concurrently. A
+/// supervisor's teardown can still free actors on another thread, so each one
+/// is pinned; `cleanup_all_actors` frees one whose last pin drops here.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn retire_parked_activations() {
-    for actor in crate::lifetime::live_actors::snapshot_live_actor_ptrs() {
-        if actor.is_null() {
-            continue;
+pub(crate) fn retire_parked_activations() {
+    for live in live_actors::snapshot_live_incarnations() {
+        if let Some(actor) = live_actors::pin_incarnation(live) {
+            abandon_parked_activation(actor.actor());
         }
-        // SAFETY: the pointer came from the live-actor registry and workers are
-        // joined, so nothing can free it underneath this call.
-        abandon_parked_activation(unsafe { &*actor });
     }
 }
 

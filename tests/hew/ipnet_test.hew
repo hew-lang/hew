@@ -135,8 +135,11 @@ fn fuzz_seed_cidr_cases() {
     assert(!ipnet.cidr_contains("10.0.0.0/8", "::1").expect("v4 vs v6"));
     assert(!ipnet.cidr_contains("::/0", "10.0.0.1").expect("v6 vs v4"));
 
-    // ipnet crate parity: CIDR parser accepts leading zeroes in octets and prefixes.
-    assert(ipnet.cidr_network("192.168.01.5/24").expect("leading-zero octet cidr") == "192.168.1.0");
+    // An address in a CIDR follows the same rules as an address on its own.
+    assert(ipnet.cidr_network("192.168.01.5/24").is_err());
+    assert(ipnet.cidr_network("::ffff:192.168.01.5/120").is_err());
+    assert(ipnet.cidr_network("1:2:3:4::5:6:7:8/64").is_err());
+    // A prefix length may have leading zeroes.
     assert(ipnet.cidr_network("10.0.0.0/08").expect("leading-zero prefix cidr") == "10.0.0.0");
 
     // Invalid CIDR forms.

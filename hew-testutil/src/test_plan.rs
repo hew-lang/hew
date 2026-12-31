@@ -181,6 +181,7 @@ const RULES: &[Rule] = &[
     rule("hew-codegen-wasm/", &[WasmHost], Tests::Owner),
     rule("hew-wasm-ir/", &[WasmHost], Tests::Owner),
     rule("hew-browser-compiler/", &[WasmHost], Tests::Owner),
+    rule("packages/hew/compiler/", &[WasmHost], Tests::Owner),
     rule("hew-debug-abi/", BACKEND, Tests::Owner),
     rule("hew-cli/", &[Acceptance, Suites, Docs], Tests::Owner),
     // Runtime and libraries.

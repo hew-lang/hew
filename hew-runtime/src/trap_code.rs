@@ -48,8 +48,6 @@ pub(crate) unsafe fn write_stderr(msg: &[u8]) {
     }
 }
 
-const DECIMAL: &[u8; 10] = b"0123456789";
-
 const DIGIT_PAIRS: &[u8; 200] = b"\
 0001020304050607080910111213141516171819\
 2021222324252627282930313233343536373839\
@@ -95,17 +93,8 @@ pub(crate) fn fmt_decimal_u64(value: u64, buf: &mut [u8; 20]) -> &[u8] {
 ///
 /// No allocation, no locking, pure arithmetic into caller-owned storage.
 /// `buf` must be at least 20 bytes to hold all supported runtime `usize` values.
-pub(crate) fn fmt_decimal_usize(mut value: usize, buf: &mut [u8; 20]) -> &[u8] {
-    let mut cursor = buf.len();
-    loop {
-        cursor -= 1;
-        buf[cursor] = DECIMAL[value % 10];
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    &buf[cursor..]
+pub(crate) fn fmt_decimal_usize(value: usize, buf: &mut [u8; 20]) -> &[u8] {
+    fmt_decimal_u64(value as u64, buf)
 }
 
 /// Format `value` as base-10 ASCII into `buf`, returning the written byte slice.

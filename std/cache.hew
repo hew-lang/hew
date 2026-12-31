@@ -79,18 +79,24 @@ impl Display for CacheError {
     }
 }
 
+/// One place for an entry. `older` and `newer` link the entries in eviction
+/// order; a free slot holds no entry and links to the next free one by `newer`.
+type Slot<K, V> {
+    value: Option<V>;
+    key: Option<K>;
+    inserted: instant;
+    older: i64;
+    newer: i64;
+}
+
 /// An owning value cache. Eviction and invalidation release retained values
 /// automatically; no close operation is needed.
 pub type Cache<K: Hash + Eq, V> {
+    // Where each key's slot is. A key is here exactly while its slot is linked
+    // from `first` to `last`.
     private entries: HashMap<K, i64>;
-    // Parallel slot storage for an index-linked eviction list. Free slots hold
-    // `.None` in `keys` and `values` so removed values are never kept alive.
-    private keys: Vec<Option<K>>;
-    private values: Vec<Option<V>>;
-    private inserted: Vec<instant>;
-    private older: Vec<i64>;
-    private newer: Vec<i64>;
-    private free: Vec<i64>;
+    private slots: Vec<Slot<K, V>>;
+    private free: i64;
     private first: i64;
     private last: i64;
     private capacity: Option<i64>;
@@ -105,12 +111,8 @@ pub fn new<K: Hash + Eq + Clone, V: Clone>(capacity: Option<i64> = .None, ttl: O
     validate_limits(capacity, ttl)?;
     Cache {
         entries: HashMap.new(),
-        keys: Vec.new(),
-        values: Vec.new(),
-        inserted: Vec.new(),
-        older: Vec.new(),
-        newer: Vec.new(),
-        free: Vec.new(),
+        slots: Vec.new(),
+        free: -1,
         first: -1,
         last: -1,
         capacity: capacity,
@@ -182,7 +184,7 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         match self.live_slot(key, now) {
             .Some(idx) => {
                 self.record_access(idx);
-                self.values[idx]
+                self.slots[idx].value
             }
             .None => .None,
         }
@@ -193,8 +195,8 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
     pub fn touch(var self, key: K, now: instant = instant.now()) -> bool {
         match self.live_slot(key, now) {
             .Some(idx) => {
-                if self.ttl.is_some() && now > self.inserted[idx] {
-                    self.inserted[idx] = now;
+                if self.ttl.is_some() && now > self.slots[idx].inserted {
+                    self.slots[idx].inserted = now;
                 }
                 self.record_access(idx);
                 true
@@ -210,53 +212,30 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         if self.capacity == .Some(0) || self.ttl == .Some(0ns) {
             return;
         }
-        if let .Some(idx) = self.entries.get(key) {
-            self.values[idx] = .Some(value);
-            self.keys[idx] = .Some(key);
-            self.inserted[idx] = now;
-            self.move_to_back(idx);
-            if self.ttl.is_some() {
-                if self.entries.len() == 1 {
-                    self.oldest = .Some(now);
-                } else {
-                    self.oldest = .Some(earliest(self.oldest, now));
-                }
-            }
-            return;
-        }
-        // Clone and map the new key before evicting or mutating slot storage so
-        // a faulting `Clone`, `Hash`, or `Eq` leaves existing entries intact.
+        // A key's own code or a refused allocation can fault. Each step below
+        // that can do so leaves a complete cache behind.
         let stored_key = key.clone();
-        let reused = self.free.len() > 0;
-        let idx = if reused { self.free[self.free.len() - 1] } else { self.values.len() };
-        self.entries.insert(key, idx);
-        if reused {
-            let _ = self.free.pop();
-            self.keys[idx] = .Some(stored_key);
-            self.values[idx] = .Some(value);
-            self.inserted[idx] = now;
-            self.older[idx] = -1;
-            self.newer[idx] = -1;
-        } else {
-            self.keys.push(.Some(stored_key));
-            self.values.push(.Some(value));
-            self.inserted.push(now);
-            self.older.push(-1);
-            self.newer.push(-1);
+        if let .Some(idx) = self.entries.remove(key) {
+            self.release_slot(idx);
         }
-        self.link_back(idx);
         if let .Some(limit) = self.capacity {
-            if self.entries.len() > limit {
+            while self.entries.len() >= limit {
                 self.evict_first();
             }
         }
-        if self.ttl.is_some() {
-            if self.entries.len() == 1 {
-                self.oldest = .Some(now);
-            } else {
-                self.oldest = .Some(earliest(self.oldest, now));
-            }
+        if self.free < 0 {
+            self.slots.push(Slot { value: .None, key: .None, inserted: now, older: -1, newer: -1 });
+            self.free = self.slots.len() - 1;
         }
+        let idx = self.free;
+        self.slots[idx].inserted = now;
+        self.entries.insert(key, idx);
+        // The entry exists now, and filling its slot cannot fault.
+        self.free = self.slots[idx].newer;
+        self.link_back(idx);
+        self.slots[idx].key = .Some(stored_key);
+        self.slots[idx].value = .Some(value);
+        self.note_insertion(now);
     }
 
     /// Return a hit or run the explicit loader once. Failed loads retain no
@@ -277,6 +256,7 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         match self.entries.remove(key) {
             .Some(idx) => {
                 self.release_slot(idx);
+                self.release_storage_if_empty();
                 true
             }
             .None => false,
@@ -301,8 +281,8 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         var idx = self.first;
         var removed: i64 = 0;
         while idx >= 0 {
-            let next = self.newer[idx];
-            let inserted = self.inserted[idx];
+            let next = self.slots[idx].newer;
+            let inserted = self.slots[idx].inserted;
             if expired(inserted, lifetime, now) {
                 self.evict_slot(idx);
                 removed += 1;
@@ -312,6 +292,9 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
             idx = next;
         }
         self.oldest = oldest_retained;
+        if removed > 0 {
+            self.release_storage_if_empty();
+        }
         removed
     }
 
@@ -323,25 +306,44 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
 
     /// Release every retained key and value, preserving the configured limits.
     pub fn clear(var self) {
-        self.entries.clear();
-        self.keys.clear();
-        self.values.clear();
-        self.inserted.clear();
-        self.older.clear();
-        self.newer.clear();
-        self.free.clear();
+        // Closing a key or value can fault, so the cache is empty before the
+        // first one closes.
+        let empty_entries = HashMap.new();
+        let _slots = self.slots;
+        let _entries = self.entries;
+        self.slots = Vec.new();
+        self.entries = empty_entries;
+        self.free = -1;
         self.first = -1;
         self.last = -1;
         self.oldest = .None;
+    }
+
+    /// Give back what a burst of keys took once no entry is left.
+    fn release_storage_if_empty(var self) {
+        if self.slots.len() > 64 && self.entries.is_empty() {
+            self.clear();
+        }
+    }
+
+    fn note_insertion(var self, now: instant) {
+        if self.ttl.is_some() {
+            if self.entries.len() == 1 {
+                self.oldest = .Some(now);
+            } else {
+                self.oldest = .Some(earliest(self.oldest, now));
+            }
+        }
     }
 
     fn live_slot(var self, key: K, now: instant) -> Option<i64> {
         match self.entries.get(key) {
             .Some(idx) => {
                 if let .Some(lifetime) = self.ttl {
-                    if expired(self.inserted[idx], lifetime, now) {
+                    if expired(self.slots[idx].inserted, lifetime, now) {
                         let _ = self.entries.remove(key);
                         self.release_slot(idx);
+                        self.release_storage_if_empty();
                         return .None;
                     }
                 }
@@ -351,19 +353,17 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
         }
     }
 
+    /// Free the slot of an entry that has left the map.
     fn release_slot(var self, idx: i64) {
         self.detach(idx);
-        self.values[idx] = .None;
-        self.keys[idx] = .None;
-        self.free.push(idx);
-        if self.entries.is_empty() {
-            // Nothing refers to a slot: let go of what a burst of keys took.
-            self.clear();
-        }
+        self.slots[idx].newer = self.free;
+        self.free = idx;
+        self.slots[idx].key = .None;
+        self.slots[idx].value = .None;
     }
 
     fn evict_slot(var self, idx: i64) {
-        let key = self.keys[idx].expect("live cache slot has key");
+        let key = self.slots[idx].key.expect("live cache slot has key");
         let _ = self.entries.remove(key);
         self.release_slot(idx);
     }
@@ -377,28 +377,26 @@ impl<K: Hash + Eq + Clone, V: Clone> Cache<K, V> {
     }
 
     fn detach(var self, idx: i64) {
-        let prev = self.older[idx];
-        let next = self.newer[idx];
+        let prev = self.slots[idx].older;
+        let next = self.slots[idx].newer;
         if prev >= 0 {
-            self.newer[prev] = next;
+            self.slots[prev].newer = next;
         } else {
             self.first = next;
         }
         if next >= 0 {
-            self.older[next] = prev;
+            self.slots[next].older = prev;
         } else {
             self.last = prev;
         }
-        self.older[idx] = -1;
-        self.newer[idx] = -1;
     }
 
     fn link_back(var self, idx: i64) {
         let prev = self.last;
-        self.older[idx] = prev;
-        self.newer[idx] = -1;
+        self.slots[idx].older = prev;
+        self.slots[idx].newer = -1;
         if prev >= 0 {
-            self.newer[prev] = idx;
+            self.slots[prev].newer = idx;
         } else {
             self.first = idx;
         }

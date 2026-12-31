@@ -1,0 +1,12 @@
+[[case]]
+id = "keyed-cache-after-faults"
+intent = "A cache stays usable and never returns another key's value after a refused allocation or a fault in a value's close, and replacing a key releases the old key."
+source = "cases/keyed-cache-after-faults.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "true\nclose 2\nclose 1\nclose 3\nclose fault\nclose 10\n3\n11\n12\n13\nclose 13\nclose 11\nclose 12\nreplace\nclose 100\nreplaced\nclose 200\n"
+exit = 0

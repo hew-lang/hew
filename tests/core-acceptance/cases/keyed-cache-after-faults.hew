@@ -1,0 +1,137 @@
+// A cache stays usable, and never returns another key's value, after a refused
+// allocation or a fault in a value's `close`. Replacing a key releases the old
+// key together with the old value.
+import std.cache;
+
+#[resource]
+type Ticket {
+    id: i64;
+    fails: bool;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"close {self.id}");
+        if self.fails {
+            panic("close fault");
+        }
+    }
+}
+
+fn ticket(id: i64, fails: bool = false) -> Rc<Ticket> {
+    Rc.new(Ticket { id: id, fails: fails })
+}
+
+#[max_heap(12000)]
+actor Users {
+    var names: cache.Cache<string, string>;
+    var filler: Vec<i64>;
+
+    receive fn load(rows: i64) -> bool {
+        filler = [0; rows];
+        let filled = scope {
+            for i in 0..200 {
+                names.insert(f"user-{i}", f"name-{i}");
+            }
+            true
+        } handle failure { false };
+        filler = Vec.new();
+        filled
+    }
+
+    receive fn put(key: string, value: string) {
+        names.insert(key, value);
+    }
+
+    receive fn find(key: string) -> Option<string> {
+        names.get(key)
+    }
+}
+
+fn after_refused_allocation() {
+    var refused = 0;
+    for rows in 1..10 {
+        let users = spawn Users { names: cache.new().expect("cache"), filler: Vec.new() };
+        if !users.load(rows * 100).expect("loads") {
+            refused += 1;
+        }
+        users.put("alice", "Alice").expect("puts");
+        assert(users.find("alice").expect("finds") == .Some("Alice"));
+        for i in 0..200 {
+            if let .Some(name) = users.find(f"user-{i}").expect("finds") {
+                assert(name == f"name-{i}");
+            }
+        }
+        stop(users);
+        let _ = stopped(users);
+    }
+    println(refused > 0);
+}
+
+type Held {
+    id: i64;
+    owner: Rc<Ticket>;
+}
+
+fn after_close_fault(now: instant) {
+    var tickets: cache.Cache<i64, Held> = cache.new(.Some(3)).expect("cache");
+    tickets.insert(1, Held { id: 1, owner: ticket(1, fails: true) }, now);
+    tickets.insert(2, Held { id: 2, owner: ticket(2) }, now);
+    tickets.insert(3, Held { id: 3, owner: ticket(3) }, now);
+    assert(tickets.invalidate(2));
+    let cleared = scope {
+        tickets.clear();
+        "cleared"
+    } handle failure {
+        match failure {
+            .Fault { message } => message,
+            _ => "other",
+        }
+    };
+    println(cleared);
+    for id in 10..14 {
+        tickets.insert(id, Held { id: id, owner: ticket(id) }, now);
+    }
+    println(tickets.len(now));
+    for id in 11..14 {
+        println(tickets.get(id, now).expect("live").id);
+    }
+}
+
+type OwnedKey {
+    id: i64;
+    owner: Rc<Ticket>;
+}
+
+impl Hash for OwnedKey {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+impl Eq for OwnedKey {
+    fn eq(self, other: OwnedKey) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Clone for OwnedKey {
+    fn clone(self) -> OwnedKey {
+        OwnedKey { id: self.id, owner: self.owner.clone() }
+    }
+}
+
+fn replaced_key(now: instant) {
+    var values: cache.Cache<OwnedKey, i64> = cache.new().expect("cache");
+    values.insert(OwnedKey { id: 1, owner: ticket(100) }, 1, now);
+    println("replace");
+    values.insert(OwnedKey { id: 1, owner: ticket(200) }, 2, now);
+    println("replaced");
+}
+
+fn main() {
+    let now = instant.now();
+    after_refused_allocation();
+    after_close_fault(now);
+    replaced_key(now);
+}

@@ -1,0 +1,30 @@
+#[resource]
+type Lease {}
+
+impl Lease {
+    fn close(consume self) {
+        println("closed");
+    }
+}
+
+fn work() {
+    let lease = Lease {};
+    defer println("unwind");
+    defer err { println("cancelled"); }
+    sleep(1s);
+    panic("past deadline");
+}
+
+fn main() {
+    let result = scope within 20ms {
+        let child = fork work();
+        await child;
+        "finished"
+    } handle failure {
+        match failure {
+            .Deadline { message } => "deadline",
+            .Fault { message } => "fault",
+        }
+    };
+    println(result);
+}

@@ -1,0 +1,55 @@
+import std.failure.{CrashNotification};
+import std.link_monitor.{DownNotification, MonitorRef};
+import std.testing;
+
+actor Worker {
+    receive fn fail() {
+        panic("lost");
+    }
+}
+
+actor Observer {
+    var subscription: Option<MonitorRef> = .None;
+    var notices: i64 = 0;
+
+    receive fn watch(worker: Worker) {
+        subscription = .Some(monitor(worker).expect("monitor"));
+        link(worker).expect("link");
+    }
+
+    #[on(down)]
+    fn down(note: DownNotification) {
+        notices += 1;
+    }
+
+    #[on(link)]
+    fn linked(note: CrashNotification) {
+        notices += 10;
+    }
+
+    receive fn count() -> i64 {
+        notices
+    }
+}
+
+supervisor Branch {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child worker: Worker;
+}
+
+fn main() {
+    let branch = spawn Branch;
+    let observer = spawn Observer;
+    let worker = branch.worker;
+    observer.watch(worker).expect("watch");
+    let _ = worker.fail();
+    restarted(worker);
+    testing.settle();
+    println(observer.count().expect("both notifications"));
+    stop(observer);
+    stopped(observer);
+    let _ = worker.fail();
+    stopped(branch);
+    println("spent");
+}

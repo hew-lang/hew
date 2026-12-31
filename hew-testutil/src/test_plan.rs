@@ -261,7 +261,15 @@ const RULES: &[Rule] = &[
     rule("hew-testutil/", &[Acceptance], Tests::Owner),
     rule("xtask/", &[Acceptance, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
-    rule("hew-parity-gen/", &[], Tests::Owner),
+    rule("hew-parity-gen/", &[WasmHost], Tests::Owner),
+    rule("scripts/fuzz/run-parity.py", &[WasmHost], Tests::None),
+    rule("scripts/fuzz/run-oracle.py", &[WasmHost], Tests::None),
+    rule(
+        "scripts/fuzz/acceptance_programs.py",
+        &[WasmHost],
+        Tests::None,
+    ),
+    rule("scripts/fuzz/parity-", &[WasmHost], Tests::None),
     rule(
         "hew-wasm/Cargo.toml",
         &[Playground, SandboxParity, WasmHost],
@@ -901,6 +909,10 @@ mod tests {
             "hew-wasm/build.rs",
             "hew-wasm/src/diagnostics.rs",
             "hew-browser-compiler/src/lib.rs",
+            "hew-parity-gen/programs/cleanup.hew",
+            "scripts/fuzz/run-parity.py",
+            "scripts/fuzz/acceptance_programs.py",
+            "scripts/fuzz/parity-browser-host.mjs",
         ] {
             let plan = Plan::for_paths([path]);
             let jobs = plan.to_string();

@@ -1,0 +1,13 @@
+import std.stream;
+
+gen fn words() -> string {
+    defer println("dropped");
+    yield "雪";
+    yield "unread";
+}
+
+fn main() {
+    let values = stream.from_generator(words());
+    println(values.recv().expect("word"));
+    values.close();
+}

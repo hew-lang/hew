@@ -1,0 +1,10 @@
+fn read_later(consume value: Rc<i64>) -> fn() -> i64 {
+    move || value.get()
+}
+
+fn main() {
+    let value = Rc.new(37);
+    let read = read_later(value.clone());
+    println(value.strong_count());
+    println(read());
+}

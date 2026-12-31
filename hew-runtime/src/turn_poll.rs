@@ -1507,6 +1507,11 @@ mod tests {
                 .is_none()
         );
         assert!(super::with_rare(|_| ()).is_none());
+        super::HOT.with(|hot| {
+            assert_eq!(hot.release_sink_depth.get(), 0);
+            assert_eq!(hot.release_sink_faults.get(), 0);
+            assert_eq!(hot.turn_code.get().holder, 0);
+        });
     }
 
     /// Populate every hot and rare turn-local slot according to `spec`.
@@ -1538,6 +1543,10 @@ mod tests {
         ));
         crate::actor::record_ask_error(spec.ask_error);
         super::add_activations_here(spec.activations);
+        super::set_turn_code(super::TurnCodeCall {
+            holder: spec.cleanup_scope_addr,
+            ..super::TurnCodeCall::EMPTY
+        });
 
         // Rare slot 1: dispatch_swaps.
         crate::execution_context::hew_context_reply_channel_swap_push(
@@ -1585,6 +1594,9 @@ mod tests {
         assert_eq!(super::current_root_context(), ctx);
         assert_eq!(super::current_owning_actor().actor_id(), spec.owner_id);
         assert_eq!(super::current_polling_task(), spec.polling_task);
+        super::HOT.with(|hot| {
+            assert_eq!(hot.turn_code.get().holder, spec.cleanup_scope_addr);
+        });
         assert_eq!(
             super::last_cleanup_scope(),
             Some(std::ptr::without_provenance_mut(
@@ -1644,6 +1656,7 @@ mod tests {
         hold: &std::sync::Arc<crate::actor::AdoptionHold>,
     ) {
         assert_all_turn_slots_intact(spec, ctx, hold);
+        super::set_turn_code(super::TurnCodeCall::EMPTY);
 
         assert_eq!(
             crate::actor::actor_ask_take_last_error_raw(),

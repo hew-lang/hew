@@ -71,7 +71,8 @@ mod mem;
     feature = "fault_loom",
     feature = "reactor_loom",
     feature = "periodic_loom",
-    feature = "worker_wake_loom"
+    feature = "worker_wake_loom",
+    feature = "turn_wake_loom"
 ))]
 mod models;
 #[cfg(feature = "supervisor")]
@@ -320,6 +321,14 @@ mod scheduler_wake;
 mod worker_wake;
 #[cfg(feature = "worker_wake_loom")]
 pub use worker_wake::verify as verify_worker_wake;
+
+#[cfg(feature = "turn_wake_loom")]
+mod turn_wake;
+#[cfg(feature = "turn_wake_loom")]
+#[path = "../../../hew-runtime/src/turn_wake_handshake.rs"]
+mod turn_wake_handshake;
+#[cfg(feature = "turn_wake_loom")]
+pub use turn_wake::verify as verify_turn_wake;
 
 // The wait slot's own Loom models, run against the production slot.
 #[cfg(all(test, feature = "wait_slot_loom"))]

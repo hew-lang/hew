@@ -711,6 +711,8 @@ impl Forest {
         // What the parent rules by, before the end changes the role.
         let declined = slot.is_some_and(|slot| match slot.state {
             State::Requested(request) => !slot.declared.returns.after(request),
+            // Its construction was cancelled, and nothing waits for it.
+            State::Gone => true,
             _ => false,
         });
         let temporary = self.stays_down(node);
@@ -736,9 +738,11 @@ impl Forest {
                 self.show_given_up(at, role);
             }
         }
-        // Told before the end, after which `node` can no longer be named.
-        if taker.is_some() {
-            self.commands.push(Command::Escalated { node });
+        if parent.is_some() {
+            self.commands.push(Command::Escalated {
+                node,
+                answered: taker.is_some(),
+            });
         }
         // Ending abandons what `node` still carried to the heir set above.
         self.begin_end(node, End::GaveUp);

@@ -1,0 +1,32 @@
+// `main` waits on a pipe whose only sink an idle actor holds, so the program has
+// stalled and `main` is cancelled. The message its cleanup sends starts new
+// work, which has not stalled: the handler that sleeps finishes.
+//
+// Negative control: a runtime that looks for stalled turns after it cancels
+// `main` can cancel the sleeping handler, so "saved" goes missing.
+import std.stream;
+
+actor Producer {
+    let out: Sink<i64>;
+
+    receive fn produce() {
+        let _ = out.send(7);
+    }
+}
+
+actor Journal {
+    receive fn save() {
+        println("saving");
+        sleep(20ms);
+        println("saved");
+    }
+}
+
+fn main() {
+    let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let producer = spawn Producer { out: out };
+    let journal = spawn Journal;
+    defer { mailbox(journal, on_full: .Reject).save().expect("save"); }
+    let _ = input.recv();
+    let _ = producer;
+}

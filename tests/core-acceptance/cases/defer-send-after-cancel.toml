@@ -1,0 +1,12 @@
+[[case]]
+id = "defer-send-after-cancel"
+intent = "A deferred action of a cancelled handler sends a message and runs on after it."
+source = "cases/defer-send-after-cancel.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "sent 1: true\nhold 1 expired\nsent 2: true\nheld: false\ndelegated 3: true\nyielded: true\nyielded: true\nyielded: true\ngenerator closed\ngenerator closed\ndelegated: false\nreleased: [1, 2, 3, 4, 5, 6, 7]\n"
+exit = 0

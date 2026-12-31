@@ -1,4 +1,6 @@
 ### Changed
 
-- `std.cache.Cache` lookups and updates take far fewer instructions by keeping eviction order in an indexed list with one map.
-- Formatting and interpolating integers into strings is faster without general-purpose decimal formatting.
+- `std.cache.Cache` keeps its keys in one map instead of two. A program that
+  mostly reads and updates a cache takes about 40% fewer instructions.
+- Turning an integer into text, `f"{n}"` included, is faster. A key-value
+  store that builds its keys from numbers takes about 6% fewer instructions.

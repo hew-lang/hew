@@ -4,7 +4,8 @@ intent = "Integer f-string interpolation formats every signed and unsigned width
 source = "cases/integer-formatting-bounds.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "integer formatting bounds passed\n"

@@ -546,7 +546,7 @@ mod tests {
             let mut live: Vec<(*mut strings::HewString, String)> = Vec::new();
             for step in 0..64 {
                 let context = format!("history {history} step {step}");
-                let choice = if live.is_empty() { 0 } else { random.below(7) };
+                let choice = if live.is_empty() { 0 } else { random.below(6) };
                 let index = random.below(live.len().max(1));
                 match choice {
                     0 => {
@@ -590,16 +590,6 @@ mod tests {
                             strings::string_concat(live[index].0, live[other].0)
                         });
                         live.push((value, joined));
-                    }
-                    5 => {
-                        let suffix = ["", "0", "-9223372036854775808", "18446744073709551615"]
-                            [random.below(4)];
-                        let (value, text) = &mut live[index];
-                        // SAFETY: the entry owns `value` and `suffix` is ASCII.
-                        *value = on_blocks(&mut blocks, &context, || unsafe {
-                            strings::string_append_ascii(*value, suffix.as_bytes())
-                        });
-                        text.push_str(suffix);
                     }
                     _ => {
                         let (value, _) = live.swap_remove(index);

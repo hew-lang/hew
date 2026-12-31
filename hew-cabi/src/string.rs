@@ -1139,19 +1139,6 @@ pub unsafe fn string_append_str(value: *mut HewString, text: &str) -> *mut HewSt
     unsafe { append_utf8(value, text.as_bytes(), count_utf8_scalars(text.as_bytes())) }
 }
 
-/// Append pure-ASCII bytes to an owned receiver without scanning for UTF-8
-/// continuation bytes.
-///
-/// # Safety
-/// `value` transfers one live owner or is null; `bytes` must be ASCII and must
-/// not alias `value`.
-#[must_use]
-pub unsafe fn string_append_ascii(value: *mut HewString, bytes: &[u8]) -> *mut HewString {
-    debug_assert!(bytes.is_ascii());
-    // SAFETY: every ASCII byte is one valid UTF-8 scalar.
-    unsafe { append_utf8(value, bytes, bytes.len()) }
-}
-
 /// Append one scalar to an owned receiver, copying shared storage.
 ///
 /// # Safety

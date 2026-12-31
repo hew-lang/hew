@@ -1012,39 +1012,6 @@ unsafe fn append_text_checked(
     }
 }
 
-/// Append ASCII `bytes` only after canonical capacity acquisition succeeds. A
-/// refusal writes its status and leaves the receiver owned by the caller.
-unsafe fn append_ascii_checked(
-    value: *mut HewString,
-    bytes: &[u8],
-    out_status: *mut i32,
-) -> *mut HewString {
-    cabi_guard!(out_status.is_null(), core::ptr::null_mut());
-    // SAFETY: the original receiver stays initialized until reservation commits.
-    unsafe {
-        out_status.write(0);
-        let permit = if crate::owned_value_budget::current_owner().is_some() {
-            match prepare_string_append(value, bytes) {
-                Ok(permit) => permit,
-                Err(status) => {
-                    out_status.write(status);
-                    return core::ptr::null_mut();
-                }
-            }
-        } else {
-            None
-        };
-        if crate::observe::observe_hot_tier_enabled() {
-            record_string_append_copy(value, bytes);
-        }
-        let result = hew_cabi::string::string_append_ascii(value, bytes);
-        if let Some(permit) = permit {
-            permit.commit(result as usize);
-        }
-        result
-    }
-}
-
 /// Append a decimal signed integer to an interpolation accumulator.
 /// # Safety
 /// The receiver is owned by the caller and the status is writable.
@@ -1058,7 +1025,7 @@ pub unsafe extern "C" fn hew_string_append_i64_checked(
     let mut buf = [0u8; 20];
     let bytes = fmt_decimal_i64(number, &mut buf);
     // SAFETY: the caller transfers the receiver and lends the status.
-    unsafe { append_ascii_checked(value, bytes, out_status) }
+    unsafe { append_text_checked(value, str::from_utf8_unchecked(bytes), out_status) }
 }
 
 /// Append a decimal unsigned integer to an interpolation accumulator.
@@ -1074,7 +1041,7 @@ pub unsafe extern "C" fn hew_string_append_u64_checked(
     let mut buf = [0u8; 20];
     let bytes = fmt_decimal_u64(number, &mut buf);
     // SAFETY: the caller transfers the receiver and lends the status.
-    unsafe { append_ascii_checked(value, bytes, out_status) }
+    unsafe { append_text_checked(value, str::from_utf8_unchecked(bytes), out_status) }
 }
 
 /// Append a float, rendered as `hew_float_to_string` renders it.
@@ -1102,9 +1069,9 @@ pub unsafe extern "C" fn hew_string_append_bool_checked(
     out_status: *mut i32,
 ) -> *mut HewString {
     cabi_guard!(out_status.is_null(), core::ptr::null_mut());
-    let bytes: &[u8] = if flag == 0 { b"false" } else { b"true" };
+    let text = if flag == 0 { "false" } else { "true" };
     // SAFETY: the caller transfers the receiver and lends the status.
-    unsafe { append_ascii_checked(value, bytes, out_status) }
+    unsafe { append_text_checked(value, text, out_status) }
 }
 
 /// Append a compiler literal segment without materializing it.

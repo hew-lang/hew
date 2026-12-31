@@ -18,19 +18,6 @@ gen fn spin(label: string) -> i64 {
     }
 }
 
-// Its own scope is still below the reader that a failure cancels.
-gen fn scoped(label: string) -> i64 {
-    defer println(f"{label}: closed");
-    scope {
-        let task = fork {
-            sleep(1ms);
-            5
-        };
-        yield 1;
-        yield await task;
-    };
-}
-
 fn main() {
     let panics = fails("panics");
     println(panics.next() ?? 0);
@@ -64,18 +51,5 @@ fn main() {
     } handle _ {
         println("stream: failed again");
     };
-    let cancelled = stream.from_generator(scoped("cancelled"));
-    scope {
-        println(cancelled.recv() ?? 0);
-        panic("give up");
-    } handle _ {
-        println("cancelled: gave up");
-    };
-    scope {
-        println(cancelled.recv() ?? 0);
-    } handle _ {
-        println("cancelled: failed");
-    };
-    println(cancelled.recv() ?? 0);
     println("end");
 }

@@ -4,7 +4,7 @@ intent = "A string or bytes item taken with try_recv keeps its charge under a he
 source = "cases/generator-try-recv-heap-limit.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = """

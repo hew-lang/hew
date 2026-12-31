@@ -78,6 +78,10 @@
   uses freed memory.
 - `try_recv` of a string or bytes item from a generator no longer aborts the
   process in an actor with `#[max_heap]`.
+- In the browser VM, a generator runs only while something reads it, and
+  `try_recv` returns an item that is ready at once. A generator that waited ran
+  on without a reader, `try_recv` found nothing, and a handled fault of a
+  generator could still end the program with exit status 1.
 - A crash of a replacement in its `init` is reported with the role it was made
   for, such as `supervised as App#3/worker`, and appears in the crash list that
   `hew observe` shows. The report named the supervisor as the failed actor.
@@ -328,13 +332,14 @@
   hooks, though they report `Stopped`.
 - A stop of a supervisor whose children keep crashing can wait until its
   restart budget runs out.
-- A generator stays tied to the cancellation of whoever read it first. If the
-  first read is inside `scope within 10ms { ... }` and that time later runs
-  out, the next read outside the scope fails with a Deadline fault: in an
-  actor it crashes the handler, in `main` it ends the program. Read the
-  generator once outside the scope before using it inside. When an actor
-  keeps a generator between messages and the generator computes without
-  yielding, `terminate` can't end it, so the program never ends.
+- A generator that yields inside a `scope` of its own, or that forks, stays tied
+  to the cancellation of whoever read it first. If the first read is inside
+  `scope within 10ms { ... }` and that time later runs out, the next read
+  outside the scope fails. Read such a generator once outside the scope before
+  using it inside.
+- `try_recv` on a generator that is still computing can return no item when
+  other work is waiting, and a time limit around that call may not stop the
+  generator. Use `recv` to wait for the item.
 - A bounded actor (`#[max_heap]`) attached to a TLS or WebSocket connection
   with `attach` traps with `HeapExceeded` if the peer sends faster than its
   handler drains the messages. For a peer you do not trust, read with

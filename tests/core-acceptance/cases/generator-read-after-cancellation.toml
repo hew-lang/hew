@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-read-after-cancellation"
+intent = "A read that meets the cancellation of its generator's own task reports it, and later reads find a finished generator."
+source = "cases/generator-read-after-cancellation.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "1\ncancelled: gave up\ncancelled: closed\ncancelled: failed\n0\nend\n"
+exit = 0

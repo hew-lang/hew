@@ -4,7 +4,7 @@ intent = "A generator that has awaited a task can move to an actor and be read t
 source = "cases/generator-moved-after-await.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = """

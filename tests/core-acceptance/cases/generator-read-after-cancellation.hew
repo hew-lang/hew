@@ -1,0 +1,34 @@
+// A generator forks a task in its own scope during a read whose reader then
+// fails. That cancels the task, so the next read reports the cancellation and
+// later reads find no item. Later reads must not find a broken generator.
+import std.stream;
+
+// Its own scope is still below the reader that a failure cancels.
+gen fn scoped(label: string) -> i64 {
+    defer println(f"{label}: closed");
+    scope {
+        let task = fork {
+            sleep(1ms);
+            5
+        };
+        yield 1;
+        yield await task;
+    };
+}
+
+fn main() {
+    let cancelled = stream.from_generator(scoped("cancelled"));
+    scope {
+        println(cancelled.recv() ?? 0);
+        panic("give up");
+    } handle _ {
+        println("cancelled: gave up");
+    };
+    scope {
+        println(cancelled.recv() ?? 0);
+    } handle _ {
+        println("cancelled: failed");
+    };
+    println(cancelled.recv() ?? 0);
+    println("end");
+}

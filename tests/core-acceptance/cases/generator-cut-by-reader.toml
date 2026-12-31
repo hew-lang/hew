@@ -4,7 +4,7 @@ intent = "A deadline of the reader's scope is not reported by later reads, and o
 source = "cases/generator-cut-by-reader.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = """

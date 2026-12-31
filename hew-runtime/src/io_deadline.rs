@@ -9,9 +9,7 @@ impl RequestDeadline {
         let state = crate::turn_poll::published_invocation();
         if !state.is_null() {
             // SAFETY: generated code publishes the live invocation for this segment.
-            return Self::from_raw(unsafe {
-                crate::coro_state::hew_coro_state_request_deadline(state)
-            });
+            return crate::coro_state::body_deadline(unsafe { &*state });
         }
         // SAFETY: the installed context retains its lexical token while it runs.
         unsafe { crate::execution_context::current_context().as_ref() }.map_or_else(

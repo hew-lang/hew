@@ -890,7 +890,7 @@ pub unsafe extern "C" fn hew_actor_publish_native(
     let mut registration = native.construction.lock();
     // SAFETY: construction retains its context and the actor retains its mailbox.
     let cancelled = unsafe {
-        crate::coro_state::hew_coro_state_is_cancelled(construction) != 0
+        crate::coro_state::cancel_requested(construction)
             || mailbox::mailbox_is_closed(actor.mailbox.cast())
     };
     if cancelled {

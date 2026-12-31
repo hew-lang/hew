@@ -386,7 +386,7 @@ pub(crate) fn crash_cuts_wait(actor: &crate::actor::HewActor) -> bool {
         .load(std::sync::atomic::Ordering::Acquire);
     cleanup::handler_owns_turn(actor)
         // SAFETY: the running activation keeps its invocation state live.
-        && unsafe { crate::coro_state::hew_coro_state_is_cancelled(turn.cast()) } == 0
+        && !unsafe { crate::coro_state::cancel_requested(turn.cast()) }
 }
 
 /// Observe a latched terminal request while the current strict turn computes.

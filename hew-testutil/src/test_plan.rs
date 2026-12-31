@@ -228,6 +228,7 @@ const RULES: &[Rule] = &[
             "symbolize_e2e|compile_links_runtime",
         ),
     ),
+    rule("hew-pkg/fuzz/", &[], Tests::None),
     rule(
         "hew-pkg/",
         &[Acceptance],

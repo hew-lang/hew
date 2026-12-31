@@ -3068,7 +3068,11 @@ impl PointRenderer for Point {
 
 - `Send` - Type can safely cross actor boundaries (§3.3).
 
-- `Sync` - Type is safe to share across concurrent actors without synchronisation. Derived structurally from field types; the compiler determines this automatically. A type is `Sync` if all its fields are `Sync`. Value types are always `Sync`; mutable containers (`Vec<T>`, `HashMap<K,V>`) are not.
+- `Sync` - Type is safe to share across concurrent actors without synchronisation.
+  The compiler derives it from the type's parts: a record, enum, tuple or
+  collection is `Sync` if its fields and elements are. Copy-on-write keeps the
+  values of a `Vec<T>` or `HashMap<K, V>` independent, so they follow their
+  elements. `Rc<T>`, `Weak<T>` and raw pointers are never `Sync`.
 
 - `Copy` - Type is copied on assignment rather than moved.
   - Only value types (integers, floats, bool, char)

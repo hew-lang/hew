@@ -546,7 +546,7 @@ mod tests {
             let mut live: Vec<(*mut strings::HewString, String)> = Vec::new();
             for step in 0..64 {
                 let context = format!("history {history} step {step}");
-                let choice = if live.is_empty() { 0 } else { random.below(6) };
+                let choice = if live.is_empty() { 0 } else { random.below(7) };
                 let index = random.below(live.len().max(1));
                 match choice {
                     0 => {
@@ -575,6 +575,22 @@ mod tests {
                         text.push(scalar);
                     }
                     3 => {
+                        let scalar = ['x', 'é', '中', '🌊'][random.below(4)];
+                        let mut encoded = [0u8; 4];
+                        let bytes = scalar.encode_utf8(&mut encoded).as_bytes();
+                        let (value, text) = &mut live[index];
+                        // SAFETY: the entry owns `value`; in-place push mutates
+                        // without changing layout, fallback allocates/reallocs.
+                        *value = on_blocks(&mut blocks, &context, || unsafe {
+                            if strings::string_try_push_bytes_in_place(*value, bytes) {
+                                *value
+                            } else {
+                                strings::string_push_bytes(*value, bytes)
+                            }
+                        });
+                        text.push(scalar);
+                    }
+                    4 => {
                         let (value, text) = live[index].clone();
                         // SAFETY: `value` is live; the new entry owns the retain.
                         let shared = on_blocks(&mut blocks, &context, || unsafe {
@@ -582,7 +598,7 @@ mod tests {
                         });
                         live.push((shared, text));
                     }
-                    4 => {
+                    5 => {
                         let other = random.below(live.len());
                         let joined = format!("{}{}", live[index].1, live[other].1);
                         // SAFETY: both operands are live and only read.

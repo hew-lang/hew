@@ -19856,6 +19856,29 @@
       "ownership": {
         "discharge_depth": "none",
         "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_string_cursor_step_back( *const HewString, i64, ) -> HewStringCursorStep",
+        "wasm32-wasip1": "fn hew_string_cursor_step_back( *const HewString, i64, ) -> HewStringCursorStep"
+      },
+      "symbol": "hew_string_cursor_step_back"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
           "consume"
         ],
         "release_symbol": "",

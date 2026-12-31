@@ -2458,7 +2458,8 @@ impl Checker {
                         matches.push((owner, sig, impl_arguments));
                     }
                 }
-                crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => {
+                crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_)
+                | crate::check::dispatch_table::MethodSelection::Hidden(_) => {
                     unreachable!("qualified trait selection")
                 }
                 crate::check::dispatch_table::MethodSelection::Ambiguous(candidates) => {

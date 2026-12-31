@@ -171,6 +171,8 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         bytes::hew_bytes_drop_managed,
         string::hew_string_append_checked,
         string::hew_string_push_checked,
+        string::hew_string_cursor_step,
+        string::hew_string_cursor_step_back,
         string::hew_string_append_i64_checked,
         string::hew_string_append_u64_checked,
         string::hew_string_append_f64_checked,

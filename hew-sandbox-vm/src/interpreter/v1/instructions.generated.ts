@@ -965,6 +965,7 @@ export type RuntimeCallFamily =
   | "StringFind"
   | "StringIndex"
   | "StringCursorStep"
+  | "StringCursorStepBack"
   | "StringLen"
   | "StringRepeat"
   | "StringPadLeft"

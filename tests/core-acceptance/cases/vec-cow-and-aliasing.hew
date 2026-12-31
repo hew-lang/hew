@@ -1,0 +1,115 @@
+type Holder {
+    xs: Vec<i64>;
+}
+
+fn test_shared_before_loop() {
+    var a: Vec<i64> = [1, 2, 3, 4];
+    let b = a;
+    for i in 0..4 {
+        a[i] = a[i] + 10;
+    }
+    assert(b[0] == 1 && b[1] == 2 && b[2] == 3 && b[3] == 4);
+    assert(a[0] == 11 && a[1] == 12 && a[2] == 13 && a[3] == 14);
+
+    // Conditional write on a shared Vec: only detaches when the branch runs.
+    var c: Vec<i64> = [5, 6, 7, 8];
+    let d = c;
+    for i in 0..4 {
+        if i == 2 {
+            c[i] = 70;
+        }
+    }
+    assert(d[0] == 5 && d[1] == 6 && d[2] == 7 && d[3] == 8);
+    assert(c[0] == 5 && c[1] == 6 && c[2] == 70 && c[3] == 8);
+
+    // Shared plain Vec::push must also detach instead of mutating alias.
+    var p: Vec<i64> = Vec.new();
+    p.push(1);
+    p.push(2);
+    let q = p;
+    p.push(3);
+    assert(q.len() == 2 && q[0] == 1 && q[1] == 2);
+    assert(p.len() == 3 && p[2] == 3);
+}
+
+fn test_shared_inside_loop() {
+    var a: Vec<i64> = [1, 2, 3, 4];
+    var snap: Vec<i64> = Vec.new();
+    for i in 0..4 {
+        if i == 2 {
+            snap = a;
+        }
+        a[i] = (i + 1) * 100;
+    }
+    // snap was captured after iterations 0 and 1, before iteration 2 wrote a[2].
+    assert(snap.len() == 4);
+    assert(snap[0] == 100 && snap[1] == 200 && snap[2] == 3 && snap[3] == 4);
+    assert(a[0] == 100 && a[1] == 200 && a[2] == 300 && a[3] == 400);
+}
+
+fn test_shared_through_record_field() {
+    var a: Vec<i64> = [10, 20, 30, 40];
+    var h = Holder { xs: a };
+    for i in 0..4 {
+        a[i] = a[i] + 1;
+    }
+    assert(h.xs[0] == 10 && h.xs[1] == 20 && h.xs[2] == 30 && h.xs[3] == 40);
+    assert(a[0] == 11 && a[1] == 21 && a[2] == 31 && a[3] == 41);
+
+    // Now share again and mutate through the record field instead.
+    let copy = h.xs;
+    for i in 0..4 {
+        h.xs[i] = h.xs[i] + 5;
+    }
+    assert(copy[0] == 10 && copy[1] == 20 && copy[2] == 30 && copy[3] == 40);
+    assert(h.xs[0] == 15 && h.xs[1] == 25 && h.xs[2] == 35 && h.xs[3] == 45);
+}
+
+fn test_exact_bounds_fault() {
+    var v: Vec<i64> = [0, 0, 0];
+    let faulted = scope {
+        for i in 0..5 {
+            v[i] = i + 1;
+        }
+        false
+    } handle failure {
+        match failure {
+            .Fault { .. } => true,
+            _ => false,
+        }
+    };
+    assert(faulted);
+    assert(v[0] == 1 && v[1] == 2 && v[2] == 3);
+}
+
+fn test_tight_loop_cancellation() {
+    var v: Vec<i64> = [0, 0, 0, 0];
+    let cancelled = scope within 10ms {
+        var i: i64 = 0;
+        var done = false;
+        while !done {
+            let idx = i % 4;
+            v[idx] = v[idx] + 1;
+            i += 1;
+            if i == -1 {
+                done = true;
+            }
+        }
+        false
+    } handle failure {
+        match failure {
+            .Deadline { .. } => true,
+            _ => false,
+        }
+    };
+    assert(cancelled);
+}
+
+fn main() {
+    test_shared_before_loop();
+    test_shared_inside_loop();
+    test_shared_through_record_field();
+    test_exact_bounds_fault();
+    test_tight_loop_cancellation();
+    println("vec cow and aliasing passed");
+}

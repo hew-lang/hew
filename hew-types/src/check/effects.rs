@@ -367,6 +367,17 @@ pub(super) struct EffectGraph {
 }
 
 impl EffectGraph {
+    /// The declarations whose bodies must not wait, as a trait object's slot
+    /// or by contract.
+    pub(super) fn obliged_declarations(&self) -> impl Iterator<Item = crate::DefId> + '_ {
+        self.obligations
+            .iter()
+            .filter_map(|obligation| match obligation.body {
+                EffectBody::Declaration(id) => Some(id),
+                _ => None,
+            })
+    }
+
     pub(super) fn resolve_library_types(&mut self, close: impl Fn(&mut Ty)) {
         for calls in self.erased_methods.values_mut() {
             for (_, args) in calls {

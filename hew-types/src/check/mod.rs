@@ -3191,7 +3191,7 @@ impl Checker {
             let _phase = crate::timing::Phase::start("imported bodies");
             self.check_dependency_bodies(program);
             if self.checked_library.is_empty() {
-                self.check_embedded_builtin_impl_bodies(program);
+                self.check_embedded_builtins(program);
             }
         }
         if !library {
@@ -3256,10 +3256,15 @@ impl Checker {
     /// Check embedded executable bodies only when the ordinary module walk
     /// did not own them. Declaration registration and body facts share the
     /// selected source and its original item ordinals.
-    fn check_embedded_builtin_impl_bodies(&mut self, program: &Program) {
-        if !self.owns_embedded_builtin_bodies(program) {
-            return;
+    fn check_embedded_builtins(&mut self, program: &Program) {
+        if self.owns_embedded_builtin_bodies(program) {
+            self.check_embedded_builtin_bodies(None);
         }
+    }
+
+    /// Without `requests`, check what every program needs and leave the other
+    /// bodies to the uses that request them.
+    fn check_embedded_builtin_bodies(&mut self, requests: Option<&body_demand::Requests>) {
         let builtin_items = self.builtin_items();
         let saved_module = self.current_module.replace("std.builtins".to_string());
         let embedded_index = self.allocate_embedded_file_index("std.builtins");
@@ -3267,15 +3272,41 @@ impl Checker {
         let saved_ordinal = self.current_item_ordinal;
         let saved_source = self.current_item_source.take();
         let saved_stdlib = std::mem::replace(&mut self.is_stdlib_source, true);
+        // A program that declares the library's names again is refused, and its
+        // uses may name either copy, so check every body for it.
+        if requests.is_none() && self.errors.is_empty() {
+            if let Some(owner) = self.current_declaration_module() {
+                let module = hew_parser::module::ModulePath::new(["std", "builtins"]);
+                self.defer_bodies(&module, owner, &builtin_items, true);
+                // Compiler-owned endpoints have documentation stubs.
+                let mut deferred = std::mem::take(&mut self.defs.std_bodies);
+                deferred.retain(|id, _| {
+                    self.defs.module(*id) != Some(owner)
+                        || self
+                            .fn_sigs
+                            .get(id)
+                            .is_some_and(|signature| signature.impl_method.is_some())
+                        || matches!(self.source_call_target(*id), CallTarget::User(_))
+                });
+                self.defs.std_bodies = deferred;
+            }
+        }
         for (ordinal, (item, span)) in builtin_items.iter().enumerate() {
+            let requested = match requests {
+                Some(requests) => match requests.get(&ordinal) {
+                    Some(ids) => Some(ids),
+                    None => continue,
+                },
+                None => None,
+            };
             self.current_item_ordinal = ordinal;
             if let Item::Function(function) = item {
-                // Compiler-owned endpoints have documentation stubs. Ordinary
-                // source helpers retain the same checked body facts as imports.
+                // Source helpers retain the same checked body facts as imports.
                 if self
                     .named_item_declaration(function.name)
                     .is_some_and(|declaration| {
-                        matches!(self.source_call_target(declaration), CallTarget::User(_))
+                        (requested.is_some() || self.defs.std_body(declaration).is_none())
+                            && matches!(self.source_call_target(declaration), CallTarget::User(_))
                     })
                 {
                     self.check_function(function);
@@ -3292,7 +3323,7 @@ impl Checker {
                 });
                 if !implementation.methods.is_empty() {
                     self.current_item_ordinal = ordinal;
-                    self.check_impl(&implementation, span, None);
+                    self.check_impl(&implementation, span, requested);
                 }
             }
         }
@@ -3751,6 +3782,11 @@ impl Checker {
 
         self.prepare_associated_schema_parameters();
         self.finish_literal_conversions();
+        // A conversion settled here can put a library method in a trait object.
+        while self.check_requested_bodies(program) {
+            self.settle_literal_constraints();
+            self.finish_literal_conversions();
+        }
         self.finish_variadic_arguments();
         self.finish_deferred_constants();
         self.finish_mailbox_bounds();

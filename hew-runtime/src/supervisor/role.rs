@@ -461,8 +461,7 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
 
 /// Return 0 while the selected role is returning, or 1 once its ruling is
 /// `Live` or `Gone`. A nested supervisor counts as returning until every crash
-/// and restart below it is settled. A role also counts as returning while
-/// failures that a supervisor above it cannot restart wait for its ruling.
+/// and restart below it is settled.
 ///
 /// A turn of an actor that a group restart is stopping cannot wait for a
 /// role the same group restart takes: that role returns only after the stop
@@ -485,7 +484,6 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
         // The crash's report wakes this wait.
         Ruling::Live if occupant_is_crashing(&view) => return 0,
         Ruling::Live if waits_for_group(&view) => return 0,
-        Ruling::Live if is_failing_above(&view) => return 0,
         Ruling::Live if is_settling(&view) => {}
         Ruling::Returning(_) => {}
         Ruling::Live | Ruling::Gone(_) => return 1,
@@ -503,23 +501,6 @@ fn waits_for_group(view: &RoleView) -> bool {
     view.book
         .tree
         .read(|forest| forest.waits_for_group(&view.address))
-}
-
-/// Whether a supervisor above the role `view` shows is about to give up.
-fn is_failing_above(view: &RoleView) -> bool {
-    // The caller runs in an actor, or in the `init` of one being constructed.
-    let constructed = actor::AdoptionHold::role_under_construction()
-        .filter(|berth| Arc::ptr_eq(berth.tree(), &view.book.tree))
-        .map(|berth| (berth.node(), berth.role));
-    let running = || {
-        let owner = crate::lifetime::live_actors::pin_incarnation(crate::fault::owning_actor())?;
-        let seat = owner.actor().native_completion()?.seat.get()?;
-        Arc::ptr_eq(seat.tree(), &view.book.tree).then(|| (seat.node(), seat.role))
-    };
-    let waiter = constructed.or_else(running);
-    view.book
-        .tree
-        .read(|forest| forest.is_failing_above(&view.address, waiter))
 }
 
 /// Whether the supervisor in the role `view` shows has a crash or a restart

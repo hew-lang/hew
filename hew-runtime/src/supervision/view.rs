@@ -1,8 +1,6 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
-use super::{
-    ArmingId, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, Request, Returns, RoleIx, State,
-};
+use super::{ArmingId, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ruling {
@@ -216,98 +214,6 @@ impl Forest {
                         })
                 })
         })
-    }
-
-    /// Whether failures that have already happened will make a supervisor
-    /// above `role` give up, which takes `role` with it: more of them wait for
-    /// a ruling than its budget can restart. The role `waiter` and those above
-    /// it do not count: they end only after what runs in them.
-    pub(crate) fn is_failing_above(
-        &self,
-        (node, path): &(NodeId, Vec<RoleIx>),
-        waiter: Option<(NodeId, RoleIx)>,
-    ) -> bool {
-        let Some((_, above)) = path.split_last() else {
-            return false;
-        };
-        let Some(owner) = self.supervisor_at(&(*node, above.to_vec())) else {
-            return false;
-        };
-        let within: Vec<_> = waiter
-            .into_iter()
-            .flat_map(|waiter| self.path(waiter))
-            .collect();
-        self.upward(owner).any(|at| self.will_give_up(at, &within))
-    }
-
-    /// Whether the failures `node` has yet to rule on outnumber the restarts
-    /// it has left, leaving out the roles `within`.
-    fn will_give_up(&self, node: NodeId, within: &[(NodeId, RoleIx)]) -> bool {
-        let Some(state) = self.nodes.get(&node).filter(|state| state.end.is_none()) else {
-            return false;
-        };
-        let builds = |role: &RoleIx| {
-            self.recoveries.values().any(|recovery| {
-                recovery.node == node && recovery.phase == Phase::Building { role: *role }
-            })
-        };
-        if within
-            .iter()
-            .any(|(at, role)| *at == node && (state.starting || builds(role)))
-        {
-            // It rules on nothing until this construction is over.
-            return false;
-        }
-        let refused = self.recoveries.values().any(|recovery| {
-            recovery.node == node && recovery.phase == Phase::Waiting { granted: false }
-        });
-        if refused {
-            return true;
-        }
-        // Also a replacement still being built, which rules once it is up.
-        let nested_gives_up = |role: RoleIx| {
-            self.below(node, role)
-                .any(|child| self.will_give_up(child, within))
-        };
-        let nested_stops =
-            |role: RoleIx| self.below(node, role).any(|child| self.nodes[&child].held);
-        let failures: Vec<_> = state
-            .roles
-            .iter()
-            .filter(|(role, _)| !within.contains(&(node, **role)))
-            .flat_map(|(role, slot)| {
-                let returns = slot.declared.returns;
-                // A role that a stop brings back returns without its delay.
-                let at_once = |request| {
-                    returns.after(request) && (returns.stopped || slot.declared.backoff.is_none())
-                };
-                let fails = match slot.state {
-                    State::Crashing => returns.crashed && slot.declared.backoff.is_none(),
-                    State::Requested(request) => at_once(request),
-                    State::Up | State::Vacant => {
-                        returns != Returns::NEVER
-                            && slot.declared.backoff.is_none()
-                            && nested_gives_up(*role)
-                    }
-                    _ => false,
-                };
-                let now = fails && self.taker(node, *role).is_none();
-                // A request it holds ends the replacement as well, and so does
-                // a stop that a supervisor in it holds.
-                let next = slot.held.is_some_and(|held| at_once(held.rules))
-                    || nested_stops(*role) && at_once(Request::Stop);
-                [now.then_some(slot.failed_at), next.then_some(None)]
-            })
-            .flatten()
-            .collect();
-        // A supervisor below that is about to give up fails after every restart
-        // so far.
-        let latest = state.restarts.iter().copied().max().unwrap_or(0);
-        let spent = failures
-            .iter()
-            .map(|at| self.spent(node, at.unwrap_or(latest)))
-            .max();
-        spent.is_some_and(|spent| spent + failures.len() as u64 > state.intensity)
     }
 
     /// The supervisor that holds the role `path` reaches from `node`.

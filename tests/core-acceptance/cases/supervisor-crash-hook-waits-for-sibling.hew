@@ -1,0 +1,73 @@
+// A crash hook calls an actor that waits for a sibling of the crashed child
+// with `restarted`. The sibling runs until the hook has answered, so the wait
+// returns and the hook goes on, although the crash is one more than the
+// supervisor's budget allows.
+import std.failure.{CrashAction, CrashInfo};
+
+actor Waits {
+    receive fn back(child: Child) {
+        restarted(child);
+        println("sibling is live");
+    }
+}
+
+actor Asks {
+    let waits: Waits;
+
+    receive fn back(child: Child) {
+        waits.back(child).expect("waits");
+    }
+}
+
+actor Child {
+    var asks: Option<Asks> = .None;
+    var sibling: Option<Child> = .None;
+
+    receive fn meet(other: Child, through: Asks) {
+        sibling = .Some(other);
+        asks = .Some(through);
+    }
+
+    receive fn fail() {
+        panic("boom");
+    }
+
+    receive fn ping() {}
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        if let .Some(through) = asks {
+            if let .Some(other) = sibling {
+                through.back(other).expect("asks");
+            }
+        }
+        .Restart
+    }
+}
+
+supervisor Group {
+    intensity: 0 within 60s;
+    child first: Child;
+    child second: Child;
+}
+
+supervisor App {
+    intensity: 3 within 60s;
+    child group: Group;
+}
+
+fn main() {
+    let app = spawn App;
+    let waits = spawn Waits;
+    let asks = spawn Asks { waits: waits };
+    app.group.first.meet(app.group.second, asks).expect("meet");
+    let _ = app.group.first.fail();
+    restarted(app.group.first);
+    app.group.first.ping().expect("first");
+    app.group.second.ping().expect("second");
+    println("both are back");
+    stop(app);
+    println(f"{stopped(app):?}");
+    stop(asks);
+    stop(waits);
+}

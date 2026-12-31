@@ -2509,7 +2509,8 @@ mod tests {
         //    trusting a local test certificate.
         let (ca_pem, server_config) = crate::tls::tests::ca_and_server();
         let tls_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let tls_port = tls_listener.local_addr().unwrap().port();
+        let tls_addr = tls_listener.local_addr().unwrap();
+        let tls_port = tls_addr.port();
         let tls_server = thread::spawn(move || {
             let (mut tcp, _) = tls_listener.accept().unwrap();
             let mut tls = rustls::ServerConnection::new(server_config).unwrap();
@@ -2526,16 +2527,20 @@ mod tests {
                 b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/downgraded\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
             let _ = stream.flush();
+            tls.send_close_notify();
+            let _ = tls.complete_io(&mut tcp);
         });
         let client = reqwest::Client::builder()
-            .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap())
+            .no_proxy()
+            .resolve("localhost", tls_addr)
+            .tls_certs_only([reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap()])
             .redirect(redirect_policy())
             .build()
             .unwrap();
         let err = rt
             .block_on(client.get(format!("https://localhost:{tls_port}/")).send())
             .expect_err("https -> http downgrade must be rejected");
-        assert!(err.is_redirect(), "{err}");
+        assert!(err.is_redirect(), "expected redirect error, got: {err:?}");
         tls_server.join().unwrap();
     }
 }

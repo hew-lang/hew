@@ -122,6 +122,7 @@ pub fn field<T: Display>(key: string, value: T) -> string {
     };
     sanitize_key(key) + "=" + encoded
 }
+
 fn compose(msg: string, fields: Vec<string>) -> string {
     if fields.is_empty() { msg } else { msg + " " + fields.join(" ") }
 }

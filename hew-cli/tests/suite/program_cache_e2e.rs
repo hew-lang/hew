@@ -8,7 +8,7 @@ use crate::support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use support::{describe_output, hew_binary, repo_root, require_codegen, run_bounded_command};
+use support::{describe_output, hew_binary, require_codegen, run_bounded_command};
 
 struct Project {
     dir: tempfile::TempDir,
@@ -321,7 +321,10 @@ fn a_changed_toolchain_is_compiled() {
         .expect("shared runtime beside the compiler");
     std::fs::create_dir_all(project.path("toolchain/bin")).unwrap();
     std::fs::create_dir_all(project.path("toolchain/lib")).unwrap();
-    copy_folder(&repo_root().join("std"), &project.path("toolchain/std"));
+    copy_folder(
+        &support::repo_root().join("std"),
+        &project.path("toolchain/std"),
+    );
     project.compiler = project.path("toolchain/bin/hew");
     std::fs::copy(built, &project.compiler).unwrap();
     let copied_runtime = project

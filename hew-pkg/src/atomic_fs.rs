@@ -227,7 +227,7 @@ where
     before_rename(&temp_path)?;
 
     #[cfg(windows)]
-    replace_file(&temp_path, path, mode & 0o077 == 0)?;
+    replace_file(&temp_path, path, mode.trailing_zeros() >= 6)?;
     #[cfg(not(windows))]
     replace_file(&temp_path, path)?;
     after_replace()?;
@@ -279,7 +279,7 @@ impl Drop for RenamedGeneration {
 
 fn create_temp_file(path: &Path, mode: u32) -> io::Result<File> {
     #[cfg(windows)]
-    if mode & 0o077 == 0 {
+    if mode.trailing_zeros() >= 6 {
         return windows_security::create_restricted_temp_file(path);
     }
 

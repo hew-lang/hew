@@ -94,6 +94,8 @@ enum Tests {
     OwnerExcept(&'static [Group]),
     /// A nextest filterset.
     Filter(&'static str),
+    /// A filterset, and a pattern for the files of `hew-cli/tests/suite/`.
+    FilterAndSuite(&'static str, &'static str),
 }
 
 use Lane::{
@@ -202,9 +204,10 @@ const RULES: &[Rule] = &[
     rule(
         "hew-analysis/",
         &[Playground],
-        Tests::Filter(
+        Tests::FilterAndSuite(
             "package(hew-analysis) | package(hew-lsp) \
-             | package(hew-cli) & (kind(lib) | binary(lsp_protocol) | binary(~diagnostic))",
+             | package(hew-cli) & (kind(lib) | binary(lsp_protocol))",
+            "\\w*diagnostic\\w*",
         ),
     ),
     rule(
@@ -215,12 +218,16 @@ const RULES: &[Rule] = &[
     rule(
         "hew-live/",
         &[],
-        Tests::Filter("rdeps(hew-live) - package(hew-cli) | package(hew-cli) & binary(eval_prompt)"),
+        Tests::Filter(
+            "rdeps(hew-live) - package(hew-cli) | package(hew-cli) & binary(eval_prompt)",
+        ),
     ),
     rule(
         "hew-observe-protocol/",
         &[RuntimeChecks],
-        Tests::Filter("rdeps(hew-observe-protocol) - package(hew-cli) | package(hew-cli) & kind(lib)"),
+        Tests::Filter(
+            "rdeps(hew-observe-protocol) - package(hew-cli) | package(hew-cli) & kind(lib)",
+        ),
     ),
     rule(
         "hew-observe/",
@@ -230,15 +237,18 @@ const RULES: &[Rule] = &[
     rule(
         "hew-symbolize/",
         &[],
-        Tests::Filter("package(hew-symbolize) | package(hew-cli) & (kind(lib) | binary(symbolize_e2e) | binary(compile_links_runtime))"),
+        Tests::FilterAndSuite(
+            "package(hew-symbolize) | package(hew-cli) & kind(lib)",
+            "symbolize_e2e|compile_links_runtime",
+        ),
     ),
     rule(
         "hew-pkg/",
         &[Acceptance],
-        Tests::Filter(
-            "package(hew-pkg) | package(hew-lsp) | package(hew-cli) \
-             & (kind(lib) | binary(~pkg) | binary(~package) | binary(~manifest) \
-             | binary(~wire) | binary(test_runner_e2e) | binary(lsp_protocol))",
+        Tests::FilterAndSuite(
+            "package(hew-pkg) | package(hew-lsp) \
+             | package(hew-cli) & (kind(lib) | binary(lsp_protocol))",
+            "\\w*pkg\\w*|\\w*package\\w*|\\w*manifest\\w*|\\w*wire\\w*|test_runner_e2e",
         ),
     ),
     // Every crate's tests link the rest of this one, but not the planner.
@@ -249,11 +259,31 @@ const RULES: &[Rule] = &[
     rule("xtask/", &[Acceptance, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
     rule("hew-parity-gen/", &[], Tests::Owner),
-    rule("hew-wasm/Cargo.toml", &[Playground, SandboxParity, WasmHost], Tests::None),
-    rule("hew-wasm/src/lib.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
-    rule("hew-wasm/src/inputs.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
-    rule("hew-wasm/src/diagnostics.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
-    rule("hew-wasm/build.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
+    rule(
+        "hew-wasm/Cargo.toml",
+        &[Playground, SandboxParity, WasmHost],
+        Tests::None,
+    ),
+    rule(
+        "hew-wasm/src/lib.rs",
+        &[Playground, SandboxParity, WasmHost],
+        Tests::None,
+    ),
+    rule(
+        "hew-wasm/src/inputs.rs",
+        &[Playground, SandboxParity, WasmHost],
+        Tests::None,
+    ),
+    rule(
+        "hew-wasm/src/diagnostics.rs",
+        &[Playground, SandboxParity, WasmHost],
+        Tests::None,
+    ),
+    rule(
+        "hew-wasm/build.rs",
+        &[Playground, SandboxParity, WasmHost],
+        Tests::None,
+    ),
     rule("hew-wasm/tests/", &[Playground], Tests::None),
     rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
     // Recordings that a compiler change regenerates.
@@ -264,7 +294,7 @@ const RULES: &[Rule] = &[
     rule(
         "tests/hew/",
         &[Suites, Corpus],
-        Tests::Filter("binary(test_runner_e2e) | binary(ladder_class_facts)"),
+        Tests::FilterAndSuite("binary(ladder_class_facts)", "test_runner_e2e"),
     ),
     rule(
         "tests/core-acceptance/",
@@ -272,7 +302,11 @@ const RULES: &[Rule] = &[
         // Most changes here add a case. The compiler stages below reuse a few.
         Tests::Filter("package(hew-hir) | package(hew-sir) | package(hew-mir) | package(xtask)"),
     ),
-    rule("tests/host/", &[Acceptance], Tests::Filter("rdeps(hew-cli)")),
+    rule(
+        "tests/host/",
+        &[Acceptance],
+        Tests::Filter("rdeps(hew-cli)"),
+    ),
     rule("tests/extern-bytes/", &[Acceptance], Tests::None),
     rule("tests/package-install/", &[Acceptance], Tests::None),
     rule("tests/pkg-import/", &[Acceptance, Corpus], COMPILER_TESTS),
@@ -289,7 +323,7 @@ const RULES: &[Rule] = &[
     rule(
         "docs/diagnostics/",
         &[Docs],
-        Tests::Filter("package(hew-cli) & binary(error_pages_e2e) | package(xtask)"),
+        Tests::FilterAndSuite("package(xtask)", "error_pages_e2e"),
     ),
     rule("docs/", &[Docs], Tests::None),
     // `Clippy & format` and `Build tooling and checker tests` always run and
@@ -334,25 +368,27 @@ const RULES: &[Rule] = &[
     rule(
         "wasm-capability-manifest.toml",
         &[],
-        Tests::Filter(
-            "package(hew-capability-gen) | package(hew-types) \
-             | package(hew-cli) & binary(artifact_platform_neutrality_selftest)",
+        Tests::FilterAndSuite(
+            "package(hew-capability-gen) | package(hew-types)",
+            "artifact_platform_neutrality_selftest",
         ),
     ),
     rule(
         "scripts/debug/",
         &[],
-        Tests::Filter(
+        Tests::FilterAndSuite(
             "package(hew-codegen-rs) | package(hew-cli) \
              & (kind(lib) | binary(dwarf_debugger_locals_e2e) | binary(debugger_stepping_e2e) \
-             | binary(debugger_helper_e2e) \
-             | binary(lldb_paths_e2e))",
+             | binary(debugger_helper_e2e))",
+            "lldb_paths_e2e",
         ),
     ),
     rule(
         "protocol/",
         &[RuntimeChecks],
-        Tests::Filter("rdeps(hew-observe-protocol) - package(hew-cli) | package(hew-cli) & kind(lib)"),
+        Tests::Filter(
+            "rdeps(hew-observe-protocol) - package(hew-cli) | package(hew-cli) & kind(lib)",
+        ),
     ),
     // Every job calls Make. The short ones show that its targets still work.
     rule(
@@ -376,7 +412,11 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/freebsd", &[], Tests::None),
     rule(".github/workflows/native-suites.yml", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
-    rule(".github/workflows/observe-desktop-mac.yml", &[], Tests::None),
+    rule(
+        ".github/workflows/observe-desktop-mac.yml",
+        &[],
+        Tests::None,
+    ),
     rule(".github/workflows/release", &[], Tests::None),
 ];
 
@@ -536,6 +576,13 @@ impl Plan {
             }
             Tests::Filter(filter) => {
                 self.filters.insert(filter.to_owned().into());
+            }
+            Tests::FilterAndSuite(filter, modules) => {
+                self.filters.insert(filter.to_owned().into());
+                self.filters.insert(Selection {
+                    programs: "binary_id(hew-cli::suite)".to_owned(),
+                    tests: format!(" & test(/^({modules})::/)"),
+                });
             }
         }
     }
@@ -1011,6 +1058,43 @@ mod tests {
                 "an earlier rule hides {}",
                 rule.prefix
             );
+        }
+    }
+
+    /// Nextest refuses a filterset that names a program it cannot find.
+    #[test]
+    fn every_named_test_program_exists() {
+        let groups = [TOOLS, SERVICES, COMPILER_STAGES];
+        let filters = groups.iter().map(|group| group.programs);
+        let filters = filters.chain(RULES.iter().filter_map(|rule| match rule.tests {
+            Tests::Filter(filter) | Tests::FilterAndSuite(filter, _) => Some(filter),
+            _ => None,
+        }));
+        for filter in filters {
+            for name in filter.split("binary(").skip(1) {
+                let name = name.split(')').next().expect("name");
+                let file = format!("tests/{name}.rs");
+                assert!(
+                    std::fs::read_dir(repo_root())
+                        .expect("workspace root")
+                        .any(|entry| entry.expect("entry").path().join(&file).is_file()),
+                    "no crate has {file}, which a filterset names: {filter}"
+                );
+            }
+        }
+        let suite = repo_root().join("hew-cli/tests/suite");
+        let patterns = groups.iter().map(|group| group.modules);
+        let patterns = patterns.chain(RULES.iter().filter_map(|rule| match rule.tests {
+            Tests::FilterAndSuite(_, modules) => Some(modules),
+            _ => None,
+        }));
+        for module in patterns.flat_map(|pattern| pattern.split('|')) {
+            if module
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                assert!(suite.join(format!("{module}.rs")).is_file(), "{module}");
+            }
         }
     }
 

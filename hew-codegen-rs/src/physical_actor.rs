@@ -251,6 +251,25 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder, function, actor, handler, output, fault_slot, display, reply, complete,
             )?;
             builder.position_at_end(reply);
+        } else if output.is_none() {
+            // A unit-returning handler submitted through a one-way mailbox view
+            // carries no reply channel and no reply payload to release; skip
+            // creating and polling a `HewNativeReply` altogether.
+            let get_channel = get_or_declare_external(
+                &self.llvm,
+                "hew_get_reply_channel",
+                ptr.fn_type(&[], false),
+            )?;
+            let channel =
+                call_value(builder, get_channel, &[], "reply.channel")?.into_pointer_value();
+            let has_channel = builder
+                .build_is_not_null(channel, "reply.has.channel")
+                .llvm_ctx("check unit handler reply channel")?;
+            let reply = self.ctx.append_basic_block(function, "reply.transfer");
+            builder
+                .build_conditional_branch(has_channel, reply, complete)
+                .llvm_ctx("skip reply operation when one-way handler has no channel")?;
+            builder.position_at_end(reply);
         }
         let frame = frame.ok_or_else(|| {
             CodegenError::FailClosed("reply publication lacks its checked continuation".into())

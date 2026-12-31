@@ -1,7 +1,5 @@
 // A side-effectful map receiver is evaluated exactly once.
 
-import std.iter;
-
 fn make_map() -> HashMap<i64, i64> {
     println("MK");
     var m: HashMap<i64, i64> = HashMap.new();
@@ -12,5 +10,5 @@ fn make_map() -> HashMap<i64, i64> {
 }
 
 pub fn main() -> i64 {
-    iter.count(make_map().into_iter())
+    make_map().into_iter().count()
 }

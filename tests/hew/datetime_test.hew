@@ -39,27 +39,27 @@ fn test_try_format_rejects_invalid_directive_with_error() {
 }
 
 #[test]
-fn test_year_rejects_out_of_range_epoch() {
-    match datetime.year(timestamp.from_unix_secs(9223372036854775807)) {
+fn test_components_reject_out_of_range_epoch() {
+    match datetime.components(timestamp.from_unix_secs(9223372036854775807)) {
         .Err(.Range(_)) => {}
         _ => panic("expected checked calendar range error"),
     }
 }
 
 #[test]
-fn test_add_days_and_add_hours_shift_fixed_timestamp() {
+fn test_adding_durations_shifts_a_fixed_timestamp() {
     let base = assert_parse_ok(datetime.parse("2025-07-10T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ"));
-    let plus_two_days = datetime.add_days(base, 2);
-    let plus_six_hours = datetime.add_hours(base, 6);
+    let plus_two_days = base + 48h;
+    let plus_six_hours = base + 6h;
     assert(datetime.to_iso8601(plus_two_days).expect("calendar") == "2025-07-12T00:00:00Z");
     assert(datetime.to_iso8601(plus_six_hours).expect("calendar") == "2025-07-10T06:00:00Z");
 }
 
 #[test]
-fn test_diff_secs_matches_fixed_interval() {
+fn test_subtracting_timestamps_gives_a_duration() {
     let start = assert_parse_ok(datetime.parse("2025-07-10T00:00:00Z", "%Y-%m-%dT%H:%M:%SZ"));
     let end = assert_parse_ok(datetime.parse("2025-07-10T03:30:00Z", "%Y-%m-%dT%H:%M:%SZ"));
-    assert(datetime.diff_secs(end, start) == 12600);
+    assert(end - start == 3h + 30m);
 }
 
 #[test]

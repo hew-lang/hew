@@ -2,11 +2,16 @@
 
 import std.text.template;
 
+fn render(text: string, ctx: template.Ctx) -> string fails template.TemplateError {
+    let parsed = template.parse(text)?;
+    parsed.render(ctx)?
+}
+
 // ── Literal passthrough ───────────────────────────────────────────────
 #[test]
 fn _literal_text_passthrough_returns_unchanged() {
     let ctx = template.new_ctx();
-    let r = template.render("hello world", ctx);
+    let r = render("hello world", ctx);
     match r {
         .Ok(s) => assert(s == "hello world"),
         .Err(e) => panic(f"{e}"),
@@ -16,7 +21,7 @@ fn _literal_text_passthrough_returns_unchanged() {
 #[test]
 fn _empty_template_returns_empty_string() {
     let ctx = template.new_ctx();
-    let r = template.render("", ctx);
+    let r = render("", ctx);
     match r {
         .Ok(s) => assert(s == ""),
         .Err(e) => panic(f"{e}"),
@@ -27,8 +32,8 @@ fn _empty_template_returns_empty_string() {
 #[test]
 fn _dot_key_string_substituted() {
     var ctx = template.new_ctx();
-    ctx.set_str("name", "Alice");
-    let r = template.render("Hello {{.name}}!", ctx);
+    ctx.set("name", "Alice");
+    let r = render("Hello {{.name}}!", ctx);
     match r {
         .Ok(s) => assert(s == "Hello Alice!"),
         .Err(e) => panic(f"{e}"),
@@ -38,8 +43,8 @@ fn _dot_key_string_substituted() {
 #[test]
 fn _dot_key_int_substituted() {
     var ctx = template.new_ctx();
-    ctx.set_int("count", 42);
-    let r = template.render("count={{.count}}", ctx);
+    ctx.set("count", 42);
+    let r = render("count={{.count}}", ctx);
     match r {
         .Ok(s) => assert(s == "count=42"),
         .Err(e) => panic(f"{e}"),
@@ -49,8 +54,8 @@ fn _dot_key_int_substituted() {
 #[test]
 fn _dot_key_bool_true_substituted() {
     var ctx = template.new_ctx();
-    ctx.set_bool("flag", true);
-    let r = template.render("flag={{.flag}}", ctx);
+    ctx.set("flag", true);
+    let r = render("flag={{.flag}}", ctx);
     match r {
         .Ok(s) => assert(s == "flag=true"),
         .Err(e) => panic(f"{e}"),
@@ -60,7 +65,7 @@ fn _dot_key_bool_true_substituted() {
 #[test]
 fn _dot_key_missing_key_expands_to_empty() {
     let ctx = template.new_ctx();
-    let r = template.render("x={{.missing}}", ctx);
+    let r = render("x={{.missing}}", ctx);
     match r {
         .Ok(s) => assert(s == "x="),
         .Err(e) => panic(f"{e}"),
@@ -70,9 +75,9 @@ fn _dot_key_missing_key_expands_to_empty() {
 #[test]
 fn _multiple_substitutions_in_one_template() {
     var ctx = template.new_ctx();
-    ctx.set_str("a", "foo");
-    ctx.set_str("b", "bar");
-    let r = template.render("{{.a}} and {{.b}}", ctx);
+    ctx.set("a", "foo");
+    ctx.set("b", "bar");
+    let r = render("{{.a}} and {{.b}}", ctx);
     match r {
         .Ok(s) => assert(s == "foo and bar"),
         .Err(e) => panic(f"{e}"),
@@ -83,8 +88,8 @@ fn _multiple_substitutions_in_one_template() {
 #[test]
 fn _if_true_branch_rendered() {
     var ctx = template.new_ctx();
-    ctx.set_bool("ok", true);
-    let r = template.render("{{if .ok}}yes{{end}}", ctx);
+    ctx.set("ok", true);
+    let r = render("{{if .ok}}yes{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == "yes"),
         .Err(e) => panic(f"{e}"),
@@ -94,8 +99,8 @@ fn _if_true_branch_rendered() {
 #[test]
 fn _if_false_branch_suppressed() {
     var ctx = template.new_ctx();
-    ctx.set_bool("ok", false);
-    let r = template.render("{{if .ok}}yes{{end}}", ctx);
+    ctx.set("ok", false);
+    let r = render("{{if .ok}}yes{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == ""),
         .Err(e) => panic(f"{e}"),
@@ -105,8 +110,8 @@ fn _if_false_branch_suppressed() {
 #[test]
 fn _if_else_true_branch_rendered() {
     var ctx = template.new_ctx();
-    ctx.set_str("active", "yes");
-    let r = template.render("{{if .active}}on{{else}}off{{end}}", ctx);
+    ctx.set("active", "yes");
+    let r = render("{{if .active}}on{{else}}off{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == "on"),
         .Err(e) => panic(f"{e}"),
@@ -116,8 +121,8 @@ fn _if_else_true_branch_rendered() {
 #[test]
 fn _if_else_false_branch_rendered() {
     var ctx = template.new_ctx();
-    ctx.set_bool("active", false);
-    let r = template.render("{{if .active}}on{{else}}off{{end}}", ctx);
+    ctx.set("active", false);
+    let r = render("{{if .active}}on{{else}}off{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == "off"),
         .Err(e) => panic(f"{e}"),
@@ -127,8 +132,8 @@ fn _if_else_false_branch_rendered() {
 #[test]
 fn _if_surrounds_literal_text_correctly() {
     var ctx = template.new_ctx();
-    ctx.set_str("show", "1");
-    let r = template.render("A{{if .show}}B{{end}}C", ctx);
+    ctx.set("show", "1");
+    let r = render("A{{if .show}}B{{end}}C", ctx);
     match r {
         .Ok(s) => assert(s == "ABC"),
         .Err(e) => panic(f"{e}"),
@@ -144,7 +149,7 @@ fn _range_non_empty_list_iterates_all_elements() {
     items.push("b");
     items.push("c");
     ctx.set_list("xs", items);
-    let r = template.render("{{range .xs}}[{{.}}]{{end}}", ctx);
+    let r = render("{{range .xs}}[{{.}}]{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == "[a][b][c]"),
         .Err(e) => panic(f"{e}"),
@@ -156,7 +161,7 @@ fn _range_empty_list_produces_no_output() {
     var ctx = template.new_ctx();
     let empty: Vec<string> = Vec.new();
     ctx.set_list("xs", empty);
-    let r = template.render("{{range .xs}}X{{end}}", ctx);
+    let r = render("{{range .xs}}X{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == ""),
         .Err(e) => panic(f"{e}"),
@@ -169,7 +174,7 @@ fn _range_dot_is_current_element() {
     var items: Vec<string> = Vec.new();
     items.push("hello");
     ctx.set_list("words", items);
-    let r = template.render("{{range .words}}{{.}}{{end}}", ctx);
+    let r = render("{{range .words}}{{.}}{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == "hello"),
         .Err(e) => panic(f"{e}"),
@@ -182,7 +187,7 @@ fn _range_surrounds_literal_text_correctly() {
     var items: Vec<string> = Vec.new();
     items.push("x");
     ctx.set_list("xs", items);
-    let r = template.render("before{{range .xs}}{{.}}{{end}}after", ctx);
+    let r = render("before{{range .xs}}{{.}}{{end}}after", ctx);
     match r {
         .Ok(s) => assert(s == "beforexafter"),
         .Err(e) => panic(f"{e}"),
@@ -193,14 +198,14 @@ fn _range_surrounds_literal_text_correctly() {
 #[test]
 fn _nested_substitution_and_literal_in_range() {
     var ctx = template.new_ctx();
-    ctx.set_str("sep", ", ");
+    ctx.set("sep", ", ");
     var items: Vec<string> = Vec.new();
     items.push("one");
     items.push("two");
     ctx.set_list("parts", items);
     // range body contains a literal plus {{.}} — the {{.sep}} lookup is for
     // the outer context scalar, not the range element
-    let r = template.render("{{range .parts}}{{.}}{{end}}", ctx);
+    let r = render("{{range .parts}}{{.}}{{end}}", ctx);
     match r {
         .Ok(s) => assert(s == "onetwo"),
         .Err(e) => panic(f"{e}"),
@@ -211,7 +216,7 @@ fn _nested_substitution_and_literal_in_range() {
 #[test]
 fn _malformed_unclosed_brace_returns_error() {
     let ctx = template.new_ctx();
-    let r = template.render("{{.name", ctx);
+    let r = render("{{.name", ctx);
     match r {
         .Ok(_) => panic("expected error for unclosed {{"),
         .Err(e) => assert(!f"{e}".is_empty()),
@@ -221,8 +226,8 @@ fn _malformed_unclosed_brace_returns_error() {
 #[test]
 fn _malformed_unclosed_if_returns_error() {
     var ctx = template.new_ctx();
-    ctx.set_str("x", "1");
-    let r = template.render("{{if .x}}body", ctx);
+    ctx.set("x", "1");
+    let r = render("{{if .x}}body", ctx);
     match r {
         .Ok(_) => panic("expected error for unclosed {{if}}"),
         .Err(e) => assert(!f"{e}".is_empty()),
@@ -235,7 +240,7 @@ fn _malformed_unclosed_range_returns_error() {
     var items: Vec<string> = Vec.new();
     items.push("a");
     ctx.set_list("xs", items);
-    let r = template.render("{{range .xs}}body", ctx);
+    let r = render("{{range .xs}}body", ctx);
     match r {
         .Ok(_) => panic("expected error for unclosed {{range}}"),
         .Err(e) => assert(!f"{e}".is_empty()),
@@ -245,7 +250,7 @@ fn _malformed_unclosed_range_returns_error() {
 #[test]
 fn _malformed_dot_outside_range_returns_error() {
     let ctx = template.new_ctx();
-    let r = template.render("{{.}}", ctx);
+    let r = render("{{.}}", ctx);
     match r {
         .Ok(_) => panic("expected error for {{.}} outside range"),
         .Err(e) => assert(!f"{e}".is_empty()),
@@ -255,7 +260,7 @@ fn _malformed_dot_outside_range_returns_error() {
 #[test]
 fn _malformed_unexpected_end_returns_error() {
     let ctx = template.new_ctx();
-    let r = template.render("{{end}}", ctx);
+    let r = render("{{end}}", ctx);
     match r {
         .Ok(_) => panic("expected error for unexpected {{end}}"),
         .Err(e) => assert(!f"{e}".is_empty()),
@@ -265,7 +270,7 @@ fn _malformed_unexpected_end_returns_error() {
 // ── An `{{if}}` has at most one `{{else}}` ────────────────────────────
 fn _expect_template_rejected(src: string, what: string) {
     let ctx = template.new_ctx();
-    let r = template.render(src, ctx);
+    let r = render(src, ctx);
     match r {
         .Ok(out) => panic(f"expected {what} to be rejected, rendered `{out}`"),
         .Err(_) => {}
@@ -275,7 +280,7 @@ fn _expect_template_rejected(src: string, what: string) {
 #[test]
 fn _test_render_rejects_a_duplicate_else_in_one_if() {
     let ctx = template.new_ctx();
-    let r = template.render("{{if .a}}A{{else}}B{{else}}C{{end}}", ctx);
+    let r = render("{{if .a}}A{{else}}B{{else}}C{{end}}", ctx);
     match r {
         .Ok(out) => panic(f"expected a duplicate else to be rejected, rendered `{out}`"),
         .Err(e) => assert(f"{e}" == "template: duplicate `{{else}}` in one `{{if}}`"),
@@ -295,9 +300,9 @@ fn _test_render_rejects_an_else_that_belongs_to_a_range() {
 #[test]
 fn _test_render_still_accepts_one_else_per_if() {
     var ctx = template.new_ctx();
-    ctx.set_bool("a", true);
-    ctx.set_bool("c", false);
-    let r = template.render("{{if .a}}A{{else}}B{{end}}{{if .c}}C{{else}}D{{end}}", ctx);
+    ctx.set("a", true);
+    ctx.set("c", false);
+    let r = render("{{if .a}}A{{else}}B{{end}}{{if .c}}C{{else}}D{{end}}", ctx);
     match r {
         .Ok(out) => assert(out == "AD"),
         .Err(e) => panic(f"one else per if must render: {e}"),
@@ -307,9 +312,9 @@ fn _test_render_still_accepts_one_else_per_if() {
 #[test]
 fn _test_render_still_accepts_an_else_after_a_closed_inner_if() {
     var ctx = template.new_ctx();
-    ctx.set_bool("a", true);
-    ctx.set_bool("b", false);
-    let r = template.render("{{if .a}}{{if .b}}X{{else}}Y{{end}}{{else}}Z{{end}}", ctx);
+    ctx.set("a", true);
+    ctx.set("b", false);
+    let r = render("{{if .a}}{{if .b}}X{{else}}Y{{end}}{{else}}Z{{end}}", ctx);
     match r {
         .Ok(out) => assert(out == "Y"),
         .Err(e) => panic(f"an else after a closed inner if must render: {e}"),
@@ -319,8 +324,8 @@ fn _test_render_still_accepts_an_else_after_a_closed_inner_if() {
 #[test]
 fn _test_render_selects_the_else_branch_with_a_spaced_end_tag() {
     var ctx = template.new_ctx();
-    ctx.set_bool("a", false);
-    let r = template.render("{{if .a}}yes{{else}}no{{ end }}", ctx);
+    ctx.set("a", false);
+    let r = render("{{if .a}}yes{{else}}no{{ end }}", ctx);
     match r {
         .Ok(out) => assert(out == "no"),
         .Err(e) => panic(f"a spaced end tag must render: {e}"),

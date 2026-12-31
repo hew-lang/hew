@@ -6,7 +6,7 @@
 - `hew env --link-args` prints the runtime library and system libraries that a C
   program links with an object from `hew build --emit-obj`.
 - A range becomes an iterator with `into_iter()`, so `(0..n).into_iter()` can be
-  passed to `work.map` or the `std.iter` functions.
+  passed to `work.map` or used as any iterator.
 
 ### Changed (breaking)
 

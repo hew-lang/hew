@@ -502,6 +502,7 @@ pub struct PhysicalManagedType {
     pub id: PhysicalManagedId,
     pub slot_bytes: u64,
     pub shape: hew_sir::ManagedStorageShape,
+    pub has_managed_children: bool,
     pub recipe: PhysicalValueRecipe,
 }
 
@@ -509,7 +510,7 @@ impl PhysicalManagedType {
     /// Persistent actor occupancy is needed only for cleanup or child walks.
     #[must_use]
     pub fn tracks_occupancy(&self) -> bool {
-        self.recipe.destroy.is_some() || self.shape.has_managed_children()
+        self.recipe.destroy.is_some() || self.has_managed_children
     }
 }
 

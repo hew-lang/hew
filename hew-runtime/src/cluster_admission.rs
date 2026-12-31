@@ -440,6 +440,22 @@ mod tests {
             .is_err());
     }
 
+    /// A region too long to send is refused when the enrolment is issued, not
+    /// when the node connects.
+    #[test]
+    fn the_longest_region_fills_the_enrollment_limit() {
+        let directory = tempfile::tempdir().expect("authority directory");
+        let authority = directory.path().join("authority.key");
+        authority_identity(&authority).expect("authority");
+        let member = test_public(7);
+        let issued = |length| issue_with_region(&authority, &member, Some(&"r".repeat(length)));
+        let room = MAX_ENROLLMENT_BYTES - issued(1000).unwrap().len();
+        let longest = 1000 + room;
+        assert_eq!(issued(longest).unwrap().len(), MAX_ENROLLMENT_BYTES);
+        let error = issued(longest + 1).unwrap_err().to_string();
+        assert_eq!(error, "cluster enrollment exceeds its size limit");
+    }
+
     #[test]
     fn enrollment_rejects_oversized_and_malformed_signed_bodies() {
         let directory = tempfile::tempdir().expect("authority directory");

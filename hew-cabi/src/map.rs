@@ -34,6 +34,97 @@ pub enum HewMapProbeStatus {
     NeedEq = 2,
 }
 
+/// Caller-allocated storage for a borrowed map or set probe.
+///
+/// Defined once here so `hew-runtime` and codegen share the exact size and
+/// alignment across native and `wasm32-wasip1` targets. Every probe lives in
+/// its caller's frame (`alloca` / coroutine frame) or walk frame rather than a
+/// heap pool; only a staged resize buffer (when `staged != 0`) is heap-owned
+/// and released by commit or `hew_hashmap_probe_free`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct HewLayoutMapProbe {
+    pub hash_state: u64,
+    pub map: *mut c_void,
+    pub key: *const c_void,
+    pub entries: *mut u8,
+    pub cap: usize,
+    pub stride: usize,
+    pub alignment: usize,
+    pub rehash_next: usize,
+    pub start: usize,
+    pub index: usize,
+    pub tombstone: usize,
+    pub old_slot: usize,
+    pub phase: u8,
+    pub staged: u8,
+    pub inserting: u8,
+    pub found: u8,
+    pub has_tombstone: u8,
+    pub has_old_slot: u8,
+}
+
+impl HewLayoutMapProbe {
+    /// An unarmed empty probe slot; passing it to `hew_hashmap_probe_free` is a
+    /// safe no-op.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            hash_state: 0,
+            map: core::ptr::null_mut(),
+            key: core::ptr::null(),
+            entries: core::ptr::null_mut(),
+            cap: 0,
+            stride: 0,
+            alignment: 0,
+            rehash_next: 0,
+            start: 0,
+            index: 0,
+            tombstone: 0,
+            old_slot: 0,
+            phase: 0,
+            staged: 0,
+            inserting: 0,
+            found: 0,
+            has_tombstone: 0,
+            has_old_slot: 0,
+        }
+    }
+}
+
+/// Built-in synchronous key representation for `hew_hashmap_probe_ready`.
+///
+/// The direct probe hashes and compares keys with the exact same semantics as
+/// the compiler's built-in `Scalar`, `String`, and `Bytes` key callbacks.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HewMapDirectKeyKind {
+    Bool = 1,
+    Scalar1 = 2,
+    Scalar2 = 3,
+    Scalar4 = 4,
+    Scalar8 = 5,
+    String = 6,
+    Bytes = 7,
+}
+
+impl HewMapDirectKeyKind {
+    /// Decode a C ABI key-kind tag.
+    #[must_use]
+    pub const fn from_i32(raw: i32) -> Option<Self> {
+        match raw {
+            1 => Some(Self::Bool),
+            2 => Some(Self::Scalar1),
+            3 => Some(Self::Scalar2),
+            4 => Some(Self::Scalar4),
+            5 => Some(Self::Scalar8),
+            6 => Some(Self::String),
+            7 => Some(Self::Bytes),
+            _ => None,
+        }
+    }
+}
+
 /// Hash a borrowed key's typed values, excluding padding bytes.
 ///
 /// On entry `out` holds the state the hash starts from, normally

@@ -29,7 +29,7 @@ pub type Pattern {
     handle: PatternHandle;
 }
 
-/// Flat row-major capture results for `captures` and `find_all_submatch`.
+/// The capture groups of every match, as `Pattern.captures` returns them.
 ///
 /// Each match row has `group_count` entries. Group 0 is the whole match and
 /// groups 1..n are capture groups. Missing optional groups are stored as "".
@@ -38,8 +38,7 @@ pub type CaptureMatches {
     group_count: i64;
 }
 
-/// Methods available on a compiled `Pattern`.
-pub trait PatternMethods {
+impl Pattern {
     /// Test whether the pattern matches anywhere in the input string.
     ///
     /// # Examples
@@ -53,13 +52,17 @@ pub trait PatternMethods {
     ///     re.close();
     /// }
     /// ```
-    fn is_match(self, input: string) -> bool;
-
+    pub fn is_match(self, input: string) -> bool {
+        unsafe {
+            hew_regex_is_match(self.handle, input)
+        }
+    }
     /// Find the first match of the pattern in the input string.
     ///
     /// Returns `None` for no match and `Some("")` for an empty match.
-    fn find(self, input: string) -> Option<string>;
-
+    pub fn find(self, input: string) -> Option<string> {
+        self.capture(input, 0)
+    }
     /// Replace all occurrences of the pattern with the replacement string.
     ///
     /// # Examples
@@ -74,88 +77,43 @@ pub trait PatternMethods {
     ///     re.close();
     /// }
     /// ```
-    fn replace(self, input: string, replacement: string) -> string;
-
-    /// Find all non-overlapping matches in the input string.
-    ///
-    /// Returns an empty vector when there are no matches.
-    fn find_all(self, input: string) -> Vec<string>;
-
-    /// Return the indexed capture from the first match.
-    ///
-    /// Group 0 is the whole match. Returns `None` for no match, an invalid
-    /// group, or a non-participating optional group.
-    fn capture(self, input: string, group: i64) -> Option<string>;
-
-    /// Return the named capture from the first match.
-    ///
-    /// Returns `None` for no match, unknown name, or non-participating optional
-    /// group.
-    fn capture_named(self, input: string, name: string) -> Option<string>;
-
-    /// Return first-match submatches as one flat row.
-    fn captures(self, input: string) -> CaptureMatches;
-
-    /// Return all matches' submatches as row-major flat results.
-    fn find_all_submatch(self, input: string) -> CaptureMatches;
-
-    /// Clone the compiled pattern, producing an independent copy.
-    ///
-    /// Each clone closes independently at scope exit.
-    fn clone(self) -> Pattern;
-}
-
-impl PatternMethods for Pattern {
-    /// Test whether the pattern matches anywhere in the input string.
-    fn is_match(self, input: string) -> bool {
-        unsafe {
-            hew_regex_is_match(self.handle, input)
-        }
-    }
-    /// Find the first match of the pattern in the input string.
-    fn find(self, input: string) -> Option<string> {
-        self.capture(input, 0)
-    }
-    /// Replace all occurrences of the pattern with the replacement string.
-    fn replace(self, input: string, replacement: string) -> string {
+    pub fn replace(self, input: string, replacement: string) -> string {
         unsafe {
             hew_regex_replace(self.handle, input, replacement)
         }
     }
     /// Find all non-overlapping matches in the input string.
-    fn find_all(self, input: string) -> Vec<string> {
+    ///
+    /// Returns an empty vector when there are no matches.
+    pub fn find_all(self, input: string) -> Vec<string> {
         unsafe {
             hew_regex_find_all(self.handle, input)
         }
     }
-    /// Return the indexed capture from the first match.
-    fn capture(self, input: string, group: i64) -> Option<string> {
-        let values = unsafe {
-            hew_regex_capture_index_one(self.handle, input, group)
-        };
-        if values.len() == 0 { .None } else { .Some(values[0]) }
+    /// Return one capture group of the first match, by index or by name.
+    ///
+    /// Group 0 is the whole match. Returns `None` for no match, an unknown
+    /// group, or an optional group that took no part.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// import std.text.regex;
+    ///
+    /// fn main() {
+    ///     let re = regex.new("(?P<key>[a-z]+)=([0-9]+)").expect("valid pattern");
+    ///     assert(re.capture("a=1", 2) == .Some("1"));
+    ///     assert(re.capture("a=1", "key") == .Some("a"));
+    ///     re.close();
+    /// }
+    /// ```
+    pub fn capture<G: Group>(self, input: string, group: G) -> Option<string> {
+        group.capture(self.handle, input)
     }
-    /// Return the named capture from the first match.
-    fn capture_named(self, input: string, name: string) -> Option<string> {
-        let values = unsafe {
-            hew_regex_capture_name_one(self.handle, input, name)
-        };
-        if values.len() == 0 { .None } else { .Some(values[0]) }
-    }
-    /// Return first-match submatches as one flat row.
-    fn captures(self, input: string) -> CaptureMatches {
+    /// Return the capture groups of every match, one row for each match.
+    pub fn captures(self, input: string) -> CaptureMatches {
         let groups = unsafe {
-            hew_regex_captures_flat(self.handle, input)
-        };
-        let group_count = unsafe {
-            hew_regex_capture_width(self.handle)
-        };
-        CaptureMatches { groups: groups, group_count: group_count }
-    }
-    /// Return all matches' submatches as row-major flat results.
-    fn find_all_submatch(self, input: string) -> CaptureMatches {
-        let groups = unsafe {
-            hew_regex_find_all_submatch_flat(self.handle, input)
+            hew_regex_captures(self.handle, input)
         };
         let group_count = unsafe {
             hew_regex_capture_width(self.handle)
@@ -163,14 +121,13 @@ impl PatternMethods for Pattern {
         CaptureMatches { groups: groups, group_count: group_count }
     }
     /// Clone the compiled pattern, producing an independent copy.
-    fn clone(self) -> Pattern {
+    ///
+    /// Each clone closes independently at scope exit.
+    pub fn clone(self) -> Pattern {
         unsafe {
             Pattern { handle: hew_regex_clone(self.handle) }
         }
     }
-}
-
-impl Pattern {
     /// Release this compiled pattern early.
     pub fn close(consume self) {
         unsafe {
@@ -179,42 +136,48 @@ impl Pattern {
     }
 }
 
-/// Methods available on flat capture results.
-pub trait CaptureMatchesMethods {
-    /// Return the number of match rows.
-    fn len(self) -> i64;
-
-    /// Return true when there are no match rows.
-    fn is_empty(self) -> bool;
-
-    /// Return the number of groups in each row, including group 0.
-    fn width(self) -> i64;
-
-    /// Return a capture by match row and group index.
-    fn group(self, match_index: i64, group_index: i64) -> Option<string>;
-
-    /// Return group 0 for the requested match row.
-    fn whole(self, match_index: i64) -> Option<string>;
+/// What can name a capture group: its index or its name.
+pub trait Group {
+    /// This group's text in the first match of `pattern` in `input`.
+    fn capture(self, pattern: PatternHandle, input: string) -> Option<string>;
 }
 
-impl CaptureMatchesMethods for CaptureMatches {
+impl Group for i64 {
+    fn capture(self, pattern: PatternHandle, input: string) -> Option<string> {
+        let values = unsafe {
+            hew_regex_capture_index_one(pattern, input, self)
+        };
+        values.get(0)
+    }
+}
+
+impl Group for string {
+    fn capture(self, pattern: PatternHandle, input: string) -> Option<string> {
+        let values = unsafe {
+            hew_regex_capture_name_one(pattern, input, self)
+        };
+        values.get(0)
+    }
+}
+
+impl CaptureMatches {
     /// Return the number of match rows.
-    fn len(self) -> i64 {
+    pub fn len(self) -> i64 {
         if self.group_count <= 0 {
             return 0;
         }
         self.groups.len() / self.group_count
     }
     /// Return true when there are no match rows.
-    fn is_empty(self) -> bool {
+    pub fn is_empty(self) -> bool {
         self.len() == 0
     }
     /// Return the number of groups in each row, including group 0.
-    fn width(self) -> i64 {
+    pub fn width(self) -> i64 {
         self.group_count
     }
     /// Return a capture by match row and group index.
-    fn group(self, match_index: i64, group_index: i64) -> Option<string> {
+    pub fn group(self, match_index: i64, group_index: i64) -> Option<string> {
         if match_index < 0 || group_index < 0 || group_index >= self.group_count {
             return .None;
         }
@@ -225,7 +188,7 @@ impl CaptureMatchesMethods for CaptureMatches {
         .Some(self.groups[match_index * self.group_count + group_index])
     }
     /// Return group 0 for the requested match row.
-    fn whole(self, match_index: i64) -> Option<string> {
+    pub fn whole(self, match_index: i64) -> Option<string> {
         self.group(match_index, 0)
     }
 }
@@ -275,8 +238,7 @@ extern "C" {
     fn hew_regex_find_all(re: PatternHandle, input: string) -> Vec<string>;
     fn hew_regex_capture_index_one(re: PatternHandle, input: string, group: i64) -> Vec<string>;
     fn hew_regex_capture_name_one(re: PatternHandle, input: string, name: string) -> Vec<string>;
-    fn hew_regex_captures_flat(re: PatternHandle, input: string) -> Vec<string>;
-    fn hew_regex_find_all_submatch_flat(re: PatternHandle, input: string) -> Vec<string>;
+    fn hew_regex_captures(re: PatternHandle, input: string) -> Vec<string>;
     fn hew_regex_capture_width(re: PatternHandle) -> i64;
     fn hew_regex_clone(re: PatternHandle) -> PatternHandle;
     fn hew_regex_free(re: PatternHandle);

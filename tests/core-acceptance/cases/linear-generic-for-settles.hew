@@ -1,7 +1,6 @@
 // A `for` that reads a type-parameter iterator to its end settles it in each
 // instantiation whose cursor holds nothing at its end: a generator or a `Vec`
 // cursor, linear or not. `std.iter` folds, counts and collects that way.
-import std.iter;
 
 #[linear]
 type Txn {
@@ -52,12 +51,12 @@ fn main() {
     println(f"held {drain(hold(Txn { id: 1 }))}");
     let v = [Txn { id: 2 }, Txn { id: 3 }];
     println(f"vec {settle_all(v.into_iter())}");
-    println(f"count {iter.count(hold(Txn { id: 4 }))}");
-    println(f"fold {iter.fold(hold(Txn { id: 5 }), 10, |a: i64, x: i64| a + x)}");
-    let c = iter.collect(hold(Txn { id: 6 }));
+    println(f"count {hold(Txn { id: 4 }).count()}");
+    println(f"fold {hold(Txn { id: 5 }).fold(10, |a: i64, x: i64| a + x)}");
+    let c = hold(Txn { id: 6 }).collect();
     println(f"collect {c.len()}");
     let w = [Txn { id: 7 }];
-    let moved = iter.collect(w.into_iter());
+    let moved = w.into_iter().collect();
     for t in moved.into_iter() {
         t.commit();
     }

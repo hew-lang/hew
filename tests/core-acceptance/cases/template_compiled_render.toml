@@ -1,7 +1,7 @@
 [[case]]
-id = "template_compiled_free_function_p0"
+id = "template_compiled_render"
 intent = "The fixture runs to completion and prints exactly its recorded output."
-source = "../vertical-slice/accept/template_compiled_free_function_p0.hew"
+source = "../vertical-slice/accept/template_compiled_render.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 

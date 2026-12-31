@@ -2009,8 +2009,7 @@ name = "hew-parity-gen"
 version = "0.15.0-rc1"
 dependencies = [
  "arbitrary",
- "hew-parser",
- "hew-types",
+ "hew-compile",
 ]
 
 [[package]]

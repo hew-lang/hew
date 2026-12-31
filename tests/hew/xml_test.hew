@@ -109,13 +109,9 @@ fn test_parse_rejects_malformed_input() {
 }
 
 #[test]
-fn test_is_wellformed_true_for_valid_xml() {
-    assert(xml.is_wellformed("<a>text</a>"));
-}
-
-#[test]
-fn test_is_wellformed_false_for_malformed_xml() {
-    assert(!xml.is_wellformed("<unclosed"));
+fn test_parse_tells_valid_xml_from_malformed_xml() {
+    assert(xml.parse("<a>text</a>").is_ok());
+    assert(xml.parse("<unclosed").is_err());
 }
 
 // ── XML documents must be structurally well-formed to parse ───────────
@@ -244,9 +240,9 @@ fn test_parse_allows_xml_whitespace_around_the_root() {
 }
 
 #[test]
-fn test_is_wellformed_rejects_multiple_roots() {
-    assert(!xml.is_wellformed("<a/><b/>"));
-    assert(xml.is_wellformed("<a><b/></a>"));
+fn test_parse_rejects_multiple_roots() {
+    assert(xml.parse("<a/><b/>").is_err());
+    assert(xml.parse("<a><b/></a>").is_ok());
 }
 
 #[test]

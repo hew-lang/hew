@@ -1542,6 +1542,7 @@ impl<'ctx> SelectedValueEmitter<'_, 'ctx, '_> {
             status,
             failure: failed,
             allocations: Some(self.allocations),
+            shared_probe: None,
         };
         let commit_args = found_value.map(Into::into).into_iter().collect::<Vec<_>>();
         let (found, _) = callbacks.probe(CollectionProbe {

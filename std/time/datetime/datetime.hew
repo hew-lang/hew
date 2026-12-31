@@ -123,48 +123,6 @@ pub fn from_parts(year: i64, month: i64, day: i64, hour: i64, minute: i64, secon
     })?
 }
 
-/// Extract the UTC year.
-pub fn year(value: timestamp) -> i64 fails DateTimeError {
-    (components(value)?).year
-}
-/// Extract the UTC month (1–12).
-pub fn month(value: timestamp) -> i64 fails DateTimeError {
-    (components(value)?).month
-}
-/// Extract the UTC day of month.
-pub fn day(value: timestamp) -> i64 fails DateTimeError {
-    (components(value)?).day
-}
-/// Extract the UTC hour (0–23).
-pub fn hour(value: timestamp) -> i64 fails DateTimeError {
-    (components(value)?).hour
-}
-/// Extract the UTC minute (0–59).
-pub fn minute(value: timestamp) -> i64 fails DateTimeError {
-    (components(value)?).minute
-}
-/// Extract the UTC second (0–59).
-pub fn second(value: timestamp) -> i64 fails DateTimeError {
-    (components(value)?).second
-}
-/// Return the UTC weekday (Monday = 0, Sunday = 6).
-pub fn weekday(value: timestamp) -> i64 fails DateTimeError {
-    (components(value)?).weekday
-}
-
-/// Add elapsed 24-hour days, with ordinary checked duration arithmetic.
-pub fn add_days(value: timestamp, days: i64) -> timestamp {
-    value + days * 24h
-}
-/// Add elapsed hours.
-pub fn add_hours(value: timestamp, hours: i64) -> timestamp {
-    value + hours * 1h
-}
-/// Return whole elapsed seconds, truncating towards zero.
-pub fn diff_secs(a: timestamp, b: timestamp) -> i64 {
-    (a - b).secs()
-}
-
 /// Format UTC ISO 8601, preserving the nonzero nanosecond fraction.
 pub fn to_iso8601(value: timestamp) -> string fails DateTimeError {
     let (seconds, nanos) = value.unix_parts();

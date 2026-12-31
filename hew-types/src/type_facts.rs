@@ -226,14 +226,17 @@ impl BuiltinDisplayPlan {
 fn is_hashed_leaf(ty: &ResolvedTy) -> bool {
     matches!(
         ty,
-        ResolvedTy::I8
+        ResolvedTy::Unit
+            | ResolvedTy::I8
             | ResolvedTy::I16
             | ResolvedTy::I32
             | ResolvedTy::I64
+            | ResolvedTy::Isize
             | ResolvedTy::U8
             | ResolvedTy::U16
             | ResolvedTy::U32
             | ResolvedTy::U64
+            | ResolvedTy::Usize
             | ResolvedTy::F32
             | ResolvedTy::F64
             | ResolvedTy::Bool
@@ -666,6 +669,16 @@ impl TypeFactContext {
     pub(crate) fn with_trait_selection(mut self, selection: Option<TraitSelection>) -> Self {
         self.trait_selection = selection;
         self
+    }
+
+    /// Replace each associated-type projection whose base is now concrete, as
+    /// `Vec<i64>.Item` once a generic body is read for one instance.
+    #[must_use]
+    pub fn project_types(&self, ty: &crate::Ty) -> crate::Ty {
+        self.trait_selection
+            .as_ref()
+            .and_then(|selection| selection.lock().ok())
+            .map_or_else(|| ty.clone(), |checker| checker.project_assoc_types(ty))
     }
 
     /// Select an authored implementation of the builtin Clone predicate.

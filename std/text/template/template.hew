@@ -16,25 +16,21 @@
 //!
 //! # Errors
 //!
-//! `parse` and `render_template` return `TemplateError`:
+//! `parse` and `Template.render` fail with a `TemplateError`:
 //! `UnclosedDirective`, `UnclosedBlock`, `UnexpectedTag`, `DotOutsideRange`,
 //! or `UnknownDirective`.
-//!
-//! # Method-style rendering
-//!
-//! Render with `template.render_template(t, ctx).expect("template renders")`.
 //!
 //! # Data model
 //!
 //! The context is a flat `Ctx` value with two independent parallel-vector
 //! maps:
 //!
-//! - **scalar map** — `string` keys to `string` values (integers and bools
-//!   are stored pre-rendered via `Ctx.set_int` / `Ctx.set_bool`).
+//! - **scalar map** — `string` keys to values of any type with `Display`, which
+//!   `Ctx.set` stores as text.
 //! - **list map** — `string` keys to flat-stored lists of `string` items,
 //!   indexed by per-entry start/length metadata.
 //!
-//! Values are strings, integers, booleans, or flat lists of strings. Nested
+//! Nested
 //! lists and maps are outside this API.
 //!
 //! # Examples
@@ -44,22 +40,15 @@
 //!
 //! fn main() {
 //!     var ctx = template.new_ctx();
-//!     ctx.set_str("name", "Alice");
-//!     ctx.set_int("age", 30);
+//!     ctx.set("name", "Alice");
+//!     ctx.set("age", 30);
 //!     var items: Vec<string> = Vec.new();
 //!     items.push("red");
 //!     items.push("green");
 //!     ctx.set_list("colours", items);
 //!
-//!     let t = match template.parse("Hello {{.name}}, age {{.age}}!") {
-//!         .Ok(template) => template,
-//!         .Err(_) => panic("template parse failed"),
-//!     };
-//!     let result = template.render_template(t, ctx);
-//!     match result {
-//!         .Ok(s) => println(s),
-//!         .Err(_e) => println("template render failed"),
-//!     }
+//!     let greeting = template.parse("Hello {{.name}}, age {{.age}}!").expect("valid template");
+//!     println(greeting.render(ctx).expect("template renders"));
 //! }
 //! ```
 
@@ -69,7 +58,7 @@
 /// Template rendering context.
 ///
 /// Construct with `new_ctx()`, then populate through the `var self` methods
-/// `set_str`, `set_int`, `set_bool`, and `set_list`; the binding must be `var`.
+/// `set` and `set_list`; the binding must be `var`.
 pub type Ctx {
     /// Keys for scalar (string-valued) entries.
     skeys: Vec<string>;
@@ -486,9 +475,11 @@ pub fn parse(src: string) -> Result<Template, TemplateError> {
     }
 }
 
-/// Render a compiled template, returning a structured error on failure.
-pub fn render_template(t: Template, ctx: Ctx) -> Result<string, TemplateError> {
-    render_segment(t.src, ctx, "", false)
+impl Template {
+    /// Fill in the template from `ctx`.
+    pub fn render(self, ctx: Ctx) -> string fails TemplateError {
+        render_segment(self.src, ctx, "", false)?
+    }
 }
 
 /// Create an empty rendering context.
@@ -500,7 +491,7 @@ pub fn render_template(t: Template, ctx: Ctx) -> Result<string, TemplateError> {
 ///
 /// fn main() {
 ///     var ctx = template.new_ctx();
-///     ctx.set_str("greeting", "hello");
+///     ctx.set("greeting", "hello");
 /// }
 /// ```
 pub fn new_ctx() -> Ctx {
@@ -508,7 +499,7 @@ pub fn new_ctx() -> Ctx {
 }
 
 impl Ctx {
-    /// Bind `key` to the string `val` in the context.
+    /// Bind `key` to `value`, written as `f"{value}"` writes it.
     ///
     /// # Examples
     ///
@@ -517,44 +508,14 @@ impl Ctx {
     ///
     /// fn main() {
     ///     var ctx = template.new_ctx();
-    ///     ctx.set_str("name", "Alice");
+    ///     ctx.set("name", "Alice");
+    ///     ctx.set("count", 42);
+    ///     ctx.set("active", true);
     /// }
     /// ```
-    pub fn set_str(var self, key: string, val: string) {
+    pub fn set<T: Display>(var self, key: string, value: T) {
         self.skeys.push(key);
-        self.svals.push(val);
-    }
-    /// Bind `key` to the integer `val` (stored as its decimal representation).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// import std.text.template;
-    ///
-    /// fn main() {
-    ///     var ctx = template.new_ctx();
-    ///     ctx.set_int("count", 42);
-    /// }
-    /// ```
-    pub fn set_int(var self, key: string, val: i64) {
-        self.skeys.push(key);
-        self.svals.push(f"{val}");
-    }
-    /// Bind `key` to the boolean `val` (`"true"` or `"false"`).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// import std.text.template;
-    ///
-    /// fn main() {
-    ///     var ctx = template.new_ctx();
-    ///     ctx.set_bool("active", true);
-    /// }
-    /// ```
-    pub fn set_bool(var self, key: string, val: bool) {
-        self.skeys.push(key);
-        self.svals.push(if val { "true" } else { "false" });
+        self.svals.push(f"{value}");
     }
     /// Bind `key` to the list of strings `items`.
     ///
@@ -583,34 +544,4 @@ impl Ctx {
             self.litems.push(items[i]);
         }
     }
-}
-
-// The string convenience composes parsing and rendering.
-/// Render `tmpl` against `ctx`, returning the substituted string on success.
-///
-/// Fails with a `TemplateError` if the template is malformed (unclosed `{{`,
-/// unmatched `{{end}}`, or `{{.}}` outside a `{{range}}` block).
-///
-/// # Examples
-///
-/// ```
-/// import std.text.template;
-///
-/// fn main() {
-///     var ctx = template.new_ctx();
-///     ctx.set_str("who", "world");
-///     let t = match template.parse("hello {{.who}}!") {
-///         .Ok(template) => template,
-///         .Err(_) => panic("template parse failed"),
-///     };
-///     let r = template.render_template(t, ctx);
-///     match r {
-///         .Ok(s) => println(s),    // "hello world!"
-///         .Err(_) => println("template error"),
-///     }
-/// }
-/// ```
-pub fn render(tmpl: string, ctx: Ctx) -> string fails TemplateError {
-    let parsed = parse(tmpl)?;
-    render_segment(parsed.src, ctx, "", false)?
 }

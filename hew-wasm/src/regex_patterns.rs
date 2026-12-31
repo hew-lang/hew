@@ -72,17 +72,6 @@ impl SandboxRegex {
 
     #[must_use]
     pub fn captures(&self, text: &str) -> Vec<String> {
-        self.0
-            .as_ref()
-            .and_then(|regex| regex.captures(text))
-            .into_iter()
-            .flat_map(capture_row)
-            .collect()
-    }
-
-    #[wasm_bindgen(js_name = findAllSubmatch)]
-    #[must_use]
-    pub fn find_all_submatch(&self, text: &str) -> Vec<String> {
         self.0.as_ref().map_or_else(Vec::new, |regex| {
             regex.captures_iter(text).flat_map(capture_row).collect()
         })

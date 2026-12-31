@@ -1,48 +1,30 @@
-//! Iterator combinators for `Vec<T>` and any `Iterator` implementation.
+//! Lazy adapters and terminal operations for every `Iterator`.
 //!
-//! This module exposes the lazy `Iterator`-based combinator API (`Map`,
-//! `Filter`, `Rev`, `Take`, `Skip`, and the terminal helpers `fold`, `count`,
-//! `collect`). Each wrapper is a `pub type` record that itself implements
-//! the `Iterator` trait declared in `std/builtins.hew`, so adapters compose
-//! through chained constructor calls:
+//! The methods below belong to any type that implements `Iterator`, whether
+//! it comes from a collection, a range, a generator or your own `impl`. They
+//! need no import; import this module only to name an adapter type.
 //!
 //! ```
-//! import std.iter;
-//!
 //! fn main() {
-//!     var v: Vec<i64> = Vec.new();
-//!     v.push(1);
-//!     v.push(2);
-//!     v.push(3);
-//!     let it = v.iter();
-//!     let doubled_first_two = iter.take(iter.map(it, |x: i64| x * 2), 2);
-//!     println(iter.collect(doubled_first_two).len());  // 2
+//!     let first_two = [1, 2, 3].iter().map(|x| x * 2).take(2);
+//!     println(first_two.sum());  // 6
 //! }
 //! ```
 //!
-//! `Iterator.next` takes a mutable receiver (`fn next(var self) -> Option<Self.Item>`).
-//! A manually driven iterator needs a `var` binding; a `for` loop advances it
-//! automatically. Adapters and terminal helpers consume their input iterator.
-//! After passing an iterator to an adapter, use the returned adapter to continue.
+//! | Method                                            | Result                   |
+//! |---------------------------------------------------|--------------------------|
+//! | `map`, `filter`, `take`, `skip`, `enumerate`      | another iterator         |
+//! | `rev`                                             | another iterator, for a `DoubleEndedIterator` |
+//! | `fold`, `count`, `collect`, `any`, `all`, `find`  | a value                  |
+//! | `sum`, `product`                                  | a number, for an iterator of numbers |
 //!
-//! ## Lazy combinator surface
-//!
-//! | Wrapper       | Constructor          | Item projection                |
-//! |---------------|----------------------|--------------------------------|
-//! | `Map<I,A,B>`  | `map(it, f)`         | `B` from `fn(A) -> B`          |
-//! | `Filter<I,A>` | `filter(it, pred)`   | `A` (subset of inner)          |
-//! | `Rev<I,A>`    | `rev(it)`            | inner's `Item` (`A`)           |
-//! | `Take<I,A>`   | `take(it, n)`        | inner's `Item` (`A`)           |
-//! | `Skip<I,A>`   | `skip(it, n)`        | inner's `Item` (`A`)           |
-//!
-//! Terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`,
-//! `product`) consume any `Iterator`. Callers
-//! drive a `Vec<T>` through the lazy surface via `Vec.into_iter()`, e.g.
-//! `iter.collect(iter.map(v.into_iter(), f))`.
+//! Every method consumes the iterator it is called on. A `Vec<T>` gives one
+//! through `iter()`, which leaves the vector usable, or `into_iter()`.
+//! `Iterator.next` takes a mutable receiver, so an iterator driven by hand
+//! needs a `var` binding; a `for` loop advances its iterator itself.
 
-// ---------------------------------------------------------------------------
-// Lazy combinator wrappers
-// ---------------------------------------------------------------------------
+// ── Adapters ─────────────────────────────────────────────────────────
+
 /// Lazy map adapter: yields `f(x)` for each item produced by the inner
 /// iterator.
 ///
@@ -143,13 +125,8 @@ impl<I, A> DoubleEndedIterator for Rev<I, A> where I: DoubleEndedIterator<Item =
 /// Lazy take adapter: yields at most `remaining` items from the inner
 /// iterator, then reports `None`.
 ///
-/// `A` is the inner `Item` type. It is carried as a direct type parameter
-/// (rather than left projection-only in the impl bound) so a concrete site
-/// — `Take<Countdown, i64>` — pins the item type in the record arguments, which
-/// is what the cross-module monomorphization collector keys on. Map/Filter
-/// carry their item type the same way; without it a projection-only `A`
-/// stays free and terminals (`count`/`collect`/`fold`) fail to monomorphize
-/// (mir-gap-where-clause-proj-monomorph).
+/// `A` is a type parameter rather than a projection in the impl's bound, so
+/// that `Take<Countdown, i64>` names its item type where it is instantiated.
 pub type Take<I, A> {
     iter: I;
     remaining: i64;
@@ -171,11 +148,6 @@ impl<I, A> Iterator for Take<I, A> where I: Iterator<Item = A> {
 
 /// Lazy skip adapter: discards the first `remaining` items, then yields
 /// the rest of the inner iterator unchanged.
-///
-/// `A` is the inner `Item` type, carried as a direct type parameter for
-/// the same monomorphization reason as `Take` (see above): a projection-
-/// only item param cannot be pinned by the collector, so terminals over
-/// `Skip` fail to monomorphize.
 pub type Skip<I, A> {
     iter: I;
     remaining: i64;
@@ -224,465 +196,135 @@ impl<I, A> Iterator for Enumerate<I, A> where I: Iterator<Item = A> {
     }
 }
 
-// ── lazy constructors ────────────────────────────────────────────────────
-/// Reverse the remaining items of a double-ended iterator.
-pub fn rev<I, A>(consume it: I) -> Rev<I, A> where I: DoubleEndedIterator<Item = A> {
-    Rev { iter: it }
+// ── Methods of every iterator ────────────────────────────────────────
+
+/// The adapters and terminal operations of every `Iterator`.
+///
+/// An adapter returns an iterator that does its work as it is read. A terminal
+/// operation reads the iterator: `any`, `all` and `find` stop at the first
+/// answer, the others read it to its end.
+pub trait IteratorMethods: Iterator {
+    /// Yield `f(item)` for each item.
+    fn map<B>(consume self, consume f: fn(Self.Item) -> B) -> Map<Self, Self.Item, B>;
+    /// Yield the items for which `pred` returns `true`.
+    fn filter(consume self, consume pred: fn(Self.Item) -> bool) -> Filter<Self, Self.Item>;
+    /// Yield at most `n` items.
+    fn take(consume self, n: i64) -> Take<Self, Self.Item>;
+    /// Discard the first `n` items and yield the rest.
+    fn skip(consume self, n: i64) -> Skip<Self, Self.Item>;
+    /// Pair each item with its position, counted from zero.
+    fn enumerate(consume self) -> Enumerate<Self, Self.Item>;
+    /// Combine the items from first to last, starting from `init`.
+    fn fold<B>(consume self, init: B, f: fn(B, Self.Item) -> B) -> B;
+    /// The number of items.
+    fn count(consume self) -> i64;
+    /// All items, in a `Vec`.
+    fn collect(consume self) -> Vec<Self.Item>;
+    /// Whether `pred` returns `true` for at least one item.
+    fn any(consume self, pred: fn(Self.Item) -> bool) -> bool;
+    /// Whether `pred` returns `true` for every item.
+    fn all(consume self, pred: fn(Self.Item) -> bool) -> bool;
+    /// The first item for which `pred` returns `true`.
+    fn find(consume self, pred: fn(Self.Item) -> bool) -> Option<Self.Item>;
 }
 
-/// Construct a lazy `Map` adapter over `it` applying `f` to each item.
-pub fn map<I, A, B>(consume it: I, consume f: fn(A) -> B) -> Map<I, A, B> where I: Iterator<Item = A> {
-    Map { iter: it, f: f }
-}
-
-/// Construct a lazy `Filter` adapter over `it` keeping items for which
-/// `pred` returns `true`.
-pub fn filter<I, A>(consume it: I, consume pred: fn(A) -> bool) -> Filter<I, A> where I: Iterator<Item = A> {
-    Filter { iter: it, pred: pred }
-}
-
-/// Construct a lazy `Take` adapter that yields at most `n` items from
-/// `it`.
-pub fn take<I, A>(consume it: I, n: i64) -> Take<I, A> where I: Iterator<Item = A> {
-    Take { iter: it, remaining: n }
-}
-
-/// Construct a lazy `Skip` adapter that discards the first `n` items
-/// from `it`.
-pub fn skip<I, A>(consume it: I, n: i64) -> Skip<I, A> where I: Iterator<Item = A> {
-    Skip { iter: it, remaining: n }
-}
-
-/// Construct a lazy `Enumerate` adapter over `it`.
-pub fn enumerate<I, A>(consume it: I) -> Enumerate<I, A> where I: Iterator<Item = A> {
-    Enumerate { iter: it, index: 0 }
-}
-
-// ── terminal helpers ─────────────────────────────────────────────────────
-//
 // `fold`, `count` and `collect` read their iterator to its end with `for`,
 // which settles a generator or `Vec` cursor there, so they accept iterators
 // that hold linear values. `any`, `all` and `find` stop early and drive the
 // iterator by hand.
-/// Left-fold over `it`: walk every item applying `f(acc, item)` and
-/// return the accumulated value.
-pub fn fold<I, A, B>(consume it: I, init: B, f: fn(B, A) -> B) -> B where I: Iterator<Item = A> {
-    var acc = init;
-    for x in it {
-        acc = f(acc, x);
+impl<I> IteratorMethods for I where I: Iterator {
+    fn map<B>(consume self, consume f: fn(I.Item) -> B) -> Map<I, I.Item, B> {
+        Map { iter: self, f: f }
     }
-    acc
-}
-
-/// Return the number of items produced by `it`.
-pub fn count<I, A>(consume it: I) -> i64 where I: Iterator<Item = A> {
-    var n: i64 = 0;
-    for _ in it {
-        n = n + 1;
+    fn filter(consume self, consume pred: fn(I.Item) -> bool) -> Filter<I, I.Item> {
+        Filter { iter: self, pred: pred }
     }
-    n
-}
-
-/// Collect every item produced by `it` into a `Vec<A>`.
-pub fn collect<I, A>(consume it: I) -> Vec<A> where I: Iterator<Item = A> {
-    var out: Vec<A> = Vec.new();
-    for x in it {
-        out.push(x);
+    fn take(consume self, n: i64) -> Take<I, I.Item> {
+        Take { iter: self, remaining: n }
     }
-    out
-}
-
-/// Return `true` if `f` returns `true` for at least one item produced by
-/// `it`. Short-circuits on the first match.
-pub fn any<I, A>(consume it: I, f: fn(A) -> bool) -> bool where I: Iterator<Item = A> {
-    var iter = it;
-    loop {
-        match iter.next() {
-            .Some(x) => {
-                if f(x) {
-                    return true;
-                }
-            }
-            .None => {
-                break;
+    fn skip(consume self, n: i64) -> Skip<I, I.Item> {
+        Skip { iter: self, remaining: n }
+    }
+    fn enumerate(consume self) -> Enumerate<I, I.Item> {
+        Enumerate { iter: self, index: 0 }
+    }
+    fn fold<B>(consume self, init: B, f: fn(B, I.Item) -> B) -> B {
+        var acc = init;
+        for x in self {
+            acc = f(acc, x);
+        }
+        acc
+    }
+    fn count(consume self) -> i64 {
+        var n = 0;
+        for _ in self {
+            n = n + 1;
+        }
+        n
+    }
+    fn collect(consume self) -> Vec<I.Item> {
+        var out: Vec<I.Item> = Vec.new();
+        for x in self {
+            out.push(x);
+        }
+        out
+    }
+    fn any(consume self, pred: fn(I.Item) -> bool) -> bool {
+        var items = self;
+        while let .Some(x) = items.next() {
+            if pred(x) {
+                return true;
             }
         }
+        false
     }
-    false
-}
-
-/// Return `true` if `f` returns `true` for every item produced by `it`.
-/// Short-circuits on the first non-match.
-pub fn all<I, A>(consume it: I, f: fn(A) -> bool) -> bool where I: Iterator<Item = A> {
-    var iter = it;
-    loop {
-        match iter.next() {
-            .Some(x) => {
-                if !f(x) {
-                    return false;
-                }
-            }
-            .None => {
-                break;
+    fn all(consume self, pred: fn(I.Item) -> bool) -> bool {
+        var items = self;
+        while let .Some(x) = items.next() {
+            if !pred(x) {
+                return false;
             }
         }
+        true
     }
-    true
-}
-
-/// Return the first item for which `pred` returns `true`, or `None`.
-///
-/// Like `any`, this short-circuits as soon as the predicate matches; items
-/// observed before the match are released by their lexical match arms.
-pub fn find<I, A>(consume it: I, pred: fn(A) -> bool) -> Option<A> where I: Iterator<Item = A> {
-    var iter = it;
-    loop {
-        match iter.next() {
-            .Some(item) => {
-                if pred(item) {
-                    return .Some(item);
-                }
-            }
-            .None => {
-                return .None;
+    fn find(consume self, pred: fn(I.Item) -> bool) -> Option<I.Item> {
+        var items = self;
+        while let .Some(x) = items.next() {
+            if pred(x) {
+                return .Some(x);
             }
         }
+        .None
     }
 }
 
-// VecIter method surface ---------------------------------------------------
-//
-// These are deliberately thin wrappers. `std.iter` remains the sole place
-// that defines adapter state machines and terminal semantics; spelling an
-// operation as `cursor.map(f)` selects exactly the same implementation as
-// `iter.map(cursor, f)`.
-impl<T> VecIter<T> {
-    pub fn rev(consume self) -> Rev<VecIter<T>, T> {
-        rev(self)
-    }
-    pub fn map<U>(consume self, consume f: fn(T) -> U) -> Map<VecIter<T>, T, U> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn(T) -> bool) -> Filter<VecIter<T>, T> {
-        filter(self, pred)
-    }
-    pub fn fold<U>(consume self, init: U, f: fn(U, T) -> U) -> U {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn(T) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn(T) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn(T) -> bool) -> Option<T> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn enumerate(consume self) -> Enumerate<VecIter<T>, T> {
-        enumerate(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<VecIter<T>, T> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<VecIter<T>, T> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<T> {
-        collect(self)
+/// Reversal, for iterators that can be read from both ends.
+pub trait DoubleEndedMethods: DoubleEndedIterator {
+    /// Yield the remaining items from last to first.
+    fn rev(consume self) -> Rev<Self, Self.Item>;
+}
+
+impl<I> DoubleEndedMethods for I where I: DoubleEndedIterator {
+    fn rev(consume self) -> Rev<I, I.Item> {
+        Rev { iter: self }
     }
 }
 
-// Set cursors keep the same fluent methods after moving to direct slot iteration.
-impl<T: Hash + Eq + Clone> HashSetIter<T> {
-    pub fn rev(consume self) -> Rev<HashSetIter<T>, T> {
-        rev(self)
-    }
-    pub fn map<U>(consume self, consume f: fn(T) -> U) -> Map<HashSetIter<T>, T, U> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn(T) -> bool) -> Filter<HashSetIter<T>, T> {
-        filter(self, pred)
-    }
-    pub fn fold<U>(consume self, init: U, f: fn(U, T) -> U) -> U {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn(T) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn(T) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn(T) -> bool) -> Option<T> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn enumerate(consume self) -> Enumerate<HashSetIter<T>, T> {
-        enumerate(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<HashSetIter<T>, T> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<HashSetIter<T>, T> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<T> {
-        collect(self)
-    }
+/// `sum` and `product`, for iterators of numbers.
+pub trait NumericMethods: Iterator {
+    /// The sum of the items, or zero when there are none.
+    fn sum(consume self) -> Self.Item;
+    /// The product of the items, or one when there are none.
+    fn product(consume self) -> Self.Item;
 }
 
-impl<I, A, B> Map<I, A, B> where I: DoubleEndedIterator<Item = A> {
-    pub fn rev(consume self) -> Rev<Map<I, A, B>, B> {
-        rev(self)
+impl<I, T: Num> NumericMethods for I where I: Iterator<Item = T> {
+    fn sum(consume self) -> T {
+        let zero: T = 0;
+        self.fold(zero, |acc: T, x: T| acc + x)
+    }
+    fn product(consume self) -> T {
+        let one: T = 1;
+        self.fold(one, |acc: T, x: T| acc * x)
     }
-}
-
-impl<I, A> Filter<I, A> where I: DoubleEndedIterator<Item = A> {
-    pub fn rev(consume self) -> Rev<Filter<I, A>, A> {
-        rev(self)
-    }
-}
-
-impl<I, A> Rev<I, A> where I: DoubleEndedIterator<Item = A> {
-    pub fn rev(consume self) -> I {
-        self.iter
-    }
-    pub fn map<B>(consume self, consume f: fn(A) -> B) -> Map<Rev<I, A>, A, B> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn(A) -> bool) -> Filter<Rev<I, A>, A> {
-        filter(self, pred)
-    }
-    pub fn fold<B>(consume self, init: B, f: fn(B, A) -> B) -> B {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn(A) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn(A) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn(A) -> bool) -> Option<A> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn enumerate(consume self) -> Enumerate<Rev<I, A>, A> {
-        enumerate(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<Rev<I, A>, A> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<Rev<I, A>, A> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<A> {
-        collect(self)
-    }
-}
-
-// Adapter method surface -----------------------------------------------
-//
-// Each lazy adapter (`Map`, `Filter`, `Take`, `Skip`, `Enumerate`) gets the
-// same thin-wrapper method surface as `VecIter` above, so a chain like
-// `v.into_iter().filter(pred).map(f).collect()` keeps dispatching through
-// method syntax at every stage instead of only the first one. Every method
-// here forwards to the matching free function; the where-clause on each
-// `impl` block matches the adapter's own `Iterator` impl exactly, which is
-// what lets the free functions' `I: Iterator<Item = A>` bound resolve for
-// `self`.
-impl<I, A, B> Map<I, A, B> where I: Iterator<Item = A> {
-    pub fn map<C>(consume self, consume f: fn(B) -> C) -> Map<Map<I, A, B>, B, C> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn(B) -> bool) -> Filter<Map<I, A, B>, B> {
-        filter(self, pred)
-    }
-    pub fn fold<C>(consume self, init: C, f: fn(C, B) -> C) -> C {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn(B) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn(B) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn(B) -> bool) -> Option<B> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn enumerate(consume self) -> Enumerate<Map<I, A, B>, B> {
-        enumerate(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<Map<I, A, B>, B> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<Map<I, A, B>, B> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<B> {
-        collect(self)
-    }
-}
-
-impl<I, A> Filter<I, A> where I: Iterator<Item = A> {
-    pub fn map<B>(consume self, consume f: fn(A) -> B) -> Map<Filter<I, A>, A, B> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn(A) -> bool) -> Filter<Filter<I, A>, A> {
-        filter(self, pred)
-    }
-    pub fn fold<B>(consume self, init: B, f: fn(B, A) -> B) -> B {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn(A) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn(A) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn(A) -> bool) -> Option<A> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn enumerate(consume self) -> Enumerate<Filter<I, A>, A> {
-        enumerate(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<Filter<I, A>, A> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<Filter<I, A>, A> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<A> {
-        collect(self)
-    }
-}
-
-impl<I, A> Take<I, A> where I: Iterator<Item = A> {
-    pub fn map<B>(consume self, consume f: fn(A) -> B) -> Map<Take<I, A>, A, B> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn(A) -> bool) -> Filter<Take<I, A>, A> {
-        filter(self, pred)
-    }
-    pub fn fold<B>(consume self, init: B, f: fn(B, A) -> B) -> B {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn(A) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn(A) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn(A) -> bool) -> Option<A> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn enumerate(consume self) -> Enumerate<Take<I, A>, A> {
-        enumerate(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<Take<I, A>, A> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<Take<I, A>, A> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<A> {
-        collect(self)
-    }
-}
-
-impl<I, A> Skip<I, A> where I: Iterator<Item = A> {
-    pub fn map<B>(consume self, consume f: fn(A) -> B) -> Map<Skip<I, A>, A, B> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn(A) -> bool) -> Filter<Skip<I, A>, A> {
-        filter(self, pred)
-    }
-    pub fn fold<B>(consume self, init: B, f: fn(B, A) -> B) -> B {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn(A) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn(A) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn(A) -> bool) -> Option<A> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn enumerate(consume self) -> Enumerate<Skip<I, A>, A> {
-        enumerate(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<Skip<I, A>, A> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<Skip<I, A>, A> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<A> {
-        collect(self)
-    }
-}
-
-impl<I, A> Enumerate<I, A> where I: Iterator<Item = A> {
-    pub fn map<B>(consume self, consume f: fn((i64, A)) -> B) -> Map<Enumerate<I, A>, (i64, A), B> {
-        map(self, f)
-    }
-    pub fn filter(consume self, consume pred: fn((i64, A)) -> bool) -> Filter<Enumerate<I, A>, (i64, A)> {
-        filter(self, pred)
-    }
-    pub fn fold<B>(consume self, init: B, f: fn(B, (i64, A)) -> B) -> B {
-        fold(self, init, f)
-    }
-    pub fn any(consume self, pred: fn((i64, A)) -> bool) -> bool {
-        any(self, pred)
-    }
-    pub fn all(consume self, pred: fn((i64, A)) -> bool) -> bool {
-        all(self, pred)
-    }
-    pub fn find(consume self, pred: fn((i64, A)) -> bool) -> Option<(i64, A)> {
-        find(self, pred)
-    }
-    pub fn count(consume self) -> i64 {
-        count(self)
-    }
-    pub fn take(consume self, n: i64) -> Take<Enumerate<I, A>, (i64, A)> {
-        take(self, n)
-    }
-    pub fn skip(consume self, n: i64) -> Skip<Enumerate<I, A>, (i64, A)> {
-        skip(self, n)
-    }
-    pub fn collect(consume self) -> Vec<(i64, A)> {
-        collect(self)
-    }
-}
-
-/// Return the sum of every numeric item produced by `it`.
-/// Returns zero in the iterator's item type when it is empty.
-pub fn sum<I, T: Num>(consume it: I) -> T where I: Iterator<Item = T> {
-    let zero: T = 0;
-    fold(it, zero, |acc: T, x: T| acc + x)
-}
-
-/// Return the product of every numeric item produced by `it`.
-/// Returns one in the iterator's item type when it is empty.
-pub fn product<I, T: Num>(consume it: I) -> T where I: Iterator<Item = T> {
-    let one: T = 1;
-    fold(it, one, |acc: T, x: T| acc * x)
 }

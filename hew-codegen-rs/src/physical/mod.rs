@@ -360,6 +360,8 @@ struct FunctionEmitter<'a, 'ctx> {
     /// The one actor call slot an ordinary function's asks share; one ask
     /// waits at a time.
     stack_call_slot: std::cell::Cell<Option<PointerValue<'ctx>>>,
+    /// The one probe record this body's map and set operations share.
+    probe_slot: std::cell::Cell<Option<PointerValue<'ctx>>>,
     /// In an ordinary function, each task scope's published state and the
     /// invocation it replaced, kept while the scope is open.
     stack_scopes: std::cell::RefCell<

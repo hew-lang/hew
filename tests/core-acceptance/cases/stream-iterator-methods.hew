@@ -1,0 +1,21 @@
+import std.stream;
+
+// `take` stops reading, which closes the stream while the sender still has items.
+fn shout(consume s: Stream<string>) {
+    for line in s.map(|x| x.to_upper()).filter(|x| x != "B").take(2) {
+        println(line);
+    }
+}
+
+fn main() {
+    let (sink, source) = stream.pipe<string>(4).expect("a pipe");
+    scope {
+        fork {
+            for word in ["a", "b", "c", "d"] {
+                let _ = sink.send(word);
+            }
+            sink.close();
+        };
+        shout(source);
+    };
+}

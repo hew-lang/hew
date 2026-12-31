@@ -1,344 +1,101 @@
-//! Line-by-line and word-by-word scanner (bufio.Scanner-style).
+//! Read text one line or one word at a time.
 //!
-//! `Scanner` iterates through tokens from a string source, stdin, or a
-//! whole file. The default split function is `SplitLines` — each call to
-//! `scan()` advances past one newline-terminated line and returns the
-//! updated scanner state. Use `with_split` to switch to `SplitWords`
-//! (whitespace-separated tokens).
-//!
-//! # Basic iteration
+//! A `Scanner` is an `Iterator` of `string`, so a `for` loop reads it and
+//! every iterator method works on it:
 //!
 //! ```
 //! import std.io.scanner;
 //!
 //! fn main() {
-//!     var sc = scanner.from_string("one\ntwo\nthree");
-//!     sc = scanner.scan(sc);
-//!     while scanner.has_next(sc) {
-//!         println(scanner.text(sc));
-//!         sc = scanner.scan(sc);
+//!     for line in scanner.from_string("one\ntwo\nthree") {
+//!         println(line);
 //!     }
+//!     let words = scanner.from_string("  hello   world  ", .Words).collect();
+//!     println(words.len());  // 2
 //! }
 //! ```
 //!
-//! # Batch helpers
-//!
-//! `lines()` and `words()` return a `Vec<string>` directly:
-//!
-//! ```
-//! import std.io.scanner;
-//!
-//! fn main() {
-//!     let ls = scanner.lines("foo\nbar\nbaz");
-//!     for l in ls {
-//!         println(l);
-//!     }
-//! }
-//! ```
-//!
-//! # Using with files and stdin
-//!
-//! `from_stdin()` reads all standard input before scanning. `from_file()`
-//! returns `Result<Scanner, fs.IoError>` and reads the whole file before
-//! scanning:
+//! `from_stdin()` and `from_file()` read their whole source first:
 //!
 //! ```hew,no_run
-//! import std.fs;
 //! import std.io.scanner;
 //!
 //! fn main() {
 //!     match scanner.from_file("input.txt") {
-//!         .Ok(sc0) => {
-//!             var sc = sc0;
-//!             sc = scanner.scan(sc);
-//!             while scanner.has_next(sc) {
-//!                 println(scanner.text(sc));
-//!                 sc = scanner.scan(sc);
-//!             }
-//!         }
+//!         .Ok(lines) => println(lines.filter(|line| line != "").count()),
 //!         .Err(e) => panic(f"{e}"),
 //!     }
 //! }
 //! ```
 //!
-//! # Split modes
-//!
-//! | Mode         | Description                                        |
-//! |---           |---                                                 |
-//! | `SplitLines` | Lines split on `\n`; `\r\n` stripped (default).   |
-//! | `SplitWords` | Fields split on any run of ASCII whitespace.       |
+//! Text already in memory also has `string.lines()`, which returns a vector.
 
 import std.fs;
 
 import std.io;
 
-// ── Split mode ────────────────────────────────────────────────────────
-/// How the scanner tokenizes its source.
-pub enum SplitMode {
-    /// Lines split on `\n`; a trailing `\r` before `\n` is stripped.
-    SplitLines;
-    /// Tokens split on any run of ASCII whitespace (space, tab, `\r`, `\n`).
-    SplitWords;
+/// Where a scanner ends each token.
+pub enum Split {
+    /// At each `\n`, without the `\r` of a `\r\n`. Blank lines count; a
+    /// newline at the end of the text starts no further line.
+    Lines;
+    /// At each run of ASCII whitespace (space, tab, `\r`, `\n`).
+    Words;
 }
 
-// ── Scanner state ─────────────────────────────────────────────────────
-/// Scanner state value.
-///
-/// Hold a `var sc: Scanner` and drive it with `scan()`; see module docs
-/// for full usage.
+/// The tokens of a text that have not been read yet.
 pub type Scanner {
     source: string;
-    /// Unicode scalar index of the next unconsumed character.
+    /// Unicode scalar index of the next unread character.
     pos: i64;
-    /// Text of the current token.  Valid after `scan()` when `has_next()`
-    /// is true; empty string before the first `scan()` or after exhaustion.
-    current: string;
-    /// True when the last scan produced a token. Required so a real empty
-    /// line (`"\n"`) remains distinguishable from EOF.
-    valid: bool;
-    /// True when all tokens have been emitted.
-    done: bool;
-    /// Token split mode; fixed at construction or changed via `with_split`.
-    mode: SplitMode;
+    split: Split;
 }
 
-// ── Constructors ──────────────────────────────────────────────────────
-/// Create a scanner over `s` using the default `SplitLines` mode.
-///
-/// Call `scan()` to advance to the first token.
-///
-/// # Examples
-///
-/// ```
-/// import std.io.scanner;
-///
-/// fn main() {
-///     var sc = scanner.from_string("alpha\nbeta\ngamma");
-///     sc = scanner.scan(sc);
-///     while scanner.has_next(sc) {
-///         println(scanner.text(sc));
-///         sc = scanner.scan(sc);
-///     }
-/// }
-/// ```
-pub fn from_string(s: string) -> Scanner {
-    Scanner { source: s, pos: 0, current: "", valid: false, done: false, mode: .SplitLines }
+/// Scan `text`.
+pub fn from_string(text: string, split: Split = .Lines) -> Scanner {
+    Scanner { source: text, pos: 0, split: split }
 }
 
-/// Create a scanner over all data read from standard input.
-///
-/// Reads stdin to completion before scanning, rather than looping on
-/// `io.read_line()`, so EOF is not confused with a real empty line.
-pub fn from_stdin() -> Scanner fails fs.IoError {
-    from_string(io.read_all()?)
+/// Scan all of standard input, once it has ended.
+pub fn from_stdin(split: Split = .Lines) -> Scanner fails fs.IoError {
+    from_string(io.read_all()?, split)
 }
 
-/// Read `path` into memory and create a scanner over its contents.
-///
-/// Returns `Err(fs.IoError)` if the file cannot be opened or read.
-pub fn from_file(path: string) -> Result<Scanner, fs.IoError> {
-    fs.read(path).map(from_string)
+/// Scan the text of the file at `path`.
+pub fn from_file(path: string, split: Split = .Lines) -> Scanner fails fs.IoError {
+    from_string(fs.read(path)?, split)
 }
 
-/// Override the split mode on an existing scanner, resetting to position 0.
-///
-/// Resets the cursor to the start of the source.  Call `scan()` after
-/// `with_split` to advance to the first token.
-///
-/// # Examples
-///
-/// ```
-/// import std.io.scanner;
-///
-/// fn main() {
-///     var sc = scanner.from_string("one two  three");
-///     sc = scanner.with_split(sc, scanner.SplitMode.SplitWords);
-///     sc = scanner.scan(sc);
-///     while scanner.has_next(sc) {
-///         println(scanner.text(sc));
-///         sc = scanner.scan(sc);
-///     }
-/// }
-/// ```
-pub fn with_split(sc: Scanner, mode: SplitMode) -> Scanner {
-    Scanner { source: sc.source, pos: 0, current: "", valid: false, done: false, mode: mode }
-}
-
-// ── Advance ───────────────────────────────────────────────────────────
-/// Advance to the next token and return the updated scanner.
-///
-/// Check `has_next()` on the returned value; if true, `text()` gives
-/// the current token.  Returns the scanner unchanged once exhausted.
-///
-/// # Examples
-///
-/// ```
-/// import std.io.scanner;
-///
-/// fn main() {
-///     var sc = scanner.from_string("a\nb\nc");
-///     sc = scanner.scan(sc);
-///     while scanner.has_next(sc) {
-///         println(scanner.text(sc));
-///         sc = scanner.scan(sc);
-///     }
-/// }
-/// ```
-pub fn scan(sc: Scanner) -> Scanner {
-    match sc.mode {
-        .SplitLines => scan_line(sc),
-        .SplitWords => scan_word(sc),
-    }
-}
-
-/// Advance in line mode and return the updated scanner with the next line.
-///
-/// This helper ignores the current split mode and always uses `SplitLines`.
-/// A real empty line returns `Some("")`; EOF returns `None`.
-pub fn next_line(sc: Scanner) -> (Scanner, Option<string>) {
-    let next = scan_line(sc);
-    let line: Option<string> = if next.valid { .Some(next.current) } else { .None };
-    (next, line)
-}
-
-// ── Observations ─────────────────────────────────────────────────────
-/// Return true if the last `scan()` produced a token.
-///
-/// Returns false on a freshly constructed scanner (before the first
-/// `scan()`) and after exhaustion.
-pub fn has_next(sc: Scanner) -> bool {
-    sc.valid
-}
-
-/// Return the current token text.
-///
-/// Valid when `has_next()` is true; returns an empty string otherwise.
-pub fn text(sc: Scanner) -> string {
-    sc.current
-}
-
-// ── Convenience batch API ─────────────────────────────────────────────
-/// Return all lines from `s` as a `Vec<string>`.
-///
-/// Strips `\r\n` and `\n` endings. A trailing newline does not produce
-/// a trailing empty element — only content lines are emitted (Go
-/// `bufio.Scanner` semantics). An empty input returns an empty vector.
-/// Interior blank lines are preserved; a lone trailing `\r` is not stripped.
-///
-/// `string.lines()` differs only in removing that lone trailing `\r`.
-///
-/// # Examples
-///
-/// ```
-/// import std.io.scanner;
-///
-/// fn main() {
-///     let ls = scanner.lines("foo\nbar\n");
-///     // ls == ["foo", "bar"]
-///     println(ls.len());
-/// }
-/// ```
-pub fn lines(s: string) -> Vec<string> {
-    collect(from_string(s))
-}
-
-/// Return all whitespace-delimited words from `s` as a `Vec<string>`.
-///
-/// Any run of ASCII whitespace (space, tab, CR, LF) acts as a
-/// separator.  Leading and trailing whitespace is ignored.
-///
-/// # Examples
-///
-/// ```
-/// import std.io.scanner;
-///
-/// fn main() {
-///     let ws = scanner.words("  hello   world  ");
-///     // ws == ["hello", "world"]
-///     println(ws.len());
-/// }
-/// ```
-pub fn words(s: string) -> Vec<string> {
-    collect(with_split(from_string(s), .SplitWords))
-}
-
-/// Collect all remaining tokens from `sc` into a `Vec<string>`.
-///
-/// If `has_next(sc)` is already true (i.e. `scan()` was called before
-/// `collect`), the current token is included as the first element.
-/// Advances the scanner to exhaustion.
-///
-/// # Examples
-///
-/// ```
-/// import std.io.scanner;
-///
-/// fn main() {
-///     var sc = scanner.from_string("a\nb\nc\nd");
-///     sc = scanner.scan(sc);  // "a"
-///     sc = scanner.scan(sc);  // "b"
-///     let rest = scanner.collect(sc);
-///     // rest == ["b", "c", "d"] (current token + remaining)
-/// }
-/// ```
-pub fn collect(sc: Scanner) -> Vec<string> {
-    var result: Vec<string> = Vec.new();
-    if has_next(sc) {
-        result.push(sc.current);
-    }
-    var cur = sc;
-    cur = scan(cur);
-    while has_next(cur) {
-        result.push(cur.current);
-        cur = scan(cur);
-    }
-    result
-}
-
-// ── Internal split implementations ───────────────────────────────────
-fn scan_line(sc: Scanner) -> Scanner {
-    if sc.done {
-        return sc;
-    }
-    let slen = sc.source.len();
-    let pos = sc.pos;
-    if pos >= slen {
-        return Scanner { source: sc.source, pos: pos, current: "", valid: false, done: true, mode: sc.mode };
-    }
-    if let .Some(newline) = sc.source.find_from("\n", pos) {
-        let end = if newline > pos && sc.source[newline - 1] == '\r' {
-            newline - 1
-        } else {
-            newline
-        };
-        Scanner { source: sc.source, pos: newline + 1, current: sc.source[pos..end], valid: true, done: false, mode: sc.mode }
-    } else {
-        Scanner { source: sc.source, pos: slen, current: sc.source[pos..slen], valid: true, done: false, mode: sc.mode }
+impl Iterator for Scanner {
+    type Item = string;
+    fn next(var self) -> Option<string> {
+        let length = self.source.len();
+        if self.split == .Words {
+            while self.pos < length && is_ascii_whitespace(self.source[self.pos]) {
+                self.pos = self.pos + 1;
+            }
+        }
+        let start = self.pos;
+        if start >= length {
+            return .None;
+        }
+        match self.split {
+            .Lines => {
+                let newline = self.source.find_from("\n", start) ?? length;
+                self.pos = newline + 1;
+                let ended = newline < length && newline > start && self.source[newline - 1] == '\r';
+                .Some(self.source[start .. if ended { newline - 1 } else { newline }])
+            }
+            .Words => {
+                while self.pos < length && !is_ascii_whitespace(self.source[self.pos]) {
+                    self.pos = self.pos + 1;
+                }
+                .Some(self.source[start..self.pos])
+            }
+        }
     }
 }
 
 fn is_ascii_whitespace(ch: char) -> bool {
     ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'
-}
-
-fn scan_word(sc: Scanner) -> Scanner {
-    if sc.done {
-        return sc;
-    }
-    let slen = sc.source.len();
-    var pos = sc.pos;
-    // Skip leading whitespace.
-    while pos < slen && is_ascii_whitespace(sc.source[pos]) {
-        pos = pos + 1;
-    }
-    if pos >= slen {
-        return Scanner { source: sc.source, pos: pos, current: "", valid: false, done: true, mode: sc.mode };
-    }
-    // Collect non-whitespace characters.
-    var end = pos;
-    while end < slen && !is_ascii_whitespace(sc.source[end]) {
-        end = end + 1;
-    }
-    let word = sc.source[pos..end];
-    Scanner { source: sc.source, pos: end, current: word, valid: true, done: false, mode: sc.mode }
 }

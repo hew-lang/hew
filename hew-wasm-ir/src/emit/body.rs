@@ -535,13 +535,23 @@ impl FunctionBody<'_> {
     fn set(&mut self, v: Id) {
         let p = self.plan;
         let n = &p.ir.nodes[v];
-        // Comparisons already yield 0 or 1, including the overflow test.
-        // Extracted fields retain the producer's normalized bit pattern.
+        // Keep narrow integers zero-extended in i32 locals. Masking an
+        // already normalized boolean between a comparison and a branch
+        // forces the engine to materialize the flag in a register.
         for (i, l) in p.lanes[n.ty].iter().enumerate().rev() {
-            if l.bits < 32
-                && !matches!(n.op, Op::ICmp(_) | Op::FCmp(_) | Op::Extract(_))
-                && !(matches!(n.op, Op::Load) && l.bits >= 8)
-            {
+            let normalized = match n.op {
+                Op::ICmp(_) | Op::FCmp(_) | Op::Extract(_) => true,
+                Op::Load => l.bits >= 8,
+                Op::Unary(Unary::Cast(false)) => self.bits(n.args[0]) < l.bits,
+                // Only the flag is a comparison. The arithmetic result
+                // still needs truncation, even when the operation overflowed.
+                Op::Call(_) if i == 1 && l.bits == 1 => {
+                    p.ir.intrinsic(v)
+                        .is_some_and(|name| name.ends_with(".with.overflow"))
+                }
+                _ => false,
+            };
+            if l.bits < 32 && !normalized {
                 self.seq([I32Const((1 << l.bits) - 1), I32And])
             }
             if !p.slots[v].stacked {

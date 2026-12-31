@@ -1509,7 +1509,7 @@
   "hew-types::registry_core": 17.18,
   "hew-types::resolved_call": 0.17,
   "hew-types::runtime_declaration_contracts": 0.02,
-  "hew-types::std_extern_ownership_rows": 0.06,
+  "hew-types::std_sources": 0.06,
   "hew-types::task_lifetime_graph": 0.47,
   "hew-types::trait": 8.92,
   "hew-wasm": 38.06,

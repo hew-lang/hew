@@ -31,8 +31,8 @@ pub enum NumberError {
 impl Display for NumberError {
     fn fmt(self) -> string {
         match self {
-            .Invalid(text) => f"invalid number literal: `{text}`",
-            .OutOfRange(text) => f"integer literal outside the i64 range: `{text}`",
+            .Invalid(text) => f"Invalid: `{text}` is not a number",
+            .OutOfRange(text) => f"OutOfRange: `{text}` is outside the i64 range",
         }
     }
 }

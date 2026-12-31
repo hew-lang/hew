@@ -171,7 +171,7 @@ fn assert_refused(scenario: &str) {
         "{hub}"
     );
     assert!(
-        helper.contains("SERVED the hub offered a different job or result type"),
+        helper.contains("SERVED Refused: the hub offered a different job or result type"),
         "{helper}"
     );
 }

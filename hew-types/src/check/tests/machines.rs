@@ -880,3 +880,23 @@ fn main() {
         assert_eq!(source[error.span.clone()].trim_end(), "Slot<dyn Shape>");
     }
 }
+
+#[test]
+fn a_region_rule_that_changes_its_parents_payload_is_refused_by_field() {
+    let source = r"
+machine Order {
+    events { Pay; }
+    parallel state Open {
+        total: i64;
+        region payment { initial state Waiting; state Paid; }
+        region stock { initial state Empty; }
+    }
+    on Pay: Waiting => Paid { state.total = 3; Paid }
+    default { state }
+}
+fn main() {}
+";
+    let output = check_source(source);
+    let messages: Vec<_> = output.errors.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(messages, ["cannot assign to `state.total` here"]);
+}

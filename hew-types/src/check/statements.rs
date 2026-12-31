@@ -217,6 +217,18 @@ impl Checker {
     /// The error for assigning to an immutable binding. A consuming parameter
     /// keeps its mode in the suggested declaration.
     fn immutable_assignment(&self, span: &Span, name: Ident) -> TypeError {
+        // Machine normalization binds each payload field under this prefix.
+        if let Some(field) = name.name.as_str().strip_prefix("_$machine_state_") {
+            return TypeError::new(
+                TypeErrorKind::MutabilityError,
+                span.clone(),
+                format!("cannot assign to `state.{field}` here"),
+            )
+            .with_suggestion(
+                "a guard, an initial constructor, and a region's rule or hook only read the \
+                 payload of an enclosing state; change it in a rule of the state that declares it",
+            );
+        }
         let (ownership, receiver) = self.env.lookup_ref(name).map_or(
             (crate::ParameterOwnership::Borrow, false),
             |binding| {

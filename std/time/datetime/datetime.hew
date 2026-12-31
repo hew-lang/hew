@@ -20,9 +20,9 @@ impl Error for DateTimeError {}
 impl Display for DateTimeError {
     fn fmt(self) -> string {
         match self {
-            .Range(message) => message,
-            .Format(message) => message,
-            .Parse(message) => message,
+            .Range(message) => f"Range: {message}",
+            .Format(message) => f"Format: {message}",
+            .Parse(message) => f"Parse: {message}",
         }
     }
 }

@@ -440,9 +440,9 @@ fn test_io_error_display_formats_fs_variants() {
     let m4 = to_string(IoError.TimedOut(110));
     assert(m4.starts_with("TimedOut(110): "));
     let m5 = to_string(fs.io_error_from_errno(0));
-    assert(m5 == "OS error(0)");
+    assert(m5 == "Message: OS error(0)");
     let m6 = to_string(IoError.Message("custom runtime failure"));
-    assert(m6 == "custom runtime failure");
+    assert(m6 == "Message: custom runtime failure");
     let detail_err = fs.io_error_from_detail(0, 0, "generator denied read");
     match detail_err {
         IoError.Message(msg) => assert(msg == "generator denied read"),
@@ -505,5 +505,5 @@ fn test_net_error_display_formats_net_variants() {
     let m4 = to_string(NetError.AddressNotAvailable(99));
     assert(m4.starts_with("AddressNotAvailable(99): "));
     let m5 = to_string(net.net_error_from_errno(0));
-    assert(m5 == "Message(OS error(0))");
+    assert(m5 == "Message: OS error(0)");
 }

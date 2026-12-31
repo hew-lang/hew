@@ -86,13 +86,13 @@ impl Error for SmtpError {}
 impl Display for SmtpError {
     fn fmt(self) -> string {
         match self {
-            .InvalidInput(detail) => f"SMTP invalid input: {detail}",
-            .Connect(detail) => f"SMTP connect failed: {detail}",
-            .AuthFailed(detail) => f"SMTP authentication failed: {detail}",
-            .Transient(code, detail) => f"SMTP transient error ({code}): {detail}",
-            .Permanent(code, detail) => f"SMTP permanent error ({code}): {detail}",
-            .TimedOut(detail) => f"SMTP timed out: {detail}",
-            .Cancelled => "SMTP request: cancelled by a shutdown request",
+            .InvalidInput(detail) => f"InvalidInput: {detail}",
+            .Connect(detail) => f"Connect: {detail}",
+            .AuthFailed(detail) => f"AuthFailed: {detail}",
+            .Transient(code, detail) => f"Transient({code}): {detail}",
+            .Permanent(code, detail) => f"Permanent({code}): {detail}",
+            .TimedOut(detail) => f"TimedOut: {detail}",
+            .Cancelled => "Cancelled: cancelled by a shutdown request",
         }
     }
 }

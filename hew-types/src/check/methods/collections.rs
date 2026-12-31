@@ -513,6 +513,11 @@ impl Checker {
                 // `f64`) becomes a user-facing `BoundsNotSatisfied`
                 // diagnostic with attribution to the witness type.
                 let witness_ty = Self::dispatch_pattern_to_ty(&witness);
+                if matches!(trait_name, "Map" | "Set") {
+                    let missing: Vec<_> = unsatisfied.iter().map(|b| b.trait_name).collect();
+                    self.report_unusable_key(&witness_ty, trait_name, &missing, span);
+                    return None;
+                }
                 let bound_summary = unsatisfied
                     .iter()
                     .map(|b| format!("{}: {}", b.var, b.trait_name))
@@ -590,20 +595,8 @@ impl Checker {
                 ..
             }) => {
                 let witness_ty = Self::dispatch_pattern_to_ty(&witness);
-                let bound_summary = unsatisfied
-                    .iter()
-                    .map(|b| format!("{}: {}", b.var, b.trait_name))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                self.report_error(
-                    TypeErrorKind::BoundsNotSatisfied,
-                    span,
-                    format!(
-                        "`{}` does not satisfy the required bounds for \
-                         `Map.{method}` ({bound_summary})",
-                        witness_ty.user_facing()
-                    ),
-                );
+                let missing: Vec<_> = unsatisfied.iter().map(|b| b.trait_name).collect();
+                self.report_unusable_key(&witness_ty, "Map", &missing, span);
             }
             Err(LookupError::NoImpl { .. } | LookupError::UnknownMethod { .. }) => {
                 self.report_error(

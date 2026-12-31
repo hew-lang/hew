@@ -194,7 +194,7 @@ fn test_decompress_rejects_output_over_the_limit() {
         .Ok(out) => panic(f"expected the output limit to be enforced, got {out.len()} bytes"),
         .Err(error) => {
             assert(error == compress.CompressError.OutputLimitExceeded(8));
-            assert(f"{error}".contains("8 byte limit"));
+            assert(f"{error}" == "OutputLimitExceeded: the output passes 8 bytes");
         }
     }
 }
@@ -241,8 +241,8 @@ fn test_compress_error_display_formatting() {
     let over_limit = compress.CompressError.OutputLimitExceeded(16);
     let corrupt = compress.CompressError.CorruptInput("bad header");
     let failed = compress.CompressError.CodecFailed("allocation failed");
-    assert(f"{bad_limit}" == "compress: invalid output limit -5");
-    assert(f"{over_limit}" == "compress: output exceeded 16 byte limit");
-    assert(f"{corrupt}" == "compress: corrupt input: bad header");
-    assert(f"{failed}" == "compress: codec failed: allocation failed");
+    assert(f"{bad_limit}" == "InvalidLimit: -5");
+    assert(f"{over_limit}" == "OutputLimitExceeded: the output passes 16 bytes");
+    assert(f"{corrupt}" == "CorruptInput: bad header");
+    assert(f"{failed}" == "CodecFailed: allocation failed");
 }

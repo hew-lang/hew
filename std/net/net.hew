@@ -199,10 +199,10 @@ impl Display for NetError {
             NetError.AddressNotAvailable(code) => format_net_error("AddressNotAvailable", code),
             NetError.TimedOut(code) => format_net_error("TimedOut", code),
             NetError.Cancelled(code) => format_net_error("Cancelled", code),
-            NetError.InvalidArgument(detail) => f"InvalidArgument({detail})",
-            NetError.Protocol(detail) => f"Protocol({detail})",
-            NetError.Closed(detail) => f"Closed({detail})",
-            NetError.Message(detail) => f"Message({detail})",
+            NetError.InvalidArgument(detail) => f"InvalidArgument: {detail}",
+            NetError.Protocol(detail) => f"Protocol: {detail}",
+            NetError.Closed(detail) => f"Closed: {detail}",
+            NetError.Message(detail) => f"Message: {detail}",
         }
     }
 }

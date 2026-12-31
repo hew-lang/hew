@@ -86,9 +86,9 @@ pub enum ServeError {
 impl Display for ServeError {
     fn fmt(self) -> string {
         match self {
-            .NotRunning => "no node is running",
-            .HubLost => "the hub departed",
-            .Refused => "the hub offered a different job or result type",
+            .NotRunning => "NotRunning: no node is running",
+            .HubLost => "HubLost: the hub departed",
+            .Refused => "Refused: the hub offered a different job or result type",
         }
     }
 }

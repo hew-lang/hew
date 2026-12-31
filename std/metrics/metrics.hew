@@ -72,10 +72,10 @@ pub enum MetricsError {
 impl Display for MetricsError {
     fn fmt(self) -> string {
         match self {
-            MetricsError.InvalidName(name) => f"invalid metric name `{name}`",
-            MetricsError.ReservedName(name) => f"metric name `{name}` collides with a reserved runtime built-in",
-            MetricsError.Collision(name) => f"metric name `{name}` collides with an existing user metric",
-            MetricsError.CapacityExceeded(name) => f"metric registry capacity exceeded registering `{name}`",
+            MetricsError.InvalidName(name) => f"InvalidName: `{name}`",
+            MetricsError.ReservedName(name) => f"ReservedName: `{name}` belongs to a built-in metric",
+            MetricsError.Collision(name) => f"Collision: `{name}` is already registered",
+            MetricsError.CapacityExceeded(name) => f"CapacityExceeded: no room to register `{name}`",
         }
     }
 }

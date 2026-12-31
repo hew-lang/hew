@@ -899,7 +899,7 @@ impl ServiceExports {
     }
 
     #[cfg(test)]
-    pub(super) fn export(
+    pub(crate) fn export(
         self: &Arc<Self>,
         recipient: NodeSessionIdentity,
         request_id: u64,
@@ -1430,7 +1430,7 @@ impl ServiceExports {
     }
 }
 
-pub(super) struct ExportLease {
+pub(crate) struct ExportLease {
     pub(super) owner: Weak<ServiceExports>,
     pub(super) grant_id: u64,
 }

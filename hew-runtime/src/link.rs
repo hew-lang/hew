@@ -247,39 +247,30 @@ pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<
             (0, link_current_to(current, target.actor(), None))
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
-            for _ in 0..2 {
-                let target = match crate::supervisor::current_actor_role(token) {
-                    crate::supervisor::RoleOccupant::Occupied(target) => target,
-                    crate::supervisor::RoleOccupant::Vacant(last) => {
-                        // An empty role reports its stable identity with the
-                        // crash its last occupant ended in. It does not
-                        // subscribe the caller to a future occupant.
-                        if last.link_crash().is_some() {
-                            let target = HewNotificationTarget::role(token);
-                            expect_exit(current.id, target, Some(token));
-                            send_exit_notification(
-                                current.id,
-                                target,
-                                last.code,
-                                crate::monitor::DownReason::from(last.end) as u32,
-                                last.crash_kind.cast_signed(),
-                            );
-                        }
-                        return (0, None);
+            let (target, pin) = match crate::supervisor::pin_current_actor_role(token) {
+                Ok(held) => held,
+                Err(last) => {
+                    // An empty role reports its stable identity with the crash
+                    // its last occupant ended in. It does not subscribe the
+                    // caller to a future occupant.
+                    if last.link_crash().is_some() {
+                        let target = HewNotificationTarget::role(token);
+                        expect_exit(current.id, target, Some(token));
+                        send_exit_notification(
+                            current.id,
+                            target,
+                            last.code,
+                            crate::monitor::DownReason::from(last.end) as u32,
+                            last.crash_kind.cast_signed(),
+                        );
                     }
-                };
-                let target_id = target.actor_id();
-                let linked = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
-                    if current.id == target_id {
-                        return (0, None);
-                    }
-                    (0, link_current_to(current, pin.actor(), Some(token)))
-                });
-                if let Some(linked) = linked {
-                    return linked;
+                    return (0, None);
                 }
+            };
+            if current.id == target.actor_id() {
+                return (0, None);
             }
-            (-crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED, None)
+            (0, link_current_to(current, pin.actor(), Some(token)))
         }
     }
 }

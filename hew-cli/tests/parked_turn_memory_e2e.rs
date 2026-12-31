@@ -425,3 +425,209 @@ fn parked_turns_stay_within_8kb_memory_budget() {
         assert_within_budget(&measurements, kind, &stdout);
     }
 }
+
+const IDLE_DEEP_SOURCE: &str = r#"
+// 16 turns recurse deeply, wait, and the program goes idle.
+import std.fs;
+import std.semaphore;
+fn anon_kb() -> i64 {
+    match fs.read("/proc/self/smaps_rollup") {
+        .Ok(text) => { for line in text.split("\n") { if line.starts_with("Anonymous:") { return line.replace("Anonymous:", "").replace("kB", "").trim().to_int().expect("kB"); } } -1 },
+        .Err(_) => -1,
+    }
+}
+fn deep(n: i64) -> i64 { if n == 0 { return 0; } let below = deep(n - 1); (below * 3 + n) % 1000003 }
+fn waiter(consume arrived: semaphore.Semaphore) -> i64 { let v = deep(9000); arrived.release(); arrived.close(); sleep(1500ms); v }
+fn main() {
+    let arrived = semaphore.new(0).expect("s");
+    let before = anon_kb();
+    var t = 0;
+    scope {
+        var ts = Vec.new();
+        for _ in 0..16 { let a = arrived.clone(); ts.push(fork waiter(a)); }
+        for _ in 0..16 { arrived.acquire(); }
+        sleep(500ms);
+        println(f"idle growth_kb={anon_kb() - before}");
+        while !ts.is_empty() { t += await ts.remove(0); }
+    };
+    arrived.close();
+    println(f"total {t}");
+}
+"#;
+
+const ROOT_DEEP_SOURCE: &str = r#"
+// The root recurses deeply, then waits while an actor looks at the memory.
+import std.fs;
+fn anon_kb() -> i64 {
+    match fs.read("/proc/self/smaps_rollup") {
+        .Ok(text) => { for line in text.split("\n") { if line.starts_with("Anonymous:") { return line.replace("Anonymous:", "").replace("kB", "").trim().to_int().expect("kB"); } } -1 },
+        .Err(_) => -1,
+    }
+}
+fn deep(n: i64) -> i64 { if n == 0 { return 0; } let below = deep(n - 1); (below * 3 + n) % 1000003 }
+actor Meter { receive fn read() -> i64 { anon_kb() } }
+fn measure(meter: Meter) {
+    let before = meter.read().expect("a reading");
+    let v = deep(80000);
+    let after = meter.read().expect("a reading");
+    println(f"root {v} growth_kb={after - before}");
+}
+fn main() { measure(spawn Meter); }
+"#;
+
+const BUSY_DEEP_BUDGET_SOURCE: &str = r#"
+import std.fs;
+import std.os;
+import std.semaphore;
+
+fn anon_kb() -> i64 {
+    match fs.read("/proc/self/smaps_rollup") {
+        .Ok(text) => {
+            for line in text.split("\n") {
+                if line.starts_with("Anonymous:") {
+                    let digits = line.replace("Anonymous:", "").replace("kB", "").trim();
+                    match digits.to_int() { .Ok(v) => { return v; }, .Err(_) => { return -1; } }
+                }
+            }
+            -1
+        },
+        .Err(_) => -1,
+    }
+}
+
+fn deep(n: i64) -> i64 {
+    if n == 0 { return 0; }
+    let below = deep(n - 1);
+    (below * 3 + n) % 1000003
+}
+
+fn waiter(consume arrived: semaphore.Semaphore, depth: i64) {
+    let v = deep(depth);
+    if v == -1 { println("no"); }
+    arrived.release();
+    arrived.close();
+    sleep(60000ms);
+}
+
+fn release_scope(consume gate: semaphore.Semaphore) {
+    gate.acquire();
+    gate.close();
+    panic("release");
+}
+
+actor M {
+    var unused: i64;
+    receive fn go(count: i64, depth: i64, spins: i64) -> i64 {
+        let arrived = semaphore.new(0).expect("s");
+        let gate = semaphore.new(0).expect("s");
+        let before = anon_kb();
+        var after = 0;
+        var later = 0;
+        scope {
+            for _ in 0..count { let a = arrived.clone(); let _ = fork waiter(a, depth); }
+            let g = gate.clone();
+            let _ = fork release_scope(g);
+            for _ in 0..count { arrived.acquire(); }
+            after = anon_kb();
+            var x = 0;
+            for i in 0..spins { x = (x * 31 + i) % 1000003; }
+            if x == -1 { println("x"); }
+            later = anon_kb();
+            gate.release();
+        } handle failure { };
+        arrived.close();
+        gate.close();
+        println(f"turns={count} depth={depth} growth_kb={after - before} after_compute_kb={later - before}");
+        0
+    }
+}
+
+fn main() {
+    let m = spawn M { unused: 0 };
+    let args = os.args();
+    let n = (args.get(1) ?? "16").to_int().expect("a number");
+    let d = (args.get(2) ?? "9000").to_int().expect("a number");
+    let s = (args.get(3) ?? "100000").to_int().expect("a number");
+    let _ = m.go(n, d, s);
+}
+"#;
+
+#[cfg(target_os = "linux")]
+fn parse_key_i64(stdout: &str, key: &str) -> i64 {
+    let prefix = format!("{key}=");
+    for token in stdout.split_whitespace() {
+        if let Some(rest) = token.strip_prefix(&prefix) {
+            return rest
+                .parse()
+                .unwrap_or_else(|e| panic!("bad {key} value {rest:?}: {e}\n{stdout}"));
+        }
+    }
+    panic!("missing {prefix} in stdout:\n{stdout}");
+}
+
+/// The figures a program that uses its stacks deeply prints, run on one worker.
+fn run_deep(name: &str, source: &str) -> String {
+    require_codegen();
+    let dir = support::tempdir();
+    let source_path = dir.path().join(format!("{name}.hew"));
+    let bin_path = dir
+        .path()
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&source_path, source).unwrap();
+    let mut build = hew_command();
+    build
+        .args(["build", "--opt-level", "2"])
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .current_dir(dir.path());
+    let output = run_bounded_command(build, format!("hew build --opt-level 2 {name}.hew"));
+    support::assert_success(&output, &format!("build {name}"));
+
+    let mut run = Command::new(&bin_path);
+    run.current_dir(dir.path())
+        .env("HEW_WORKERS", "1")
+        .env_remove("HEW_DETERMINISTIC");
+    let output = run_bounded_command(run, format!("run {name}"));
+    support::assert_success(&output, &format!("run {name}"));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Turns that recursed deeply hold a few hundred KiB while they wait, and
+/// several MiB if their unused pages stay.
+#[cfg(target_os = "linux")]
+fn assert_deep_growth(stdout: &str, key: &str) {
+    let page_kb = i64::try_from(host_page_size() / 1024).unwrap_or(4);
+    let max_kb = 2048.max(page_kb * 32);
+    let growth_kb = parse_key_i64(stdout, key);
+    assert!(
+        growth_kb <= max_kb,
+        "{key} is {growth_kb} KiB, over {max_kb} KiB:\n{stdout}"
+    );
+}
+
+#[test]
+fn deep_waiting_turns_stay_bounded_when_idle() {
+    let stdout = run_deep("idle_deep", IDLE_DEEP_SOURCE);
+    assert!(stdout.contains("total "), "{stdout}");
+    #[cfg(target_os = "linux")]
+    assert_deep_growth(&stdout, "growth_kb");
+}
+
+#[test]
+fn deep_waiting_turns_stay_bounded_while_worker_stays_busy() {
+    let stdout = run_deep("budget_deep", BUSY_DEEP_BUDGET_SOURCE);
+    assert!(stdout.contains("turns=16"), "{stdout}");
+    #[cfg(target_os = "linux")]
+    for key in ["growth_kb", "after_compute_kb"] {
+        assert_deep_growth(&stdout, key);
+    }
+}
+
+#[test]
+fn a_deep_root_that_waits_gives_its_stack_back() {
+    let stdout = run_deep("root_deep", ROOT_DEEP_SOURCE);
+    assert!(stdout.contains("root "), "{stdout}");
+    #[cfg(target_os = "linux")]
+    assert_deep_growth(&stdout, "growth_kb");
+}

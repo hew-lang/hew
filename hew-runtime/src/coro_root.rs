@@ -377,6 +377,8 @@ fn root_segment<R>(
         };
         if ready_now {
             waker.wake();
+        } else {
+            parked.trim_stack();
         }
         drop(waker);
         if ready_now {

@@ -77,11 +77,17 @@ pub(crate) fn reserve_main_stack() {}
 struct Limits {
     soft: usize,
     hard: usize,
+    /// Shallow-stack watermark for the active pooled stack, or `0` when the
+    /// stack is already marked deep or is not a pooled stack.
+    #[cfg(hew_stack_switch)]
+    shallow: usize,
 }
 
 thread_local! {
     static LIMITS: Cell<Option<Limits>> = const { Cell::new(None) };
     static UNWINDING: Cell<bool> = const { Cell::new(false) };
+    #[cfg(hew_stack_switch)]
+    static CROSSED_SHALLOW: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Lowest usable address of the current thread's stack, if known. The
@@ -101,6 +107,8 @@ fn limits() -> Option<Limits> {
         let limits = Limits {
             soft: floor.saturating_add(SOFT_RESERVE),
             hard: floor.saturating_add(HARD_RESERVE),
+            #[cfg(hew_stack_switch)]
+            shallow: 0,
         };
         cell.set(Some(limits));
         Some(limits)
@@ -125,6 +133,10 @@ pub unsafe extern "C" fn hew_stack_check(slot: *mut usize, sp: usize) -> i32 {
     };
     // SAFETY: the caller keeps its own slot live throughout this call.
     unsafe { slot.write(limits.soft) };
+    #[cfg(hew_stack_switch)]
+    if sp < limits.shallow {
+        CROSSED_SHALLOW.with(|crossed| crossed.set(true));
+    }
     if sp >= limits.soft {
         return 0;
     }
@@ -146,35 +158,48 @@ extern "C" {
 pub(crate) struct SavedLimits {
     limits: Option<Limits>,
     unwinding: bool,
+    crossed_shallow: bool,
     slot: usize,
 }
 
 /// Point the thread's limits and the shared slot at a stack whose lowest
 /// usable address is `low`, returning what to restore on the way back.
+///
+/// When `shallow` is `Some(limit)`, the thread's slot starts at `limit`
+/// (clamped above the real soft limit) so the first Hew frame that crosses
+/// below it trips [`hew_stack_check`] once, marks the crossing and installs
+/// the real soft limit.
 #[cfg(hew_stack_switch)]
-pub(crate) fn enter_stack(low: usize) -> SavedLimits {
+pub(crate) fn enter_stack(low: usize, shallow: Option<usize>) -> SavedLimits {
+    let soft = low.saturating_add(SOFT_RESERVE);
+    let shallow = shallow.map_or(0, |limit| limit.max(soft));
+    let initial_slot = if shallow != 0 { shallow } else { soft };
     let limits = Limits {
-        soft: low.saturating_add(SOFT_RESERVE),
+        soft,
         hard: low.saturating_add(HARD_RESERVE),
+        shallow,
     };
     // SAFETY: the accessor returns the calling thread's live slot.
     let slot = unsafe { hew_stack_limit_slot() };
     SavedLimits {
         limits: LIMITS.with(|cell| cell.replace(Some(limits))),
         unwinding: UNWINDING.with(|cell| cell.replace(false)),
+        crossed_shallow: CROSSED_SHALLOW.with(|cell| cell.replace(false)),
         // SAFETY: the slot is live for the thread's lifetime.
-        slot: unsafe { slot.replace(limits.soft) },
+        slot: unsafe { slot.replace(initial_slot) },
     }
 }
 
 /// Restore the limits saved by [`enter_stack`] once the thread is back on
-/// the stack it left.
+/// the stack it left, returning whether Hew code crossed below `shallow`.
 #[cfg(hew_stack_switch)]
-pub(crate) fn leave_stack(saved: SavedLimits) {
+pub(crate) fn leave_stack(saved: SavedLimits) -> bool {
     LIMITS.with(|cell| cell.set(saved.limits));
     UNWINDING.with(|cell| cell.set(saved.unwinding));
+    let crossed = CROSSED_SHALLOW.with(|cell| cell.replace(saved.crossed_shallow));
     // SAFETY: the accessor returns the calling thread's live slot.
     unsafe { hew_stack_limit_slot().write(saved.slot) };
+    crossed
 }
 
 /// The value in the calling thread's shared slot.
@@ -182,6 +207,13 @@ pub(crate) fn leave_stack(saved: SavedLimits) {
 pub(crate) fn thread_slot_value() -> usize {
     // SAFETY: the accessor returns the calling thread's live slot.
     unsafe { hew_stack_limit_slot().read() }
+}
+
+/// Exercise `hew_stack_check` against the calling thread's real shared slot.
+#[cfg(all(test, hew_stack_switch))]
+pub(crate) fn trip_thread_slot(sp: usize) -> i32 {
+    // SAFETY: the accessor returns the calling thread's live slot.
+    unsafe { hew_stack_check(hew_stack_limit_slot(), sp) }
 }
 
 /// Restore the soft limit once a `StackOverflow` unwind has finished on this

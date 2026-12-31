@@ -1066,9 +1066,11 @@ browser-compiler: ## Build: compile the opt-in browser compiler and its web bind
 
 .PHONY: browser-compiler-host-test
 browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: compile and run Hew in Chromium
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/runner.mjs
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
 
 browser-compiler-host-test: wasm-runtime-debug hew-native
+	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 120 node hew-browser-compiler/test/runner.mjs --native
 	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
 
 # The package as `hew pkg publish` takes it. COMPILER_PACKAGE_REV names the Git

@@ -93,12 +93,22 @@ pub fn source_files(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// Whether a file is a Hew source in directory discovery.
+#[must_use]
+pub fn is_source(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("hew"))
+}
+
+/// Skip hidden entries, build products and installed dependencies.
+#[must_use]
+pub fn excluded(name: &str) -> bool {
+    name.starts_with('.') || matches!(name, "target" | "node_modules")
+}
+
 fn collect_sources(path: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     if path.is_file() {
-        if path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("hew"))
-        {
+        if is_source(path) {
             files.push(path.to_path_buf());
         }
         return Ok(());
@@ -107,7 +117,7 @@ fn collect_sources(path: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()>
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.') || matches!(name.as_ref(), "target" | "node_modules") {
+        if excluded(&name) {
             continue;
         }
         let kind = entry.file_type()?;

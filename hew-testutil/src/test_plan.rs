@@ -180,6 +180,7 @@ const RULES: &[Rule] = &[
     rule("hew-codegen-rs/", BACKEND, Tests::Owner),
     rule("hew-codegen-wasm/", &[WasmHost], Tests::Owner),
     rule("hew-wasm-ir/", &[WasmHost], Tests::Owner),
+    rule("hew-test-runner/", &[WasmHost, Suites, Docs], Tests::Owner),
     rule("hew-browser-compiler/", &[WasmHost], Tests::Owner),
     rule("packages/hew/compiler/", &[WasmHost], Tests::Owner),
     rule("hew-debug-abi/", BACKEND, Tests::Owner),
@@ -913,6 +914,7 @@ mod tests {
             "scripts/fuzz/run-parity.py",
             "scripts/fuzz/acceptance_programs.py",
             "scripts/fuzz/parity-browser-host.mjs",
+            "hew-test-runner/src/runner.rs",
         ] {
             let plan = Plan::for_paths([path]);
             let jobs = plan.to_string();

@@ -1680,16 +1680,20 @@ version = "0.15.0-rc1"
 dependencies = [
  "hew-analysis",
  "hew-cabi",
+ "hew-codec",
  "hew-codegen-rs",
  "hew-compile",
  "hew-hir",
  "hew-mir",
+ "hew-test-runner",
  "hew-types",
  "hew-wasm",
  "js-sys",
+ "serde",
  "serde_json",
  "tempfile",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasmparser 0.262.0",
 ]
 
@@ -1752,6 +1756,7 @@ dependencies = [
  "hew-runtime",
  "hew-sir",
  "hew-symbolize",
+ "hew-test-runner",
  "hew-testutil",
  "hew-types",
  "hew-wasm",
@@ -1765,7 +1770,6 @@ dependencies = [
  "mio",
  "notify",
  "object 0.40.0",
- "proptest",
  "pulldown-cmark",
  "quinn",
  "rustc-hash",
@@ -2224,6 +2228,23 @@ dependencies = [
  "pdb",
  "rustc-demangle",
  "tempfile",
+]
+
+[[package]]
+name = "hew-test-runner"
+version = "0.15.0-rc1"
+dependencies = [
+ "getrandom 0.4.4",
+ "hew-analysis",
+ "hew-codec",
+ "hew-compile",
+ "hew-parser",
+ "hew-types",
+ "proptest",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "web-time",
 ]
 
 [[package]]

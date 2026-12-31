@@ -1,0 +1,54 @@
+import std.io;
+
+#[test]
+fn operands() {
+    let left = "café, éclair, abricot, fraise, pomme, poire, pêche";
+    let right = "café, éclair, abricot, figue, pomme, poire, pêche";
+    assert(left == right);
+}
+
+#[test]
+#[should_panic("other")]
+fn wrong_message() {
+    panic("not this one");
+}
+
+#[test]
+#[should_panic]
+fn no_panic() {}
+
+#[test]
+#[should_panic("this one")]
+fn expected() {
+    panic("this one");
+}
+
+#[test]
+#[ignore("needs a piano")]
+fn ignored() {
+    assert(false);
+}
+
+#[test]
+#[real_time]
+fn streams() {
+    println("été");
+    io.write_err("中🙂\n").expect("stderr");
+    println("fin");
+}
+
+#[test]
+fn shrinks(n: i64) {
+    assert(n == 0);
+}
+
+#[test]
+#[timeout(100ms)]
+fn hangs() {
+    while true {}
+}
+
+#[test]
+fn after_hang() {
+    assert(true);
+}

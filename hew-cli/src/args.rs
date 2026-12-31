@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hew_pkg::cli::DependencyPolicy;
+use hew_test_runner::parse_seed;
+use hew_test_runner::runner::{DEFAULT_CASES, DEFAULT_STEP_BUDGET, DEFAULT_TEST_TIMEOUT};
 
 use crate::failure::{self, Kind};
 use crate::members::MemberArgs;
@@ -1132,12 +1134,6 @@ pub struct BenchArgs {
     pub format: BenchFormat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum TestEngine {
-    Native,
-    Vm,
-}
-
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum TestColour {
     Always,
@@ -1155,9 +1151,9 @@ pub struct TestArgs {
     #[command(flatten)]
     pub members: MemberArgs,
     /// Number of generated cases for each property test.
-    #[arg(long, default_value = "100")]
+    #[arg(long, default_value_t = DEFAULT_CASES)]
     pub cases: std::num::NonZeroU32,
-    /// Write native or VM source coverage to .hew/coverage/lcov.info.
+    /// Write source coverage to .hew/coverage/lcov.info.
     #[arg(long)]
     pub coverage: bool,
     /// Files or directories to test.
@@ -1177,14 +1173,11 @@ pub struct TestArgs {
     /// Output format.
     #[arg(long, value_enum, env = "HEW_FORMAT", default_value = "text")]
     pub format: TestFormat,
-    /// Execute on the native runtime or the sandbox VM.
-    #[arg(long, value_enum, default_value = "native")]
-    pub engine: TestEngine,
-    /// Optimization level of the native engine: `2` (default) or `0`.
+    /// Optimization level for test binaries: `2` (default) or `0`.
     #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "2", value_name = "LEVEL")]
     pub opt_level: String,
     /// Per-test timeout (`500ms`, `30s`, `1m`; bare integers mean seconds).
-    #[arg(long, default_value = "30", value_name = "DURATION")]
+    #[arg(long, default_value_t = DEFAULT_TEST_TIMEOUT.as_secs().to_string(), value_name = "DURATION")]
     pub timeout: String,
     /// Control terminal colour (automatic for a terminal by default).
     #[arg(long, value_enum)]
@@ -1229,8 +1222,8 @@ pub struct TestArgs {
     /// Also run each deterministic test under N random schedules.
     #[arg(long, value_name = "N", default_value = "0")]
     pub schedules: u32,
-    /// Maximum VM instructions or native driver steps per test.
-    #[arg(long, value_name = "N", default_value = "10000000")]
+    /// Maximum deterministic driver steps per test.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_STEP_BUDGET)]
     pub step_budget: u64,
 }
 
@@ -1241,17 +1234,6 @@ pub enum TestSchedule {
     Fifo,
     /// A seeded uniform pick at every step.
     Random,
-}
-
-fn parse_seed(value: &str) -> Result<u64, String> {
-    let parsed = match value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
-    {
-        Some(hex) => u64::from_str_radix(hex, 16),
-        None => value.parse(),
-    };
-    parsed.map_err(|_| format!("`{value}` is not a decimal or 0x-prefixed hex seed"))
 }
 
 // ---------------------------------------------------------------------------

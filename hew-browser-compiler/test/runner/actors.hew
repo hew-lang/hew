@@ -1,0 +1,45 @@
+actor Spinner {
+    receive fn spin() {
+        let _ = mailbox(self).spin();
+    }
+}
+
+#[test]
+fn budget() {
+    let spinner = spawn Spinner;
+    let _ = mailbox(spinner).spin();
+    sleep(1s);
+}
+
+actor Divider {
+    receive fn divide(n: i64) -> i64 {
+        10 / n
+    }
+}
+
+#[test]
+fn actor_fault() {
+    let divider = spawn Divider;
+    let _ = divider.divide(0).expect("division");
+}
+
+fn nap() -> i64 {
+    sleep(1h);
+    1
+}
+
+actor Joiner {
+    receive fn join() {
+        scope {
+            let child = fork nap();
+            let _ = await child;
+        }
+    }
+}
+
+#[test]
+fn unfinished_task() {
+    let joiner = spawn Joiner;
+    let _ = mailbox(joiner).join();
+    shutdown(within: 1s);
+}

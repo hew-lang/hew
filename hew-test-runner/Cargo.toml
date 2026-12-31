@@ -1,0 +1,22 @@
+[package]
+name = "hew-test-runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Hew test discovery, execution policy and reports"
+
+[dependencies]
+hew-analysis = { path = "../hew-analysis" }
+hew-parser = { path = "../hew-parser" }
+hew-types = { path = "../hew-types" }
+hew-compile = { path = "../hew-compile" }
+hew-codec = { path = "../hew-codec" }
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+proptest.workspace = true
+web-time = "1"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }

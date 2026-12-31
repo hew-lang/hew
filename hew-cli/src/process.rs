@@ -71,25 +71,7 @@ fn spawn_with_retry(mut spawn: impl FnMut() -> std::io::Result<Child>) -> std::i
     }
 }
 
-/// Result of running a native binary under a timeout.
-#[derive(Debug)]
-pub(crate) enum BinaryRunOutcome {
-    /// The process exited successfully and produced stdout.
-    Success { stdout: String },
-    /// The process exited unsuccessfully and produced captured output.
-    Failed {
-        stdout: String,
-        stderr: String,
-        exit_code: i32,
-        /// The terminating signal number when the child was killed by a
-        /// signal (Unix), e.g. `8` for `SIGFPE`. `None` when the child exited
-        /// normally with a non-zero code or on platforms without signals.
-        signal: Option<i32>,
-    },
-    /// The process exceeded the timeout and was terminated. Holds what it
-    /// wrote, including the report it gave when asked what held it open.
-    Timeout { stdout: String, stderr: String },
-}
+pub(crate) use hew_test_runner::runner::{format_timeout, BinaryRunOutcome};
 
 /// Result of waiting for a child process under a timeout.
 #[derive(Debug)]
@@ -112,15 +94,6 @@ pub(crate) enum TimeoutKillTarget {
     Child,
     /// Kill the child's process group.
     ProcessGroup,
-}
-
-/// Format a timeout duration using the existing CLI text style.
-pub(crate) fn format_timeout(timeout: Duration) -> String {
-    if timeout.as_millis() > 0 && timeout.as_millis() < 1_000 {
-        format!("{}ms", timeout.as_millis())
-    } else {
-        format!("{}s", timeout.as_secs())
-    }
 }
 
 /// Child process wrapper that bundles platform-specific cleanup resources
@@ -1507,19 +1480,11 @@ pub(crate) fn run_binary_with_driver(
     if capture {
         capture_command(&mut command, timeout, inherit_group, merge_output, report)
     } else {
-        run_command_uncaptured_with_group(&mut command, timeout, inherit_group, report)
+        run_command_uncaptured(&mut command, timeout, inherit_group, report)
     }
 }
 
-/// Run with inherited output while retaining bounded process-tree cleanup.
-pub(crate) fn run_command_uncaptured(
-    command: &mut Command,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    run_command_uncaptured_with_group(command, timeout, false, None)
-}
-
-fn run_command_uncaptured_with_group(
+fn run_command_uncaptured(
     command: &mut Command,
     timeout: Duration,
     inherit_group: bool,
@@ -1554,23 +1519,7 @@ pub(crate) fn run_command_captured(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<BinaryRunOutcome, String> {
-    run_command_captured_with_group(command, timeout, false)
-}
-
-/// Capture stdout and stderr through one OS pipe, preserving write order.
-pub(crate) fn run_command_captured_merged(
-    command: &mut Command,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, false, true, None)
-}
-
-fn run_command_captured_with_group(
-    command: &mut Command,
-    timeout: Duration,
-    inherit_group: bool,
-) -> Result<BinaryRunOutcome, String> {
-    capture_command(command, timeout, inherit_group, false, None)
+    capture_command(command, timeout, false, false, None)
 }
 
 /// Run `command` with captured output under `timeout`. With a `report` grace

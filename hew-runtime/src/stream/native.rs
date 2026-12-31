@@ -558,6 +558,14 @@ pub(super) unsafe fn start_underlying(
             let budget = WriteBudget::capture(core.is_delivery());
             (Backing::Pipe(core, budget), Some(envelope))
         }
+        #[cfg(target_arch = "wasm32")]
+        None => {
+            // SAFETY: sink is a live exclusive loan.
+            let written =
+                platform::host_io::StreamImmediate::write(unsafe { &mut *sink }, &envelope);
+            (Backing::Immediate(written), Some(envelope))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         None => platform::host_io::missing_stream_pipe_backing("write"),
     };
     Ok({

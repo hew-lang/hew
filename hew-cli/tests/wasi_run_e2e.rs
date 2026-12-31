@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use hew_testutil::compiler_batch::{CompilerBatch, Ended};
-use hew_testutil::core_cases::{engine_cases, WASI_SHARDS as WASI_SHARD_COUNT};
+use hew_testutil::core_cases::{engine_cases, WASI_SHARDS as WASI_SHARD_COUNT, WASM_ENGINES};
 use serde::Deserialize;
 use support::{hew_binary, repo_root, require_codegen, require_wasi_runner, run_hew_in, tempdir};
 
@@ -1120,10 +1120,12 @@ fn a_wasi_build_and_its_program_have_independent_deadlines() {
     );
 }
 
-/// A core-acceptance case that names the `wasi` engine: its source, the
+/// A core-acceptance case that runs as a wasm program: its source, the
 /// environment and arguments it runs under, and what it must produce.
 struct WasiCase {
     id: String,
+    /// Its host supplies what plain WASI lacks.
+    module_only: bool,
     timeout: std::time::Duration,
     source: PathBuf,
     fixtures: Option<PathBuf>,
@@ -1137,7 +1139,7 @@ struct WasiCase {
 fn wasi_cases() -> Vec<WasiCase> {
     let root = repo_root().join("tests/core-acceptance");
     let mut cases = Vec::new();
-    for id in engine_cases(repo_root(), "wasi") {
+    for id in engine_cases(repo_root(), WASM_ENGINES) {
         let path = root.join("cases").join(id).with_extension("toml");
         let text = fs::read_to_string(&path).expect("read case manifest");
         let manifest: toml::Value = toml::from_str(&text).expect("valid case manifest");
@@ -1158,7 +1160,14 @@ fn wasi_cases() -> Vec<WasiCase> {
             .and_then(toml::Value::as_str)
             .filter(|schedule| !schedule.is_empty())
             .unwrap_or("schedule=fifo");
-        let mut env = vec![("HEW_DETERMINISTIC".to_owned(), schedule.to_owned())];
+        let module_only = case["engines"]
+            .as_array()
+            .is_some_and(|engines| engines.iter().any(|e| e.as_str() == Some("module")));
+        // What only a module host supplies has no virtual clock.
+        let mut env = Vec::new();
+        if !module_only {
+            env.push(("HEW_DETERMINISTIC".to_owned(), schedule.to_owned()));
+        }
         if let Some(table) = case.get("env").and_then(toml::Value::as_table) {
             for (key, value) in table {
                 env.push((
@@ -1177,6 +1186,7 @@ fn wasi_cases() -> Vec<WasiCase> {
                 .expect("nonnegative execution timeout"),
             ),
             id: case["id"].as_str().expect("case id").to_owned(),
+            module_only,
             source: root.join(case["source"].as_str().expect("source path")),
             fixtures: case
                 .get("fixtures")
@@ -1325,6 +1335,9 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
             continue;
         }
         ran += 1;
+        if case.module_only && engine == WasiEngine::Wasmtime {
+            continue;
+        }
         let label = match engine {
             WasiEngine::Wasmtime => format!("{} wasm32-wasi O{level}", case.id),
             WasiEngine::Host => format!("{} wasm32-wasi side module O{level}", case.id),

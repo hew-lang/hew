@@ -521,6 +521,19 @@ pub(crate) fn session_target(target: &target::TargetSpec) -> hew_compile::Sessio
     hew_compile::SessionTarget::for_codegen(hir_arch, target.linker_triple())
 }
 
+/// The target a build checks against. Its link mode decides what a wasm
+/// program's host supplies.
+pub(crate) fn build_target(
+    target: &target::TargetSpec,
+    link: &link::LinkOptions,
+) -> hew_compile::SessionTarget {
+    if target.is_wasm() && link.runtime == link::RuntimeLink::Dynamic {
+        hew_compile::SessionTarget::wasm_side_module(target.linker_triple())
+    } else {
+        session_target(target)
+    }
+}
+
 enum CheckOutcome {
     FrontendFailed(hew_compile::FrontendFailure),
     DeepGateFailed {

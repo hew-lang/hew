@@ -22,6 +22,9 @@ use crate::source_paths::{display_source_path, table_source_path};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTarget {
     pub hir_arch: hew_hir::TargetArch,
+    /// The program is a wasm side module, run by a host that supplies the
+    /// runtime and may carry its HTTP messages.
+    pub wasm_module_host: bool,
     /// Optional LLVM target triple from which backend `TargetData` is chosen.
     /// `None` for check-only sessions that never enter code generation.
     pub codegen_triple: Option<String>,
@@ -38,6 +41,7 @@ impl SessionTarget {
     pub fn native() -> Self {
         Self {
             hir_arch: hew_hir::TargetArch::host(),
+            wasm_module_host: false,
             codegen_triple: None,
         }
     }
@@ -46,7 +50,7 @@ impl SessionTarget {
     /// both use this target, so a page reports what its compiler reports.
     #[must_use]
     pub fn browser() -> Self {
-        Self::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasip1")
+        Self::wasm_side_module("wasm32-wasip1")
     }
 
     /// Construct a codegen target with its HIR architecture and LLVM triple.
@@ -55,6 +59,16 @@ impl SessionTarget {
         Self {
             hir_arch,
             codegen_triple: Some(codegen_triple.into()),
+            wasm_module_host: false,
+        }
+    }
+
+    /// A wasm side module, for a host that loads it beside the shared runtime.
+    #[must_use]
+    pub fn wasm_side_module(codegen_triple: impl Into<String>) -> Self {
+        Self {
+            wasm_module_host: true,
+            ..Self::for_codegen(hew_hir::TargetArch::Wasm32, codegen_triple)
         }
     }
 

@@ -268,6 +268,9 @@ fn typecheck_in_mode(
     checker.set_pointer_width(options.target.pointer_width());
     if options.target.is_wasm_target() {
         checker.enable_wasm_target();
+        if options.target.wasm_module_host {
+            checker.enable_wasm_module_host();
+        }
     }
     if options.repl_fragment {
         checker.set_repl_fragment();

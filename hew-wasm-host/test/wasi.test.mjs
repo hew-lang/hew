@@ -864,11 +864,11 @@ test('runInWorker cleans up listeners on reuse, isolates stale cancel(), and pre
   }
 });
 
-test('what a page downloads stays within 10 KB brotli', async () => {
+test('what a page downloads stays within 15 KB brotli', async () => {
   const { readFileSync } = await import('node:fs');
   const { brotliCompressSync } = await import('node:zlib');
-  const sources = ['index.js', 'wasi.js', 'worker.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url)));
-  assert.ok(brotliCompressSync(Buffer.concat(sources)).length <= 10 * 1024);
+  const sources = ['index.js', 'net.js', 'wasi.js', 'worker.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url)));
+  assert.ok(brotliCompressSync(Buffer.concat(sources)).length <= 15 * 1024);
 });
 
 test('a virtual monotonic sleep leaves the live wall clock on host time', () => {

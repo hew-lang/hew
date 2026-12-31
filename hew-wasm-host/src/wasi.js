@@ -114,10 +114,10 @@ export function createWasi(options = {}) {
     seed = 1,
     stdout = () => {},
     stderr = () => {},
-    deadline = Infinity,
     maxOutputBytes = Infinity,
     maxFsBytes = MAX_FILE_BYTES,
   } = options;
+  let { deadline = Infinity } = options;
   for (const [name, val] of [
     ["deadline", deadline],
     ["maxOutputBytes", maxOutputBytes],
@@ -807,6 +807,13 @@ export function createWasi(options = {}) {
       memory = mem;
     },
     replayable: !live,
+    /** Move the guest's clock and deadline past a wait for its host. */
+    elapse: (ms) => {
+      deadline += ms;
+      const ns = BigInt(Math.ceil(ms * 1e6));
+      monotonicNs += ns;
+      if (!live) realtimeNs += ns;
+    },
     files: () => (root ? flatten(root) : null),
   };
 }

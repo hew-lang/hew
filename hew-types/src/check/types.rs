@@ -4954,6 +4954,8 @@ pub struct Checker {
     /// Independent of [`Self::pointer_width`]: `wasm_target` governs only
     /// wasm32 capability gates, not the width of `isize`/`usize`.
     pub(super) wasm_target: bool,
+    /// The program is a side module, so its host may supply more than WASI.
+    pub(super) wasm_module_host: bool,
     /// Language pointer width governing `isize` and `usize`.
     pub(super) pointer_width: crate::PointerWidth,
     /// Whether the program under check is a synthetic `hew eval` REPL fragment.
@@ -5521,6 +5523,7 @@ impl Checker {
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             wasm_target: false,
+            wasm_module_host: false,
             pointer_width: crate::PointerWidth::Bits64,
             repl_fragment: false,
             is_stdlib_source: false,
@@ -5574,6 +5577,12 @@ impl Checker {
     /// to select the width of `isize` and `usize`.
     pub fn enable_wasm_target(&mut self) {
         self.wasm_target = true;
+    }
+
+    /// Admit the operations that a wasm module's host supplies. A program
+    /// linked with its own runtime runs under plain WASI, which has none.
+    pub fn enable_wasm_module_host(&mut self) {
+        self.wasm_module_host = true;
     }
 
     /// Set the language pointer width governing `isize` and `usize`.

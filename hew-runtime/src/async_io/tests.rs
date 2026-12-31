@@ -1035,6 +1035,161 @@ fn tcp_write_timeout_reports_partial_progress_as_an_io_error() {
     assert!(received.iter().all(|byte| *byte == 0x5a));
 }
 
+fn timed_out_for_test() -> IoFailure {
+    super::deadline::timed_out("test")
+}
+
+/// A write timeout limits the wait for a slow peer, so a write that never
+/// waits has none, however long its thread is held up on the way.
+#[test]
+fn a_write_that_does_not_wait_starts_no_timeout() {
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (handle, _peer) = crate::transport::tcp_socketpair_conn_for_test();
+    assert_eq!(crate::transport::hew_tcp_set_write_timeout(handle, 1), 0);
+    let signal = Arc::new(ReadySignal::default());
+    // SAFETY: the bytes are static and the operation stays live until freed.
+    unsafe {
+        let bytes = crate::bytes::hew_bytes_from_static(b"ping".as_ptr(), 4);
+        let operation = hew_async_tcp_write(handle, &raw const bytes, &descriptor(&signal));
+        assert_eq!(
+            hew_async_io_status(operation),
+            AsyncIoStatus::Success as i32
+        );
+        assert!((*operation)
+            .native
+            .socket_deadline_ns
+            .lock_or_recover()
+            .is_none());
+        hew_async_io_free(operation);
+        crate::bytes::hew_bytes_drop(bytes.ptr);
+    }
+    assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+}
+
+/// The peer took bytes in time, but the writer's thread ran late: the timer
+/// fires before the writer tries the socket again.
+#[test]
+fn a_ready_socket_ends_a_write_before_its_late_timer() {
+    use std::io::Read;
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (handle, mut peer) = crate::transport::tcp_socketpair_conn_for_test();
+    assert_eq!(
+        crate::transport::hew_tcp_set_write_timeout(handle, 60_000),
+        0
+    );
+    let payload = vec![0x5a; 16 * 1024 * 1024];
+    let signal = Arc::new(ReadySignal::default());
+    let slot = crate::reactor::lookup(handle).unwrap();
+    // SAFETY: the bytes stay live until the operation is freed.
+    unsafe {
+        let bytes = crate::bytes::hew_bytes_from_static(
+            payload.as_ptr(),
+            u32::try_from(payload.len()).unwrap(),
+        );
+        let operation = hew_async_tcp_write(handle, &raw const bytes, &descriptor(&signal));
+        assert!((*operation).is_pending());
+        let mut received = 0;
+        let mut chunk = vec![0; 64 * 1024];
+        while !crate::reactor::writable(slot.stream().unwrap()) {
+            received += peer.read(&mut chunk).unwrap();
+        }
+        (*operation)
+            .native
+            .net
+            .as_ref()
+            .unwrap()
+            .clear_ready_for_test();
+        (*operation).fire_deadline_for_test(timed_out_for_test);
+        assert!((*operation).is_pending());
+        // The owner tries again even if no readiness report follows.
+        assert!((*operation)
+            .native
+            .net
+            .as_ref()
+            .unwrap()
+            .is_ready_for_test());
+        let reader = std::thread::spawn(move || {
+            while received < 16 * 1024 * 1024 {
+                received += peer.read(&mut chunk).unwrap();
+            }
+            peer
+        });
+        assert_eq!(drive(operation, &signal), AsyncIoStatus::Success as i32);
+        drop(reader.join().unwrap());
+        hew_async_io_free(operation);
+        crate::bytes::hew_bytes_drop(bytes.ptr);
+    }
+    assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+}
+
+/// The caller's later deadline does not stand in for the socket's timeout.
+#[test]
+fn a_write_under_a_deadline_keeps_its_socket_timeout() {
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (handle, _peer) = crate::transport::tcp_socketpair_conn_for_test();
+    assert_eq!(crate::transport::hew_tcp_set_write_timeout(handle, 100), 0);
+    let slot = crate::reactor::lookup(handle).unwrap();
+    slot.ensure_nonblocking().unwrap();
+    let block = vec![0x5a; 1024 * 1024];
+    let mut full = slot.stream().unwrap();
+    while std::io::Write::write(&mut full, &block).is_ok() {}
+    let _context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: crate::request_deadline::RequestDeadline::from_raw(
+            i64::try_from(crate::clock::runtime_now_ns()).unwrap() + 3_600_000_000_000,
+        ),
+        ..HewExecutionContext::default()
+    });
+    let signal = Arc::new(ReadySignal::default());
+    // SAFETY: the bytes stay live until the operation is freed.
+    unsafe {
+        let bytes = crate::bytes::hew_bytes_from_static(block.as_ptr(), 1024 * 1024);
+        let operation = hew_async_tcp_write(handle, &raw const bytes, &descriptor(&signal));
+        assert_eq!(drive(operation, &signal), AsyncIoStatus::Error as i32);
+        hew_async_io_free(operation);
+        crate::bytes::hew_bytes_drop(bytes.ptr);
+    }
+    assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+}
+
+#[test]
+fn ready_bytes_end_a_read_before_its_late_timer() {
+    use std::io::Write;
+    let _runtime = crate::runtime_test_guard();
+    let _reactor = StopReactor::start();
+    let (handle, mut peer) = crate::transport::tcp_socketpair_conn_for_test();
+    assert_eq!(
+        crate::transport::hew_tcp_set_read_timeout(handle, 60_000),
+        0
+    );
+    let slot = crate::reactor::lookup(handle).unwrap();
+    // SAFETY: each operation stays live until it is freed.
+    unsafe {
+        let signal = Arc::new(ReadySignal::default());
+        let operation = hew_async_tcp_read(handle, &descriptor(&signal));
+        assert!((*operation).is_pending());
+        peer.write_all(b"in time").unwrap();
+        assert!(crate::reactor::socket_readable(
+            slot.stream().unwrap(),
+            5_000
+        ));
+        (*operation).fire_deadline_for_test(timed_out_for_test);
+        assert_eq!(drive(operation, &signal), AsyncIoStatus::Success as i32);
+        hew_async_io_free(operation);
+
+        let signal = Arc::new(ReadySignal::default());
+        let operation = hew_async_tcp_read(handle, &descriptor(&signal));
+        assert!((*operation).is_pending());
+        (*operation).fire_deadline_for_test(timed_out_for_test);
+        assert_eq!(hew_async_io_status(operation), AsyncIoStatus::Error as i32);
+        hew_async_io_free(operation);
+    }
+    assert_eq!(crate::transport::hew_tcp_close(handle), 0);
+}
+
 fn assert_waiters_drained() {
     // A readiness callback wakes the owner before removing its waiter count.
     let deadline = Instant::now() + Duration::from_secs(5);

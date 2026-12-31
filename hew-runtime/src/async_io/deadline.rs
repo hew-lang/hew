@@ -73,7 +73,7 @@ impl HewAsyncIo {
         let action_guard = self.native.net.as_ref().map(super::net::NetOp::lock_action);
         // A callback can already be off the wheel when progress replaces it.
         // Serialize with both the syscall and timer replacement through publication.
-        let deadline = self.native.deadline.lock_or_recover();
+        let mut deadline = self.native.deadline.lock_or_recover();
         if generation.is_some_and(|id| {
             self.native
                 .deadline_generation
@@ -81,6 +81,20 @@ impl HewAsyncIo {
                 != id
         }) {
             return;
+        }
+        // The timer may run late, or its operation's owner may: a socket that
+        // became ready ends the wait first. Wake the owner to try it, whatever
+        // the reactor reports: another handle may use the socket up first. The
+        // owner times out then if it would still wait.
+        if let (Some(_), Some(net), Some(action)) = (generation, &self.native.net, &action_guard) {
+            if super::net::wait_is_over(self, net, action) {
+                let fired = deadline.take();
+                drop(deadline);
+                drop(action_guard);
+                drop(fired);
+                self.signal_ready();
+                return;
+            }
         }
         if !from_reader {
             self.native
@@ -90,9 +104,40 @@ impl HewAsyncIo {
         self.complete_with_guard(Err(failure()), Some((action_guard, deadline)));
     }
 
+    /// What is left of a socket timeout that an earlier wait of this
+    /// operation started, or all of `timeout` when none did.
+    fn timeout_left(&self, timeout: Duration) -> Duration {
+        self.native
+            .socket_deadline_ns
+            .lock_or_recover()
+            .map_or(timeout, |expiry| {
+                Duration::from_nanos(expiry.saturating_sub(crate::clock::runtime_now_ns()))
+            })
+    }
+
+    /// Limit a blocked write's wait for progress. The timeout counts from the
+    /// start of the wait: a wake that made no progress does not restart it.
+    pub(super) fn arm_write_timeout(self: &Arc<Self>, timeout: Option<Duration>) -> bool {
+        let Some(timeout) = timeout else {
+            return self.has_deadline() || self.admit();
+        };
+        let waiting = self.native.socket_deadline_ns.lock_or_recover().is_some();
+        if !waiting || !self.has_deadline() {
+            self.set_deadline(self.timeout_left(timeout), || timed_out("TCP I/O timeout"));
+        }
+        self.is_pending()
+    }
+
+    /// The socket took bytes: the next wait gets its whole timeout.
+    pub(super) fn end_socket_wait(&self) {
+        *self.native.socket_deadline_ns.lock_or_recover() = None;
+        self.clear_deadline();
+    }
+
     /// A blocked read observes the earlier of its captured cap and the
     /// socket timeout. A socket timeout still applies without a reader cap.
     pub(super) fn arm_reader_deadline(self: &Arc<Self>, socket_timeout: Option<Duration>) -> bool {
+        let socket_timeout = socket_timeout.map(|timeout| self.timeout_left(timeout));
         let Ok(expiry) = u64::try_from(self.cap.raw()) else {
             if let Some(timeout) = socket_timeout {
                 self.set_deadline(timeout, || timed_out("TCP read"));
@@ -277,6 +322,23 @@ impl HewAsyncIo {
             self.clear_deadline();
             crate::timer_wheel::hew_timer_wheel_free(wheel);
         }
+    }
+
+    /// Run the armed timer's callback now, as if its time had come.
+    #[cfg(test)]
+    pub(super) fn fire_deadline_for_test(&self, failure: fn() -> IoFailure) {
+        let from_reader = self
+            .native
+            .deadline
+            .lock_or_recover()
+            .as_ref()
+            .expect("an armed timer")
+            .from_reader;
+        let generation = self
+            .native
+            .deadline_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        self.complete_deadline_expiry(failure, from_reader, Some(generation));
     }
 
     pub(super) fn has_deadline(&self) -> bool {

@@ -5825,19 +5825,18 @@ time-zone or daylight-saving rules.
 ```hew
 import std.deque;
 fn main() {
-    let dq = deque.new();
-    dq.push_back(1);
-    dq.push_back(2);
-    dq.push_front(0);     // [0, 1, 2]
-    println(dq.len());    // 3
-    println(dq.pop_front());  // 0
-    println(dq.pop_back());   // 2
-    println(dq.is_empty());   // false
-    dq.close();
+    var waiting = deque.from(["ada", "grace"]);
+    waiting.push_front("first");
+    waiting.push_back("last");
+    println(waiting.len());            // 4
+    println(f"{waiting.pop_back():?}"); // Some(last)
+    while let .Some(name) = waiting.pop_front() {
+        println(name);                 // first, ada, grace
+    }
 }
 ```
 
-`deque.new()` returns a resource `Deque` handle. `push_front` / `push_back` add to either end; `pop_front` / `pop_back` remove and return the element (traps on empty). Current element type is `i64`. It closes automatically at scope exit; call `close()` to release it early.
+A `Deque<T>` is a value like `Vec<T>` and holds any type. `push_front` / `push_back` add to either end of a `var` deque; `pop_front` / `pop_back` remove an item and return it, or `None` when the deque is empty. `get(index)` counts from the front, and a `for` loop reads the items from front to back.
 
 ### Multiple stdlib imports coexisting
 

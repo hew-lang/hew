@@ -6,15 +6,15 @@ type Dq {
 impl Dq {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self)
+            hew_proto_msg_free(self)
         };
         println("resource-state-closed");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 type Holder {
@@ -41,7 +41,7 @@ actor WrappedKeeper {
 #[real_time]
 fn direct_resource_actor_field_compiles_and_runs() {
     let keeper = spawn DirectKeeper {dq: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }};
     match keeper.ping() {
         .Ok(n) => assert(n == 1),
@@ -53,7 +53,7 @@ fn direct_resource_actor_field_compiles_and_runs() {
 #[real_time]
 fn wrapped_resource_actor_field_still_compiles_and_runs() {
     let keeper = spawn WrappedKeeper {holder: Holder { dq: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     } }};
     match keeper.ping() {
         .Ok(n) => assert(n == 2),

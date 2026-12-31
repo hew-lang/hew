@@ -205,12 +205,9 @@ export type VmValue =
     }
   | { kind: "timer"; resource: number; cancel(): void; closed: boolean }
   | {
-      kind: "deque";
+      kind: "message";
       resource: number | null;
-      items: Map<number, bigint>;
-      front: number;
-      /** Ring slots charged to the budget, grown as native `VecDeque` is. */
-      capacity: number;
+      message: bigint;
       closed: boolean;
     }
   | { kind: "generator"; id: string }
@@ -394,9 +391,9 @@ export function cloneValue(value: VmValue, nodes?: NodeCopy[]): VmValue {
       return value;
     case "host_resource":
       throw new Error("a filesystem owner cannot be copied");
-    case "deque":
+    case "message":
       if (value.resource != null)
-        throw new Error("an owning deque cannot be copied");
+        throw new Error("an owning message cannot be copied");
       return value;
     case "semaphore":
       // The opaque ABI pointer is copied for calls borrowing the enclosing
@@ -848,8 +845,8 @@ function isExactDecimal(
 
 export function renderStdout(value: VmValue): string {
   switch (value.kind) {
-    case "deque":
-      return "Deque";
+    case "message":
+      return "Message";
     case "semaphore":
       return "Semaphore";
     case "encoding":
@@ -927,8 +924,8 @@ export function toJsonValue(
   if (levels === 0) return "...";
   const inner = (item: VmValue) => toJsonValue(item, levels - 1);
   switch (value.kind) {
-    case "deque":
-      return "Deque";
+    case "message":
+      return "Message";
     case "semaphore":
       return "Semaphore";
     case "encoding":

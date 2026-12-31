@@ -536,7 +536,7 @@ type Cell<T> {}
 
 extern "C" {
     fn hew_stream_channel(capacity: i64) -> stream.StreamPair;
-    fn hew_deque_new() -> Cell<i64>;
+    fn hew_proto_msg_new() -> Cell<i64>;
 }
 
 fn peek(pair: stream.StreamPair) -> i64 {
@@ -569,7 +569,7 @@ fn main() {
     let holder = spawn Holder {
         pair: unsafe { hew_stream_channel(4) },
         probe: move || { peek(captured) + 2 },
-        scalars: unsafe { hew_deque_new() },
+        scalars: unsafe { hew_proto_msg_new() },
         rounds: 0,
     };
     println(holder.run(500).expect("run"));

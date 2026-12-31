@@ -3652,7 +3652,7 @@ class ExecutorV1 {
           this.completeShim(
             act,
             term,
-            registration.create(term.result_resource ?? null),
+            registration.create(this.host, term.result_resource ?? null),
           );
         else if (registration.kind === "directory")
           this.callDirectory(act, term, registration.operation);
@@ -6885,7 +6885,7 @@ class ExecutorV1 {
             this.closeHostResource(value);
             break;
           }
-          case "deque":
+          case "message":
           case "timer": {
             if (value.closed || value.resource == null) break;
             const resource = this.pkg.resources?.[value.resource];

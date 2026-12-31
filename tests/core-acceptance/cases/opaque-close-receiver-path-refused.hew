@@ -1,6 +1,6 @@
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume handle: Handle);
 }
 
 #[resource]
@@ -13,7 +13,7 @@ impl Handle {
         let count = 3;
         if count > 2 {
             unsafe {
-                hew_deque_free(self)
+                hew_proto_msg_free(self)
             };
         }
     }
@@ -21,6 +21,6 @@ impl Handle {
 
 fn main() {
     let _handle = unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     };
 }

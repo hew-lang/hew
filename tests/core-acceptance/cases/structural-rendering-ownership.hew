@@ -6,15 +6,15 @@ type Dq {
 impl Dq {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self)
+            hew_proto_msg_free(self)
         };
         println("closed");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 type Holder {
@@ -27,7 +27,7 @@ fn cycle() {
     var values: Vec<i64> = Vec.new();
     values.push(7);
     let holder = Holder { dq: unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }, label: "held", values: values };
     // Rendering borrows: both renders see the same live resource identity.
     let first = f"{holder:?}";

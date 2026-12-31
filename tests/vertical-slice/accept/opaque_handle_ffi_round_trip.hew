@@ -2,40 +2,40 @@
 // lowers to a bare LLVM `ptr` that round-trips through `extern "C"` functions
 // taking/returning the runtime's `*mut T`. Exercises the full W3.020 pipeline:
 // parser attribute -> HIR affine handle class -> MIR codegen-readiness boundary
-// -> codegen `ptr` resolution -> link against the real `hew_deque_*` runtime.
+// -> codegen `ptr` resolution -> link against the real `hew_proto_msg_*` runtime.
 //
 // Harness verb: hew tool compile + run
-// Expected: clean compile + exit 3 (three elements pushed).
+// Expected: clean compile + exit 3 (the last number set).
 
 #[opaque]
-type Dq {
+type Message {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_push_back_checked(dq: Dq, value: i64) -> i32;
-    fn hew_deque_len(dq: Dq) -> i64;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Message;
+    fn hew_proto_msg_set_varint_checked(message: Message, field: i32, value: i64) -> i32;
+    fn hew_proto_msg_get_varint(message: Message, field: i32, fallback: i64) -> i64;
+    fn hew_proto_msg_free(consume message: Message);
 }
 
 fn main() -> i64 {
-    let dq = unsafe {
-        hew_deque_new()
+    let message = unsafe {
+        hew_proto_msg_new()
     };
     unsafe {
-        hew_deque_push_back_checked(dq, 10)
+        hew_proto_msg_set_varint_checked(message, 1, 1)
     };
     unsafe {
-        hew_deque_push_back_checked(dq, 20)
+        hew_proto_msg_set_varint_checked(message, 1, 2)
     };
     unsafe {
-        hew_deque_push_back_checked(dq, 30)
+        hew_proto_msg_set_varint_checked(message, 1, 3)
     };
     let n = unsafe {
-        hew_deque_len(dq)
+        hew_proto_msg_get_varint(message, 1, 0)
     };
     unsafe {
-        hew_deque_free(dq)
+        hew_proto_msg_free(message)
     };
     n
 }

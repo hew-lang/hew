@@ -11,8 +11,8 @@ resource.
 
 ```hew,compile_fail
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume handle: Handle);
 }
 
 #[resource]
@@ -23,13 +23,13 @@ impl Handle {
     fn close(consume self) {
         let count = 3;
         if count > 2 {
-            unsafe { hew_deque_free(self) };
+            unsafe { hew_proto_msg_free(self) };
         }
     }
 }
 
 fn main() {
-    let _handle = unsafe { hew_deque_new() };
+    let _handle = unsafe { hew_proto_msg_new() };
 }
 ```
 
@@ -39,8 +39,8 @@ Release `self` on every path through `close`.
 
 ```hew,no_run
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume handle: Handle);
 }
 
 #[resource]
@@ -49,11 +49,11 @@ type Handle {}
 
 impl Handle {
     fn close(consume self) {
-        unsafe { hew_deque_free(self) };
+        unsafe { hew_proto_msg_free(self) };
     }
 }
 
 fn main() {
-    let _handle = unsafe { hew_deque_new() };
+    let _handle = unsafe { hew_proto_msg_new() };
 }
 ```

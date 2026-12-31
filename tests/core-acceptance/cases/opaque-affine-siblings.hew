@@ -3,10 +3,10 @@ type Handle {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume h: Handle);
-    fn hew_deque_push_back_checked(h: Handle, value: i64) -> i32;
-    fn hew_deque_pop_front(h: Handle) -> i64;
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume h: Handle);
+    fn hew_proto_msg_set_varint_checked(h: Handle, field: i32, value: i64) -> i32;
+    fn hew_proto_msg_get_varint(h: Handle, field: i32, fallback: i64) -> i64;
 }
 
 type Pair {
@@ -22,7 +22,7 @@ type Owner {
 impl Owner {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.handle)
+            hew_proto_msg_free(self.handle)
         };
     }
 }
@@ -31,17 +31,17 @@ actor Keeper {
     let owner: Owner;
     receive fn read() -> i64 {
         unsafe {
-            hew_deque_pop_front(owner.handle)
+            hew_proto_msg_get_varint(owner.handle, 1, 0)
         }
     }
 }
 
 fn open(value: i64) -> Handle {
     let h = unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     };
     unsafe {
-        hew_deque_push_back_checked(h, value)
+        hew_proto_msg_set_varint_checked(h, 1, value)
     };
     h
 }
@@ -60,10 +60,10 @@ fn main() {
     let second = pass(pair.right);
     let get = move || {
         let value = unsafe {
-            hew_deque_pop_front(second)
+            hew_proto_msg_get_varint(second, 1, 0)
         };
         unsafe {
-            hew_deque_free(second)
+            hew_proto_msg_free(second)
         };
         value
     };

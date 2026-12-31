@@ -2400,48 +2400,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"wasm32-wasip1\": \"fn hew_debug_parked_stack( u64) -> *const u8\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_deque_free",
-     "{\"native\": \"fn hew_deque_free( *mut HewDeque)\", \"wasm32-wasip1\": "
-     "\"fn hew_deque_free( *mut HewDeque)\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_is_empty",
-     "{\"native\": \"fn hew_deque_is_empty( *const HewDeque) -> bool\", "
-     "\"wasm32-wasip1\": \"fn hew_deque_is_empty( *const HewDeque) -> bool\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_len",
-     "{\"native\": \"fn hew_deque_len( *const HewDeque) -> i64\", "
-     "\"wasm32-wasip1\": \"fn hew_deque_len( *const HewDeque) -> i64\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_new",
-     "{\"native\": \"fn hew_deque_new() -> *mut HewDeque\", \"wasm32-wasip1\": "
-     "\"fn hew_deque_new() -> *mut HewDeque\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_deque_free"},
-    {"hew_deque_pop_back",
-     "{\"native\": \"fn hew_deque_pop_back( *mut HewDeque) -> i64\", "
-     "\"wasm32-wasip1\": \"fn hew_deque_pop_back( *mut HewDeque) -> i64\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_pop_front",
-     "{\"native\": \"fn hew_deque_pop_front( *mut HewDeque) -> i64\", "
-     "\"wasm32-wasip1\": \"fn hew_deque_pop_front( *mut HewDeque) -> i64\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_push_back_checked",
-     "{\"native\": \"fn hew_deque_push_back_checked( *mut HewDeque, i64) -> "
-     "i32\", \"wasm32-wasip1\": \"fn hew_deque_push_back_checked( *mut "
-     "HewDeque, i64) -> i32\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_deque_push_front_checked",
-     "{\"native\": \"fn hew_deque_push_front_checked( *mut HewDeque, i64) -> "
-     "i32\", \"wasm32-wasip1\": \"fn hew_deque_push_front_checked( *mut "
-     "HewDeque, i64) -> i32\"}",
-     "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_dir_open_read",
      "{\"native\": \"fn hew_dir_open_read( *const HewString) -> *mut "
      "HewReadDir\", \"wasm32-wasip1\": \"fn hew_dir_open_read( *const "

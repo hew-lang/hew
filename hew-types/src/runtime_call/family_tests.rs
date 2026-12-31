@@ -574,53 +574,6 @@ fn drop_descriptor_name_round_trips() {
 }
 
 #[test]
-fn deque_pop_contract_preserves_nominal_facts_and_rejects_foreign_lookalikes() {
-    let mut defs = crate::DefTable::new();
-    let identity = defs.mint_nominal_for_test("std.deque.DequeHandle");
-    let foreign = defs.mint_nominal_for_test("application.DequeHandle");
-    for family in [
-        RuntimeCallFamily::DequePopFront,
-        RuntimeCallFamily::DequePopBack,
-    ] {
-        for is_opaque in [false, true] {
-            let handle = ResolvedTy::Named {
-                head: crate::TypeHead::Nominal(crate::NominalHead::new(
-                    identity,
-                    "std.deque.DequeHandle",
-                )),
-                args: vec![],
-                is_opaque,
-            };
-            let admits = |parameter: &ResolvedTy, consume| {
-                family.matches_source_extern_signature(
-                    &defs,
-                    std::slice::from_ref(parameter),
-                    &ResolvedTy::I64,
-                    &[consume],
-                )
-            };
-            assert!(admits(&handle, false));
-            let instantiated = family
-                .semantic_contract()
-                .unwrap()
-                .instantiate(&defs, std::slice::from_ref(&handle), &ResolvedTy::I64)
-                .unwrap();
-            assert_eq!(instantiated.arguments, vec![handle.clone()]);
-            assert!(!admits(&handle, true));
-            let lookalike = ResolvedTy::Named {
-                head: crate::TypeHead::Nominal(crate::NominalHead::new(
-                    foreign,
-                    "std.deque.DequeHandle",
-                )),
-                args: vec![],
-                is_opaque,
-            };
-            assert!(!admits(&lookalike, false));
-        }
-    }
-}
-
-#[test]
 fn semaphore_wait_contract_preserves_nominal_facts_and_rejects_foreign_lookalikes() {
     let mut defs = crate::DefTable::new();
     let identity = defs.mint_nominal_for_test("std.semaphore.SemaphoreHandle");

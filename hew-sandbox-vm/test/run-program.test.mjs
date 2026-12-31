@@ -2592,7 +2592,7 @@ test("blocking_on refuses a native-only loan before executing the program", asyn
   const source = fs.readFileSync(
     path.join(repoRoot, "tests/core-acceptance/cases/blocking-on.hew"),
     "utf8",
-  ).replaceAll("hew_deque_len", "native_size");
+  ).replaceAll("hew_proto_msg_get_varint", "native_size");
   const { bytecode, diagnostics } = JSON.parse(
     globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
   );

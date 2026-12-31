@@ -12,23 +12,17 @@ type Bag {
 trait BagMethods {
     fn put(self, value: i64);
     fn take(self) -> i64;
-    fn count(self) -> i64;
 }
 
 impl BagMethods for Bag {
     fn put(self, value: i64) {
         unsafe {
-            hew_deque_push_back_checked(self.slot, value)
+            hew_proto_msg_set_varint_checked(self.slot, 1, value)
         };
     }
     fn take(self) -> i64 {
         unsafe {
-            hew_deque_pop_front(self.slot)
-        }
-    }
-    fn count(self) -> i64 {
-        unsafe {
-            hew_deque_len(self.slot)
+            hew_proto_msg_get_varint(self.slot, 1, 0)
         }
     }
 }
@@ -36,14 +30,14 @@ impl BagMethods for Bag {
 impl Bag {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.slot)
+            hew_proto_msg_free(self.slot)
         };
     }
 }
 
 fn make() -> Bag {
     unsafe {
-        Bag { slot: hew_deque_new() }
+        Bag { slot: hew_proto_msg_new() }
     }
 }
 
@@ -63,11 +57,11 @@ fn main() -> i64 {
     let explicit = make();
     explicit.put(4);
     explicit.put(5);
-    println(explicit.count());
+    println(explicit.take());
     println(drained(explicit));
     let scoped = make();
     scoped.put(7);
-    println(scoped.count());
+    println(scoped.take());
     let bags = [make(), make()];
     bags[0].put(8);
     bags[1].put(9);
@@ -77,9 +71,8 @@ fn main() -> i64 {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Slot;
-    fn hew_deque_push_back_checked(slot: Slot, value: i64) -> i32;
-    fn hew_deque_pop_front(slot: Slot) -> i64;
-    fn hew_deque_len(slot: Slot) -> i64;
-    fn hew_deque_free(consume slot: Slot);
+    fn hew_proto_msg_new() -> Slot;
+    fn hew_proto_msg_set_varint_checked(slot: Slot, field: i32, value: i64) -> i32;
+    fn hew_proto_msg_get_varint(slot: Slot, field: i32, fallback: i64) -> i64;
+    fn hew_proto_msg_free(consume slot: Slot);
 }

@@ -1191,25 +1191,14 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     })?,
                 );
             }
-            RuntimeCallFamily::DequePushFront
-            | RuntimeCallFamily::DequePushBack
-            | RuntimeCallFamily::ProtoSetString
-            | RuntimeCallFamily::ProtoSetVarint => {
-                // A deque or message grows host storage its budget cannot
+            RuntimeCallFamily::ProtoSetString | RuntimeCallFamily::ProtoSetVarint => {
+                // A message grows host storage its budget cannot
                 // see; the checked entry charges the growth before it.
                 let failure = failure.ok_or_else(|| {
                     CodegenError::FailClosed("foreign handle growth lacks quota cleanup".into())
                 })?;
                 let (symbol, params): (&str, Vec<BasicMetadataTypeEnum<'ctx>>) = match action.family
                 {
-                    RuntimeCallFamily::DequePushFront => (
-                        "hew_deque_push_front_checked",
-                        vec![ptr.into(), self.ctx.i64_type().into()],
-                    ),
-                    RuntimeCallFamily::DequePushBack => (
-                        "hew_deque_push_back_checked",
-                        vec![ptr.into(), self.ctx.i64_type().into()],
-                    ),
                     RuntimeCallFamily::ProtoSetString => (
                         "hew_proto_msg_set_string_checked",
                         vec![ptr.into(), self.ctx.i32_type().into(), ptr.into()],
@@ -1233,49 +1222,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .collect::<CodegenResult<Vec<_>>>()?;
                 let status = self.runtime_call_value(function, &args, "foreign.grow.status")?;
                 self.check_budget_status(status.into_int_value(), failure)?;
-                return self.emit_result_edge(result, normal);
-            }
-            RuntimeCallFamily::DequePopFront | RuntimeCallFamily::DequePopBack => {
-                let failure = failure.ok_or_else(|| {
-                    CodegenError::FailClosed(
-                        "physical deque pop lacks its cleanup failure edge".into(),
-                    )
-                })?;
-                let handle = self.load(source(0)?, "deque.pop.handle")?;
-                let length = get_or_declare_external(
-                    self.llvm,
-                    "hew_deque_len",
-                    self.ctx.i64_type().fn_type(&[ptr.into()], false),
-                )?;
-                let length = self
-                    .runtime_call_value(length, &[handle.into()], "deque.pop.length")?
-                    .into_int_value();
-                let empty = self
-                    .builder
-                    .build_int_compare(
-                        IntPredicate::EQ,
-                        length,
-                        self.ctx.i64_type().const_zero(),
-                        "deque.pop.empty",
-                    )
-                    .llvm_ctx("check deque pop precondition")?;
-                let safe = self.ctx.append_basic_block(self.value, "deque.pop.safe");
-                let failed = self.ctx.append_basic_block(self.value, "deque.pop.failure");
-                self.builder
-                    .build_conditional_branch(empty, failed, safe)
-                    .llvm_ctx("branch around fallible deque pop")?;
-                self.builder.position_at_end(failed);
-                self.emit_edge(failure)?;
-                self.builder.position_at_end(safe);
-                let pop = get_or_declare_external(
-                    self.llvm,
-                    action.family.c_symbol(),
-                    self.ctx.i64_type().fn_type(&[ptr.into()], false),
-                )?;
-                let value = self.runtime_call_value(pop, &[handle.into()], "deque.pop.value")?;
-                self.builder
-                    .build_store(self.slots[required_result()?.0 as usize], value)
-                    .llvm_ctx("store deque pop result")?;
                 return self.emit_result_edge(result, normal);
             }
             RuntimeCallFamily::BytesIndex => {

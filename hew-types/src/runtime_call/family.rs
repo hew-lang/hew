@@ -54,11 +54,7 @@ pub enum RuntimeCallFamily {
     AutoMutexLock,
     AutoMutexUnlock,
 
-    // --- Deque resource operations ------------------------------------------
-    DequePopFront,
-    DequePopBack,
-    DequePushFront,
-    DequePushBack,
+    // --- Protobuf message operations ---------------------------------------
     ProtoSetString,
     ProtoSetVarint,
 
@@ -995,10 +991,6 @@ impl RuntimeCallFamily {
         matches!(
             self,
             Self::Encoding(_)
-                | Self::DequePopFront
-                | Self::DequePopBack
-                | Self::DequePushFront
-                | Self::DequePushBack
                 | Self::ProtoSetString
                 | Self::ProtoSetVarint
                 | Self::StringPadLeft
@@ -1369,10 +1361,6 @@ impl RuntimeCallFamily {
             | Self::AutoMutexFree
             | Self::AutoMutexLock
             | Self::AutoMutexUnlock
-            | Self::DequePopFront
-            | Self::DequePopBack
-            | Self::DequePushFront
-            | Self::DequePushBack
             | Self::ProtoSetString
             | Self::ProtoSetVarint
             | Self::CancelTokenIsRequested

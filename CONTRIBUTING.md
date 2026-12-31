@@ -128,6 +128,7 @@ workflow or documented developer workflow calls it.
 | Strict Rust       | `make test-strict`            | Selected Rust tests with no known-failure allowance                                              | medium |
 | Native acceptance | `make core-acceptance`        | Retained source/ABI cases with their specified outcomes at O0 and O2                             | medium |
 | Native safety     | `make core-safety`            | Instrumented ownership and lifecycle cases                                                       | medium |
+| Runtime races     | `make runtime-races`          | The runtime's unit tests under TSan, in rounds with random pauses                                | long   |
 | Races             | `make core-races`             | Acceptance programs on worker threads: TSan (not Windows), random pauses, one lock order (Linux) | long   |
 | Interrupts        | `make core-interrupts`        | Acceptance programs stopped by a signal at random moments: each must end, and not by a crash     | long   |
 | Starved programs  | `make core-starved`           | Acceptance programs given less than a millisecond at a time: each must do what its case says     | long   |

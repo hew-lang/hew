@@ -92,6 +92,18 @@ jobs:
         # execution; any report fails the job.
         run: make tsan SANITIZER_RUST_TARGET=x86_64-unknown-linux-gnu TSAN_TEST_ARGS="--tests --no-fail-fast --features full"
 
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        if: ${{ !cancelled() }}
+        with:
+          tool: nextest@0.9.120
+
+      - name: Run them in rounds with random pauses
+        if: ${{ !cancelled() }}
+        # Each night pauses at other places. A round prints its seed.
+        run: |
+          make runtime-races SANITIZER_RUST_TARGET=x86_64-unknown-linux-gnu \
+            RUNTIME_RACES_SEED=$((${{ github.run_number }} * 5))
+
   # ─────────────────────────────────────────────────────────────────────────
   # The safety jobs below run one build of the compiler, the case runner and
   # the instrumented runtime. Its cache is the only one they keep: one for each

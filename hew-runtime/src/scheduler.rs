@@ -3280,7 +3280,9 @@ mod tests {
 
     /// Stop a supervisor on one thread while another cleans the runtime up,
     /// with the teardown queued for workers that are leaving (`joined` false)
-    /// or gone (`joined` true). Cleanup waits for the teardown either way.
+    /// or gone (`joined` true). Cleanup waits for the teardown either way. Once
+    /// they are gone, the teardown frees the supervisor's own actor on the
+    /// stopping thread, here after cleanup has listed it.
     fn check_teardown_queued_as_the_workers_leave(joined: bool) {
         use crate::supervisor::order_hooks::{self as order, Point};
         let _rt = crate::runtime_test_guard();
@@ -3293,22 +3295,23 @@ mod tests {
         let gate = (!joined).then(|| WorkerShutdownGateGuard::install(0));
 
         order::hold(Point::TeardownQueueing, sup as usize);
+        if joined {
+            order::hold(Point::TurnsRetiring, 0);
+        }
         let stop = std::thread::spawn(move || crate::supervisor::hew_supervisor_stop_native(token));
         order::wait_held(Point::TeardownQueueing);
         let cleanup = std::thread::spawn(|| hew_runtime_cleanup());
         if let Some((_, entered, _)) = &gate {
             entered.wait();
         } else {
-            wait_until("every worker joined", || {
-                get_scheduler().is_some_and(|sched| {
-                    sched.worker_join_state.load(Ordering::Acquire) == WORKERS_JOINED
-                })
-            });
+            order::wait_held(Point::TurnsRetiring);
         }
         order::release(Point::TeardownQueueing);
         stop.join().expect("the stop returns");
         if let Some((_, _, release)) = &gate {
             release.wait();
+        } else {
+            order::release(Point::TurnsRetiring);
         }
 
         wait_until("the end of cleanup", || cleanup.is_finished());

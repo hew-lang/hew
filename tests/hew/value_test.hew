@@ -1,0 +1,250 @@
+//! Checked encoding access and ordinary value behaviour.
+
+import std.encoding.value.{self, AccessError, Kind};
+
+#[test]
+fn test_lookup_distinguishes_missing_null_and_wrong_kind() {
+    var doc = value.object();
+    doc.set("present", value.null()).expect("set succeeds");
+    match doc.get_field("missing") {
+        .Ok(.None) => {}
+        _ => panic("missing field must be None"),
+    }
+    let present = doc.get_field("present").expect("get_field succeeds").expect("get_field returns a value");
+    assert(present.type_of() == Kind.Null);
+    match present.get_field("x") {
+        .Err(AccessError.WrongKind(Kind.Object, Kind.Null)) => {}
+        _ => panic("null receiver must be a shape error"),
+    }
+    match value.from(false).get<i64>() {
+        .Err(AccessError.WrongKind(Kind.Integer, Kind.Bool)) => {}
+        _ => panic("boolean must not become zero"),
+    }
+    match value.from(0).get<string>() {
+        .Err(AccessError.WrongKind(Kind.String, Kind.Integer)) => {}
+        _ => panic("integer must not become an empty string"),
+    }
+    match value.from("").get<bool>() {
+        .Err(AccessError.WrongKind(Kind.Bool, Kind.String)) => {}
+        _ => panic("string must not become false"),
+    }
+}
+
+#[test]
+fn test_copy_mutation_and_extraction_survive_parent_scope() {
+    let selected = {
+        var original = value.object();
+        var child = value.array();
+        child.push(7).expect("push succeeds");
+        original.set("items", child).expect("set succeeds");
+        child.push(8).expect("push succeeds");
+        var edited = original;
+        edited.set("items", "changed").expect("set succeeds");
+        assert(edited.get_field("items").expect("get_field succeeds").expect("get_field returns a value").get<string>().expect("get_string succeeds") == "changed");
+        assert(child.array_len().expect("array_len succeeds") == 2);
+        original.get_field("items").expect("get_field succeeds").expect("get_field returns a value")
+    };
+    assert(selected.array_len().expect("array_len succeeds") == 1);
+    assert(selected.array_get(0).expect("array_get succeeds").expect("array_get returns a value").get<i64>().expect("get_int succeeds") == 7);
+}
+
+#[test]
+fn test_failed_mutation_preserves_receiver_and_child() {
+    var receiver = value.from("original");
+    var child = value.array();
+    child.push(9).expect("push succeeds");
+    match receiver.set("x", child) {
+        .Err(AccessError.WrongKind(Kind.Object, Kind.String)) => {}
+        _ => panic("set must reject a scalar receiver"),
+    }
+    match receiver.push(child) {
+        .Err(AccessError.WrongKind(Kind.Array, Kind.String)) => {}
+        _ => panic("push must reject a scalar receiver"),
+    }
+    assert(receiver.get<string>().expect("get_string succeeds") == "original");
+    assert(child.array_get(0).expect("array_get succeeds").expect("array_get returns a value").get<i64>().expect("get_int succeeds") == 9);
+}
+
+#[test]
+fn test_array_absence_and_index_validation() {
+    var values = value.array();
+    values.push(value.null()).expect("push succeeds");
+    assert(values.array_get(0).expect("array_get succeeds").expect("array_get returns a value").type_of() == Kind.Null);
+    match values.array_get(1) {
+        .Ok(.None) => {}
+        _ => panic("missing index"),
+    }
+    match values.array_get(2147483647) {
+        .Ok(.None) => {}
+        _ => panic("large missing index"),
+    }
+    match values.array_get(-1) {
+        .Err(AccessError.InvalidIndex(index)) => assert(index == -1),
+        _ => panic("negative index must fail"),
+    }
+    match values.array_get(4294967296) {
+        .Ok(.None) => {}
+        _ => panic("index must not wrap to zero"),
+    }
+    match value.object().array_get(0) {
+        .Err(AccessError.WrongKind(Kind.Array, Kind.Object)) => {}
+        _ => panic("wrong container is not an absent element"),
+    }
+}
+
+#[test]
+fn test_exact_signed_and_unsigned_integer_boundaries() {
+    let maximum: u64 = 9223372036854775807 as u64 * 2 + 1;
+    let unsigned = value.from(maximum);
+    assert(unsigned.get<u64>().expect("get_u64 succeeds") == maximum);
+    assert(value.parse(unsigned.stringify(.Json).expect("stringify succeeds"), .Json).expect("parse succeeds").get<u64>().expect("get_u64 succeeds") == maximum);
+    match unsigned.get<i64>() {
+        .Err(AccessError.IntegerRange) => {}
+        _ => panic("u64 max cannot fit i64"),
+    }
+    let above_signed: u64 = 9223372036854775807 as u64 + 1;
+    assert(value.parse("9223372036854775808", .Json).expect("parse succeeds").get<u64>().expect("get_u64 succeeds") == above_signed);
+    let signed_max = value.from(9223372036854775807);
+    assert(signed_max.get<i64>().expect("get_int succeeds") == 9223372036854775807);
+    assert(signed_max.get<u64>().expect("get_u64 succeeds") == 9223372036854775807);
+    let signed_min = value.parse("-9223372036854775808", .Json).expect("parse succeeds");
+    assert(signed_min.get<i64>().expect("get_int succeeds") == -9223372036854775808);
+    match signed_min.get<u64>() {
+        .Err(AccessError.IntegerRange) => {}
+        _ => panic("negative unsigned conversion"),
+    }
+    assert(!(value.from(9007199254740992) == value.from(9007199254740993)));
+    assert(value.from(9007199254740993).get<i64>().expect("get_int succeeds") == 9007199254740993);
+    match value.from("1").get<u64>() {
+        .Err(AccessError.WrongKind(Kind.Integer, Kind.String)) => {}
+        _ => panic("unsigned access must check kind"),
+    }
+}
+
+#[test]
+fn test_checked_scalars_and_format_equality() {
+    assert(value.from("").get<string>().expect("get_string succeeds") == "");
+    assert(!value.from(false).get<bool>().expect("get_bool succeeds"));
+    let floating = value.parse("1.0", .Json).expect("parse succeeds");
+    assert(floating.get<f64>().expect("get_float succeeds") == 1.0);
+    assert(!(floating == value.from(1)));
+    match value.from(1).get<f64>() {
+        .Err(AccessError.WrongKind(Kind.Float, Kind.Integer)) => {}
+        _ => panic("integer must not silently become a float"),
+    }
+    assert(value.parse("-0.0", .Json).expect("parse succeeds") == value.parse("0.0", .Json).expect("parse succeeds"));
+}
+
+#[test]
+fn test_parse_error_then_successful_encoding() {
+    match value.parse("[", .Json) {
+        .Err(ParseError.Invalid(message)) => assert(!message.is_empty()),
+        _ => panic("malformed input must return the parser diagnostic"),
+    }
+    let encoded = value.null().stringify(.Json).expect("stringify succeeds");
+    assert(value.parse(encoded, .Json).expect("parse succeeds").type_of() == Kind.Null);
+}
+
+#[test]
+fn test_object_order_duplicate_policy_and_keys() {
+    let doc = value.parse("{\"z\":1,\"a\":2,\"z\":3}", .Json).expect("parse succeeds");
+    assert(doc.stringify(.Json).expect("stringify succeeds") == "{\"a\":2,\"z\":3}");
+    let keys = doc.keys().expect("keys succeeds");
+    assert(keys.len() == 2);
+    assert(keys[0] == "a");
+    assert(keys[1] == "z");
+    assert(value.object().keys().expect("keys succeeds").is_empty());
+}
+
+#[test]
+fn test_json_refuses_to_write_what_it_cannot_hold() {
+    let large = value.parse("1e308", .Json).expect("parse succeeds").get<f64>().expect("get_float succeeds");
+    let infinity = large * large;
+    for number in [infinity, -infinity, infinity - infinity] {
+        assert(value.from(number).type_of() == Kind.Float);
+        assert(value.from(number).stringify(.Json).is_err());
+    }
+    let finite_max = value.parse("1.7976931348623157e308", .Json).expect("parse succeeds").get<f64>().expect("get_float succeeds");
+    assert(value.from(finite_max).get<f64>().expect("get_float succeeds") == finite_max);
+}
+
+type Port {
+    number: i64;
+}
+
+impl value.FromValue for Port {
+    fn from_value(source: value.Value) -> Port fails AccessError {
+        Port { number: source.get<i64>()? }
+    }
+}
+
+impl value.ToValue for Port {
+    fn to_value(self) -> value.Value {
+        value.from(self.number)
+    }
+}
+
+#[test]
+fn test_a_program_reads_and_stores_its_own_types() {
+    var doc = value.object();
+    doc.set("port", Port { number: 8080 }).expect("set succeeds");
+    assert(doc.stringify(.Yaml).expect("stringify succeeds") == "port: 8080\n");
+    let port = doc.get_field("port").expect("object").expect("port").get<Port>().expect("a port");
+    assert(port.number == 8080);
+    assert(value.from("x").get<Port>().is_err());
+}
+
+fn convert(text: string, source: value.Format, target: value.Format) -> string fails dyn Error {
+    let document = value.parse(text, source)?;
+    document.stringify(target)?
+}
+
+#[test]
+fn test_a_document_moves_between_formats_chosen_at_run_time() {
+    let toml = "name = \"hew\"\nports = [1, 2]\n";
+    assert(convert(toml, .Toml, .Json).expect("JSON holds it") == "{\"name\":\"hew\",\"ports\":[1,2]}");
+    assert(convert("{\"a\":{\"b\":1.5}}", .Json, .Yaml).expect("YAML holds it") == "a:\n  b: 1.5\n");
+    match convert("day = 2026-01-02\n", .Toml, .Json) {
+        .Ok(_) => panic("JSON has no dates"),
+        .Err(problem) => assert(f"{problem}".starts_with("json: ")),
+    }
+    assert(convert("{\"a\":null}", .Json, .Toml).is_err());
+    assert(convert("[1]", .Json, .Toml).is_err());
+}
+
+#[test]
+fn test_extracted_and_cloned_subtrees_remain_independent_on_mutation() {
+    let doc = value.parse("{\"nested\":{\"name\":\"original\",\"items\":[1,2]},\"long_key_exceeding_22_bytes\":\"long_value_exceeding_22_bytes_here\"}", .Json).expect("parse succeeds");
+    var sub = doc.get_field("nested").expect("object").expect("nested exists");
+    var items = sub.get_field("items").expect("object").expect("items exists");
+    sub.set("name", "mutated").expect("set succeeds");
+    items.push(3).expect("push succeeds");
+
+    // Mutating extracted handles must not alter the parent document or each other.
+    let doc_nested = doc.get_field("nested").expect("object").expect("nested exists");
+    assert(doc_nested.get_field("name").expect("object").expect("name").get<string>().expect("string") == "original");
+    assert(doc_nested.get_field("items").expect("object").expect("items").array_len().expect("array") == 2);
+    assert(sub.get_field("name").expect("object").expect("name").get<string>().expect("string") == "mutated");
+    assert(sub.get_field("items").expect("object").expect("items").array_len().expect("array") == 2);
+    assert(items.array_len().expect("array") == 3);
+
+    // Constructed containers stay independent when inserted and mutated afterwards.
+    var built = value.object();
+    built.set("k", 10).expect("set succeeds");
+    var holder = value.array();
+    holder.push(built).expect("push succeeds");
+    built.set("k", 20).expect("set succeeds");
+    let held = holder.array_get(0).expect("array").expect("item");
+    assert(held.get_field("k").expect("object").expect("k").get<i64>().expect("int") == 10);
+    assert(built.get_field("k").expect("object").expect("k").get<i64>().expect("int") == 20);
+
+    // Self-insertion (`a.push(a)` and `o.set("k", o)`) snapshots cleanly.
+    var arr = value.array();
+    arr.push(1).expect("push succeeds");
+    arr.push(arr).expect("self-push succeeds");
+    assert(arr.stringify(.Json).expect("stringify succeeds") == "[1,[1]]");
+    var obj = value.object();
+    obj.set("x", 1).expect("set succeeds");
+    obj.set("k", obj).expect("self-set succeeds");
+    assert(obj.stringify(.Json).expect("stringify succeeds") == "{\"k\":{\"x\":1},\"x\":1}");
+}

@@ -538,7 +538,7 @@ fn explain_covers_codes_lints_keywords_and_the_library() {
         assert_eq!(answer["kind"], kind, "{topic}: {answer}");
     }
     let several = project.text(&["explain", "parse"]);
-    assert!(several.contains("std.encoding.json.parse"), "{several}");
+    assert!(several.contains("std.encoding.value.parse"), "{several}");
     let found = project.text(&["explain", "--search", "semantic version"]);
     assert!(found.contains("std.text.semver"), "{found}");
 

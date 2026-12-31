@@ -1606,21 +1606,44 @@ pub(crate) fn with_current_target_actor<R>(
     Some(run(pin.as_ptr()))
 }
 
-/// The incarnation a carried target names for observation: a direct target's
-/// identity, retired or not, while handle values still name it, so a remote
-/// observer reads its terminal result after the allocation is freed; or the
-/// live child a role holds or last held while that child is still ending.
+/// What a remote observation of a carried target answers for.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn observation_target(target: crate::node_identity::Target) -> Option<ActorIncarnation> {
-    let crate::node_identity::Target::Role(token) = target else {
-        return target_incarnation(target);
-    };
-    match crate::supervisor::current_actor_role(carried_role(token.get())?) {
-        crate::supervisor::RoleOccupant::Occupied(incarnation) => {
-            crate::lifetime::live_actors::pin_incarnation(incarnation).map(|_| incarnation)
+pub(crate) enum ObservedTarget {
+    /// The incarnation to observe, named so that it can still say how it ended
+    /// if that happens before the observation is made.
+    Actor(crate::lifetime::live_actors::NamedIdentity),
+    /// The role is empty: how the child that last held it ended, or a clean
+    /// stop for a role that never held one.
+    EmptyRole(crate::monitor::TerminalMonitorReason),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ObservedTarget {
+    pub(crate) fn actor(&self) -> Option<ActorIncarnation> {
+        match self {
+            Self::Actor(named) => Some(named.actor()),
+            Self::EmptyRole(_) => None,
         }
-        crate::supervisor::RoleOccupant::Vacant(_) => None,
     }
+}
+
+/// Resolve a carried target for observation: a direct target's identity,
+/// retired or not, while handle values still name it, so a remote observer
+/// reads its terminal result after the allocation is freed; or what a role
+/// answers.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn observation_target(target: crate::node_identity::Target) -> Option<ObservedTarget> {
+    use crate::lifetime::live_actors::NamedIdentity;
+    let crate::node_identity::Target::Role(token) = target else {
+        return NamedIdentity::of(target_incarnation(target)?).map(ObservedTarget::Actor);
+    };
+    let role = carried_role(token.get())
+        .ok_or_else(crate::monitor::TerminalMonitorReason::stopped)
+        .and_then(|token| crate::supervisor::observe_actor_role(token, NamedIdentity::of));
+    Some(match role {
+        Ok(named) => ObservedTarget::Actor(named),
+        Err(end) => ObservedTarget::EmptyRole(end),
+    })
 }
 
 /// Observe the stable control even after close has retired the direct route.

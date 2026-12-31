@@ -90,6 +90,23 @@ impl TerminalMonitorReason {
     }
 }
 
+/// How `actor` ended, once that is settled. An actor in a terminal state may
+/// still be cleaning up, and a fault there ends it as a crash. Its observers are
+/// told after this is settled, under their shard's lock, so one that finds
+/// nothing here and registers under that lock is told too.
+fn settled_end(actor: &HewActor) -> Option<TerminalMonitorReason> {
+    let state = terminal_monitor_reason(actor.actor_state.load(Ordering::Acquire))?;
+    if let Some(completion) = actor.native_completion() {
+        return completion.end();
+    }
+    // SAFETY: the caller keeps the actor live, and its mailbox is null or live.
+    let terminated = unsafe { crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast()) };
+    Some(TerminalMonitorReason::new(
+        crate::internal::types::ActorEndReason::from_terminal(state, terminated),
+        actor.error_code.load(Ordering::Acquire),
+    ))
+}
+
 /// The recorded end of `actor_id` while its identity can still be named.
 pub(crate) fn recorded_end(actor_id: u64) -> Option<TerminalMonitorReason> {
     monitor_state_opt()?.table[get_shard_index(actor_id)]
@@ -212,12 +229,11 @@ impl MonitorState {
 #[cfg(not(target_arch = "wasm32"))]
 mod remote {
     use super::{
-        deliver_down_message, get_shard_index, terminal_monitor_reason, ActorIncarnation, Arc,
-        AtomicBool, AtomicU64, DownReason, HashMap, HewActor, HewDownMessage,
-        HewNotificationTarget, Location, MonitorState, Mutex, NodeId, ObservationEntry,
-        ObservationTarget, Ordering, PoisonError, TerminalMonitorReason, WatcherAction,
-        DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST, DOWN_TARGET_REMOTE,
-        DOWN_TARGET_REMOTE_ROLE,
+        deliver_down_message, get_shard_index, settled_end, ActorIncarnation, Arc, AtomicBool,
+        AtomicU64, DownReason, HashMap, HewActor, HewDownMessage, HewNotificationTarget, Location,
+        MonitorState, Mutex, NodeId, ObservationEntry, ObservationTarget, Ordering, PoisonError,
+        TerminalMonitorReason, WatcherAction, DOWN_REASON_LOCAL_SHUTDOWN, DOWN_REASON_MONITOR_LOST,
+        DOWN_TARGET_REMOTE, DOWN_TARGET_REMOTE_ROLE,
     };
 
     use std::collections::VecDeque;
@@ -1170,27 +1186,7 @@ mod remote {
                         .terminal_reasons
                         .get(&target_actor_id)
                         .copied()
-                        .or_else(|| {
-                            let state = actor.actor_state.load(Ordering::Acquire);
-                            (terminal_monitor_reason(state).is_some()
-                                && actor
-                                    .native_completion()
-                                    .is_none_or(|completion| completion.is_finished()))
-                            .then(|| {
-                                // SAFETY: the send pin retains this actor and mailbox.
-                                let terminated = unsafe {
-                                    crate::mailbox::mailbox_terminate_requested(
-                                        actor.mailbox.cast(),
-                                    )
-                                };
-                                TerminalMonitorReason::new(
-                                    crate::internal::types::ActorEndReason::from_terminal(
-                                        state, terminated,
-                                    ),
-                                    actor.error_code.load(Ordering::Acquire),
-                                )
-                            })
-                        });
+                        .or_else(|| settled_end(actor));
                     if let Some(reason) = terminal {
                         return RemoteWatcherSetup::Terminal(RemoteTerminal {
                             reason,
@@ -1765,8 +1761,8 @@ pub(crate) fn deliver_down_message(watcher_actor_id: u64, down_data: HewDownMess
             clippy::cast_possible_wrap,
             reason = "HewDownMessage::reason_kind is a small enum discriminant (0..=4)"
         )]
-        crate::tracing::record_substrate_event(
-            watcher_actor_id,
+        crate::tracing::record_retained_actor_event(
+            monitoring_actor_pin.actor(),
             crate::tracing::SPAN_MONITOR_DOWN,
             down_data.reason_kind as i32,
         );
@@ -1873,20 +1869,8 @@ unsafe fn register_local_monitor(
     let terminal_reason = state.table[shard_index].access(|shard| {
         if let Some(&reason) = shard.terminal_reasons.get(&target_id) {
             Some(reason)
-        } else if let Some((target_ref, reason)) = target.and_then(|target| {
-            terminal_monitor_reason(target.actor_state.load(Ordering::Acquire))
-                .map(|reason| (target, reason))
-        }) {
-            Some(TerminalMonitorReason::new(
-                crate::internal::types::ActorEndReason::from_terminal(
-                    reason,
-                    // SAFETY: target_ref is live for this access and its mailbox is null or live.
-                    unsafe {
-                        crate::mailbox::mailbox_terminate_requested(target_ref.mailbox.cast())
-                    },
-                ),
-                target_ref.error_code.load(Ordering::Acquire),
-            ))
+        } else if let Some(end) = target.and_then(settled_end) {
+            Some(end)
         } else if target.is_none() {
             // A clean free can retire an incarnation without an earlier terminal
             // sweep. Its identity still produces an immediate normal exit.
@@ -1966,47 +1950,38 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
             }
         }
         crate::lifetime::local_handles::ObservedActorTarget::Role { token, .. } => {
-            for _ in 0..2 {
-                let target = match crate::supervisor::current_actor_role(token) {
-                    crate::supervisor::RoleOccupant::Occupied(target) => target,
-                    crate::supervisor::RoleOccupant::Vacant(last) => {
-                        let state = monitor_state();
-                        let ref_id = state
-                            .next_observation_id()
-                            .unwrap_or_else(|| observation_ids_exhausted());
-                        // This role has no current incarnation. Report the
-                        // stable role identity once with how its last occupant
-                        // ended; a later replacement is a separate observation.
-                        deliver_down_message(watcher_id, HewDownMessage::role(ref_id, token, last));
-                        // SAFETY: inherited from this function's writable
-                        // output pointer contract.
-                        unsafe { *out_monitor_id = ref_id };
-                        return 0;
-                    }
-                };
-                // Pin the exact incarnation selected under the supervisor's
-                // roster lock; a replacement carries a different id.
-                let status = crate::lifetime::live_actors::with_live_incarnation(target, |pin| {
-                    // SAFETY: the activation owns watcher; `pin` retains the
-                    // selected target through registration.
-                    unsafe {
-                        register_local_monitor(
-                            watcher_id,
-                            target.actor_id(),
-                            Some(pin.actor()),
-                            out_monitor_id,
-                        )
-                    }
-                });
-                if let Some(status) = status {
-                    return if status == 0 {
-                        0
-                    } else {
-                        -crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
-                    };
+            let (target, pin) = match crate::supervisor::pin_current_actor_role(token) {
+                Ok(held) => held,
+                Err(last) => {
+                    let state = monitor_state();
+                    let ref_id = state
+                        .next_observation_id()
+                        .unwrap_or_else(|| observation_ids_exhausted());
+                    // This role has no current incarnation. Report the stable
+                    // role identity once with how its last occupant ended; a
+                    // later replacement is a separate observation.
+                    deliver_down_message(watcher_id, HewDownMessage::role(ref_id, token, last));
+                    // SAFETY: inherited from this function's writable output
+                    // pointer contract.
+                    unsafe { *out_monitor_id = ref_id };
+                    return 0;
                 }
+            };
+            // SAFETY: the activation owns watcher; `pin` retains the selected
+            // target through registration.
+            let status = unsafe {
+                register_local_monitor(
+                    watcher_id,
+                    target.actor_id(),
+                    Some(pin.actor()),
+                    out_monitor_id,
+                )
+            };
+            if status == 0 {
+                0
+            } else {
+                -crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
             }
-            -crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED
         }
     }
 }
@@ -3998,8 +3973,9 @@ mod tests {
     }
 
     #[test]
-    fn remote_registration_waits_for_native_cleanup_and_preserves_late_terminal_reason() {
+    fn an_observation_made_during_cleanup_hears_how_the_cleanup_ended() {
         let _guard = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
         // SAFETY: this test exclusively owns a message-free actor allocation.
         let actor =
             unsafe { crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
@@ -4027,20 +4003,30 @@ mod tests {
                 RemoteWatcherSetup::Registered
             );
             state.remove_remote_watcher(destination, watcher, 1);
+            let local = crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+            // Keep the DOWN in the mailbox instead of dispatching it.
+            (*local)
+                .actor_state
+                .store(HewActorState::Runnable as i32, Ordering::Release);
+            let mut id = 0;
+            assert_eq!(hew_actor_monitor(local, actor, &raw mut id), 0);
+            let mailbox = (*local).mailbox.cast::<mailbox::HewMailbox>();
+            assert!(
+                mailbox::hew_mailbox_try_recv_sys(mailbox).is_null(),
+                "the actor has yet to end"
+            );
             completion.retain_close_fault(crate::fault::HewFault::with_message(
                 212,
                 "late cleanup failure".into(),
             ));
-            completion.finish(0);
-            let expected = RemoteTerminal {
-                reason: TerminalMonitorReason {
-                    state: HewActorState::Stopped as i32,
-                    crash_kind: 0,
-                    end: crate::internal::types::ActorEndReason::Stopped,
-                    code: 0,
-                },
-                close_fault: Some((212, "late cleanup failure".into())),
-            };
+            crate::actor_native::finish_actor_terminal(&*actor, HewActorState::Stopped as i32);
+            let down = mailbox::hew_mailbox_try_recv_sys(mailbox);
+            assert!(!down.is_null(), "the end reaches the monitor");
+            assert_eq!(
+                (*(*down).data.cast::<HewDownMessage>()).reason_kind,
+                DOWN_REASON_CRASHED
+            );
+            mailbox::hew_msg_node_free(down);
             assert_eq!(
                 state.register_admitted_watcher(
                     ActorIncarnation::of(actor),
@@ -4051,26 +4037,54 @@ mod tests {
                     17,
                     0
                 ),
-                RemoteWatcherSetup::Terminal(expected.clone()),
+                RemoteWatcherSetup::Terminal(RemoteTerminal {
+                    reason: TerminalMonitorReason::new(
+                        crate::internal::types::ActorEndReason::Crashed,
+                        212
+                    ),
+                    close_fault: Some((212, "late cleanup failure".into())),
+                }),
             );
-            notify_monitors_on_end(
-                ActorIncarnation::of(actor),
-                expected.reason,
-                expected.close_fault.as_ref(),
-            );
-            assert_eq!(
-                state.register_admitted_watcher(
-                    ActorIncarnation::of(actor),
-                    destination,
-                    watcher,
-                    3,
-                    false,
-                    17,
-                    0
-                ),
-                RemoteWatcherSetup::Terminal(expected),
-            );
+            (*local)
+                .actor_state
+                .store(HewActorState::Idle as i32, Ordering::Release);
+            assert_eq!(crate::actor::hew_actor_free(local), 0);
             assert_eq!(crate::actor::hew_actor_free(actor), 0);
+        }
+        crate::exit_status::reset_process_exit_status();
+    }
+
+    /// A C host frees an actor that something monitors.
+    #[test]
+    fn a_monitor_hears_the_end_of_an_actor_that_its_host_frees() {
+        let _guard = crate::runtime_test_guard();
+        // SAFETY: this test exclusively owns both message-free actors.
+        unsafe {
+            let actor = crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+            (*actor).native = Some(crate::actor_native::NativeActor::default());
+            let watcher =
+                crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+            // Keep the DOWN in the mailbox instead of dispatching it.
+            (*watcher)
+                .actor_state
+                .store(HewActorState::Runnable as i32, Ordering::Release);
+            let mut id = 0;
+            assert_eq!(hew_actor_monitor(watcher, actor, &raw mut id), 0);
+            assert_eq!(crate::actor::hew_actor_free(actor), 0);
+            let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
+            let down = mailbox::hew_mailbox_try_recv_sys(mailbox);
+            assert!(!down.is_null(), "the end reaches the monitor");
+            let notice = &*(*down).data.cast::<HewDownMessage>();
+            assert_eq!(
+                (notice.monitor_id, notice.reason_kind),
+                (id, DownReason::Stopped as u32)
+            );
+            mailbox::hew_msg_node_free(down);
+            assert!(!has_monitor_ref_in_any_index(id));
+            (*watcher)
+                .actor_state
+                .store(HewActorState::Idle as i32, Ordering::Release);
+            assert_eq!(crate::actor::hew_actor_free(watcher), 0);
         }
     }
 

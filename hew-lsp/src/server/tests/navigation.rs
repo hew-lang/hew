@@ -991,6 +991,7 @@ fn references_include_qualified_calls_and_methods_from_other_files() {
 #[tokio::test(flavor = "multi_thread")]
 async fn references_reach_files_that_are_not_open() {
     check_references_in_closed_files(
+        Path::to_path_buf,
         "impl Sized for Box { fn size(self) -> i64 { self.side } }",
         &[15],
     )
@@ -1002,12 +1003,31 @@ async fn references_reach_files_that_are_not_open() {
 #[tokio::test(flavor = "multi_thread")]
 async fn references_follow_an_own_method_that_an_impl_uses() {
     check_references_in_closed_files(
+        Path::to_path_buf,
         "impl Box { pub fn size(self) -> i64 { self.side } } impl Sized for Box {}",
         &[5, 67],
     )
     .await;
 }
 
+/// The editor and the disk then disagree on where each file is.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn references_reach_closed_files_of_a_project_behind_a_link() {
+    check_references_in_closed_files(
+        |root| {
+            let link = root.with_extension("link");
+            std::os::unix::fs::symlink(root, &link).unwrap();
+            link
+        },
+        "impl Sized for Box { fn size(self) -> i64 { self.side } }",
+        &[15],
+    )
+    .await;
+}
+
+const CLOSED_MANIFEST: &str =
+    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n";
 const CLOSED_MAIN: &str = "import app.shapes.{self, Sized};\n\
     type Crate { size: i64; }\n\
     fn main() { println(shapes.Box { side: 3 }.size()); }\n\
@@ -1015,7 +1035,12 @@ const CLOSED_MAIN: &str = "import app.shapes.{self, Sized};\n\
 const CLOSED_TEST: &str = "#[test]\nfn sizes() { assert(Box { side: 2 }.size() == 2); }\n";
 
 /// `method` declares `Box.size` on one line, naming `Box` in these columns.
-async fn check_references_in_closed_files(method: &str, boxes: &[u32]) {
+/// The editor opens the workspace at the path that `spell` makes of its root.
+async fn check_references_in_closed_files(
+    spell: fn(&Path) -> PathBuf,
+    method: &str,
+    boxes: &[u32],
+) {
     use tower_lsp_server::ls_types::TextDocumentItem;
 
     let saved = &format!(
@@ -1024,21 +1049,18 @@ async fn check_references_in_closed_files(method: &str, boxes: &[u32]) {
          {method}\n"
     );
     let size = u32::try_from(method.find("size").unwrap()).unwrap();
-    let root = make_temp_workspace_dir(&[
-        (
-            "hew.toml",
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
-        ),
+    let root = spell(&make_temp_workspace_dir(&[
+        ("hew.toml", CLOSED_MANIFEST),
         ("shapes.hew", saved),
         ("main.hew", CLOSED_MAIN),
         ("shapes_test.hew", CLOSED_TEST),
-    ]);
+    ]));
     let uri = Url::from_checked_file_path(root.join("shapes.hew")).unwrap();
     let (service, _socket) = tower_lsp_server::LspService::new(|client| {
         HewLanguageServer::new_with_options(client, Vec::new())
     });
     let server = service.inner();
-    *server.workspace_roots.write().unwrap() = vec![root];
+    *server.workspace_roots.write().unwrap() = vec![root.clone()];
     // The unsaved line moves every declaration down by one.
     let edited = format!("// Not saved yet.\n{saved}");
     server
@@ -1077,6 +1099,7 @@ async fn check_references_in_closed_files(method: &str, boxes: &[u32]) {
             .into_iter()
             .map(|found| {
                 let file = found.uri.to_checked_file_path().unwrap();
+                assert!(file.starts_with(&root), "{}", file.display());
                 (
                     file.file_stem().unwrap().to_str().unwrap().to_string(),
                     found.range.start.line,

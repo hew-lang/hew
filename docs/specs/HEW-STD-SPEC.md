@@ -28,7 +28,7 @@ The surface of these modules is normative:
   (language spec §4.11.3).
 - System and I/O: `std.fs`, `std.io`, `std.path`, `std.os`, `std.time`.
 - Formatting: `std.fmt`.
-- Encoding: `std.encoding.json`, `std.encoding.cbor`.
+- Encoding: `std.encoding.json`, `std.encoding.cbor`, `std.encoding.value`.
 - HTTP: `std.net.http.server` and `std.net.http.client`, at the
   request/response level.
 - Utilities: `std.math`.
@@ -46,8 +46,8 @@ of these modules.
 **Nothing is a grab-bag.** There is no `misc` namespace and no module whose
 job is "the rest": a module is named for what it holds, and a module with no
 consumer is removed. `std.crypto.hash` is the hashing module; `std.log` and
-`std.uuid` sit at the top level. `std.deque` and `std.arena` are handle types
-(language spec §3.4.3) rather than collections, so they sit at the top level
+`std.uuid` sit at the top level. `std.arena` is a handle type (language
+spec §3.4.3) rather than a collection. It and `std.deque` sit at the top level
 and not under a `collections/` path.
 [`docs/migrations/v0.6.0.md`](../migrations/v0.6.0.md) records retired
 spellings.
@@ -198,14 +198,13 @@ ownership rather than creating another closer. `is` compares handle identity,
 and each method's declared receiver controls borrowing, mutation or
 consumption. The actor ownership rules of language spec §3.9.6 still apply.
 
-Two handles grow with what Hew code puts in them, and an actor with
+One handle grows with what Hew code puts in it, and an actor with
 `#[max_heap]` (language spec §2.2) is charged for that growth. A
-`std.deque.Deque` is charged 8 bytes per slot of its ring, which starts at 4
-slots and doubles when full; a `std.encoding.protobuf.Message` is charged 32
-bytes per field plus the length of each string or bytes field. The actor whose
-code grows the handle pays for its whole size, in state or in a local, until
-the handle is freed, and a push or set it cannot hold faults it with
-`HeapExceeded` and leaves the handle unchanged. The other foreign state such
+`std.encoding.protobuf.Message` is charged 32 bytes per field plus the length
+of each string or bytes field. The actor whose code grows the message pays for
+its whole size, in state or in a local, until the message is freed, and a set
+it cannot hold faults it with `HeapExceeded` and leaves the message
+unchanged. The other foreign state such
 an actor can reach is capped or fixed. A stream pair's queue is capped by its
 item count, not by bytes, and a queued item is charged when the actor receives
 it. A compiled `regex.Pattern` is fixed once compiled, though a short source
@@ -381,6 +380,13 @@ The methods come from the traits `IteratorMethods`, `DoubleEndedMethods` and
 `NumericMethods`, implemented once for every iterator. A type's own method of
 the same name wins.
 
+`std.deque.Deque<T>` is a double-ended queue. It is a value as `Vec<T>` is:
+`push_front` and `push_back` change a `var` binding, and a copy is
+independent. `pop_front` and `pop_back` return `None` when it is empty.
+`deque.from(items)` makes one from a `Vec<T>`, `into_vec()` gives one back, and
+iterating reads it from front to back. Two deques are equal when they hold
+equal items in the same order.
+
 `std.sort` exposes `sort<T: Ord>` and `reverse<T>` over `Vec<T>`, preserving
 an independent input value. `sort_by<T>` accepts an explicit strict ordering
 and consumes its comparator, which may keep private mutable state. Floats
@@ -398,7 +404,8 @@ import std.sort;
 fn main() {
     let ints: Vec<i64> = Vec.new();
     let set: HashSet<i64> = HashSet.new();
-    let dq = deque.new();
+    var dq = deque.new();
+    dq.push_front(1);
 
     println(math.abs(-5));
     println(fmt.to_base(255, .Hex));
@@ -781,6 +788,14 @@ the library's format modules produce.
   round once.
 - `toml.encode` and `toml.decode` refuse a non-record root and a `#[wire]`
   record with a required `Option` field (`E_FORMAT_CANNOT_REPRESENT`).
+- `std.encoding.value` holds a JSON, YAML or TOML document whose shape is not
+  known at compile time. `value.parse(text, format)` and `stringify(format)`
+  take the format as an argument, and one `Value` type serves all three. An
+  object's keys are strings, kept in key order. `stringify` returns an
+  `EncodeError` for what a format cannot say: NaN and infinity in JSON, a date
+  outside TOML, and in TOML a null, an integer above `i64`'s range or a
+  document that is not an object. A YAML tag, or a YAML key that is a sequence
+  or a mapping, is a `ParseError`; a number, bool or null key becomes its text.
 
 Encoding:
 
@@ -1118,9 +1133,8 @@ clients.
 
 ### 8.5 YAML
 
-`std.encoding.yaml` is shipped for parsing, constructing, inspecting, and
-stringifying YAML values. Wire types can also serialize to and from YAML using
-`yaml.encode` and `yaml.decode<T>` (§8.1).
+Wire types serialize to and from YAML using `yaml.encode` and
+`yaml.decode<T>` (§8.1).
 
 YAML follows the JSON mapping and the same required/optional presence table in
 §8.2. Missing required fields and null for bare required fields are errors; an

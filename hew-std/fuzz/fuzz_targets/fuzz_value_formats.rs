@@ -1,96 +1,61 @@
-//! `std.encoding.json`, `yaml` and `toml` dynamic values through the C ABI.
+//! `std.encoding.value` through the C ABI, in each text format.
 //!
 //! The first byte selects the format. Properties: parsing never panics or
-//! leaks; a parsed value stringifies, and the text parses back to an equal
-//! value under the format's own equality (or, for a TOML NaN, which that
-//! equality never matches, to the same text).
+//! leaks; a parsed value prints, and the text parses back to an equal value
+//! (or, for a NaN, which never equals itself, to the same text).
 #![no_main]
 
-use hew_std::{json, toml, yaml};
+use hew_std::data_value::{
+    hew_data_eq, hew_data_free, hew_data_last_error, hew_data_parse, hew_data_stringify,
+};
 use libfuzzer_sys::fuzz_target;
 
 mod support;
 use support::{take, Managed};
 
-macro_rules! round_trip {
-    ($text:expr, $module:ident, $parse:ident, $stringify:ident, $eq:ident, $free:ident, $last:ident) => {{
-        let input = Managed::new($text);
-        // SAFETY: `input` is a live managed string for each borrow below, and
-        // every value handle is released exactly once.
-        unsafe {
-            let value = $module::$parse(input.ptr());
-            if value.is_null() {
-                return;
-            }
-            let printed = $module::$stringify(value);
-            let error = take($module::$last());
-            if printed.is_null() && !error.is_empty() {
-                // YAML reports representation and emission limits through EncodeError.
-                assert!(
-                    stringify!($module) == "yaml" && error.starts_with("yaml stringify failed"),
-                    "{} cannot print a value it parsed: {error}",
-                    stringify!($module)
-                );
-                $module::$free(value);
-                return;
-            }
-            let printed = Managed::adopt(printed);
-            let reparsed = $module::$parse(printed.ptr());
-            let error = take($module::$last());
-            assert!(
-                !reparsed.is_null(),
-                "{} refuses its own output ({error}): {:?}",
-                stringify!($module),
-                printed.text()
-            );
-            if $module::$eq(value, reparsed) != 1 {
-                // TOML equality is IEEE, so a NaN never equals itself; the
-                // printed text must still be a fixed point.
-                let again = Managed::adopt($module::$stringify(reparsed));
-                assert!(
-                    printed.text().contains("nan") && again.text() == printed.text(),
-                    "{} round trip changed the value: {:?}",
-                    stringify!($module),
-                    printed.text()
-                );
-            }
-            $module::$free(reparsed);
-            $module::$free(value);
-        }
-    }};
-}
+const YAML: i32 = 1;
 
 fuzz_target!(|data: &[u8]| {
     let Some((selector, text)) = support::selector_text(data) else {
         return;
     };
-    match selector % 3 {
-        0 => round_trip!(
-            text,
-            json,
-            hew_json_parse,
-            hew_json_stringify,
-            hew_json_eq,
-            hew_json_free,
-            hew_json_last_error
-        ),
-        1 => round_trip!(
-            text,
-            yaml,
-            hew_yaml_parse,
-            hew_yaml_stringify,
-            hew_yaml_eq,
-            hew_yaml_free,
-            hew_yaml_last_error
-        ),
-        _ => round_trip!(
-            text,
-            toml,
-            hew_toml_parse,
-            hew_toml_stringify,
-            hew_toml_eq,
-            hew_toml_free,
-            hew_toml_last_error
-        ),
+    let format = i32::from(selector % 3);
+    let input = Managed::new(text);
+    // SAFETY: `input` is a live managed string for each borrow below, and
+    // every value handle is released exactly once.
+    unsafe {
+        let value = hew_data_parse(input.ptr(), format);
+        if value.is_null() {
+            return;
+        }
+        let printed = hew_data_stringify(value, format);
+        let error = take(hew_data_last_error());
+        if printed.is_null() && !error.is_empty() {
+            // YAML limits what it emits, so it may refuse what it read.
+            assert!(
+                format == YAML,
+                "format {format} cannot print a value it parsed: {error}"
+            );
+            hew_data_free(value);
+            return;
+        }
+        let printed = Managed::adopt(printed);
+        let reparsed = hew_data_parse(printed.ptr(), format);
+        let error = take(hew_data_last_error());
+        assert!(
+            !reparsed.is_null(),
+            "format {format} refuses its own output ({error}): {:?}",
+            printed.text()
+        );
+        if hew_data_eq(value, reparsed) != 1 {
+            let again = Managed::adopt(hew_data_stringify(reparsed, format));
+            assert!(
+                printed.text().to_lowercase().contains("nan") && again.text() == printed.text(),
+                "format {format} round trip changed the value: {:?}",
+                printed.text()
+            );
+        }
+        hew_data_free(reparsed);
+        hew_data_free(value);
     }
 });

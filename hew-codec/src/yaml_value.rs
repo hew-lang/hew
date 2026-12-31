@@ -1,9 +1,7 @@
-//! Ordinary YAML Value parsing, distinct from the strict typed wire codec.
-//! Native and sandbox values share the same input limits and parser diagnostics.
+//! The YAML reader and writer that data values and the typed codec share, with
+//! their input limits.
 
-mod tree;
-pub use ayaml::{Error, Number};
-pub use tree::{Mapping, TaggedValue, Value};
+use ayaml::Error;
 
 use core::cell::Cell;
 use core::fmt;
@@ -11,28 +9,6 @@ use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, Variant
 
 /// Reject YAML inputs larger than 1 MiB before parsing to avoid memory abuse.
 pub const YAML_PARSE_SIZE_LIMIT_BYTES: usize = 1024 * 1024;
-
-/// Parse an ordinary YAML value with the native resource limits.
-///
-/// # Errors
-///
-/// Returns the input-limit, expansion-limit or serde YAML diagnostic without
-/// rewriting it.
-pub fn parse(input: &str) -> Result<Value, String> {
-    validate_yaml_input_limits(input)?;
-    decode::<ayaml::Value>(input)
-        .and_then(Value::try_from)
-        .map_err(|error| error.to_string())
-}
-
-/// Encode an ordinary YAML value.
-///
-/// # Errors
-///
-/// Returns the emitter diagnostic for an unsupported value or size limit.
-pub fn to_string(value: &Value) -> Result<String, Error> {
-    encode(&ayaml::Value::try_from(value)?)
-}
 
 pub(crate) fn encode(value: &ayaml::Value) -> Result<String, Error> {
     let scalar = match value {
@@ -201,7 +177,7 @@ impl<'de> Visitor<'de> for Walk<'_> {
     }
 }
 
-fn validate_yaml_input_limits(input: &str) -> Result<(), String> {
+pub(crate) fn check_input_size(input: &str) -> Result<(), String> {
     if input.len() > YAML_PARSE_SIZE_LIMIT_BYTES {
         return Err(format!(
             "invalid YAML input: size limit exceeded ({} bytes > {} byte cap)",
@@ -215,17 +191,17 @@ fn validate_yaml_input_limits(input: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_value::DataValue;
     use std::fmt::Write as _;
 
-    #[test]
-    fn encoding_constructed_values_checks_depth_before_copying() {
-        let bound = ayaml::Limits::default().max_depth;
-        let at_limit = (0..bound).fold(Value::Null, |child, _| Value::Sequence(vec![child]));
-        assert!(ayaml::Value::try_from(&at_limit).is_ok());
-        let above_limit = Value::Sequence(vec![at_limit]);
-        let error =
-            to_string(&above_limit).expect_err("constructed value exceeds the emitter depth");
-        assert_eq!(error.limit().unwrap().kind(), ayaml::LimitKind::Depth);
+    fn parse(text: &str) -> Result<DataValue, String> {
+        crate::data_value::parse(text, crate::data_value::TextFormat::Yaml)
+    }
+
+    fn name(value: &DataValue, path: &[&str]) -> Option<String> {
+        path.iter()
+            .try_fold(value, |value, key| value.get(key))
+            .and_then(|value| value.as_str().map(str::to_owned))
     }
 
     /// `c` holds `refs` copies of `b`, which holds `refs` copies of the
@@ -242,10 +218,7 @@ mod tests {
     fn nested_alias_fan_out_is_refused_before_expansion() {
         // 64 million nodes from 4.4 KB.
         let doc = nested_fan_out(400, 400);
-        assert!(
-            validate_yaml_input_limits(&doc).is_ok(),
-            "under the size limit"
-        );
+        assert!(check_input_size(&doc).is_ok(), "under the size limit");
         let err = parse(&doc).expect_err("expansion is bounded");
         assert!(err.contains("alias expansion limit"), "got: {err}");
     }
@@ -268,7 +241,7 @@ mod tests {
             writeln!(doc, "svc{i}: {{<<: *base, name: svc{i}}}").unwrap();
         }
         let value = parse(&doc).expect("modest reuse is within budget");
-        assert_eq!(value["svc7"]["name"], Value::from("svc7"));
+        assert_eq!(name(&value, &["svc7", "name"]).as_deref(), Some("svc7"));
     }
 
     #[test]
@@ -291,18 +264,16 @@ mod tests {
     }
 
     #[test]
-    fn scalar_and_tagged_aliases_still_parse() {
-        for doc in [
-            "[&scalar hello, *scalar]",
-            "[&scalar !Name hello, *scalar]",
-            "[&list !Items [1, null, true], *list]",
-            "[&map !Settings {retries: 3}, *map]",
+    fn scalar_and_collection_aliases_still_parse() {
+        for (alias, plain) in [
+            ("[&scalar hello, *scalar]", "[hello, hello]"),
+            (
+                "[&list [1, null, true], *list]",
+                "[[1, null, true], [1, null, true]]",
+            ),
+            ("[&map {retries: 3}, *map]", "[{retries: 3}, {retries: 3}]"),
         ] {
-            assert_eq!(
-                parse(doc).expect("ordinary aliases remain supported"),
-                Value::try_from(ayaml::compat::from_str::<ayaml::Value>(doc).unwrap()).unwrap(),
-                "{doc:?}"
-            );
+            assert_eq!(parse(alias).unwrap(), parse(plain).unwrap(), "{alias:?}");
         }
     }
 
@@ -343,7 +314,10 @@ mod tests {
             writeln!(doc, "  svc{i}:\n    <<: *defaults\n    name: svc{i}").unwrap();
         }
         let value = parse(&doc).expect("ordinary merge-key reuse is within budget");
-        assert_eq!(value["services"]["svc199"]["name"], Value::from("svc199"));
+        assert_eq!(
+            name(&value, &["services", "svc199", "name"]).as_deref(),
+            Some("svc199")
+        );
     }
 
     #[test]

@@ -1,24 +1,24 @@
-import std.encoding.toml;
+import std.encoding.value;
 
 fn main() -> i32 {
     for _ in 0..50 {
-        var value = toml.array();
-        match value.push(toml.from_int(7)) {
+        var tree = value.array();
+        match tree.push(7) {
             .Ok(_) => {}
             .Err(_) => {
                 return 1;
             }
         }
-        var copy = value;
-        match copy.push(toml.from_int(8)) {
+        var copy = tree;
+        match copy.push(8) {
             .Ok(_) => {}
             .Err(_) => {
                 return 1;
             }
         }
-        match value.array_get(0) {
+        match tree.array_get(0) {
             .Ok(.Some(child)) => {
-                match child.get_int() {
+                match child.get<i64>() {
                     .Ok(n) => {
                         println(f"{n}");
                     }
@@ -34,7 +34,7 @@ fn main() -> i32 {
                 return 1;
             }
         }
-        match toml.parse("=") {
+        match value.parse("=", .Toml) {
             .Ok(_) => {
                 return 1;
             }

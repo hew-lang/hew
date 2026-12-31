@@ -3,6 +3,7 @@ id = "process-environment"
 intent = "Per-child inheritance, replacement, empty environments and cwd use the owned Child lifecycle without changing parent state; concurrent bindings, validation, failed launches, piped stdio and bounded capture remain isolated."
 source = "cases/process-environment.hew"
 suites = ["acceptance", "safety"]
+not_races = "On macOS ThreadSanitizer writes a warning to the standard error of a child without PATH, and the program expects none there."
 timeout_seconds = 30
 
 [case.env]

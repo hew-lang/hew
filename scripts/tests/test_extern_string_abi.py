@@ -20,38 +20,35 @@ class CheckedEncodingAbi(unittest.TestCase):
         )
 
     def test_managed_constructor_and_string_result(self):
-        for format_name in ("json", "yaml", "toml"):
-            with self.subTest(format=format_name):
-                value = "Hew" + format_name.title() + "Value"
-                self.assertFalse(
-                    self.check(
-                        f"hew_{format_name}_parse",
-                        ["string"],
-                        "Value",
-                        ["*const HewString", "*const HewValueLayout", "*mut i32"],
-                        f"*mut {value}",
-                    )
-                )
-                self.assertFalse(
-                    self.check(
-                        f"hew_{format_name}_stringify",
-                        ["Value"],
-                        "string",
-                        [f"*const {value}", "*const HewValueLayout", "*mut i32"],
-                        "*mut HewString",
-                    )
-                )
+        self.assertFalse(
+            self.check(
+                "hew_data_from_string",
+                ["string"],
+                "Value",
+                ["*const HewString", "*const HewValueLayout", "*mut i32"],
+                "*mut HewDataValue",
+            )
+        )
+        self.assertFalse(
+            self.check(
+                "hew_data_stringify",
+                ["Value", "i32"],
+                "string",
+                ["*const HewDataValue", "i32", "*const HewValueLayout", "*mut i32"],
+                "*mut HewString",
+            )
+        )
 
     def test_in_place_mutation(self):
         self.assertFalse(
             self.check(
-                "hew_json_object_set",
+                "hew_data_object_set",
                 ["Value", "string", "Value"],
                 "",
                 [
-                    "*mut HewJsonValue",
+                    "*mut HewDataValue",
                     "*const HewString",
-                    "*mut HewJsonValue",
+                    "*mut HewDataValue",
                     "*mut i32",
                 ],
                 "",
@@ -60,32 +57,47 @@ class CheckedEncodingAbi(unittest.TestCase):
 
     def test_refuses_invalid_publication_slots_and_carriers(self):
         for params, result in [
-            (["*const HewString"], "*mut HewJsonValue"),
+            (["*const HewString"], "*mut HewDataValue"),
             (
                 ["*const HewString", "*mut HewValueLayout", "*mut i32"],
-                "*mut HewJsonValue",
+                "*mut HewDataValue",
             ),
             (
                 ["*const HewString", "*const HewValueLayout", "*const i32"],
-                "*mut HewJsonValue",
+                "*mut HewDataValue",
             ),
             (
                 ["*const c_char", "*const HewValueLayout", "*mut i32"],
-                "*mut HewJsonValue",
+                "*mut HewDataValue",
             ),
             (["*const HewString", "*const HewValueLayout", "*mut i32"], "i64"),
         ]:
             with self.subTest(params=params, result=result):
                 self.assertTrue(
-                    self.check("hew_json_parse", ["string"], "Value", params, result)
+                    self.check(
+                        "hew_data_from_string", ["string"], "Value", params, result
+                    )
                 )
 
     def test_raw_export_cannot_substitute_for_missing_checked_export(self):
         failures = VERIFIER.check_signatures(
-            {"hew_json_parse": ("std/encoding/json.hew", 1, ["string"], "Value")},
-            {"hew_json_parse": ("raw.rs", ["*const HewString"], "*mut HewJsonValue")},
+            {
+                "hew_data_from_string": (
+                    "std/encoding/value.hew",
+                    1,
+                    ["string"],
+                    "Value",
+                )
+            },
+            {
+                "hew_data_from_string": (
+                    "raw.rs",
+                    ["*const HewString"],
+                    "*mut HewDataValue",
+                )
+            },
         )
-        self.assertIn("hew_json_parse_checked", str(failures))
+        self.assertIn("hew_data_from_string_checked", str(failures))
 
     def test_suspending_operation_is_checked_at_its_submission(self):
         declaration = {"hew_send": ("send.hew", 1, ["Conn", "string"], "string")}
@@ -118,16 +130,16 @@ class CheckedEncodingAbi(unittest.TestCase):
     def test_in_place_mutation_requires_void_result(self):
         self.assertTrue(
             self.check(
-                "hew_json_object_set",
+                "hew_data_object_set",
                 ["Value", "string", "Value"],
                 "",
                 [
-                    "*mut HewJsonValue",
+                    "*mut HewDataValue",
                     "*const HewString",
-                    "*mut HewJsonValue",
+                    "*mut HewDataValue",
                     "*mut i32",
                 ],
-                "*mut HewJsonValue",
+                "*mut HewDataValue",
             )
         )
 

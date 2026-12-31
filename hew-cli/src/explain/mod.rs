@@ -651,8 +651,8 @@ mod tests {
         assert_eq!(names("std.encoding.json"), ["module std.encoding.json"]);
         assert_eq!(names("json"), ["module std.encoding.json"]);
         assert_eq!(
-            names("std::encoding::json::parse"),
-            ["function std.encoding.json.parse"]
+            names("std::encoding::json::encode"),
+            ["function std.encoding.json.encode"]
         );
         assert_eq!(
             names("E_OWN_USE_AFTER_MOVE"),

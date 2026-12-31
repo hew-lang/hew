@@ -524,7 +524,6 @@ pub enum KnownDecl {
     QuicStream,
     SmtpConnection,
     FileReadStream,
-    DequeHandle,
     ProtoMessageHandle,
     QuicEventHandle,
     TlsReadFfiResult,
@@ -536,7 +535,7 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 61] = [
+    pub const ALL: [Self; 60] = [
         Self::ActorError,
         Self::StartError,
         Self::OffloadError,
@@ -589,7 +588,6 @@ impl KnownDecl {
         Self::QuicStream,
         Self::SmtpConnection,
         Self::FileReadStream,
-        Self::DequeHandle,
         Self::ProtoMessageHandle,
         Self::QuicEventHandle,
         Self::TlsReadFfiResult,
@@ -656,7 +654,6 @@ impl KnownDecl {
             Self::QuicStream => "std.net.quic.QUICStream",
             Self::SmtpConnection => "std.net.smtp.Conn",
             Self::FileReadStream => "std.fs.FileReadStream",
-            Self::DequeHandle => "std.deque.DequeHandle",
             Self::ProtoMessageHandle => "std.encoding.protobuf.MessageHandle",
             Self::QuicEventHandle => "std.net.quic.QUICEventHandle",
             Self::TlsReadFfiResult => "std.net.tls.TlsReadFfiResult",

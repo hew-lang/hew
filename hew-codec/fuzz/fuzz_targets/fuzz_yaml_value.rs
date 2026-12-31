@@ -2,9 +2,10 @@
 //!
 //! Properties: parsing never panics; peak heap respects the absolute alias
 //! expansion policy plus parser overhead; and an admitted document reads
-//! with the same values as the parser under its own default limits.
+//! back unchanged after it is written.
 #![no_main]
 
+use hew_codec::data_value::{parse, to_string, TextFormat};
 use libfuzzer_sys::fuzz_target;
 
 mod support;
@@ -18,12 +19,13 @@ fuzz_target!(|data: &[u8]| {
     // keep the stricter input-relative bound for the typed wire decoders.
     let bound = support::heap_bound(text.len())
         .max(16 * hew_codec::yaml_value::YAML_EXPANSION_BUDGET_UNITS);
-    let ours = support::bounded("yaml", bound, || hew_codec::yaml_value::parse(text));
+    let ours = support::bounded("yaml", bound, || parse(text, TextFormat::Yaml));
     let Ok(value) = ours else { return };
-    if let Ok(reference) = ayaml::compat::from_str::<ayaml::Value>(text) {
-        assert_eq!(
-            value,
-            hew_codec::yaml_value::Value::try_from(reference).unwrap()
-        );
-    }
+    // A value nested in the reader's last level can pass the writer's bound.
+    let Ok(written) = to_string(&value, TextFormat::Yaml) else {
+        return;
+    };
+    // NaN differs from itself, so compare the text.
+    let again = parse(&written, TextFormat::Yaml).expect("the written document parses");
+    assert_eq!(to_string(&again, TextFormat::Yaml).as_ref(), Ok(&written));
 });

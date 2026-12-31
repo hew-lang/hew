@@ -83,83 +83,63 @@ impl Display for DecodeError {
 
 impl Error for DecodeError {}
 
-/// Methods available on a parsed `Url`.
-pub trait UrlMethods {
+impl Url {
     /// Return the URL scheme (e.g. `"https"`).
-    fn scheme(self) -> string;
-
-    /// Return the host name.
-    fn host(self) -> string;
-
-    /// Return the explicit port number, if specified.
-    fn port(self) -> Option<i64>;
-
-    /// Return the path component.
-    fn path(self) -> string;
-
-    /// Return the query string (without the leading `?`).
-    fn query(self) -> string;
-
-    /// Return the fragment (without the leading `#`).
-    fn fragment(self) -> string;
-
-    /// Return the full URL as a string.
-    fn to_string(self) -> string;
-
-    /// Resolve a relative path onto this URL, returning a new `Url`.
-    fn resolve(self, path: string) -> Url fails UrlError;
-}
-
-impl UrlMethods for Url {
-    /// Return the URL scheme (e.g. `"https"`).
-    fn scheme(self) -> string {
+    pub fn scheme(self) -> string {
         unsafe {
             hew_url_scheme(self.handle)
         }
     }
+
     /// Return the host name.
-    fn host(self) -> string {
+    pub fn host(self) -> string {
         unsafe {
             hew_url_host(self.handle)
         }
     }
+
     /// Return the explicit port number, if specified.
-    fn port(self) -> Option<i64> {
+    pub fn port(self) -> Option<i64> {
         let port: i32 = unsafe {
             hew_url_port(self.handle)
         };
         if port < 0 { .None } else { .Some(port as i64) }
     }
+
     /// Return the path component.
-    fn path(self) -> string {
+    pub fn path(self) -> string {
         unsafe {
             hew_url_path(self.handle)
         }
     }
+
     /// Return the query string (without the leading `?`).
-    fn query(self) -> string {
+    pub fn query(self) -> string {
         unsafe {
             hew_url_query(self.handle)
         }
     }
+
     /// Return the fragment (without the leading `#`).
-    fn fragment(self) -> string {
+    pub fn fragment(self) -> string {
         unsafe {
             hew_url_fragment(self.handle)
         }
     }
+
     /// Return the full URL as a string.
-    fn to_string(self) -> string {
+    pub fn to_string(self) -> string {
         unsafe {
             hew_url_to_string(self.handle)
         }
     }
+
     /// Resolve a relative path onto this URL, returning a new `Url`.
     ///
     /// Fails with `UrlError.Resolve` when the path cannot be resolved against this
     /// base. A failed join produces a null handle, which is otherwise
     /// indistinguishable from a resolved URL until the handle is read.
-    fn resolve(self, path: string) -> Url fails UrlError {
+    pub fn resolve(self, path: string) -> Url fails UrlError {
         let handle = unsafe {
             hew_url_join(self.handle, path)
         };

@@ -101,32 +101,24 @@ impl RequestError {
     }
 }
 
-/// Methods on [`Request`](#type.Request), the request-side accessor surface.
-pub trait RequestMethods {
+impl Request {
     /// The HTTP method (e.g. `"GET"`, `"POST"`).
-    fn method(self) -> string;
-
-    /// The request path (e.g. `"/api/users"`).
-    fn path(self) -> string;
-
-    /// Look up a request header by name (case-insensitive), or `None` if absent.
-    fn header(self, name: string) -> Option<string>;
-
-    /// The request body as a string.
-    fn body(self) -> string;
-}
-
-impl RequestMethods for Request {
-    fn method(self) -> string {
+    pub fn method(self) -> string {
         self.verb
     }
-    fn path(self) -> string {
+
+    /// The request path (e.g. `"/api/users"`).
+    pub fn path(self) -> string {
         self.target
     }
-    fn header(self, name: string) -> Option<string> {
+
+    /// Look up a request header by name (case-insensitive), or `None` if absent.
+    pub fn header(self, name: string) -> Option<string> {
         find_header(self.header_section, name)
     }
-    fn body(self) -> string {
+
+    /// The request body as a string.
+    pub fn body(self) -> string {
         self.body_text
     }
 }

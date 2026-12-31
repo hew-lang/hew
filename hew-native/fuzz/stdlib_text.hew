@@ -3,12 +3,10 @@ import std.encoding.binary;
 import std.encoding.cbor;
 import std.encoding.csv;
 import std.encoding.hex;
-import std.encoding.json;
+import std.encoding.value;
 import std.encoding.msgpack;
-import std.encoding.toml;
 import std.encoding.utf8;
 import std.encoding.xml;
-import std.encoding.yaml;
 
 type Sample {
     label: string;
@@ -44,11 +42,11 @@ fn fuzz_csv(input: string) -> i64 {
 }
 
 fn fuzz_json(input: string) -> i64 {
-    match json.parse(input) {
-        .Ok(value) => {
-            let encoded = value.stringify() handle error { panic("JSON refused a parsed value"); };
-            match json.parse(encoded) {
-                .Ok(again) => if value == again { 1 } else { panic("JSON round trip changed value"); }
+    match value.parse(input, .Json) {
+        .Ok(parsed) => {
+            let encoded = parsed.stringify(.Json) handle error { panic("JSON refused a parsed value"); };
+            match value.parse(encoded, .Json) {
+                .Ok(again) => if parsed == again { 1 } else { panic("JSON round trip changed value"); }
                 .Err(_) => panic("JSON refused its own output"),
             }
         }
@@ -57,10 +55,10 @@ fn fuzz_json(input: string) -> i64 {
 }
 
 fn fuzz_yaml(input: string) -> i64 {
-    match yaml.parse(input) {
-        .Ok(value) => {
-            let encoded = value.stringify() handle error { return 0; };
-            match yaml.parse(encoded) {
+    match value.parse(input, .Yaml) {
+        .Ok(parsed) => {
+            let encoded = parsed.stringify(.Yaml) handle error { return 0; };
+            match value.parse(encoded, .Yaml) {
                 .Ok(_) => 1,
                 .Err(_) => panic("YAML refused its own output"),
             }
@@ -70,10 +68,10 @@ fn fuzz_yaml(input: string) -> i64 {
 }
 
 fn fuzz_toml(input: string) -> i64 {
-    match toml.parse(input) {
-        .Ok(value) => {
-            let encoded = value.stringify() handle error { return 0; };
-            match toml.parse(encoded) {
+    match value.parse(input, .Toml) {
+        .Ok(parsed) => {
+            let encoded = parsed.stringify(.Toml) handle error { return 0; };
+            match value.parse(encoded, .Toml) {
                 .Ok(_) => 1,
                 .Err(_) => panic("TOML refused its own output"),
             }

@@ -16,15 +16,15 @@ impl Handle {
     }
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.raw)
+            hew_proto_msg_free(self.raw)
         };
         print("C");
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 enum Outcome {
@@ -35,7 +35,7 @@ enum Outcome {
 fn make(ok: bool) -> Outcome {
     if ok {
         Outcome.Loaded(Handle { raw: unsafe {
-            hew_deque_new()
+            hew_proto_msg_new()
         } })
     } else {
         Outcome.Failed("bad".to_upper())

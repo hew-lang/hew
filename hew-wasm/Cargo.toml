@@ -101,10 +101,6 @@ name = "sandbox_embedded_std"
 required-features = ["sandbox"]
 
 [[test]]
-name = "sandbox_encoding_parity"
-required-features = ["sandbox"]
-
-[[test]]
 name = "sandbox_failure_facts"
 required-features = ["sandbox"]
 

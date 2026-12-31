@@ -1,11 +1,11 @@
 [[case]]
 id = "deque-values"
-intent = "A deque handle crosses the C ABI for every operation: push and pop at both ends, iteration to empty, an explicit close, and a second deque released by scope exit."
+intent = "A `Deque` is a value: a copy is independent, pops alternate between the ends in order, it holds resources and closes the ones left in it, and an actor keeps one in its state."
 source = "cases/deque-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "3\n1\n3\n1\n2\n1\n"
+stdout = "1 5 2 4 3 \n5 Some(1) Some(5) None\ntrue\nserving 0\nclosed 0\n2\n1\n3\n6\n9\n12\nclosed 1\nclosed 2\n"
 exit = 0

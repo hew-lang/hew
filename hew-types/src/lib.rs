@@ -120,12 +120,11 @@ pub use resolved_ty::{
     ResolvedTraitBound, ResolvedTy, ANY_RECEIVER,
 };
 pub use runtime_call::{
-    vector_element_type, AsyncSuspendKind, DescriptorError, EncodingFormat, EncodingOp,
-    MathIntrinsic, RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeCReturn,
-    RuntimeCallDescriptor, RuntimeCallFamily, RuntimeDropDescriptor, RuntimeInstantiatedContract,
-    RuntimeLogicalFailure, RuntimeOpRow, RuntimePhysicalForm, RuntimeResultEffect,
-    RuntimeSemanticContract, RuntimeStaging, RuntimeValueKind, RuntimeVariantResultKind,
-    VecValueOp,
+    vector_element_type, AsyncSuspendKind, DescriptorError, EncodingOp, MathIntrinsic,
+    RuntimeArgumentContract, RuntimeArgumentEffect, RuntimeCReturn, RuntimeCallDescriptor,
+    RuntimeCallFamily, RuntimeDropDescriptor, RuntimeInstantiatedContract, RuntimeLogicalFailure,
+    RuntimeOpRow, RuntimePhysicalForm, RuntimeResultEffect, RuntimeSemanticContract,
+    RuntimeStaging, RuntimeValueKind, RuntimeVariantResultKind, VecValueOp,
 };
 pub use runtime_calling_convention::RuntimeCallingConvention;
 pub use stdlib_authority::{

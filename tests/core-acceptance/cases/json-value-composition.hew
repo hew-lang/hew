@@ -1,53 +1,53 @@
-import std.encoding.json;
+import std.encoding.value;
 
 type Envelope {
-    value: json.Value;
+    value: value.Value;
 }
 
-fn retained() -> json.Value {
-    var child = json.array();
-    child.push(json.from_string("déjà\0vu")).expect("push succeeds");
-    var original = json.object();
+fn retained() -> value.Value {
+    var child = value.array();
+    child.push("déjà\0vu").expect("push succeeds");
+    var original = value.object();
     original.set("items", child).expect("set succeeds");
     var edited = original;
-    edited.set("items", json.null()).expect("set succeeds");
-    child.push(json.from_int(8)).expect("push succeeds");
+    edited.set("items", value.null()).expect("set succeeds");
+    child.push(8).expect("push succeeds");
     println(child.array_len().expect("array_len succeeds"));
     println(edited.get_field("items").expect("get_field succeeds").expect("get_field returns a value").type_of() == Kind.Null);
     original.get_field("items").expect("get_field succeeds").expect("get_field returns a value")
 }
 
-fn capture_value(value: json.Value) -> fn[clone]() -> string {
-    || value.array_get(0).expect("array_get succeeds").expect("array_get returns a value").get_string().expect("get_string succeeds")
+fn capture_value(source: value.Value) -> fn[clone]() -> string {
+    || source.array_get(0).expect("array_get succeeds").expect("array_get returns a value").get<string>().expect("get_string succeeds")
 }
 
 fn main() -> i64 {
     var values = retained();
     let snapshot = values;
     let captured = capture_value(values);
-    values.push(json.from_bool(false)).expect("push succeeds");
+    values.push(false).expect("push succeeds");
     println(values.array_len().expect("array_len succeeds"));
     println(snapshot.array_len().expect("array_len succeeds"));
     println(captured().len());
     println(captured() == "déjà\0vu");
-    let encoded = snapshot.stringify().expect("stringify succeeds");
-    println(json.parse(encoded).expect("parse succeeds") == snapshot);
-    var wrong = json.from_string("unchanged");
+    let encoded = snapshot.stringify(.Json).expect("stringify succeeds");
+    println(value.parse(encoded, .Json).expect("parse succeeds") == snapshot);
+    var wrong = value.from("unchanged");
     println(wrong.push(values).is_err());
-    println(wrong.get_string().expect("get_string succeeds"));
+    println(wrong.get<string>().expect("get_string succeeds"));
     println(values.array_len().expect("array_len succeeds"));
     println(values.array_get(2).expect("array_get succeeds").is_none());
     println(values.array_get(-1).is_err());
-    println(json.parse("[").is_err());
-    println(json.from_int(7).get_int().expect("get_int succeeds"));
-    var envelope = Envelope { value: json.array() };
+    println(value.parse("[", .Json).is_err());
+    println(value.from(7).get<i64>().expect("get_int succeeds"));
+    var envelope = Envelope { value: value.array() };
     let original = envelope;
-    envelope.value.push(json.from_int(11)).expect("push succeeds");
+    envelope.value.push(11).expect("push succeeds");
     println(envelope.value.array_len().expect("array_len succeeds"));
     println(original.value.array_len().expect("array_len succeeds"));
     values.push({
-        values.push(json.from_int(99)).expect("push succeeds");
-        json.from_int(100)
+        values.push(99).expect("push succeeds");
+        value.from(100)
     }).expect("the call succeeds");
     println(values.array_len().expect("array_len succeeds"));
     println(snapshot.array_len().expect("array_len succeeds"));

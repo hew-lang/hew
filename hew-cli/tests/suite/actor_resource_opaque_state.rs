@@ -44,14 +44,14 @@ type Dq {{}}
 
 impl Dq {{
     fn close(consume self) {{
-        unsafe {{ hew_deque_free(self) }};
+        unsafe {{ hew_proto_msg_free(self) }};
         println("closed");
     }}
 }}
 
 extern "C" {{
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }}
 
 type Holder {{
@@ -91,14 +91,14 @@ type {type_name} {{}}
 
 impl {type_name} {{
     fn close(consume self) {{
-        unsafe {{ hew_deque_free(self) }};
+        unsafe {{ hew_proto_msg_free(self) }};
         println("closed");
     }}
 }}
 
 extern "C" {{
-    fn hew_deque_new() -> {type_name};
-    fn hew_deque_free(consume handle: {type_name});
+    fn hew_proto_msg_new() -> {type_name};
+    fn hew_proto_msg_free(consume handle: {type_name});
 }}
 
 actor Keeper {{
@@ -109,7 +109,7 @@ actor Keeper {{
 #[test]
 #[real_time]
 fn colliding_resource_closes_once() {{
-    let keeper = spawn Keeper {{ handle: unsafe {{ hew_deque_new() }} }};
+    let keeper = spawn Keeper {{ handle: unsafe {{ hew_proto_msg_new() }} }};
     match keeper.ping() {{
         .Ok(n) => assert(n == 1),
         .Err(_) => assert(false),
@@ -136,19 +136,19 @@ pub type UserReceiver {}
 
 impl UserReceiver {
     fn close(consume self) {
-        unsafe { hew_deque_free(self) };
+        unsafe { hew_proto_msg_free(self) };
         println("closed");
     }
 }
 
 pub actor Keeper {
-    let handle: UserReceiver = unsafe { hew_deque_new() };
+    let handle: UserReceiver = unsafe { hew_proto_msg_new() };
     receive fn ping() -> i64 { 1 }
 }
 
 extern "C" {
-    fn hew_deque_new() -> UserReceiver;
-    fn hew_deque_free(consume handle: UserReceiver);
+    fn hew_proto_msg_new() -> UserReceiver;
+    fn hew_proto_msg_free(consume handle: UserReceiver);
 }
 "#;
     let (import, actor) = if package_import {
@@ -207,7 +207,7 @@ fn direct_resource_actor_state_closes_once_on_teardown() {
     }
 }
 ",
-        "spawn Keeper { dq: unsafe { hew_deque_new() } }",
+        "spawn Keeper { dq: unsafe { hew_proto_msg_new() } }",
     );
 }
 
@@ -222,7 +222,7 @@ fn wrapped_resource_actor_state_still_closes_once_on_teardown() {
     }
 }
 ",
-        "spawn Keeper { holder: Holder { dq: unsafe { hew_deque_new() } } }",
+        "spawn Keeper { holder: Holder { dq: unsafe { hew_proto_msg_new() } } }",
     );
 }
 

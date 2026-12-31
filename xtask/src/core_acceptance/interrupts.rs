@@ -31,22 +31,39 @@ struct Interrupt {
 
 impl Interrupt {
     fn pick(seed: u64, program: &str) -> Self {
-        let mut state = program.bytes().fold(seed, |state, byte| {
-            mix(state.wrapping_add(byte.into())) // Each program gets moments of its own.
-        });
-        let mut draw = || {
-            state = mix(state);
-            state
-        };
+        let mut random = Random::new(seed, program);
         Self {
-            moment: f64::from((draw() >> 32) as u32) / f64::from(u32::MAX),
-            signal: if draw() >> 63 == 0 {
+            moment: random.fraction(),
+            signal: if random.draw() >> 63 == 0 {
                 libc::SIGINT
             } else {
                 libc::SIGTERM
             },
-            within: WITHIN[((draw() >> 32) % 3) as usize],
+            within: WITHIN[((random.draw() >> 32) % 3) as usize],
         }
+    }
+}
+
+/// Numbers that a seed picks, different for each program.
+pub(super) struct Random(u64);
+
+impl Random {
+    pub(super) fn new(seed: u64, program: &str) -> Self {
+        Self(
+            program
+                .bytes()
+                .fold(seed, |state, byte| mix(state.wrapping_add(byte.into()))),
+        )
+    }
+
+    fn draw(&mut self) -> u64 {
+        self.0 = mix(self.0);
+        self.0
+    }
+
+    /// From 0 to 1.
+    pub(super) fn fraction(&mut self) -> f64 {
+        f64::from((self.draw() >> 32) as u32) / f64::from(u32::MAX)
     }
 }
 

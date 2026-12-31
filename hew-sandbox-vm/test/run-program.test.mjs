@@ -1152,35 +1152,6 @@ test("actor-owned select reserves its call carriers before publication", async (
   assert.equal(result.exit_code, 1, JSON.stringify(result));
 });
 
-test("actor-owned YAML copies retain one native tree until checked detach", async () => {
-  const result = await runProgram(
-    `
-import std.encoding.yaml;
-#[max_heap(80)]
-actor Document {
-    var values: yaml.Value;
-    receive fn copied_len() -> i64 {
-        let copy = values;
-        copy.array_len().expect("array")
-    }
-    receive fn detach() {
-        var copy = values;
-        copy.push(yaml.from_int(5)).expect("array");
-    }
-}
-fn main() -> i64 {
-    let document = spawn Document { values: yaml.parse("[1,2,3,4]").expect("parse") };
-    match document.copied_len() { .Ok(n) => println(n), _ => return 2, }
-    match document.detach() { .Err(.Trapped(_)) => println("tree limit"), _ => return 3, }
-    stopped(document);
-    0
-}`,
-    "",
-  );
-  assert.equal(result.stdout, "4\ntree limit\n", JSON.stringify(result));
-  assert.equal(result.exit_code, 1, JSON.stringify(result));
-});
-
 test("actor-owned JSON mutation follows native retained capacity", async () => {
   const source = fs.readFileSync(
     path.join(
@@ -2621,7 +2592,7 @@ test("blocking_on refuses a native-only loan before executing the program", asyn
   const source = fs.readFileSync(
     path.join(repoRoot, "tests/core-acceptance/cases/blocking-on.hew"),
     "utf8",
-  ).replaceAll("hew_deque_len", "native_size");
+  ).replaceAll("hew_proto_msg_get_varint", "native_size");
   const { bytecode, diagnostics } = JSON.parse(
     globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
   );

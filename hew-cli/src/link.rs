@@ -2279,8 +2279,8 @@ fn symbol_to_feature_hint(symbol: &str) -> Option<(&'static str, &'static str)> 
     if symbol.starts_with("hew_json_") {
         return Some(("json", "serialization"));
     }
-    if symbol.starts_with("hew_yaml_") {
-        return Some(("yaml", "serialization"));
+    if symbol.starts_with("hew_data_") {
+        return Some(("value", "serialization"));
     }
     if symbol.starts_with("hew_postgres_") {
         return Some(("postgres", "db"));
@@ -2982,10 +2982,10 @@ mod tests {
     }
 
     #[test]
-    fn feature_hint_yaml() {
+    fn feature_hint_data_value() {
         assert_eq!(
-            symbol_to_feature_hint("hew_yaml_load"),
-            Some(("yaml", "serialization"))
+            symbol_to_feature_hint("hew_data_parse"),
+            Some(("value", "serialization"))
         );
     }
 

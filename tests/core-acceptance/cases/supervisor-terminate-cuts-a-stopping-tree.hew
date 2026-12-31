@@ -1,6 +1,24 @@
 // `terminate` raises a stop that is already under way: it cuts the stop hook
 // that still runs (HEW-SPEC-2026 §5.10.2).
+actor Gate {
+    var opened: bool = false;
+    receive fn open() {
+        opened = true;
+    }
+    receive fn is_open() -> bool {
+        opened
+    }
+}
+
+fn pass(gate: Gate) {
+    while !gate.is_open().expect("gate") {
+        sleep(1ms);
+    }
+}
+
 actor Slow {
+    let begun: Gate;
+
     receive fn ping() -> i64 {
         1
     }
@@ -8,20 +26,22 @@ actor Slow {
     #[on(stop)]
     fn finish() {
         println("hook begins");
+        begun.open().expect("gate");
         sleep(1h);
         println("hook ends");
     }
 }
 
-supervisor App {
-    child worker: Slow stop: 2h;
+supervisor App(gate: Gate) {
+    child worker: Slow { begun: gate } stop: 2h;
 }
 
 fn main() {
-    let app = spawn App;
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
     println(app.worker.ping().is_ok());
     stop(app);
-    sleep(50ms);
+    pass(gate);
     terminate(app);
     stopped(app);
     println("app ended");

@@ -263,17 +263,9 @@ fn runtime_managed_visit(ty: &ResolvedTy, shape: &Shape) -> Option<&'static str>
             ..
         } => Some("hew_managed_visit_sink"),
         Shape::Provider {
-            kind: Provider::Encoding(hew_types::BuiltinType::JsonValue),
+            kind: Provider::Encoding,
             ..
-        } => Some("hew_managed_visit_json"),
-        Shape::Provider {
-            kind: Provider::Encoding(hew_types::BuiltinType::YamlValue),
-            ..
-        } => Some("hew_managed_visit_yaml"),
-        Shape::Provider {
-            kind: Provider::Encoding(hew_types::BuiltinType::TomlValue),
-            ..
-        } => Some("hew_managed_visit_toml"),
+        } => Some("hew_managed_visit_data"),
         _ => None,
     }
 }

@@ -7,17 +7,17 @@ impl Dq {
     fn close(consume self) {
         println("closing");
         unsafe {
-            hew_deque_free(self)
+            hew_proto_msg_free(self)
         };
     }
 }
 
 extern "C" {
-    fn hew_deque_new() -> Dq;
-    fn hew_deque_free(consume dq: Dq);
+    fn hew_proto_msg_new() -> Dq;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 fn main() {
-    let d = unsafe { hew_deque_new() };
+    let d = unsafe { hew_proto_msg_new() };
     abandon(d);
 }

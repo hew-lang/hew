@@ -3066,7 +3066,8 @@ fn warn_unused_import() {
 
 #[test]
 fn no_warn_used_import() {
-    let source = "import std.encoding.json;\nfn main() { let v = json.parse(\"[]\"); println(v); }";
+    let source =
+        "import std.encoding.value;\nfn main() { let v = value.parse(\"[]\", .Json); println(v); }";
     let result = hew_parser::parse(source);
     let mut checker = Checker::new(test_registry());
     let output = checker.check_program(&result.program);
@@ -3074,7 +3075,7 @@ fn no_warn_used_import() {
         !output
             .warnings
             .iter()
-            .any(|w| w.kind == TypeErrorKind::UnusedImport && w.message.contains("json")),
+            .any(|w| w.kind == TypeErrorKind::UnusedImport && w.message.contains("value")),
         "should not warn about used import: {:?}",
         output.warnings
     );

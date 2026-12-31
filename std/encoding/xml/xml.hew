@@ -35,51 +35,37 @@ pub type Node {
     handle: NodeHandle;
 }
 
-/// Methods available on an XML `Node`.
-pub trait NodeMethods {
+impl Node {
     /// Serialize the node tree back to an XML string.
-    fn to_string(self) -> string;
-
-    /// Get the tag name of an element node. Returns empty for text nodes.
-    fn get_tag(self) -> string;
-
-    /// Get an attribute value by name. Returns empty string if not found.
-    fn get_attribute(self, name: string) -> string;
-
-    /// Get the number of child nodes.
-    fn children_count(self) -> i64;
-
-    /// Get a child node by index. Returns a new Node that must be freed.
-    fn get_child(self, index: i64) -> Node;
-
-    /// Get the concatenated text content of this node and its descendants.
-    fn get_text(self) -> string;
-
-    /// Return 1 if this is an element node, 0 if text, -1 if null.
-    fn is_element(self) -> i32;
-} // INTERNAL-ABI: tri-state kind (1=element, 0=text, -1=null)
-impl NodeMethods for Node {
-    fn to_string(self) -> string {
+    pub fn to_string(self) -> string {
         unsafe {
             hew_xml_to_string(self.handle)
         }
     }
-    fn get_tag(self) -> string {
+
+    /// Get the tag name of an element node. Returns empty for text nodes.
+    pub fn get_tag(self) -> string {
         unsafe {
             hew_xml_get_tag(self.handle)
         }
     }
-    fn get_attribute(self, name: string) -> string {
+
+    /// Get an attribute value by name. Returns empty string if not found.
+    pub fn get_attribute(self, name: string) -> string {
         unsafe {
             hew_xml_get_attribute(self.handle, name)
         }
     }
-    fn children_count(self) -> i64 {
+
+    /// Get the number of child nodes.
+    pub fn children_count(self) -> i64 {
         unsafe {
             hew_xml_children_count(self.handle) as i64
         }
     }
-    fn get_child(self, index: i64) -> Node {
+
+    /// Get a child node by index. Returns a new Node that must be freed.
+    pub fn get_child(self, index: i64) -> Node {
         if index < 0 || index > 2147483647 {
             panic(f"xml.Node.get_child: index {index} is outside the supported range");
         }
@@ -87,12 +73,16 @@ impl NodeMethods for Node {
             Node { handle: hew_xml_get_child(self.handle, index as i32) }
         }
     } // INTERNAL-ABI: C ABI index is i32
-    fn get_text(self) -> string {
+
+    /// Get the concatenated text content of this node and its descendants.
+    pub fn get_text(self) -> string {
         unsafe {
             hew_xml_get_text(self.handle)
         }
     }
-    fn is_element(self) -> i32 { // INTERNAL-ABI: tri-state kind (1=element, 0=text, -1=null)
+
+    /// Return 1 if this is an element node, 0 if text, -1 if null.
+    pub fn is_element(self) -> i32 { // INTERNAL-ABI: tri-state kind (1=element, 0=text, -1=null)
         unsafe {
             hew_xml_is_element(self.handle)
         }

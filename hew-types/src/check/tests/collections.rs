@@ -84,9 +84,9 @@ fn value_mutation_requires_a_mutable_root_for_runtime_and_declared_methods() {
     for (value_type, initializer, operation) in [
         ("bytes", "bytes.new()", "push(7 as u8)"),
         (
-            "json.Value",
-            "json.object()",
-            "set(\"answer\", json.null()).expect(\"set succeeds\")",
+            "value.Value",
+            "value.object()",
+            "set(\"answer\", value.null()).expect(\"set succeeds\")",
         ),
         ("Vec<i64>", "Vec.new()", "push(7)"),
         (
@@ -112,7 +112,7 @@ fn value_mutation_requires_a_mutable_root_for_runtime_and_declared_methods() {
                 ),
             ] {
                 let source = format!(
-                    "import std.encoding.json;\n\
+                    "import std.encoding.value;\n\
                      type Box {{ value: {value_type}; }}\n\
                      fn main() {{ {declaration} {receiver}.{operation}; }}"
                 );

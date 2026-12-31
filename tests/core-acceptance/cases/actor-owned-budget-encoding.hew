@@ -1,12 +1,12 @@
-import std.encoding.json;
+import std.encoding.value;
 
 #[max_heap(1024)]
 actor Enough {
-    var values: json.Value;
+    var values: value.Value;
 
     receive fn grow() -> i64 {
         for i in 0..32 {
-            values.push(json.from_int(i)).expect("array");
+            values.push(i).expect("array");
         }
         values.array_len().expect("array")
     }
@@ -14,22 +14,22 @@ actor Enough {
 
 #[max_heap(96)]
 actor Small {
-    var values: json.Value;
+    var values: value.Value;
 
     receive fn grow() -> i64 {
         for i in 0..32 {
-            values.push(json.from_int(i)).expect("array");
+            values.push(i).expect("array");
         }
         values.array_len().expect("array")
     }
 }
 
 fn main() -> i64 {
-    let enough = spawn Enough { values: json.array() };
+    let enough = spawn Enough { values: value.array() };
     println(enough.grow().expect("growth fits"));
     stop(enough);
     stopped(enough);
-    let small = spawn Small { values: json.array() };
+    let small = spawn Small { values: value.array() };
     match small.grow() {
         .Err(.Trapped(_)) => println("encoding limit"),
         _ => return 2,

@@ -1,26 +1,59 @@
-import std.deque;
+import std.deque.{self, Deque};
 
-fn drain(consume dq: deque.Deque) -> i64 {
-    var total = 0;
-    while !dq.is_empty() {
-        total = total + dq.pop_front();
-    }
-    dq.close();
-    total
+#[resource]
+type Ticket {
+    number: i64;
 }
 
-fn main() -> i64 {
-    let dq = deque.new();
-    dq.push_back(2);
-    dq.push_back(3);
-    dq.push_front(1);
-    println(dq.len());
-    println(dq.pop_front());
-    println(dq.pop_back());
-    println(dq.len());
-    println(drain(dq));
-    let scoped = deque.new();
-    scoped.push_back(9);
-    println(scoped.len());
-    0
+impl Ticket {
+    fn close(consume self) {
+        println(f"closed {self.number}");
+    }
+}
+
+// The last few readings, held in an actor.
+actor Window {
+    var readings: Deque<i64> = deque.new();
+
+    receive fn add(reading: i64) -> i64 {
+        readings.push_back(reading);
+        if readings.len() > 3 {
+            let _ = readings.pop_front();
+        }
+        readings.into_iter().sum()
+    }
+}
+
+fn order(numbers: Deque<i64>) -> string {
+    var left = numbers;
+    var out = "";
+    while let .Some(first) = left.pop_front() {
+        out += f"{first} ";
+        if let .Some(last) = left.pop_back() {
+            out += f"{last} ";
+        }
+    }
+    out
+}
+
+fn main() {
+    var numbers = deque.from([2, 3, 4]);
+    numbers.push_front(1);
+    numbers.push_back(5);
+    println(order(numbers));
+    // `order` emptied its own copy.
+    println(f"{numbers.len()} {numbers.get(0):?} {numbers.get(4):?} {numbers.get(5):?}");
+    println(numbers == deque.from([1, 2, 3, 4, 5]));
+    var line: Deque<Ticket> = deque.new();
+    line.push_back(Ticket { number: 1 });
+    line.push_back(Ticket { number: 2 });
+    line.push_front(Ticket { number: 0 });
+    if let .Some(next) = line.pop_front() {
+        println(f"serving {next.number}");
+    }
+    println(line.len());
+    let window = spawn Window;
+    for reading in 1..=5 {
+        println(window.add(reading).expect("a window"));
+    }
 }

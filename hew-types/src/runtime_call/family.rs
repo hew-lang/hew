@@ -31,11 +31,8 @@ pub enum RuntimeCallFamily {
     FileRead(FileReadOp),
     Service(super::ServiceOp),
     Tcp(TcpOp),
-    /// Semantic operations over a distinct, owning encoding value.
-    Encoding {
-        format: EncodingFormat,
-        op: EncodingOp,
-    },
+    /// Semantic operations over an owning `std.encoding.value` tree.
+    Encoding(EncodingOp),
     // --- Actor cooperate/link/monitor/unlink/spawn surface ------------------
     /// `MonitorRef::close` → `hew_actor_demonitor(ref_id: u64) -> void`.
     /// In the drop path, codegen extracts `ref_id` from the struct alloca
@@ -57,11 +54,7 @@ pub enum RuntimeCallFamily {
     AutoMutexLock,
     AutoMutexUnlock,
 
-    // --- Deque resource operations ------------------------------------------
-    DequePopFront,
-    DequePopBack,
-    DequePushFront,
-    DequePushBack,
+    // --- Protobuf message operations ---------------------------------------
     ProtoSetString,
     ProtoSetVarint,
 
@@ -993,23 +986,11 @@ impl RuntimeCallFamily {
         }
     }
 
-    #[must_use]
-    pub const fn encoding_format(self) -> Option<EncodingFormat> {
-        match self {
-            Self::Encoding { format, .. } => Some(format),
-            _ => None,
-        }
-    }
-
     /// Families backed by checked, monomorphic std extern declarations.
     pub(crate) const fn is_std_extern_family(self) -> bool {
         matches!(
             self,
-            Self::Encoding { .. }
-                | Self::DequePopFront
-                | Self::DequePopBack
-                | Self::DequePushFront
-                | Self::DequePushBack
+            Self::Encoding(_)
                 | Self::ProtoSetString
                 | Self::ProtoSetVarint
                 | Self::StringPadLeft
@@ -1038,10 +1019,7 @@ impl RuntimeCallFamily {
         };
         let updates_receiver = matches!(
             (self, contract.result),
-            (
-                Self::Encoding { .. },
-                RuntimeResultEffect::UpdatedReceiver(_)
-            )
+            (Self::Encoding(_), RuntimeResultEffect::UpdatedReceiver(_))
         );
         if consuming.len() != contract.arguments.len()
             || !consuming.iter().zip(contract.arguments).enumerate().all(
@@ -1370,7 +1348,7 @@ impl RuntimeCallFamily {
             | Self::FileRead(_)
             | Self::Service(_)
             | Self::Tcp(_)
-            | Self::Encoding { .. }
+            | Self::Encoding(_)
             | Self::ActorDemonitor
             | Self::ActorLink
             | Self::ActorMonitor
@@ -1383,10 +1361,6 @@ impl RuntimeCallFamily {
             | Self::AutoMutexFree
             | Self::AutoMutexLock
             | Self::AutoMutexUnlock
-            | Self::DequePopFront
-            | Self::DequePopBack
-            | Self::DequePushFront
-            | Self::DequePushBack
             | Self::ProtoSetString
             | Self::ProtoSetVarint
             | Self::CancelTokenIsRequested

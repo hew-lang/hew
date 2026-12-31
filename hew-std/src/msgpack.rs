@@ -13,7 +13,7 @@ use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
 use std::ffi::{c_char, CStr};
 
-/// The deepest nesting `to_json` converts, shared with `json.parse` and the wire codec.
+/// The deepest nesting `to_json` converts, shared with `value.parse` and the wire codec.
 const MAX_MSGPACK_DEPTH: usize = hew_codec::MAX_DEPTH;
 const MALFORMED_MSGPACK_ERROR: &str = "msgpack: malformed input during depth pre-scan";
 
@@ -655,8 +655,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     mod properties {
         use super::*;
-        use crate::json::tests::{build_json, read_json, value_tree};
-        use crate::json::{hew_json_free, hew_json_parse, hew_json_stringify};
+        use crate::data_value::tests::properties::{build, read, value_tree};
+        use crate::data_value::{hew_data_free, hew_data_parse, hew_data_stringify};
         use proptest::prelude::*;
 
         proptest! {
@@ -667,12 +667,12 @@ mod tests {
                 let model = (0..depth).fold(tree, |child, level| {
                     if level % 2 == 0 { serde_json::json!([child]) } else { serde_json::json!({"child": child}) }
                 });
-                let value = build_json(&model);
+                let value = build(&model);
                 // SAFETY: the builders and codec calls return owned values. The input
                 // strings and byte buffers stay live through their last read.
                 unsafe {
-                    let input = hew_json_stringify(value);
-                    hew_json_free(value);
+                    let input = hew_data_stringify(value, 0);
+                    hew_data_free(value);
                     let c_input = CString::new(string_as_str(input)).unwrap();
                     let mut len = 0;
                     let buf = hew_msgpack_from_json(c_input.as_ptr(), &raw mut len);
@@ -697,10 +697,10 @@ mod tests {
                     let decoded = hew_msgpack_to_json_hew(&raw const encoded);
                     hew_runtime::bytes::hew_bytes_drop(encoded.ptr);
                     assert!(!decoded.is_null());
-                    let parsed = hew_json_parse(decoded);
+                    let parsed = hew_data_parse(decoded, 0);
                     string_release(decoded);
                     assert!(!parsed.is_null());
-                    prop_assert_eq!(&read_json(parsed), &model);
+                    prop_assert_eq!(&read(parsed), &model);
                     prop_assert_eq!(&wire.unwrap(), &model);
                     prop_assert_eq!(raw.unwrap(), model);
                     prop_assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_OK);
@@ -817,9 +817,9 @@ mod tests {
                 let text = CStr::from_ptr(out).to_str().unwrap().to_owned();
                 hew_cabi::cabi::free_cstring(out);
                 let doc = crate::test_string::ManagedString::new(&text);
-                let value = crate::json::hew_json_parse(doc.as_ptr());
-                assert!(!value.is_null(), "json.parse refuses depth {depth}");
-                crate::json::hew_json_free(value);
+                let value = crate::data_value::hew_data_parse(doc.as_ptr(), 0);
+                assert!(!value.is_null(), "value.parse refuses depth {depth}");
+                crate::data_value::hew_data_free(value);
             }
         }
     }
@@ -837,11 +837,11 @@ mod tests {
 
             let doc = crate::test_string::ManagedString::new(&json);
             // SAFETY: doc is a live managed string; the result is released once.
-            let parsed = unsafe { crate::json::hew_json_parse(doc.as_ptr()) };
-            assert_eq!(!parsed.is_null(), accepted, "json.parse at depth {depth}");
+            let parsed = unsafe { crate::data_value::hew_data_parse(doc.as_ptr(), 0) };
+            assert_eq!(!parsed.is_null(), accepted, "value.parse at depth {depth}");
             if !parsed.is_null() {
-                // SAFETY: parsed came from hew_json_parse.
-                unsafe { crate::json::hew_json_free(parsed) };
+                // SAFETY: parsed came from hew_data_parse.
+                unsafe { crate::data_value::hew_data_free(parsed) };
             }
 
             // SAFETY: msgpack is a valid buffer; the result is released once.

@@ -1,7 +1,7 @@
 //! Checked encoding calls use the actual runtime and exact native C carriers.
 
 use super::*;
-use hew_types::runtime_call::{EncodingFormat, EncodingOp};
+use hew_types::runtime_call::EncodingOp;
 use hew_types::RuntimeCallFamily;
 
 #[path = "../../hew-mir/src/physical_encoding_fixture.rs"]
@@ -15,69 +15,65 @@ fn stdlib_read_accessors_do_not_clone_the_receiver() {
     use inkwell::values::AnyValue;
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    for format in ["json", "yaml", "toml"] {
-        let source = format!(
-            r#"
-            import std.encoding.{format};
-            fn main() -> i64 {{
-                let values = {format}.array();
-                let count = values.array_len() handle error {{ -1 }};
-                let number = {format}.from_int(7);
-                let integer = number.get_int() handle error {{ -1 }};
-                let wrong_kind = values.get_int() handle error {{ -1 }};
-                let _ = values.array_get(0) handle error {{ .None }};
-                let _ = values.array_get(-1) handle error {{ .None }};
-                let _ = values.array_get(2147483648) handle error {{ .None }};
-                let _ = number.array_get(0) handle error {{ .None }};
+    let source = r#"
+            import std.encoding.value.{self, Value};
+            fn main() -> i64 {
+                let values = value.array();
+                let count = values.array_len() handle error { -1 };
+                let number = value.from(7);
+                let integer = number.get<i64>() handle error { -1 };
+                let wrong_kind = values.get<i64>() handle error { -1 };
+                let _ = values.array_get(0) handle error { .None };
+                let _ = values.array_get(-1) handle error { .None };
+                let _ = values.array_get(2147483648) handle error { .None };
+                let _ = number.array_get(0) handle error { .None };
                 count + integer + wrong_kind
-            }}
-            "#
+            }
+            "#;
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let options = hew_compile::FrontendOptions {
+        module_search_paths: Some(vec![root.clone()]),
+        ..Default::default()
+    };
+    let checked = hew_compile::run_program_frontend_to_typecheck(
+        parsed.program,
+        source,
+        root.join("tests/encoding_kind_probe.hew").to_str().unwrap(),
+        &options,
+    )
+    .unwrap();
+    let session = hew_compile::Session::from_frontend_options(&options);
+    let semantic = session
+        .lower_program(
+            &checked.program,
+            checked.typecheck_result.tco.as_ref().unwrap(),
+        )
+        .unwrap();
+    let target = physical_target_for_inventory(
+        &native_emission_triple(),
+        semantic.physical_plan().inventory(),
+    )
+    .unwrap();
+    let physical = semantic.lower_physical(target).unwrap();
+    let ctx = Context::create();
+    let module = physical.module();
+    let llvm = llvm(&ctx, module);
+    llvm.verify().unwrap();
+    let clone_symbol = "@hew_data_clone";
+    for function in &module.functions {
+        let callable = &module.callables[function.callable.0 as usize];
+        let symbol = emitted_symbol(module, callable);
+        let body = llvm
+            .get_function(&symbol)
+            .unwrap()
+            .print_to_string()
+            .to_string();
+        assert!(
+            !body.contains(clone_symbol),
+            "{} copies its encoding receiver:\n{body}",
+            module.defs.path(callable.declaration),
         );
-        let parsed = hew_parser::parse(&source);
-        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-        let options = hew_compile::FrontendOptions {
-            module_search_paths: Some(vec![root.clone()]),
-            ..Default::default()
-        };
-        let checked = hew_compile::run_program_frontend_to_typecheck(
-            parsed.program,
-            &source,
-            root.join("tests/encoding_kind_probe.hew").to_str().unwrap(),
-            &options,
-        )
-        .unwrap();
-        let session = hew_compile::Session::from_frontend_options(&options);
-        let semantic = session
-            .lower_program(
-                &checked.program,
-                checked.typecheck_result.tco.as_ref().unwrap(),
-            )
-            .unwrap();
-        let target = physical_target_for_inventory(
-            &native_emission_triple(),
-            semantic.physical_plan().inventory(),
-        )
-        .unwrap();
-        let physical = semantic.lower_physical(target).unwrap();
-        let ctx = Context::create();
-        let module = physical.module();
-        let llvm = llvm(&ctx, module);
-        llvm.verify().unwrap();
-        let clone_symbol = format!("@hew_{format}_clone");
-        for function in &module.functions {
-            let callable = &module.callables[function.callable.0 as usize];
-            let symbol = emitted_symbol(module, callable);
-            let body = llvm
-                .get_function(&symbol)
-                .unwrap()
-                .print_to_string()
-                .to_string();
-            assert!(
-                !body.contains(&clone_symbol),
-                "{} copies its encoding receiver:\n{body}",
-                module.defs.path(callable.declaration),
-            );
-        }
     }
 }
 
@@ -106,35 +102,36 @@ fn encoding_c_declarations_preserve_scalar_widths_and_void_mutation_across_targe
         let f64_ty = ctx.f64_type().into();
         for family in hew_types::runtime_call::all_runtime_call_families()
             .into_iter()
-            .filter(|family| family.encoding_format().is_some())
+            .filter(|family| matches!(family, RuntimeCallFamily::Encoding(_)))
         {
             let physical = physical_fixture(&fixture::operation(family), triple);
             let llvm = llvm(&ctx, &physical);
             use EncodingOp as Op;
             let (mut params, result): (Vec<BasicMetadataTypeEnum<'_>>, Option<BasicTypeEnum<'_>>) =
                 match family {
-                    RuntimeCallFamily::Encoding { op, .. } => match op {
+                    RuntimeCallFamily::Encoding(op) => match op {
                         Op::LastError | Op::ObjectNew | Op::ArrayNew | Op::FromNull => {
                             (vec![], Some(ptr.try_into().unwrap()))
                         }
-                        Op::Parse
-                        | Op::Stringify
-                        | Op::FromString
-                        | Op::GetString
-                        | Op::GetDatetime
-                        | Op::Clone
-                        | Op::ObjectKeys => (vec![ptr], Some(ptr.try_into().unwrap())),
-                        Op::Type | Op::IntStatus | Op::GetBool | Op::ArrayLen => {
+                        Op::Parse | Op::Stringify => {
+                            (vec![ptr, i32_ty], Some(ptr.try_into().unwrap()))
+                        }
+                        Op::FromString | Op::GetString | Op::Clone | Op::ObjectKeys => {
+                            (vec![ptr], Some(ptr.try_into().unwrap()))
+                        }
+                        Op::Type | Op::IntStatus | Op::GetBool => {
                             (vec![ptr], Some(ctx.i32_type().into()))
                         }
-                        Op::GetInt | Op::GetU64 => (vec![ptr], Some(ctx.i64_type().into())),
+                        Op::GetInt | Op::GetU64 | Op::ArrayLen => {
+                            (vec![ptr], Some(ctx.i64_type().into()))
+                        }
                         Op::GetFloat => (vec![ptr], Some(ctx.f64_type().into())),
                         Op::FromBool => (vec![i32_ty], Some(ptr.try_into().unwrap())),
                         Op::FromInt | Op::FromU64 => (vec![i64_ty], Some(ptr.try_into().unwrap())),
                         Op::FromFloat => (vec![f64_ty], Some(ptr.try_into().unwrap())),
                         Op::Eq => (vec![ptr, ptr], Some(ctx.i32_type().into())),
                         Op::GetField => (vec![ptr, ptr], Some(ptr.try_into().unwrap())),
-                        Op::ArrayGet => (vec![ptr, i32_ty], Some(ptr.try_into().unwrap())),
+                        Op::ArrayGet => (vec![ptr, i64_ty], Some(ptr.try_into().unwrap())),
                         Op::ObjectSet => (vec![ptr, ptr, ptr], None),
                         Op::ArrayPush => (vec![ptr, ptr], None),
                         Op::Free => (vec![ptr], None),
@@ -163,20 +160,15 @@ fn encoding_c_declarations_preserve_scalar_widths_and_void_mutation_across_targe
                 "{family:?}, {triple}"
             );
         }
-        for format in [
-            EncodingFormat::Json,
-            EncodingFormat::Yaml,
-            EncodingFormat::Toml,
-        ] {
-            let physical = physical_fixture(&fixture::copy(format), triple);
-            let llvm = llvm(&ctx, &physical);
-            assert_eq!(
-                llvm.get_function(EncodingOp::Clone.c_symbol(format))
-                    .unwrap()
-                    .get_type(),
-                ctx.ptr_type(AddressSpace::default()).fn_type(&[ptr], false)
-            );
-        }
+        let physical = physical_fixture(&fixture::copy(), triple);
+        let copied = llvm(&ctx, &physical);
+        assert_eq!(
+            copied
+                .get_function(EncodingOp::Clone.c_symbol())
+                .unwrap()
+                .get_type(),
+            ctx.ptr_type(AddressSpace::default()).fn_type(&[ptr], false)
+        );
         let physical = physical_for_triple(
             "fn main() -> i64 { if \"\".is_empty() { 0 } else { 1 } }",
             triple,

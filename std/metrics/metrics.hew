@@ -122,84 +122,57 @@ pub type Histogram {
     id: i64;
 }
 
-/// Methods on a `Counter`.
-pub trait CounterMethods {
+impl Counter {
     /// Increment the counter by one.
-    fn inc(self);
-
-    /// Add `n` to the counter. A negative `n` is rejected by the runtime and
-    /// counted in the registry self-metrics (counters are monotonic).
-    fn add(self, n: i64);
-}
-
-impl CounterMethods for Counter {
-    /// Increment the counter by one.
-    fn inc(self) {
+    pub fn inc(self) {
         unsafe {
             hew_metric_counter_inc(self.id)
         };
     }
-    /// Add `n` to the counter. A negative `n` is rejected and counted.
-    fn add(self, n: i64) {
+
+    /// Add `n` to the counter. A negative `n` is rejected by the runtime and
+    /// counted in the registry self-metrics (counters are monotonic).
+    pub fn add(self, n: i64) {
         unsafe {
             hew_metric_counter_add(self.id, n)
         };
     }
 }
 
-/// Methods on a `Gauge`.
-pub trait GaugeMethods {
+impl Gauge {
     /// Increment the gauge by one.
-    fn inc(self);
-
-    /// Decrement the gauge by one.
-    fn dec(self);
-
-    /// Set the gauge to `n`.
-    fn set(self, n: i64);
-
-    /// Add `n` (any sign) to the gauge.
-    fn add(self, n: i64);
-}
-
-impl GaugeMethods for Gauge {
-    /// Increment the gauge by one.
-    fn inc(self) {
+    pub fn inc(self) {
         unsafe {
             hew_metric_gauge_inc(self.id)
         };
     }
+
     /// Decrement the gauge by one.
-    fn dec(self) {
+    pub fn dec(self) {
         unsafe {
             hew_metric_gauge_dec(self.id)
         };
     }
+
     /// Set the gauge to `n`.
-    fn set(self, n: i64) {
+    pub fn set(self, n: i64) {
         unsafe {
             hew_metric_gauge_set(self.id, n)
         };
     }
+
     /// Add `n` (any sign) to the gauge.
-    fn add(self, n: i64) {
+    pub fn add(self, n: i64) {
         unsafe {
             hew_metric_gauge_add(self.id, n)
         };
     }
 }
 
-/// Methods on a `Histogram`.
-pub trait HistogramMethods {
+impl Histogram {
     /// Record one observation of value `v`; fractional values are preserved
     /// in the rendered histogram `_sum` sample.
-    fn observe(self, v: f64);
-}
-
-impl HistogramMethods for Histogram {
-    /// Record one observation of value `v`; fractional values are preserved
-    /// in the rendered histogram `_sum` sample.
-    fn observe(self, v: f64) {
+    pub fn observe(self, v: f64) {
         unsafe {
             hew_metric_histogram_record(self.id, v)
         };

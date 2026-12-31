@@ -81,10 +81,10 @@ impl RuntimeCallFamily {
                 c_return: RuntimeCReturn::Storage,
                 physical: RuntimePhysicalForm::Direct,
             },
-            Self::Encoding { format, op } => RuntimeOpRow {
+            Self::Encoding(op) => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
-                symbol: op.c_symbol(format),
-                contract: Some(op.contract(format)),
+                symbol: op.c_symbol(),
+                contract: Some(op.contract()),
                 staging: RuntimeStaging::Declared,
                 abi_shape: RuntimeCallAbiShape::Other,
                 c_return: match op {
@@ -392,82 +392,6 @@ impl RuntimeCallFamily {
             },
             Self::BytesIsEmpty => declared::BYTESISEMPTY.row,
             Self::BytesLen => declared::BYTESLEN.row,
-            Self::DequePopFront => RuntimeOpRow {
-                authority: RuntimeAuthority::Value,
-                symbol: "hew_deque_pop_front",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[A {
-                        ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
-                        effect: E::Borrow,
-                    }],
-                    result: R::BitCopy(K::I64),
-                    failures: &[RuntimeLogicalFailure::IndexOutOfBounds],
-                }),
-                staging: RuntimeStaging::Declared,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::DequePopBack => RuntimeOpRow {
-                authority: RuntimeAuthority::Value,
-                symbol: "hew_deque_pop_back",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[A {
-                        ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
-                        effect: E::Borrow,
-                    }],
-                    result: R::BitCopy(K::I64),
-                    failures: &[RuntimeLogicalFailure::IndexOutOfBounds],
-                }),
-                staging: RuntimeStaging::Declared,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::DequePushFront => RuntimeOpRow {
-                authority: RuntimeAuthority::Value,
-                symbol: "hew_deque_push_front",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[
-                        A {
-                            ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
-                            effect: E::Borrow,
-                        },
-                        A {
-                            ty: K::I64,
-                            effect: E::Copy,
-                        },
-                    ],
-                    result: R::Unit,
-                    failures: &[RuntimeLogicalFailure::HeapExceeded],
-                }),
-                staging: RuntimeStaging::Declared,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::DequePushBack => RuntimeOpRow {
-                authority: RuntimeAuthority::Value,
-                symbol: "hew_deque_push_back",
-                contract: Some(RuntimeSemanticContract {
-                    arguments: &[
-                        A {
-                            ty: K::NominalArgument(crate::KnownDecl::DequeHandle),
-                            effect: E::Borrow,
-                        },
-                        A {
-                            ty: K::I64,
-                            effect: E::Copy,
-                        },
-                    ],
-                    result: R::Unit,
-                    failures: &[RuntimeLogicalFailure::HeapExceeded],
-                }),
-                staging: RuntimeStaging::Declared,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::Direct,
-                c_return: RuntimeCReturn::Storage,
-            },
             Self::ProtoSetString => RuntimeOpRow {
                 authority: RuntimeAuthority::Value,
                 symbol: "hew_proto_msg_set_string",

@@ -137,9 +137,7 @@ fn eq_ineligibility_inner(
         }),
         Ty::Named { head: crate::TypeHead::Builtin(BuiltinType::Rc
                     | BuiltinType::Weak
-                    | BuiltinType::JsonValue
-                    | BuiltinType::YamlValue
-                    | BuiltinType::TomlValue,), .. }
+                    | BuiltinType::DataValue,), .. }
         | Ty::CancellationToken
         | Ty::Array(_, _)
         | Ty::Slice(_)

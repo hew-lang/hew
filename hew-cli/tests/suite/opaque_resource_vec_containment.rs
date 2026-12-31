@@ -10,14 +10,14 @@ use std::process::Command;
 use support::{describe_output, hew_binary, repo_root, require_codegen};
 
 const VEC_RESOURCE: &str = r#"
-import std.encoding.json;
+import std.encoding.value;
 
 fn release_vec() -> i64 {
-    let handles = [json.from_int(7), json.from_int(9)];
+    let handles = [value.from(7), value.from(9)];
     var copied = handles;
-    copied.set(0, json.from_int(11));
-    handles[0].get_int().expect("original integer")
-        + copied[0].get_int().expect("copied integer")
+    copied.set(0, value.from(11));
+    handles[0].get<i64>().expect("original integer")
+        + copied[0].get<i64>().expect("copied integer")
 }
 
 fn main() {
@@ -44,10 +44,10 @@ fn copied_opaque_json_vectors_preserve_independent_values_and_cleanup() {
         .arg(&binary)
         .current_dir(repo_root())
         .output()
-        .expect("compile Vec<json.Value> fixture");
+        .expect("compile Vec<value.Value> fixture");
     assert!(
         compiled.status.success(),
-        "Vec<json.Value> fixture must compile:\n{}",
+        "Vec<value.Value> fixture must compile:\n{}",
         describe_output(&compiled)
     );
     let output = Command::new(&binary)
@@ -55,10 +55,10 @@ fn copied_opaque_json_vectors_preserve_independent_values_and_cleanup() {
         .env("MallocPreScribble", "1")
         .env("MallocGuardEdges", "1")
         .output()
-        .expect("run Vec<json.Value> fixture");
+        .expect("run Vec<value.Value> fixture");
     assert!(
         output.status.success(),
-        "poisoned Vec<json.Value> loop must run clean:\n{}",
+        "poisoned Vec<value.Value> loop must run clean:\n{}",
         describe_output(&output)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "9000\n");

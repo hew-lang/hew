@@ -60,7 +60,7 @@ fn sibling(label: string, group: Group, role: Worker, span: duration) {
 fn main() {
     let group = spawn Group;
     sibling("without a bound", group, group.patient, 1s);
-    sibling("stop: 0s", group, group.prompt, 1s);
+    sibling("stop: 0s", group, group.prompt, 1h);
     sibling("past its bound", group, group.bounded, 10s);
     stop(group);
     stopped(group);

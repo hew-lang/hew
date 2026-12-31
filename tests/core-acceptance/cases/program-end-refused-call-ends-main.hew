@@ -2,6 +2,7 @@
 // and with no failure report; accepted work still finishes.
 actor Counter {
     var n: i64 = 0;
+    var uploaded: bool = false;
 
     receive fn increment() -> i64 {
         n += 1;
@@ -11,22 +12,28 @@ actor Counter {
         n
     }
 
+    receive fn upload_finished() {
+        uploaded = true;
+    }
+
     #[on(stop)]
     fn stopped() {
-        println(f"counter stopped at {n}");
+        println(f"counter stopped at {n}, upload finished: {uploaded}");
     }
 }
 
 actor Upload {
+    let counter: Counter;
+
     receive fn send() {
         sleep(1s);
-        println("upload finished");
+        let _ = mailbox(counter).upload_finished();
     }
 }
 
 fn main() {
     let counter = spawn Counter;
-    let upload = spawn Upload;
+    let upload = spawn Upload { counter: counter };
     let _ = mailbox(upload).send();
     defer {
         println("main cleaned up");

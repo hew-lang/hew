@@ -3,8 +3,8 @@ type Handle {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume value: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume value: Handle);
 }
 
 #[resource]
@@ -15,7 +15,7 @@ type Owner {
 impl Owner {
     fn close(consume self) {
         unsafe {
-            hew_deque_free(self.handle)
+            hew_proto_msg_free(self.handle)
         };
         println("closed");
     }
@@ -30,7 +30,7 @@ actor Keeper {
 
 fn main() {
     let h = unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     };
     let owner = Owner { handle: h };
     let keeper = spawn Keeper { owner: owner };

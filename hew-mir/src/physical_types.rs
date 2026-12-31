@@ -2,7 +2,7 @@
 
 use super::{
     ActorId, BTreeMap, BTreeSet, BinaryOp, BlockId, CallableId, ClosureId, DeferId, DeferScopeId,
-    EncodingFormat, EntryExitPlan, FaultParkId, OwnKind, PhysicalCleanup, PhysicalExternResultAbi,
+    EntryExitPlan, FaultParkId, OwnKind, PhysicalCleanup, PhysicalExternResultAbi,
     PhysicalPlaceStorage, PhysicalStructuralGlue, PhysicalStructuralId, PhysicalValueCapability,
     ReleaseEffects, ResolvedTy, RuntimeCallFamily, TrapKind, TypeInstanceKey, UnaryOp,
     ValueCapability, ValueId,
@@ -423,7 +423,7 @@ pub enum PhysicalConst {
 pub enum CloneAction {
     /// Run the selected non-suspending Clone implementation on a borrowed receiver.
     User(CallableId),
-    Encoding(EncodingFormat),
+    Encoding,
     Callable,
     Bitwise,
     StringRetain,
@@ -462,7 +462,7 @@ pub enum DestroyAction {
     TraitObject,
     /// Drop the erased payload only on release of the last carrier.
     SharedTraitObject,
-    Encoding(EncodingFormat),
+    Encoding,
     Callable,
     StringRelease,
     BytesRelease,

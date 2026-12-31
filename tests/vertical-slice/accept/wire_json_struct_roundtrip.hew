@@ -3,6 +3,7 @@
 // an equal value. A wrong key name, dropped field, or mis-parse changes the exit
 // code; the success path returns 42.
 import std.encoding.json;
+import std.encoding.value;
 
 #[wire]
 type Point {

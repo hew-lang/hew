@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 use crate::util::MutexExt;
 
 /// Where a thread can be held. `who` is the supervisor's address, the
-/// actor's id at [`Point::ActorEnd`] and [`Point::TurnOver`], or the
-/// supervisor's token at [`Point::RestartDecided`] and
-/// [`Point::GiveUpDecided`].
+/// actor's id at [`Point::ActorEnd`], [`Point::RoleObserved`] and
+/// [`Point::TurnOver`], or the supervisor's token at
+/// [`Point::RestartDecided`], [`Point::GiveUpDecided`] and
+/// [`Point::RoleRead`], or the observer's reference at
+/// [`Point::RemoteObserved`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
     /// A restart of this supervisor is about to build a replacement.
@@ -38,8 +40,19 @@ pub(crate) enum Point {
     RestartDecided,
     /// This supervisor's budget is spent, which is about to be reported.
     GiveUpDecided,
+    /// A restart wait read a role of this supervisor as live and is about to ask
+    /// what can still change it.
+    RoleRead,
+    /// An observation found the child in this role and is about to pin it.
+    RoleObserved,
+    /// An observation from another node found what it answers for and is about
+    /// to answer.
+    RemoteObserved,
     /// This actor's turn is over and its worker is about to release it.
     TurnOver,
+    /// Runtime cleanup listed the live actors, for `who` 0, and is about to
+    /// release their parked turns.
+    TurnsRetiring,
 }
 
 #[derive(Debug, Default)]
@@ -129,7 +142,8 @@ pub(crate) fn hit(point: Point, who: usize) {
     MOVED.notify_all();
 }
 
-/// Hold every later arrival of `who` at `point`.
+/// Hold every later arrival of `who` at `point`. A thread held there for
+/// another goes on.
 pub(crate) fn hold(point: Point, who: usize) {
     let mut guard = HOOKS.lock_or_recover();
     let hooks = guard.as_mut().expect("order hooks are installed");
@@ -140,6 +154,7 @@ pub(crate) fn hold(point: Point, who: usize) {
             ..Hold::default()
         },
     );
+    MOVED.notify_all();
 }
 
 /// Wait until a thread is held at `point`.

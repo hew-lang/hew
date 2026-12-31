@@ -60,8 +60,8 @@ fn root_enum_shadows_generated_delivery_type_member() {
 #[test]
 fn source_owned_bare_variant_surface_matches_full_scrutinee_owner_only() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    checker.current_module = Some("std.encoding.yaml".to_string());
-    let __id = checker.test_declaration("std.encoding.yaml.ParseError");
+    checker.current_module = Some("std.encoding.value".to_string());
+    let __id = checker.test_declaration("std.encoding.value.ParseError");
     checker.type_defs.insert(
         __id,
         TypeDef {
@@ -78,7 +78,7 @@ fn source_owned_bare_variant_surface_matches_full_scrutinee_owner_only() {
             is_indirect: false,
         },
     );
-    let expected = Ty::named_for_test("std.encoding.yaml.ParseError", vec![]);
+    let expected = Ty::named_for_test("std.encoding.value.ParseError", vec![]);
 
     assert!(checker.variant_surface_owner_matches("ParseError::Invalid", &expected));
     assert!(!checker.variant_surface_owner_matches("other.ParseError::Invalid", &expected));

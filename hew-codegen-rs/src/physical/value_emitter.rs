@@ -1062,11 +1062,11 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     CodegenError::FailClosed("authored clone lacks its failure path".into())
                 })?,
             ),
-            CloneAction::Encoding(format) => {
+            CloneAction::Encoding => {
                 let function = external_unary_ptr(
                     self.ctx,
                     self.llvm,
-                    hew_mir::physical::EncodingOp::Clone.c_symbol(format),
+                    hew_mir::physical::EncodingOp::Clone.c_symbol(),
                 )?;
                 self.builder
                     .build_call(
@@ -1392,11 +1392,11 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     Ok(())
                 })
             }
-            DestroyAction::Encoding(_)
+            DestroyAction::Encoding
             | DestroyAction::StringRelease
             | DestroyAction::BytesRelease => {
                 let pointer = match action {
-                    DestroyAction::Encoding(_) | DestroyAction::StringRelease => {
+                    DestroyAction::Encoding | DestroyAction::StringRelease => {
                         value.into_pointer_value()
                     }
                     DestroyAction::BytesRelease => self
@@ -1430,11 +1430,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     }
                 };
                 let symbol = match action {
-                    DestroyAction::Encoding(format) => match format {
-                        hew_mir::physical::EncodingFormat::Json => "hew_json_free_managed",
-                        hew_mir::physical::EncodingFormat::Yaml => "hew_yaml_free_managed",
-                        hew_mir::physical::EncodingFormat::Toml => "hew_toml_free_managed",
-                    },
+                    DestroyAction::Encoding => "hew_data_free_managed",
                     DestroyAction::StringRelease => "hew_string_drop_managed",
                     DestroyAction::BytesRelease => "hew_bytes_drop_managed",
                     DestroyAction::Resource(_)

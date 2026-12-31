@@ -13,7 +13,7 @@
 //!   (`!actor::current_actor_silent().is_null()`), the slot is stored in
 //!   [`ActorParseErrors`] embedded directly on [`crate::actor::HewActor`].
 //!   Each value keeps metadata and detail together so consumers cannot observe
-//!   mismatched halves, and each error kind has its own entry so a YAML error
+//!   mismatched halves, and each error kind has its own entry so a data value error
 //!   cannot clear an XML error and vice versa.  The inner map is allocated
 //!   lazily (`None` until an actor records an error), so actors that never hit
 //!   an error pay zero heap overhead and no global lock is ever acquired.
@@ -56,9 +56,7 @@ use crate::runtime_sync::InlineMutex;
 /// and `HewActor`'s drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorSlotKind {
-    Yaml,
-    Toml,
-    Json,
+    DataValue,
     Compress,
     Msgpack,
     Xml,
@@ -145,15 +143,10 @@ impl ActorParseErrors {
 }
 
 // ── Per-thread fallback (non-actor callers) ─────────────────────────────────
-
-thread_local! {
-    /// Per-error-kind slot for callers outside any Hew actor context.
-    ///
-    /// Keyed by [`ErrorSlotKind`] so that non-actor callers cannot alias each
-    /// other's errors across error types, matching the per-actor-slot invariant.
-    static THREAD_PARSE_ERROR: std::cell::RefCell<HashMap<ErrorSlotKind, ErrorSlotValue>> =
-        std::cell::RefCell::new(HashMap::new());
-}
+//
+// Non-actor parse errors live in `TurnRare::parse_errors` so a turn
+// that parks moves them with a single pointer swap alongside the rest of its
+// rare state.
 
 // An offloaded call may set or clear a named slot. Neither action may
 // affect the pool worker or other slots on the caller. An absent key means
@@ -230,10 +223,16 @@ fn store(kind: ErrorSlotKind, value: Option<ErrorSlotValue>) {
         }
         let actor = crate::actor::current_actor_silent();
         if actor.is_null() {
-            THREAD_PARSE_ERROR.with_borrow_mut(|slots| match value {
-                Some(value) => slots.insert(kind, value),
-                None => slots.remove(&kind),
-            });
+            match value {
+                Some(value) => {
+                    crate::turn_poll::with_rare_mut(|rare| rare.parse_errors.insert(kind, value));
+                }
+                None => {
+                    crate::turn_poll::with_rare_mut_if_present(|rare| {
+                        rare.parse_errors.remove(&kind)
+                    });
+                }
+            }
         } else {
             // SAFETY: the installed context keeps the actor live for this dispatch.
             let slots = unsafe { &(*actor).parse_errors };
@@ -253,7 +252,7 @@ fn read<T>(kind: ErrorSlotKind, project: impl FnOnce(&ErrorSlotValue) -> T) -> O
         }
         let actor = crate::actor::current_actor_silent();
         if actor.is_null() {
-            THREAD_PARSE_ERROR.with_borrow(|slots| slots.get(&kind).map(project))
+            crate::turn_poll::with_rare(|rare| rare.parse_errors.get(&kind).map(project)).flatten()
         } else {
             // SAFETY: the installed context keeps the actor live for this dispatch.
             unsafe { &*actor }.parse_errors.read(kind, project)
@@ -277,16 +276,6 @@ pub fn get_errno(kind: ErrorSlotKind) -> i64 {
 #[must_use]
 pub fn get_metadata(kind: ErrorSlotKind) -> ErrorMetadata {
     read(kind, |value| value.metadata).unwrap_or_default()
-}
-
-/// Take this thread's parse errors, for a turn about to park.
-pub(crate) fn take_for_park() -> HashMap<ErrorSlotKind, ErrorSlotValue> {
-    THREAD_PARSE_ERROR.with(|slots| std::mem::take(&mut *slots.borrow_mut()))
-}
-
-/// Give a resumed turn back the parse errors it parked with.
-pub(crate) fn restore_after_park(errors: HashMap<ErrorSlotKind, ErrorSlotValue>) {
-    THREAD_PARSE_ERROR.with(|slots| *slots.borrow_mut() = errors);
 }
 
 #[cfg(test)]
@@ -324,7 +313,7 @@ mod tests {
     fn nonactor_get_error_preserves_generic_last_error() {
         with_no_execution_context(|| {
             crate::set_last_error("prior real error");
-            assert_eq!(get_error(ErrorSlotKind::Json), None);
+            assert_eq!(get_error(ErrorSlotKind::Msgpack), None);
             assert_eq!(
                 generic_last_error().as_deref(),
                 Some("prior real error"),
@@ -340,13 +329,13 @@ mod tests {
     fn nonactor_set_error_preserves_generic_last_error() {
         with_no_execution_context(|| {
             crate::set_last_error("prior real error");
-            set_error(ErrorSlotKind::Json, "json parse failed");
+            set_error(ErrorSlotKind::Msgpack, "msgpack parse failed");
             assert_eq!(
                 generic_last_error().as_deref(),
                 Some("prior real error"),
                 "non-actor set_error must not clobber the generic last-error slot"
             );
-            clear_error(ErrorSlotKind::Json);
+            clear_error(ErrorSlotKind::Msgpack);
             crate::hew_clear_error();
         });
     }
@@ -356,7 +345,7 @@ mod tests {
     fn nonactor_clear_error_preserves_generic_last_error() {
         with_no_execution_context(|| {
             crate::set_last_error("prior real error");
-            clear_error(ErrorSlotKind::Json);
+            clear_error(ErrorSlotKind::Msgpack);
             assert_eq!(
                 generic_last_error().as_deref(),
                 Some("prior real error"),
@@ -372,28 +361,28 @@ mod tests {
     fn nonactor_probe_writes_no_generic_error_from_clean_slot() {
         with_no_execution_context(|| {
             crate::hew_clear_error();
-            set_error(ErrorSlotKind::Yaml, "yaml parse failed");
+            set_error(ErrorSlotKind::DataValue, "data value parse failed");
             assert_eq!(
                 generic_last_error(),
                 None,
                 "set_error routing probe wrote the generic slot"
             );
             assert_eq!(
-                get_error(ErrorSlotKind::Yaml).as_deref(),
-                Some("yaml parse failed")
+                get_error(ErrorSlotKind::DataValue).as_deref(),
+                Some("data value parse failed")
             );
             assert_eq!(
                 generic_last_error(),
                 None,
                 "get_error routing probe wrote the generic slot"
             );
-            clear_error(ErrorSlotKind::Yaml);
+            clear_error(ErrorSlotKind::DataValue);
             assert_eq!(
                 generic_last_error(),
                 None,
                 "clear_error routing probe wrote the generic slot"
             );
-            assert_eq!(get_error(ErrorSlotKind::Yaml), None);
+            assert_eq!(get_error(ErrorSlotKind::DataValue), None);
         });
     }
 
@@ -401,39 +390,39 @@ mod tests {
     /// same string for the same error kind.
     #[test]
     fn thread_fallback_set_get_clear() {
-        set_error(ErrorSlotKind::Toml, "test error");
+        set_error(ErrorSlotKind::Compress, "test error");
         assert_eq!(
-            get_error(ErrorSlotKind::Toml).as_deref(),
+            get_error(ErrorSlotKind::Compress).as_deref(),
             Some("test error")
         );
-        clear_error(ErrorSlotKind::Toml);
-        assert_eq!(get_error(ErrorSlotKind::Toml), None);
+        clear_error(ErrorSlotKind::Compress);
+        assert_eq!(get_error(ErrorSlotKind::Compress), None);
     }
 
-    /// Different error kinds have independent TLS slots — a yaml error does not
+    /// Different error kinds have independent TLS slots — a data value error does not
     /// clear or overwrite an XML error.
     #[test]
     fn thread_fallback_parsers_are_independent() {
         // Use large IDs unlikely to collide with other test state.
         set_error(ErrorSlotKind::Xml, "XML error");
-        set_error(ErrorSlotKind::Yaml, "yaml error");
+        set_error(ErrorSlotKind::DataValue, "data value error");
 
         assert_eq!(
             get_error(ErrorSlotKind::Xml).as_deref(),
             Some("XML error"),
-            "XML error should not be overwritten by yaml write"
+            "XML error should not be overwritten by data value write"
         );
         assert_eq!(
-            get_error(ErrorSlotKind::Yaml).as_deref(),
-            Some("yaml error"),
+            get_error(ErrorSlotKind::DataValue).as_deref(),
+            Some("data value error"),
         );
 
-        // Clearing yaml must not touch XML.
-        clear_error(ErrorSlotKind::Yaml);
+        // Clearing the data value slot must not touch XML.
+        clear_error(ErrorSlotKind::DataValue);
         assert_eq!(
             get_error(ErrorSlotKind::Xml).as_deref(),
             Some("XML error"),
-            "XML error must survive yaml clear"
+            "XML error must survive data value clear"
         );
 
         clear_error(ErrorSlotKind::Xml);
@@ -460,8 +449,8 @@ mod tests {
                 },
             );
             (
-                get_error(ErrorSlotKind::Toml),
-                get_errno(ErrorSlotKind::Toml),
+                get_error(ErrorSlotKind::Compress),
+                get_errno(ErrorSlotKind::Compress),
             )
         });
 
@@ -472,7 +461,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            set_error_with_errno(ErrorSlotKind::Toml, 17, "cross-thread error");
+            set_error_with_errno(ErrorSlotKind::Compress, 17, "cross-thread error");
         }
         barrier.wait();
 
@@ -494,7 +483,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            set_error(ErrorSlotKind::Yaml, "error for A");
+            set_error(ErrorSlotKind::DataValue, "error for A");
         }
         {
             let _ctx = crate::execution_context::TestExecutionContext::install(
@@ -503,9 +492,9 @@ mod tests {
                     ..Default::default()
                 },
             );
-            set_error(ErrorSlotKind::Yaml, "error for B");
+            set_error(ErrorSlotKind::DataValue, "error for B");
             assert_eq!(
-                get_error(ErrorSlotKind::Yaml).as_deref(),
+                get_error(ErrorSlotKind::DataValue).as_deref(),
                 Some("error for B")
             );
         }
@@ -517,7 +506,7 @@ mod tests {
                 },
             );
             assert_eq!(
-                get_error(ErrorSlotKind::Yaml).as_deref(),
+                get_error(ErrorSlotKind::DataValue).as_deref(),
                 Some("error for A")
             );
         }
@@ -535,31 +524,31 @@ mod tests {
             },
         );
 
-        set_error(ErrorSlotKind::Toml, "toml error");
-        set_error(ErrorSlotKind::Json, "json error");
-        set_error(ErrorSlotKind::Yaml, "yaml success — cleared");
+        set_error(ErrorSlotKind::Compress, "compress error");
+        set_error(ErrorSlotKind::Msgpack, "msgpack error");
+        set_error(ErrorSlotKind::DataValue, "data value success — cleared");
 
-        clear_error(ErrorSlotKind::Yaml);
+        clear_error(ErrorSlotKind::DataValue);
 
         assert_eq!(
-            get_error(ErrorSlotKind::Toml).as_deref(),
-            Some("toml error"),
-            "toml error must survive yaml clear"
+            get_error(ErrorSlotKind::Compress).as_deref(),
+            Some("compress error"),
+            "compress error must survive data value clear"
         );
         assert_eq!(
-            get_error(ErrorSlotKind::Json).as_deref(),
-            Some("json error"),
-            "json error must survive yaml clear"
+            get_error(ErrorSlotKind::Msgpack).as_deref(),
+            Some("msgpack error"),
+            "msgpack error must survive data value clear"
         );
         assert_eq!(
-            get_error(ErrorSlotKind::Yaml),
+            get_error(ErrorSlotKind::DataValue),
             None,
             "yaml slot must be cleared"
         );
 
         actor.parse_errors.clear_all();
-        assert_eq!(get_error(ErrorSlotKind::Toml), None);
-        assert_eq!(get_error(ErrorSlotKind::Json), None);
+        assert_eq!(get_error(ErrorSlotKind::Compress), None);
+        assert_eq!(get_error(ErrorSlotKind::Msgpack), None);
     }
 
     /// Clearing one actor's error slots does not touch another actor's slots.
@@ -576,7 +565,7 @@ mod tests {
                 },
             );
             set_error(ErrorSlotKind::Xml, "target XML");
-            set_error(ErrorSlotKind::Json, "target json");
+            set_error(ErrorSlotKind::Msgpack, "target msgpack");
         }
         {
             let _ctx = crate::execution_context::TestExecutionContext::install(
@@ -585,7 +574,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            set_error(ErrorSlotKind::Toml, "other toml");
+            set_error(ErrorSlotKind::Compress, "other compress");
         }
 
         target.parse_errors.clear_all();
@@ -599,15 +588,15 @@ mod tests {
         assert_eq!(
             target
                 .parse_errors
-                .read(ErrorSlotKind::Json, |value| value.detail.clone()),
+                .read(ErrorSlotKind::Msgpack, |value| value.detail.clone()),
             None
         );
         assert_eq!(
             other
                 .parse_errors
-                .read(ErrorSlotKind::Toml, |value| value.detail.clone())
+                .read(ErrorSlotKind::Compress, |value| value.detail.clone())
                 .as_deref(),
-            Some("other toml"),
+            Some("other compress"),
             "unrelated actor entry must survive"
         );
     }

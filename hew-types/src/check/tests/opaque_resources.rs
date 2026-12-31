@@ -1084,8 +1084,8 @@ type Dq {
 }
 
 extern "C" {
-    fn hew_deque_len(dq: Dq) -> i64;
-    fn hew_deque_free(consume dq: Dq);
+    fn probe_len(dq: Dq) -> i64;
+    fn hew_proto_msg_free(consume dq: Dq);
 }
 
 type Pair {
@@ -1100,24 +1100,24 @@ type Value {
 }
 "#;
     let close = "fn close(consume self) {
-        unsafe { hew_deque_free(self.handle) };
-        unsafe { hew_deque_free(self.inner.a) };
-        if let .Some(h) = self.spare { unsafe { hew_deque_free(h) }; }
+        unsafe { hew_proto_msg_free(self.handle) };
+        unsafe { hew_proto_msg_free(self.inner.a) };
+        if let .Some(h) = self.spare { unsafe { hew_proto_msg_free(h) }; }
     }";
     let accepted = check_source(&format!(
         "{prelude} impl Value {{
             {close}
-            fn len(self) -> i64 {{ unsafe {{ hew_deque_len(self.handle) }} }}
-            fn inner_len(self) -> i64 {{ unsafe {{ hew_deque_len(self.inner.a) }} }}
+            fn len(self) -> i64 {{ unsafe {{ probe_len(self.handle) }} }}
+            fn inner_len(self) -> i64 {{ unsafe {{ probe_len(self.inner.a) }} }}
             fn has_spare(self) -> bool {{ self.spare.is_some() }}
             fn release(consume self) -> Dq {{
                 let Value {{ handle, inner, spare }} = self;
-                unsafe {{ hew_deque_free(inner.a) }};
-                if let .Some(h) = spare {{ unsafe {{ hew_deque_free(h) }}; }}
+                unsafe {{ hew_proto_msg_free(inner.a) }};
+                if let .Some(h) = spare {{ unsafe {{ hew_proto_msg_free(h) }}; }}
                 handle
             }}
         }}
-        fn count(v: Value) -> i64 {{ unsafe {{ hew_deque_len(v.handle) }} }}
+        fn count(v: Value) -> i64 {{ unsafe {{ probe_len(v.handle) }} }}
         fn plain(consume p: Pair) -> Dq {{ p.a }}"
     ));
     assert!(accepted.errors.is_empty(), "{:#?}", accepted.errors);
@@ -1129,13 +1129,13 @@ fn close_cannot_dispose_of_the_same_raw_field_twice() {
         r#"
         #[opaque]
         type Handle {}
-        extern "C" { fn hew_deque_free(consume handle: Handle); }
+        extern "C" { fn hew_proto_msg_free(consume handle: Handle); }
         #[resource]
         type Owner { handle: Handle; }
         impl Owner {
             fn close(consume self) {
-                unsafe { hew_deque_free(self.handle); }
-                unsafe { hew_deque_free(self.handle); }
+                unsafe { hew_proto_msg_free(self.handle); }
+                unsafe { hew_proto_msg_free(self.handle); }
             }
         }
         "#,

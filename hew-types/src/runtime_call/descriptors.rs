@@ -391,15 +391,7 @@ pub fn all_runtime_call_families() -> Vec<RuntimeCallFamily> {
             F::Semaphore(_) => out.extend(super::SemaphoreOp::iter().map(F::Semaphore)),
             F::AsyncIo(_) => out.extend(AsyncIoOp::iter().map(F::AsyncIo)),
             F::Service(_) => out.extend(super::ServiceOp::iter().map(F::Service)),
-            F::Encoding { .. } => {
-                for format in EncodingFormat::iter() {
-                    out.extend(
-                        EncodingOp::iter()
-                            .filter(|op| op.supported(format))
-                            .map(|op| F::Encoding { format, op }),
-                    );
-                }
-            }
+            F::Encoding(_) => out.extend(EncodingOp::iter().map(F::Encoding)),
             F::FileRead(_) => out.extend(FileReadOp::iter().map(F::FileRead)),
             F::Tcp(_) => out.extend(TcpOp::iter().map(F::Tcp)),
             F::Array(_) => out.extend(ArrayValueOp::iter().map(F::Array)),

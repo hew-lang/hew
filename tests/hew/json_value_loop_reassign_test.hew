@@ -1,22 +1,22 @@
 //! JSON values can be copied, mutated and reassigned on every loop iteration.
 
-import std.encoding.json;
+import std.encoding.value;
 
 fn rendered_count() -> string {
-    var values = json.array();
+    var values = value.array();
     for n in 0 .. 3 {
         var next = values;
-        next.push(json.from_int(n)).expect("push succeeds");
+        next.push(n).expect("push succeeds");
         // Mutating the copy must preserve the array being replaced.
         assert(values.array_len().expect("array_len succeeds") == n);
         values = next;
     }
-    values.stringify().expect("stringify succeeds")
+    values.stringify(.Json).expect("stringify succeeds")
 }
 
 fn rendered_without_reassignment() -> string {
-    let values = json.array();
-    values.stringify().expect("stringify succeeds")
+    let values = value.array();
+    values.stringify(.Json).expect("stringify succeeds")
 }
 
 #[test]

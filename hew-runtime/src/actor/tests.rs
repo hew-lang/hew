@@ -601,7 +601,7 @@ fn local_pid_ask_uses_actor_identity_and_clears_error_slot() {
     // SAFETY: actor is live until teardown below.
     let token = unsafe { (*actor).local_pid_id };
 
-    LAST_ACTOR_ASK_ERROR.with(|slot| slot.set(AskError::Timeout as i32));
+    record_ask_error(AskError::Timeout);
     // SAFETY: a null payload with size zero is readable by contract.
     let reply = unsafe { hew_local_pid_ask(token, 1, ptr::null_mut(), 0) };
     assert!(!reply.is_null());
@@ -1016,8 +1016,6 @@ fn take_by_actor_id_retires_exact_direct_identity() {
         None
     );
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
-    // SAFETY: the actor is retired and has no pins.
-    unsafe { scrub_actor_relationships_after_pin_drain(actor) };
     // SAFETY: actor is wake-proof, untracked, unpinned, and test-owned.
     unsafe { finalize_quiescent_actor_cleanup(actor, finalize_state) };
 }
@@ -4724,7 +4722,7 @@ fn stopped_actor_ask_variants_record_actor_stopped_error() {
     // SAFETY: actor is valid; stopping it forces send attempts to fail.
     unsafe { hew_actor_stop(actor) };
 
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
     let ch = reply_channel::hew_reply_channel_new();
     // SAFETY: actor pointer remains valid after stop; ch is a live channel.
     let status = unsafe { hew_actor_ask_with_channel(actor, 1, ptr::null_mut(), 0, ch) };
@@ -4737,7 +4735,7 @@ fn stopped_actor_ask_variants_record_actor_stopped_error() {
     // SAFETY: ch was created by hew_reply_channel_new above.
     unsafe { reply_channel::hew_reply_channel_free(ch) };
 
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
     // SAFETY: actor is stopped but pointer remains valid.
     assert!(unsafe { hew_actor_ask(actor, 1, ptr::null_mut(), 0) }.is_null());
     assert_eq!(
@@ -4745,7 +4743,7 @@ fn stopped_actor_ask_variants_record_actor_stopped_error() {
         AskError::ActorStopped as i32
     );
 
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
     // SAFETY: actor is stopped.
     assert!(unsafe { hew_actor_ask_timeout(actor, 1, ptr::null_mut(), 0, 50) }.is_null());
     assert_eq!(
@@ -4767,7 +4765,7 @@ fn native_ask_send_oom_releases_reply_channel() {
     let actor = unsafe { hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch)) };
     assert!(!actor.is_null());
 
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
     let _alloc_guard = crate::mailbox::fail_mailbox_alloc_on_nth(0);
     // SAFETY: actor is live and the forced mailbox allocation failure makes
     // the ask fail before any reply can be queued.
@@ -4804,7 +4802,7 @@ fn native_ask_timeout_sets_timeout_error() {
         unsafe { hew_actor_spawn(std::ptr::null_mut(), 0, Some(native_late_reply_dispatch)) };
     assert!(!actor.is_null());
 
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
     close_late_reply_gate();
     // SAFETY: actor is valid; the handler cannot reply until the gate opens.
     let reply = unsafe { hew_actor_ask_timeout(actor, 1, ptr::null_mut(), 0, 1) };
@@ -4840,7 +4838,7 @@ fn native_ask_orphaned_sets_orphaned_ask_error() {
     };
     assert!(!actor.is_null());
 
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
 
     let actor_addr = actor as usize;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -4886,7 +4884,7 @@ fn native_ask_success_clears_error_slot() {
     assert!(!actor.is_null());
 
     // Poison slot, then succeed.
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::Timeout as i32));
+    record_ask_error(AskError::Timeout);
     // SAFETY: actor is valid.
     let reply = unsafe { hew_actor_ask(actor, 1, ptr::null_mut(), 0) };
     assert!(!reply.is_null(), "ask must succeed");
@@ -4906,7 +4904,7 @@ fn native_ask_success_clears_error_slot() {
 /// `hew_actor_ask_take_last_error` resets the slot to None after reading.
 #[test]
 fn actor_ask_take_last_error_resets_slot() {
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::Timeout as i32));
+    record_ask_error(AskError::Timeout);
     let first = hew_actor_ask_take_last_error();
     let second = hew_actor_ask_take_last_error();
     assert_eq!(
@@ -4959,7 +4957,7 @@ fn native_ask_bounded_mailbox_full_sets_mailbox_full_error() {
     // Reset the error slot, then ask. The send inside the ask hits the full
     // mailbox and returns ErrMailboxFull immediately — the ask-wait loop is
     // never entered.
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
     // SAFETY: actor is valid; the ask send will fail with MailboxFull.
     let reply = unsafe { hew_actor_ask(actor, 1, ptr::null_mut(), 0) };
     assert!(
@@ -5002,7 +5000,7 @@ fn native_ask_bounded_actor_orphan_sets_orphaned_ask_error() {
     };
     assert!(!actor.is_null());
 
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    record_ask_error(AskError::None);
 
     let actor_addr = actor as usize;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -6928,16 +6926,16 @@ fn hew_actor_free_clears_parse_error_slots() {
                 "XML error",
             );
             crate::parse_error_slot::set_error(
-                crate::parse_error_slot::ErrorSlotKind::Yaml,
-                "yaml error",
+                crate::parse_error_slot::ErrorSlotKind::DataValue,
+                "data value error",
             );
             crate::parse_error_slot::set_error(
-                crate::parse_error_slot::ErrorSlotKind::Toml,
-                "toml error",
+                crate::parse_error_slot::ErrorSlotKind::Compress,
+                "compress error",
             );
             crate::parse_error_slot::set_error(
-                crate::parse_error_slot::ErrorSlotKind::Json,
-                "json error",
+                crate::parse_error_slot::ErrorSlotKind::Msgpack,
+                "msgpack error",
             );
 
             assert_eq!(
@@ -6952,9 +6950,9 @@ fn hew_actor_free_clears_parse_error_slots() {
 
             for kind in [
                 crate::parse_error_slot::ErrorSlotKind::Xml,
-                crate::parse_error_slot::ErrorSlotKind::Yaml,
-                crate::parse_error_slot::ErrorSlotKind::Toml,
-                crate::parse_error_slot::ErrorSlotKind::Json,
+                crate::parse_error_slot::ErrorSlotKind::DataValue,
+                crate::parse_error_slot::ErrorSlotKind::Compress,
+                crate::parse_error_slot::ErrorSlotKind::Msgpack,
             ] {
                 assert_eq!(
                     crate::parse_error_slot::get_error(kind),
@@ -7504,7 +7502,8 @@ fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
     let watcher = Location::direct(NodeId::from_bytes([93; 16]), 19, 1).unwrap();
     let monitors = &crate::runtime::rt_current_opt().expect("runtime").monitors;
     assert_eq!(
-        crate::lifetime::local_handles::observation_target(destination.target()),
+        crate::lifetime::local_handles::observation_target(destination.target())
+            .and_then(|target| target.actor()),
         Some(incarnation),
         "a named identity stays observable"
     );
@@ -7516,10 +7515,7 @@ fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
     }
 
     crate::lifetime::local_handles::hew_actor_handle_release(token);
-    assert_eq!(
-        crate::lifetime::local_handles::observation_target(destination.target()),
-        None
-    );
+    assert!(crate::lifetime::local_handles::observation_target(destination.target()).is_none());
     assert_eq!(
         monitors.register_admitted_watcher(incarnation, destination, watcher, 8, false, 17, 0),
         RemoteWatcherSetup::TargetGone

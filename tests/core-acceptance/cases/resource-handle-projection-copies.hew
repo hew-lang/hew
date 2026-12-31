@@ -3,8 +3,8 @@ type Handle {
 }
 
 extern "C" {
-    fn hew_deque_new() -> Handle;
-    fn hew_deque_free(consume handle: Handle);
+    fn hew_proto_msg_new() -> Handle;
+    fn hew_proto_msg_free(consume handle: Handle);
 }
 
 type Phantom<T> {
@@ -25,7 +25,7 @@ impl Owner {
         assert(first.tag == second.tag);
         var handles = self.handles;
         unsafe {
-            hew_deque_free(handles.pop())
+            hew_proto_msg_free(handles.pop())
         };
     }
 }
@@ -40,7 +40,7 @@ fn tag(owner: Owner) -> Phantom<Handle> {
 
 fn main() {
     let owner = Owner { handles: [unsafe {
-        hew_deque_new()
+        hew_proto_msg_new()
     }], counts: [7], phantom: Phantom { tag: 3 } };
     println(count(owner));
     let phantom = tag(owner);

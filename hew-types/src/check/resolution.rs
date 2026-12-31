@@ -656,7 +656,7 @@ impl Checker {
                 // A qualified enum pattern is checked against an already
                 // resolved scrutinee.  That expected nominal is sufficient
                 // authority for its own bare source leaf (for example a
-                // `Result<_, std.encoding.yaml.ParseError>` arm written as
+                // `Result<_, std.encoding.value.ParseError>` arm written as
                 // `ParseError::Invalid(_)` after `import std::encoding::yaml`).
                 // This is not a leaf-name lookup: the returned identity is the
                 // exact expected owner, and a local or explicitly published

@@ -1,5 +1,5 @@
 // Host storage a foreign handle grows for the Hew code that drives it. The
-// actor whose code grows a deque or protobuf message pays for its whole size,
+// actor whose code grows a protobuf message pays for its whole size,
 // until the handle is freed or another actor grows it and takes the charge,
 // as the native runtime's `ForeignCharge` does.
 

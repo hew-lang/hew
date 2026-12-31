@@ -200,9 +200,7 @@ pub enum ManagedProvider {
     Task,
     Stream,
     Sink,
-    Json,
-    Yaml,
-    Toml,
+    Data,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

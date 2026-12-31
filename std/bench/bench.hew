@@ -13,13 +13,9 @@
 pub type Bencher {
 }
 
-pub trait BencherMethods {
+impl Bencher {
     /// Calibrate a batch, then measure 31 samples with automatic result cleanup.
-    fn iter<T>(self, f: fn() -> T);
-}
-
-impl BencherMethods for Bencher {
-    fn iter<T>(self, f: fn() -> T) {
+    pub fn iter<T>(self, f: fn() -> T) {
         var iterations: i64 = 1;
         loop {
             let start = instant.now();

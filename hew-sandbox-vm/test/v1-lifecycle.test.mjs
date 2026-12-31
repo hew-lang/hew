@@ -253,6 +253,7 @@ test("only an authored close may omit a safepoint cancellation edge, past its en
 
 test("opaque constructors distinguish raw handles from owners and missing release facts", () => {
   const bytecode = lifecyclePackage("stop");
+  const admit = () => admitPackage(bytecode, { protobufBridge() {} });
   const construct = {
     op: "extern.call",
     extern: 0,
@@ -263,23 +264,23 @@ test("opaque constructors distinguish raw handles from owners and missing releas
     unwind: null,
     span: null,
   };
-  bytecode.externs.push({ id: 0, symbol: "hew_deque_new" });
+  bytecode.externs.push({ id: 0, symbol: "hew_proto_msg_new" });
   bytecode.functions[0].blocks[1].term = construct;
-  assert.equal(admitPackage(bytecode), null);
+  assert.equal(admit(), null);
   construct.result.own = "owned";
-  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  assert.equal(admit()?.code, "sandbox.package.owner_result");
   construct.result_resource = null; // An affine handle with no automatic close.
-  assert.equal(admitPackage(bytecode), null);
+  assert.equal(admit(), null);
   construct.result.own = "none";
-  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  assert.equal(admit()?.code, "sandbox.package.owner_result");
   construct.result.own = "owned";
   construct.result_resource = 0; // The record's close takes a different value.
-  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  assert.equal(admit()?.code, "sandbox.package.owner_result");
   bytecode.resources.push({ kind: "opaque", ty: "Queue", close: 2 });
   construct.result_resource = 1;
-  assert.equal(admitPackage(bytecode), null);
+  assert.equal(admit(), null);
   construct.result.own = "none";
-  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  assert.equal(admit()?.code, "sandbox.package.owner_result");
 });
 
 test("submission bytecode admits only declared and reject", () => {

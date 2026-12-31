@@ -22,42 +22,27 @@ type Table {
     data: Vec<Vec<string>>;
 }
 
-/// Methods available on a CSV `Table`.
-pub trait TableMethods {
+impl Table {
     /// Return the number of data rows (excluding the header row).
-    fn rows(self) -> i64;
-
-    /// Return the number of columns.
-    fn cols(self) -> i64;
-
-    /// Return the header name for the given column index.
-    fn header(self, col: i64) -> string;
-
-    /// Return the cell value at the given row and column index.
-    fn get(self, row: i64, col: i64) -> string;
-
-    /// Return the cell value at the given row for the named column.
-    fn get_by_name(self, row: i64, col_name: string) -> string;
-}
-
-impl TableMethods for Table {
-    /// Return the number of data rows (excluding the header row).
-    fn rows(self) -> i64 {
+    pub fn rows(self) -> i64 {
         self.data.len()
     }
+
     /// Return the number of columns.
-    fn cols(self) -> i64 {
+    pub fn cols(self) -> i64 {
         self.hdrs.len()
     }
+
     /// Return the header name for the given column index.
-    fn header(self, col: i64) -> string {
+    pub fn header(self, col: i64) -> string {
         if col < 0 || col >= self.hdrs.len() {
             return "";
         }
         self.hdrs[col]
     }
+
     /// Return the cell value at the given row and column index.
-    fn get(self, row: i64, col: i64) -> string {
+    pub fn get(self, row: i64, col: i64) -> string {
         if row < 0 || row >= self.data.len() {
             return "";
         }
@@ -67,8 +52,9 @@ impl TableMethods for Table {
         }
         r[col]
     }
+
     /// Return the cell value at the given row for the named column.
-    fn get_by_name(self, row: i64, col_name: string) -> string {
+    pub fn get_by_name(self, row: i64, col_name: string) -> string {
         let col = find_header(self.hdrs, col_name);
         if col < 0 {
             return "";

@@ -1,7 +1,9 @@
 //! The method dispatch table: which declaration a method name reaches on a
 //! receiver, by the receiver's declaration and the method's owner.
 
-use std::collections::HashMap;
+use crate::LayeredMap;
+use std::sync::Arc;
+type Candidates = Vec<(MethodOwner, DefId)>;
 
 use hew_parser::ast::Symbol;
 
@@ -22,6 +24,8 @@ pub enum MethodSelection {
     Unique(MethodOwner, DefId, Option<Vec<Ty>>),
     /// Multiple applicable trait methods, ordered by trait and implementation.
     Ambiguous(Vec<(DefId, DefId)>),
+    /// Equally specific inherent methods supplied by distinct packages.
+    AmbiguousExtensions(Vec<DefId>),
     Missing,
 }
 
@@ -31,34 +35,34 @@ pub enum MethodSelection {
 /// proves applicability against its impl rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DispatchTable {
-    by_head: HashMap<(ReceiverHead, Symbol), Vec<(MethodOwner, DefId)>>,
-    specialized: HashMap<(ReceiverInstance, Symbol), Vec<(MethodOwner, DefId)>>,
+    by_head: LayeredMap<(ReceiverHead, Symbol), Vec<(MethodOwner, DefId)>>,
+    specialized: LayeredMap<(ReceiverInstance, Symbol), Vec<(MethodOwner, DefId)>>,
 }
 
-/// File one method. A later inherent method of the name replaces an earlier
-/// one. A trait implemented at several arguments on one type (`From<A>` and
-/// `From<B>`) files one method per impl, so a call naming the method by name
-/// alone sees every one of them.
+/// Keep all providers. Which extensions are in scope depends on the caller.
 fn file(entries: &mut Vec<(MethodOwner, DefId)>, owner: MethodOwner, method: DefId) {
-    if owner == MethodOwner::Inherent {
-        if let Some(entry) = entries.iter_mut().find(|(existing, _)| *existing == owner) {
-            entry.1 = method;
-            return;
-        }
-    }
     if !entries.contains(&(owner, method)) {
         entries.push((owner, method));
     }
 }
 
 impl DispatchTable {
+    pub(super) fn freeze(&mut self, mut publish: impl FnMut(Candidates) -> Arc<Candidates>) {
+        self.by_head.freeze_with(|_, entries| publish(entries));
+        self.specialized.freeze_with(|_, entries| publish(entries));
+    }
+
     pub(super) fn retain_declarations(&mut self, keep: impl Fn(DefId) -> bool) {
         let retain_entry = |entries: &mut Vec<(MethodOwner, DefId)>| {
             entries.retain(|(_, declaration)| keep(*declaration));
             !entries.is_empty()
         };
-        self.by_head.retain(|_, entries| retain_entry(entries));
-        self.specialized.retain(|_, entries| retain_entry(entries));
+        self.by_head
+            .local_mut()
+            .retain(|_, entries| retain_entry(entries));
+        self.specialized
+            .local_mut()
+            .retain(|_, entries| retain_entry(entries));
     }
 
     /// File a method serving every instance of `head`.
@@ -103,15 +107,21 @@ impl DispatchTable {
             })
     }
 
+    /// The receiver instances that supply `method`, in declaration order.
     pub(super) fn instances(
         &self,
         head: impl Into<ReceiverHead>,
         method: Symbol,
     ) -> impl Iterator<Item = &ReceiverInstance> {
         let head = head.into();
-        self.specialized.keys().filter_map(move |(instance, name)| {
-            (instance.head == head && *name == method).then_some(instance)
-        })
+        let mut instances: Vec<_> = self
+            .specialized
+            .iter()
+            .filter(|((instance, name), _)| instance.head == head && *name == method)
+            .map(|((instance, _), entries)| (entries.iter().map(|(_, id)| *id).min(), instance))
+            .collect();
+        instances.sort_unstable_by_key(|(declaration, _)| *declaration);
+        instances.into_iter().map(|(_, instance)| instance)
     }
 
     /// Find the inherent method, preferring its exact instance if one exists.
@@ -122,13 +132,85 @@ impl DispatchTable {
         instance: Option<&ReceiverInstance>,
         name: Symbol,
     ) -> Option<DefId> {
+        self.inherent_methods(head, instance, name).next()
+    }
+
+    /// Select at one specificity at a time. An exact visible implementation
+    /// still wins over a generic implementation of the same method.
+    pub(super) fn select_inherent(
+        &self,
+        head: ReceiverHead,
+        instance: Option<&ReceiverInstance>,
+        name: Symbol,
+        imported: impl Fn(DefId) -> bool,
+        visible: impl Fn(DefId) -> bool,
+    ) -> Option<MethodSelection> {
+        let exact = instance.and_then(|instance| self.specialized.get(&(instance.clone(), name)));
+        let mut hidden = None;
+        for entries in [exact, self.by_head.get(&(head, name))]
+            .into_iter()
+            .flatten()
+        {
+            let mut found = None;
+            let mut conflicts = Vec::new();
+            for &(owner, id) in entries.iter().rev() {
+                if owner != MethodOwner::Inherent || !imported(id) {
+                    continue;
+                }
+                if !visible(id) {
+                    hidden.get_or_insert(id);
+                    continue;
+                }
+                if let Some(first) = found {
+                    if conflicts.is_empty() {
+                        conflicts.push(first);
+                    }
+                    conflicts.push(id);
+                } else {
+                    found = Some(id);
+                }
+            }
+            if !conflicts.is_empty() {
+                return Some(MethodSelection::AmbiguousExtensions(conflicts));
+            }
+            if let Some(id) = found {
+                return Some(MethodSelection::Unique(MethodOwner::Inherent, id, None));
+            }
+        }
+        // Preserve the ordinary access diagnostic if no visible method won.
+        hidden.map(|id| MethodSelection::Unique(MethodOwner::Inherent, id, None))
+    }
+
+    pub(super) fn inherent_methods(
+        &self,
+        head: impl Into<ReceiverHead>,
+        instance: Option<&ReceiverInstance>,
+        name: Symbol,
+    ) -> impl Iterator<Item = DefId> + '_ {
+        self.candidates(head, instance, name)
+            .filter_map(|(owner, method)| (owner == MethodOwner::Inherent).then_some(method))
+    }
+
+    pub(super) fn candidates(
+        &self,
+        head: impl Into<ReceiverHead>,
+        instance: Option<&ReceiverInstance>,
+        name: Symbol,
+    ) -> impl Iterator<Item = (MethodOwner, DefId)> + '_ {
         let specialized =
             instance.and_then(|instance| self.specialized.get(&(instance.clone(), name)));
         specialized
             .into_iter()
             .flatten()
-            .chain(self.by_head.get(&(head.into(), name)).into_iter().flatten())
-            .find_map(|(owner, method)| (*owner == MethodOwner::Inherent).then_some(*method))
+            .rev()
+            .chain(
+                self.by_head
+                    .get(&(head.into(), name))
+                    .into_iter()
+                    .flatten()
+                    .rev(),
+            )
+            .copied()
     }
 
     /// Every method filed for any instance of `head`, specializations

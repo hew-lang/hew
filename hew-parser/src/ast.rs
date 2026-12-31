@@ -1423,9 +1423,10 @@ pub struct Param {
     /// Evaluated in the declaring scope, separately for every omitted argument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Spanned<Expr>>,
-    /// Declaration-owned helper introduced by normalization.
+    /// Declaration-owned helper introduced by normalization, with the names
+    /// of the type parameters it takes from this declaration.
     #[serde(skip)]
-    pub default_provider: Option<(Ident, Vec<Spanned<TypeExpr>>, bool)>,
+    pub default_provider: Option<(Ident, Vec<Ident>, bool)>,
     pub name: Ident,
     /// Source span of the parameter name, including an implicit `self`.
     #[serde(skip)]

@@ -1898,6 +1898,7 @@ dependencies = [
  "hew-parser",
  "hew-sir",
  "hew-types",
+ "libc",
  "semver",
  "serde",
  "sha2 0.11.0",

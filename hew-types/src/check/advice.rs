@@ -153,7 +153,7 @@ impl Checker {
     /// before machine spans are mapped back to their source.
     pub(super) fn check_vector_reads(
         &mut self,
-        types: &HashMap<super::SpanKey, crate::ResolvedTy>,
+        types: &crate::LayeredMap<super::SpanKey, crate::ResolvedTy>,
     ) {
         use crate::ResolvedTy as R;
         for (key, span, module, slice) in self.diagnostic_sites.vector_reads.drain(..) {

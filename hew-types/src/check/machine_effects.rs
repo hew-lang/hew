@@ -75,6 +75,9 @@ pub(super) fn validate(
     let Some(normalized) = &output.normalized_program else {
         return Vec::new();
     };
+    if normalized.hierarchies.is_empty() {
+        return Vec::new();
+    }
     let mut bodies = HashMap::new();
     let mut machines = Vec::new();
     let mut missing_steps = Vec::new();

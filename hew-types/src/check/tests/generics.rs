@@ -2896,11 +2896,6 @@ fn record_init_type_args_recorded_across_init_shapes() {
             vec![vec![Ty::I64, Ty::String]],
         ),
         (
-            "nested generic Box<Inner<i64>>",
-            "type Inner<T> { x: T; }\ntype Box<U> { value: U; }\nfn main() { let _b = Box { value: Inner { x: 1 } }; }\n",
-            vec![vec![Ty::named_for_test("Inner", vec![Ty::I64])], vec![Ty::I64]],
-        ),
-        (
             "two distinct instantiations",
             "type Box<T> { value: T; }\nfn main() { let _a = Box { value: 42 }; let _b = Box { value: \"hi\" }; }\n",
             vec![vec![Ty::I64], vec![Ty::String]],
@@ -2915,6 +2910,14 @@ fn record_init_type_args_recorded_across_init_shapes() {
         assert!(tco.errors.is_empty(), "{label}: {:?}", tco.errors);
         assert_eq!(collect_record_init_args(&tco), expected, "{label}");
     }
+
+    let nested=check_source("type Inner<T> { x: T; }\ntype Box<U> { value: U; }\nfn main() { let _b = Box { value: Inner { x: 1 } }; }\n");
+    assert!(nested.errors.is_empty(), "{:?}", nested.errors);
+    let inner = Ty::named_in(&nested.defs, "Inner", vec![Ty::I64]);
+    assert_eq!(
+        collect_record_init_args(&nested),
+        [vec![inner], vec![Ty::I64]]
+    );
 
     // Field access on a generic record uses the substituted type alongside the side table.
     let field_tco = check_source(

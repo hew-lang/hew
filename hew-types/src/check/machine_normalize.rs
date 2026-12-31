@@ -197,7 +197,11 @@ impl NormalizedProgram {
                 source_spans: machines
                     .map(|m| m.source_origins.source_spans.clone())
                     .unwrap_or_default(),
-                implied_displays: displays.origins,
+                implied_displays: machines
+                    .into_iter()
+                    .flat_map(|m| m.source_origins.implied_displays.iter().cloned())
+                    .chain(displays.origins)
+                    .collect(),
             }),
             payloads: machines.map(|m| m.payloads.clone()).unwrap_or_default(),
             head_bindings: machines
@@ -342,10 +346,21 @@ impl SourceSpanOrigins {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "normalize physical modules while preserving source and expansion provenance"
-)]
+/// Machine shells, defaults and implied displays need stable spans even
+/// when an unrelated module has a longer file or expands more declarations.
+/// Each half of this region is partitioned by the library inventory.
+/// Mandatory and deferred call-site defaults occupy the upper two regions.
+pub(super) fn generated_range(
+    files: &hew_parser::module::LibraryFiles,
+    slot: usize,
+    displays: bool,
+) -> std::ops::Range<usize> {
+    const SPACE: usize = 1 << 28;
+    let width = SPACE / files.reserved().next_power_of_two();
+    let start = if displays { 2 * SPACE } else { SPACE } + width * slot;
+    start..start + width
+}
+
 /// Expand machine declarations through the same checked hierarchy used by compilation.
 ///
 /// # Errors
@@ -355,6 +370,18 @@ impl SourceSpanOrigins {
 /// Panics if cloned modules or their per-item source provenance violate the
 /// normalization invariants.
 pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Vec<TypeError>> {
+    normalize_over(program, None, None)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "normalize physical modules while preserving source and expansion provenance"
+)]
+pub(super) fn normalize_over(
+    program: &Program,
+    base: Option<&NormalizedProgram>,
+    library: Option<&hew_parser::module::LibraryFiles>,
+) -> Result<Option<Arc<NormalizedProgram>>, Vec<TypeError>> {
     let requires_normalization = |(item, _): &Spanned<Item>| {
         matches!(item, Item::Machine(_)) || matches!(item, Item::Actor(actor) if actor.is_interface)
     };
@@ -365,11 +392,11 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
                 .values()
                 .any(|module| module.items.iter().any(requires_normalization))
         });
-    if !contains_declaration && !defaults::contains_defaults(program) {
+    if base.is_none() && !contains_declaration && !defaults::contains_defaults(program) {
         return Ok(None);
     }
     let mut builder = Builder {
-        next_span: next_free_span(program),
+        next_span: next_free_span(program).max(base.map_or(0, NormalizedProgram::next_free_span)),
         source_spans: HashMap::new(),
         origin: 0..0,
         expansions: HashMap::new(),
@@ -392,6 +419,21 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         node_variants: HashMap::new(),
         synthesized_body: None,
     };
+    if let Some(base) = base {
+        builder
+            .source_spans
+            .clone_from(&base.source_origins.source_spans);
+        builder.hierarchies.clone_from(&base.hierarchies);
+        builder.head_bindings.clone_from(&base.head_bindings);
+        builder.payloads.clone_from(&base.payloads);
+        builder.evaluator_pairs.clone_from(&base.evaluator_pairs);
+        builder
+            .authored_payload_spans
+            .clone_from(&base.authored_payload_spans);
+        builder
+            .authored_variants
+            .clone_from(&base.authored_variants);
+    }
     let mut normalized = program.clone();
     let root_sources = program
         .module_graph
@@ -403,14 +445,25 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
     normalized.items = root_items;
     if let Some(graph) = &mut normalized.module_graph {
         for (id, module) in &mut graph.modules {
+            if *id != graph.root {
+                if let Some(library) = base
+                    .and_then(|base| base.program.module_graph.as_ref())
+                    .filter(|g| g.modules.contains_key(id))
+                {
+                    module.items = Arc::clone(&library.modules[id].items);
+                    if let Some(sources) = library.item_sources.get(&id.dotted()) {
+                        graph.item_sources.insert(id.dotted(), sources.clone());
+                    }
+                    continue;
+                }
+            }
             let old_items = &program
                 .module_graph
                 .as_ref()
                 .expect("graph cloned above")
                 .modules[id]
                 .items;
-            // Fresh spans depend on the whole graph. Only rewrite modules
-            // that actually generate declarations.
+            // Only rewrite modules that generate declarations.
             if !old_items.iter().any(|(item, _)| {
                 matches!(item, Item::Machine(_))
                     || defaults::has(item)
@@ -435,7 +488,25 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
                 (normalized.items.clone(), root_origins.clone())
             } else {
                 let source_module = (*id != graph.root).then(|| id.dotted());
-                builder.items(old_items, &sources, &id.dotted(), source_module.as_deref())?
+                let range = library.and_then(|files| {
+                    Some(generated_range(
+                        files,
+                        files.slot(module.source_paths.first()?)?,
+                        false,
+                    ))
+                });
+                if let Some(range) = &range {
+                    builder.next_span = range.start;
+                }
+                let result =
+                    builder.items(old_items, &sources, &id.dotted(), source_module.as_deref())?;
+                if let Some(range) = range {
+                    assert!(
+                        builder.next_span <= range.end,
+                        "generated declaration span range exhausted in {id:?}"
+                    );
+                }
+                result
             };
             module.items = items.into();
             if let Some(sources) = graph.item_sources.get_mut(&id.dotted()) {
@@ -472,12 +543,14 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         hierarchies: builder.hierarchies,
         source_origins: Arc::new(SourceSpanOrigins {
             source_spans: builder.source_spans,
-            implied_displays: Vec::new(),
+            implied_displays: base
+                .map(|b| b.source_origins.implied_displays.clone())
+                .unwrap_or_default(),
         }),
         payloads: builder.payloads,
         head_bindings: builder.head_bindings,
         evaluator_pairs: builder.evaluator_pairs,
-        implied_context: None,
+        implied_context: base.and_then(|b| b.implied_context),
         authored_payload_spans: builder.authored_payload_spans,
         authored_variants: builder.authored_variants,
     })))

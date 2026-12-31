@@ -27,6 +27,20 @@ impl LowerCtx<'_> {
         span: Span,
         declaration: hew_types::DefId,
     ) -> Option<HirTypeDecl> {
+        self.lower_item(
+            declaration,
+            |items| &items.types,
+            |ctx| ctx.build_type_decl_with_identity(decl, name, span, declaration),
+        )
+    }
+
+    fn build_type_decl_with_identity(
+        &mut self,
+        decl: &TypeDecl,
+        name: &str,
+        span: Span,
+        declaration: hew_types::DefId,
+    ) -> Option<HirTypeDecl> {
         let definition = self.checked_member_definition(declaration, &span)?;
         let facts = self
             .type_declarations
@@ -96,9 +110,13 @@ impl LowerCtx<'_> {
         // type-decl pre-pass. Falling back to a fresh id keeps
         // the path safe if the pre-pass ever skips a decl.
         let id = self
-            .record_registry
-            .get(self.defs.path(declaration))
-            .map_or_else(|| self.ids.item(), |entry| entry.id);
+            .library_item_id(declaration)
+            .or_else(|| {
+                self.record_registry
+                    .get(self.defs.path(declaration))
+                    .map(|entry| entry.id)
+            })
+            .unwrap_or_else(|| self.ids.item());
         let type_params = definition.type_params;
         Some(HirTypeDecl {
             kind: match decl.kind {
@@ -137,6 +155,19 @@ impl LowerCtx<'_> {
         span: std::ops::Range<usize>,
     ) -> Option<HirRecordDecl> {
         let declaration = self.source_declaration(&span, hew_types::DeclarationKind::Record, 0)?;
+        self.lower_item(
+            declaration,
+            |items| &items.records,
+            |ctx| ctx.build_record_decl(decl, span, declaration),
+        )
+    }
+
+    fn build_record_decl(
+        &mut self,
+        decl: &RecordDecl,
+        span: std::ops::Range<usize>,
+        declaration: hew_types::DefId,
+    ) -> Option<HirRecordDecl> {
         let definition = self.checked_member_definition(declaration, &span)?;
         let type_params = definition.type_params.clone();
         let (fields, positional_field_tys) = match &decl.kind {
@@ -187,9 +218,13 @@ impl LowerCtx<'_> {
         // type-decl pre-pass. Falling back to a fresh id keeps
         // the path safe if the pre-pass ever skips a decl.
         let id = self
-            .record_registry
-            .get(self.defs.path(declaration))
-            .map_or_else(|| self.ids.item(), |entry| entry.id);
+            .library_item_id(declaration)
+            .or_else(|| {
+                self.record_registry
+                    .get(self.defs.path(declaration))
+                    .map(|entry| entry.id)
+            })
+            .unwrap_or_else(|| self.ids.item());
         Some(HirRecordDecl {
             id,
             node: self.ids.node(),

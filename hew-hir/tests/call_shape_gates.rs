@@ -260,22 +260,25 @@ fn synth_user_call(name: &str, item_id: u32, declaration: &str) -> HirExpr {
 }
 
 fn synth_fn_with_tail(name: &str, item_id: u32, tail: HirExpr) -> HirItem {
-    HirItem::Function(HirFn {
-        failure_domain: hew_types::CallableFailureDomain::HewFault,
-        id: ItemId(item_id),
-        node: HirNodeId(0),
-        declaration: hew_types::DefId::for_test(name),
-        name: name.to_string(),
-        type_params: Vec::new(),
-        params: vec![unit_binding("_unused")],
-        return_ty: ResolvedTy::Unit,
-        body: unit_block_with_tail(tail),
-        span: dummy_span(),
-        is_generator: false,
-        intrinsic_id: None,
-        var_self_receiver: None,
-        terminal_receiver: None,
-    })
+    HirItem::Function(
+        HirFn {
+            failure_domain: hew_types::CallableFailureDomain::HewFault,
+            id: ItemId(item_id),
+            node: HirNodeId(0),
+            declaration: hew_types::DefId::for_test(name),
+            name: name.to_string(),
+            type_params: Vec::new(),
+            params: vec![unit_binding("_unused")],
+            return_ty: ResolvedTy::Unit,
+            body: unit_block_with_tail(tail),
+            span: dummy_span(),
+            is_generator: false,
+            intrinsic_id: None,
+            var_self_receiver: None,
+            terminal_receiver: None,
+        }
+        .into(),
+    )
 }
 
 #[test]
@@ -329,29 +332,32 @@ fn item_callee_referencing_module_fn_does_not_emit_diagnostic() {
     // Same synthetic shape but the callee name resolves to a real
     // `HirItem::Function` in the module — the gate's callable set includes
     // user-declared functions, so no diagnostic should fire.
-    let target = HirItem::Function(HirFn {
-        failure_domain: hew_types::CallableFailureDomain::HewFault,
-        id: ItemId(99),
-        node: HirNodeId(0),
-        declaration: hew_types::DefId::for_test("real_callee"),
-        name: "real_callee".to_string(),
-        type_params: Vec::new(),
-        params: Vec::new(),
-        return_ty: ResolvedTy::Unit,
-        is_generator: false,
-        intrinsic_id: None,
-        var_self_receiver: None,
-        terminal_receiver: None,
-        body: unit_block_with_tail(HirExpr {
+    let target = HirItem::Function(
+        HirFn {
+            failure_domain: hew_types::CallableFailureDomain::HewFault,
+            id: ItemId(99),
             node: HirNodeId(0),
-            site: SiteId(0),
-            ty: ResolvedTy::Unit,
-            intent: IntentKind::Read,
-            kind: HirExprKind::Literal(hew_hir::HirLiteral::Unit),
+            declaration: hew_types::DefId::for_test("real_callee"),
+            name: "real_callee".to_string(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_ty: ResolvedTy::Unit,
+            is_generator: false,
+            intrinsic_id: None,
+            var_self_receiver: None,
+            terminal_receiver: None,
+            body: unit_block_with_tail(HirExpr {
+                node: HirNodeId(0),
+                site: SiteId(0),
+                ty: ResolvedTy::Unit,
+                intent: IntentKind::Read,
+                kind: HirExprKind::Literal(hew_hir::HirLiteral::Unit),
+                span: dummy_span(),
+            }),
             span: dummy_span(),
-        }),
-        span: dummy_span(),
-    });
+        }
+        .into(),
+    );
     let main = synth_fn_with_tail("main", 0, synth_call_with_item_callee("real_callee", 99));
     let items = vec![target, main];
 
@@ -367,29 +373,32 @@ fn item_callee_referencing_module_fn_does_not_emit_diagnostic() {
 
 /// A `HirItem::Function` named `emitted_name` realizing declaration `declaration`.
 fn emitted_body(declaration: &str, emitted_name: &str, item_id: u32) -> HirItem {
-    HirItem::Function(HirFn {
-        failure_domain: hew_types::CallableFailureDomain::HewFault,
-        id: ItemId(item_id),
-        node: HirNodeId(0),
-        declaration: hew_types::DefId::for_test(declaration),
-        name: emitted_name.to_string(),
-        type_params: Vec::new(),
-        params: Vec::new(),
-        return_ty: ResolvedTy::Unit,
-        is_generator: false,
-        intrinsic_id: None,
-        var_self_receiver: None,
-        terminal_receiver: None,
-        body: unit_block_with_tail(HirExpr {
+    HirItem::Function(
+        HirFn {
+            failure_domain: hew_types::CallableFailureDomain::HewFault,
+            id: ItemId(item_id),
             node: HirNodeId(0),
-            site: SiteId(0),
-            ty: ResolvedTy::Unit,
-            intent: IntentKind::Read,
-            kind: HirExprKind::Literal(hew_hir::HirLiteral::Unit),
+            declaration: hew_types::DefId::for_test(declaration),
+            name: emitted_name.to_string(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_ty: ResolvedTy::Unit,
+            is_generator: false,
+            intrinsic_id: None,
+            var_self_receiver: None,
+            terminal_receiver: None,
+            body: unit_block_with_tail(HirExpr {
+                node: HirNodeId(0),
+                site: SiteId(0),
+                ty: ResolvedTy::Unit,
+                intent: IntentKind::Read,
+                kind: HirExprKind::Literal(hew_hir::HirLiteral::Unit),
+                span: dummy_span(),
+            }),
             span: dummy_span(),
-        }),
-        span: dummy_span(),
-    })
+        }
+        .into(),
+    )
 }
 
 #[test]
@@ -501,22 +510,25 @@ fn binding_callee_does_not_emit_indirect_call_unsupported() {
         },
         span: dummy_span(),
     };
-    let main = HirItem::Function(HirFn {
-        failure_domain: hew_types::CallableFailureDomain::HewFault,
-        id: ItemId(0),
-        node: HirNodeId(0),
-        declaration: hew_types::DefId::for_test("main"),
-        name: "main".to_string(),
-        type_params: Vec::new(),
-        params: Vec::new(),
-        return_ty: ResolvedTy::Unit,
-        body: unit_block_with_tail(call),
-        span: dummy_span(),
-        is_generator: false,
-        intrinsic_id: None,
-        var_self_receiver: None,
-        terminal_receiver: None,
-    });
+    let main = HirItem::Function(
+        HirFn {
+            failure_domain: hew_types::CallableFailureDomain::HewFault,
+            id: ItemId(0),
+            node: HirNodeId(0),
+            declaration: hew_types::DefId::for_test("main"),
+            name: "main".to_string(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_ty: ResolvedTy::Unit,
+            body: unit_block_with_tail(call),
+            span: dummy_span(),
+            is_generator: false,
+            intrinsic_id: None,
+            var_self_receiver: None,
+            terminal_receiver: None,
+        }
+        .into(),
+    );
 
     let diagnostics = run_call_shape_gates_for_test(&[main]);
 
@@ -549,22 +561,25 @@ fn walker_recurses_into_let_stmt_initializer() {
         span: dummy_span(),
         continues: false,
     };
-    let main = HirItem::Function(HirFn {
-        failure_domain: hew_types::CallableFailureDomain::HewFault,
-        id: ItemId(0),
-        node: HirNodeId(0),
-        declaration: hew_types::DefId::for_test("main"),
-        name: "main".to_string(),
-        type_params: Vec::new(),
-        params: Vec::new(),
-        return_ty: ResolvedTy::Unit,
-        body,
-        span: dummy_span(),
-        is_generator: false,
-        intrinsic_id: None,
-        var_self_receiver: None,
-        terminal_receiver: None,
-    });
+    let main = HirItem::Function(
+        HirFn {
+            failure_domain: hew_types::CallableFailureDomain::HewFault,
+            id: ItemId(0),
+            node: HirNodeId(0),
+            declaration: hew_types::DefId::for_test("main"),
+            name: "main".to_string(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            return_ty: ResolvedTy::Unit,
+            body,
+            span: dummy_span(),
+            is_generator: false,
+            intrinsic_id: None,
+            var_self_receiver: None,
+            terminal_receiver: None,
+        }
+        .into(),
+    );
 
     let diagnostics = run_call_shape_gates_for_test(&[main]);
     assert!(

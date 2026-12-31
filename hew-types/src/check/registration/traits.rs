@@ -1034,6 +1034,11 @@ impl Checker {
     /// order (`A → B → A`). The graph is over trait declarations, so a cycle
     /// through generic supertraits (`trait A<T>: B<T>`) counts as well.
     pub(in crate::check) fn report_supertrait_cycles(&mut self) {
+        // A cycle cannot reach a new trait from a frozen declaration.
+        // The library already reported cycles among its own declarations.
+        if self.trait_super.local().is_empty() {
+            return;
+        }
         let mut traits: Vec<crate::DefId> = self.trait_super.keys().copied().collect();
         traits.sort_unstable();
         for component in self.supertrait_components(&traits) {
@@ -2427,6 +2432,9 @@ impl Checker {
                         ambiguous.push((owner, declaration));
                         matches.push((owner, sig, impl_arguments));
                     }
+                }
+                crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => {
+                    unreachable!("qualified trait selection")
                 }
                 crate::check::dispatch_table::MethodSelection::Ambiguous(candidates) => {
                     ambiguous.extend(candidates);

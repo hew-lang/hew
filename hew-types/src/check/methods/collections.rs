@@ -1043,11 +1043,18 @@ impl Checker {
         // bind the impl's type parameters from the element/key/value types and
         // project its `Output`/return — the builtin-vs-user asymmetry fix.
         let receiver = cx.receiver_with_args(kind);
+        let selection = self.select_method(&receiver, method);
+        if let crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(ids) = &selection
+        {
+            self.synthesize_call_arguments(args);
+            self.report_ambiguous_extensions(method, ids, span);
+            return Ty::Error;
+        }
         if let crate::check::dispatch_table::MethodSelection::Unique(
             crate::check::dispatch_table::MethodOwner::Inherent,
             declaration,
             _,
-        ) = self.select_method(&receiver, method)
+        ) = selection
         {
             let standard_library = self.defs.module(declaration).is_some_and(|module| {
                 self.defs.module_package(module)

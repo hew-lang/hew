@@ -304,20 +304,10 @@ impl Builder {
                 parameters.extend(helper.type_params.take().unwrap_or_default());
                 helper.type_params = (!parameters.is_empty()).then_some(parameters);
             }
-            let parameters = enclosing
+            let type_args = enclosing
                 .iter()
-                .chain(template.type_params.iter().flatten());
-            let type_args = parameters
-                .map(|parameter| {
-                    let span = param.ty.1.clone();
-                    (
-                        TypeExpr::Named {
-                            path: Path::single(parameter.name, span.clone()),
-                            type_args: None,
-                        },
-                        span,
-                    )
-                })
+                .chain(template.type_params.iter().flatten())
+                .map(|parameter| parameter.name)
                 .collect();
             param.default_provider = Some((helper.name, type_args, associated));
             let start = self.next_span;

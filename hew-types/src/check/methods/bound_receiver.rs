@@ -19,6 +19,9 @@ impl Checker {
                     declaration,
                     impl_arguments,
                 ) => (declaration, impl_arguments?),
+                crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => {
+                    unreachable!("qualified trait selection")
+                }
                 super::super::dispatch_table::MethodSelection::Ambiguous(traits) => {
                     self.synthesize(&index.0, &index.1);
                     self.report_ambiguous_method(receiver, "at", &traits, span);

@@ -1,6 +1,6 @@
 //! Body selection runs after registration. Follow resolved calls and value
 //! paths, including those produced by expansion and implicit iteration.
-//! A declaration can become live in a later round or in a fork of a batch.
+//! A later round can reach another declaration through the body it just added.
 
 use super::{scope::Resolution, CallTarget, Checker, Item, Program};
 use crate::{def_table::StdBody, DeclarationKind, DeclarationOccurrence, DefId};
@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashSet};
 pub(super) type Requests = BTreeMap<usize, HashSet<DefId>>;
 
 impl Checker {
-    /// Record the source snapshot read by the frontend from a physical
-    /// file. Editor buffers and prepared syntax have no disk authority.
+    /// Record the snapshot read from disk or the embedded library. Editor
+    /// buffers and prepared syntax always get a complete check.
     pub fn record_disk_source(&mut self, path: &std::path::Path, text: &str) {
         use crate::stdlib_authority::{IMPLICIT_PRELUDE_STD_SOURCES, SUBSTRATE_SOURCES};
         let shipped = || {
@@ -89,7 +89,7 @@ impl Checker {
                     || f.params
                         .iter()
                         .any(|p| p.default.is_some() || p.default_provider.is_some())
-                    || super::dependency_analysis::signature_has_infer(f)
+                    || signature_has_infer(f)
                     || !self.fn_sigs.contains_key(&id)
                 {
                     continue;
@@ -215,16 +215,21 @@ impl Checker {
                 break;
             }
             extended = true;
-            // A fork can extend the checked dependency graph beyond the
-            // checkpoint. Its old fixed point no longer covers these bodies.
-            self.finalization_memo = super::dependency_analysis::FinalizationMemo::default();
             for (module, items) in requests {
-                self.check_dependency_module_bodies(
-                    &module,
-                    &graph.modules[&module],
-                    &indices,
-                    Some(&items),
-                );
+                if let Some(unit) = self
+                    .library_unit
+                    .clone()
+                    .filter(|_| self.checked_library.contains(&module))
+                {
+                    unit.add_bodies(self, &graph.modules[&module], &items);
+                } else {
+                    self.check_dependency_module_bodies(
+                        &module,
+                        &graph.modules[&module],
+                        &indices,
+                        Some(&items),
+                    );
+                }
                 for id in items.into_values().flatten() {
                     assert!(
                         self.effect_graph
@@ -240,5 +245,93 @@ impl Checker {
             self.current_module_idx = 0;
         }
         extended
+    }
+}
+
+use hew_parser::ast::{FnDecl, Param, Spanned, TraitBound, TypeExpr, TypeParam, WhereClause};
+pub(super) fn signature_has_infer(function: &FnDecl) -> bool {
+    callable_signature_has_infer(
+        &function.params,
+        function.return_type.as_ref(),
+        function.type_params.as_deref(),
+        function.where_clause.as_ref(),
+    )
+}
+
+fn callable_signature_has_infer(
+    params: &[Param],
+    result: Option<&Spanned<TypeExpr>>,
+    generics: Option<&[TypeParam]>,
+    where_clause: Option<&WhereClause>,
+) -> bool {
+    params
+        .iter()
+        .any(|parameter| type_has_infer(&parameter.ty.0))
+        || result.is_some_and(|ty| type_has_infer(&ty.0))
+        || type_parameters_have_infer(generics)
+        || where_clause_has_infer(where_clause)
+}
+
+fn type_parameters_have_infer(parameters: Option<&[TypeParam]>) -> bool {
+    parameters.is_some_and(|parameters| {
+        parameters
+            .iter()
+            .any(|parameter| parameter.bounds.iter().any(bound_has_infer))
+    })
+}
+
+fn where_clause_has_infer(clause: Option<&WhereClause>) -> bool {
+    clause.is_some_and(|clause| {
+        clause.predicates.iter().any(|predicate| {
+            type_has_infer(&predicate.ty.0) || predicate.bounds.iter().any(bound_has_infer)
+        })
+    })
+}
+fn bound_has_infer(bound: &TraitBound) -> bool {
+    bound
+        .type_args
+        .as_ref()
+        .is_some_and(|arguments| arguments.iter().any(|argument| type_has_infer(&argument.0)))
+        || bound
+            .assoc_type_bindings
+            .iter()
+            .any(|binding| type_has_infer(&binding.ty.0))
+}
+
+fn type_has_infer(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Infer => true,
+        TypeExpr::Named { type_args, .. } => type_args
+            .as_ref()
+            .is_some_and(|arguments| arguments.iter().any(|argument| type_has_infer(&argument.0))),
+        TypeExpr::QualifiedAssocPath(path) => path.type_exprs().any(|(ty, _)| type_has_infer(ty)),
+        TypeExpr::Fallible { success, error } => {
+            type_has_infer(&success.0) || type_has_infer(&error.0)
+        }
+        TypeExpr::Result { ok, err } => type_has_infer(&ok.0) || type_has_infer(&err.0),
+        TypeExpr::Option(inner) | TypeExpr::Slice(inner) | TypeExpr::Borrow(inner) => {
+            type_has_infer(&inner.0)
+        }
+        TypeExpr::Tuple(items) => items.iter().any(|item| type_has_infer(&item.0)),
+        TypeExpr::Array { element, .. } => type_has_infer(&element.0),
+        TypeExpr::Function {
+            params,
+            return_type,
+            ..
+        } => {
+            params
+                .iter()
+                .any(|parameter| type_has_infer(&parameter.ty.0))
+                || type_has_infer(&return_type.0)
+        }
+        TypeExpr::ActorFn {
+            params,
+            return_type,
+        } => {
+            params.iter().any(|parameter| type_has_infer(&parameter.0))
+                || type_has_infer(&return_type.0)
+        }
+        TypeExpr::Pointer { pointee, .. } => type_has_infer(&pointee.0),
+        TypeExpr::TraitObject(bounds) => bounds.iter().any(bound_has_infer),
     }
 }

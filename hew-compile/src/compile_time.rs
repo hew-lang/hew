@@ -145,6 +145,7 @@ impl InputProvider for Inputs {
     }
 
     fn inputs(&self) -> Vec<hew_types::compile_time::CompilationInput> {
+        let mut manifests = std::collections::HashMap::new();
         self.documents
             .inputs()
             .into_iter()
@@ -152,7 +153,11 @@ impl InputProvider for Inputs {
                 let directory = input.path.parent().unwrap_or(Path::new("."));
                 let root = directory
                     .ancestors()
-                    .find(|dir| self.documents.is_file(&dir.join("hew.toml")))
+                    .find(|dir| {
+                        *manifests
+                            .entry(dir.to_path_buf())
+                            .or_insert_with(|| self.documents.is_file(&dir.join("hew.toml")))
+                    })
                     .unwrap_or(directory);
                 input.display_path = input
                     .path
@@ -168,9 +173,10 @@ impl InputProvider for Inputs {
         self.documents.read_bytes(path)
     }
     fn std_parse(&self, path: &Path) -> Option<&hew_types::stdlib_loader::StdParse> {
-        let file = self
-            .documents
-            .std_file(&self.documents.input_identity(path))?;
+        let file = self.documents.std_file(path).or_else(|| {
+            self.documents
+                .std_file(&self.documents.input_identity(path))
+        })?;
         self.documents.read_text(path).ok()?;
         Some(file.parse())
     }

@@ -1,11 +1,11 @@
-//! The caller chooses the lifetime of a standard library. Only source facts
-//! belong here. In particular, file admission and diagnostic order belong to
+//! The caller chooses the lifetime of a standard library. Source declarations
+//! belong here. File admission and diagnostic order belong to
 //! each traversal, even on a cache hit.
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use hew_types::stdlib_loader::StdParse;
 
@@ -42,7 +42,8 @@ impl Hash for Embedded {
     }
 }
 
-/// What decides the checked std: its exact sources, pointer width and mode.
+/// Identifies the source namespace, editor buffers, pointer width and mode.
+/// Disk contents belong to the individual module revisions within this key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StdKey {
     selection: Selection,
@@ -76,6 +77,7 @@ impl Hash for Sources {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Text {
+    Disk,
     Source(Arc<str>),
     Link(PathBuf),
     Bytes(Arc<[u8]>),
@@ -101,13 +103,7 @@ impl Sources {
                     self.0.insert(path, Text::Link(target));
                 }
             } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "hew") {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    let text = match String::from_utf8(bytes) {
-                        Ok(text) => Text::Source(text.into()),
-                        Err(error) => Text::Bytes(error.into_bytes().into()),
-                    };
-                    self.0.insert(path, text);
-                }
+                self.0.insert(path, Text::Disk);
             }
         }
     }
@@ -183,8 +179,8 @@ impl FrontendOptions {
         }
     }
 
-    /// Take an immutable snapshot of the selected standard library. A new
-    /// request observes disk changes even when timestamps and sizes coincide.
+    /// Reserve identities from the directory inventory. File contents are
+    /// admitted on demand, once per reached file in each request.
     #[must_use]
     pub fn std_key(&self) -> StdKey {
         self.selection().snapshot()
@@ -192,27 +188,34 @@ impl FrontendOptions {
 
     /// Start from a std that the caller keeps. A value for any other key
     /// is a cache miss, including after an edit or a change of target.
-    /// This pins the selected disk snapshot. Call again to see disk edits.
-    /// A [`crate::SourceAnalysisBatch`] refreshes that snapshot for each root.
+    /// Each request checks the bytes of reached files, even for a retained key.
     pub fn use_std(&mut self, get: impl FnOnce(&StdKey) -> Arc<CheckedStd>) {
         let key = self.std_key();
         let value = get(&key);
         self.documents.retained_std = (value.key() == &key).then_some(value);
     }
 
-    pub(crate) fn selected_std(&self) -> Arc<CheckedStd> {
-        let selection = self.selection();
+    pub(crate) fn selected_std(&self, key: &StdKey, retain: bool) -> Arc<CheckedStd> {
         self.documents
             .retained_std
             .as_ref()
-            .filter(|std| std.key.selection == selection)
+            .filter(|std| std.key() == key)
             .cloned()
-            .unwrap_or_else(|| Arc::new(CheckedStd::build(&selection.snapshot())))
+            .unwrap_or_else(|| {
+                let mut standard = CheckedStd::build(key);
+                if !retain {
+                    standard.library = Arc::new(hew_types::check::Library::single_use());
+                }
+                Arc::new(standard)
+            })
     }
 
-    pub(crate) fn admit(&mut self) {
-        let standard = self.selected_std();
+    pub(crate) fn admit(&mut self, retain: bool) {
+        let standard = self.selected_std(&self.std_key(), retain);
         self.documents = self.documents.for_frontend();
+        self.documents.std_reads = (0..standard.key.disk.0.len())
+            .map(|_| OnceLock::new())
+            .collect();
         self.documents.standard = Some(standard);
     }
 }
@@ -236,15 +239,31 @@ impl Selection {
     }
 }
 
-/// The standard library, analysed once. Immutable and shared across threads.
+/// One current revision per path. A request pins the files it admits, so a
+/// later edit cannot change a graph already being checked on another thread.
+#[derive(Debug)]
+enum FileSlot {
+    Fixed(Box<StdFile>),
+    Disk {
+        index: usize,
+        latest: Mutex<Option<Arc<StdFile>>>,
+    },
+}
+
+#[derive(Debug)]
+struct Prelude {
+    sources: Vec<Arc<str>>,
+    declarations: Arc<hew_types::check::PreludeDeclarations>,
+}
+
+/// The standard library, shared across threads. Each published revision is immutable.
 #[derive(Debug)]
 pub struct CheckedStd {
     key: StdKey,
     pub(crate) prelude: Arc<hew_types::check::EmbeddedPrelude>,
-    files: BTreeMap<PathBuf, StdFile>,
-    // A single writer for cold import walks. Locking each edge separately
-    // would deadlock on opposite traversals of an erroneous cycle.
-    pub(crate) resolving: std::sync::Mutex<()>,
+    files: BTreeMap<PathBuf, FileSlot>,
+    declarations: Mutex<Option<Prelude>>,
+    library: Arc<hew_types::check::Library>,
 }
 
 const _: fn() = || {
@@ -260,7 +279,8 @@ impl CheckedStd {
         Self {
             key: key.clone(),
             prelude: Arc::default(),
-            resolving: std::sync::Mutex::new(()),
+            declarations: Mutex::default(),
+            library: Arc::default(),
             files: key
                 .selection
                 .embedded
@@ -273,36 +293,92 @@ impl CheckedStd {
                     let SourceContent::Text(source) = content else {
                         return None;
                     };
-                    Some((
-                        path.clone(),
-                        StdFile {
-                            source: Arc::clone(source),
-                            ..StdFile::default()
-                        },
-                    ))
+                    Some((path.clone(), FileSlot::fixed(Arc::clone(source))))
                 })
                 .chain(
                     key.disk
                         .0
                         .iter()
                         .chain(&key.selection.sources.0)
-                        .filter_map(|(path, text)| {
-                            let source = match text {
-                                Text::Source(text) => Arc::clone(text),
-                                Text::Link(_) | Text::Prepared(_) => return None,
-                                Text::Bytes(bytes) => Arc::from(std::str::from_utf8(bytes).ok()?),
-                            };
-                            Some((
-                                path.clone(),
-                                StdFile {
-                                    source,
-                                    ..StdFile::default()
+                        .enumerate()
+                        .filter_map(|(index, (path, text))| {
+                            let slot = match text {
+                                Text::Disk => FileSlot::Disk {
+                                    index,
+                                    latest: Mutex::default(),
                                 },
-                            ))
+                                Text::Source(text) => FileSlot::fixed(Arc::clone(text)),
+                                Text::Link(_) | Text::Prepared(_) => return None,
+                                Text::Bytes(bytes) => {
+                                    FileSlot::fixed(Arc::from(std::str::from_utf8(bytes).ok()?))
+                                }
+                            };
+                            Some((path.clone(), slot))
                         }),
                 )
                 .collect(),
         }
+    }
+
+    /// The frontend can also check a supplied graph or a std source directly.
+    /// Only the resolver's actual implicit imports project this prefix. Never
+    /// treat the spelling of a module as authority over a user declaration.
+    pub(crate) fn implicit_declarations(
+        &self,
+        documents: &SourceSet,
+        graph: &hew_parser::module::ModuleGraph,
+    ) -> Option<Arc<hew_types::check::PreludeDeclarations>> {
+        use hew_parser::module::ModulePath;
+        use hew_types::stdlib_authority::IMPLICIT_PRELUDE_STD_SOURCES;
+        let sources = IMPLICIT_PRELUDE_STD_SOURCES.map(|(leaf, _)| {
+            let relative = PathBuf::from("std").join(format!("{leaf}.hew"));
+            let (path, _) = self
+                .key
+                .selection
+                .roots
+                .iter()
+                .find_map(|root| self.files.get_key_value(&root.join(&relative)))?;
+            let module = graph.modules.get(&ModulePath::new(["std", leaf]))?;
+            if module.source_paths.first()? != path {
+                return None;
+            }
+            Some((leaf, path, documents.std_file(path)?))
+        });
+        if sources.iter().any(Option::is_none) {
+            return None;
+        }
+        let mut current = self
+            .declarations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let revisions = sources
+            .iter()
+            .flatten()
+            .map(|(_, _, file)| Arc::clone(&file.source))
+            .collect::<Vec<_>>();
+        if let Some(prelude) = &*current {
+            if prelude
+                .sources
+                .iter()
+                .zip(&revisions)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+            {
+                return Some(Arc::clone(&prelude.declarations));
+            }
+        }
+        let declarations = Arc::new(hew_types::check::PreludeDeclarations::new(
+            self.key.selection.filesystem,
+            self.files.keys().cloned().collect(),
+            sources
+                .into_iter()
+                .flatten()
+                .map(|(leaf, path, file)| (leaf, path, file.authored_items())),
+        ));
+        *current = Some(Prelude {
+            sources: revisions,
+            declarations: Arc::clone(&declarations),
+        });
+        Some(declarations)
     }
 
     #[must_use]
@@ -316,7 +392,11 @@ pub(crate) struct StdFile {
     pub source: Arc<str>,
     pub fingerprint: OnceLock<String>,
     pub parsed: OnceLock<StdParse>,
-    pub resolved: OnceLock<StdImport>,
+    declarations: OnceLock<Arc<hew_types::check::ModuleDeclarations>>,
+    // Lock only the first file in a cold walk. Nested edges may form
+    // cycles and must never wait on a second writer.
+    pub resolving: Mutex<()>,
+    pub resolved: Mutex<Option<Arc<StdImport>>>,
     macro_syntax: OnceLock<bool>,
     pub scans: Arc<hew_types::check::SourceScans>,
     pub physical: OnceLock<hew_mir::physical::PhysicalSourceFile>,
@@ -325,6 +405,25 @@ pub(crate) struct StdFile {
 }
 
 impl StdFile {
+    // An attribute can replace the entire declaration, including its span.
+    // Its expansion belongs to the program's syntax contexts.
+    fn authored_items(
+        &self,
+    ) -> impl Iterator<Item = (usize, &hew_parser::ast::Spanned<hew_parser::ast::Item>)> {
+        let expands = self.needs_expansion();
+        self.parse()
+            .items
+            .iter()
+            .enumerate()
+            .filter(move |(_, (item, span))| {
+                !expands
+                    || (!hew_expand::item_contains_macro_syntax(item)
+                        && self.source.get(span.clone()).is_some_and(|text| {
+                            !hew_expand::source_contains_non_builtin_attribute(text)
+                        }))
+            })
+    }
+
     pub fn needs_expansion(&self) -> bool {
         *self.macro_syntax.get_or_init(|| {
             hew_expand::source_contains_non_builtin_attribute(&self.source)
@@ -342,16 +441,105 @@ impl StdFile {
     }
 }
 
-impl SourceSet {
-    pub(crate) fn std_file(&self, path: &Path) -> Option<&StdFile> {
-        self.standard.as_ref()?.files.get(path)
+impl FileSlot {
+    fn fixed(source: Arc<str>) -> Self {
+        Self::Fixed(Box::new(StdFile {
+            source,
+            ..StdFile::default()
+        }))
     }
 }
 
-/// Direct dependencies in admission order, including directory peers.
-/// Replaying this walk preserves diamond deduplication and warning order.
+impl SourceSet {
+    pub(crate) fn library_declarations(
+        &self,
+        checker: &mut hew_types::Checker,
+        graph: &hew_parser::module::ModuleGraph,
+    ) {
+        let Some(standard) = &self.standard else {
+            return;
+        };
+        let Some(prelude) = standard.implicit_declarations(self, graph) else {
+            return;
+        };
+        checker.set_prelude_declarations(prelude);
+        let mut sources = BTreeMap::new();
+        for module in graph.modules.values() {
+            if module.id == graph.root {
+                continue;
+            }
+            for path in &module.source_paths {
+                if let Some(file) = self.std_file(path) {
+                    sources.insert(path.clone(), Arc::clone(&file.source));
+                }
+            }
+            if let Some(path) = module.source_paths.first() {
+                if let Some(file) = self.std_file(path) {
+                    checker.add_library_file(path, file.authored_items(), &file.declarations);
+                }
+            }
+        }
+        if graph
+            .modules
+            .get(&graph.root)
+            .is_some_and(|module| !module.source_paths.is_empty())
+        {
+            checker.set_library(Arc::clone(&standard.library), sources);
+        }
+    }
+
+    pub(crate) fn std_file(&self, path: &Path) -> Option<&StdFile> {
+        match self.standard.as_ref()?.files.get(path)? {
+            FileSlot::Fixed(file) => Some(file),
+            FileSlot::Disk { index, latest } => self.std_reads[*index]
+                .get_or_init(|| {
+                    let source = std::fs::read_to_string(path).ok()?;
+                    let mut current = latest
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(file) = &*current {
+                        if file.source.as_ref() == source {
+                            return Some(Arc::clone(file));
+                        }
+                    }
+                    let file = Arc::new(StdFile {
+                        source: source.into(),
+                        ..StdFile::default()
+                    });
+                    *current = Some(Arc::clone(&file));
+                    Some(file)
+                })
+                .as_deref(),
+        }
+    }
+
+    pub(crate) fn std_import(&self, path: &Path) -> Option<Arc<StdImport>> {
+        let import = self
+            .std_file(path)?
+            .resolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        import.current(self).then_some(import)
+    }
+}
+
+/// A resolved item can contain the items of its imports. Reuse the complete
+/// walk only when every source, including directory peers, still matches.
 #[derive(Debug)]
 pub(crate) struct StdImport {
+    pub source: Arc<str>,
     pub module: ResolvedImport,
-    pub edges: Vec<PathBuf>,
+    pub edges: Vec<(PathBuf, Arc<StdImport>)>,
+}
+
+impl StdImport {
+    fn current(&self, documents: &SourceSet) -> bool {
+        self.edges.iter().all(|(path, edge)| {
+            documents
+                .std_file(path)
+                .is_some_and(|file| Arc::ptr_eq(&file.source, &edge.source))
+                && edge.current(documents)
+        })
+    }
 }

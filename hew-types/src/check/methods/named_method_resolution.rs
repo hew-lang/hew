@@ -116,8 +116,13 @@ impl Checker {
                     impl_arguments.as_deref(),
                 );
             }
-            crate::check::dispatch_table::MethodSelection::Ambiguous(_) => return None,
+            crate::check::dispatch_table::MethodSelection::Ambiguous(_)
+            | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => return None,
             crate::check::dispatch_table::MethodSelection::Missing => {}
+        }
+        // The signature fallback also sees the unscoped type definition.
+        if self.hidden_method_provider(&receiver, method).is_some() {
+            return None;
         }
         shared_lookup_named_method_sig(
             &self.defs,
@@ -338,8 +343,17 @@ impl Checker {
             return MethodSelection::Missing;
         };
         let name = Symbol::intern(method);
-        if let Some(declaration) = self.dispatch.inherent_method(head, instance.as_ref(), name) {
-            return MethodSelection::Unique(MethodOwner::Inherent, declaration, None);
+        if let Some(selection) = self.dispatch.select_inherent(
+            head,
+            instance.as_ref(),
+            name,
+            |id| self.missing_method_import(id).is_none(),
+            |id| {
+                self.current_declaration_module()
+                    .is_none_or(|file| self.declaration_is_visible_from(id, file))
+            },
+        ) {
+            return selection;
         }
         let mut owners: Vec<_> = self
             .dispatch
@@ -355,11 +369,16 @@ impl Checker {
         let mut bindings = HashMap::new();
         for owner in owners {
             match self.select_trait_method_by_name(receiver, owner, method) {
+                MethodSelection::Unique(_, declaration, _)
+                    if self.missing_method_import(declaration).is_some() => {}
                 MethodSelection::Unique(_, declaration, impl_arguments) => {
                     candidates.push((owner, declaration));
                     bindings.insert(owner, impl_arguments);
                 }
                 MethodSelection::Ambiguous(methods) => candidates.extend(methods),
+                MethodSelection::AmbiguousExtensions(_) => {
+                    unreachable!("qualified trait selection")
+                }
                 MethodSelection::Missing => {}
             }
         }
@@ -474,6 +493,40 @@ impl Checker {
         ))
     }
 
+    /// Name the importable providers in a stable order, regardless of import order.
+    pub(in crate::check) fn report_ambiguous_extensions(
+        &mut self,
+        method: &str,
+        declarations: &[crate::DefId],
+        span: &Span,
+    ) {
+        let mut names: Vec<_> = declarations
+            .iter()
+            .filter_map(|&id| {
+                let file = self.defs.impl_provider(id)?;
+                Some(format!(
+                    "`{}`",
+                    self.defs.module_path(self.scopes.namespace_of(file))
+                ))
+            })
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        self.report_error_with_suggestions(
+            TypeErrorKind::AmbiguousTraitMethod,
+            span,
+            format!(
+                "ambiguous method `{method}` supplied by {}",
+                names.join(" and ")
+            ),
+            vec![
+                "import only the provider you want here, or call each method from a separate \
+                  module that imports its provider"
+                    .into(),
+            ],
+        );
+    }
+
     /// Report a dot call two traits' methods answer with no inherent method
     /// to prefer (R1).
     pub(in crate::check) fn report_ambiguous_method(
@@ -549,6 +602,11 @@ impl Checker {
                     impl_arguments.as_deref(),
                 )?;
                 (sig, Some(declaration), impl_arguments)
+            }
+            crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(ids) => {
+                self.synthesize_call_arguments(args);
+                self.report_ambiguous_extensions(method, &ids, span);
+                return Some(Ty::Error);
             }
             crate::check::dispatch_table::MethodSelection::Ambiguous(traits) => {
                 for arg in args {
@@ -915,6 +973,9 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
+        if self.report_hidden_method(receiver_ty, method_name, span) {
+            return Ty::Error;
+        }
         let suggestions = self.similar_methods(receiver_ty, method_name);
         if let Some((refusal, help)) = self.conditional_method_refusal(receiver_ty, method_name) {
             self.report_error_with_suggestions(
@@ -1078,6 +1139,7 @@ impl Checker {
         } else {
             collect_method_sigs_for_receiver(&self.defs, &self.type_defs, self.sigs(), receiver_ty)
                 .into_iter()
+                .filter(|(_, sig)| self.method_in_scope(sig))
                 .map(|(name, _)| name)
                 .collect()
         };

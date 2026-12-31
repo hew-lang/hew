@@ -921,15 +921,15 @@ mod tests {
         );
         TypeCheckOutput {
             expr_types,
-            resolved_expr_types: HashMap::new(),
-            resolved_binding_types: HashMap::new(),
+            resolved_expr_types: hew_types::LayeredMap::new(),
+            resolved_binding_types: hew_types::LayeredMap::new(),
             is_type_patterns: HashMap::new(),
             assign_target_kinds: HashMap::new(),
             assign_target_shapes: HashMap::new(),
             errors: vec![],
             warnings: vec![],
-            type_defs: HashMap::new(),
-            fn_sigs: HashMap::new(),
+            type_defs: hew_types::LayeredMap::new(),
+            fn_sigs: hew_types::LayeredMap::new(),
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: std::collections::HashSet::new(),
             resource_close: HashMap::new(),
@@ -1355,8 +1355,9 @@ fn main() -> i64 {
             other => panic!("expected impl item, got {other:?}"),
         };
         let mut selected = 0;
-        for (id, signature) in &mut output.fn_sigs {
-            let Some(site) = output.defs.site(*id) else {
+        for id in output.fn_sigs.keys().copied().collect::<Vec<_>>() {
+            let signature = output.fn_sigs.get_mut(&id).unwrap();
+            let Some(site) = output.defs.site(id) else {
                 continue;
             };
             if site.span() == method(1).fn_span {

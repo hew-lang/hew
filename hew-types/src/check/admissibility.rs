@@ -673,15 +673,15 @@ impl Checker {
     pub(super) fn validate_checker_output_contract(
         &mut self,
         expr_types: &mut HashMap<SpanKey, Ty>,
-        type_defs: &mut HashMap<crate::NominalId, TypeDef>,
-        fn_sigs: &mut HashMap<crate::DefId, FnSig>,
+        type_defs: &mut crate::LayeredMap<crate::NominalId, TypeDef>,
+        fn_sigs: &mut crate::LayeredMap<crate::DefId, FnSig>,
         call_type_args: &mut HashMap<SpanKey, Vec<Ty>>,
         record_init_type_args: &mut HashMap<SpanKey, Vec<Ty>>,
     ) {
         let covered_inference_vars = self.collect_output_contract_tracked_inference_vars();
         self.validate_expr_output_contract(expr_types, &covered_inference_vars);
 
-        type_defs.retain(|_, type_def| {
+        type_defs.local_mut().retain(|_, type_def| {
             if type_def_shape_has_inference_var(type_def)
                 || type_def_shape_contains_error_type(type_def)
             {
@@ -695,7 +695,7 @@ impl Checker {
         });
         self.validate_handle_types_no_field_overlap(type_defs);
 
-        fn_sigs.retain(|id, sig| {
+        fn_sigs.local_mut().retain(|id, sig| {
             // Compiler callables may use inference variables in their catalogue
             // signatures. The source handoff contract applies to checked bodies.
             self.defs.is_builtin_callable(*id)
@@ -727,7 +727,7 @@ impl Checker {
     /// catch.
     pub(super) fn validate_handle_types_no_field_overlap(
         &mut self,
-        type_defs: &mut HashMap<crate::NominalId, TypeDef>,
+        type_defs: &mut crate::LayeredMap<crate::NominalId, TypeDef>,
     ) {
         let conflicts: Vec<(crate::NominalId, String)> = type_defs
             .iter()
@@ -752,7 +752,7 @@ impl Checker {
                      fields; report this conflicting registration to the compiler maintainers"
                 ),
             );
-            type_defs.remove(id);
+            type_defs.local_mut().remove(id);
         }
     }
 
@@ -968,8 +968,8 @@ impl Checker {
     /// identity. Nominals and binders must still have their checked facts.
     pub(super) fn validate_method_call_receiver_kinds_output_contract(
         &mut self,
-        type_defs: &HashMap<crate::NominalId, TypeDef>,
-        fn_sigs: &HashMap<crate::DefId, FnSig>,
+        type_defs: &crate::LayeredMap<crate::NominalId, TypeDef>,
+        fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     ) {
         let types = TypeDefView::new(&self.defs, type_defs, &self.registry.associated_types);
         // Collect known trait names before the mutable borrow on
@@ -1113,6 +1113,7 @@ impl Checker {
         let settled = self.impls_registered && self.active_trait_proofs.is_empty();
         let proven = || {
             self.proven_capabilities
+                .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
@@ -2454,7 +2455,7 @@ mod tests {
     fn validate_checker_output_contract_prunes_fn_sigs_with_error_type() {
         let mut checker = Checker::new(ModuleRegistry::new(vec![]));
 
-        let mut fn_sigs = HashMap::from([
+        let mut fn_sigs = crate::LayeredMap::from([
             (
                 crate::DefId::for_test("good_fn"),
                 FnSig {
@@ -2482,7 +2483,7 @@ mod tests {
         ]);
 
         let mut expr_types = HashMap::new();
-        let mut type_defs = HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         let mut call_type_args = HashMap::new();
         let mut record_init_type_args = HashMap::new();
         checker.validate_checker_output_contract(
@@ -2515,7 +2516,7 @@ mod tests {
         let leaked_param_var = TypeVar::fresh();
         let leaked_return_var = TypeVar::fresh();
 
-        let mut fn_sigs = HashMap::from([
+        let mut fn_sigs = crate::LayeredMap::from([
             (
                 crate::DefId::for_test("good_fn"),
                 FnSig {
@@ -2567,7 +2568,7 @@ mod tests {
         ]);
 
         let mut expr_types = HashMap::new();
-        let mut type_defs = HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         let mut call_type_args = HashMap::new();
         let mut record_init_type_args = HashMap::new();
         checker.validate_checker_output_contract(
@@ -2607,7 +2608,7 @@ mod tests {
         let leaked_field_var = TypeVar::fresh();
         let leaked_variant_var = TypeVar::fresh();
 
-        let mut type_defs = HashMap::from([
+        let mut type_defs = crate::LayeredMap::from([
             (
                 checker_nominal(&mut checker, "Good"),
                 TypeDef {
@@ -2700,7 +2701,7 @@ mod tests {
         ]);
 
         let mut expr_types = HashMap::new();
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = crate::LayeredMap::new();
         let mut call_type_args = HashMap::new();
         let mut record_init_type_args = HashMap::new();
         checker.validate_checker_output_contract(
@@ -2794,7 +2795,7 @@ mod tests {
             },
         );
 
-        let mut type_defs = HashMap::from([(
+        let mut type_defs = crate::LayeredMap::from([(
             widget,
             TypeDef {
                 kind: TypeDefKind::Struct,
@@ -2815,7 +2816,7 @@ mod tests {
         // (span-based pruner) does not wipe entries before validate_method_call_receiver_kinds_output_contract runs.
         let mut expr_types =
             HashMap::from([(known_key.clone(), Ty::I64), (unknown_key.clone(), Ty::I64)]);
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = crate::LayeredMap::new();
         let mut call_type_args = HashMap::new();
         let mut record_init_type_args = HashMap::new();
         checker.validate_checker_output_contract(
@@ -2856,11 +2857,11 @@ mod tests {
             },
         );
 
-        let mut type_defs = HashMap::new(); // empty — json.Value is not a user type
-                                            // Populate expr_types for the span so that validate_method_call_output_contract
-                                            // (span-based pruner) does not wipe the entry before the name-based validator runs.
+        let mut type_defs = crate::LayeredMap::new(); // empty — json.Value is not a user type
+                                                      // Populate expr_types for the span so that validate_method_call_output_contract
+                                                      // (span-based pruner) does not wipe the entry before the name-based validator runs.
         let mut expr_types = HashMap::from([(handle_key.clone(), Ty::I64)]);
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = crate::LayeredMap::new();
         let mut call_type_args = HashMap::new();
         let mut record_init_type_args = HashMap::new();
         checker.validate_checker_output_contract(
@@ -2920,14 +2921,14 @@ mod tests {
             },
         );
 
-        let mut type_defs = HashMap::new();
+        let mut type_defs = crate::LayeredMap::new();
         // Populate expr_types for both trait spans so the span-based pruner does not
         // wipe entries before validate_method_call_receiver_kinds_output_contract runs.
         let mut expr_types = HashMap::from([
             (known_trait_key.clone(), Ty::I64),
             (unknown_trait_key.clone(), Ty::I64),
         ]);
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = crate::LayeredMap::new();
         let mut call_type_args = HashMap::new();
         let mut record_init_type_args = HashMap::new();
         checker.validate_checker_output_contract(
@@ -2974,7 +2975,7 @@ mod tests {
         // Populate the resolved fn_sigs map (mimicking the production path where
         // mod.rs drains self.fn_sigs via std::mem::take into resolved_fn_sigs before
         // calling validate_checker_output_contract).
-        let mut fn_sigs = HashMap::from([(
+        let mut fn_sigs = crate::LayeredMap::from([(
             crate::DefId::for_test("display"),
             FnSig {
                 io_timeout: false,
@@ -3000,9 +3001,9 @@ mod tests {
                 variadic: false,
             },
         )]);
-        let mut type_defs = HashMap::new(); // "T" is not a user-defined type
-                                            // Populate expr_types for the span so the span-based pruner does not wipe
-                                            // the entry before validate_method_call_receiver_kinds_output_contract runs.
+        let mut type_defs = crate::LayeredMap::new(); // "T" is not a user-defined type
+                                                      // Populate expr_types for the span so the span-based pruner does not wipe
+                                                      // the entry before validate_method_call_receiver_kinds_output_contract runs.
         let mut expr_types = HashMap::from([(param_key.clone(), Ty::I64)]);
         let mut call_type_args = HashMap::new();
         let mut record_init_type_args = HashMap::new();
@@ -3148,7 +3149,7 @@ mod tests {
 
         // "fake.Handle" is the qualified key in type_defs — exactly as
         // register_qualified_type_alias would produce — and has non-empty fields.
-        let mut type_defs = HashMap::from([(
+        let mut type_defs = crate::LayeredMap::from([(
             checker_nominal(&mut checker, "fake.Handle"),
             TypeDef {
                 kind: TypeDefKind::Struct,
@@ -3201,7 +3202,7 @@ mod tests {
         module_registry.insert_handle_type_for_test("tls.TlsStream".to_string());
         let mut checker = Checker::new(module_registry);
 
-        let mut type_defs = HashMap::from([
+        let mut type_defs = crate::LayeredMap::from([
             // User type whose unqualified name matches the handle short name — must survive.
             (
                 checker_nominal(&mut checker, "TlsStream"),
@@ -3261,7 +3262,7 @@ mod tests {
         // what the checker's registration pipeline would produce:
         // - "Handle" from register_type_decl
         // - "fake.Handle" from register_qualified_type_alias with fields
-        let mut type_defs = HashMap::from([
+        let mut type_defs = crate::LayeredMap::from([
             (
                 checker_nominal(&mut checker, "Handle"),
                 TypeDef {
@@ -3297,7 +3298,7 @@ mod tests {
         ]);
 
         let mut expr_types = HashMap::new();
-        let mut fn_sigs = HashMap::new();
+        let mut fn_sigs = crate::LayeredMap::new();
         let mut call_type_args = HashMap::new();
 
         let mut record_init_type_args = HashMap::new();
@@ -3457,7 +3458,7 @@ mod tests {
     #[test]
     fn primitive_copy_layout_bool_is_1_1() {
         assert_eq!(
-            primitive_copy_layout(&Ty::Bool, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::Bool, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((1, 1))
         );
     }
@@ -3465,11 +3466,11 @@ mod tests {
     #[test]
     fn primitive_copy_layout_i8_u8_is_1_1() {
         assert_eq!(
-            primitive_copy_layout(&Ty::I8, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::I8, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((1, 1))
         );
         assert_eq!(
-            primitive_copy_layout(&Ty::U8, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::U8, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((1, 1))
         );
     }
@@ -3477,11 +3478,11 @@ mod tests {
     #[test]
     fn primitive_copy_layout_i16_u16_is_2_2() {
         assert_eq!(
-            primitive_copy_layout(&Ty::I16, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::I16, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((2, 2))
         );
         assert_eq!(
-            primitive_copy_layout(&Ty::U16, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::U16, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((2, 2))
         );
     }
@@ -3489,15 +3490,15 @@ mod tests {
     #[test]
     fn primitive_copy_layout_i32_u32_char_is_4_4() {
         assert_eq!(
-            primitive_copy_layout(&Ty::I32, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::I32, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((4, 4))
         );
         assert_eq!(
-            primitive_copy_layout(&Ty::U32, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::U32, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((4, 4))
         );
         assert_eq!(
-            primitive_copy_layout(&Ty::Char, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::Char, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((4, 4))
         );
     }
@@ -3505,15 +3506,18 @@ mod tests {
     #[test]
     fn primitive_copy_layout_i64_u64_duration_is_8_8() {
         assert_eq!(
-            primitive_copy_layout(&Ty::I64, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::I64, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((8, 8))
         );
         assert_eq!(
-            primitive_copy_layout(&Ty::U64, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(&Ty::U64, TypeDefView::for_test(&crate::LayeredMap::new())),
             Some((8, 8))
         );
         assert_eq!(
-            primitive_copy_layout(&Ty::Duration, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(
+                &Ty::Duration,
+                TypeDefView::for_test(&crate::LayeredMap::new())
+            ),
             Some((8, 8))
         );
     }
@@ -3522,7 +3526,7 @@ mod tests {
     fn identity_aggregate_layouts_are_fixed() {
         let node_id = Ty::builtin_named(BuiltinType::NodeId, vec![]);
         let location = Ty::builtin_named(BuiltinType::Location, vec![]);
-        let type_defs = HashMap::new();
+        let type_defs = crate::LayeredMap::new();
 
         assert_eq!(
             primitive_copy_layout(&node_id, TypeDefView::for_test(&type_defs)),
@@ -3540,14 +3544,17 @@ mod tests {
         // Its payload requires a clone rather than a bit copy.
         // blob — `primitive_copy_layout` stays the Copy authority.
         assert_eq!(
-            primitive_copy_layout(&Ty::String, TypeDefView::for_test(&HashMap::new())),
+            primitive_copy_layout(
+                &Ty::String,
+                TypeDefView::for_test(&crate::LayeredMap::new())
+            ),
             None
         );
     }
 
     #[test]
     fn primitive_copy_layout_substitutes_generic_record_args() {
-        let type_defs = HashMap::from([
+        let type_defs = crate::LayeredMap::from([
             (
                 crate::NominalId::for_test("Wrap"),
                 make_generic_record(

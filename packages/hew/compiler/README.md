@@ -34,7 +34,7 @@ hew live --pkg-path packages packages/hew/compiler/examples/live_page.hew
 ## In a page
 
 Serve the files that `compiler.web_file(name)` returns from one folder:
-`index.js`, `wasi.js`, `worker.js` and `hew_runtime.wasm`. They are
+`index.js`, `wasi.js`, `stack.js`, `worker.js` and `hew_runtime.wasm`. They are
 `@hew-lang/wasm-host` and the runtime, from the build of the compiler in your
 program. The runtime is 5 MB, or 1.2 MB with Brotli, and a page downloads it
 once. A compiled program is a few kilobytes.

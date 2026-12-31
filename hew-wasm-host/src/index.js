@@ -3,6 +3,7 @@
 // release's shared runtime module (`hew_runtime.wasm`, runtime plus std).
 
 import { createNet, noNet, supportsHttp } from "./net.js";
+import { stackCheck } from "./stack.js";
 import { BudgetExceeded, createWasi, Exit } from "./wasi.js";
 
 export { BudgetExceeded, createWasi, Exit, supportsHttp };
@@ -121,7 +122,10 @@ async function link(runtime, program, runGuest) {
       if (!Object.hasOwn(ex, name) || typeof ex[name] !== "function") {
         throw new RuntimeMismatch(`the runtime does not provide ${name}`);
       }
-      env[name] = ex[name];
+      env[name] =
+        name === "hew_stack_check"
+          ? stackCheck(ex, program, isStackOverflow)
+          : ex[name];
     } else if (Object.hasOwn(got, module) && kind === "global") {
       got[module][name] = new WebAssembly.Global(
         { value: "i32", mutable: true },

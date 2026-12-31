@@ -317,14 +317,8 @@ fn lower_physical_with_inventory(
             continue;
         };
         for block in &function.blocks {
-            if let Some(site) = attribution
-                .sites
-                .get(&(block.id, index_key(block.ops.len())))
-            {
-                fault_sites.insert(hew_sir::SemSourceSite {
-                    file: attribution.file,
-                    offset: site.offset,
-                });
+            if let Some(site) = attribution.terminator_fault_site(block) {
+                fault_sites.insert(site);
             }
         }
         if let Some(offset) = attribution

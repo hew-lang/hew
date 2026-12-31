@@ -514,9 +514,18 @@ def compare(result: Result) -> None:
         if outcome.key()[:fixed] != reference.key()[:fixed]:
             result.mismatch = f"{outcome.engine} differs from {reference.engine}"
             return
+    entries = acceptance_programs.OVERFLOW_REPORTS.get(result.name)
+    if entries:
+        for outcome in result.outcomes:
+            if outcome.stderr not in entries:
+                result.mismatch = f"{outcome.engine} did not report a recursive entry"
+                return
     sites = [m[2:] for m in _FAILURE_RE.findall(reference.stderr)]
     for outcome in result.outcomes[1:]:
-        if [m[2:] for m in _FAILURE_RE.findall(outcome.stderr)] != sites:
+        if (
+            not entries
+            and [m[2:] for m in _FAILURE_RE.findall(outcome.stderr)] != sites
+        ):
             result.mismatch = f"{outcome.engine} differs from {reference.engine} on failure position"
             return
     expected = result.expected
@@ -633,7 +642,10 @@ def evaluate(case, compiler, wasmtime, engines, hosts, work, timeout, cap):
         compare(result)
         pair = {o.engine: o for o in result.outcomes}
         if not result.mismatch and "side" in pair and "browser" in pair:
-            if pair["side"].stderr != pair["browser"].stderr:
+            if (
+                result.name not in acceptance_programs.OVERFLOW_REPORTS
+                and pair["side"].stderr != pair["browser"].stderr
+            ):
                 result.mismatch = "browser differs from side on stderr"
         for outcome in result.outcomes:
             if result.mismatch:

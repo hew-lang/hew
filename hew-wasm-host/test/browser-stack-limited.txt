@@ -1,20 +1,9 @@
-# Cases that can exhaust a browser worker’s native stack before Hew’s
-# linear-stack check fires. Accept either normal execution or the host’s
-# StackOverflow (215) report with exit 1. An engine trap is a failure.
-# The Node runner and Wasmtime have room to run the guest’s own cleanup.
+# Finite calls that may exceed a worker's stack before reaching their
+# base case. Only a located guest fault qualifies. A host stop fails.
 clone-authored-deep-recover
 clone-authored-deep-terminate
 dyn-clone-chain-long
-dyn-clone-deep-stack
-dyn-detach-deep-stack
-linear-abandon-recursion-actor
-linear-abandon-recursion-root
 map-lookups-recursion-depth
-resource-close-recursion-actor
-resource-close-recursion-root
 stack-depth-floor
-stack-overflow-callback
-stack-overflow-monitor
 stack-overflow-supervised-restart
-stack-overflow-unsupervised-root
 stackful-deep-park

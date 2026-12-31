@@ -101,6 +101,7 @@ pub unsafe extern "C" fn hew_compiler_web_file(name: *const HewString) -> Bytes 
         "hew_runtime.wasm" => RUNTIME,
         "index.js" => include_bytes!(concat!(env!("OUT_DIR"), "/index.js")),
         "wasi.js" => include_bytes!(concat!(env!("OUT_DIR"), "/wasi.js")),
+        "stack.js" => include_bytes!(concat!(env!("OUT_DIR"), "/stack.js")),
         "worker.js" => include_bytes!(concat!(env!("OUT_DIR"), "/worker.js")),
         _ => &[],
     };

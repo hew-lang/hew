@@ -114,13 +114,31 @@ What a program sees:
   runs queued on that worker. `maxOutputBytes` limits
   stdout plus stderr.
 
-A worker can exhaust its native stack before Hew's own stack check fires.
-In that case the host writes `hew: failure: StackOverflow (215)` to stderr
-and returns `{ status: "exited", exitCode: 1, error: "StackOverflow (215)", … }`.
-The `error` field distinguishes this from a program that exits with code 1.
-The engine has already unwound the guest, so the host cannot run deferred
-cleanup or restart a supervised actor. The diagnostic counts toward
-`maxOutputBytes`. See `test/browser-stack-limited.txt` for affected cases.
+## Stack exhaustion
+
+Serve `stack.js` with the other files in `src/`. Both compilers write a
+`hew.stack` section in new side modules. A host that understands it wraps
+the existing `hew_stack_check` import. Old modules and other hosts keep
+the linear stack check.
+
+The first check sets a mark below the top of the linear stack. Above the
+mark, calls stay in WebAssembly. Below it the host periodically makes a
+short chain of calls to check for room on the engine stack. A wider
+function in the module brings the mark closer to the top and shortens the
+interval. The mark stays in place across returns and suspensions. The
+counter measures calls until the next probe, so it needs no adjustment
+when an actor parks or a function returns.
+
+If the probe runs out of space, the guest fails at function entry. Cleanup
+can use part of the reserve. Each call during that unwind checks for room
+to return a fault. A successful full probe restores the ordinary interval.
+The runtime's linear stack limit still applies.
+
+An engine can still exhaust its stack outside a check. In that case the
+guest has already unwound. The host writes `hew: failure: StackOverflow (215)`
+to stderr within `maxOutputBytes` and exits 1 with an extra
+`error: "StackOverflow (215)"` field. Only this fallback loses guest cleanup.
+See the [browser comparison](https://github.com/hew-lang/hew/blob/main/docs/browser-compiler-parity.md).
 
 ## Testing
 

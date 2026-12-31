@@ -206,9 +206,9 @@ for (const [index, r] of results.entries()) {
   const matched = !r.error && exit === want.exit && r.stdout === want.stdout;
   if (stackLimited.has(r.id.split(' ')[0])) {
     if (matched) limitedButPassed.push(r.id);
-    else if (exit !== 1 || r.error !== 'StackOverflow (215)' || !r.stderr.endsWith('hew: failure: StackOverflow (215)\n')) {
+    else if (exit !== 1 || r.error || !/^hew: failure: StackOverflow \(215\) at .+:\d+:\d+$/m.test(r.stderr)) {
       failed++;
-      console.log(`${r.id}: expected a StackOverflow report and exit 1, got ${exit} (${r.error ?? ''})`);
+      console.log(`${r.id}: expected a located guest StackOverflow and exit 1, got ${exit} (${r.error ?? ''})`);
     }
     continue;
   }

@@ -1176,6 +1176,7 @@ fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runt
 
 # Replay compiled behaviour with the same public web package used by the editor.
 .PHONY: browser-parity browser-parity-run
+BROWSER_PARITY_PROOF ?= full
 browser-parity: hew-native wasm-runtime-debug browser-compiler ## Test: compare generated and existing Hew programs across engines
 	cargo build -p hew-parity-gen --bin parity_gen
 	npm --prefix hew-wasm-host ci --ignore-scripts
@@ -1184,9 +1185,11 @@ browser-parity: hew-native wasm-runtime-debug browser-compiler ## Test: compare 
 BROWSER_PARITY_ARGS ?=
 browser-parity-run:
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 5400 $(PYTHON) scripts/fuzz/run-parity.py \
-		--hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" --proof full \
-		--json "$(CARGO_TARGET_ROOT)/browser-parity.json" --chromium "$(CARGO_TARGET_ROOT)/browser-parity-cases.json" $(BROWSER_PARITY_ARGS)
+		--hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" --proof $(BROWSER_PARITY_PROOF) \
+		--json "$(CARGO_TARGET_ROOT)/browser-parity.json" $(if $(filter full,$(BROWSER_PARITY_PROOF)),--chromium "$(CARGO_TARGET_ROOT)/browser-parity-cases.json") $(BROWSER_PARITY_ARGS)
+ifeq ($(BROWSER_PARITY_PROOF),full)
 	CARGO_TARGET_DIR="$(CARGO_TARGET_ROOT)" timeout -k 10 2700 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-parity-cases.json"
+endif
 
 # Bounded libFuzzer smoke: nightly-only (see .github/workflows/nightly-sanitizers.yml).
 # A per-PR fuzz run is nondeterministic (a corpus mutation can trip one run

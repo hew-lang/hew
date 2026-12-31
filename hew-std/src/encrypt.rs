@@ -7,7 +7,7 @@
 //! `str_to_malloc` (the header-aware C-string allocator), freed with
 //! `free_cstring`.
 use aes_gcm::{
-    aead::{AeadInPlace, KeyInit},
+    aead::{AeadInOut, KeyInit},
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
@@ -154,10 +154,10 @@ fn seal_impl(key_bytes: &[u8], plaintext: &str) -> Result<Vec<u8>, EncryptError>
         return Err(EncryptError::RngFailure);
     }
 
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let mut in_out = Vec::with_capacity(plaintext.len() + TAG_LEN);
     in_out.extend_from_slice(plaintext.as_bytes());
-    if cipher.encrypt_in_place(nonce, b"", &mut in_out).is_err() {
+    if cipher.encrypt_in_place(&nonce, b"", &mut in_out).is_err() {
         in_out.zeroize();
         return Err(EncryptError::RngFailure);
     }
@@ -169,15 +169,17 @@ fn seal_impl(key_bytes: &[u8], plaintext: &str) -> Result<Vec<u8>, EncryptError>
 }
 
 fn open_impl(key_bytes: &[u8], ciphertext: &[u8]) -> Result<String, EncryptError> {
-    if ciphertext.len() < NONCE_LEN + TAG_LEN {
+    let Some((nonce_bytes, encrypted)) = ciphertext
+        .split_first_chunk::<NONCE_LEN>()
+        .filter(|(_, encrypted)| encrypted.len() >= TAG_LEN)
+    else {
         return Err(EncryptError::ShortCiphertext);
-    }
+    };
 
     let cipher = make_key(key_bytes)?;
-    let (nonce_bytes, encrypted) = ciphertext.split_at(NONCE_LEN);
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let nonce = Nonce::from(*nonce_bytes);
     let mut in_out = encrypted.to_vec();
-    if cipher.decrypt_in_place(nonce, b"", &mut in_out).is_err() {
+    if cipher.decrypt_in_place(&nonce, b"", &mut in_out).is_err() {
         in_out.zeroize();
         return Err(EncryptError::AuthFailed);
     }

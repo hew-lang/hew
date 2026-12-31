@@ -582,8 +582,8 @@ fn send_exit_notification(
                 )
             };
             if sent {
-                crate::tracing::record_substrate_event(
-                    linked_actor_id,
+                crate::tracing::record_retained_actor_event(
+                    linked_actor_ref,
                     crate::tracing::SPAN_LINK_EXIT,
                     reason,
                 );

@@ -713,25 +713,25 @@ impl Checker {
             // canonical key of ITS owner. The surface key remains the lookup
             // for root-canonical (bare) declarations and any non-wire dotted
             // signature registered under its own spelling.
-            let canonical_static_owner = self
-                .canonical_nominal_name(name.name.as_str())
-                .unwrap_or_else(|| name.to_string());
-            let static_key = format!("{canonical_static_owner}.{method}");
             // A local value can have the same spelling as a module whose
             // function has this dotted key. Its instance method must reach
             // receiver synthesis and the method-rewrite authority below.
             let static_sig = if receiver_is_binding {
                 None
             } else {
-                [&canonical_static_owner, name.name.as_str()]
+                let canonical = self
+                    .canonical_nominal_name(name.name.as_str())
+                    .unwrap_or_else(|| name.to_string());
+                let sig = [canonical.as_str(), name.name.as_str()]
                     .into_iter()
                     .find_map(|owner| {
                         let module = self.defs.module_for_path(owner)?;
                         let declaration = self.fn_in_module(module, Ident::new(method))?;
                         self.fn_sigs.get(&declaration).cloned()
-                    })
+                    });
+                sig.map(|sig| (format!("{canonical}.{method}"), sig))
             };
-            if let Some(sig) = static_sig {
+            if let Some((static_key, sig)) = static_sig {
                 self.check_arity(args, sig.params.len(), &format!("`{static_key}`"), span);
                 for (i, arg) in args.iter().enumerate() {
                     if let Some(param_ty) = sig.params.get(i) {

@@ -162,10 +162,14 @@ pub(crate) fn known_keys(registry: &str) -> Result<Option<Vec<String>>, String> 
 
 /// Check the signatures on a source archive's registry entry, and return the
 /// fingerprint of the registry key when a proof was checked.
+///
+/// `allow_unsigned` accepts missing signatures, never wrong ones, and nothing
+/// from a registry whose keys are known.
 pub(crate) fn verify_source(
     client: &RegistryClient,
     name: &str,
     entry: &ResolvedEntry,
+    allow_unsigned: bool,
 ) -> Result<Option<String>, String> {
     let version = &entry.version;
     let subject = Subject {
@@ -188,7 +192,7 @@ pub(crate) fn verify_source(
             Err(ApiError::Server {
                 status: 400 | 404, ..
             }) if client.signing_keys().is_none() => {
-                hew_compile::errln!("warning: package {name}@{version} is unsigned");
+                accept_unsigned(allow_unsigned, name, version, "is unsigned")?;
             }
             Err(error) => {
                 return Err(format!(
@@ -204,7 +208,13 @@ pub(crate) fn verify_source(
         verify_served_publisher_key(client, &entry.checksum, &entry.sig, &entry.key_fp)?;
     }
     match (&entry.registry_sig, &entry.published_at) {
-        (None, None) => Ok(None),
+        (None, None) => accept_unsigned(
+            allow_unsigned,
+            name,
+            version,
+            "has no registry counter-signature",
+        )
+        .map(|()| None),
         (Some(signature), Some(published_at)) => verify_served_registry_key(
             client,
             &format!(
@@ -212,13 +222,23 @@ pub(crate) fn verify_source(
                 entry.registry_name, entry.checksum, entry.sig
             ),
             signature,
-            None,
+            entry.registry_key_fp.as_deref(),
         )
         .map(|()| None),
         _ => Err(format!(
             "incomplete registry signature for {name}@{version}"
         )),
     }
+}
+
+fn accept_unsigned(allowed: bool, name: &str, version: &str, lack: &str) -> Result<(), String> {
+    if !allowed {
+        return Err(format!(
+            "package {name}@{version} {lack}; pass --allow-unsigned to install unsigned packages"
+        ));
+    }
+    hew_compile::errln!("warning: package {name}@{version} {lack} (--allow-unsigned)");
+    Ok(())
 }
 
 /// Check the signatures on a native archive's registry record, and return the
@@ -282,8 +302,14 @@ fn verify_served_publisher_key(
     let record = client
         .get_public_key(fingerprint)
         .map_err(|e| format!("could not fetch signing key {fingerprint}: {e}"))?;
+    if record.key_type != "ed25519" {
+        return Err(format!(
+            "unsupported signing key type `{}` for {fingerprint}",
+            record.key_type
+        ));
+    }
     let key = decode_key("publisher", &record.public_key)?;
-    if signing::compute_fingerprint(&key) != fingerprint {
+    if record.fingerprint != fingerprint || signing::compute_fingerprint(&key) != fingerprint {
         return Err(format!(
             "the registry served another key for signing key {fingerprint}"
         ));
@@ -306,10 +332,24 @@ fn verify_served_registry_key(
     let record = client
         .get_registry_key()
         .map_err(|e| format!("could not fetch registry key: {e}"))?;
-    if fingerprint.is_some_and(|fingerprint| fingerprint != record.key_id) {
+    if record.algorithm != "ed25519" {
+        return Err(format!(
+            "unsupported registry signing key algorithm `{}`",
+            record.algorithm
+        ));
+    }
+    let key = decode_key("registry", &record.public_key)?;
+    // A `SHA256:` name is the key's own fingerprint. Another registry may give
+    // its key any other name.
+    let computed = signing::compute_fingerprint(&key);
+    let names_key = |id: &str| !id.starts_with("SHA256:") || id == computed;
+    if !names_key(&record.key_id)
+        || fingerprint
+            .is_some_and(|id| !names_key(id) || (!id.starts_with("SHA256:") && id != record.key_id))
+    {
         return Err("registry signing key fingerprint mismatch".to_string());
     }
-    let key: [u8; ED25519_KEY_LEN] = decode_key("registry", &record.public_key)?
+    let key: [u8; ED25519_KEY_LEN] = key
         .try_into()
         .map_err(|_| "registry public key is not 32 bytes".to_string())?;
     signing::verify_ed25519(message.as_bytes(), signature, &key)
@@ -319,6 +359,7 @@ fn verify_served_registry_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signing::ed25519_key::Ed25519Key;
 
     const CHECKSUM: &str =
         "sha256:abababababababababababababababababababababababababababababababab";
@@ -493,5 +534,148 @@ mod tests {
             let digest = base64::engine::general_purpose::STANDARD_NO_PAD.decode(digest);
             assert_eq!(digest.unwrap().len(), 32, "{key}");
         }
+    }
+
+    fn spawn_json_server(
+        responses: Vec<(String, String)>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            for request in server.incoming_requests().take(responses.len()) {
+                let url = request.url().to_string();
+                let body = responses
+                    .iter()
+                    .find(|(path, _)| *path == url)
+                    .map_or_else(|| "{}".to_string(), |(_, b)| b.clone());
+                let response = tiny_http::Response::from_string(body).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+                );
+                let _ = request.respond(response);
+            }
+        });
+        (origin, handle)
+    }
+
+    #[test]
+    fn a_served_publisher_key_binds_key_type_and_fingerprint() {
+        let kp = Ed25519Key::new(1);
+        let other = Ed25519Key::new(2);
+        let checksum = "sha256:abc";
+        let sig = kp.sign(checksum.as_bytes());
+        let fp = kp.fingerprint();
+        let encoded_fp = crate::client::percent_encode(&fp);
+        let key_path = format!("/api/v1/keys/{encoded_fp}");
+
+        // Wrong key_type
+        let (origin, handle) = spawn_json_server(vec![(
+            key_path.clone(),
+            serde_json::json!({
+                "fingerprint": fp,
+                "public_key": kp.public_key_base64(),
+                "key_type": "rsa",
+                "github_user": "alice",
+                "github_id": 1
+            })
+            .to_string(),
+        )]);
+        let api = RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_served_publisher_key(&api, checksum, &sig, &fp).unwrap_err();
+        assert!(err.contains("unsupported signing key type"), "{err}");
+        handle.join().unwrap();
+
+        // Server returns a different fingerprint record
+        let (origin, handle) = spawn_json_server(vec![(
+            key_path.clone(),
+            serde_json::json!({
+                "fingerprint": other.fingerprint(),
+                "public_key": kp.public_key_base64(),
+                "key_type": "ed25519",
+                "github_user": "alice",
+                "github_id": 1
+            })
+            .to_string(),
+        )]);
+        let api = RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_served_publisher_key(&api, checksum, &sig, &fp).unwrap_err();
+        assert!(err.contains("served another key"), "{err}");
+        handle.join().unwrap();
+
+        // Server lies about fingerprint and serves a different public key
+        let forged_sig = other.sign(checksum.as_bytes());
+        let (origin, handle) = spawn_json_server(vec![(
+            key_path,
+            serde_json::json!({
+                "fingerprint": fp,
+                "public_key": other.public_key_base64(),
+                "key_type": "ed25519",
+                "github_user": "alice",
+                "github_id": 1
+            })
+            .to_string(),
+        )]);
+        let api = RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_served_publisher_key(&api, checksum, &forged_sig, &fp).unwrap_err();
+        assert!(err.contains("served another key"), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_served_registry_key_checks_algorithm_and_computed_fingerprint() {
+        let kp = Ed25519Key::new(1);
+        let other = Ed25519Key::new(2);
+        let msg = "registry:v1:pkg@1.0.0:sha256:abc:ed25519:def:2026-01-01T00:00:00Z";
+        let sig = other.sign(msg.as_bytes());
+
+        // Unsupported algorithm
+        let (origin, handle) = spawn_json_server(vec![(
+            "/api/v1/registry-key".to_string(),
+            serde_json::json!({
+                "key_id": kp.fingerprint(),
+                "public_key": other.public_key_base64(),
+                "algorithm": "ecdsa"
+            })
+            .to_string(),
+        )]);
+        let api = RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_served_registry_key(&api, msg, &sig, Some(&kp.fingerprint())).unwrap_err();
+        assert!(
+            err.contains("unsupported registry signing key algorithm"),
+            "{err}"
+        );
+        handle.join().unwrap();
+
+        // Spoofed key_id matching requested SHA256 fingerprint while key material differs
+        let (origin, handle) = spawn_json_server(vec![(
+            "/api/v1/registry-key".to_string(),
+            serde_json::json!({
+                "key_id": kp.fingerprint(),
+                "public_key": other.public_key_base64(),
+                "algorithm": "ed25519"
+            })
+            .to_string(),
+        )]);
+        let api = RegistryClient::with_url(format!("{origin}/api/v1"));
+        let err = verify_served_registry_key(&api, msg, &sig, Some(&kp.fingerprint())).unwrap_err();
+        assert!(err.contains("fingerprint mismatch"), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn an_incomplete_signature_is_refused_even_when_unsigned_is_allowed() {
+        let api = RegistryClient::with_url("http://127.0.0.1:9/api/v1");
+        let entry = ResolvedEntry {
+            registry_name: "acme.pkg".to_string(),
+            version: "1.0.0".to_string(),
+            checksum: "sha256:abc".to_string(),
+            dl: None,
+            sig: "ed25519:00".to_string(),
+            key_fp: String::new(),
+            registry_sig: None,
+            registry_key_fp: None,
+            published_at: None,
+        };
+        let err = verify_source(&api, "acme.pkg", &entry, true).unwrap_err();
+        assert!(err.contains("incomplete publisher signature"), "{err}");
     }
 }

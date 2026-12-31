@@ -1,0 +1,368 @@
+//! Compile Hew source to WebAssembly while a program runs.
+//!
+//! The program carries the compiler, the standard library and the runtime that
+//! compiled programs need. Nothing else has to be installed, and a program that
+//! does not import this package carries none of it.
+//!
+//! ```hew,no_run
+//! import hew.compiler;
+//!
+//! fn main() {
+//!     let hew = spawn compiler.Compiler;
+//!     match hew.compile("fn main() { println(6 * 7); }") {
+//!         .Ok(program) => println(f"{program.wasm.len()} bytes of WebAssembly"),
+//!         .Err(.Failed(error)) => println(f"{error}"),
+//!         .Err(_) => println("the compiler stopped"),
+//!     }
+//! }
+//! ```
+//!
+//! A browser runs the result with the files that `web_file` returns.
+//!
+//! Each `Compiler` compiles one program at a time, in a process of its own, so
+//! that `Limits` can hold for source from people you do not know. Spawn several
+//! to compile several programs at once.
+
+import std.encoding.utf8;
+
+import std.encoding.value;
+
+import std.fs;
+
+import std.os;
+
+import std.process;
+
+import std.stream;
+
+/// What one compile may use.
+pub type Limits {
+    /// Time for one program. The compiler starts again after a program that
+    /// takes longer.
+    time: duration;
+    /// Memory of the compiler's process, in MiB. The standard library takes
+    /// about 50 of it. Only Linux enforces this limit.
+    memory_mb: i64;
+    /// Total length of the source, in bytes.
+    source_bytes: i64;
+    /// Length of the compiled program, in bytes.
+    program_bytes: i64;
+}
+
+pub fn default_limits() -> Limits {
+    Limits { time: 5s, memory_mb: 512, source_bytes: 1048576, program_bytes: 16777216 }
+}
+
+/// A file of the program's source. Imports find it by its path, so
+/// `import game.board;` reads `game/board.hew`. A package goes where `hew add`
+/// puts it: `.hew/packages/acme/shapes/shapes.hew` for `import acme.shapes;`.
+/// Only files passed to the compiler exist for it.
+pub type SourceFile {
+    path: string;
+    text: string;
+}
+
+pub type Diagnostic {
+    /// `error` or `warning`.
+    severity: string;
+    message: string;
+    path: string;
+    /// Byte offsets of the source it is about.
+    start: i64;
+    end: i64;
+}
+
+impl Display for Diagnostic {
+    fn fmt(self) -> string {
+        f"{self.path}:{self.start}: {self.severity}: {self.message}"
+    }
+}
+
+/// A compiled program.
+pub type Program {
+    /// A module that runs together with the runtime from `web_file`.
+    wasm: bytes;
+    warnings: Vec<Diagnostic>;
+    /// The files the program imports, without the one that holds `main`.
+    imported: Vec<string>;
+}
+
+#[open]
+pub enum CompileError {
+    /// The source has errors.
+    Rejected(Vec<Diagnostic>);
+    /// The source or the compiled program is longer than `Limits` allow.
+    TooLarge(i64);
+    /// The compile took longer than `Limits.time`.
+    TimedOut(duration);
+    /// The compiler ran out of memory or stack, or failed.
+    Stopped(string);
+    /// The compiler's process could not start.
+    Unavailable(string);
+}
+
+impl Display for CompileError {
+    fn fmt(self) -> string {
+        match self {
+            .Rejected(found) => found.iter().map(|one| f"{one}").collect().join("\n"),
+            .TooLarge(limit) => f"the program is longer than {limit} bytes",
+            .TimedOut(limit) => f"compiling took longer than {limit}",
+            .Stopped(reason) => f"the compiler stopped: {reason}",
+            .Unavailable(reason) => f"the compiler cannot start: {reason}",
+        }
+    }
+}
+
+impl Error for CompileError {}
+
+/// A compiler. It starts its process at the first compile.
+pub actor Compiler {
+    let limits: Limits = default_limits();
+    /// The path of an installed `hew` of the same release, to compile with
+    /// LLVM instead of the compiler in this program. Loops in the result run
+    /// faster, and each compile takes longer. That `hew` can read files, so use
+    /// it only for source you trust.
+    let installed: Option<string> = .None;
+    var worker: Option<Worker> = .None;
+
+    /// Compile a program that is one file.
+    receive fn compile(source: string) -> Program fails CompileError {
+        build("main.hew", [SourceFile { path: "main.hew", text: source }])?
+    }
+
+    /// Compile a program of several files. `entry` is the path of the file
+    /// that holds `main`.
+    receive fn compile_files(entry: string, files: Vec<SourceFile>) -> Program fails CompileError {
+        build(entry, files)?
+    }
+
+    /// Start the compiler now, so that the first compile does not wait for it.
+    receive fn warm_up() fails CompileError {
+        ready()?;
+    }
+
+    fn ready() fails CompileError {
+        if worker.is_none() {
+            worker = .Some(start_worker(limits, installed)?);
+        }
+    }
+
+    fn build(entry: string, files: Vec<SourceFile>) -> Program fails CompileError {
+        var size: i64 = 0;
+        for file in files {
+            size = size + file.text.byte_len();
+        }
+        if size > limits.source_bytes {
+            return error CompileError.TooLarge(limits.source_bytes);
+        }
+        ready()?;
+        let answer = match worker {
+            .Some(running) => running.ask(request(entry, files), limits),
+            .None => .Err(CompileError.Unavailable("no process")),
+        };
+        match answer {
+            .Ok(program) => program,
+            .Err(.Rejected(found)) => return error CompileError.Rejected(found),
+            .Err(problem) => {
+                // Its process has ended or is still busy with this program.
+                worker = .None;
+                return error problem;
+            }
+        }
+    }
+}
+
+#[resource]
+type Worker {
+    child: process.Child;
+    input: stream.Sink<bytes>;
+    output: stream.Stream<Result<bytes, fs.IoError>>;
+    /// The process leaves files behind when it is stopped.
+    tidies: bool;
+}
+
+fn start_worker(limits: Limits, installed: Option<string>) -> Worker fails CompileError {
+    var command = process.command(unsafe {
+        hew_compiler_program()
+    }, []);
+    command.stdin = process.Stdio.Piped;
+    command.stdout = process.Stdio.Piped;
+    command.stderr = process.Stdio.Null;
+    var environment = [process.EnvVar { name: "HEW_COMPILER_WORKER", value: f"{limits.memory_mb}" }];
+    if let .Some(hew) = installed {
+        environment.push(process.EnvVar { name: "HEW_COMPILER_INSTALLED", value: hew });
+        environment.push(process.EnvVar { name: "PATH", value: os.env("PATH") ?? "" });
+        environment.push(process.EnvVar { name: "TMPDIR", value: os.temp_dir() });
+    }
+    let options = process.SpawnOptions {
+        environment: .Clear(environment),
+        cwd: .None,
+    };
+    let unavailable = |error: process.ProcessError| CompileError.Unavailable(f"{error}");
+    let child = process.start(command, options, group: installed.is_some()).map_err(unavailable)?;
+    let input = child.stdin().map_err(unavailable)?;
+    let output = child.stdout().map_err(unavailable)?;
+    let worker = Worker { child, input, output, tidies: installed.is_some() };
+    match worker.line(bytes.new(), 30s) {
+        .Ok(read) if read.0 == "ready" => worker,
+        .Ok(read) => return error CompileError.Unavailable(read.0),
+        .Err(error) => return error CompileError.Unavailable(f"{error}"),
+    }
+}
+
+impl Worker {
+    fn close(consume self) {
+        let _ = self.child.kill();
+        if self.tidies {
+            unsafe {
+                hew_compiler_tidy(self.child.id());
+            }
+        }
+    }
+
+    /// More output, or why there is none.
+    fn more(self, wait: duration, limit: duration) -> bytes fails CompileError {
+        let next = select {
+            chunk from self.output.recv() => chunk,
+            after wait => return error CompileError.TimedOut(limit),
+        };
+        match next {
+            .Some(.Ok(chunk)) => chunk,
+            .Some(.Err(error)) => return error CompileError.Stopped(f"{error}"),
+            .None => return error CompileError.Stopped(self.ending()),
+        }
+    }
+
+    fn ending(self) -> string {
+        match self.child.wait() {
+            .Ok(.Signalled(6)) => "it needed more memory than Limits.memory_mb",
+            .Ok(.Signalled(11)) => "the source is nested too deeply",
+            .Ok(status) => f"{status}",
+            .Err(error) => f"{error}",
+        }
+    }
+
+    /// Read a line, given what was already read. Returns it and what follows.
+    fn line(self, start: bytes, limit: duration) -> (string, bytes) fails CompileError {
+        let begun = instant.now();
+        var read = start;
+        var at: i64 = 0;
+        loop {
+            while at < read.len() {
+                if read[at] == 10 {
+                    return (utf8.decode_lossy(read[0..at]), read[at + 1 .. read.len()]);
+                }
+                at = at + 1;
+            }
+            read.append(self.more(limit - begun.elapsed(), limit)?);
+        }
+    }
+
+    fn ask(self, request: bytes, limits: Limits) -> Program fails CompileError {
+        let begun = instant.now();
+        self.input.send(f"{request.len()}\n".to_bytes() + request) handle _ {
+            return error CompileError.Stopped(self.ending());
+        };
+        let (head, first) = self.line(bytes.new(), limits.time)?;
+        let lengths = head.split(" ");
+        let text_length = length(lengths, 0)?;
+        let wasm_length = length(lengths, 1)?;
+        if wasm_length > limits.program_bytes {
+            return error CompileError.TooLarge(limits.program_bytes);
+        }
+        var read = first;
+        while read.len() < text_length + wasm_length {
+            read.append(self.more(limits.time - begun.elapsed(), limits.time)?);
+        }
+        let answer = value.parse(utf8.decode_lossy(read[0..text_length]), .Json) handle error {
+            return error CompileError.Stopped(f"{error}");
+        };
+        let found = diagnostics(answer) handle error {
+            return error CompileError.Stopped(f"{error}");
+        };
+        if wasm_length == 0 {
+            return error CompileError.Rejected(found);
+        }
+        let imported = imports(answer) handle error {
+            return error CompileError.Stopped(f"{error}");
+        };
+        Program { wasm: read[text_length .. text_length + wasm_length], warnings: found, imported }
+    }
+}
+
+fn request(entry: string, files: Vec<SourceFile>) -> bytes {
+    var paths = value.array();
+    var texts = value.array();
+    var body = value.object();
+    for file in files {
+        paths.push(file.path).expect("an array");
+        texts.push(file.text).expect("an array");
+    }
+    body.set("entry", entry).expect("an object");
+    body.set("paths", paths).expect("an object");
+    body.set("texts", texts).expect("an object");
+    body.stringify(.Json).expect("text is JSON").to_bytes()
+}
+
+fn length(numbers: Vec<string>, index: i64) -> i64 fails CompileError {
+    match numbers.get(index) {
+        .Some(text) => text.to_int() handle _ {
+            return error CompileError.Stopped("unexpected output");
+        },
+        .None => return error CompileError.Stopped("unexpected output"),
+    }
+}
+
+fn field(of: value.Value, name: string) -> value.Value fails value.AccessError {
+    of.get_field(name)? ?? value.null()
+}
+
+fn read<T: value.FromValue>(of: value.Value, name: string) -> T fails value.AccessError {
+    let found = field(of, name)?;
+    found.get<T>()?
+}
+
+fn diagnostics(answer: value.Value) -> Vec<Diagnostic> fails value.AccessError {
+    let list = field(answer, "diagnostics")?;
+    var found: Vec<Diagnostic> = [];
+    for index in 0 .. list.array_len()? {
+        if let .Some(one) = list.array_get(index)? {
+            found.push(Diagnostic {
+                severity: read(one, "severity")?,
+                message: read(one, "message")?,
+                path: read(one, "source_module")?,
+                start: read(one, "start_offset")?,
+                end: read(one, "end_offset")?,
+            });
+        }
+    }
+    found
+}
+
+fn imports(answer: value.Value) -> Vec<string> fails value.AccessError {
+    let list = field(answer, "files")?;
+    var paths: Vec<string> = [];
+    for index in 0 .. list.array_len()? {
+        if let .Some(path) = list.array_get(index)? {
+            paths.push(path.get<string>()?);
+        }
+    }
+    paths
+}
+
+/// A file that a page needs to run compiled programs: `index.js`, `wasi.js`,
+/// `worker.js` or `hew_runtime.wasm`. Serve them from one folder. They match
+/// the compiler in this program, so do not mix them with those of another
+/// release.
+pub fn web_file(name: string) -> Option<bytes> {
+    let file = unsafe {
+        hew_compiler_web_file(name)
+    };
+    if file.is_empty() { .None } else { .Some(file) }
+}
+
+extern "C" {
+    fn hew_compiler_program() -> string;
+    fn hew_compiler_web_file(name: string) -> bytes;
+    fn hew_compiler_tidy(worker: i64);
+}

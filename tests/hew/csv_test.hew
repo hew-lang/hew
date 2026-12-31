@@ -450,3 +450,20 @@ fn test_csv_error_display_formatting() {
     assert(f"{after}" == "csv: unexpected text after closing quote at line 3, column 4");
     assert(f"{unterminated}" == "csv: unterminated quoted field starting at line 1, column 2");
 }
+
+#[test]
+fn test_parse_span_slicing_edge_cases() {
+    // Covers bare CR in unquoted fields, lone escaped quote, multiple escaped
+    // quotes with embedded CRLF and multibyte UTF-8, and trailing empty field.
+    let tbl = match csv.parse("h1,h2,h3\r\n\"\"\"\",\"a\"\"b\r\n雪\"\"c\",x\ry\n1,,") {
+        .Ok(tbl) => tbl,
+        .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
+    };
+    assert(tbl.rows() == 2);
+    assert(tbl.get(0, 0) == "\"");
+    assert(tbl.get(0, 1) == "a\"b\r\n雪\"c");
+    assert(tbl.get(0, 2) == "x\ry");
+    assert(tbl.get(1, 0) == "1");
+    assert(tbl.get(1, 1) == "");
+    assert(tbl.get(1, 2) == "");
+}

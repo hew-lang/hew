@@ -104,13 +104,11 @@ fn read_varint_len(data: bytes, offset: i64) -> i64 {
     0
 }
 
-// A length-prefixed MQTT string.
+// A length-prefixed MQTT string (UTF-8 encoded per MQTT 3.1.1 §1.5.3).
 fn mqtt_str(s: string) -> bytes {
-    let slen: i64 = s.len();
-    var buf = u16_be(slen as i32);
-    for i in 0..slen {
-        buf.push((s.get(i) ?? '\0').as_u32().try_to_u8().expect("ASCII byte"));
-    }
+    let utf8_bytes = s.to_bytes();
+    var buf = u16_be(utf8_bytes.len() as i32);
+    buf.append(utf8_bytes);
     buf
 }
 

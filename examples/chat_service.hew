@@ -39,7 +39,7 @@ actor ChatRoom {
 
 fn main() {
     // ── Server side ──────────────────────────────────────────
-    // Node.start("0.0.0.0:9000");
+    // See examples/distributed/ for NodeConfig and Node.start setup.
     let empty_users: Vec<string> = Vec.new();
     let empty_msgs: Vec<string> = Vec.new();
     let room = spawn ChatRoom { users: empty_users, messages: empty_msgs };

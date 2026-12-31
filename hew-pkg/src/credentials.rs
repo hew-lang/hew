@@ -16,6 +16,12 @@ pub struct Credentials {
     pub github_user: Option<String>,
 }
 
+impl Drop for Credentials {
+    fn drop(&mut self) {
+        crate::signing::zeroize_string(&mut self.token);
+    }
+}
+
 /// Top-level credentials file.
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct CredentialsFile {
@@ -68,8 +74,10 @@ pub fn load_credentials(path: &Path) -> Result<CredentialsFile, CredentialError>
     if !path.exists() {
         return Err(CredentialError::NotLoggedIn);
     }
-    let text = std::fs::read_to_string(path)?;
-    toml::from_str(&text).map_err(|e| CredentialError::Parse(e.to_string()))
+    let mut text = crate::signing::read_secret_file(path, false)?;
+    let parsed = toml::from_str(&text).map_err(|e| CredentialError::Parse(e.to_string()));
+    crate::signing::zeroize_string(&mut text);
+    parsed
 }
 
 /// Save credentials to the file with restricted permissions.
@@ -78,8 +86,10 @@ pub fn load_credentials(path: &Path) -> Result<CredentialsFile, CredentialError>
 ///
 /// Returns [`CredentialError::Io`] on I/O failures.
 pub fn save_credentials(path: &Path, creds: &CredentialsFile) -> Result<(), CredentialError> {
-    let content = toml::to_string(creds).map_err(|e| CredentialError::Parse(e.to_string()))?;
-    crate::atomic_fs::write_atomic(path, content.as_bytes(), 0o600)?;
+    let mut content = toml::to_string(creds).map_err(|e| CredentialError::Parse(e.to_string()))?;
+    let write_result = crate::atomic_fs::write_atomic(path, content.as_bytes(), 0o600);
+    crate::signing::zeroize_string(&mut content);
+    write_result?;
     Ok(())
 }
 
@@ -111,7 +121,8 @@ pub fn get_token(path: &Path) -> Result<String, CredentialError> {
     let creds = load_credentials(path)?;
     creds
         .registry
-        .map(|r| r.token)
+        .as_ref()
+        .map(|r| r.token.clone())
         .ok_or(CredentialError::NotLoggedIn)
 }
 
@@ -148,7 +159,7 @@ mod tests {
 
         save_credentials(&path, &creds).unwrap();
         let loaded = load_credentials(&path).unwrap();
-        assert_eq!(loaded.registry.unwrap().token, "tok_abc123");
+        assert_eq!(loaded.registry.as_ref().unwrap().token, "tok_abc123");
     }
 
     #[test]
@@ -221,7 +232,34 @@ mod tests {
         .unwrap();
 
         let loaded = load_credentials(&path).unwrap();
-        assert_eq!(loaded.registry.unwrap().token, "tok_new");
-        assert_eq!(loaded.registries.unwrap()["internal"].token, "tok_named");
+        assert_eq!(loaded.registry.as_ref().unwrap().token, "tok_new");
+        assert_eq!(
+            loaded.registries.as_ref().unwrap()["internal"].token,
+            "tok_named"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_credentials_rejects_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        save_credentials(
+            &real,
+            &CredentialsFile {
+                registry: Some(Credentials {
+                    token: "tok_secret".to_string(),
+                    github_user: None,
+                }),
+                registries: None,
+            },
+        )
+        .unwrap();
+        let link = dir.path().join("credentials.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(matches!(
+            load_credentials(&link),
+            Err(CredentialError::Io(_))
+        ));
     }
 }

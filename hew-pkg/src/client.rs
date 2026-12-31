@@ -302,7 +302,10 @@ impl RegistryClient {
             &descriptor.version,
             &descriptor.identity,
         )?;
-        let put = || Ok::<_, ApiError>(self.http()?.put(&url).bearer_auth(token));
+        let put = || {
+            let request = self.http()?.put(&url).bearer_auth(token);
+            Ok::<_, ApiError>(request.timeout(crate::tarball::NATIVE_LIMITS.transfer))
+        };
         let mut response = put()?
             .header("Content-Type", "application/zstd")
             .header("X-Checksum-Sha256", &checksum)
@@ -399,7 +402,7 @@ impl RegistryClient {
             token: None,
             http: Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(30))
-                .timeout(None)
+                .timeout(crate::tarball::SOURCE_LIMITS.transfer)
                 .build(),
         }
     }
@@ -954,7 +957,12 @@ impl RegistryClient {
         let do_download = |download_url: &str| -> Result<Vec<u8>, ApiError> {
             use std::io::Read as _;
 
-            let resp = self.http()?.get(download_url).send()?;
+            validate_download_url(&self.api_url, download_url)?;
+            let resp = self
+                .http()?
+                .get(download_url)
+                .timeout(limits.transfer)
+                .send()?;
 
             if resp.status().as_u16() != 200 {
                 return Err(self.parse_error_response(resp));
@@ -1254,7 +1262,7 @@ fn extract_url_path(url: &str) -> &str {
 /// Minimal percent-encoding for URL path segments.
 ///
 /// Encodes characters that are not unreserved per RFC 3986.
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
@@ -1269,6 +1277,34 @@ fn percent_encode(s: &str) -> String {
         }
     }
     out
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+fn validate_download_url(api_url: &str, download_url: &str) -> Result<(), ApiError> {
+    if download_url.starts_with("https://") {
+        return Ok(());
+    }
+    if download_url.starts_with("http://")
+        && (api_url.starts_with("http://") || is_loopback_http_url(download_url))
+    {
+        return Ok(());
+    }
+    Err(ApiError::Parse(format!(
+        "refusing insecure or unsupported download URL `{download_url}`"
+    )))
 }
 
 #[cfg(test)]
@@ -1643,6 +1679,39 @@ mod tests {
         assert_eq!(
             extract_url_path("https://example.com"),
             "https://example.com"
+        );
+    }
+
+    #[test]
+    fn download_url_enforces_https_for_https_registry() {
+        assert!(validate_download_url(
+            "https://registry.example.com/api/v1",
+            "https://cdn.example.com/pkg.tar.zst"
+        )
+        .is_ok());
+        assert!(validate_download_url(
+            "https://registry.example.com/api/v1",
+            "http://127.0.0.1:8080/pkg.tar.zst"
+        )
+        .is_ok());
+        assert!(validate_download_url(
+            "https://registry.example.com/api/v1",
+            "http://localhost:8080/pkg.tar.zst"
+        )
+        .is_ok());
+        assert!(validate_download_url(
+            "http://127.0.0.1:9000/api/v1",
+            "http://127.0.0.1:9001/pkg.tar.zst"
+        )
+        .is_ok());
+        assert!(validate_download_url(
+            "https://registry.example.com/api/v1",
+            "http://cdn.example.com/pkg.tar.zst"
+        )
+        .is_err());
+        assert!(
+            validate_download_url("https://registry.example.com/api/v1", "file:///etc/passwd")
+                .is_err()
         );
     }
 }

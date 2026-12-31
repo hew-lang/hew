@@ -2060,6 +2060,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hew-program-compiler"
+version = "0.15.0-rc1"
+dependencies = [
+ "hew-browser-compiler",
+ "hew-cabi",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hew-runtime"
 version = "0.15.0-rc1"
 dependencies = [

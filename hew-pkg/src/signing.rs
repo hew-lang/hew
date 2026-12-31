@@ -197,6 +197,9 @@ pub fn verify_ed25519(
     let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
     let vk = ed25519_dalek::VerifyingKey::from_bytes(public_key_bytes)
         .map_err(|e| SignError::InvalidKey(format!("bad public key: {e}")))?;
+    if vk.is_weak() {
+        return Err(SignError::InvalidKey("weak public key".to_string()));
+    }
     vk.verify_strict(message, &sig)
         .map_err(|_| SignError::BadSignature)
 }
@@ -211,6 +214,75 @@ fn decode_hex(text: &str) -> Option<[u8; 64]> {
         .map(|&[high, low]| u8::try_from(digit(high)? * 16 + digit(low)?).ok())
         .collect();
     bytes?.try_into().ok()
+}
+
+/// Overwrite sensitive bytes in place so the compiler does not elide the wipe.
+pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, uniquely borrowed mutable reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Zeroize the backing buffer of a `String` and leave it empty.
+pub(crate) fn zeroize_string(text: &mut String) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    zeroize_bytes(&mut bytes);
+}
+
+/// Open a secret file without following symlinks or reparse points, verifying
+/// it is a regular disk file. On Unix, when `strict_mode` is true, group- or
+/// world-accessible files are rejected; on Windows, the same applies to files
+/// lacking a protected current-user-only DACL. Otherwise a warning is printed
+/// to stderr.
+pub(crate) fn read_secret_file(path: &Path, strict_mode: bool) -> std::io::Result<String> {
+    use std::io::Read as _;
+
+    #[cfg(windows)]
+    let mut file = crate::atomic_fs::open_secret_file_windows(path, strict_mode)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        }
+        let file = options.open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("secret file `{}` is not a regular file", path.display()),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = metadata.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                if strict_mode {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                            path.display()
+                        ),
+                    ));
+                }
+                eprintln!(
+                    "warning: secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                    path.display()
+                );
+            }
+        }
+        file
+    };
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    Ok(contents)
 }
 
 // ── Key storage ─────────────────────────────────────────────────────────────
@@ -239,8 +311,10 @@ pub fn save_keypair(dir: &Path, keypair: &KeyPair) -> Result<(), SignError> {
     std::fs::create_dir_all(dir)?;
 
     let secret_path = dir.join(KEY_FILE);
-    let secret_b64 = BASE64.encode(keypair.secret_key_bytes());
-    crate::atomic_fs::write_atomic(&secret_path, secret_b64.as_bytes(), 0o600)?;
+    let mut secret_b64 = BASE64.encode(keypair.secret_key_bytes());
+    let written = crate::atomic_fs::write_atomic(&secret_path, secret_b64.as_bytes(), 0o600);
+    zeroize_string(&mut secret_b64);
+    written?;
 
     let pub_path = dir.join(PUBLIC_KEY_FILE);
     let public_key = keypair.public_key_base64();
@@ -266,10 +340,14 @@ pub fn load_keypair(dir: &Path) -> Result<KeyPair, SignError> {
             SignError::NoKey
         });
     }
-    let secret = BASE64
-        .decode(std::fs::read_to_string(&secret_path)?.trim())
-        .map_err(|e| SignError::InvalidKey(format!("{}: {e}", secret_path.display())))?;
-    let keypair = KeyPair::from_secret_bytes(&secret)?;
+    let mut secret_b64 = read_secret_file(&secret_path, true)?;
+    let decoded = BASE64.decode(secret_b64.trim());
+    zeroize_string(&mut secret_b64);
+    let mut secret =
+        decoded.map_err(|e| SignError::InvalidKey(format!("{}: {e}", secret_path.display())))?;
+    let keypair = KeyPair::from_secret_bytes(&secret);
+    zeroize_bytes(&mut secret);
+    let keypair = keypair?;
     // Every 64 bytes are a key, so only the public key shows a damaged file.
     match std::fs::read_to_string(dir.join(PUBLIC_KEY_FILE)) {
         Ok(public) if public.trim() != keypair.public_key_base64() => {
@@ -282,6 +360,10 @@ pub fn load_keypair(dir: &Path) -> Result<KeyPair, SignError> {
         _ => Ok(keypair),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/ed25519_key.rs"]
+pub(crate) mod ed25519_key;
 
 #[cfg(test)]
 mod tests {
@@ -370,5 +452,37 @@ mod tests {
         let error = load_keypair(dir.path()).unwrap_err().to_string();
         assert!(error.contains("is an Ed25519 key"), "{error}");
         assert!(error.contains("hew pkg key generate"), "{error}");
+    }
+
+    #[test]
+    fn verify_rejects_weak_public_key() {
+        // Canonical encoding of the Ed25519 identity point (order 1, weak key).
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let fake_sig = format!("ed25519:{}", "00".repeat(64));
+        let err = verify_ed25519(b"msg", &fake_sig, &identity).unwrap_err();
+        assert!(matches!(err, SignError::InvalidKey(msg) if msg.contains("weak")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_keypair_rejects_symlink_and_permissive_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let kp = KeyPair::generate().unwrap();
+        save_keypair(dir.path(), &kp).unwrap();
+
+        let secret_path = dir.path().join(KEY_FILE);
+        std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = load_keypair(dir.path()).unwrap_err();
+        assert!(
+            matches!(err, SignError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+        );
+
+        let link_dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&secret_path, link_dir.path().join(KEY_FILE)).unwrap();
+        let err = load_keypair(link_dir.path()).unwrap_err();
+        assert!(matches!(err, SignError::Io(_)));
     }
 }

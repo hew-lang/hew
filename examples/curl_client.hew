@@ -112,7 +112,7 @@ fn main() {
         }
     }
     // Build and send HTTP request
-    let request = f"GET {path} HTTP/1.0\nHost: {host}\nUser-Agent: hew-curl/1.0\nAccept: */*\nConnection: close\n\n";
+    let request = f"GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: hew-curl/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n";
     match conn.send(request.to_bytes()) {
         .Ok(_) => {}
         .Err(_) => {

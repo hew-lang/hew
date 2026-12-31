@@ -539,8 +539,9 @@ proof, so Hew downloads it again. `--offline` cannot, and asks you to run
 `hew pkg install` online first.
 
 For a registry whose keys Hew does not know, a proof or an older Ed25519
-signature must still be valid when there is one, and a version with neither
-installs with a warning that it is unsigned.
+signature must be valid. A version with neither, or with an older signature that
+the registry did not counter-sign, is refused unless you pass `--allow-unsigned`
+to `hew pkg install`.
 
 ## Migrating a Makefile that compiles bridges by hand
 

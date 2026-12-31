@@ -19,7 +19,6 @@ pub enum TcpOp {
     ConnectionClose,
     ReadTimeout,
     WriteTimeout,
-    BroadcastExcept,
     // Borrow the connection for one typed read. The stream receive suspends.
     ReadStream,
 }
@@ -36,8 +35,7 @@ impl TcpOp {
             | Self::ConnectionClose
             | Self::ReadTimeout
             | Self::WriteTimeout
-            | Self::ReadStream
-            | Self::BroadcastExcept => crate::runtime_call::RuntimeAuthority::Service,
+            | Self::ReadStream => crate::runtime_call::RuntimeAuthority::Service,
         }
     }
 
@@ -52,7 +50,6 @@ impl TcpOp {
             Self::ConnectionClose => "hew_tcp_close",
             Self::ReadTimeout => "hew_tcp_set_read_timeout",
             Self::WriteTimeout => "hew_tcp_set_write_timeout",
-            Self::BroadcastExcept => "hew_tcp_broadcast_except",
             Self::ReadStream => "hew_tcp_read_stream",
         }
     }
@@ -71,17 +68,13 @@ impl TcpOp {
     pub const fn contract(self) -> RuntimeSemanticContract {
         use RuntimeArgumentEffect::{Borrow, Move};
         use RuntimeResultEffect::{BitCopy, FreshOwned};
-        use RuntimeValueKind::{Bool, Bytes, IoHandle, String, I32};
+        use RuntimeValueKind::{Bool, IoHandle, String, I32};
         const ADDRESS: RuntimeArgumentContract = RuntimeArgumentContract {
             ty: String,
             effect: Borrow,
         };
         const INTEGER: RuntimeArgumentContract = RuntimeArgumentContract {
             ty: I32,
-            effect: Borrow,
-        };
-        const BYTES: RuntimeArgumentContract = RuntimeArgumentContract {
-            ty: Bytes,
             effect: Borrow,
         };
         const LISTENER: RuntimeArgumentContract = RuntimeArgumentContract {
@@ -119,9 +112,6 @@ impl TcpOp {
             Self::ListenerClose => runtime_semantic_contract(&[CLOSE_LISTENER], BitCopy(I32), &[]),
             Self::ConnectionClose => {
                 runtime_semantic_contract(&[CLOSE_CONNECTION], BitCopy(I32), &[])
-            }
-            Self::BroadcastExcept => {
-                runtime_semantic_contract(&[CONNECTION, BYTES], BitCopy(I32), &[])
             }
             Self::ReadTimeout | Self::WriteTimeout => {
                 runtime_semantic_contract(&[CONNECTION, INTEGER], BitCopy(I32), &[])

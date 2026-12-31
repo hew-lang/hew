@@ -12,14 +12,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use clap::Parser;
+use ed25519_key::Ed25519Key;
 use hew_pkg::client::RegistryClient;
 use hew_pkg::config::{self, WireNames};
 use hew_pkg::registry::Registry;
-use hew_pkg::signing;
+use hew_pkg::signing::compute_fingerprint;
 use hew_pkg::tarball;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
+
+#[path = "support/ed25519_key.rs"]
+mod ed25519_key;
 
 const VERSION: &str = "1.2.3";
 const PUBLISHED_AT: &str = "2026-01-02T03:04:05Z";
@@ -148,11 +152,24 @@ fn native_prebuilt_sqlite_without_cargo() {
     ] {
         let download = format!("/archives/{name}.tar.zst");
         server.reply(&download, 200, packed.data.clone());
-        server.metadata(name, WireNames::Dotted, &json!({
-            "name": name, "vers": version, "deps": deps, "features": {}, "yanked": false,
-            "cksum": packed.checksum, "sig": signers.publisher.sign(packed.checksum.as_bytes()),
-            "key_fp": signers.publisher.fingerprint(), "dl": format!("{}{download}", server.origin),
-        }));
+        let sig = signers.publisher.sign(packed.checksum.as_bytes());
+        let canonical = format!(
+            "registry:v1:{name}@{version}:{}:{sig}:{PUBLISHED_AT}",
+            packed.checksum
+        );
+        server.metadata(
+            name,
+            WireNames::Dotted,
+            &json!({
+                "name": name, "vers": version, "deps": deps, "features": {}, "yanked": false,
+                "cksum": packed.checksum, "sig": sig,
+                "key_fp": signers.publisher.fingerprint(),
+                "registry_sig": signers.registry.sign(canonical.as_bytes()),
+                "registry_key_fp": "fixture-registry",
+                "published_at": PUBLISHED_AT,
+                "dl": format!("{}{download}", server.origin),
+            }),
+        );
     }
     // HEW_BIN may be a packaged compiler built at a different revision
     // from this harness. Serve exactly the identity it put in the archive.
@@ -597,32 +614,6 @@ fn encode_path(text: &str) -> String {
     encoded
 }
 
-/// A key as publishers and registries had before Hew 0.16.
-struct Ed25519Key(ed25519_dalek::SigningKey);
-
-impl Ed25519Key {
-    fn generate() -> Self {
-        use rand::RngExt as _;
-        let mut secret = [0; 32];
-        rand::rng().fill(&mut secret);
-        Self(ed25519_dalek::SigningKey::from_bytes(&secret))
-    }
-
-    fn sign(&self, message: &[u8]) -> String {
-        use ed25519_dalek::Signer as _;
-        format!("ed25519:{:x}", self.0.sign(message))
-    }
-
-    fn fingerprint(&self) -> String {
-        signing::compute_fingerprint(self.0.verifying_key().as_bytes())
-    }
-
-    fn public_key_base64(&self) -> String {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(self.0.verifying_key())
-    }
-}
-
 struct Signers {
     publisher: Ed25519Key,
     registry: Ed25519Key,
@@ -631,8 +622,8 @@ struct Signers {
 impl Signers {
     fn new() -> Self {
         Self {
-            publisher: Ed25519Key::generate(),
-            registry: Ed25519Key::generate(),
+            publisher: Ed25519Key::new(1),
+            registry: Ed25519Key::new(2),
         }
     }
 

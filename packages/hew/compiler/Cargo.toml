@@ -1,0 +1,21 @@
+[package]
+name = "hew-program-compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The compiler that Hew programs carry when they import hew.compiler"
+
+[lib]
+name = "hew_program_compiler"
+crate-type = ["staticlib"]
+
+[dependencies]
+hew-browser-compiler = { path = "../../../hew-browser-compiler" }
+hew-cabi = { path = "../../../hew-cabi" }
+serde = { workspace = true }
+serde_json.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

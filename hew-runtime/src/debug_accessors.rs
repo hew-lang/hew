@@ -19,8 +19,11 @@ pub(crate) fn retain() {
         hew_debug_last_fault as extern "C" fn() -> *const FailureRecord,
         hew_debug_current_actor as extern "C" fn() -> *mut crate::actor::HewActor,
         hew_debug_dump_actors as extern "C" fn() -> *const c_char,
-        hew_debug_parked_stack as extern "C" fn(u64) -> *const u8,
     ));
+    // A WASI actor has no stack of its own, and this function reaches the whole
+    // actor and supervisor runtime.
+    #[cfg(not(target_arch = "wasm32"))]
+    std::hint::black_box(hew_debug_parked_stack as extern "C" fn(u64) -> *const u8);
 }
 
 /// The most recent failure raised in this process, or null if none was.

@@ -6,6 +6,7 @@ use serde_json::Value;
 
 mod changes;
 mod command;
+mod compiler_package;
 mod core_acceptance;
 mod diagnostic_codes;
 mod diagnostics_docs;
@@ -78,6 +79,7 @@ fn run() -> Result<()> {
         Some("diagnostics-docs") => diagnostics_docs::run(&args[1..]),
         Some("runtime-declarations") => runtime_declarations(&args[1..]),
         Some("wasm-runtime-module") => wasm_runtime_module::run(&args[1..]),
+        Some("compiler-package") => compiler_package::run(&workspace_root()?, &args[1..]),
         Some("wasm-host-cases") => core_acceptance::wasm_host_cases(&args[1..]),
         Some("--help" | "-h") => {
             print_usage();
@@ -135,6 +137,7 @@ fn usage() -> String {
         "  diagnostics-docs  check the error code pages and write docs/diagnostics/README.md",
         "  node-protocol     write or check checked internal node data bindings",
         "  wasm-runtime-module  link the WASI runtime and std into hew_runtime.wasm",
+        "  compiler-package  write the hew.compiler package so that it builds outside the checkout",
         "  wasm-host-cases   build the wasi acceptance cases as side modules for browser runs",
     ]
     .join("\n")

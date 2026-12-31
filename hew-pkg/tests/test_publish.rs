@@ -1342,7 +1342,11 @@ fn a_package_cached_without_a_proof_is_fetched_again_once_keys_are_known() {
 
     mock.set_tamper(Tamper::NoProof);
     let (installed, stderr) = run(&["install"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("pass --allow-unsigned"), "{stderr}");
+    let (installed, stderr) = run(&["install", "--allow-unsigned"]);
     assert!(installed, "{stderr}");
+    assert!(stderr.contains("is unsigned"), "{stderr}");
     let (installed, stderr) = run(&["install", "--offline"]);
     assert!(installed, "{stderr}");
 
@@ -1350,7 +1354,11 @@ fn a_package_cached_without_a_proof_is_fetched_again_once_keys_are_known() {
     let (installed, stderr) = run(&["install", "--offline"]);
     assert!(!installed, "{stderr}");
     assert!(stderr.contains("run `hew pkg install` online"), "{stderr}");
-    for arguments in [&["install", "--locked"][..], &["install"]] {
+    for arguments in [
+        &["install", "--locked"][..],
+        &["install"],
+        &["install", "--allow-unsigned"],
+    ] {
         let (installed, stderr) = run(arguments);
         assert!(!installed, "{arguments:?}: {stderr}");
         assert!(stderr.contains("proof"), "{arguments:?}: {stderr}");
@@ -1408,7 +1416,7 @@ fn an_unreachable_registry_points_to_the_package_cache() {
 }
 
 #[test]
-fn a_registry_with_unknown_keys_may_have_no_proofs() {
+fn a_registry_with_unknown_keys_still_needs_a_valid_proof() {
     let mock = MockRegistry::start();
     let (_dir, package) = packed(1);
     mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
@@ -1417,12 +1425,6 @@ fn a_registry_with_unknown_keys_may_have_no_proofs() {
 
     mock.set_tamper(Tamper::Sig);
     assert!(!install(&mock, None).status.success());
-
-    mock.set_tamper(Tamper::NoProof);
-    let output = install(&mock, None);
-    assert!(output.status.success(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("is unsigned"), "{stderr}");
 }
 
 // ── Names and compiler ranges ───────────────────────────────────────────────

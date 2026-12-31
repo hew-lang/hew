@@ -159,14 +159,13 @@ pub unsafe extern "C" fn hew_data_array_push_checked(
 ///
 /// # Safety
 /// `val` is null or a live owner in the current account.
-///
-/// # Panics
-/// Aborts when the account never charged the value.
 #[no_mangle]
 pub unsafe extern "C" fn hew_data_free_managed(val: *mut HewDataValue) {
     // SAFETY: the caller retains the handle until it is released below.
     if let (Some(value), Some(owner)) = (unsafe { val.as_ref() }, current_owner()) {
-        owner.release(&[storage(val, &value.inner).expect("a live value was charged")]);
+        if let Ok(entry) = storage(val, &value.inner) {
+            owner.release(&[entry]);
+        }
     }
     with_value_owner(&None, || {
         // SAFETY: accounting has ended; this frees the physical owner.

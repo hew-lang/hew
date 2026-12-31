@@ -719,21 +719,6 @@ pub fn connect(addr: string) -> Connection fails NetError {
     }
 }
 
-/// Broadcast a message to all connections except the sender.
-///
-/// Used in chat-server patterns to fan out messages. Delivery is
-/// best-effort: every eligible connection is attempted even after one
-/// fails. `Ok(n)` means n connections received the message and none
-/// failed (`Ok(0)` means there was nothing to deliver to); `Err`
-/// carries the `NetError` for the first failed write — healthy
-/// connections were still delivered to.
-pub fn broadcast_except(sender: Connection, message: bytes) -> Result<i64, NetError> {
-    let n: i32 = unsafe {
-        hew_tcp_broadcast_except(sender, message)
-    };
-    if n < 0 { .Err(last_stream_net_error()) } else { .Ok(n as i64) }
-}
-
 // ── FFI bindings ──────────────────────────────────────────────────────
 extern "C" {
     fn hew_tcp_listen(addr: string) -> Listener;
@@ -750,10 +735,6 @@ extern "C" {
     fn hew_tcp_close(consume conn: Connection) -> i32;
     fn hew_tcp_set_read_timeout(conn: Connection, ms: i32) -> i32;
     fn hew_tcp_set_write_timeout(conn: Connection, ms: i32) -> i32;
-    // Returns the delivered count (0 = no eligible recipients), or -1 when any
-    // eligible recipient's write failed, with the OS errno recorded in the
-    // shared thread-local (read via hew_stream_last_errno).
-    fn hew_tcp_broadcast_except(sender: Connection, message: bytes) -> i32;
     fn hew_tcp_listener_local_port(ln: Listener) -> i32;
     fn hew_listener_is_valid(ln: Listener) -> bool;
     fn hew_connection_is_valid(conn: Connection) -> bool;

@@ -15,8 +15,8 @@ publishes with `--auth github-actions` makes its own key and needs no change.
 
 A private registry must accept `mldsa65-ed25519` keys and serve a proof for each
 version at `/packages/{name}/{version}/proof` before you publish to it with this
-release. Installing from a registry without proofs works as before, unless you
-list its `signing-keys`.
+release. Signed packages still install from a registry without proofs, unless
+you list its `signing-keys`.
 
 **Packages from the official registry are downloaded again once.** Hew checks
 the registry's proof for each package, and the ones in your cache from an earlier

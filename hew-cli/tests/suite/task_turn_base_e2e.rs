@@ -257,7 +257,12 @@ fn main() {
 }
 
 #[cfg(unix)]
-fn build_staticlib(directory: &std::path::Path, name: &str, source: &str) -> std::path::PathBuf {
+fn build_staticlib(
+    directory: &std::path::Path,
+    name: &str,
+    source: &str,
+    unwind_tables: bool,
+) -> std::path::PathBuf {
     let rs_path = directory.join(format!("{name}.rs"));
     let lib_path = directory.join(format!("lib{name}.a"));
     std::fs::write(&rs_path, source).unwrap();
@@ -270,6 +275,7 @@ fn build_staticlib(directory: &std::path::Path, name: &str, source: &str) -> std
             "panic=abort",
             "-O",
         ])
+        .arg(format!("-Cforce-unwind-tables={unwind_tables}"))
         .arg(&rs_path)
         .arg("-o")
         .arg(&lib_path);
@@ -313,7 +319,7 @@ pub extern "C" fn probe_violations() -> i64 {
     VIOLATIONS.load(Ordering::SeqCst)
 }
 "#;
-    let lib_path = build_staticlib(directory.path(), "hook_probe", fixture_rs);
+    let lib_path = build_staticlib(directory.path(), "hook_probe", fixture_rs, true);
 
     // Changing a shared Vec<Item> invokes the authored `Clone::clone` through
     // `hew_coro_run_hook` -> `poll_root(..., None)` on the task's fiber stack.
@@ -421,8 +427,6 @@ pub extern "C" fn c_foreign_violations() -> i64 {
     VIOLATIONS.load(Ordering::SeqCst)
 }
 "#;
-    let lib_path = build_staticlib(directory.path(), "c_cb_fixture", fixture_rs);
-
     // A task running at `TurnBase` calls a foreign C function
     // (`c_call_hew`) which calls back into Hew (`hew_inner`),
     // where a loop exceeds the safepoint budget so `hew_stackful_poll` runs.
@@ -481,6 +485,81 @@ fn main() {
     };
 }
 "#;
-    let out = build_and_run_both_opts("task_c_callback", source, Some(&lib_path));
-    assert_eq!(out, "ok=161970 saw=0 violations=0\n");
+    // Without unwind tables a walk of the stack ends at the C frame.
+    for unwind_tables in [true, false] {
+        let name = format!("c_cb_fixture_{unwind_tables}");
+        let lib_path = build_staticlib(directory.path(), &name, fixture_rs, unwind_tables);
+        let out = build_and_run_both_opts("task_c_callback", source, Some(&lib_path));
+        assert_eq!(
+            out, "ok=161970 saw=0 violations=0\n",
+            "unwind tables: {unwind_tables}"
+        );
+    }
+}
+
+/// A turn that may never park costs no error, only the other work's time.
+#[cfg(unix)]
+#[test]
+fn tasks_that_loop_or_wait_share_one_worker() {
+    require_codegen();
+    let directory = tempdir();
+    let fixture_rs = r#"use std::sync::atomic::{AtomicI64, Ordering};
+
+static INSIDE: AtomicI64 = AtomicI64::new(0);
+
+#[no_mangle]
+pub extern "C" fn probe_enter() -> i64 {
+    INSIDE.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+#[no_mangle]
+pub extern "C" fn probe_leave() {
+    INSIDE.fetch_sub(1, Ordering::SeqCst);
+}
+"#;
+    let lib_path = build_staticlib(directory.path(), "sharing_probe", fixture_rs, true);
+    let source = r#"extern "C" {
+    fn probe_enter() -> i64;
+    fn probe_leave();
+}
+
+fn spin(n: i64) -> i64 {
+    var i: i64 = 0;
+    var acc: i64 = 0;
+    while i < n {
+        acc += i % 7;
+        i += 1;
+    }
+    acc
+}
+
+fn looping() -> i64 {
+    let inside = unsafe { probe_enter() };
+    let _ = spin(100000);
+    unsafe { probe_leave() };
+    inside
+}
+
+fn waiting() -> i64 {
+    let inside = unsafe { probe_enter() };
+    sleep(20ms);
+    unsafe { probe_leave() };
+    inside
+}
+
+fn main() {
+    scope {
+        let a = fork looping();
+        let b = fork looping();
+        println(f"looping={await a + await b}");
+    };
+    scope {
+        let a = fork waiting();
+        let b = fork waiting();
+        println(f"waiting={await a + await b}");
+    };
+}
+"#;
+    let out = build_and_run_both_opts("sharing", source, Some(&lib_path));
+    assert_eq!(out, "looping=3\nwaiting=3\n");
 }

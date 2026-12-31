@@ -1,5 +1,9 @@
-use crate::runtime_sync::AtomicU64;
-use std::sync::atomic::Ordering;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use super::RoleLabel;
+use crate::util::MutexExt as _;
+
 /// A supervised crash's record id.
 ///
 /// Rides the system-message payloads that transfer the record's ownership, so a
@@ -42,170 +46,95 @@ pub(crate) enum FaultRuling {
     Unrecovered,
 }
 
-/// How many crash records may be open at once.
-///
-/// A record is open only while a crash awaits its supervisor's ruling, so this
-/// bounds concurrent in-flight crashes, not crashes per run. Exhausting it is
-/// itself a fault signal: the overflow path records terminal failure rather
-/// than dropping the record.
-pub(super) const MAX_OPEN_RECORDS: usize = 64;
-
-/// The record table and the unrecovered count, as one value so the state machine's
-/// transitions can be exercised without touching process-global state.
-///
-/// LOCK-FREE by requirement, not by preference: [`open_record`] is called from
-/// `actor::hew_actor_trap_inner`, which runs on the language-panic unwind path.
-/// Taking a mutex there can block behind a thread involved in crash handling.
-/// A fixed table of atomic slots gives exactly-once settling with no lock on any
-/// path. Hardware synchronous faults terminate the process and never enter this
-/// recovery state machine.
+/// The run's faults. One lock covers them, so no reader sees a crash between
+/// two of its states. It is a leaf: nothing is called while it is held.
 #[derive(Debug)]
-pub(crate) struct ExitStatusAuthority {
+pub(crate) struct ExitStatusAuthority(Mutex<Faults>);
+
+#[derive(Debug)]
+struct Faults {
+    /// Crashes whose teardown has begun but whose record has not been opened
+    /// yet. See [`CrashPublication`](super::CrashPublication).
+    publishing: u64,
+    /// How many records were ever opened, which is the id of the last one.
+    /// Not reset with the rest, so a ruling that arrives after a reset can't
+    /// settle a record of the next run.
+    opened: u64,
+    /// The crashes that await their ruling, with how each role is named.
+    open: BTreeMap<u64, RoleLabel>,
     /// The faults that reached a state with no recovery authority left. Never
     /// lowered within a runtime lifetime.
-    unrecovered: AtomicU64,
-    /// Source of record ids. Starts at 1 so `0` stays the NONE sentinel.
-    next_id: AtomicU64,
-    /// Open records, one id per occupied slot; `0` is free.
-    slots: [AtomicU64; MAX_OPEN_RECORDS],
-    /// Crashes whose teardown has begun but whose record has not been opened
-    /// yet. See [`CrashPublication`].
-    publishing: AtomicU64,
+    unrecovered: u64,
 }
 
 impl ExitStatusAuthority {
-    #[cfg(not(hew_fault_loom))]
     pub(crate) const fn new() -> Self {
-        #[allow(
-            clippy::declare_interior_mutable_const,
-            reason = "array initializer for atomics; each element is a distinct value"
-        )]
-        const FREE: AtomicU64 = AtomicU64::new(0);
-        Self {
-            unrecovered: AtomicU64::new(0),
-            next_id: AtomicU64::new(1),
-            slots: [FREE; MAX_OPEN_RECORDS],
-            publishing: AtomicU64::new(0),
-        }
-    }
-
-    #[cfg(hew_fault_loom)]
-    pub(crate) fn new() -> Self {
-        Self {
-            unrecovered: AtomicU64::new(0),
-            next_id: AtomicU64::new(1),
-            slots: std::array::from_fn(|_| AtomicU64::new(0)),
-            publishing: AtomicU64::new(0),
-        }
+        Self(Mutex::new(Faults {
+            publishing: 0,
+            opened: 0,
+            open: BTreeMap::new(),
+            unrecovered: 0,
+        }))
     }
 
     pub(super) fn record_unrecovered(&self) {
-        self.unrecovered.fetch_add(1, Ordering::AcqRel);
+        self.0.lock_or_recover().unrecovered += 1;
     }
 
     pub(super) fn begin_publication(&self) {
-        self.publishing.fetch_add(1, Ordering::AcqRel);
+        self.0.lock_or_recover().publishing += 1;
     }
 
     pub(super) fn end_publication(&self) {
-        // Saturating: `reset` zeroes the counter for a fresh runtime, so a
-        // guard that outlives a reset must not wrap it to `u64::MAX` and pin
-        // the next run's status at "a crash is in flight" forever.
-        let _ = self
-            .publishing
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                Some(count.saturating_sub(1))
-            });
+        let mut faults = self.0.lock_or_recover();
+        // A guard can outlive the reset that cleared its count.
+        faults.publishing = faults.publishing.saturating_sub(1);
     }
 
-    pub(super) fn publication_in_flight(&self) -> bool {
-        self.publishing.load(Ordering::Acquire) != 0
-    }
-
-    pub(super) fn open_record(&self) -> FaultRecord {
-        let Ok(id) = self
-            .next_id
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| {
-                (id != 0).then(|| id.checked_add(1)).flatten()
-            })
-        else {
-            self.record_unrecovered();
-            return FaultRecord::NONE;
-        };
-        for slot in &self.slots {
-            if slot
-                .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return FaultRecord(id);
-            }
-        }
-        // The table is full: more crashes are in flight than the runtime can
-        // track. Fail closed rather than lose a record.
-        self.record_unrecovered();
-        FaultRecord::NONE
+    pub(super) fn open_record(&self, label: RoleLabel) -> FaultRecord {
+        let mut faults = self.0.lock_or_recover();
+        faults.opened += 1;
+        let id = faults.opened;
+        faults.open.insert(id, label);
+        FaultRecord(id)
     }
 
     /// Apply the record's one ruling. Returns whether the record was open.
     pub(super) fn settle(&self, record: FaultRecord, ruling: FaultRuling) -> bool {
-        // No record rides with a crash that found the table full; its
-        // terminal failure was recorded then.
-        if !self.is_open(record) {
-            return false;
+        let mut faults = self.0.lock_or_recover();
+        let settled = faults.open.remove(&record.0).is_some();
+        if settled && ruling == FaultRuling::Unrecovered {
+            faults.unrecovered += 1;
         }
-        if ruling == FaultRuling::Unrecovered {
-            // Before the slot is freed: the run never reads as clean between.
-            self.record_unrecovered();
-        }
-        self.slots.iter().any(|slot| {
-            slot.compare_exchange(record.0, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        })
+        settled
     }
 
-    /// Whether this exact record is still awaiting a ruling.
-    pub(super) fn is_open(&self, record: FaultRecord) -> bool {
-        record.is_some()
-            && self
-                .slots
-                .iter()
-                .any(|slot| slot.load(Ordering::Acquire) == record.0)
-    }
-
-    pub(super) fn open_count(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| slot.load(Ordering::Acquire) != 0)
-            .count()
+    /// How the role of a crash that still awaits its ruling is named.
+    pub(super) fn label(&self, record: FaultRecord) -> Option<RoleLabel> {
+        self.0.lock_or_recover().open.get(&record.0).cloned()
     }
 
     pub(super) fn faulted(&self) -> bool {
-        // Read the publication counter before scanning the table. Observing
-        // its final decrement acquires the record installed before that edge.
-        self.publication_in_flight()
-            || self.unrecovered.load(Ordering::Acquire) != 0
-            || self.open_count() > 0
+        let faults = self.0.lock_or_recover();
+        faults.publishing > 0 || faults.unrecovered > 0 || !faults.open.is_empty()
     }
 
     /// The crashes that make the run fail: unrecovered, or never ruled on.
     pub(super) fn unrecovered_count(&self) -> u64 {
-        self.unrecovered.load(Ordering::Acquire) + self.open_count() as u64
+        let faults = self.0.lock_or_recover();
+        faults.unrecovered + faults.open.len() as u64
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn unsettled(&self) -> bool {
-        self.publication_in_flight() || self.open_count() > 0
+        let faults = self.0.lock_or_recover();
+        faults.publishing > 0 || !faults.open.is_empty()
     }
 
     pub(super) fn reset(&self) {
-        self.unrecovered.store(0, Ordering::Release);
-        for slot in &self.slots {
-            slot.store(0, Ordering::Release);
-        }
-        self.publishing.store(0, Ordering::Release);
+        let mut faults = self.0.lock_or_recover();
+        faults.publishing = 0;
+        faults.open.clear();
+        faults.unrecovered = 0;
     }
 }
-
-#[cfg(all(hew_protocol_host, any(kani, hew_fault_loom)))]
-#[path = "../../../proofs/runtime_protocols/src/fault_records.rs"]
-pub(crate) mod formal;

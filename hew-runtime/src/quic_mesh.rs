@@ -1080,8 +1080,10 @@ unsafe extern "C" fn quic_mesh_destroy(impl_ptr: *mut c_void) {
         Ok(rt) => rt.shutdown_background(),
         Err(arc) => {
             #[cfg(debug_assertions)]
-            eprintln!("[hew-runtime] quic_mesh_destroy: Arc::try_unwrap failed, runtime leaked");
-            std::mem::forget(arc);
+            eprintln!(
+                "[hew-runtime] quic_mesh_destroy: runtime still referenced; releasing transport handle"
+            );
+            drop(arc);
         }
     }
 }

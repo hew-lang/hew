@@ -37,6 +37,17 @@ pub fn portable_shell_word(word: &str) -> String {
 
 /// Quote `word` unless every character is plain or in `also_plain`.
 fn shell_word_with(word: &str, also_plain: &str) -> String {
+    shell_word_for(word, also_plain, cfg!(windows))
+}
+
+/// Quote `word` for the target shell family (`windows` selects Win32 argv
+/// escaping plus `cmd.exe`/`PowerShell` metacharacter neutralization).
+///
+/// Note: `cmd.exe` and `PowerShell` disagree on escaping `%`, `$` and `"` inside
+/// double quotes; this escapes backslashes before `"` and at the end per Win32
+/// `CommandLineToArgvW` rules, doubles `%` (batch-safe), and backtick-escapes
+/// `$`, `` ` ``, `\r` and `\n` for `PowerShell`.
+fn shell_word_for(word: &str, also_plain: &str, windows: bool) -> String {
     // zsh expands a leading `=` to the path of a command, and `PowerShell` a
     // leading `~` to the home directory.
     if !word.is_empty()
@@ -46,8 +57,42 @@ fn shell_word_with(word: &str, also_plain: &str) -> String {
             .all(|c| c.is_alphanumeric() || "/._-:+,=@".contains(c) || also_plain.contains(c))
     {
         word.to_owned()
-    } else if cfg!(windows) {
-        format!("\"{word}\"")
+    } else if windows {
+        let mut out = String::with_capacity(word.len() + 2);
+        out.push('"');
+        let mut backslashes = 0_usize;
+        for ch in word.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+                continue;
+            }
+            if ch == '"' {
+                for _ in 0..=(backslashes * 2) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+                continue;
+            }
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            match ch {
+                '%' => out.push_str("%%"),
+                '$' => out.push_str("`$"),
+                '`' => out.push_str("``"),
+                '\r' => out.push_str("`r"),
+                '\n' => out.push_str("`n"),
+                '\0' => {}
+                _ => out.push(ch),
+            }
+        }
+        for _ in 0..(backslashes * 2) {
+            out.push('\\');
+        }
+        out.push('"');
+        out
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
@@ -114,6 +159,9 @@ pub enum PkgCommand {
         /// Resolve exclusively from the local package cache
         #[arg(long, conflicts_with = "registry")]
         offline: bool,
+        /// Allow installing packages without publisher or registry signatures
+        #[arg(long)]
+        allow_unsigned: bool,
     },
     /// Publish this package, or every workspace member, to the registry
     Publish {
@@ -366,9 +414,11 @@ pub fn dispatch(
             locked,
             registry: reg,
             offline,
+            allow_unsigned,
         } => cmd_install(
             *locked,
             *offline,
+            *allow_unsigned,
             &registry,
             reg.as_deref(),
             &cfg,
@@ -1131,6 +1181,7 @@ fn requirement_admits(requirement: &str, version: &str) -> Result<bool, Failure>
 fn cmd_install(
     locked: bool,
     offline: bool,
+    allow_unsigned: bool,
     registry: &registry::Registry,
     registry_name: Option<&str>,
     cfg: &config::PkgConfig,
@@ -1143,6 +1194,7 @@ fn cmd_install(
             LockUse::Resolve
         },
         offline,
+        allow_unsigned,
         write_lock: true,
         progress: Progress::Stdout,
     };
@@ -1174,6 +1226,8 @@ pub(crate) struct InstallMode {
     pub lock: LockUse,
     /// Resolve exclusively from the local package cache.
     pub offline: bool,
+    /// Permit installing packages that lack publisher or registry signatures.
+    pub allow_unsigned: bool,
     /// Write `hew.lock` and add `.hew/` to `.gitignore`. Publish installs
     /// only into `.hew/packages`, so the packed tree stays as authored.
     pub write_lock: bool,
@@ -1289,6 +1343,7 @@ pub fn ensure_installed(
         InstallMode {
             lock,
             offline: policy.offline,
+            allow_unsigned: false,
             write_lock: true,
             progress: Progress::Stderr,
         },
@@ -1595,7 +1650,13 @@ fn fetch_locked_packages(
     if missing.is_empty() {
         return Ok(());
     }
-    fetch_packages(&missing, registry, &mut BTreeMap::new(), Select::Pinned)
+    fetch_packages(
+        &missing,
+        registry,
+        &mut BTreeMap::new(),
+        Select::Pinned,
+        false,
+    )
 }
 
 /// Name the cause when the package cache cannot supply a locked package that
@@ -1793,6 +1854,7 @@ pub(crate) fn install_dependencies(
                         registry,
                         &mut confirmed_registry,
                         Select::Best(registry_sources),
+                        mode.allow_unsigned,
                     )?;
                     if confirmed_registry.len() <= confirmed_before {
                         return Err("registry fetch completed without making progress"
@@ -2498,6 +2560,7 @@ fn fetch_packages(
     registry: &registry::Registry,
     confirmed_registry: &mut BTreeMap<(String, String, String), VerifiedRegistryPackage>,
     select: Select<'_>,
+    allow_unsigned: bool,
 ) -> Result<(), Failure> {
     for failure in failures {
         let api_client = make_client(failure.registry_selector.as_deref());
@@ -2558,7 +2621,8 @@ fn fetch_packages(
         let version = &resolved.version;
 
         validate_registry_identity(name, version)?;
-        let registry_key = crate::trust::verify_source(&api_client, name, &resolved)?;
+        let registry_key =
+            crate::trust::verify_source(&api_client, name, &resolved, allow_unsigned)?;
         if let Some(verified) = registry.verified_online_cache_entry(
             registry_id,
             name,
@@ -2834,6 +2898,7 @@ fn cmd_publish(
     let install = InstallMode {
         lock: LockUse::Resolve,
         offline: flags.local,
+        allow_unsigned: false,
         write_lock: false,
         progress: Progress::Stdout,
     };
@@ -3636,6 +3701,7 @@ fn cmd_update(
         let mode = InstallMode {
             lock: LockUse::Resolve,
             offline: false,
+            allow_unsigned: false,
             write_lock: true,
             progress: Progress::Stderr,
         };
@@ -4346,7 +4412,10 @@ fn cmd_index_list(package: &str) {
             .exit();
     }
 
-    let deprecation_path = index_dir.join(index::deprecation_path(package));
+    let deprecation_path = match index::checked_deprecation_path(package) {
+        Ok(rel) => index_dir.join(rel),
+        Err(error) => failure::exit(Kind::Usage, error),
+    };
     if let Ok(content) = std::fs::read_to_string(&deprecation_path) {
         if let Ok(info) = serde_json::from_str::<index::DeprecationInfo>(&content) {
             if info.deprecated {
@@ -4640,6 +4709,25 @@ mod tests {
             quoted.as_str()
         };
         assert_eq!(super::shell_word(windows), expected);
+    }
+
+    #[test]
+    fn windows_shell_word_escapes_argv_and_metacharacters() {
+        let quote = |s: &str| super::shell_word_for(s, "\\~", true);
+        assert_eq!(
+            quote(r"C:\Users\RUNNER~1\app.hew"),
+            r"C:\Users\RUNNER~1\app.hew"
+        );
+        assert_eq!(quote(r"C:\dir with space\"), r#""C:\dir with space\\""#);
+        assert_eq!(quote(r"C:\dir with space\\"), r#""C:\dir with space\\\\""#);
+        assert_eq!(quote(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(quote(r#"a\\"b\"#), r#""a\\\\\"b\\""#);
+        assert_eq!(quote("%VAR%"), "\"%%VAR%%\"");
+        assert_eq!(quote("$(whoami)"), "\"`$(whoami)\"");
+        assert_eq!(quote("`id`"), "\"``id``\"");
+        assert_eq!(quote("a\nb\rc"), "\"a`nb`rc\"");
+        assert_eq!(super::shell_word_for("a'b", "", false), "'a'\\''b'");
     }
 
     #[test]

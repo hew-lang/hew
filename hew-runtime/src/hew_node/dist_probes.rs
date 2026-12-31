@@ -90,11 +90,17 @@ pub extern "C" fn hew_dist_monitor_pending_observation_count() -> u64 {
 /// drive a DEAD verdict, a stale (`<=`-incarnation) ALIVE replay, and a
 /// strictly-higher-incarnation rejoin into the membership admission gate without
 /// racing the failure detector. Returns 0 on success, -1 when no node is
-/// installed. Not user-callable; the compiler does not emit calls to this symbol.
+/// installed or the probe is not armed. Gated like
+/// [`hew_dist_partition_pending_remote_asks`]: inert unless
+/// `HEW_DIST_TEST_PROBE=1` is set on the process. Not user-callable; the
+/// compiler does not emit calls to this symbol.
 /// Callable from `.hew` via
 /// `extern "C" { fn hew_dist_inject_swim_gossip(node_id: u16, state: i32, incarnation: u64) -> i64; }`.
 #[no_mangle]
 pub extern "C" fn hew_dist_inject_swim_gossip(node_id: u16, state: i32, incarnation: u64) -> i64 {
+    if !dist_test_probe_enabled() {
+        return -1;
+    }
     with_current_node_read(|guard| {
         let node_ptr = *guard as *const HewNode;
         if node_ptr.is_null() {
@@ -181,11 +187,13 @@ pub extern "C" fn hew_dist_quarantine_contains(node_id: u16) -> i64 {
     }
 }
 
-/// Environment signal that arms [`hew_dist_partition_pending_remote_asks`].
+/// Environment signal that arms mutating distributed test probes
+/// ([`hew_dist_partition_pending_remote_asks`], [`hew_dist_drop_peer_connection`],
+/// and [`hew_dist_inject_swim_gossip`]).
 ///
-/// The probe is a test-only capability: it stays inert (a `-1` no-op that drains
-/// nothing) unless this variable is present with value `1`. The two-process
-/// partition fixture's harness sets it on the client it spawns; a shipped libhew
+/// These probes are test-only capabilities: they stay inert (a `-1` no-op that
+/// mutates nothing) unless this variable is present with value `1`. The
+/// two-process e2e harness sets it on the client it spawns; a shipped libhew
 /// runs with it unset.
 const DIST_TEST_PROBE_ENV: &str = "HEW_DIST_TEST_PROBE";
 

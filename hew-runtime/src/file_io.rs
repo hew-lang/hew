@@ -443,19 +443,36 @@ fn replace(staging: &std::path::Path, target: &std::path::Path) -> std::io::Resu
     std::fs::rename(staging, target)
 }
 
+/// `path` as a NUL-terminated `\\?\` or `\\?\UNC\` path so direct Win32 calls
+/// handle paths longer than `MAX_PATH` (260 characters).
+#[cfg(windows)]
+fn verbatim_wide(path: &std::path::Path) -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::{Component, Prefix};
+
+    let absolute = std::path::absolute(path)?;
+    let wide = absolute.as_os_str().encode_wide();
+    let (prefix, skipped) = match absolute.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(..) => (r"\\?\UNC", 1),
+            _ => ("", 0),
+        },
+        _ => ("", 0),
+    };
+    Ok(prefix
+        .encode_utf16()
+        .chain(wide.skip(skipped))
+        .chain(std::iter::once(0))
+        .collect())
+}
+
 #[cfg(windows)]
 fn replace(staging: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
-    let wide = |path: &std::path::Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<u16>>()
-    };
-    let (from, to) = (wide(staging), wide(target));
+    let (from, to) = (verbatim_wide(staging)?, verbatim_wide(target)?);
     // SAFETY: both buffers are NUL-terminated wide paths that outlive the call.
     let moved = unsafe {
         MoveFileExW(

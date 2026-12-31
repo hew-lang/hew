@@ -25,7 +25,7 @@ the installed interpreter with `make PYTHON=/path/to/python3.12 <target>` if nec
 5. Submit a pull request
 
 PR titles, PR bodies, and commit messages are part of the permanent project history.
-Keep them free of model names, orchestration jargon, and internal-only path references such as `.claude/`.
+Keep them free of model names, AI session links and ids, "Requested by" lines, orchestration jargon, and internal-only path references such as `.claude/`.
 
 ### Engineering invariants
 

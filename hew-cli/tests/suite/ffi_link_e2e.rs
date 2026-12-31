@@ -115,9 +115,9 @@ fn main() {{
 /// `codegen-units = 1` (co-locates all `#[no_mangle]` fns in one object so that
 /// a duplicate-symbol shape is pulled deterministically by the linker).
 ///
-/// Returns the archive path to pass to `--link-lib`. Skips the calling test (by
-/// returning `None`) if `rustc` is not invokable.
-fn build_staticlib(dir: &Path, name: &str, source: &str) -> Option<PathBuf> {
+/// Returns the archive path to pass to `--link-lib`. Panics if `rustc`
+/// cannot be invoked (provisioning failure, never a silent pass).
+fn build_staticlib(dir: &Path, name: &str, source: &str) -> PathBuf {
     let src_path = dir.join(format!("{name}.rs"));
     std::fs::write(&src_path, source).expect("write fixture .rs");
     let archive = dir.join(format!("lib{name}.a"));
@@ -140,13 +140,9 @@ fn build_staticlib(dir: &Path, name: &str, source: &str) -> Option<PathBuf> {
     .arg(&src_path)
     .current_dir(dir);
 
-    let out = match cmd.output() {
-        Ok(out) => out,
-        Err(error) => {
-            eprintln!("SKIP: cannot invoke rustc to build fixture staticlib: {error}");
-            return None;
-        }
-    };
+    let out = cmd.output().unwrap_or_else(|error| {
+        panic!("cannot invoke rustc to build fixture staticlib `{name}`: {error}")
+    });
     assert!(
         out.status.success(),
         "rustc failed to build fixture `{name}`:\nstdout:\n{}\nstderr:\n{}",
@@ -158,7 +154,7 @@ fn build_staticlib(dir: &Path, name: &str, source: &str) -> Option<PathBuf> {
         "fixture archive not produced: {}",
         archive.display()
     );
-    Some(archive)
+    archive
 }
 
 /// Write a `.hew` program named `<name>.hew` under `dir`; return its path.
@@ -184,10 +180,10 @@ fn hew_cabi_crate_dir() -> PathBuf {
 /// table so it is self-contained and not absorbed into a parent workspace.
 ///
 /// `lib_rs` is the crate's `src/lib.rs` body (it may `use hew_cabi::...`).
-/// Returns the archive path, or `None` (skipping the test) if `cargo` cannot be
-/// invoked. Uses `--offline`: `require_codegen()` has already built the runtime
-/// (and thus `hew-cabi` + `libc`) so the dependencies are cached.
-fn build_cabi_wrapper_staticlib(dir: &Path, name: &str, lib_rs: &str) -> Option<PathBuf> {
+/// Returns the archive path, panicking if `cargo` cannot be invoked. Uses
+/// `--offline`: `require_codegen()` has already built the runtime (and thus
+/// `hew-cabi` + `libc`) so the dependencies are cached.
+fn build_cabi_wrapper_staticlib(dir: &Path, name: &str, lib_rs: &str) -> PathBuf {
     let crate_dir = dir.join(format!("{name}-crate"));
     std::fs::create_dir_all(crate_dir.join("src")).expect("create fixture crate dirs");
 
@@ -214,17 +210,14 @@ fn build_cabi_wrapper_staticlib(dir: &Path, name: &str, lib_rs: &str) -> Option<
     // legitimately unserialized. `cargo_build_isolated` is where that claim is
     // checked: it rejects a target directory inside the shared workspace one.
     let target_dir = crate_dir.join("target");
-    let out = match hew_testutil::cargo_build_isolated(
+    let out = hew_testutil::cargo_build_isolated(
         &crate_dir.join("Cargo.toml"),
         &target_dir,
         &["--offline"],
-    ) {
-        Ok(out) => out,
-        Err(error) => {
-            eprintln!("SKIP: cannot invoke cargo to build hew-cabi wrapper fixture: {error}");
-            return None;
-        }
-    };
+    )
+    .unwrap_or_else(|error| {
+        panic!("cannot invoke cargo to build hew-cabi wrapper fixture `{name}`: {error}")
+    });
     assert!(
         out.status.success(),
         "cargo failed to build hew-cabi wrapper fixture `{name}`:\nstdout:\n{}\nstderr:\n{}",
@@ -237,7 +230,7 @@ fn build_cabi_wrapper_staticlib(dir: &Path, name: &str, lib_rs: &str) -> Option<
         "hew-cabi wrapper archive not produced: {}",
         archive.display()
     );
-    Some(archive)
+    archive
 }
 
 /// Assert that `archive` *references* `symbol` as an undefined import (nm type
@@ -348,13 +341,12 @@ fn link_line_carries_single_runtime_archive() {
     // Shadow whichever driver the host resolves (`select_native_compiler`
     // prefers clang, falls back to cc). Resolve the REAL path before
     // prepending the shim dir to PATH.
-    let Some((tool_name, real_tool)) = ["clang", "cc"]
+    let (tool_name, real_tool) = ["clang", "cc"]
         .iter()
         .find_map(|name| resolve_tool(name).map(|path| (*name, path)))
-    else {
-        eprintln!("SKIP: neither clang nor cc is resolvable on this host");
-        return;
-    };
+        .unwrap_or_else(|| {
+            panic!("neither `clang` nor `cc` is on PATH; a native C compiler driver is required")
+        });
 
     // Always exercise spaces and apostrophes, even with a plain TMPDIR.
     let shim_dir = dir.path().join("shim's bin");
@@ -376,15 +368,13 @@ fn link_line_carries_single_runtime_archive() {
             .expect("chmod shim script");
     }
 
-    let Some(lib) = build_staticlib(
+    let lib = build_staticlib(
         dir.path(),
         "argv_ffi",
         r#"#[no_mangle]
 pub extern "C" fn argv_fixture_value() -> i64 { 7 }
 "#,
-    ) else {
-        return;
-    };
+    );
 
     let prog = write_program(
         dir.path(),
@@ -453,7 +443,7 @@ fn actor_spawn_with_cabi_staticlib_links_and_runs() {
     require_codegen();
     let dir = tempdir();
 
-    let Some(lib) = build_cabi_wrapper_staticlib(
+    let lib = build_cabi_wrapper_staticlib(
         dir.path(),
         "actorcabi",
         r#"//! Fixture package: hew-cabi-dependent, exercised alongside an actor spawn.
@@ -465,9 +455,7 @@ pub extern "C" fn actorcabi_probe() -> i64 {
     11
 }
 "#,
-    ) else {
-        return;
-    };
+    );
     assert_archive_symbol_is_undefined(&lib, "hew_stream_set_last_error");
 
     let prog = write_program(
@@ -534,15 +522,13 @@ fn run_link_lib_links_and_executes() {
     require_codegen();
     let dir = tempdir();
 
-    let Some(lib) = build_staticlib(
+    let lib = build_staticlib(
         dir.path(),
         "run_ffi",
         r#"#[no_mangle]
 pub extern "C" fn hew_fixture_value() -> i32 { 42 }
 "#,
-    ) else {
-        return;
-    };
+    );
 
     let prog = write_program(
         dir.path(),
@@ -661,15 +647,13 @@ fn ffi_link_mvp_add_extern_links_and_runs() {
     require_codegen();
     let dir = tempdir();
 
-    let Some(lib) = build_staticlib(
+    let lib = build_staticlib(
         dir.path(),
         "mvp_ffi",
         r#"#[no_mangle]
 pub extern "C" fn mvp_add(a: i64, b: i64) -> i64 { a + b }
 "#,
-    ) else {
-        return;
-    };
+    );
 
     let prog = write_program(
         dir.path(),
@@ -712,9 +696,7 @@ fn main() {
 fn ffi_borrow_boundary_links_and_prints_exact_values() {
     require_codegen();
     let dir = tempdir();
-    let Some(lib) = build_staticlib(dir.path(), "borrow_boundary", BORROW_BOUNDARY_RUST) else {
-        return;
-    };
+    let lib = build_staticlib(dir.path(), "borrow_boundary", BORROW_BOUNDARY_RUST);
     let program = write_program(dir.path(), "borrow_boundary_values", BORROW_BOUNDARY_HEW);
     let binary = hew_testutil::compiled_binary_path(dir.path(), "borrow_boundary_values");
 
@@ -749,9 +731,7 @@ fn ffi_borrow_boundary_links_and_prints_exact_values() {
 fn ffi_borrow_boundary_has_no_drop_or_leak_slope() {
     require_codegen();
     let dir = tempdir();
-    let Some(lib) = build_staticlib(dir.path(), "borrow_boundary", BORROW_BOUNDARY_RUST) else {
-        return;
-    };
+    let lib = build_staticlib(dir.path(), "borrow_boundary", BORROW_BOUNDARY_RUST);
 
     let program = write_program(
         dir.path(),
@@ -834,7 +814,7 @@ fn ffi_link_runtime_channel_importer_links_clean() {
     require_codegen();
     let dir = tempdir();
 
-    let Some(lib) = build_staticlib(
+    let lib = build_staticlib(
         dir.path(),
         "imp_ffi",
         r#"extern "C" {
@@ -849,9 +829,7 @@ pub extern "C" fn ffi_report_error() -> i64 {
     -1
 }
 "#,
-    ) else {
-        return;
-    };
+    );
 
     let prog = write_program(
         dir.path(),
@@ -903,7 +881,7 @@ fn ffi_link_hew_cabi_wrapper_links_clean() {
 
     // The wrapper calls hew-cabi's safe forwarder, which references
     // the runtime-owned `hew_stream_set_last_error` as an undefined import.
-    let Some(lib) = build_cabi_wrapper_staticlib(
+    let lib = build_cabi_wrapper_staticlib(
         dir.path(),
         "cabiwrap",
         r#"//! Fixture package: depends on hew-cabi, exercises its error-channel wrapper.
@@ -920,9 +898,7 @@ pub extern "C" fn cabiwrap_report() -> i64 {
     -_hew_alloc(7)
 }
 "#,
-    ) else {
-        return;
-    };
+    );
 
     // The substrate invariant, asserted structurally (the std/net/http
     // acceptance criterion): the package archive references the runtime-owned
@@ -978,7 +954,7 @@ fn main() {
 fn ffi_link_hew_cabi_vector_live_range() {
     require_codegen();
     let dir = tempdir();
-    let Some(lib) = build_cabi_wrapper_staticlib(
+    let lib = build_cabi_wrapper_staticlib(
         dir.path(),
         "cabivec",
         r#"use hew_cabi::vec::*;
@@ -1020,9 +996,7 @@ pub unsafe extern "C" fn cabivec_probe() -> i64 {
     result
 }
 "#,
-    ) else {
-        return;
-    };
+    );
     let prog = write_program(
         dir.path(),
         "cabivec_prog",
@@ -1045,7 +1019,7 @@ fn ffi_link_duplicate_runtime_symbol_fails_closed_with_hint() {
     require_codegen();
     let dir = tempdir();
 
-    let Some(lib) = build_staticlib(
+    let lib = build_staticlib(
         dir.path(),
         "dup_ffi",
         r#"#[no_mangle]
@@ -1057,9 +1031,7 @@ pub extern "C" fn hew_stream_last_error() -> *const core::ffi::c_char {
     core::ptr::null()
 }
 "#,
-    ) else {
-        return;
-    };
+    );
 
     let prog = write_program(
         dir.path(),
@@ -1096,7 +1068,7 @@ fn ffi_variadic_extern_calls_c_library_with_promoted_arguments() {
     require_codegen();
     let dir = tempdir();
 
-    let Some(lib) = build_staticlib(
+    let lib = build_staticlib(
         dir.path(),
         "variadic_ffi",
         r#"use core::ffi::{c_char, c_void};
@@ -1121,9 +1093,7 @@ pub extern "C" fn variadic_flush() {
     unsafe { fflush(core::ptr::null_mut()) };
 }
 "#,
-    ) else {
-        return;
-    };
+    );
 
     let prog = write_program(
         dir.path(),

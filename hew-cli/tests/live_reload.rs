@@ -11,6 +11,7 @@
 
 mod support;
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -205,6 +206,72 @@ fn an_edit_replaces_code_and_keeps_state() {
 }
 
 #[test]
+fn edits_to_a_large_program_apply_one_after_another() {
+    // Large enough to be compiled in parts, which share a small function, a
+    // function that faults and the program's tables.
+    let mut source = String::from(
+        "fn small(n: i64) -> i64 { n * 3 + 1 }\n\n\
+         fn checked(n: i64) -> i64 {\n    if n > 1000000 { panic(\"too large\") }\n    n\n}\n\n\
+         actor Counter {\n    var count: i64 = 0;\n\n    \
+         receive fn next() -> i64 {\n        count = count + 1;\n        count\n    }\n}\n\n",
+    );
+    let mut calls = String::new();
+    for step in 0..200 {
+        write!(
+            source,
+            "fn step_{step}(items: Vec<string>, n: i64) -> i64 {{\n    \
+             var sum = checked(small(n + {step}));\n    \
+             for item in items {{\n        \
+             sum = sum + item.split(\",\").len() * {step} + item.len();\n        \
+             if item.contains(\"b{step}\") {{ sum = sum % 9973; }}\n    }}\n    \
+             sum % 9973\n}}\n"
+        )
+        .unwrap();
+        writeln!(calls, "    total = step_{step}(items, total);").unwrap();
+    }
+    write!(
+        source,
+        "fn total() -> i64 {{\n    \
+         let items: Vec<string> = [\"a,b7\", \"c\", \"d,e,b3\"];\n    \
+         var total = 0;\n{calls}    total\n}}\n\n\
+         fn label() -> string {{ \"first\" }}\n\n\
+         fn main() {{\n    let counter = spawn Counter;\n    loop {{\n        \
+         if let .Ok(count) = counter.next() {{\n            \
+         println(f\"{{label()}} {{total()}} {{count}}\");\n        }}\n        \
+         sleep(20ms);\n    }}\n}}\n"
+    )
+    .unwrap();
+    let total = |line: &str| -> i64 { line.split(' ').nth(1).unwrap().parse().unwrap() };
+
+    let mut live = Live::start(&[("app.hew", &source)], &[]);
+    let first = live.wait("first ");
+
+    live.edit("app.hew", "\"first\"", "\"second\"");
+    live.wait("hew live: applied label in");
+    let second = live.wait("second ");
+    assert_eq!(total(&second), total(&first));
+    assert!(count(&second) > count(&first));
+
+    // Every part holds a copy of `small`. A new function comes with the edit.
+    live.edit(
+        "app.hew",
+        "n * 3 + 1 }",
+        "n * tripled() + 2 }\n\nfn tripled() -> i64 { 3 }",
+    );
+    live.edit("app.hew", "\"second\"", "\"third\"");
+    let third = live.wait("third ");
+    assert_ne!(total(&third), total(&first));
+    assert!(count(&third) > count(&second));
+
+    // Back to the first source, whose machine code is kept.
+    live.edit("app.hew", "n * tripled() + 2 }", "n * tripled() + 1 }");
+    live.edit("app.hew", "\"third\"", "\"fourth\"");
+    let fourth = live.wait("fourth ");
+    assert_eq!(total(&fourth), total(&first));
+    assert!(count(&fourth) > count(&third));
+}
+
+#[test]
 fn a_new_handler_keeps_the_messages_of_the_others() {
     let mut live = Live::start(&[("app.hew", COUNTER)], &[]);
     live.wait("first ");
@@ -249,7 +316,11 @@ fn data_that_no_longer_fits_waits_for_a_restart() {
     assert!(count(&live.wait("first ")) > 1);
     live.enter("r");
     live.wait("hew live: running app.hew");
-    assert_eq!(count(&live.wait("first ")), 1);
+    // Lines from before the restart can follow the report.
+    let limit = Instant::now() + LIMIT;
+    while count(&live.wait("first ")) != 1 {
+        assert!(Instant::now() < limit, "the program did not restart");
+    }
 
     // After the restart, edits apply to the new version.
     live.edit("app.hew", "\"first\"", "\"second\"");

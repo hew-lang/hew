@@ -50,32 +50,48 @@ pub fn is_v6(addr: string) -> bool {
     }
 }
 
-/// Test whether an IP address is a loopback address (e.g. `127.0.0.1`, `::1`).
+/// Test whether an IP address is a loopback address (`127.0.0.0/8`, `::1`, or
+/// an IPv4-mapped IPv6 loopback address such as `::ffff:127.0.0.1`).
 pub fn is_loopback(addr: string) -> bool {
     match parse_ip(addr) {
         .Some(ip) => {
-            if !ip.is_v6 { ((ip.v4 >> 24) & 255) == 127 } else { is_v6_loopback(ip.v6) }
+            if !ip.is_v6 {
+                return is_v4_loopback(ip.v4);
+            }
+            if is_v6_loopback(ip.v6) {
+                return true;
+            }
+            match ipv4_mapped_v4(ip.v6) {
+                .Some(v4) => is_v4_loopback(v4),
+                .None => false,
+            }
         }
         .None => false,
     }
 }
 
-/// Test whether an IP address is in a private range (e.g. `10.x`, `192.168.x`).
+/// Test whether an IP address is in a private or link-local range:
+/// - IPv4 RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and
+///   link-local (`169.254.0.0/16`)
+/// - IPv6 unique local (`fc00::/7`) and link-local (`fe80::/10`)
+/// - IPv4-mapped IPv6 (`::ffff:0:0/96`) unwrapping to a private IPv4 address
 pub fn is_private(addr: string) -> bool {
     match parse_ip(addr) {
         .Some(ip) => {
-            if ip.is_v6 {
-                return false;
+            if !ip.is_v6 {
+                return is_v4_private(ip.v4);
             }
-            let o0 = (ip.v4 >> 24) & 255;
-            let o1 = (ip.v4 >> 16) & 255;
-            if o0 == 10 {
+            match ipv4_mapped_v4(ip.v6) {
+                .Some(v4) => return is_v4_private(v4),
+                .None => {}
+            }
+            let first = ip.v6[0];
+            // IPv6 Unique Local Address (fc00::/7)
+            if (first & 0xFE00) == 0xFC00 {
                 return true;
             }
-            if o0 == 172 && o1 >= 16 && o1 <= 31 {
-                return true;
-            }
-            o0 == 192 && o1 == 168
+            // IPv6 Link-Local Unicast (fe80::/10)
+            (first & 0xFFC0) == 0xFE80
         }
         .None => false,
     }
@@ -234,6 +250,32 @@ type GroupScan {
 type V6Scan {
     segs: Vec<i64>;
     next: i64;
+}
+
+fn is_v4_loopback(v4: i64) -> bool {
+    ((v4 >> 24) & 255) == 127
+}
+
+fn is_v4_private(v4: i64) -> bool {
+    let o0 = (v4 >> 24) & 255;
+    let o1 = (v4 >> 16) & 255;
+    if o0 == 10 {
+        return true;
+    }
+    if o0 == 172 && o1 >= 16 && o1 <= 31 {
+        return true;
+    }
+    if o0 == 192 && o1 == 168 {
+        return true;
+    }
+    o0 == 169 && o1 == 254
+}
+
+fn ipv4_mapped_v4(segs: Vec<i64>) -> Option<i64> {
+    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0xFFFF {
+        return .Some((segs[6] << 16) | segs[7]);
+    }
+    .None
 }
 
 fn is_v6_loopback(segs: Vec<i64>) -> bool {

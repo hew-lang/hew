@@ -35,10 +35,9 @@ set -euo pipefail
 #   LINUX_AARCH64_HOST=user@ubuntu-24-arm-host
 #   FREEBSD_HOST=user@freebsd-host
 #   WINDOWS_HOST=user@windows-host
-#   MACOS_TART_VM=macos-build
 #   HEW_MACOS_LLVM_PREFIX=/opt/homebrew/opt/llvm@<major>
 #   HEW_WINDOWS_LLVM_PREFIX='C:\llvm-<major>'
-#   HEW_WINDOWS_STAGE_ROOT='P:/hew-pre-release-stages'
+#   HEW_WINDOWS_STAGE_ROOT='C:/hew-pre-release-stages'
 #   HEW_WINDOWS_CANDIDATE_ARCHIVE='/path/to/target/hew-windows-candidate.tar.gz'
 #   HEW_WINDOWS_CC=cl
 #   HEW_WINDOWS_CXX=cl
@@ -71,9 +70,6 @@ WINDOWS_CANDIDATE_ARCHIVE="${HEW_WINDOWS_CANDIDATE_ARCHIVE:-${WINDOWS_CANDIDATE_
 WINDOWS_STAGE_ROOT="${WINDOWS_STAGE_ROOT//\\//}"
 WINDOWS_CC="${HEW_WINDOWS_CC:-cl}"
 WINDOWS_CXX="${HEW_WINDOWS_CXX:-cl}"
-
-# shellcheck disable=SC2034  # used by operators extending this script
-MACOS_TART_VM="${HEW_MACOS_TART_VM:-${MACOS_TART_VM:-macos-build}}"
 
 # ── Colours ──────────────────────────────────────────────────────────────────
 
@@ -388,7 +384,7 @@ validate_linux() {
 }
 
 validate_macos() {
-    banner "macOS (via Tart on ${MACOS_HOST})"
+    banner "macOS (via SSH to ${MACOS_HOST})"
 
     local log="${LOG_DIR}/macos.log"
 

@@ -7,6 +7,8 @@ use hew_parser::Severity;
 use hew_types::{DeclarationKind, DeclarationOccurrence};
 use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// A discovered test case.
 #[derive(Debug, Clone)]
@@ -147,15 +149,15 @@ fn discover_module_entries(
 #[derive(Debug)]
 pub struct DiscoveryError {
     pub message: String,
-    /// The compiler's diagnostics have already said so.
-    pub reported: bool,
+    /// What the compiler found, which says more than the message.
+    pub diagnostics: Vec<hew_compile::FrontendDiagnostic>,
 }
 
 impl From<String> for DiscoveryError {
     fn from(message: String) -> Self {
         Self {
             message,
-            reported: false,
+            diagnostics: Vec::new(),
         }
     }
 }
@@ -170,16 +172,58 @@ pub fn discover_tests_in_file(path: &str) -> Result<DiscoveredTestFile, Discover
     Discovery::default().file(path, false)
 }
 
-/// A module is expanded once even when the request names all its peers.
+/// What the files of one request share. Files that belong to one module find
+/// each other's tests.
 #[derive(Default)]
 pub(super) struct Discovery {
-    peers: HashMap<PathBuf, Vec<TestCase>>,
+    peers: Mutex<HashMap<PathBuf, Vec<TestCase>>>,
     pub(super) sources: hew_compile::SharedSources,
 }
 
 impl Discovery {
+    /// The tests of each file, in the order of `files`.
+    pub(super) fn files(
+        &self,
+        files: &[String],
+        benchmark: bool,
+        jobs: usize,
+    ) -> Vec<Result<DiscoveredTestFile, DiscoveryError>> {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut found = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(file) = files.get(index) else {
+                    return found;
+                };
+                found.push((index, self.file(file, benchmark)));
+            }
+        };
+        let mut found = std::thread::scope(|scope| {
+            let workers = (0..jobs.min(files.len()))
+                .map(|index| {
+                    std::thread::Builder::new()
+                        .name(format!("hew-test-discovery-{index}"))
+                        .stack_size(crate::COMPILER_STACK_SIZE)
+                        .spawn_scoped(scope, work)
+                        .expect("start a test discovery thread")
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .flat_map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect::<Vec<_>>()
+        });
+        found.sort_unstable_by_key(|(index, _)| *index);
+        found.into_iter().map(|(_, found)| found).collect()
+    }
+
     pub(super) fn file(
-        &mut self,
+        &self,
         path: &str,
         benchmark: bool,
     ) -> Result<DiscoveredTestFile, DiscoveryError> {
@@ -191,7 +235,7 @@ impl Discovery {
     }
 
     pub(super) fn source(
-        &mut self,
+        &self,
         path: &str,
         source: String,
         benchmark: bool,
@@ -200,7 +244,13 @@ impl Discovery {
         let file = Path::new(path)
             .canonicalize()
             .map_err(|err| err.to_string())?;
-        if let Some(tests) = self.peers.remove(&file) {
+        let known = self
+            .peers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&file)
+            .cloned();
+        if let Some(tests) = known {
             return Ok(DiscoveredTestFile {
                 path: path.to_string(),
                 tests,
@@ -210,16 +260,16 @@ impl Discovery {
         }
         options.no_typecheck = true;
         options.documents.share(&self.sources);
+        options.share_std();
         let state = hew_compile::run_document_frontend(path, &options);
         let (mut program, parse_errors) = match state.stopped {
             None => (state.program, Vec::new()),
             Some(failure) => {
                 let parsed = hew_parser::parse(&source);
                 if parsed.errors.is_empty() {
-                    crate::compile::render_frontend_diagnostics(&failure.diagnostics);
                     return Err(DiscoveryError {
                         message: failure.message,
-                        reported: !failure.diagnostics.is_empty(),
+                        diagnostics: failure.diagnostics,
                     });
                 }
                 (parsed.program, parsed.errors)
@@ -237,7 +287,7 @@ impl Discovery {
     /// The entry of a documentation example. An example that stops before
     /// its declarations are known has none. Running it reports the error.
     pub(super) fn example(
-        &mut self,
+        &self,
         path: &str,
         mut options: hew_compile::FrontendOptions,
     ) -> Vec<TestCase> {
@@ -245,6 +295,7 @@ impl Discovery {
             return Vec::new();
         };
         options.no_typecheck = true;
+        options.share_std();
         let mut state = hew_compile::run_document_frontend(path, &options);
         if state.stopped.is_some() {
             return Vec::new();
@@ -253,7 +304,7 @@ impl Discovery {
     }
 
     fn entries(
-        &mut self,
+        &self,
         program: &mut Program,
         path: &str,
         file: &Path,
@@ -271,16 +322,23 @@ impl Discovery {
                 .remove(&owner)
                 .expect("resolved test module");
             program.items = std::sync::Arc::unwrap_or_clone(std::mem::take(&mut module.items));
-            for path in &module.source_paths {
-                self.peers.entry(path.clone()).or_default();
-            }
+            let mut found = module
+                .source_paths
+                .iter()
+                .map(|path| (path.clone(), Vec::new()))
+                .collect::<HashMap<_, _>>();
             for test in discover_module_entries(program, path, benchmark, Some(&module)) {
-                self.peers
+                found
                     .entry(PathBuf::from(&test.file))
                     .or_default()
                     .push(test);
             }
-            self.peers.remove(file).unwrap_or_default()
+            let own = found.get(file).cloned().unwrap_or_default();
+            self.peers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(found);
+            own
         } else {
             discover_entries(program, path, benchmark)
         }

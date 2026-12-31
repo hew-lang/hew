@@ -1,6 +1,8 @@
 import type { RunOptions } from "../types.js";
 type Compile = NonNullable<RunOptions["globBridge"]>;
 
+const MAX_GLOB_SEGMENTS = 64;
+
 // OPFS has directory handles, while the Rust glob iterator opens OS paths.
 // Follow matching directories only, using the WASI matcher for each name.
 // A repeated ** can reach the same directory through several prefixes.
@@ -11,6 +13,8 @@ export async function expandGlob(
 ): Promise<string[]> {
   const parts = pattern.split("/").filter((part) => part && part !== ".");
   if (parts.includes("..")) throw new Error("glob cannot leave its directory");
+  if (parts.length > MAX_GLOB_SEGMENTS)
+    throw new Error("glob pattern exceeds maximum segment depth");
   if (!parts.length) return [pattern];
   const matches = new Set<string>();
   const visited = new Set<string>();
@@ -44,9 +48,12 @@ export async function expandGlob(
   }
   // Compare scalars, as in Rust's UTF-8 ordering. JS sorts UTF-16 units.
   return [...matches].sort((a, b) => {
-    for (let i = 0; i < a.length && i < b.length; i++) {
-      const diff = a.codePointAt(i)! - b.codePointAt(i)!;
+    for (let i = 0; i < a.length && i < b.length; ) {
+      const cpA = a.codePointAt(i)!;
+      const cpB = b.codePointAt(i)!;
+      const diff = cpA - cpB;
       if (diff) return diff;
+      i += cpA > 0xffff ? 2 : 1;
     }
     return a.length - b.length;
   });

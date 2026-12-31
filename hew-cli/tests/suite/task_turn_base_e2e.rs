@@ -497,7 +497,8 @@ fn main() {
     }
 }
 
-/// A turn that may never park costs no error, only the other work's time.
+/// Each task ends only once the other has started, so a turn that may never
+/// park leaves the one worker stuck on the first task.
 #[cfg(unix)]
 #[test]
 fn tasks_that_loop_or_wait_share_one_worker() {
@@ -505,46 +506,37 @@ fn tasks_that_loop_or_wait_share_one_worker() {
     let directory = tempdir();
     let fixture_rs = r#"use std::sync::atomic::{AtomicI64, Ordering};
 
-static INSIDE: AtomicI64 = AtomicI64::new(0);
+static STARTED: AtomicI64 = AtomicI64::new(0);
 
 #[no_mangle]
-pub extern "C" fn probe_enter() -> i64 {
-    INSIDE.fetch_add(1, Ordering::SeqCst) + 1
+pub extern "C" fn probe_start() {
+    STARTED.fetch_add(1, Ordering::SeqCst);
 }
 
 #[no_mangle]
-pub extern "C" fn probe_leave() {
-    INSIDE.fetch_sub(1, Ordering::SeqCst);
+pub extern "C" fn probe_started() -> i64 {
+    STARTED.load(Ordering::SeqCst)
 }
 "#;
     let lib_path = build_staticlib(directory.path(), "sharing_probe", fixture_rs, true);
     let source = r#"extern "C" {
-    fn probe_enter() -> i64;
-    fn probe_leave();
-}
-
-fn spin(n: i64) -> i64 {
-    var i: i64 = 0;
-    var acc: i64 = 0;
-    while i < n {
-        acc += i % 7;
-        i += 1;
-    }
-    acc
+    fn probe_start();
+    fn probe_started() -> i64;
 }
 
 fn looping() -> i64 {
-    let inside = unsafe { probe_enter() };
-    let _ = spin(100000);
-    unsafe { probe_leave() };
-    inside
+    unsafe { probe_start() };
+    while unsafe { probe_started() } < 2 {
+    }
+    1
 }
 
 fn waiting() -> i64 {
-    let inside = unsafe { probe_enter() };
-    sleep(20ms);
-    unsafe { probe_leave() };
-    inside
+    unsafe { probe_start() };
+    while unsafe { probe_started() } < 4 {
+        sleep(1ms);
+    }
+    1
 }
 
 fn main() {
@@ -561,5 +553,5 @@ fn main() {
 }
 "#;
     let out = build_and_run_both_opts("sharing", source, Some(&lib_path));
-    assert_eq!(out, "looping=3\nwaiting=3\n");
+    assert_eq!(out, "looping=2\nwaiting=2\n");
 }

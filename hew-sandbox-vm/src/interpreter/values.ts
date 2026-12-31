@@ -73,6 +73,9 @@ export interface VmVector {
   storage?: VectorStorage;
   /** Byte-slice offset into the complete shared byte buffer. */
   offset?: number;
+  /** Byte-slice view window into `items` when slicing without copying. */
+  viewStart?: number;
+  viewLength?: number;
   closed?: boolean;
   storageChanged?: () => void;
   prepareMutation?: (
@@ -476,7 +479,7 @@ export function cloneValue(value: VmValue, nodes?: NodeCopy[]): VmValue {
 
 /** A partially drained backing retains its full capacity. */
 export function vectorLength(value: VmVector): number {
-  return value.storage?.length ?? value.items.length;
+  return value.viewLength ?? value.storage?.length ?? value.items.length;
 }
 
 export function vectorElement(
@@ -484,11 +487,19 @@ export function vectorElement(
   index: number,
 ): VmValue | undefined {
   if (index < 0 || index >= vectorLength(value)) return undefined;
-  return value.items[(value.storage?.front ?? 0) + index];
+  const base =
+    value.viewLength !== undefined
+      ? (value.viewStart ?? 0)
+      : (value.storage?.front ?? 0);
+  return value.items[base + index];
 }
 
 /** Materialize a view only for operations that already traverse its elements. */
 export function vectorItems(value: VmVector): VmValue[] {
+  if (value.viewLength !== undefined) {
+    const base = value.viewStart ?? 0;
+    return value.items.slice(base, base + value.viewLength);
+  }
   const { front = 0, length } = value.storage ?? {};
   return length === undefined
     ? value.items
@@ -511,8 +522,11 @@ const BYTE_VALUES = Array.from({ length: 256 }, (_, byte) =>
   Object.freeze({ kind: "i64" as const, value: BigInt(byte) }),
 );
 
-export function bytesValue(bytes: ArrayLike<number>): VmVector {
-  chargeAllocation(bytes.length * SLOT_BYTES);
+export function bytesValue(
+  bytes: ArrayLike<number>,
+  precharged = false,
+): VmVector {
+  if (!precharged) chargeAllocation(bytes.length * SLOT_BYTES);
   return ownedBytes(
     Array.from(bytes, (byte) => {
       if (!Number.isInteger(byte) || byte < 0 || byte > 255)
@@ -522,8 +536,11 @@ export function bytesValue(bytes: ArrayLike<number>): VmVector {
   );
 }
 
-export function byteVectorValue(items: VmValue[]): VmVector {
-  chargeAllocation(items.length * SLOT_BYTES);
+export function byteVectorValue(
+  items: VmValue[],
+  precharged = false,
+): VmVector {
+  if (!precharged) chargeAllocation(items.length * SLOT_BYTES);
   return ownedBytes(items);
 }
 
@@ -551,6 +568,8 @@ function cloneVector(value: VmVector): VmVector {
     elementType: value.elementType,
     items: value.items,
     offset: value.offset,
+    viewStart: value.viewStart,
+    viewLength: value.viewLength,
     storage,
   };
 }
@@ -563,13 +582,17 @@ export function sliceByteVector(
   const storage = vectorStorage(value);
   if (!storage.bytes) throw new Error("bytes slice has no bytes storage");
   if (start === end) return byteVectorValue([]);
+  chargeAllocation(ELEMENT_BYTES);
   retain(storage);
+  const prevStart = value.viewLength !== undefined ? (value.viewStart ?? 0) : 0;
   return {
     kind: "vector",
     elementType: value.elementType,
-    items: value.items.slice(start, end),
+    items: value.items,
     storage,
     offset: (value.offset ?? 0) + start,
+    viewStart: prevStart + start,
+    viewLength: end - start,
   };
 }
 
@@ -629,6 +652,13 @@ export function mutableVector(
     value.storage = storage;
     value.items = items;
     value.offset = 0;
+    value.viewStart = undefined;
+    value.viewLength = undefined;
+  } else if (value.viewLength !== undefined) {
+    value.items = vectorItems(value);
+    storage.items = value.items;
+    value.viewStart = undefined;
+    value.viewLength = undefined;
   } else if (storage.length !== undefined) {
     // Reclaim a consumed prefix without changing storage identity.
     if ((storage.front ?? 0) === 0) value.items.length = storage.length;
@@ -719,6 +749,8 @@ export function clearByteVector(value: VmVector): VmVector {
   value.items = empty.items;
   value.storage = empty.storage;
   value.offset = 0;
+  value.viewStart = undefined;
+  value.viewLength = undefined;
   return value;
 }
 

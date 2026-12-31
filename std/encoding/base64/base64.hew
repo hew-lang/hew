@@ -45,6 +45,8 @@ pub enum DecodeError {
     InvalidLength(i64);
     /// The character at `index` is not in the Base64 alphabet.
     InvalidCharacter { index: i64; text: string; }
+    /// Trailing padding bits after the last decoded byte are non-zero (RFC 4648 §3.5).
+    InvalidPadding(i64);
 }
 
 impl Error for DecodeError {}
@@ -84,6 +86,9 @@ pub fn decode(s: string) -> bytes fails DecodeError {
     }
     if end % 4 == 1 {
         return error .InvalidLength(slen);
+    }
+    if bits != 0 {
+        return error .InvalidPadding(end - 1);
     }
     out
 }

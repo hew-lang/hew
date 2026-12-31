@@ -52,6 +52,7 @@ pub fn from_path(path: string) -> string {
 /// }
 /// ```
 pub fn from_ext(ext: string) -> string {
+    let ext = ext.to_lower();
     // Text
     if ext == "html" {
         "text/html"
@@ -201,24 +202,54 @@ pub fn kind(mime_type: string) -> Kind {
     }
 }
 
-/// Extract the file extension from a path, returning the substring after the last dot.
+/// Extract the file extension from a path, returning the substring after the
+/// last dot in the final path component (stopping at `/` or `\`).
 fn extract_extension(path: string) -> string {
-    let dot_pos = match path.find(".") {
+    let len = path.len();
+    // Restrict the scan to the basename after the final `/` or `\`.
+    var base_start = 0;
+    var scan = 0;
+    while scan < len {
+        let rest = path[scan..len];
+        let next_fwd = match rest.find("/") {
+            .Some(i) => i,
+            .None => -1,
+        };
+        let next_back = match rest.find("\\") {
+            .Some(i) => i,
+            .None => -1,
+        };
+        if next_fwd < 0 && next_back < 0 {
+            break;
+        }
+        let step = if next_fwd < 0 {
+            next_back
+        } else if next_back < 0 {
+            next_fwd
+        } else if next_fwd < next_back {
+            next_fwd
+        } else {
+            next_back
+        };
+        base_start = scan + step + 1;
+        scan = base_start;
+    }
+    let base = path[base_start..len];
+    let dot_pos = match base.find(".") {
         .Some(i) => i,
         .None => return "",
     };
-    // Find the LAST dot by scanning forward
     var last_dot = dot_pos;
     var search_from = dot_pos + 1;
-    while search_from < path.len() {
-        let next = match path[search_from..path.len()].find(".") {
+    while search_from < base.len() {
+        let next = match base[search_from..base.len()].find(".") {
             .Some(i) => i,
-            .None => return path[last_dot + 1 .. path.len()],
+            .None => return base[last_dot + 1 .. base.len()],
         };
         last_dot = search_from + next;
         search_from = last_dot + 1;
     }
-    path[last_dot + 1 .. path.len()]
+    base[last_dot + 1 .. base.len()]
 }
 
 /// What an HTTP body holds, as its `Content-Type` states it.

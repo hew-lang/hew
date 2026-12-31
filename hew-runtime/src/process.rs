@@ -105,8 +105,7 @@ impl ChildState {
         // SAFETY: all-zero is a valid `siginfo_t`, and its zero `si_pid` is
         // what `waitid` leaves when no child has changed state.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        #[allow(trivial_numeric_casts, reason = "FreeBSD's `id_t` is wider than `u32`")]
-        let id = self.child.id() as libc::id_t;
+        let id = libc::id_t::from(self.child.id());
         // SAFETY: `info` is writable, and the ID names this unreaped child.
         let result = unsafe {
             libc::waitid(

@@ -277,7 +277,7 @@ fn socket_ready(
     };
     // SAFETY: one live socket in a local array.
     let ready = unsafe { WSAPoll(&raw mut poll, 1, timeout_ms) };
-    // A poll failure supplies no readiness evidence.
+    // A `SOCKET_ERROR` (-1) result supplies no readiness evidence; fail closed.
     ready > 0
 }
 
@@ -422,10 +422,6 @@ pub(crate) fn cancelled_failure(operation: &str) -> IoFailure {
 }
 
 impl Slot {
-    pub(crate) fn handle(&self) -> c_int {
-        self.handle
-    }
-
     pub(crate) fn mark_read_timed_out(&self) {
         self.read_timed_out.store(true, Ordering::SeqCst);
     }
@@ -1042,7 +1038,7 @@ pub(crate) fn unregister(handle: c_int) -> Option<Arc<Slot>> {
     Some(slot)
 }
 
-pub(crate) fn slots() -> Vec<Arc<Slot>> {
+fn slots() -> Vec<Arc<Slot>> {
     TABLE
         .shards
         .iter()

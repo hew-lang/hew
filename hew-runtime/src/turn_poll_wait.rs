@@ -16,11 +16,14 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
 
 use crate::actor_native::wait_graph::TaskWait;
 use crate::coro_state::HewCoroState;
 use crate::runtime_sync::{InlineCondvar, InlineMutex};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::util::MutexExt;
 use crate::wake::HewWaker;
 
@@ -514,12 +517,14 @@ fn observe_ends() {
 /// The wait inbox of one worker: tickets of its parked turns whose waits
 /// were woken, which it resumes. Its parked turns hold frames on its own
 /// pooled stacks, so they resume nowhere else.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct WorkerInbox {
     woken: Mutex<Inbox>,
     pending: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Inbox {
     tickets: Vec<u64>,
@@ -527,6 +532,7 @@ struct Inbox {
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for WorkerInbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkerInbox")
@@ -535,6 +541,7 @@ impl std::fmt::Debug for WorkerInbox {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl WorkerInbox {
     /// Start delivering to a running worker, which `notify` wakes.
     pub(crate) fn open(&self, notify: Arc<dyn Fn() + Send + Sync>) {

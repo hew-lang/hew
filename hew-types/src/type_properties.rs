@@ -184,9 +184,9 @@ proptest! {
         if populated {
             subst.insert(TypeVar(0), &Ty::String).unwrap();
         }
-        let before = subst.mappings().clone();
+        let before = subst.mappings();
         unify(&mut subst, &t, &t).unwrap();
-        prop_assert_eq!(subst.mappings(), &before);
+        prop_assert_eq!(&subst.mappings(), &before);
     }
 
     #[test]
@@ -232,17 +232,17 @@ proptest! {
         } else {
             VARIABLES[0]
         };
-        let before = subst.mappings().clone();
+        let before = subst.mappings();
         let error = unify(&mut subst, &Ty::Var(var), &pattern).unwrap_err();
         prop_assert!(matches!(error, UnifyError::OccursCheck { var: refused, .. } if refused == var), "wrong refusal: {error:?}");
-        prop_assert_eq!(subst.mappings(), &before);
+        prop_assert_eq!(&subst.mappings(), &before);
     }
 
     #[test]
     fn exact_failure_restores_bindings(value in ty(), retained in ty()) {
         let mut subst = Substitution::new();
         subst.insert(VARIABLES[0], &retained).unwrap();
-        let before = subst.mappings().clone();
+        let before = subst.mappings();
         let actual = Ty::Tuple(vec![value, Ty::String]);
         // Both failures occur after a binding. Error reaches the exact
         // identity check, while Bool fails inside structural unification.
@@ -250,7 +250,7 @@ proptest! {
             let pattern = Ty::Tuple(vec![Ty::Var(VARIABLES[1]), tail]);
             let error = unify_exact(&mut subst, &pattern, &actual).unwrap_err();
             prop_assert!(matches!(error, UnifyError::Mismatch { .. }), "wrong refusal: {error:?}");
-            prop_assert_eq!(subst.mappings(), &before);
+            prop_assert_eq!(&subst.mappings(), &before);
         }
     }
 

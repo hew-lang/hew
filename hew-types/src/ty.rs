@@ -821,14 +821,21 @@ impl Ty {
 
 /// A substitution mapping type variables to concrete types.
 ///
-/// Snapshots share immutable mappings. The first inference write to a shared
-/// map forks it, so speculative probes and checker branches remain independent.
+/// Snapshots share immutable mappings. The first inference write after a
+/// snapshot copies only the recent ones, so speculative probes and checker
+/// branches remain independent and cost the same in a program of any size.
 #[derive(Debug, Clone, Default)]
 pub struct Substitution {
-    mappings: Arc<HashMap<TypeVar, Ty>>,
+    settled: Arc<HashMap<TypeVar, Ty>>,
+    /// Takes precedence over `settled`.
+    recent: Arc<HashMap<TypeVar, Ty>>,
 }
 
 impl Substitution {
+    /// The recent mappings a snapshot may have to copy, unless a snapshot
+    /// from before them is still alive.
+    const RECENT: usize = 64;
+
     /// Create an empty substitution.
     #[must_use]
     pub fn new() -> Self {
@@ -849,20 +856,32 @@ impl Substitution {
         if resolved.contains_var(var) {
             return Err(crate::unify::UnifyError::OccursCheck { var, ty: resolved });
         }
-        Arc::make_mut(&mut self.mappings).insert(var, resolved);
+        if self.recent.len() >= Self::RECENT {
+            if let Some(settled) = Arc::get_mut(&mut self.settled) {
+                settled.extend(Arc::unwrap_or_clone(std::mem::take(&mut self.recent)));
+            }
+        }
+        Arc::make_mut(&mut self.recent).insert(var, resolved);
         Ok(())
     }
 
     /// Look up a type variable in the substitution.
     #[must_use]
     pub fn lookup(&self, var: TypeVar) -> Option<&Ty> {
-        self.mappings.get(&var)
+        self.recent.get(&var).or_else(|| self.settled.get(&var))
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.recent.is_empty() && self.settled.is_empty()
     }
 
     /// Get all mappings.
-    #[must_use]
-    pub fn mappings(&self) -> &HashMap<TypeVar, Ty> {
-        &self.mappings
+    #[cfg(test)]
+    pub(crate) fn mappings(&self) -> HashMap<TypeVar, Ty> {
+        let mut mappings = (*self.settled).clone();
+        mappings.extend((*self.recent).clone());
+        mappings
     }
 
     /// Snapshot the current substitution state for rollback.
@@ -886,7 +905,7 @@ impl Substitution {
     /// non-variable type that ends its chain. `insert` occurs-checks every
     /// mapping, so a chain always ends.
     fn chain_end<'a>(&'a self, mut ty: &'a Ty) -> &'a Ty {
-        while let Some(next) = ty.inference_var().and_then(|var| self.mappings.get(&var)) {
+        while let Some(next) = ty.inference_var().and_then(|var| self.lookup(var)) {
             ty = next;
         }
         ty
@@ -2164,7 +2183,7 @@ impl Ty {
     /// Apply a full substitution to this type.
     #[must_use]
     pub fn apply_subst(&self, subst: &Substitution) -> Ty {
-        if subst.mappings().is_empty() {
+        if subst.is_empty() {
             return self.clone();
         }
         let end = subst.chain_end(self);

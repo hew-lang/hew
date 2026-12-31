@@ -1,0 +1,11 @@
+[[case]]
+id = "vec-cow-and-aliasing"
+intent = "Inline Vec uniqueness checks preserve copy-on-write across aliases created before the loop, inside the loop, and through a record field, as well as exact-element bounds faults and tight-loop cancellation."
+source = "cases/vec-cow-and-aliasing.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "vec cow and aliasing passed\n"
+exit = 0

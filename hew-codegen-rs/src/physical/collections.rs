@@ -1,6 +1,8 @@
 //! Array, vector, map and set operations.
 
 use super::*;
+#[cfg(feature = "llvm")]
+use inkwell::values::BasicValue as _;
 use runtime_abi::vector_header;
 
 /// The C-ABI `HewVec` prefix used by checked element access.
@@ -119,6 +121,68 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .into_int_value())
     }
 
+    /// Inline uniqueness check for a known-non-null `HewVec` handle:
+    /// `(*vector).owners.load(Acquire) == 1`.
+    fn vector_buffer_unique_inline(
+        &self,
+        vector: PointerValue<'ctx>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let target = self.target_data;
+        let word = self.ctx.ptr_sized_int_type(target, None);
+        let header = vector_header_type(self.ctx, target);
+        let owners_slot = self
+            .builder
+            .build_struct_gep(header, vector, vector_header::OWNERS, "vector.owners.slot")
+            .llvm_ctx("address vector owner count")?;
+        let owners = self
+            .builder
+            .build_load(word, owners_slot, "vector.owners")
+            .llvm_ctx("load vector owner count")?;
+        if let Some(inst) = owners.as_instruction_value() {
+            inst.set_atomic_ordering(inkwell::AtomicOrdering::Acquire)
+                .map_err(|_| {
+                    CodegenError::FailClosed(
+                        "failed to set acquire ordering on vector owner load".into(),
+                    )
+                })?;
+            inst.set_alignment(target.get_abi_alignment(&word))
+                .map_err(|_| {
+                    CodegenError::FailClosed("failed to set alignment on vector owner load".into())
+                })?;
+        }
+        self.builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                owners.into_int_value(),
+                word.const_int(1, false),
+                "vector.buffer.unique",
+            )
+            .llvm_ctx("test unique vector owner count")
+    }
+
+    /// Write a plain element directly via register store for scalar values,
+    /// avoiding a memcpy from the source alloca so LLVM can sink spills into
+    /// the cold COW slow path.
+    fn store_plain_element(
+        &self,
+        dst: PointerValue<'ctx>,
+        source: StorageId,
+        layout: &PhysicalLayout,
+    ) -> CodegenResult<()> {
+        if matches!(
+            layout.repr,
+            PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
+        ) {
+            let value = self.load(source, "vector.element.value")?;
+            self.builder
+                .build_store(dst, value)
+                .llvm_ctx("store plain scalar vector element")?;
+            Ok(())
+        } else {
+            self.copy_slot(dst, self.slots[source.0 as usize], layout)
+        }
+    }
+
     /// Append a plain bit-copyable element in place when the unique buffer has
     /// spare capacity. Branches to `slow` otherwise, leaving the vector and
     /// element untouched. A plain element has no clone, release or
@@ -172,7 +236,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("select inline vector append")?;
         attach_branch_weights(self.ctx, room_branch, 1 << 12, 1)?;
         self.builder.position_at_end(owned);
-        let unique = self.vector_buffer_unique(vector)?;
+        let unique = self.vector_buffer_unique_inline(vector)?;
         let unique_branch = self
             .builder
             .build_conditional_branch(unique, inline, slow)
@@ -180,7 +244,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         attach_branch_weights(self.ctx, unique_branch, 1 << 12, 1)?;
         self.builder.position_at_end(inline);
         let slot = self.vector_element_slot(vector, len, element_ty)?;
-        self.copy_slot(slot, self.slots[element.0 as usize], element_layout)?;
+        self.store_plain_element(slot, element, element_layout)?;
         let next = self
             .builder
             .build_int_nuw_add(len, word.const_int(1, false), "vector.push.next")
@@ -777,24 +841,45 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let index = self.load(source(1)?, "vector.set.index")?.into_int_value();
                 self.emit_vector_index_guard(vector, index, failure()?, false)?;
                 let moved = matches!(transfers.get(2), Some(ArgumentTransfer::Move(_)));
+                let scalar_plain = inline_plain
+                    && matches!(
+                        element_layout.repr,
+                        PhysicalRepr::Integer { .. } | PhysicalRepr::Float { .. }
+                    );
+                let scalar_value = if scalar_plain {
+                    Some(self.load(source(2)?, "vector.set.value")?)
+                } else {
+                    None
+                };
                 let done = if inline_plain {
                     let element_ty = llvm_type(self.ctx, &element_layout.repr)?;
                     let inline = self.ctx.append_basic_block(self.value, "vector.set.inline");
                     let slow = self.ctx.append_basic_block(self.value, "vector.set.slow");
                     let done = self.ctx.append_basic_block(self.value, "vector.set.done");
-                    let unique = self.vector_buffer_unique(vector)?;
+                    let unique = self.vector_buffer_unique_inline(vector)?;
                     let branch = self
                         .builder
                         .build_conditional_branch(unique, inline, slow)
                         .llvm_ctx("select unshared vector store")?;
                     attach_branch_weights(self.ctx, branch, 1 << 12, 1)?;
                     self.builder.position_at_end(inline);
-                    let slot = self.vector_element_slot(vector, index, element_ty)?;
-                    self.copy_slot(slot, self.slots[source(2)?.0 as usize], element_layout)?;
+                    let elem_slot = self.vector_element_slot(vector, index, element_ty)?;
+                    if let Some(value) = scalar_value {
+                        self.builder
+                            .build_store(elem_slot, value)
+                            .llvm_ctx("store plain scalar vector element")?;
+                    } else {
+                        self.copy_slot(
+                            elem_slot,
+                            self.slots[source(2)?.0 as usize],
+                            element_layout,
+                        )?;
+                    }
                     if moved {
                         self.clear_owned(source(2)?)?;
                     }
-                    self.publish_collection(receiver, result)?;
+                    self.store(result, vector.into())?;
+                    self.clear_owned(receiver)?;
                     self.builder
                         .build_unconditional_branch(done)
                         .llvm_ctx("finish inline plain vector store")?;
@@ -802,6 +887,28 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     Some(done)
                 } else {
                     None
+                };
+                // On the cold slow path of an inline-plain store, pass scratch
+                // allocas instead of taking the address of the live receiver
+                // and scalar value slots so mem2reg keeps them in registers on
+                // the hot inline path.
+                let slow_slot = if inline_plain {
+                    let scratch = values.entry_scratch(pointer.into(), "vector.set.slow.slot")?;
+                    self.builder
+                        .build_store(scratch, vector)
+                        .llvm_ctx("stage receiver for slow vector store")?;
+                    scratch
+                } else {
+                    slot
+                };
+                let slow_elem = if let Some(value) = scalar_value {
+                    let scratch = values.entry_scratch(value.get_type(), "vector.set.slow.val")?;
+                    self.builder
+                        .build_store(scratch, value)
+                        .llvm_ctx("stage scalar element for slow vector store")?;
+                    scratch
+                } else {
+                    self.slots[source(2)?.0 as usize]
                 };
                 let cleanup = values.entry_scratch(pointer.into(), "vector.set.cleanup")?;
                 let function = get_or_declare_external(
@@ -825,9 +932,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         copies,
                         function,
                         &[
-                            slot.into(),
+                            slow_slot.into(),
                             index.into(),
-                            self.slots[source(2)?.0 as usize].into(),
+                            slow_elem.into(),
                             self.ctx
                                 .i32_type()
                                 .const_int(u64::from(moved), false)
@@ -838,6 +945,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         "vector.set.status",
                     )?
                     .into_int_value();
+                if inline_plain {
+                    let updated = self
+                        .builder
+                        .build_load(pointer, slow_slot, "vector.set.slow.updated")
+                        .llvm_ctx("reload receiver after slow vector store")?;
+                    self.store(receiver, updated)?;
+                }
                 self.check_budget_status(status, failure()?)?;
                 let cursor = self
                     .builder

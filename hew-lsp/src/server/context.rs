@@ -1,7 +1,7 @@
 //! Explicit generated sources share the ordinary open-document frontend.
 //! They are analysis inputs, never authored documents or filesystem writes.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde::Deserialize;
 use tower_lsp_server::jsonrpc::{Error, Result};
@@ -67,7 +67,7 @@ impl HewLanguageServer {
         } else {
             replacement.insert(params.text_document.uri, params.sources);
         }
-        let mut sources = HashMap::new();
+        let mut sources = HashMap::default();
         for source in replacement.values().flatten() {
             let key = source_file_key(&source.uri);
             if let Some((_, text)) = sources.insert(key, (source.uri.clone(), source.text.clone()))

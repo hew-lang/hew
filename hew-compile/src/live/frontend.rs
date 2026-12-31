@@ -1,6 +1,7 @@
 //! Immutable declaration snapshots and typed inputs for native live execution.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -139,8 +140,8 @@ impl State {
             options,
             definitions: Arc::new(DefTable::default()),
             visible: BTreeMap::new(),
-            snapshots: HashMap::new(),
-            impl_snapshots: HashSet::new(),
+            snapshots: HashMap::default(),
+            impl_snapshots: HashSet::default(),
             imports: BTreeSet::new(),
             bindings: Vec::new(),
             next_slot: 0,
@@ -778,7 +779,7 @@ fn retained_declaration_modules(
     program: &Program,
     snapshots: &HashMap<ModuleId, String>,
 ) -> HashSet<ModuleId> {
-    let mut modules = HashSet::new();
+    let mut modules = HashSet::default();
     let mut pending = vec![ty.clone()];
     let mut seen = BTreeSet::new();
     let mut anonymous_producer = false;

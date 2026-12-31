@@ -6,7 +6,8 @@
 //! `didSave`, `didClose`, `didChangeWatchedFiles`), paired with lightweight
 //! `stat`/hash staleness checks so external disk edits are never served stale.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
@@ -837,7 +838,7 @@ impl IndexState {
     }
 
     fn remove_files_and_collect_importers(&mut self, keys: &[Url]) -> HashSet<Url> {
-        let mut affected_importers = HashSet::new();
+        let mut affected_importers = HashSet::default();
         for key in keys {
             if let Some(importers) = self.importers.get(key) {
                 affected_importers.extend(importers.iter().cloned());
@@ -936,7 +937,8 @@ impl IndexState {
         let is_initial = !self.roots.contains_key(canonical_root);
         let discovered = discover_hew_files(root, strict_io)?;
 
-        let mut current_disk_keys = HashSet::with_capacity(discovered.len());
+        let mut current_disk_keys =
+            HashSet::with_capacity_and_hasher(discovered.len(), rustc_hash::FxBuildHasher);
         let mut to_upsert: Vec<IndexedFile> = Vec::new();
         let mut removed_keys = Vec::new();
 
@@ -1079,7 +1081,7 @@ fn discover_hew_files(
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut files = Vec::new();
     let mut stack = vec![root.to_path_buf()];
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     visited.insert(canonical_root);
     let mut first = true;
 
@@ -1164,7 +1166,7 @@ fn build_indexed_file(
         .to_checked_file_path()
         .map(|p| resolved_physical_path(&p).unwrap_or_else(|_| p.into_owned()));
 
-    let mut definitions = HashMap::new();
+    let mut definitions = HashMap::default();
     for (name, span) in hew_analysis::definition::collect_definitions(source, parse_result) {
         definitions
             .entry(name)
@@ -1258,7 +1260,7 @@ fn resolve_named_imports(
 }
 
 fn extract_identifiers(source: &str, definitions: &HashMap<String, Range>) -> HashSet<String> {
-    let mut idents = HashSet::new();
+    let mut idents = HashSet::default();
     for (token, span) in hew_lexer::lex(source) {
         match token {
             word if hew_parser::parser::Parser::is_ident_token(&word) => {
@@ -1356,7 +1358,7 @@ mod tests {
         let index = WorkspaceIndex::new();
         assert_eq!(index.stats().disk_parses, 0, "index must populate lazily");
 
-        let excluded = HashSet::from([source_file_key(&main_uri)]);
+        let excluded = HashSet::from_iter([source_file_key(&main_uri)]);
         let found = index
             .find_definition_in_root(&root, "println", &excluded, &[])
             .expect("should resolve println from std/builtins.hew");
@@ -1394,7 +1396,7 @@ mod tests {
         let (_, main_uri) = write_file(&root, "main.hew", "fn main() {}\n");
 
         let index = WorkspaceIndex::new();
-        let excluded = HashSet::from([source_file_key(&main_uri)]);
+        let excluded = HashSet::from_iter([source_file_key(&main_uri)]);
 
         // Populate lazily from disk.
         assert!(index
@@ -1461,7 +1463,7 @@ mod tests {
         let (_, main_uri) = write_file(&root, "main.hew", "fn main() {}\n");
 
         let index = WorkspaceIndex::new();
-        let excluded = HashSet::from([source_file_key(&main_uri)]);
+        let excluded = HashSet::from_iter([source_file_key(&main_uri)]);
 
         assert!(index
             .find_definition_in_root(&root, "alpha_fn", &excluded, &[])
@@ -1517,7 +1519,7 @@ mod tests {
         let (_, unrelated_uri) = write_file(&root, "unrelated.hew", "fn noop() {}\n");
 
         let index = WorkspaceIndex::new();
-        let open_uris = HashSet::from([util_uri.clone()]);
+        let open_uris = HashSet::from_iter([util_uri.clone()]);
 
         let importers = index
             .unopened_conflict_importers(&root, &util_uri, "greet", &open_uris)
@@ -1564,7 +1566,7 @@ mod tests {
             let nested = root.join("util/util.hew");
             let nested_uri = Url::from_checked_file_path(&nested).unwrap();
             let index = WorkspaceIndex::new();
-            let open = HashSet::new();
+            let open = HashSet::default();
             assert_eq!(
                 index
                     .unopened_named_importers(&root, &flat_uri, "greet", &open)
@@ -1633,7 +1635,7 @@ mod tests {
             "[package]\nname = \"util\"\nversion = \"0.1.0\"\n",
         );
         let index = WorkspaceIndex::new();
-        let open = HashSet::new();
+        let open = HashSet::default();
         assert_eq!(
             index
                 .unopened_named_importers(&root, &flat_uri, "greet", &open)
@@ -1686,12 +1688,12 @@ mod tests {
         let index_a = WorkspaceIndex::new();
         // Warm index before util.hew exists — importer.hew has an unresolved import.
         assert!(index_a
-            .find_definition_in_root(&root_a, "greet", &HashSet::new(), &[])
+            .find_definition_in_root(&root_a, "greet", &HashSet::default(), &[])
             .is_none());
 
         // Now create util.hew on disk; sync_root must re-resolve importer.hew's edge.
         let (_, util_a) = write_file(&root_a, "util.hew", "pub fn greet() -> i64 { 1 }\n");
-        let open_a = HashSet::from([util_a.clone()]);
+        let open_a = HashSet::from_iter([util_a.clone()]);
         let conflicts_a = index_a
             .unopened_conflict_importers(&root_a, &util_a, "greet", &open_a)
             .expect("conflict importer query should succeed");
@@ -1715,7 +1717,7 @@ mod tests {
 
         let index_b = WorkspaceIndex::new();
         assert!(index_b
-            .find_definition_in_root(&root_b, "greet", &HashSet::new(), &[])
+            .find_definition_in_root(&root_b, "greet", &HashSet::default(), &[])
             .is_none());
 
         let (_, util_b) = write_file(&root_b, "util.hew", "pub fn greet() -> i64 { 1 }\n");
@@ -1726,7 +1728,7 @@ mod tests {
             }],
             &[],
         );
-        let open_b = HashSet::from([util_b.clone()]);
+        let open_b = HashSet::from_iter([util_b.clone()]);
         let conflicts_b = index_b
             .unopened_conflict_importers(&root_b, &util_b, "greet", &open_b)
             .expect("watched creation must re-resolve importer edge");
@@ -1789,14 +1791,14 @@ mod tests {
             "normal source file inside a repo under an external worktrees/ parent must be indexed"
         );
         let found = index
-            .find_definition_in_root(&root, "real_fn", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "real_fn", &HashSet::default(), &[])
             .expect("real_fn should be found");
         assert!(same_source_file(&found.0, &real_uri));
         assert!(index
-            .find_definition_in_root(&root, "target_fn", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "target_fn", &HashSet::default(), &[])
             .is_none());
         assert!(index
-            .find_definition_in_root(&root, "nested_wt_fn", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "nested_wt_fn", &HashSet::default(), &[])
             .is_none());
 
         let _ = std::fs::remove_dir_all(&outer);
@@ -1815,7 +1817,7 @@ mod tests {
             parse_result: hew_parser::parse(src),
             type_output: None,
             dependency_uris: None,
-            diagnostics_by_uri: HashMap::new(),
+            diagnostics_by_uri: HashMap::default(),
             cost_report: None,
         };
 
@@ -1834,23 +1836,23 @@ mod tests {
         // First sync indexes unmanaged a.hew (v1_a) without downgrading managed b.hew.
         index.sync_untracked_open_documents(&documents);
         assert!(index
-            .find_definition_in_root(&root, "v1_a", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "v1_a", &HashSet::default(), &[])
             .is_some());
         assert!(index
-            .find_definition_in_root(&root, "fresh_b", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "fresh_b", &HashSet::default(), &[])
             .is_some());
         assert!(index
-            .find_definition_in_root(&root, "stale_b", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "stale_b", &HashSet::default(), &[])
             .is_none());
 
         // Direct DashMap update to unmanaged a.hew must refresh via content_hash.
         documents.insert(a_uri.clone(), make_state("pub fn v2_a() -> i64 { 3 }\n"));
         index.sync_untracked_open_documents(&documents);
         assert!(index
-            .find_definition_in_root(&root, "v2_a", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "v2_a", &HashSet::default(), &[])
             .is_some());
         assert!(index
-            .find_definition_in_root(&root, "v1_a", &HashSet::new(), &[])
+            .find_definition_in_root(&root, "v1_a", &HashSet::default(), &[])
             .is_none());
 
         // A closed b.hew stays in `documents` until its analysis ends; the
@@ -1859,7 +1861,7 @@ mod tests {
         index.sync_untracked_open_documents(&documents);
         let definition = |name| {
             index
-                .find_definition_in_root(&root, name, &HashSet::new(), &[])
+                .find_definition_in_root(&root, name, &HashSet::default(), &[])
                 .is_some()
         };
         assert!(definition("disk_b"));

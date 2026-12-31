@@ -16,7 +16,8 @@
 //! Candidate order, guard cleanup, control-state restore and merge, the
 //! fallthrough and the match exits are the same code for every shape.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{SirLoweringError, SirOwnershipError};
 
@@ -643,7 +644,7 @@ impl Builder<'_, '_> {
                         .map(|(binding, _)| binding)
                         .collect()
                 } else {
-                    HashSet::new()
+                    HashSet::default()
                 };
                 let outer_owners = std::mem::replace(&mut self.guard_owners, owners);
                 let condition = if let hew_hir::HirExprKind::Block(block) = &guard.kind {

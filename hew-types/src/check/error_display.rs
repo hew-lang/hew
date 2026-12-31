@@ -13,7 +13,7 @@
 //! rendering uses the checked structural-formatting contract.
 
 use hew_parser::macro_syntax::FragmentInputs;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -190,11 +190,12 @@ impl Checker {
         // Parse at the chosen offset directly. Padding by the largest
         // generated span would allocate the unoccupied library slots.
         let mut next = next_free_span(program).max(self.next_default_span);
-        let mut file_cursors = HashMap::new();
+        let mut file_cursors = HashMap::default();
         let files = &self.defs.library_files;
         let mut augmented = program.clone();
         let mut origins = Vec::with_capacity(headers.len());
-        let mut appended: HashMap<Option<ModulePath>, Vec<(Spanned<Item>, usize)>> = HashMap::new();
+        let mut appended: HashMap<Option<ModulePath>, Vec<(Spanned<Item>, usize)>> =
+            HashMap::default();
         for (site, implementation, declaration, origin) in headers {
             let range = self
                 .defs
@@ -382,7 +383,7 @@ impl Checker {
         sites: &[ItemSite<'p>],
         wanted: &HashSet<crate::NominalId>,
     ) -> HashMap<crate::NominalId, (&'p TypeDecl, &'p Span, crate::ModuleId)> {
-        let mut declarations = HashMap::new();
+        let mut declarations = HashMap::default();
         for site in sites {
             let Item::TypeDecl(declaration) = site.item else {
                 continue;

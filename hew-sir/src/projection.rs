@@ -1,6 +1,7 @@
 //! Exact local storage and aggregate projections with complete content partitions.
 
-use std::collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::{hash_map::Entry, BTreeMap, BTreeSet};
 
 use hew_types::{ResolvedTy, TypeInstanceKey};
 
@@ -207,7 +208,8 @@ pub(crate) fn place_plan_for_body(
         return Ok(PlacePlan::default());
     }
     let values = value_definitions(function);
-    let mut declarations = HashMap::with_capacity(function.places.len());
+    let mut declarations =
+        HashMap::with_capacity_and_hasher(function.places.len(), rustc_hash::FxBuildHasher);
     // Keep the same first declaration as the linear lookup until the planner
     // reaches and refuses a duplicate ID.
     for place in function.places.iter().rev() {
@@ -218,8 +220,8 @@ pub(crate) fn place_plan_for_body(
         defs,
         shapes,
         facts,
-        roots: HashMap::new(),
-        fields: HashMap::new(),
+        roots: HashMap::default(),
+        fields: HashMap::default(),
     };
     let mut plan = PlacePlan::default();
     let mut ids = BTreeSet::new();

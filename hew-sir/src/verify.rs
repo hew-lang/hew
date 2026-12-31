@@ -1,5 +1,6 @@
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ownership::TypeFactTable;
 use crate::{
@@ -379,8 +380,8 @@ fn generic_instance_name(
 }
 
 fn verify_aggregate_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
-    let mut types = HashSet::new();
-    let mut instances = HashSet::new();
+    let mut types = HashSet::default();
+    let mut instances = HashSet::default();
     for (index, shape) in module.aggregate_shapes.iter().enumerate() {
         let expected =
             AggregateShapeId(u32::try_from(index).expect("SIR aggregate shape count exceeds u32"));
@@ -430,7 +431,7 @@ fn verify_aggregate_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnost
                 ));
             }
         }
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
         if shape.fields.iter().any(|field| !names.insert(&field.name)) {
             refuse("descriptor repeats a field name".to_string());
         }
@@ -452,7 +453,7 @@ fn verify_aggregate_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnost
 }
 
 fn verify_variant_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
-    let mut types = HashSet::new();
+    let mut types = HashSet::default();
     for (index, shape) in module.variant_shapes.iter().enumerate() {
         let expected =
             VariantShapeId(u32::try_from(index).expect("SIR variant shape count exceeds u32"));
@@ -487,7 +488,7 @@ fn verify_variant_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic
             Err(reason) => refuse(reason.to_string()),
             Ok(_) => {}
         }
-        let mut variant_names = HashSet::new();
+        let mut variant_names = HashSet::default();
         for variant in &shape.variants {
             if variant.kind == crate::SemVariantKind::UnknownWire
                 && !matches!(variant.fields.as_slice(), [field] if field.ty == ResolvedTy::Bytes)
@@ -503,7 +504,7 @@ fn verify_variant_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic
             if !variant_names.insert(&variant.name) {
                 refuse("descriptor repeats a variant name".to_string());
             }
-            let mut field_names = HashSet::new();
+            let mut field_names = HashSet::default();
             if variant
                 .fields
                 .iter()
@@ -794,7 +795,7 @@ pub(crate) fn close_body_refusals(
 /// would produce a call through a mismatched ABI, so it fails closed here
 /// rather than at emission.
 fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
-    let mut erasures = HashSet::new();
+    let mut erasures = HashSet::default();
     for (index, vtable) in module.vtables.iter().enumerate() {
         let expected =
             crate::SemVtableId(u32::try_from(index).expect("SIR vtable count exceeds u32"));
@@ -827,7 +828,7 @@ fn verify_vtables(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
         if !erasures.insert((vtable.dyn_ty.clone(), vtable.concrete_ty.clone())) {
             refuse("the same erasure is published twice".into());
         }
-        let mut methods = HashSet::new();
+        let mut methods = HashSet::default();
         let mut previous = None;
         for slot in &vtable.slots {
             if !methods.insert(&slot.method) {
@@ -1135,8 +1136,8 @@ fn check_bodies(
     });
     // Duplicate declarations depend on preceding bodies. Keep their diagnostics
     // between the capability and body checks for each function.
-    let mut names = HashSet::new();
-    let mut declarations = HashSet::new();
+    let mut names = HashSet::default();
+    let mut declarations = HashSet::default();
     for (function, (required, body, analysis)) in module.functions.iter().zip(checks) {
         diagnostics.extend(required);
         if !names.insert(&function.name) {
@@ -1768,10 +1769,10 @@ fn check_function_with_context(
             ));
         }
     }
-    let mut values = HashSet::new();
-    let mut types = HashMap::new();
-    let mut definitions = HashMap::new();
-    let mut operations = HashSet::new();
+    let mut values = HashSet::default();
+    let mut types = HashMap::default();
+    let mut definitions = HashMap::default();
+    let mut operations = HashSet::default();
     for (index, param) in function.params.iter().enumerate() {
         record_value(function, param.value, &mut values, &mut diagnostics);
         // §1.2 rule 3: a parameter's kind is its header slot before it is its
@@ -2238,7 +2239,7 @@ fn verify_callable_table<'a>(
     release_effects: &'a BTreeMap<ResolvedTy, crate::TypeReleaseEffects>,
     diagnostics: &mut Vec<SirDiagnostic>,
 ) -> CallableContext<'a> {
-    let mut actor_declarations = HashSet::new();
+    let mut actor_declarations = HashSet::default();
     for actor in &module.actors {
         let checked = actor.validate(module).and_then(|()| {
             if actor_declarations.insert((
@@ -2256,7 +2257,7 @@ fn verify_callable_table<'a>(
             diagnostics.push(module_diag(SirDiagnosticKind::InvalidTerminator { reason }));
         }
     }
-    let mut supervisor_declarations = HashSet::new();
+    let mut supervisor_declarations = HashSet::default();
     for supervisor in &module.supervisors {
         let checked = supervisor.validate(module).and_then(|()| {
             if supervisor_declarations.insert((
@@ -2273,7 +2274,7 @@ fn verify_callable_table<'a>(
             diagnostics.push(module_diag(SirDiagnosticKind::InvalidTerminator { reason }));
         }
     }
-    let mut instances = HashSet::new();
+    let mut instances = HashSet::default();
     for closure in &module.closures {
         let result = closure.validate(module).and_then(|()| {
             if instances.insert(closure.instance) {
@@ -2294,13 +2295,13 @@ fn verify_callable_table<'a>(
     }
     let generic_templates = verify_generic_template_headers(module, diagnostics);
     let mut by_id = BTreeMap::new();
-    let mut ids = HashSet::new();
-    let mut monomorphic_declarations = HashSet::new();
-    let mut generic_declarations = HashSet::new();
-    let mut generic_instances = HashSet::new();
-    let mut actor_members = HashSet::new();
-    let mut actor_interceptor_layers = HashSet::new();
-    let mut symbols = HashSet::new();
+    let mut ids = HashSet::default();
+    let mut monomorphic_declarations = HashSet::default();
+    let mut generic_declarations = HashSet::default();
+    let mut generic_instances = HashSet::default();
+    let mut actor_members = HashSet::default();
+    let mut actor_interceptor_layers = HashSet::default();
+    let mut symbols = HashSet::default();
     for (index, callable) in module.callables.iter().enumerate() {
         if callable.signature.failure_domain != hew_types::CallableFailureDomain::HewFault {
             diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
@@ -2852,7 +2853,7 @@ fn verify_generic_template_headers<'a>(
                     .to_string(),
             }));
         }
-        let mut type_params = HashSet::new();
+        let mut type_params = HashSet::default();
         for parameter in &template.type_params {
             if !type_params.insert(parameter) {
                 diagnostics.push(module_diag(SirDiagnosticKind::InvalidGenericTemplate {
@@ -3239,7 +3240,7 @@ fn callable_mutation_permitted(
             }
         });
     }
-    let mut refused = HashSet::new();
+    let mut refused = HashSet::default();
     loop {
         let mut changed = false;
         for (param, root) in &incoming {
@@ -3298,7 +3299,7 @@ fn mutation_root(
         }
     };
     let mut value = value;
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     loop {
         if !visited.insert(value) {
             return MutationRoot::Refused;
@@ -5991,7 +5992,7 @@ impl<'a> FailurePaths<'a> {
     fn new(blocks: &'a BTreeMap<BlockId, &'a crate::SemBlock>) -> Self {
         Self {
             blocks,
-            proofs: HashMap::new(),
+            proofs: HashMap::default(),
         }
     }
 
@@ -6201,7 +6202,7 @@ fn verify_variant_switch_terminator(
             },
         ));
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for arm in arms {
         if !seen.insert(arm.variant) {
             diagnostics.push(diag(
@@ -7259,7 +7260,7 @@ fn user_request_site(
     callable: crate::CallableId,
 ) -> Option<(std::ops::Range<usize>, crate::FunctionSourceOrigin)> {
     let mut pending = vec![callable];
-    let mut seen = HashSet::from([callable]);
+    let mut seen = HashSet::from_iter([callable]);
     while let Some(callee) = pending.pop() {
         for caller in &module.functions {
             for block in &caller.blocks {

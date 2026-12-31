@@ -5,8 +5,8 @@
 //! CodeView targets carry no DWARF; `physical_debug_tests` covers them.
 #![cfg(not(target_env = "msvc"))]
 
+use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gimli::{constants, AttributeValue, DwAte, DwTag, EndianSlice, RunTimeEndian};
@@ -164,7 +164,7 @@ fn read_dies(object: &Path) -> Dies {
     let header = units.next().expect("read unit").expect("a compile unit");
     let unit = dwarf.unit(header).expect("parse unit");
     let mut dies: Vec<Die> = Vec::new();
-    let mut at = HashMap::new();
+    let mut at = HashMap::default();
     let mut stack: Vec<usize> = Vec::new();
     let mut entries = unit.entries();
     while let Some(entry) = entries.next_dfs().expect("walk DIEs") {

@@ -82,7 +82,7 @@ fn machine_event_type_is_an_owned_member() {
 fn generated_machine_parameters_keep_distinct_binding_spans() {
     struct ParameterUses<'a> {
         parameters:
-            &'a std::collections::HashMap<hew_parser::ast::Symbol, crate::check::scope::Resolution>,
+            &'a rustc_hash::FxHashMap<hew_parser::ast::Symbol, crate::check::scope::Resolution>,
         output: &'a TypeCheckOutput,
     }
     impl NodeVisitor for ParameterUses<'_> {
@@ -106,7 +106,7 @@ fn generated_machine_parameters_keep_distinct_binding_spans() {
     let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
     let normalized = output.normalized_program.as_ref().expect("normalization");
-    let mut bindings = std::collections::HashSet::new();
+    let mut bindings = rustc_hash::FxHashSet::default();
     let mut generated = false;
     for (item, _) in &normalized.program.items {
         let Item::Impl(implementation) = item else {
@@ -121,7 +121,7 @@ fn generated_machine_parameters_keep_distinct_binding_spans() {
                 continue;
             }
             generated = true;
-            let mut parameters = std::collections::HashMap::new();
+            let mut parameters = rustc_hash::FxHashMap::default();
             for param in &method.params {
                 let binder = SpanKey::in_module(&param.name_span, 0);
                 let resolution = output

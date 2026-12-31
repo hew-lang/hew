@@ -704,13 +704,13 @@ impl Checker {
             && place
                 .as_ref()
                 .is_some_and(|(root, path)| !self.owns_scrutinee_place(*root, path));
-        let before: std::collections::HashSet<_> = if loan || borrowed_place || capture.is_some() {
+        let before: rustc_hash::FxHashSet<_> = if loan || borrowed_place || capture.is_some() {
             self.env
                 .current_scope_bindings()
                 .map(|(_, id)| id)
                 .collect()
         } else {
-            std::collections::HashSet::new()
+            rustc_hash::FxHashSet::default()
         };
         self.pattern_place = if loan || borrowed_place || lent.is_some() {
             None

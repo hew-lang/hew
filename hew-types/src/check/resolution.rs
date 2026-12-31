@@ -1014,7 +1014,7 @@ impl Checker {
                 .collect()
         });
         let mut assoc_bindings = Vec::with_capacity(bound.assoc_type_bindings.len());
-        let mut seen_assoc = HashSet::new();
+        let mut seen_assoc = HashSet::default();
         for binding in &bound.assoc_type_bindings {
             let ty =
                 self.resolve_type_expr_tracking_holes_with_context(&binding.ty, hole_vars, context);
@@ -1398,7 +1398,7 @@ impl Checker {
         // deferred_inference_holes path is already the sole authority for any
         // InferenceFailed diagnostic at this annotation site.  Deferring
         // admission on top would produce a duplicate error at the same root cause.
-        let hole_var_set: std::collections::HashSet<TypeVar> = hole_vars.iter().copied().collect();
+        let hole_var_set: rustc_hash::FxHashSet<TypeVar> = hole_vars.iter().copied().collect();
         self.record_deferred_inference_holes(annotation, context, hole_vars);
         match &ty {
             Ty::Named {
@@ -1407,7 +1407,7 @@ impl Checker {
                 ..
             } if args.len() == 1 => {
                 let elem = self.subst.resolve(&args[0]);
-                let mut unresolved_vars = HashSet::new();
+                let mut unresolved_vars = HashSet::default();
                 collect_unresolved_inference_vars(&elem, &mut unresolved_vars);
                 let elem_is_hole = unresolved_vars.iter().any(|var| hole_var_set.contains(var));
                 if !elem_is_hole {
@@ -1608,13 +1608,13 @@ impl Checker {
             .into_iter()
             .filter_map(|site| {
                 let resolved = self.subst.resolve(&site.ty);
-                let mut unresolved_site_vars = HashSet::new();
+                let mut unresolved_site_vars = HashSet::default();
                 collect_unresolved_inference_vars(&resolved, &mut unresolved_site_vars);
                 if unresolved_site_vars.is_empty() {
                     return None;
                 }
 
-                let mut unresolved_specific_vars = HashSet::new();
+                let mut unresolved_specific_vars = HashSet::default();
                 for hole_var in site.more_specific_hole_vars {
                     let resolved_hole = self.subst.resolve(&Ty::Var(hole_var));
                     collect_unresolved_inference_vars(
@@ -2318,7 +2318,7 @@ impl Checker {
         let cuts = walk.cuts;
         let normalize_argument = |arg: &Ty, walk: &mut Projecting| {
             let projected = self.project_assoc_types_inner(&self.subst.resolve(arg), walk);
-            self.expand_type_aliases(&projected, &mut Vec::new(), &mut HashMap::new())
+            self.expand_type_aliases(&projected, &mut Vec::new(), &mut HashMap::default())
                 .materialize_literal_defaults()
         };
         let args: Vec<_> = trait_args
@@ -2409,7 +2409,7 @@ impl Checker {
 
     fn normalize_open_type(&self, ty: &Ty) -> Ty {
         let canonical = self.normalize_preserving_aliases(ty);
-        self.expand_type_aliases(&canonical, &mut Vec::new(), &mut HashMap::new())
+        self.expand_type_aliases(&canonical, &mut Vec::new(), &mut HashMap::default())
     }
 
     /// Resolve inference, projections and declaration identities while retaining
@@ -2476,7 +2476,7 @@ impl Checker {
             self.head_of_declaration(crate::NominalId::from_minted_declaration(alias)),
             placeholder_args,
         );
-        self.alias_expansion_has_cycle(&probe, &mut Vec::new(), &mut HashSet::new())
+        self.alias_expansion_has_cycle(&probe, &mut Vec::new(), &mut HashSet::default())
     }
 
     /// Alias states on the current path are grey; fully proved acyclic states

@@ -14,7 +14,8 @@
 //! enforces this with its own `rust-toolchain.toml` + `[profile]`, which
 //! `cargo` honours because the build runs in the package's crate directory.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -81,7 +82,7 @@ impl ProgramInputs {
         // bounded by that body's identity. Recursing per import edge instead
         // expands a module once per path that reaches it, and a diamond import
         // graph then costs one filesystem probe per path rather than per module.
-        let mut seen: HashSet<*const Vec<Spanned<Item>>> = HashSet::new();
+        let mut seen: HashSet<*const Vec<Spanned<Item>>> = HashSet::default();
         let mut queue: Vec<&[Spanned<Item>]> = vec![program.items.as_slice()];
         while let Some(items) = queue.pop() {
             for (item, _span) in items {

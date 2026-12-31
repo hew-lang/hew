@@ -9,8 +9,9 @@ use super::{
 use crate::check::cleanup_effects::{CleanupSession, CleanupTarget};
 use crate::check::expressions::ty_specialization_bound_violation;
 use crate::{layered::Rows, LayeredMap, ParamHead, Ty};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 type Actuals = HashMap<ParamHead, Ty>;
 /// Type arguments by binder, in binder order.
@@ -68,7 +69,7 @@ fn type_parameters(ty: &Ty, parameters: &mut Parameters, demand: Demand) {
 }
 
 fn cleanup_parameters(targets: impl IntoIterator<Item = CleanupTarget>) -> Parameters {
-    let mut parameters = Parameters::new();
+    let mut parameters = Parameters::default();
     for target in targets {
         match target {
             CleanupTarget::Body { type_args, .. } => {
@@ -105,8 +106,8 @@ fn effect_parameters(
     (mut parameters, mut values): (HashMap<EffectBody, Parameters>, HashSet<EffectBody>),
     settled: &HashSet<EffectBody>,
 ) -> (HashMap<EffectBody, Parameters>, HashSet<EffectBody>) {
-    let mut users: HashMap<EffectBody, Vec<ParameterTransfer>> = HashMap::new();
-    let empty = Actuals::new();
+    let mut users: HashMap<EffectBody, Vec<ParameterTransfer>> = HashMap::default();
+    let empty = Actuals::default();
     for release in graph
         .releases
         .iter()
@@ -227,7 +228,7 @@ fn call_parameter_transfer(
     call: &Invocation,
     parameters: &mut Parameters,
 ) -> Option<(EffectBody, Actuals, bool)> {
-    let empty = Actuals::new();
+    let empty = Actuals::default();
     if matches!(
         checker.effect_call_target(site),
         Some(CallTarget::StaticTraitMethod { .. })
@@ -270,7 +271,9 @@ fn call_parameter_transfer(
                 let ty = checker.subst.resolve(ty);
                 type_parameters(&ty, parameters, Demand::Exact);
                 match ty.callable_body() {
-                    Ty::Closure { identity, .. } => Some((identity.clone(), Actuals::new(), true)),
+                    Ty::Closure { identity, .. } => {
+                        Some((identity.clone(), Actuals::default(), true))
+                    }
                     _ => None,
                 }
             })
@@ -300,7 +303,7 @@ fn propagate_parameter_demands(
     parameters: &mut HashMap<EffectBody, Parameters>,
     users: &HashMap<EffectBody, Vec<ParameterTransfer>>,
 ) {
-    let empty = Actuals::new();
+    let empty = Actuals::default();
     let mut pending: VecDeque<_> = parameters
         .iter()
         .flat_map(|(body, parameters)| {
@@ -312,7 +315,7 @@ fn propagate_parameter_demands(
     while let Some((body, parameter, demand)) = pending.pop_front() {
         if let Some(users) = users.get(&body) {
             for user in users {
-                let mut demanded = Parameters::new();
+                let mut demanded = Parameters::default();
                 if let Some(ty) = user.actuals.get(&parameter) {
                     if demand == Demand::Exact {
                         type_parameters(ty, &mut demanded, Demand::Exact);
@@ -341,7 +344,7 @@ fn propagate_parameter_demands(
 fn cleanup_argument(checker: &CleanupSession<'_>, ty: &Ty) -> Ty {
     let mut pending = vec![ty];
     let mut parts = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(ty) = pending.pop() {
         match ty {
             Ty::Tuple(fields) => pending.extend(fields.iter().rev()),
@@ -370,7 +373,7 @@ fn cleanup_argument(checker: &CleanupSession<'_>, ty: &Ty) -> Ty {
             }
             _ => {
                 // A type that only releases its parameters stands for them.
-                let targets = checker.cleanup_type_targets(ty, &Actuals::new(), true);
+                let targets = checker.cleanup_type_targets(ty, &Actuals::default(), true);
                 let released: Option<Vec<_>> = targets
                     .iter()
                     .map(|target| match target {
@@ -572,7 +575,7 @@ impl<'a> EffectSolver<'a> {
         graph: &'a EffectGraph,
         flows: &HashMap<SpanKey, Vec<super::super::CallableArgumentFlow>>,
     ) -> Self {
-        let mut values = Checker::value_environments(&HashMap::new());
+        let mut values = Checker::value_environments(&HashMap::default());
         Checker::extend_value_sources(Self::local_sources(checker, flows, None), &mut values);
         Self::start(
             checker,
@@ -581,7 +584,7 @@ impl<'a> EffectSolver<'a> {
                 values,
                 ..EffectProgress::default()
             },
-            &HashSet::new(),
+            &HashSet::default(),
         )
     }
 
@@ -627,7 +630,7 @@ impl<'a> EffectSolver<'a> {
         settled: &HashSet<EffectBody>,
     ) -> Self {
         let checker = CleanupSession::new(checker);
-        let mut calls: HashMap<_, Vec<_>> = HashMap::new();
+        let mut calls: HashMap<_, Vec<_>> = HashMap::default();
         for (site, invocation) in &graph.calls {
             if let Some(owner) = &invocation.owner {
                 calls
@@ -643,7 +646,7 @@ impl<'a> EffectSolver<'a> {
                 (key.module_idx, key.start, key.end, site.order())
             });
         }
-        let mut releases: HashMap<_, Vec<_>> = HashMap::new();
+        let mut releases: HashMap<_, Vec<_>> = HashMap::default();
         for release in &graph.releases {
             releases
                 .entry(release.owner.clone())
@@ -693,7 +696,7 @@ impl<'a> EffectSolver<'a> {
             for unknown in [false, true] {
                 solver.intern(Self::instance(
                     body,
-                    &Actuals::new(),
+                    &Actuals::default(),
                     unknown,
                     EffectScope::Full,
                 ));
@@ -843,7 +846,7 @@ impl<'a> EffectSolver<'a> {
         if !self.value_parameters.contains(&instance.body)
             && !instance.arguments.iter().any(|(_, ty)| {
                 self.checker
-                    .cleanup_type_targets(ty, &Actuals::new(), true)
+                    .cleanup_type_targets(ty, &Actuals::default(), true)
                     .iter()
                     .any(|target| {
                         matches!(
@@ -1031,7 +1034,7 @@ impl<'a> EffectSolver<'a> {
     pub(super) fn body(&mut self, body: &EffectBody, unknown: bool) -> Option<String> {
         let id = self.intern(Self::instance(
             body,
-            &Actuals::new(),
+            &Actuals::default(),
             unknown,
             EffectScope::Full,
         ));
@@ -1045,7 +1048,7 @@ impl<'a> EffectSolver<'a> {
             site,
             invocation,
             Application {
-                types: &Actuals::new(),
+                types: &Actuals::default(),
                 values: 0,
                 unknown: false,
             },
@@ -1062,7 +1065,7 @@ impl<'a> EffectSolver<'a> {
         self.generator_dependencies(
             Some(candidates),
             Application {
-                types: &Actuals::new(),
+                types: &Actuals::default(),
                 values: 0,
                 unknown: true,
             },
@@ -1089,7 +1092,7 @@ impl<'a> EffectSolver<'a> {
         ) {
             // Only attribute a wait to a call if the erased value depends on
             // one of that call's actuals. An unconditional wait belongs here.
-            let mut open = Checker::value_environments(&HashMap::new());
+            let mut open = Checker::value_environments(&HashMap::default());
             self.checker
                 .resolve_callable_values(&candidates, 0, &mut open, Some(self.graph));
             for (site, arguments) in flows {
@@ -1098,7 +1101,7 @@ impl<'a> EffectSolver<'a> {
                 }) {
                     continue;
                 }
-                let types = Actuals::new();
+                let types = Actuals::default();
                 let values = self.checker.callable_environment(
                     &EffectBody::Declaration(*owner),
                     Some(site),
@@ -1219,7 +1222,7 @@ impl<'a> EffectSolver<'a> {
         Option<(super::Unproven, Option<(SpanKey, Option<String>)>)>,
     ) {
         let Some(owner) = owner else {
-            return (vec![(Actuals::new(), None)], None);
+            return (vec![(Actuals::default(), None)], None);
         };
         let constructed = self.constructed.get_or_insert_with(|| {
             self.checker.construction_contexts(
@@ -1466,12 +1469,18 @@ impl<'a> EffectSolver<'a> {
         witness: &str,
         result: &mut Dependencies,
     ) {
-        self.cleanup_dependency_inner(target, application, witness, result, &mut HashSet::new());
+        self.cleanup_dependency_inner(
+            target,
+            application,
+            witness,
+            result,
+            &mut HashSet::default(),
+        );
     }
 
     fn body_value_types(&self, body: &EffectBody, types: &Actuals) -> Actuals {
         let Some(demanded) = self.parameters.get(body) else {
-            return Actuals::new();
+            return Actuals::default();
         };
         let mut filtered: Actuals = types
             .iter()
@@ -1505,7 +1514,7 @@ impl<'a> EffectSolver<'a> {
                 })
                 .unwrap_or_default(),
             EffectBody::Closure(_) | EffectBody::Generator(_) | EffectBody::GeneratorBlock(_) => {
-                Actuals::new()
+                Actuals::default()
             }
         };
         let mut applied = application.types.clone();

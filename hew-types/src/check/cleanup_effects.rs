@@ -1,6 +1,6 @@
 //! Source-visible suspension caused by releasing owned values.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use hew_parser::ast::{Expr, NominalPatternPayload, Pattern, Span, Spanned};
 
@@ -86,7 +86,7 @@ impl Checker {
                 static_callable: false,
                 candidates: super::IndirectCallCandidates::unknown(),
             },
-            &HashMap::new(),
+            &HashMap::default(),
             &CheckedCleanup {
                 checker: self,
                 facts,
@@ -659,7 +659,7 @@ impl Checker {
         if self.binding_refutable_kind(&pattern.0, &resolved).is_none() {
             return;
         }
-        let mut matched_variants = HashSet::new();
+        let mut matched_variants = HashSet::default();
         Self::collect_matched_variant_names(&pattern.0, &mut matched_variants);
         if let Some(inner) = resolved.as_option() {
             if !matched_variants.contains("Some") {
@@ -950,7 +950,7 @@ impl<'a> CleanupSession<'a> {
             checker: self.checker,
             facts: &self.facts,
         };
-        let targets = cleanup_targets(&key.0, &HashMap::new(), &model, unknown);
+        let targets = cleanup_targets(&key.0, &HashMap::default(), &model, unknown);
         self.walked.borrow_mut().insert(key, targets.clone());
         targets
     }
@@ -1162,7 +1162,7 @@ fn cleanup_targets(
         inline_ancestors: 0..0,
         candidates: value.candidates.clone(),
     }];
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut ancestors = Vec::new();
     // Whether the walk met a part whose type is not settled.
     let mut open = false;

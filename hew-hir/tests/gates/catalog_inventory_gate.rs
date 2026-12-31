@@ -5,7 +5,7 @@
 
 use hew_hir::stdlib_catalog::{entries, BuiltinLinkage};
 use hew_types::{module_registry::ModuleRegistry, stdlib_catalog_identity, Checker};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 #[test]
 fn catalog_runtime_symbols_are_classified() {
@@ -73,7 +73,7 @@ fn catalog_runtime_symbols_are_classified() {
 
 #[test]
 fn catalog_contains_bytes_constructor_and_method_targets() {
-    let mut names: HashSet<&str> = HashSet::new();
+    let mut names: HashSet<&str> = HashSet::default();
     for entry in entries() {
         names.insert(entry.name);
         if let Some(symbol) = entry.linkage.runtime_symbol() {

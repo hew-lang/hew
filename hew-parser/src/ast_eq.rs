@@ -416,7 +416,7 @@ mod tests {
         let unordered = ordered
             .clone()
             .into_iter()
-            .collect::<std::collections::HashMap<_, _>>();
+            .collect::<rustc_hash::FxHashMap<_, _>>();
         assert_eq!(fingerprint(&ordered), fingerprint(&unordered));
     }
 

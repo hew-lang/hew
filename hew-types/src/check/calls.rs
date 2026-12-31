@@ -910,7 +910,7 @@ impl Checker {
         if self.probing_projection_arguments {
             return;
         }
-        let mut variables = HashSet::new();
+        let mut variables = HashSet::default();
         for slot in slots.clone().take(args.len()).flatten() {
             let param = &params[slot];
             if param.has_inference_var() {

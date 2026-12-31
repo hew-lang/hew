@@ -9,7 +9,8 @@
 //! The server speaks the current protocol, where every request carries its
 //! version, and the older ones that open with `initialize`.
 
-use std::collections::{hash_map::Entry, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::hash_map::Entry;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, Read as _, Write as _};
@@ -65,7 +66,7 @@ pub fn cmd_mcp(root: &Command) {
     let server = Arc::new(Server {
         tools: tools(root),
         shared: shared_flag_sets(),
-        running: Mutex::new(HashMap::new()),
+        running: Mutex::new(HashMap::default()),
         output: Mutex::new(std::io::stdout()),
     });
     let mut calls = Vec::new();

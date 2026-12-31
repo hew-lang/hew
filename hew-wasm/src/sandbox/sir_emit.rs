@@ -190,7 +190,7 @@ struct Walker<'m> {
     functions: BTreeMap<CallableId, u32>,
     capabilities: BTreeMap<(hew_types::ResolvedTy, hew_types::ValueCapability), u32>,
     families: Vec<RuntimeFamily>,
-    family_index: std::collections::HashMap<hew_types::RuntimeCallFamily, u32>,
+    family_index: rustc_hash::FxHashMap<hew_types::RuntimeCallFamily, u32>,
     externs: Vec<Extern>,
     extern_index: BTreeMap<String, u32>,
     /// Every SSA value's semantic type in the function being walked.
@@ -417,7 +417,7 @@ impl<'m> Walker<'m> {
             functions,
             capabilities,
             families: Vec::new(),
-            family_index: std::collections::HashMap::new(),
+            family_index: rustc_hash::FxHashMap::default(),
             externs: Vec::new(),
             extern_index: BTreeMap::new(),
             value_types: BTreeMap::new(),

@@ -4,7 +4,7 @@
 //! identifiers with no published identity. A query reports the ones that could
 //! be uses of what it was asked about, and a rename refuses over them.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use hew_analysis::OffsetSpan;
 use hew_lexer::Token;
@@ -147,7 +147,7 @@ impl Place {
 /// their callee. No declaration in a program is that callee, whatever its name.
 pub(super) fn runtime_callees(doc: &DocumentState) -> HashSet<usize> {
     let Some(output) = &doc.type_output else {
-        return HashSet::new();
+        return HashSet::default();
     };
     hew_analysis::calls::collect_calls_in_parse_result(&doc.parse_result)
         .iter()

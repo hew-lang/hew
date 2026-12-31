@@ -1,6 +1,7 @@
 //! Apply producer-owned fixes to the selected source inputs.
 
-use std::collections::{BTreeMap, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hew_analysis::code_actions::{

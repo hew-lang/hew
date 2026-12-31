@@ -125,7 +125,12 @@ fn workspace_index_finds_unsaved_files_under_an_aliased_missing_root() {
     index.upsert_open_document(&uri, "fn helper() {}\n", std::slice::from_ref(&uri));
 
     let (definition, _) = index
-        .find_definition_in_root(&root, "helper", &HashSet::new(), std::slice::from_ref(&uri))
+        .find_definition_in_root(
+            &root,
+            "helper",
+            &HashSet::default(),
+            std::slice::from_ref(&uri),
+        )
         .expect("an unsaved definition under the editor’s workspace root");
     assert_eq!(definition, uri);
 }

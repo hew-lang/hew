@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
 use hew_parser::ast::ResourceMarker as AstResourceMarker;

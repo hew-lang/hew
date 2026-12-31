@@ -970,8 +970,8 @@ impl Checker {
 
     pub(super) fn finish_callable_argument_flows(
         &self,
-    ) -> std::collections::HashMap<SpanKey, Vec<CallableArgumentFlow>> {
-        let mut flows = std::collections::HashMap::new();
+    ) -> rustc_hash::FxHashMap<SpanKey, Vec<CallableArgumentFlow>> {
+        let mut flows = rustc_hash::FxHashMap::default();
         for (site, pending) in &self.pending_callable_arguments {
             let PendingCallableTarget::Declaration(callee) = pending.callee else {
                 continue;

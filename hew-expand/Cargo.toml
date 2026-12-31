@@ -13,5 +13,6 @@ categories = ["compilers"]
 workspace = true
 
 [dependencies]
+rustc-hash = { workspace = true }
 hew-lexer = { path = "../hew-lexer" }
 hew-parser = { path = "../hew-parser" }

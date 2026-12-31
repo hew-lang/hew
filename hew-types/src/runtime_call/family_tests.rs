@@ -148,7 +148,7 @@ fn new_text_runtime_families_publish_closed_semantic_effects() {
     assert!(byte_len.failures.is_empty());
 }
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 #[test]
 fn fixed_array_update_preserves_length_and_element_ownership() {
@@ -220,7 +220,7 @@ fn constructor_result_ownership_is_family_keyed() {
 /// symbol. Anything else sharing a symbol is a table defect.
 #[test]
 fn only_detail_carrying_operations_share_a_c_symbol() {
-    let mut seen: HashMap<&'static str, RuntimeCallFamily> = HashMap::new();
+    let mut seen: HashMap<&'static str, RuntimeCallFamily> = HashMap::default();
     for family in all_runtime_call_families() {
         let symbol = family.row().symbol;
         if let Some(previous) = seen.insert(symbol, family) {
@@ -465,7 +465,7 @@ fn descriptor_accessors_delegate_to_family() {
 /// `RuntimeDropDescriptor::c_symbol()` directly.
 #[test]
 fn drop_descriptor_c_symbols_match_codegen_table() {
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet as HashSet;
     // Mirror of the runtime_drop_symbol table (drop_fn_name → C symbol).
     // Listed here so a future change to either side fails this test
     // loudly (substrate-tests-the-substrate).
@@ -475,7 +475,7 @@ fn drop_descriptor_c_symbols_match_codegen_table() {
         ("CancellationToken::release", "hew_cancel_token_release"),
         ("MonitorRef::close", "hew_actor_demonitor"),
     ];
-    let mut by_name: HashMap<&'static str, RuntimeDropDescriptor> = HashMap::new();
+    let mut by_name: HashMap<&'static str, RuntimeDropDescriptor> = HashMap::default();
     for d in all_runtime_drop_descriptors() {
         by_name.insert(d.drop_fn_name(), d);
     }

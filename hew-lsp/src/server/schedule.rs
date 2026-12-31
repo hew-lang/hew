@@ -5,7 +5,7 @@
 //! only for the documents its answer comes from. The document someone waits
 //! for goes first, then edited ones, then those that depend on them.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -191,7 +191,7 @@ impl Worker {
             std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).clamp(1, 4));
         let mut changes = self.schedule.subscribe();
         let mut checks = JoinSet::new();
-        let mut started = HashMap::new();
+        let mut started = HashMap::default();
         let mut dependents_changed = false;
         loop {
             changes.mark_unchanged();
@@ -346,7 +346,7 @@ impl Worker {
             self.release(&key, false);
             return false;
         };
-        let mut shown = HashSet::from([checked.uri.clone()]);
+        let mut shown = HashSet::from_iter([checked.uri.clone()]);
         shown.extend(document.diagnostics_by_uri.keys().cloned());
         if let Some(previous) = self.documents.insert(checked.uri.clone(), *document) {
             shown.extend(previous.diagnostics_by_uri.into_keys());

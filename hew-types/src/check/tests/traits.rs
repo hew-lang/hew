@@ -830,7 +830,7 @@ fn trait_method_where_clause_bound_enforced_positive() {
 fn named_method_lookup_prefers_type_defs_before_fn_sigs() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
 
-    let mut methods = HashMap::new();
+    let mut methods = HashMap::default();
     methods.insert(
         "hello".to_string(),
         FnSig {
@@ -868,7 +868,7 @@ fn named_type_with_get_method_rejects_bracket_index_via_type_def() {
     // the checker must emit a diagnostic pointing at `.get(k)`.
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
 
-    let mut methods = HashMap::new();
+    let mut methods = HashMap::default();
     methods.insert(
         "get".to_string(),
         FnSig {
@@ -922,7 +922,7 @@ fn named_type_with_get_method_rejects_bracket_index_via_fn_sig() {
         make_test_type_def(
             "Wrapper",
             vec![crate::ParamHead::for_test("T")],
-            HashMap::new(),
+            HashMap::default(),
         ),
     );
     checker.test_method_sig(
@@ -976,7 +976,7 @@ fn hashmap_bracket_index_is_a_compile_error() {
         head: crate::TypeHead::Builtin(crate::BuiltinType::Option),
         args: vec![Ty::param(crate::ParamHead::for_test("V"))],
     };
-    let mut methods = HashMap::new();
+    let mut methods = HashMap::default();
     methods.insert(
         "get".to_string(),
         FnSig {
@@ -1523,7 +1523,7 @@ fn named_method_lookup_substitutes_type_params_for_fn_sig_fallback() {
         make_test_type_def(
             "Wrapper",
             vec![crate::ParamHead::for_test("T")],
-            HashMap::new(),
+            HashMap::default(),
         ),
     );
     checker.test_method_sig(
@@ -1559,9 +1559,10 @@ fn named_method_lookup_substitutes_type_params_for_fn_sig_fallback() {
 fn module_qualified_named_type_method_rejects_leaf_method_retry() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let __id = checker.test_declaration("Thing");
-    checker
-        .type_defs
-        .insert(__id, make_test_type_def("Thing", vec![], HashMap::new()));
+    checker.type_defs.insert(
+        __id,
+        make_test_type_def("Thing", vec![], HashMap::default()),
+    );
     checker.test_fn_sig(
         "Thing::label",
         FnSig {

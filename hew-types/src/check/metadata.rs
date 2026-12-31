@@ -7,8 +7,9 @@ use crate::compile_time::{ConstantValue, TypedConstant};
 use crate::error::TypeErrorKind;
 use crate::{DefId, KnownDecl, ResolvedTy, SpanKey, Ty, TypeFactService};
 use hew_parser::ast::{ConstDecl, Expr, MetaBinding, Path, Spanned};
+use rustc_hash::FxHashSet as HashSet;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 fn prefix(digest: &[u8; 32]) -> u64 {
     u64::from_be_bytes(digest[..8].try_into().expect("SHA-256 prefix"))
@@ -178,7 +179,7 @@ impl Checker {
     }
 
     pub(super) fn check_metadata_bindings(&mut self, bindings: &[MetaBinding]) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for binding in bindings {
             let Some((key, value)) = self.metadata_key(&binding.key) else {
                 self.synthesize(&binding.value.0, &binding.value.1);

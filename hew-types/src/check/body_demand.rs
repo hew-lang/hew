@@ -6,7 +6,8 @@ use super::{scope::Resolution, types::Dispatch, CallTarget, Checker, Item, Progr
 use crate::{def_table::StdBody, DeclarationKind, DeclarationOccurrence, DefId};
 use hew_parser::ast::{FnDecl, Param, Spanned, TraitBound, TypeExpr, TypeParam, WhereClause};
 use hew_parser::module::{Module, ModulePath};
-use std::collections::{BTreeMap, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::BTreeMap;
 
 pub(super) type Requests = BTreeMap<usize, HashSet<DefId>>;
 

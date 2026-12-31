@@ -393,7 +393,7 @@ fn code_action_response_uses_current_authored_buffer_and_version() {
         work_done_progress_params: WorkDoneProgressParams::default(),
         partial_result_params: PartialResultParams::default(),
     };
-    let mut open = HashMap::from([(
+    let mut open = HashMap::from_iter([(
         uri.clone(),
         OpenDocument {
             source: source.into(),
@@ -471,13 +471,13 @@ fn code_action_unknown_document_warns_but_empty_request_is_quiet() {
         partial_result_params: PartialResultParams::default(),
     };
     let (actions, logs) =
-        capture_logs(|| code_action_response(&DashMap::new(), &HashMap::new(), &params));
+        capture_logs(|| code_action_response(&DashMap::new(), &HashMap::default(), &params));
     assert!(actions.is_empty());
     assert!(logs.contains("unknown document"));
     let source = "fn main() {}";
     let documents = DashMap::new();
     documents.insert(uri.clone(), make_doc(source));
-    let open = HashMap::from([(
+    let open = HashMap::from_iter([(
         uri,
         OpenDocument {
             source: source.into(),

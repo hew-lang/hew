@@ -3,7 +3,7 @@
 //! Produces absolute byte-offset tokens from lexer output; the caller converts
 //! them to the protocol's delta-encoded UTF-16 form.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use hew_lexer::{Span, Token};
 use hew_parser::contextual::{ContextualPosition, CONTEXTUAL_WORDS};
@@ -103,7 +103,7 @@ fn name_facts<'a>(
     parsed: &'a ParseResult,
     output: &'a TypeCheckOutput,
 ) -> NameFacts<'a> {
-    let mut resolutions: HashMap<usize, (usize, Resolution)> = HashMap::new();
+    let mut resolutions: HashMap<usize, (usize, Resolution)> = HashMap::default();
     for (key, resolution) in &output.resolutions {
         if key.module_idx != 0 || key.start >= key.end {
             continue;
@@ -117,8 +117,8 @@ fn name_facts<'a>(
             })
             .or_insert((key.end, *resolution));
     }
-    let mut annotations = HashSet::new();
-    let mut receivers = HashSet::new();
+    let mut annotations = HashSet::default();
+    let mut receivers = HashSet::default();
     for (key, ty) in &output.resolved_annotation_types {
         if key.module_idx != 0 || key.start >= key.end {
             continue;

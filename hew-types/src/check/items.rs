@@ -645,10 +645,9 @@ impl Checker {
             return;
         }
         let roots: Vec<crate::DefId> = self.supervisor_child_edges.keys().copied().collect();
-        let mut state: std::collections::HashMap<crate::DefId, VisitState> =
-            std::collections::HashMap::new();
-        let mut stack: Vec<(crate::DefId, usize, std::collections::HashSet<crate::DefId>)> =
-            Vec::new();
+        let mut state: rustc_hash::FxHashMap<crate::DefId, VisitState> =
+            rustc_hash::FxHashMap::default();
+        let mut stack: Vec<(crate::DefId, usize, rustc_hash::FxHashSet<crate::DefId>)> = Vec::new();
         let mut diagnostics: Vec<(Span, Option<String>, String)> = Vec::new();
 
         for start in roots {
@@ -656,7 +655,7 @@ impl Checker {
                 continue;
             }
             state.insert(start, VisitState::Visiting);
-            stack.push((start, 0, std::collections::HashSet::new()));
+            stack.push((start, 0, rustc_hash::FxHashSet::default()));
             while let Some((node, edge_idx, seen_targets)) = stack.last_mut() {
                 let node = *node;
                 let next_edge = self
@@ -696,7 +695,7 @@ impl Checker {
                     Some(VisitState::Done) => {}
                     None => {
                         state.insert(edge.target, VisitState::Visiting);
-                        stack.push((edge.target, 0, std::collections::HashSet::new()));
+                        stack.push((edge.target, 0, rustc_hash::FxHashSet::default()));
                     }
                 }
             }
@@ -891,7 +890,7 @@ impl Checker {
         identity: &str,
     ) -> Ty {
         let mut args = child.args.clone();
-        let mut typed_arguments = std::collections::HashMap::new();
+        let mut typed_arguments = rustc_hash::FxHashMap::default();
         let bindings = self
             .supervisor_wiring
             .get(&SpanKey::in_module(&child.span, self.current_module_idx))
@@ -1200,7 +1199,7 @@ impl Checker {
     }
 
     fn check_supervisor_duplicate_children(&mut self, sd: &SupervisorDecl, span: &Span) {
-        let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut seen: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
         for (i, child) in sd.children.iter().enumerate() {
             match seen.entry(child.name.name.as_str()) {
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -3297,7 +3296,7 @@ impl Checker {
             self.effect_graph.bodies.entry(body).or_default();
         }
 
-        let mut generic_bindings = std::collections::HashMap::new();
+        let mut generic_bindings = rustc_hash::FxHashMap::default();
         for parameter in
             self.source_parameter_heads(rf.type_params.as_deref().unwrap_or_default(), &rf.span)
         {
@@ -3644,7 +3643,7 @@ impl Checker {
         &mut self,
         id: &ImplDecl,
         span: &Span,
-        requested: Option<&std::collections::HashSet<crate::DefId>>,
+        requested: Option<&rustc_hash::FxHashSet<crate::DefId>>,
     ) {
         if self.source_impl_is_rejected(span) {
             return;
@@ -3692,7 +3691,7 @@ impl Checker {
 
             // Bind impl-level type params (e.g. T in `impl<T> Wrapper<T>`)
             // so method bodies can reference them.
-            let mut generic_bindings = std::collections::HashMap::new();
+            let mut generic_bindings = rustc_hash::FxHashMap::default();
             for parameter in
                 self.source_parameter_heads(id.type_params.as_deref().unwrap_or_default(), span)
             {

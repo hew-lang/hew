@@ -11,6 +11,7 @@ keywords = ["hew", "compiler", "hir"]
 categories = ["compilers"]
 
 [dependencies]
+rustc-hash = { workspace = true }
 hew-parser = { path = "../hew-parser" }
 hew-types = { path = "../hew-types" }
 

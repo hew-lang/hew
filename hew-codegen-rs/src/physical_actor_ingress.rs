@@ -6,7 +6,7 @@ use hew_runtime::actor_native::HewSubmitStatus;
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     pub(in super::super) fn emit_actor_ingress_adapters(&self) -> CodegenResult<()> {
-        let mut emitted = std::collections::HashSet::new();
+        let mut emitted = rustc_hash::FxHashSet::default();
         for function in &self.module.functions {
             for operation in function.blocks.iter().flat_map(|block| block.operations()) {
                 if let PhysicalOp::Const {

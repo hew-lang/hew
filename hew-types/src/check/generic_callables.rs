@@ -26,7 +26,7 @@ impl Checker {
         let Ty::Closure { params, ret, .. } = &resolved else {
             return ty;
         };
-        let mut variables = super::HashSet::new();
+        let mut variables = super::HashSet::default();
         for ty in params
             .iter()
             .map(|parameter| &parameter.ty)
@@ -102,7 +102,7 @@ impl Checker {
     /// binder, so those stay shared with later call-site inference; the
     /// deferred identity check remains their authority.
     fn retain_closure_binders(&self, variables: &mut super::HashSet<super::TypeVar>) {
-        let mut constrained = super::HashSet::new();
+        let mut constrained = super::HashSet::default();
         for binding in self.env.visible_bindings() {
             super::collect_unresolved_inference_vars(
                 &self.subst.resolve(&binding.ty),
@@ -306,7 +306,7 @@ impl Checker {
     pub(super) fn finalize_callable_value_specializations(
         &mut self,
     ) -> HashMap<SpanKey, Vec<ResolvedTy>> {
-        let mut resolved = HashMap::new();
+        let mut resolved = HashMap::default();
         for (key, arguments) in std::mem::take(&mut self.callable_value_specializations) {
             let arguments: Vec<_> = arguments
                 .iter()

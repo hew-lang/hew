@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::Path;
 use std::process::{Command, Output};
 use support::{hew_binary, repo_root, run_bounded_command, strip_ansi, tempdir};

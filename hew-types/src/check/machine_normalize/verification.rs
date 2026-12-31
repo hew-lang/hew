@@ -1,7 +1,7 @@
 //! Translation validation of the actual emitted selection AST. Guard bodies
 //! are uninterpreted pure Boolean inputs; focus, short-circuiting, assignments
 //! and their evaluation paths are interpreted rather than replaced by a model.
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -414,7 +414,7 @@ fn obligations<'a>(
         smt: "(set-logic QF_LIA)\n(set-option :timeout 30000)\n".into(),
         fresh: 0,
         containers,
-        vars: HashMap::from([(
+        vars: HashMap::from_iter([(
             Ident::new(super::configuration::WORK),
             Value::Configuration(None),
         )]),

@@ -2,7 +2,7 @@
 //! actual early return and integer budget arithmetic. User code inside a staged
 //! update is opaque here; this theorem concerns which updates are invoked and
 //! the order in which they are invoked, not the update's internal semantics.
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{

@@ -920,7 +920,7 @@ impl LowerCtx<'_> {
         &mut self,
         impl_decl: &hew_parser::ast::ImplDecl,
     ) -> HashSet<hew_types::DefId> {
-        let mut skip_methods = HashSet::new();
+        let mut skip_methods = HashSet::default();
         let mut method_ids = Vec::with_capacity(impl_decl.methods.len());
         for method in &impl_decl.methods {
             let Some(declaration) =

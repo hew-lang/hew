@@ -19,7 +19,7 @@ fn functions(item: &Item) -> &[FnDecl] {
 /// Names here only determine visitation order. The normal checker resolves
 /// each reference in its declaring scope and validates the body exactly once.
 pub(super) fn body_order(items: &[Spanned<Item>]) -> Vec<usize> {
-    let mut names: HashMap<Ident, Vec<usize>> = HashMap::new();
+    let mut names: HashMap<Ident, Vec<usize>> = HashMap::default();
     let mut inferred = Vec::new();
     let mut remaining = Vec::new();
     for (index, (item, _)) in items.iter().enumerate() {
@@ -37,11 +37,11 @@ pub(super) fn body_order(items: &[Spanned<Item>]) -> Vec<usize> {
     if inferred.is_empty() {
         return remaining;
     }
-    let mut edges = HashMap::new();
+    let mut edges = HashMap::default();
     for &index in &inferred {
         let mut dependencies = Dependencies {
             names: &names,
-            targets: HashSet::new(),
+            targets: HashSet::default(),
         };
         for function in functions(&items[index].0) {
             walk_block(&function.body, &mut dependencies);

@@ -911,7 +911,7 @@ fn main() {}
     let mut diagnostics = Vec::new();
     admit_resource_record_lifecycles(
         &items,
-        &HashSet::from([resource_declaration]),
+        &HashSet::from_iter([resource_declaration]),
         &tco.type_fact_context,
         &lowered.module.defs,
         &super::resource_lifecycles::ReleaseMethods {
@@ -3145,7 +3145,7 @@ fn opaque_resource_with_variants_emits_checker_boundary_violation() {
         &items,
         &graph,
         &hew_types::DefTable::fixture(),
-        &HashMap::new(),
+        &HashMap::default(),
         &mut type_classes,
         &mut diagnostics,
     );

@@ -5,7 +5,7 @@ use tower_lsp_server::ls_types::{
     TextDocumentPositionParams, Uri, WorkDoneProgressParams, WorkspaceEdit,
 };
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use hew_analysis::OffsetSpan;
 use hew_parser::ast::Item;
@@ -659,7 +659,7 @@ fn resolved_names(
     output: &TypeCheckOutput,
     tokens: &[(TokenRole, OffsetSpan)],
 ) -> HashMap<usize, Resolution> {
-    let mut resolved: HashMap<usize, (usize, Resolution)> = HashMap::new();
+    let mut resolved: HashMap<usize, (usize, Resolution)> = HashMap::default();
     for (key, resolution) in &output.resolutions {
         if key.module_idx != 0 {
             continue;
@@ -690,7 +690,7 @@ fn candidates_in(
 ) -> Vec<(Candidate, OffsetSpan, Option<Place>)> {
     let tokens = tokens(&doc.source);
     let output = doc.type_output.as_ref();
-    let resolved = output.map_or_else(HashMap::new, |output| resolved_names(output, &tokens));
+    let resolved = output.map_or_else(HashMap::default, |output| resolved_names(output, &tokens));
     let label = |span: OffsetSpan| SpanKey {
         start: span.start,
         end: span.end,
@@ -727,9 +727,9 @@ fn candidates_in(
         .map(|(_, span)| span.clone())
         .collect();
     let runtime = runtime_callees(doc);
-    let mut builtins: HashMap<&str, Option<Location>> = HashMap::new();
+    let mut builtins: HashMap<&str, Option<Location>> = HashMap::default();
     // Many uses share a resolution, and finding a declaration reads its file.
-    let mut known: HashMap<Resolution, Option<Location>> = HashMap::new();
+    let mut known: HashMap<Resolution, Option<Location>> = HashMap::default();
     let mut declaration_of = |span: OffsetSpan| {
         let identity = || {
             super::super::navigation::identity_definition_location(

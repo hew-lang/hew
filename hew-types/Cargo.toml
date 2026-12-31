@@ -23,6 +23,7 @@ verify-machines = []
 sandbox-schema = ["dep:schemars", "dep:ts-rs"]
 
 [dependencies]
+rustc-hash = { workspace = true }
 schemars = { version = "1.2", optional = true }
 ts-rs = { version = "12", features = ["no-serde-warnings"], optional = true }
 heck = "0.5"

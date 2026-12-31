@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::fmt::Write as _;
 
 use dashmap::DashMap;
@@ -660,7 +660,7 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
             contents.push_str("\n\n---\n\n");
         }
         contents.push_str("**Compiler costs:**");
-        let mut shown = HashSet::new();
+        let mut shown = HashSet::default();
         for line in cost_matches.into_iter().map(cost_hover_line) {
             if shown.insert(line.clone()) {
                 let _ = write!(contents, "\n- {line}");

@@ -183,7 +183,7 @@ impl ConstructionContexts {
         if entry.instances.len() > MAX_RECURSIVE_INSTANCES {
             let owners = &self.owners;
             let recursive = *entry.recursive.get_or_insert_with(|| {
-                let mut reached = HashSet::new();
+                let mut reached = HashSet::default();
                 let mut pending = vec![body];
                 while let Some(built) = pending.pop() {
                     let lists = owners.get(built).into_iter().flatten();
@@ -291,8 +291,8 @@ impl Checker {
         &self,
         graph: &EffectGraph,
     ) -> HashSet<crate::DefId> {
-        let mut declarations = HashSet::new();
-        let mut visited = HashSet::new();
+        let mut declarations = HashSet::default();
+        let mut visited = HashSet::default();
         let mut pending: Vec<_> = graph
             .obligations
             .iter()
@@ -349,7 +349,7 @@ impl Checker {
         let mut construction = Construction {
             calls,
             solved: ConstructionContexts::default(),
-            edges: HashMap::new(),
+            edges: HashMap::default(),
             dependencies: Vec::new(),
             queue: VecDeque::new(),
         };
@@ -364,7 +364,9 @@ impl Checker {
         }
         // A call outside every body is made once, with no substitution.
         if construction.edges.contains_key(&None) {
-            construction.queue.push_back((None, (Actuals::new(), None)));
+            construction
+                .queue
+                .push_back((None, (Actuals::default(), None)));
         }
         self.propagate_construction(graph, &mut construction);
         construction.inherit_unproven();
@@ -432,7 +434,7 @@ impl Checker {
     ) -> Vec<Owners> {
         let mut callers = |named: &[usize]| -> Owners {
             let mut owners = Vec::new();
-            let mut listed = HashSet::new();
+            let mut listed = HashSet::default();
             for &index in named {
                 let owner = &calls[index].1.owner;
                 edges.entry(owner.clone()).or_default().calls.insert(index);
@@ -559,8 +561,8 @@ impl Checker {
                 }
                 EffectBody::Declaration(_) => {
                     entry.fixed = true;
-                    entry.contexts.push((Actuals::new(), None));
-                    queue.push_back((Some(body.clone()), (Actuals::new(), None)));
+                    entry.contexts.push((Actuals::default(), None));
+                    queue.push_back((Some(body.clone()), (Actuals::default(), None)));
                 }
             }
             solved.bodies.insert(body.clone(), entry);
@@ -704,7 +706,7 @@ impl Checker {
         inherited: &HashSet<&EffectBody>,
         body: &EffectBody,
     ) -> bool {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         let mut body = body;
         while visited.insert(body) {
             match body {

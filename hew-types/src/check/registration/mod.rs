@@ -788,7 +788,7 @@ fn collision_preferred_package_module_ids(
 ) -> HashSet<hew_parser::module::ModulePath> {
     use std::path::{Path, PathBuf};
 
-    let mut preferred = HashSet::new();
+    let mut preferred = HashSet::default();
     let Some(mg) = program.module_graph.as_ref() else {
         return preferred;
     };

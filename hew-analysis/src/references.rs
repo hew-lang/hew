@@ -1,7 +1,7 @@
 //! Find-all-references analysis: scope-aware identifier reference collection.
 
 use hew_parser::ast::Ident;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{
     condition_exprs, Block, ConditionItem, Expr, Item, Pattern, Span, Stmt, StringPart, TraitItem,
@@ -759,7 +759,7 @@ fn struct_init_field_name_span(
 /// in the parse result. Used by the LSP for code-lens reference hints.
 #[must_use]
 pub fn count_all_references(parse_result: &ParseResult) -> HashMap<String, usize> {
-    let mut counts = HashMap::new();
+    let mut counts = HashMap::default();
     for (item, _) in &parse_result.program.items {
         count_idents_in_item(item, &mut counts);
     }

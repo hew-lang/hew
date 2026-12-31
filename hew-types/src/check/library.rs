@@ -1,6 +1,7 @@
 //! The implicit imports form the common dependency of every checked module.
 //! Check them in a graph with no client and publish only immutable revisions.
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -299,7 +300,7 @@ impl Checker {
         state.library_unit = None;
         state.close_library_inference(Some(&program));
         state.freeze_declarations();
-        let mut owners = super::HashMap::new();
+        let mut owners = super::HashMap::default();
         for module in &modules {
             if let Some(entry) = program
                 .module_graph
@@ -633,7 +634,7 @@ impl Unit {
                     let end = (1 << 30) + range.end / 2;
                     let _ = state.env.use_binding_range(start..end);
                     let indices = Arc::clone(&state.file_span_indices);
-                    let request = BTreeMap::from([(item, HashSet::from([id]))]);
+                    let request = BTreeMap::from([(item, HashSet::from_iter([id]))]);
                     state.check_dependency_module_bodies(
                         &module.id,
                         module,

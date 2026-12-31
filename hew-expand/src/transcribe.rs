@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::sync::Arc;
 
 use hew_parser::ast::{Span, SyntaxContext};
@@ -398,7 +398,7 @@ impl Writer<'_> {
     }
 
     fn repetition_group(&self, trees: &[TokenTree]) -> Result<usize, ExpansionError> {
-        let mut groups = HashSet::new();
+        let mut groups = HashSet::default();
         self.collect_repetition_groups(trees, &mut groups)?;
         if groups.len() != 1 {
             return Err(ExpansionError {

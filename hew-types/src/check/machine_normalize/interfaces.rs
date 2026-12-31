@@ -5,7 +5,8 @@ use super::{
 };
 use crate::check::Checker;
 use hew_parser::ast::{ActorDecl, ImportDecl, ReceiveFnDecl, TraitBound};
-use std::collections::{HashMap, VecDeque};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::VecDeque;
 
 fn invalid(span: &Span, message: impl Into<String>) -> TypeError {
     TypeError::new(TypeErrorKind::ServiceInterface, span.clone(), message)
@@ -259,8 +260,8 @@ pub(super) fn compose(
     builder: &mut Builder,
 ) -> Result<(), TypeError> {
     let mut ready = VecDeque::new();
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut pending = HashMap::new();
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut pending = HashMap::default();
     for (index, (item, _)) in items.iter().enumerate() {
         let Item::Actor(actor) = item else { continue };
         if !actor.is_interface {

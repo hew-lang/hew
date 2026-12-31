@@ -3280,7 +3280,7 @@ impl Checker {
                 .iter()
                 .find(|row| row.method == declaration)?
                 .clone();
-            let opened = std::cell::RefCell::new(HashMap::new());
+            let opened = std::cell::RefCell::new(HashMap::default());
             let row_target = crate::check::coerce::open_type_params(&row.target, &opened);
             let row_source = crate::check::coerce::open_type_params(&row.source, &opened);
             if !self.try_unify_with_owner_identity(&row_target, receiver) {
@@ -3345,7 +3345,7 @@ impl Checker {
         // `Self` is the receiver; a bound's own arguments fill its trait's
         // parameters (`from(value: Source)` under `F: From<Low>`).
         let mut substitution: HashMap<crate::ParamHead, Ty> =
-            HashMap::from([(crate::ParamHead::receiver(declaring), self_ty)]);
+            HashMap::from_iter([(crate::ParamHead::receiver(declaring), self_ty)]);
         let trait_params = if declaring == bounds[0].trait_id {
             self.trait_info(declaring)
                 .map(|info| info.type_params.clone())

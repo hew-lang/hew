@@ -8,7 +8,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(test)]
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use hew_compile::{FrontendDiagnostic, FrontendDiagnosticKind, FrontendOptions};
 
@@ -573,8 +573,8 @@ fn main() {
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
             import_dirs: &[],
-            in_progress_imports: HashSet::new(),
-            resolved_imports: HashMap::new(),
+            in_progress_imports: HashSet::default(),
+            resolved_imports: HashMap::default(),
             manifest_deps: None,
             extra_pkg_path: None,
             locked_versions: None,
@@ -665,8 +665,8 @@ fn main() {
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
             import_dirs: &[],
-            in_progress_imports: HashSet::new(),
-            resolved_imports: HashMap::new(),
+            in_progress_imports: HashSet::default(),
+            resolved_imports: HashMap::default(),
             manifest_deps: None,
             extra_pkg_path: None,
             locked_versions: None,
@@ -725,8 +725,8 @@ fn main() {
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
             import_dirs: &[],
-            in_progress_imports: HashSet::new(),
-            resolved_imports: HashMap::new(),
+            in_progress_imports: HashSet::default(),
+            resolved_imports: HashMap::default(),
             manifest_deps: None,
             extra_pkg_path: None,
             locked_versions: None,
@@ -835,8 +835,8 @@ fn main() {
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
             import_dirs: &[],
-            in_progress_imports: HashSet::new(),
-            resolved_imports: HashMap::new(),
+            in_progress_imports: HashSet::default(),
+            resolved_imports: HashMap::default(),
             manifest_deps: None,
             extra_pkg_path: None,
             locked_versions: None,
@@ -897,8 +897,8 @@ fn main() {
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
             import_dirs: &[],
-            in_progress_imports: HashSet::new(),
-            resolved_imports: HashMap::new(),
+            in_progress_imports: HashSet::default(),
+            resolved_imports: HashMap::default(),
             manifest_deps: None,
             extra_pkg_path: None,
             locked_versions: None,

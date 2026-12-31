@@ -603,7 +603,7 @@ impl Checker {
         parent: crate::DefId,
     ) -> bool {
         let mut stack = self.trait_supers(child).collect::<Vec<_>>();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(current) = stack.pop() {
             if current == parent {
                 return true;
@@ -820,7 +820,7 @@ impl Checker {
                     args: trait_ref.args.clone(),
                     params,
                     bounds,
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                 });
                 index
             });
@@ -1024,7 +1024,7 @@ impl Checker {
                                     self.trait_method_ids_of(declaring, name.as_str())
                                         == binding.trait_id.zip(binding.method_id)
                                 });
-                            let mut substitutions = HashMap::from([(
+                            let mut substitutions = HashMap::from_iter([(
                                 crate::ParamHead::receiver(declaring),
                                 receiver.clone(),
                             )]);
@@ -2321,7 +2321,7 @@ fn resolve_impl_arguments(
     }
     let mut components = vec![receiver.clone()];
     components.extend_from_slice(trait_args);
-    let mut concrete = HashMap::new();
+    let mut concrete = HashMap::default();
     while let Some(ty) = components.pop() {
         concrete.entry(ty.to_ty()).or_insert_with(|| {
             crate::type_facts::push_type_components(&ty, &mut components);

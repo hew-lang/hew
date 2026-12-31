@@ -1,5 +1,5 @@
 use hew_parser::ast::Ident;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_analysis::calls::{
     collect_calls_in_block, collect_calls_in_item, collect_calls_in_named_body,
@@ -735,7 +735,7 @@ pub(super) fn find_outgoing_calls(
         collect_calls_in_named_body(item, caller_name, &mut call_sites);
     }
 
-    let mut grouped: HashMap<Target, Vec<Range>> = HashMap::new();
+    let mut grouped: HashMap<Target, Vec<Range>> = HashMap::default();
     for cs in &call_sites {
         let target = match type_output
             .and_then(|output| hew_analysis::calls::checked_call_target(cs, output, 0))

@@ -10,7 +10,7 @@ pub(super) fn impl_method_symbol_collisions(
     defs: &hew_types::DefTable,
     signatures: &hew_types::LayeredMap<hew_types::DefId, hew_types::FnSig>,
 ) -> HashSet<hew_types::DefId> {
-    let mut groups: HashMap<(&str, Option<&str>, &str), Vec<hew_types::DefId>> = HashMap::new();
+    let mut groups: HashMap<(&str, Option<&str>, &str), Vec<hew_types::DefId>> = HashMap::default();
     for id in defs.ids() {
         if !matches!(
             defs.kind(id),
@@ -516,7 +516,7 @@ pub(super) fn plan_imported_impl_bodies(
     span_indices: &hew_parser::module::FileSpanIndices,
     selected_builtin_graph_module: Option<&hew_parser::module::ModulePath>,
 ) {
-    let empty_skips = HashSet::new();
+    let empty_skips = HashSet::default();
     // Root impl bodies may be called before their item is emitted.
     for (item_idx, (item, span)) in program.items.iter().enumerate() {
         ctx.current_item_ordinal = item_idx;

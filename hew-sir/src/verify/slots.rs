@@ -1,6 +1,6 @@
 //! A writable slot is an exclusive use of the detached receiver. Its
 //! position and the map's original key have exactly the same lifetime.
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use hew_types::{runtime_call::MapValueOp, DefTable, RuntimeCallFamily, WritableIndex};
 
@@ -104,8 +104,8 @@ fn update_refill(function: &SemFunction, cfg: &CfgIndex, target: BlockId) -> Opt
     }
     let (place, present) = update_entry(&function.blocks[target.0 as usize])?;
     let mut edge = &present.target;
-    let mut values = HashMap::from([(present.fields[0].id, Origin::Entry)]);
-    let mut places = HashMap::from([(place, Origin::Map)]);
+    let mut values = HashMap::from_iter([(present.fields[0].id, Origin::Entry)]);
+    let mut places = HashMap::from_iter([(place, Origin::Map)]);
     let mut transferred = false;
     for _ in 0..function.blocks.len() {
         let block = &function.blocks[edge.target.0 as usize];
@@ -190,8 +190,8 @@ pub(super) fn verify(
     function: &SemFunction,
     cfg: &CfgIndex,
 ) -> Result<(), String> {
-    let mut opens = HashMap::new();
-    let mut protected = HashSet::new();
+    let mut opens = HashMap::default();
+    let mut protected = HashSet::default();
     let mut optional = None;
     let mut has_refill = false;
     for block in &function.blocks {
@@ -224,7 +224,7 @@ pub(super) fn verify(
     }
     // The stack crosses every edge, including a failed child open, a
     // suspended call's cancellation and a failing receiver handback.
-    let mut incoming = HashMap::from([(function.entry, Vec::new())]);
+    let mut incoming = HashMap::from_iter([(function.entry, Vec::new())]);
     for &id in cfg.rpo() {
         let block = &function.blocks[id.0 as usize];
         let mut stack = incoming[&id].clone();

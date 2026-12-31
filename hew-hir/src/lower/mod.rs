@@ -5,11 +5,8 @@
     reason = "the LowerCtx impl spans these submodules, which share one namespace"
 )]
 
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::{borrow::Cow, sync::Arc};
 
 use hew_parser::ast::{
     ActorDecl, ArrayElement, AttributeArg, BinaryOp, Block, CallArg, CompoundAssignOp,
@@ -719,11 +716,11 @@ struct LowerCtx<'checked> {
     actor_delivery_calls: &'checked HashMap<SpanKey, hew_types::actor_delivery::ActorDeliveryCall>,
     /// Function tails of `Result`-returning functions whose value is the `Ok`
     /// payload; lowering wraps them in `Ok(..)`.
-    tail_ok_coercions: &'checked std::collections::HashSet<SpanKey>,
+    tail_ok_coercions: &'checked rustc_hash::FxHashSet<SpanKey>,
     /// See `TypeCheckOutput::yield_ok_coercions`.
-    yield_ok_coercions: &'checked std::collections::HashSet<SpanKey>,
+    yield_ok_coercions: &'checked rustc_hash::FxHashSet<SpanKey>,
     /// See `TypeCheckOutput::failing_generators`.
-    failing_generators: &'checked std::collections::HashSet<SpanKey>,
+    failing_generators: &'checked rustc_hash::FxHashSet<SpanKey>,
     /// The item contract of the failing generator whose body is
     /// being lowered; `None` in any other body, nested callables included.
     failing_generator_item: Option<recovery::FailingGenerator>,

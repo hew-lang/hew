@@ -1,6 +1,6 @@
 //! Executable documentation examples for `hew test --doc`.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -66,7 +66,7 @@ fn prepare_file(
         .unwrap_or(file)
         .to_string_lossy()
         .replace('\\', "/");
-    let mut by_item = HashMap::<String, usize>::new();
+    let mut by_item = HashMap::<String, usize>::default();
     for fence in fences {
         let number = by_item.entry(fence.item.clone()).or_default();
         *number += 1;

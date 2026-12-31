@@ -262,7 +262,7 @@ impl Checker {
     ) -> Option<FnSig> {
         let sig = self.fn_sigs.get(&declaration)?.clone();
         let substitutions =
-            HashMap::from([(crate::ParamHead::receiver(trait_id), receiver.clone())]);
+            HashMap::from_iter([(crate::ParamHead::receiver(trait_id), receiver.clone())]);
         Some(crate::method_resolution::apply_method_receiver_substitution(sig, &substitutions))
     }
 
@@ -361,7 +361,7 @@ impl Checker {
         receiver_ty: &Ty,
         diagnostic: Option<(&str, &Span)>,
     ) -> Option<FnSig> {
-        let mut subst: HashMap<crate::ParamHead, Ty> = HashMap::new();
+        let mut subst: HashMap<crate::ParamHead, Ty> = HashMap::default();
         let subst_snapshot = self.subst.snapshot();
         // Clone out of the side table so the structural match can take `&mut
         // self` (it unifies unbound receiver vars against concrete `Self` args).

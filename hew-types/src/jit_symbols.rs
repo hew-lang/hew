@@ -1,6 +1,6 @@
 //! Compile-time access to the classified Hew runtime and stdlib FFI symbols.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::sync::OnceLock;
 
 const RUNTIME_EXPORT_CLASSIFICATION_TOML: &str =
@@ -16,7 +16,7 @@ const CLASSIFIED_BLOCKS: &[&str] = &[
 ];
 
 fn parse_symbol_blocks(source: &'static str, headers: &[&str]) -> HashSet<&'static str> {
-    let mut set = HashSet::new();
+    let mut set = HashSet::default();
     for header in headers {
         let mut inside = false;
         for line in source.lines() {

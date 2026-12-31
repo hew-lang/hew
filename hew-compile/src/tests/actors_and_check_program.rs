@@ -559,6 +559,25 @@ fn state_constructor_error_in_peer_routes_to_its_source_line() {
 }
 
 #[test]
+fn moved_handle_help_names_the_inferred_element() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/vertical-slice/reject/channel_for_loop_consumes_receiver.hew");
+    let failure =
+        run_file_frontend_to_typecheck(path.to_str().unwrap(), &FrontendOptions::default())
+            .err()
+            .expect("the loop consumes the receiver");
+    assert!(
+        failure.diagnostics.iter().any(|diagnostic| matches!(
+            &diagnostic.kind,
+            FrontendDiagnosticKind::Type(error)
+                if error.suggestions.iter().any(|help| help.contains("`Stream<string>` is a substrate handle"))
+        )),
+        "{:?}",
+        failure.diagnostics
+    );
+}
+
+#[test]
 fn hir_diagnostic_routes_to_imported_module_source() {
     let dir = tempfile::tempdir().expect("create temp dir");
     let main = write_source(
@@ -841,7 +860,7 @@ fn imported_machine_step_signature_keeps_its_event_declaration() {
         .as_ref()
         .unwrap();
     assert!(state.stopped.is_none(), "{:?}", state.stopped);
-    let mut event_owners = std::collections::HashSet::new();
+    let mut event_owners = rustc_hash::FxHashSet::default();
     for sig in checked.fn_sigs.values() {
         let Some(method) = &sig.impl_method else {
             continue;

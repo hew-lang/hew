@@ -1,9 +1,9 @@
 //! Same-process adapter for the ahead-of-time Hew presentation component.
 
 use hew_cabi::host_error::{HewError, HewText};
+use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
 
 use super::{DiagnosticNote, DiagnosticPalette};
 
@@ -71,7 +71,7 @@ impl LineIndexScope {
             let mut cell = cell.borrow_mut();
             let owner = cell.is_none();
             if owner {
-                *cell = Some(HashMap::new());
+                *cell = Some(HashMap::default());
             }
             owner
         });

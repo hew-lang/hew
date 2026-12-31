@@ -29,7 +29,8 @@
 //! gate-maintainer to also add a matching `extern "C"` decl — which
 //! would then fail to link unless hew-runtime really did export it.
 
-use std::collections::{BTreeSet, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::BTreeSet;
 use std::ffi::c_void;
 
 use hew_types::check::collection_dispatch_registry_for_tests;
@@ -152,7 +153,7 @@ extern "C" {
 /// the linker resolves it, and (b) an entry here. Both edits are
 /// necessary — half the wiring is not a green test.
 fn known_linked_kernel_symbols() -> HashMap<&'static str, *const ()> {
-    let mut m: HashMap<&'static str, *const ()> = HashMap::new();
+    let mut m: HashMap<&'static str, *const ()> = HashMap::default();
     m.insert(
         "hew_hashmap_probe_open_slot_checked_layout",
         hew_hashmap_probe_open_slot_checked_layout as *const (),

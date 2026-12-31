@@ -1884,10 +1884,10 @@ fn runtime_families_lower_to_closed_physical_actions() {
             PhysicalTerminator::RuntimeCall { action, .. } => Some(action.family),
             _ => None,
         })
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<rustc_hash::FxHashSet<_>>();
     assert_eq!(
         actions,
-        std::collections::HashSet::from([
+        rustc_hash::FxHashSet::from_iter([
             RuntimeCallFamily::StringEquals,
             RuntimeCallFamily::StringStartsWith,
             RuntimeCallFamily::StringIsEmpty,
@@ -1941,7 +1941,7 @@ fn bytes_transform_and_bounds_failure_contracts() {
             PhysicalTerminator::RuntimeCall { action, .. } => Some(action.family),
             _ => None,
         })
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<rustc_hash::FxHashSet<_>>();
     assert!(actions.contains(&RuntimeCallFamily::StringToBytes));
     assert!(actions.contains(&RuntimeCallFamily::BytesPush));
     assert!(actions.contains(&RuntimeCallFamily::BytesLen));

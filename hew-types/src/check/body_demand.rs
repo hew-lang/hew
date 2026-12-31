@@ -12,18 +12,11 @@ use std::collections::BTreeMap;
 pub(super) type Requests = BTreeMap<usize, HashSet<DefId>>;
 
 impl Checker {
-    /// Record the snapshot read from disk or the embedded library. Editor
+    /// Record a library source read from disk or the embedded library. Its
+    /// bodies are checked on demand if it is unedited. Editor
     /// buffers and prepared syntax always get a complete check.
     pub fn record_disk_source(&mut self, path: &std::path::Path, text: &str) {
-        use crate::stdlib_authority::{IMPLICIT_PRELUDE_STD_SOURCES, SUBSTRATE_SOURCES};
-        let shipped = || {
-            SUBSTRATE_SOURCES
-                .iter()
-                .any(|src| path.ends_with(src.path) && src.source == text)
-                || IMPLICIT_PRELUDE_STD_SOURCES.iter().any(|(leaf, src)| {
-                    path.file_stem().is_some_and(|name| name == *leaf) && *src == text
-                })
-        };
+        let shipped = || crate::stdlib_authority::is_shipped_std(text);
         let label = path.to_string_lossy();
         let module = Some(label.as_ref());
         let scans = self.lint_sources.scans(module).filter(|_| {
@@ -32,7 +25,7 @@ impl Checker {
                 .is_some_and(|source| std::ptr::eq(source, text))
         });
         if scans.map_or_else(shipped, |facts| *facts.shipped.get_or_init(shipped)) {
-            self.embedded_std_files.insert(path.to_owned());
+            self.shipped_std_files.insert(path.to_owned());
         }
     }
 
@@ -43,7 +36,7 @@ impl Checker {
         if self.is_stdlib_source
             || !self.canonical_std_root_sources.is_empty()
             || !self.canonical_std_graph_modules.contains(&module.id)
-            || !self.embedded_std_files.contains(path)
+            || !self.shipped_std_files.contains(path)
         {
             return;
         }
@@ -106,6 +99,7 @@ impl Checker {
                         .iter()
                         .any(|p| p.default.is_some() || p.default_provider.is_some())
                     || signature_has_infer(f)
+                    || declares_callable(f)
                     || !self.fn_sigs.contains_key(&id)
                 {
                     continue;
@@ -282,6 +276,23 @@ impl Checker {
             self.defs.std_bodies.insert(id, StdBody::Checked);
         }
     }
+}
+
+/// A closure is a declaration of its module. Checked with the module, it has
+/// the same identity in every program that shares the module.
+fn declares_callable(function: &FnDecl) -> bool {
+    struct Callables(bool);
+    impl super::lints::NodeVisitor for Callables {
+        fn visit_expr(&mut self, expr: &super::Expr, _: &super::Span) {
+            self.0 |= matches!(
+                expr,
+                super::Expr::Lambda { .. } | super::Expr::SpawnLambdaActor { .. }
+            );
+        }
+    }
+    let mut found = Callables(false);
+    super::lints::walk_block(&function.body, &mut found);
+    found.0
 }
 
 pub(super) fn signature_has_infer(function: &FnDecl) -> bool {

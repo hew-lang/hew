@@ -66,6 +66,7 @@ hew-cabi = { path = "../hew-cabi" }
 proptest.workspace = true
 
 [build-dependencies]
+sha2.workspace = true
 hew-parser = { path = "../hew-parser" }
 
 [[example]]

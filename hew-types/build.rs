@@ -99,6 +99,11 @@ fn main() {
     )
     .expect("write generated stdlib authority tables");
     fs::write(
+        out_dir.join("shipped_std.rs"),
+        shipped_std_digests(&repo_root.join("std")),
+    )
+    .expect("write generated std digests");
+    fs::write(
         out_dir.join("builtin_enums.rs"),
         render_builtin_enums(&enums),
     )
@@ -113,6 +118,33 @@ fn main() {
         );
     }
     generate_ffi_ownership_table(&contracts, &out_dir);
+}
+
+/// The SHA-256 of every standard-library source, sorted for a binary search.
+fn shipped_std_digests(std: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut digests = Vec::<[u8; 32]>::new();
+    let mut pending = vec![std.to_owned()];
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            // Cargo watches a directory for added and removed files.
+            println!("cargo:rerun-if-changed={}", path.display());
+            let entries = fs::read_dir(&path)
+                .unwrap_or_else(|error| panic!("failed to list {}: {error}", path.display()));
+            pending.extend(entries.map(|entry| entry.expect("read std entry").path()));
+        } else if path.extension().is_some_and(|extension| extension == "hew") {
+            println!("cargo:rerun-if-changed={}", path.display());
+            let text = fs::read(&path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            digests.push(Sha256::digest(text).into());
+        }
+    }
+    digests.sort_unstable();
+    format!(
+        "const SHIPPED_STD: [[u8; 32]; {}] = {digests:?};\n",
+        digests.len()
+    )
 }
 
 fn toml_ownership_contracts(path: &Path) -> BTreeMap<String, ContractRow> {

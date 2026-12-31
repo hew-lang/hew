@@ -286,6 +286,35 @@ fn a_shared_body_reports_a_vector_read_to_each_program() {
 }
 
 #[test]
+fn programs_sharing_std_agree_on_closures_in_library_functions() {
+    let mut options = options();
+    for (label, source) in [
+        (
+            "sum.hew",
+            "import std.iter; fn main() { println(iter.sum([1, 2].into_iter())); }",
+        ),
+        (
+            "product.hew",
+            "import std.iter; fn main() { println(iter.product([1, 2].into_iter())); }",
+        ),
+        (
+            "shuffle.hew",
+            "import std.random; fn main() { println(random.shuffle([1, 2]).len()); }",
+        ),
+    ] {
+        options.documents.insert(label, source);
+    }
+    compare(
+        &options,
+        &[
+            ("sum.hew", true),
+            ("product.hew", true),
+            ("shuffle.hew", true),
+        ],
+    );
+}
+
+#[test]
 fn shared_std_respects_target_and_edited_sources() {
     let mut options = options();
     options.documents.insert(

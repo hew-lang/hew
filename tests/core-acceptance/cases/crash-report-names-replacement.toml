@@ -1,0 +1,11 @@
+[[case]]
+id = "crash-report-names-replacement"
+intent = "A replacement that faults in init, in a task it started, or below a nested supervisor that is rebuilt is a recovered crash of its role."
+source = "cases/crash-report-names-replacement.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "restarted by Inner\nrebuilt by Root\nrestarted after a task fault\n"
+exit = 0

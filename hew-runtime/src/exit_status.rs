@@ -238,6 +238,11 @@ pub(crate) fn unrecovered_actor_fault() -> bool {
     AUTHORITY.faulted()
 }
 
+/// How many crashes make the run fail.
+pub(crate) fn unrecovered_crashes() -> u64 {
+    AUTHORITY.unrecovered_count()
+}
+
 /// How the run ended, apart from its actor faults: the code a shutdown request
 /// asked for and whether the program failed to finish its accepted work.
 struct RunOutcome {

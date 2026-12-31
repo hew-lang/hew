@@ -1042,9 +1042,9 @@ fn record_lifecycle_event(actor_id: u64, event_type: i32, msg_type: i32) {
     let Some(generation) = recording_generation() else {
         return;
     };
-    let Some(ctx) = trace_context() else {
-        return;
-    };
+    // An actor's end is often published after its last turn, as when it runs a
+    // stop hook or is stopped while idle, where no trace is installed.
+    let ctx = trace_context_silent().unwrap_or_default();
 
     record_event_for_generation(
         generation,

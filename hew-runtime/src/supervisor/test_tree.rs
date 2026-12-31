@@ -38,24 +38,28 @@ unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
     crate::mem::buf_alloc(1)
 }
 
-/// Build one published native actor with a byte of state within
-/// `construction`, as a compiled constructor does. `prepare` sees the actor
-/// before anyone can reach it. `None` when a cancellation refused the
-/// publication, which rolls the actor back.
+/// Build one published native actor with a byte of state for the constructor
+/// `state` runs, as a compiled one does: the actor's first turn waits until
+/// the supervisor has taken it in. `prepare` sees the actor before anyone can
+/// reach it. `None` when a cancellation refused the publication, which rolls
+/// the actor back.
 ///
 /// # Safety
-/// `construction` is a live construction state, and the callbacks obey the
-/// native construction ABI.
+/// `state` is the constructor's live state, and the callbacks obey the native
+/// construction ABI.
 pub(crate) unsafe fn build_native(
-    construction: *mut HewCoroState,
+    state: *mut HewCoroState,
     dispatch: HewDispatchFn,
     release_state: unsafe extern "C" fn(*mut c_void),
     prepare: impl FnOnce(*mut HewActor),
 ) -> Option<HewLocalPidId> {
     let mut fault = ptr::null_mut();
+    let mut construction = std::mem::MaybeUninit::uninit();
     // SAFETY: forwarded from this function's contract; the actor is fresh and
     // this construction owns it until its publication.
     unsafe {
+        crate::coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
+        let construction = construction.as_mut_ptr();
         let token = crate::actor::hew_actor_construct_native(
             crate::mem::buf_alloc(1),
             1,
@@ -95,6 +99,7 @@ pub(crate) unsafe fn build_native(
             crate::actor::hew_actor_abort_construction(token, construction);
             local_handles::hew_actor_handle_release(token);
         }
+        crate::coro_state::hew_coro_state_free(construction);
         (!refused).then_some(token)
     }
 }

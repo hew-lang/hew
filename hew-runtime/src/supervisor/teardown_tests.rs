@@ -927,9 +927,12 @@ fn native_restart_wait_returns_once_a_fault_rules_the_role_gone() {
 #[test]
 fn native_restart_wait_survives_supervisor_reclamation() {
     let _rt = crate::runtime_test_guard();
+    let scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+    let run_queued = || while scheduler.activate_one_global() || scheduler.poll_one_task() {};
     let (ready, waker) = crate::wake::blocking::Readiness::new();
-    // SAFETY: the test owns the tree and observer. No worker runs, and the
-    // observer must use its stable identity after teardown frees the tree.
+    // SAFETY: the test owns the tree and observer, and runs the queued turns
+    // itself. The observer must use its stable identity after teardown frees
+    // the tree.
     unsafe {
         let sup = spawn_tree(
             STRATEGY_ONE_FOR_ONE,
@@ -940,24 +943,25 @@ fn native_restart_wait_survives_supervisor_reclamation() {
                 ..role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain)
             }],
         );
-        let wait = role::restart_wait(
-            (*sup).local_pid_id,
-            role_book::Slot::actor(0),
-            waker.descriptor(),
-        );
+        let token = (*sup).local_pid_id;
+        let wait = role::restart_wait(token, role_book::Slot::actor(0), waker.descriptor());
         // The crash's restart waits out its delay.
         let child = (*sup).roster.lock_or_recover().children[0];
         actor::hew_actor_trap(child, 1);
+        run_queued();
         assert_eq!(hew_supervisor_native_restart_wait_poll(wait), 0);
         assert!(
-            !crate::lifetime::local_handles::current_supervisor_control_for_raw(
-                (*sup).local_pid_id,
-                sup
-            )
-            .is_some_and(|control| control.has_pins()),
+            !crate::lifetime::local_handles::current_supervisor_control_for_raw(token, sup)
+                .is_some_and(|control| control.has_pins()),
             "a suspended observer cannot retain an allocation pin"
         );
         hew_supervisor_stop(sup);
+        run_queued();
+        assert!(
+            crate::lifetime::local_handles::current_supervisor_completion(token)
+                .is_none_or(|completion| completion.is_finished()),
+            "the teardown reclaimed the tree"
+        );
         assert!(ready.take_ready(), "shutdown wakes the restart observer");
         assert_eq!(hew_supervisor_native_restart_wait_poll(wait), 1);
         hew_supervisor_native_restart_wait_free(wait);

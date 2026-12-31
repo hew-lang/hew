@@ -56,19 +56,6 @@ unsafe extern "C" fn release_state(_state: *mut c_void) {
     RELEASED.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Build one published native counter, as a compiled constructor does.
-fn build_counter() -> HewLocalPidId {
-    let (_ready, waker) = crate::wake::blocking::Readiness::new();
-    // SAFETY: the callbacks obey the native construction ABI, and the
-    // descriptor outlives this synchronous build.
-    unsafe {
-        let construction = coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
-        let token = build_native(construction, counter_dispatch, release_state, |_| ());
-        coro_state::hew_coro_state_free(construction);
-        token.expect("nothing cancels this build")
-    }
-}
-
 /// A declared actor role's constructor: it builds its counter at once.
 unsafe extern "C-unwind" fn spawn_counter<const ROLE: usize>(
     owner: HewLocalPidId,
@@ -77,11 +64,12 @@ unsafe extern "C-unwind" fn spawn_counter<const ROLE: usize>(
     _fault: *mut *mut HewFault,
     state: *mut HewCoroState,
 ) -> *mut c_void {
-    let token = build_counter();
-    BUILT.lock_or_recover()[ROLE].push(token);
     // SAFETY: the invocation lends its output slot and state, and transfers
-    // one owner handle.
+    // one owner handle; the callbacks obey the native construction ABI.
     unsafe {
+        let token = build_native(state, counter_dispatch, release_state, |_| ())
+            .expect("nothing cancels this build");
+        BUILT.lock_or_recover()[ROLE].push(token);
         *result = token;
         local_handles::hew_actor_handle_release(owner);
         coro_state::hew_coro_state_finish(state, 0);

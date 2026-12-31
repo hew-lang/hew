@@ -87,16 +87,12 @@ unsafe fn build_counter(state: *mut HewCoroState) -> Option<HewLocalPidId> {
     // SAFETY: the callbacks and the fresh one-byte state obey the native
     // construction ABI, and the invocation keeps `state` live.
     unsafe {
-        let mut construction = std::mem::MaybeUninit::uninit();
-        coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
-        let construction = construction.as_mut_ptr();
-        let token = build_native(construction, counter_dispatch, release_state, |_| {
+        let token = build_native(state, counter_dispatch, release_state, |_| {
             CONSTRUCTED.fetch_add(1, Ordering::AcqRel);
         });
         if token.is_none() {
             assert_ne!(coro_state::hew_coro_state_is_cancelled(state), 0);
         }
-        coro_state::hew_coro_state_free(construction);
         token
     }
 }

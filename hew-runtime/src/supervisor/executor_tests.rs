@@ -80,13 +80,9 @@ unsafe extern "C-unwind" fn spawn_held(
 ) -> *mut c_void {
     // SAFETY: these are the constructor's own live arguments.
     unsafe {
-        let mut construction = std::mem::MaybeUninit::uninit();
-        coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
-        let construction = construction.as_mut_ptr();
-        let token = build_native(construction, noop_child_dispatch, keep_nothing, |actor| {
+        let token = build_native(state, noop_child_dispatch, keep_nothing, |actor| {
             actor::hew_actor_set_terminate(actor, count_stop_hook);
         });
-        coro_state::hew_coro_state_free(construction);
         let token = token.expect("nothing cancels this build");
         finish_construction(owner, token, result, state)
     }

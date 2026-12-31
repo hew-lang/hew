@@ -9336,8 +9336,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_probe_begin( *mut HewLayoutHashMap, *const c_void, i32, ) -> *mut HewLayoutMapProbe",
-        "wasm32-wasip1": "fn hew_hashmap_probe_begin( *mut HewLayoutHashMap, *const c_void, i32, ) -> *mut HewLayoutMapProbe"
+        "native": "fn hew_hashmap_probe_begin( *mut HewLayoutMapProbe, *mut HewLayoutHashMap, *const c_void, i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_begin( *mut HewLayoutMapProbe, *mut HewLayoutHashMap, *const c_void, i32, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_begin"
     },
@@ -9531,8 +9531,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashmap_probe_ready( *mut HewLayoutHashMap, *const c_void, i32, i32, ) -> *mut HewLayoutMapProbe",
-        "wasm32-wasip1": "fn hew_hashmap_probe_ready( *mut HewLayoutHashMap, *const c_void, i32, i32, ) -> *mut HewLayoutMapProbe"
+        "native": "fn hew_hashmap_probe_ready( *mut HewLayoutMapProbe, *mut HewLayoutHashMap, *const c_void, i32, i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashmap_probe_ready( *mut HewLayoutMapProbe, *mut HewLayoutHashMap, *const c_void, i32, i32, ) -> bool"
       },
       "symbol": "hew_hashmap_probe_ready"
     },
@@ -9989,8 +9989,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_hashset_probe_begin( *mut HewLayoutHashSet, *const c_void, i32, ) -> *mut HewLayoutMapProbe",
-        "wasm32-wasip1": "fn hew_hashset_probe_begin( *mut HewLayoutHashSet, *const c_void, i32, ) -> *mut HewLayoutMapProbe"
+        "native": "fn hew_hashset_probe_begin( *mut HewLayoutMapProbe, *mut HewLayoutHashSet, *const c_void, i32, ) -> bool",
+        "wasm32-wasip1": "fn hew_hashset_probe_begin( *mut HewLayoutMapProbe, *mut HewLayoutHashSet, *const c_void, i32, ) -> bool"
       },
       "symbol": "hew_hashset_probe_begin"
     },

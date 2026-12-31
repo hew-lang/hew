@@ -308,41 +308,46 @@ mod tests {
         }
     }
 
-    unsafe fn ready_probe(map: *mut HewLayoutHashMap, key: &i64) -> *mut HewLayoutMapProbe {
+    unsafe fn ready_probe(map: *mut HewLayoutHashMap, key: &i64) -> HewLayoutMapProbe {
         // SAFETY: this test drives the ordinary i64 callbacks synchronously;
         // the checked probe retains its map/key loan through completion.
         unsafe {
-            let probe = hew_hashmap_probe_begin(map, (key as *const i64).cast(), 1);
-            assert!(!probe.is_null());
+            let mut probe = HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_begin(
+                &raw mut probe,
+                map,
+                (key as *const i64).cast(),
+                1
+            ));
             loop {
-                match hew_hashmap_probe_step(probe) {
+                match hew_hashmap_probe_step(&raw mut probe) {
                     0 => break,
                     1 => {
                         let mut hash = 0;
                         let mut fault = ptr::null_mut();
                         assert_eq!(
                             hew_layout_key_i64.hash_fn.unwrap()(
-                                hew_hashmap_probe_left(probe),
+                                hew_hashmap_probe_left(&raw const probe),
                                 &raw mut hash,
                                 &raw mut fault
                             ),
                             0
                         );
-                        hew_hashmap_probe_submit_hash(probe, hash);
+                        hew_hashmap_probe_submit_hash(&raw mut probe, hash);
                     }
                     2 => {
                         let mut equal = false;
                         let mut fault = ptr::null_mut();
                         assert_eq!(
                             hew_layout_key_i64.eq_fn.unwrap()(
-                                hew_hashmap_probe_left(probe),
-                                hew_hashmap_probe_right(probe),
+                                hew_hashmap_probe_left(&raw const probe),
+                                hew_hashmap_probe_right(&raw const probe),
                                 &raw mut equal,
                                 &raw mut fault
                             ),
                             0
                         );
-                        hew_hashmap_probe_submit_eq(probe, equal);
+                        hew_hashmap_probe_submit_eq(&raw mut probe, equal);
                     }
                     other => panic!("unexpected probe status {other}"),
                 }
@@ -354,11 +359,11 @@ mod tests {
     unsafe fn insert(map: &mut *mut HewLayoutHashMap, key: i64) {
         // SAFETY: the caller retains this test map and plain input through commit.
         unsafe {
-            let probe = ready_probe(*map, &key);
+            let mut probe = ready_probe(*map, &key);
             let mut status = -1;
             let mut release = ptr::null_mut();
             assert!(hew_hashmap_probe_insert_clone_checked(
-                probe,
+                &raw mut probe,
                 map,
                 (&raw const key).cast(),
                 &raw mut release,
@@ -481,10 +486,10 @@ mod tests {
                     assert_eq!(map, snapshot);
                     assert_eq!(owner.live_bytes(), 256);
                     let key = 11_i64;
-                    let probe = ready_probe(map, &key);
+                    let mut probe = ready_probe(map, &key);
                     let mut release = ptr::null_mut();
                     let inserted = hew_hashmap_probe_insert_clone_checked(
-                        probe,
+                        &raw mut probe,
                         &raw mut map,
                         (&raw const key).cast(),
                         &raw mut release,
@@ -504,7 +509,7 @@ mod tests {
                         assert!(release.is_null());
                         assert_eq!(map, snapshot);
                         assert_eq!(owner.live_bytes(), 256);
-                        hew_hashmap_probe_free(probe);
+                        hew_hashmap_probe_free(&raw mut probe);
                     }
                     hew_hashmap_free_layout(map);
                     assert_eq!(owner.live_bytes(), 256);
@@ -534,11 +539,11 @@ mod tests {
                     }
                     let entries = (*map).entries;
                     let key = 11_i64;
-                    let probe = ready_probe(map, &key);
+                    let mut probe = ready_probe(map, &key);
                     if limit == 511 {
                         let mut release = ptr::null_mut();
                         assert!(!hew_hashmap_probe_insert_clone_checked(
-                            probe,
+                            &raw mut probe,
                             &raw mut map,
                             (&raw const key).cast(),
                             &raw mut release,
@@ -547,7 +552,7 @@ mod tests {
                         assert_eq!(status, HEAP_EXCEEDED);
                         assert!(release.is_null());
                     }
-                    hew_hashmap_probe_free(probe);
+                    hew_hashmap_probe_free(&raw mut probe);
                     assert_eq!((*map).entries, entries);
                     assert_eq!((*map).cap, 16);
                     assert_eq!((*map).len, 11);
@@ -600,7 +605,19 @@ mod tests {
             .is_null());
             assert_eq!(status, 0);
 
-            assert!(hew_hashmap_probe_begin(ptr::null_mut(), ptr::null(), 0).is_null());
+            assert!(!hew_hashmap_probe_begin(
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+                0
+            ));
+            let mut empty_probe = HewLayoutMapProbe::empty();
+            assert!(!hew_hashmap_probe_begin(
+                &raw mut empty_probe,
+                ptr::null_mut(),
+                ptr::null(),
+                0
+            ));
             assert_eq!(
                 hew_hashmap_probe_step(ptr::null_mut()),
                 hew_cabi::map::HewMapProbeStatus::Ready as i32
@@ -660,36 +677,42 @@ mod tests {
                 }
                 let mut rehashed = false;
                 for step in 0_i64..40 {
-                    let probe = hew_hashmap_probe_begin(map, (&raw const step).cast(), 0);
+                    let mut probe = HewLayoutMapProbe::empty();
+                    assert!(hew_hashmap_probe_begin(
+                        &raw mut probe,
+                        map,
+                        (&raw const step).cast(),
+                        0
+                    ));
                     loop {
-                        match hew_hashmap_probe_step(probe) {
+                        match hew_hashmap_probe_step(&raw mut probe) {
                             0 => break,
                             1 => {
                                 let mut hash = 0;
                                 let mut fault = ptr::null_mut();
                                 assert_eq!(
                                     hew_layout_key_i64.hash_fn.unwrap()(
-                                        hew_hashmap_probe_left(probe),
+                                        hew_hashmap_probe_left(&raw const probe),
                                         &raw mut hash,
                                         &raw mut fault,
                                     ),
                                     0
                                 );
-                                hew_hashmap_probe_submit_hash(probe, hash);
+                                hew_hashmap_probe_submit_hash(&raw mut probe, hash);
                             }
                             2 => {
                                 let mut eq = false;
                                 let mut fault = ptr::null_mut();
                                 assert_eq!(
                                     hew_layout_key_i64.eq_fn.unwrap()(
-                                        hew_hashmap_probe_left(probe),
-                                        hew_hashmap_probe_right(probe),
+                                        hew_hashmap_probe_left(&raw const probe),
+                                        hew_hashmap_probe_right(&raw const probe),
                                         &raw mut eq,
                                         &raw mut fault,
                                     ),
                                     0
                                 );
-                                hew_hashmap_probe_submit_eq(probe, eq);
+                                hew_hashmap_probe_submit_eq(&raw mut probe, eq);
                             }
                             other => panic!("unexpected probe status {other}"),
                         }
@@ -698,7 +721,7 @@ mod tests {
                     let mut release = ptr::null_mut();
                     let mut rm_status = -1;
                     assert!(hew_hashmap_probe_remove_take_checked(
-                        probe,
+                        &raw mut probe,
                         &raw mut map,
                         (&raw mut out).cast(),
                         &raw mut release,

@@ -137,15 +137,12 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
     )]
     fn drive_callback_probe(
         &self,
+        probe: PointerValue<'ctx>,
         operation: &CollectionProbe<'_, 'ctx>,
-    ) -> CodegenResult<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> {
+    ) -> CodegenResult<BasicBlock<'ctx>> {
         let pointer = self.values.ctx.ptr_type(AddressSpace::default());
         let i32_ty = self.values.ctx.i32_type();
-        let begin = get_or_declare_external(
-            self.values.llvm,
-            operation.begin,
-            pointer.fn_type(&[pointer.into(), pointer.into(), i32_ty.into()], false),
-        )?;
+        let begin = runtime_abi::declare(self.values.ctx, self.values.llvm, operation.begin)?;
         let resumable = |capability| {
             self.values
                 .module
@@ -158,16 +155,17 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         } else {
             operation.input
         };
-        let probe = self.call_value(
+        let _ = self.call_value(
             begin,
             &[
+                probe.into(),
                 operation.receiver.into(),
                 query.into(),
                 i32_ty
                     .const_int(u64::from(operation.inserting), false)
                     .into(),
             ],
-            "collection.probe",
+            "collection.probe.begin",
         )?;
         let step = self
             .values
@@ -339,23 +337,28 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
             .build_unconditional_branch(self.failure)
             .llvm_ctx("enter collection callback cleanup")?;
         self.values.builder.position_at_end(ready);
-        Ok((probe, failed))
+        Ok(failed)
     }
 
     /// Probe borrows the caller's owners until every callback has succeeded.
-    /// Cancellation frees only the cursor before the ordinary move cleanup.
+    /// Cancellation frees only the staged resize buffer before the ordinary
+    /// move cleanup; the probe itself lives in the caller's frame.
     pub(super) fn probe(
         &self,
         operation: CollectionProbe<'_, 'ctx>,
     ) -> CodegenResult<(IntValue<'ctx>, Option<PointerValue<'ctx>>)> {
         let pointer = self.values.ctx.ptr_type(AddressSpace::default());
         let i32_ty = self.values.ctx.i32_type();
-        let (probe, failed) = if let Some(kind) = self.direct_key_kind(operation.key) {
+        let probe_ty =
+            runtime_abi::map_probe::RECORD.llvm_type(self.values.ctx, self.values.target_data);
+        let probe = self.scratch(probe_ty.into(), "collection.probe")?;
+        let failed = if let Some(kind) = self.direct_key_kind(operation.key) {
             let ready_fn =
                 runtime_abi::declare(self.values.ctx, self.values.llvm, "hew_hashmap_probe_ready")?;
-            let probe = self.call_value(
+            let _ = self.call_value(
                 ready_fn,
                 &[
+                    probe.into(),
                     operation.receiver.into(),
                     operation.input.into(),
                     i32_ty.const_int(kind as u64, false).into(),
@@ -363,9 +366,9 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
                         .const_int(u64::from(operation.inserting), false)
                         .into(),
                 ],
-                "collection.probe",
+                "collection.probe.ready",
             )?;
-            let failed = if operation.budget_checked {
+            if operation.budget_checked {
                 let current = self
                     .values
                     .builder
@@ -387,11 +390,9 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
                 Some(failed)
             } else {
                 None
-            };
-            (probe, failed)
+            }
         } else {
-            let (probe, failed) = self.drive_callback_probe(&operation)?;
-            (probe, Some(failed))
+            Some(self.drive_callback_probe(probe, &operation)?)
         };
         let mut arguments = vec![probe.into()];
         arguments.extend_from_slice(operation.commit_args);

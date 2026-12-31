@@ -675,6 +675,7 @@ impl Plan {
 fn owner(path: &str) -> &str {
     match path.split_once('/') {
         Some(("std" | "tests", _)) | None => "hew-types",
+        Some(("packages", _)) => "hew-program-compiler",
         Some((package, _)) => package,
     }
 }
@@ -859,6 +860,7 @@ mod tests {
         assert!(runtime.contains(TOOLS.programs) && !runtime.contains(SERVICES.programs));
         assert!(tests("hew-cli/src/main.rs").starts_with("((rdeps(hew-cli)))"));
         assert!(tests("hew-lsp/src/server.rs").contains("package(hew-lsp)"));
+        assert!(tests("packages/hew/compiler/src/lib.rs").contains("rdeps(hew-program-compiler)"));
     }
 
     #[test]

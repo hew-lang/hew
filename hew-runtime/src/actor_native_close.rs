@@ -293,13 +293,14 @@ pub struct NativeActorCompletion {
     /// waits on what cannot arrive, its waiters are released, and it is never
     /// freed.
     left: AtomicBool,
-    /// The role this incarnation fills, for one a supervisor started.
-    pub(crate) seat: std::sync::OnceLock<crate::supervisor::Seat>,
+    /// The role this incarnation fills, for one a supervisor started. Boxed,
+    /// as the stop's bound is, so that other actors carry no room for it.
+    pub(crate) seat: std::sync::OnceLock<Box<crate::supervisor::Seat>>,
     pub(crate) arrivals: crate::supervisor::Arrivals,
     /// What the crash hook answered, kept past the allocation.
     pub(crate) answer: std::sync::OnceLock<crate::supervision::Answer>,
     /// The bound of a graceful stop under way.
-    bound: InlineMutex<Option<crate::supervisor::StopBound>>,
+    bound: InlineMutex<Option<Box<crate::supervisor::StopBound>>>,
 }
 
 /// Why an incarnation's end began (spec 5.10.1). A requested end stores it
@@ -386,7 +387,7 @@ impl NativeActorCompletion {
         }
         // Armed and disarmed outside the lock: a bound that has passed fires
         // at once.
-        let mut bound = Some(crate::supervisor::StopBound::arm(actor, at_ns));
+        let mut bound = Some(Box::new(crate::supervisor::StopBound::arm(actor, at_ns)));
         {
             let mut held = self.bound.lock();
             if held.as_ref().is_none_or(|held| held.at_ns() > at_ns) {

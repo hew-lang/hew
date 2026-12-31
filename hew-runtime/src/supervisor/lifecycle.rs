@@ -52,7 +52,7 @@ pub(super) fn new_supervisor(
         ancestor.book().carry_on(berth.slot, &book);
     }
     if let Some(berth) = berth {
-        let _ = completion.seat.set(berth.seat(token));
+        let _ = completion.seat.set(Box::new(berth.seat(token)));
     }
     let raw = Box::into_raw(Box::new(HewSupervisor {
         handles: std::ptr::from_ref(&*handles),

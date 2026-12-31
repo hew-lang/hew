@@ -1711,11 +1711,17 @@ dependencies = [
 name = "hew-browser-compiler"
 version = "0.15.0-rc1"
 dependencies = [
+ "hew-analysis",
  "hew-cabi",
  "hew-codegen-rs",
  "hew-compile",
  "hew-hir",
  "hew-mir",
+ "hew-parser",
+ "hew-types",
+ "js-sys",
+ "serde",
+ "serde_json",
  "tempfile",
  "wasm-bindgen",
  "wasmparser 0.262.0",

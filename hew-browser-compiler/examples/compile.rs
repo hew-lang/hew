@@ -7,12 +7,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut failed = false;
     while let Some(path) = args.next() {
         let out = args.next().ok_or("expected output path")?;
-        match c.compile(&fs::read_to_string(&path)?) {
-            Ok(bytes) => fs::write(out, bytes)?,
-            Err(e) => {
-                eprintln!("{}: {e}", out.to_string_lossy());
-                failed = true
-            }
+        let result = c.compile(&fs::read_to_string(&path)?);
+        for diagnostic in result.diagnostics {
+            eprintln!("{}: {}", diagnostic.severity, diagnostic.message);
+        }
+        if let Some(bytes) = result.bytes {
+            fs::write(out, bytes)?;
+        } else {
+            failed = true;
         }
     }
     if failed {

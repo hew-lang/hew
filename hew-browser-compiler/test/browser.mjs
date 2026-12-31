@@ -114,7 +114,7 @@ try {
           ms;
         try {
           const t = performance.now();
-          const bytes =
+          const { bytes, diagnostics } =
             c.project && Object.keys(c.project).length
               ? compiler.compile_project(
                   c.entry,
@@ -123,6 +123,7 @@ try {
                 )
               : compiler.compile(c.source);
           ms = performance.now() - t;
+          if (!bytes) throw new Error(JSON.stringify(diagnostics));
           size = bytes.length;
           stage = "validate";
           if (!WebAssembly.validate(bytes)) await WebAssembly.compile(bytes);

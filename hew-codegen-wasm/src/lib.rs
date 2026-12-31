@@ -1,3 +1,9 @@
+//! Compile verified physical MIR to WASI using the shared Hew lowering.
+//!
+//! [`target_scalars`] supplies the layout for physical MIR. [`emit_side_module`]
+//! checks imports and records the build ID from [`Runtime`]. Only ABI constants
+//! from the build host cross into the web compiler.
+//!
 //! A distinct compilation unit keeps Cargo feature unification from changing
 //! the native backend when a tool uses both compilers.
 // The shared module's unit tests depend on LLVM's JIT. Cargo still sets
@@ -16,7 +22,7 @@ mod llvm {
 mod physical;
 pub use inkwell::{Runtime, TRIPLE};
 pub use llvm::CodegenError;
-pub use physical::{emit_side_module, target_scalars};
+pub use physical::{emit_side_module, target_scalars, EmissionError};
 
 // Only the ABI facts cross from the build host into the compiler.
 extern crate self as hew_runtime;

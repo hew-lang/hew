@@ -1,5 +1,5 @@
 use super::*;
-use body::Body;
+use body::FunctionBody;
 use I::*;
 pub(super) fn helper(ir: &Ir, v: Id) -> Option<String> {
     let n = &ir.nodes[v];
@@ -20,7 +20,7 @@ pub(super) fn helper(ir: &Ir, v: Id) -> Option<String> {
         _ => None,
     }
 }
-pub(super) fn helper_signature(name: &str) -> Sig {
+pub(super) fn helper_signature(name: &str) -> Signature {
     match name {
         "__multi3" | "__divti3" | "__udivti3" | "__modti3" | "__umodti3" => {
             (vec![I32, I64, I64, I64, I64], vec![])
@@ -45,7 +45,7 @@ pub(super) fn helper_signature(name: &str) -> Sig {
     }
 }
 
-impl Body<'_> {
+impl FunctionBody<'_> {
     pub(super) fn sign(&mut self, b: u32) {
         match b {
             1 => self.seq([I32Const(31), I32Shl, I32Const(31), I32ShrS]),
@@ -54,14 +54,14 @@ impl Body<'_> {
             _ => {}
         }
     }
-    fn operand(&mut self, x: Id, signed: bool) -> R<()> {
+    fn operand(&mut self, x: Id, signed: bool) -> EmitResult<()> {
         self.get(x)?;
         if signed {
             self.sign(self.bits(x))
         }
         Ok(())
     }
-    pub(super) fn arithmetic(&mut self, v: Id, n: &Node) -> R<()> {
+    pub(super) fn arithmetic(&mut self, v: Id, n: &Node) -> EmitResult<()> {
         let x = n.args[0];
         let b = self.bits(x);
         let dst = self.bits(v);
@@ -84,7 +84,7 @@ impl Body<'_> {
                     self.ins(if wide { I64Const(0) } else { I32Const(0) })
                 }
                 self.operand(x, matches!(u, Unary::Cast(true) | Unary::ToFloat(true)))?;
-                let float = matches!(self.p.ir.types[self.node(x).ty].shape, Shape::Float(_));
+                let float = matches!(self.plan.ir.types[self.node(x).ty].shape, Shape::Float(_));
                 match u {
                     Unary::Neg => self.ins(width!(I32Sub, I64Sub)),
                     Unary::Not => {
@@ -144,7 +144,7 @@ impl Body<'_> {
                     FSub => width!(F32Sub, F64Sub),
                     FMul => width!(F32Mul, F64Mul),
                     FDiv => width!(F32Div, F64Div),
-                    FRem => Call(self.p.helpers[&helper(self.p.ir, v).unwrap()]),
+                    FRem => Call(self.plan.helpers[&helper(self.plan.ir, v).unwrap()]),
                 })
             }
             Op::ICmp(q) => {
@@ -202,7 +202,7 @@ impl Body<'_> {
         }
         Ok(())
     }
-    fn overflow(&mut self, name: &str, x: Id, y: Id) -> R<()> {
+    fn overflow(&mut self, name: &str, x: Id, y: Id) -> EmitResult<()> {
         let b = self.bits(x);
         let signed = name.starts_with("llvm.s");
         let sub = name.contains("sub");
@@ -282,8 +282,8 @@ impl Body<'_> {
         }
         Ok(())
     }
-    pub(super) fn intrinsic(&mut self, v: Id, name: &str, args: &[Id]) -> R<()> {
-        if wide_helper(self.p.ir, v).is_some()
+    pub(super) fn intrinsic(&mut self, v: Id, name: &str, args: &[Id]) -> EmitResult<()> {
+        if wide_helper(self.plan.ir, v).is_some()
             || (args.first().is_some_and(|&x| self.bits(x) == 128)
                 && name.ends_with(".with.overflow"))
         {
@@ -292,11 +292,11 @@ impl Body<'_> {
         if name.ends_with(".with.overflow") {
             return self.overflow(name, args[0], args[1]);
         }
-        if let Some(s) = helper(self.p.ir, v) {
+        if let Some(s) = helper(self.plan.ir, v) {
             for &a in args {
                 self.get(a)?
             }
-            self.ins(Call(self.p.helpers[&s]));
+            self.ins(Call(self.plan.helpers[&s]));
             return Ok(());
         }
         let Some(&x) = args.first() else {
@@ -541,11 +541,11 @@ fn wide_helper(ir: &Ir, v: Id) -> Option<&'static str> {
 pub(super) fn uses_scratch(ir: &Ir, v: Id) -> bool {
     wide_helper(ir, v).is_some_and(|h| !h.starts_with("__float"))
 }
-impl Body<'_> {
-    fn word(&mut self, x: Id, hi: bool) -> R<()> {
+impl FunctionBody<'_> {
+    fn word(&mut self, x: Id, hi: bool) -> EmitResult<()> {
         self.get_range(x, if hi { 8 } else { 0 }, 1)
     }
-    fn add128(&mut self, x: Id, y: Id, sub: bool, overflow: Option<bool>) -> R<()> {
+    fn add128(&mut self, x: Id, y: Id, sub: bool, overflow: Option<bool>) -> EmitResult<()> {
         let t = self.wide;
         let op = || if sub { I64Sub } else { I64Add };
         self.word(x, false)?;
@@ -582,8 +582,8 @@ impl Body<'_> {
         }
         Ok(())
     }
-    fn helper128(&mut self, v: Id, a: &[Id]) -> R<()> {
-        let name = wide_helper(self.p.ir, v).ok_or("unsupported i128 helper")?;
+    fn helper128(&mut self, v: Id, a: &[Id]) -> EmitResult<()> {
+        let name = wide_helper(self.plan.ir, v).ok_or("unsupported i128 helper")?;
         let result = !name.starts_with("__float");
         if result {
             self.ins(LocalGet(self.base))
@@ -600,7 +600,7 @@ impl Body<'_> {
         if name == "__muloti4" {
             self.seq([LocalGet(self.base), I32Const(16), I32Add])
         }
-        self.ins(Call(self.p.helpers[name]));
+        self.ins(Call(self.plan.helpers[name]));
         if result {
             self.seq([
                 LocalGet(self.base),
@@ -614,7 +614,7 @@ impl Body<'_> {
         }
         Ok(())
     }
-    fn intrinsic128(&mut self, v: Id, name: &str, a: &[Id]) -> R<()> {
+    fn intrinsic128(&mut self, v: Id, name: &str, a: &[Id]) -> EmitResult<()> {
         match name {
             "llvm.sadd.with.overflow"
             | "llvm.uadd.with.overflow"
@@ -658,10 +658,10 @@ impl Body<'_> {
             _ => Err(format!("unsupported intrinsic {name}.i128")),
         }
     }
-    fn arithmetic128(&mut self, v: Id, n: &Node) -> R<()> {
+    fn arithmetic128(&mut self, v: Id, n: &Node) -> EmitResult<()> {
         let a = &n.args;
         let x = a[0];
-        if wide_helper(self.p.ir, v).is_some() {
+        if wide_helper(self.plan.ir, v).is_some() {
             return self.helper128(v, a);
         }
         match n.op {

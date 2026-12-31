@@ -1,5 +1,8 @@
 //! Indexed SSA for the wasm32 subset used by Hew's physical lowering.
-//! A context owns one module. Handles borrow it and carry a dense index.
+//! A [`Context`] owns one [`Module`]. Handles borrow it and carry a dense index.
+//! The shared physical lowering uses [`builder::Builder`] to record typed
+//! instructions and arbitrary control flow. [`Module::emit`] lays out storage,
+//! splits coroutines and writes a relocatable WASI module for a [`Runtime`].
 pub mod builder;
 mod emit;
 pub mod types;
@@ -36,7 +39,16 @@ type Id = usize;
 #[derive(Default)]
 pub struct Context {
     ir: RefCell<Ir>,
+    /// The physical operation being lowered or encoded. A refusal leaves its
+    /// location here so the caller can resolve it against the source snapshot.
+    pub site: Cell<Option<SourceSite>>,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct SourceSite {
+    pub file: u32,
+    pub offset: u32,
+}
+
 #[derive(Default)]
 struct Ir {
     types: Vec<Layout>,
@@ -51,6 +63,7 @@ struct Ir {
 }
 #[derive(Clone, Debug)]
 struct Node {
+    site: Option<SourceSite>,
     ty: Id,
     op: Op,
     args: Vec<Id>,
@@ -227,6 +240,7 @@ impl Context {
         let mut ir = self.ir.borrow_mut();
         let n = ir.nodes.len();
         ir.nodes.push(Node {
+            site: self.site.get(),
             ty,
             op,
             args,

@@ -229,6 +229,8 @@ const RULES: &[Rule] = &[
     rule("xtask/", &[Acceptance, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
     rule("hew-parity-gen/", &[], Tests::Owner),
+    rule("hew-wasm/src/diagnostics.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
+    rule("hew-wasm/build.rs", &[Playground, SandboxParity, WasmHost], Tests::None),
     rule("hew-wasm/tests/", &[Playground], Tests::None),
     rule("hew-wasm/", &[Playground, SandboxParity], Tests::None),
     // Recordings that a compiler change regenerates.
@@ -409,6 +411,10 @@ impl Plan {
         if path.ends_with("/Cargo.toml") {
             // Holds the check that build scripts share the CLI's crates.
             self.filters.insert("package(hew-testutil)".to_owned());
+        }
+        // The browser integration tests need both the runtime and a native CLI.
+        if path.starts_with("hew-browser-compiler/tests/") {
+            self.lanes.insert(WasmHost);
         }
         // Changing one integration test file selects that binary alone.
         if let Some((package, binary)) = integration_test(path) {
@@ -636,6 +642,10 @@ impl fmt::Display for Plan {
         }
         let nextest = self.nextest();
         let test_programs = nextest.is_some() || self.runs(WasmHost);
+        // Exercise the shared lowering whenever compiled programs are affected.
+        // A change to the loader alone also needs the real web producer.
+        let browser_compiler = self.runs(Acceptance) || self.runs(WasmHost);
+        writeln!(f, "browser_compiler={browser_compiler}")?;
         let browser_package = self.runs(Playground) || self.runs(SandboxParity);
         writeln!(f, "browser_package={browser_package}")?;
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
@@ -730,6 +740,28 @@ mod tests {
             Plan::for_paths(["hew-wasm-host/index.js"]).archive(),
             "(none() | binary_id(hew-cli::wasi_run_e2e)) - (package(hew-wasm) - kind(lib))"
         );
+    }
+
+    #[test]
+    fn browser_compiler_runs_with_the_frontend_lowering_and_runtime() {
+        for path in [
+            "hew-codegen-rs/src/physical/function.rs",
+            "hew-mir/src/lib.rs",
+            "hew-runtime/src/actor.rs",
+            "std/string.hew",
+            "hew-wasm-ir/src/builder.rs",
+            "hew-codegen-wasm/build.rs",
+            "hew-wasm/src/diagnostics.rs",
+            "hew-browser-compiler/src/lib.rs",
+        ] {
+            let plan = Plan::for_paths([path]);
+            let jobs = plan.to_string();
+            assert!(
+                !plan.is_full() && jobs.lines().any(|s| s == "browser_compiler=true"),
+                "{path}"
+            );
+            assert!(jobs.lines().any(|s| s == "compiler=true"), "{path}");
+        }
     }
 
     #[test]

@@ -6,16 +6,16 @@ use wasm_encoder::{self as w, Encode, Instruction as I, ValType as W};
 use W::{F32, F64, I32, I64};
 mod arithmetic;
 mod body;
-type R<T> = Result<T, String>;
-type Sig = (Vec<W>, Vec<W>);
+type EmitResult<T> = Result<T, String>;
+type Signature = (Vec<W>, Vec<W>);
 pub struct Runtime {
     identity: String,
-    exports: HashMap<String, Sig>,
+    exports: HashMap<String, Signature>,
 }
 impl Runtime {
-    pub fn parse(bytes: &[u8]) -> R<Self> {
+    pub fn parse(bytes: &[u8]) -> EmitResult<Self> {
         use wasmparser::{ExternalKind as K, Payload as P, TypeRef as T, ValType as V};
-        fn val(v: &V) -> R<W> {
+        fn val(v: &V) -> EmitResult<W> {
             match v {
                 V::I32 => Ok(I32),
                 V::I64 => Ok(I64),
@@ -71,8 +71,8 @@ impl Runtime {
                             exports.insert(
                                 e.name.to_owned(),
                                 (
-                                    ty.params().iter().map(val).collect::<R<_>>()?,
-                                    ty.results().iter().map(val).collect::<R<_>>()?,
+                                    ty.params().iter().map(val).collect::<EmitResult<_>>()?,
+                                    ty.results().iter().map(val).collect::<EmitResult<_>>()?,
                                 ),
                             );
                         }
@@ -169,7 +169,7 @@ impl Ir {
             None
         }
     }
-    fn lanes(&self, t: Id, off: u32, out: &mut Vec<Lane>) -> R<()> {
+    fn lanes(&self, t: Id, off: u32, out: &mut Vec<Lane>) -> EmitResult<()> {
         let l = &self.types[t];
         match &l.shape {
             Shape::Void => {}
@@ -211,7 +211,7 @@ impl Ir {
         }
         Ok(())
     }
-    fn sig(&self, t: Id) -> R<Sig> {
+    fn sig(&self, t: Id) -> EmitResult<Signature> {
         let Shape::Fn(p, r) = &self.types[t].shape else {
             return Err("expected function type".into());
         };
@@ -225,7 +225,7 @@ impl Ir {
             b.iter().map(|l| l.kind).collect(),
         ))
     }
-    fn field(&self, t: Id, i: u32) -> R<u32> {
+    fn field(&self, t: Id, i: u32) -> EmitResult<u32> {
         let l = &self.types[t];
         match l.shape {
             Shape::Struct(..) => l
@@ -241,10 +241,10 @@ impl Ir {
 #[derive(Default)]
 struct Types {
     section: w::TypeSection,
-    ids: HashMap<Sig, u32>,
+    ids: HashMap<Signature, u32>,
 }
 impl Types {
-    fn add(&mut self, s: Sig) -> u32 {
+    fn add(&mut self, s: Signature) -> u32 {
         *self.ids.entry(s).or_insert_with_key(|(p, r)| {
             let id = self.section.len();
             self.section
@@ -258,23 +258,28 @@ const SP: u32 = 0;
 const DATA: u32 = 1;
 const TABLE: u32 = 2;
 #[derive(Default, Clone, Copy)]
-struct Slot {
+struct ValueSlot {
+    // One entry per SSA value. Symbols use the module index and relocation
+    // offset. Instructions use the local number and optional frame offset.
     index: u32,
     offset: u32,
     local: u32,
     spill: Option<u32>,
+    // A phi reads its operands on predecessor edges. Count every phi use
+    // as crossing a block, even on a self-edge, to prevent early local reuse.
     cross: bool,
     uses: u32,
 }
-struct Plan<'a> {
+struct ModulePlan<'a> {
+    context: &'a Context,
     lanes: Vec<Vec<Lane>>,
     ir: &'a Ir,
-    slots: Vec<Slot>,
+    slots: Vec<ValueSlot>,
     types: Types,
     helpers: HashMap<String, u32>,
     callback: u32,
 }
-fn reserve(p: &mut u32, n: u32, align: u32) -> R<u32> {
+fn reserve(p: &mut u32, n: u32, align: u32) -> EmitResult<u32> {
     if align > 16 || !align.is_power_of_two() {
         return Err(format!("unsupported alignment {align}"));
     }
@@ -285,8 +290,8 @@ fn reserve(p: &mut u32, n: u32, align: u32) -> R<u32> {
         .ok_or("wasm32 layout overflow")?;
     Ok(start)
 }
-impl Plan<'_> {
-    fn init(&self, id: Id, off: u32, data: &mut [u8], fix: &mut w::Function) -> R<()> {
+impl ModulePlan<'_> {
+    fn init(&self, id: Id, off: u32, data: &mut [u8], fix: &mut w::Function) -> EmitResult<()> {
         let n = &self.ir.nodes[id];
         let l = &self.ir.types[n.ty];
         let slice = data
@@ -302,6 +307,9 @@ impl Plan<'_> {
                 }
             }
             Op::Address(s) => {
+                // An active segment can copy constant bytes but cannot add
+                // loader bases to embedded pointers. Patch those words before
+                // any constructor can dereference them.
                 let base = if matches!(self.ir.nodes[*s].op, Op::Function(_)) {
                     TABLE
                 } else {
@@ -323,17 +331,18 @@ impl Plan<'_> {
     }
 }
 impl Module<'_> {
-    pub fn emit(&self, runtime: &Runtime) -> R<Vec<u8>> {
+    pub fn emit(&self, runtime: &Runtime) -> EmitResult<Vec<u8>> {
         let ir = &*self.0.ir.borrow();
         if let Some(e) = &ir.error {
             return Err(e.clone());
         }
         let mut types = Types::default();
         let callback = types.add((vec![I32], vec![]));
-        let mut p = Plan {
+        let mut p = ModulePlan {
+            context: self.0,
             lanes: vec![vec![]; ir.types.len()],
             ir,
-            slots: vec![Slot::default(); ir.nodes.len()],
+            slots: vec![ValueSlot::default(); ir.nodes.len()],
             types,
             helpers: HashMap::new(),
             callback,
@@ -376,11 +385,18 @@ impl Module<'_> {
                 },
             );
         }
-        let mut used = vec![false; ir.nodes.len()];
-        let mut needs = std::collections::BTreeSet::new();
+        // Keep a source location for imports, preferring an authored call
+        // over an earlier use by synthesized glue.
+        let mut references = vec![None; ir.nodes.len()];
+        let mut needs = std::collections::BTreeMap::new();
         for (id, n) in ir.nodes.iter().enumerate() {
             match n.op {
-                Op::Call(f) | Op::Address(f) => used[f] = true,
+                Op::Call(f) | Op::Address(f) => {
+                    let first = references[f].get_or_insert(id);
+                    if ir.nodes[*first].site.is_none() && n.site.is_some() {
+                        *first = id;
+                    }
+                }
                 _ => {}
             }
             // Materialize a layout once for SSA operands. A global may be a
@@ -405,20 +421,25 @@ impl Module<'_> {
                 let expected = arithmetic::helper_signature(&helper);
                 if let Some(signature) = runtime.exports.get(&helper) {
                     if signature != &expected {
+                        self.0.site.set(n.site);
                         return Err(format!(
                             "unsupported runtime signature for {helper}: {signature:?}"
                         ));
                     }
                 }
-                needs.insert(helper);
+                needs.entry(helper).or_insert(n.site);
             }
         }
         let mut count = 0;
         for &f in &ir.functions {
             let s = ir.symbol(f);
-            if !s.blocks.is_empty() || s.intrinsic.is_some() || !used[f] {
+            if !s.blocks.is_empty() || s.intrinsic.is_some() {
                 continue;
             }
+            let Some(reference) = references[f] else {
+                continue;
+            };
+            self.0.site.set(ir.nodes[reference].site);
             let sig = ir.sig(ir.nodes[f].ty)?;
             let want = runtime
                 .exports
@@ -432,13 +453,15 @@ impl Module<'_> {
             }
             imports.import("env", &s.name, w::EntityType::Function(p.types.add(sig)));
             p.slots[f].index = count;
+            self.0.site.set(None);
             p.helpers.insert(s.name.clone(), count);
             count += 1;
         }
-        for name in needs {
+        for (name, site) in needs {
             if p.helpers.contains_key(&name) {
                 continue;
             }
+            self.0.site.set(site);
             let sig = runtime
                 .exports
                 .get(&name)
@@ -448,6 +471,7 @@ impl Module<'_> {
                 &name,
                 w::EntityType::Function(p.types.add(sig.clone())),
             );
+            self.0.site.set(None);
             p.helpers.insert(name, count);
             count += 1;
         }
@@ -472,7 +496,7 @@ impl Module<'_> {
                 entry = true;
                 exports.export("_start", w::ExportKind::Func, index);
             }
-            let pair = if coro {
+            let callback_base = if coro {
                 if sig.1 != [I32] {
                     return Err(format!("unsupported coroutine result {}", s.name));
                 }
@@ -486,7 +510,7 @@ impl Module<'_> {
             } else {
                 None
             };
-            definitions.push((f, pair));
+            definitions.push((f, callback_base));
         }
         if !entry {
             return Err("missing WASI entry point _start".into());
@@ -541,8 +565,8 @@ impl Module<'_> {
             }
             p.init(n.args[0], p.slots[g].offset, &mut data, &mut fix)?;
         }
-        for (f, pair) in definitions {
-            p.body(f, pair, &mut code)
+        for (f, callback_base) in definitions {
+            p.body(f, callback_base, &mut code)
                 .map_err(|e| format!("{}: {e}", ir.symbol(f).name))?;
         }
         for f in ctors {
@@ -707,19 +731,19 @@ mod tests {
             .get_declaration(&m, &[t.into()])
             .unwrap();
         let max = t.const_int_arbitrary_precision(&[u64::MAX, i64::MAX as u64]);
-        let pair = b
+        let checked_sum = b
             .build_call(checked, &[max.into(), t.const_int(1, false).into()], "")
             .unwrap()
             .basic()
             .unwrap();
         b.build_store(
             dest.into_pointer_value(),
-            b.build_extract_value(pair, 0, "").unwrap(),
+            b.build_extract_value(checked_sum, 0, "").unwrap(),
         )
         .unwrap();
         b.build_store(
             overflow.as_pointer_value(),
-            b.build_extract_value(pair, 1, "").unwrap(),
+            b.build_extract_value(checked_sum, 1, "").unwrap(),
         )
         .unwrap();
         b.build_return(None).unwrap();
@@ -727,6 +751,48 @@ mod tests {
         b.build_return(None).unwrap();
         // i128::MIN followed by the overflow byte and the relocated data pointer.
         check_memory(&m, &[0, 1 << 63, 1 | (16 << 32)]);
+    }
+
+    #[test]
+    fn signed_c_arguments_keep_their_narrow_bit_patterns() {
+        let ctx = Context::create();
+        let module = ctx.create_module("narrow");
+        let start = module.add_function("_start", ctx.void_type().fn_type(&[], false), None);
+        let byte = ctx.i8_type();
+        let half = ctx.i16_type();
+        let callback = module.add_function(
+            "callback",
+            ctx.void_type().fn_type(&[byte.into(), half.into()], false),
+            None,
+        );
+        let builder = ctx.create_builder();
+        builder.position_at_end(ctx.append_basic_block(start, "entry"));
+        let call = builder
+            .build_call(
+                callback,
+                &[byte.const_all_ones().into(), half.const_all_ones().into()],
+                "",
+            )
+            .unwrap();
+        let sign = ctx.create_enum_attribute(Attribute::get_named_enum_kind_id("signext"), 0);
+        for i in 0..2 {
+            call.add_attribute(AttributeLoc::Param(i), sign);
+            callback.add_attribute(AttributeLoc::Param(i), sign);
+        }
+        builder.build_return(None).unwrap();
+        builder.position_at_end(ctx.append_basic_block(callback, "entry"));
+        for (arg, name) in callback.get_param_iter().zip(["byte", "half"]) {
+            let result = module.add_global(ctx.i64_type(), None, name);
+            result.set_initializer(&ctx.i64_type().const_zero());
+            let wide = builder
+                .build_int_z_extend(arg.into_int_value(), ctx.i64_type(), name)
+                .unwrap();
+            builder
+                .build_store(result.as_pointer_value(), wide)
+                .unwrap();
+        }
+        builder.build_return(None).unwrap();
+        check_memory(&module, &[255, 65535]);
     }
 
     fn check_memory(module: &Module, words: &[u64]) {

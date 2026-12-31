@@ -47,6 +47,7 @@ fn host_rejects_a_different_build_before_running_main() {
     let compiler = Compiler::new(&runtime).unwrap();
     let program = compiler
         .compile(r#"fn main() { println("started"); }"#)
+        .bytes
         .unwrap();
     let offset = wasmparser::Parser::new(0)
         .parse_all(&runtime)
@@ -83,14 +84,17 @@ fn compile_and_compare_with_native() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("program.wasm");
     let hew = std::env::var("HEW_TEST_CLI").unwrap();
-    let bad = compiler
-        .compile("fn main() { println(missing); }")
-        .unwrap_err();
-    assert!(bad.contains("missing") && bad.contains("main.hew"), "{bad}");
+    let bad = compiler.compile("fn main() { println(missing); }");
+    assert!(bad.bytes.is_none());
+    assert!(bad.diagnostics.iter().any(|d| d.severity == "error"
+        && d.message.contains("missing")
+        && d.start_offset == 20
+        && d.end_offset == 27));
     for (name, expected) in [("milestone", 0), ("overflow", 1)] {
         let path = std::path::PathBuf::from(format!("test/{name}.hew"));
         let bytes = compiler
             .compile(&fs::read_to_string(&path).unwrap())
+            .bytes
             .unwrap();
         wasmparser::Validator::new().validate_all(&bytes).unwrap();
         fs::write(&program, &bytes).unwrap();
@@ -108,4 +112,42 @@ fn compile_and_compare_with_native() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "needs the runtime built by make browser-compiler-test"]
+fn compile_reports_fixes_and_locates_an_unresolved_import() {
+    let runtime = fs::read(std::env::var("HEW_TEST_RUNTIME").unwrap()).unwrap();
+    let compiler = Compiler::new(&runtime).unwrap();
+    let source =
+        "fn main() { let xs: Vec<i64> = Vec.new(); for i in 0..xs.len() { let _ = xs[i]; } }";
+    let result = compiler.compile(source);
+    wasmparser::Validator::new()
+        .validate_all(&result.bytes.unwrap())
+        .unwrap();
+    let lint = result
+        .diagnostics
+        .iter()
+        .find(|d| d.kind == "needless_range_loop")
+        .unwrap();
+    assert_eq!(lint.severity, "warning");
+    assert_eq!(
+        lint.source_hash,
+        Some(hew_analysis::code_actions::source_hash(source))
+    );
+    assert!(!lint.fixes.is_empty());
+
+    let source = r#"extern "C" { fn unlinked() -> i64; }
+fn main() { unsafe { println(unlinked()); } }"#;
+    let rejected = compiler.compile(source);
+    assert!(rejected.bytes.is_none());
+    let error = rejected
+        .diagnostics
+        .iter()
+        .find(|d| d.phase == "codegen")
+        .unwrap();
+    assert_eq!(error.severity, "error");
+    assert!(error.message.contains("unlinked"), "{}", error.message);
+    assert_eq!(error.start_offset, source.rfind("unlinked").unwrap());
+    assert_eq!(error.source_module.as_deref(), Some("playground.hew"));
 }

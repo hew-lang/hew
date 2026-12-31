@@ -1,9 +1,17 @@
 """Read the same run expectations and fixtures as xtask wasm-host-cases."""
 
+import argparse
 import json
 from pathlib import Path
 import sys
 import tomllib
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--partition", default="0/1", help="zero-based shard K/N")
+args = parser.parse_args()
+shard, count = map(int, args.partition.split("/"))
+if not 0 <= shard < count:
+    parser.error("expected a partition K/N with 0 <= K < N")
 
 root = Path(__file__).resolve().parents[2] / "tests/core-acceptance"
 cases = []
@@ -55,4 +63,4 @@ for manifest in sorted((root / "cases").glob("*.toml")):
                 timeLimitMs=case["timeout_seconds"] * 1000,
             )
         )
-json.dump(cases, sys.stdout)
+json.dump(cases[shard::count], sys.stdout)

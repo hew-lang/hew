@@ -13,7 +13,15 @@ hew-codegen-rs = { path = "../hew-codegen-rs", default-features = false, feature
 hew-compile = { path = "../hew-compile" }
 hew-mir = { path = "../hew-mir" }
 hew-hir = { path = "../hew-hir" }
+hew-analysis = { path = "../hew-analysis" }
+hew-types = { path = "../hew-types" }
+hew-parser = { path = "../hew-parser" }
+serde.workspace = true
+serde_json.workspace = true
 wasm-bindgen = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

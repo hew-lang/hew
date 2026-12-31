@@ -4,13 +4,13 @@ use super::*;
 use w::BlockType::Empty;
 use I::*;
 
-pub(super) struct Body<'a> {
-    pub p: &'a Plan<'a>,
-    pub f: w::Function,
+pub(super) struct FunctionBody<'a> {
+    pub plan: &'a ModulePlan<'a>,
+    pub function: w::Function,
     pc: u32,
     pub base: u32,
     frame: u32,
-    pair: Option<u32>,
+    callback_base: Option<u32>,
     size: u32,
     stack: u32,
     pub tmp: u32,
@@ -19,8 +19,13 @@ pub(super) struct Body<'a> {
     entry: Id,
     edges: HashMap<(Id, Id), Vec<(Id, Id)>>,
 }
-impl Plan<'_> {
-    pub(super) fn body(&mut self, id: Id, pair: Option<u32>, code: &mut w::CodeSection) -> R<()> {
+impl ModulePlan<'_> {
+    pub(super) fn body(
+        &mut self,
+        id: Id,
+        callback_base: Option<u32>,
+        code: &mut w::CodeSection,
+    ) -> EmitResult<()> {
         let ir = self.ir;
         let s = ir.symbol(id);
         let index = self.slots[id].index;
@@ -31,7 +36,7 @@ impl Plan<'_> {
             self.slots[a].local = params;
             params += self.lanes[ir.nodes[a].ty].len() as u32
         }
-        if pair.is_some() {
+        if callback_base.is_some() {
             // Ramp, shared body, then ABI callbacks. Re-entry supplies the frame and
             // the offset of the successor saved by the last suspend.
             let mut ramp = w::Function::new([]);
@@ -63,7 +68,7 @@ impl Plan<'_> {
         // An address can escape through a derived pointer or an out-parameter.
         // Keep coroutine storage in the frame, including allocas after coro.begin.
         // Reserve a shadow-stack marker for each segment that reads stacksave.
-        let mut stack = if pair.is_some()
+        let mut stack = if callback_base.is_some()
             && s.blocks
                 .iter()
                 .flat_map(|&b| &ir.blocks[b].inst)
@@ -80,6 +85,9 @@ impl Plan<'_> {
         {
             stack += 32;
         }
+        // Switched-resume ABI, in wasm32 bytes. The runtime reads the
+        // resume and destroy table indices at 0 and 4. The callbacks read
+        // their saved successor block numbers at 8 and 12 respectively.
         let mut size = 16;
         let mut saves = vec![];
         let mut edges = HashMap::<_, Vec<_>>::new();
@@ -106,7 +114,7 @@ impl Plan<'_> {
             let slot = &mut self.slots[v];
             if let Op::Alloca(t) = n.op {
                 let l = &ir.types[t];
-                let heap = pair.is_some();
+                let heap = callback_base.is_some();
                 slot.offset = reserve(
                     if heap { &mut size } else { &mut stack },
                     l.size.max(1),
@@ -134,7 +142,7 @@ impl Plan<'_> {
             }
             // Block-local SSA temporaries cannot survive a suspend. Preserve all
             // other values conservatively, including the invocation parameters.
-            if pair.is_some()
+            if callback_base.is_some()
                 && (slot.cross || matches!(n.op, Op::Param))
                 && ir.intrinsic(v) != Some("llvm.coro.begin")
             {
@@ -151,13 +159,13 @@ impl Plan<'_> {
                 "frame of {stack} bytes exceeds the WASI shadow stack"
             ));
         }
-        let mut b = Body {
-            p: self,
-            f: w::Function::new_with_locals_types(locals),
+        let mut b = FunctionBody {
+            plan: self,
+            function: w::Function::new_with_locals_types(locals),
             pc,
             base,
             frame,
-            pair,
+            callback_base,
             size: size.next_multiple_of(16),
             stack: stack.next_multiple_of(16),
             tmp,
@@ -166,6 +174,21 @@ impl Plan<'_> {
             entry: s.blocks[0],
             edges,
         };
+        // C callers may sign-extend narrow arguments into their i32 lanes.
+        // Restore the SSA invariant before a comparison, widening or frame save.
+        for &param in &s.params {
+            for (index, lane) in self.lanes[ir.nodes[param].ty].iter().enumerate() {
+                if lane.bits < 32 {
+                    let local = self.slots[param].local + index as u32;
+                    b.seq([
+                        LocalGet(local),
+                        I32Const((1 << lane.bits) - 1),
+                        I32And,
+                        LocalSet(local),
+                    ]);
+                }
+            }
+        }
         if b.stack > 0 {
             b.seq([
                 GlobalGet(SP),
@@ -175,7 +198,7 @@ impl Plan<'_> {
                 GlobalSet(SP),
             ])
         }
-        if pair.is_some() {
+        if callback_base.is_some() {
             b.seq([
                 LocalGet(frame),
                 If(Empty),
@@ -187,7 +210,8 @@ impl Plan<'_> {
             ]);
             for &v in &b.saves {
                 for (i, l) in self.lanes[ir.nodes[v].ty].iter().enumerate() {
-                    b.f.instruction(&LocalGet(frame))
+                    b.function
+                        .instruction(&LocalGet(frame))
                         .instruction(&l.load(self.slots[v].spill.unwrap()))
                         .instruction(&LocalSet(self.slots[v].local + i as u32));
                 }
@@ -227,15 +251,16 @@ impl Plan<'_> {
                     n.op,
                     Op::Return | Op::Unreachable | Op::Br(_) | Op::Cond(..) | Op::Switch(..)
                 );
-                b.instruction(v, n, block, count - i as u32 - 1)?;
+                b.instruction(v, n, block, count - i as u32 - 1)
+                    .inspect_err(|_| self.context.site.set(n.site))?;
             }
             if !terminated {
                 return Err(format!("unterminated block {i}"));
             }
         }
         b.seq([End, Unreachable, End]);
-        code.function(&b.f);
-        if pair.is_some() {
+        code.function(&b.function);
+        if callback_base.is_some() {
             for offset in [8, 12] {
                 let mut f = w::Function::new([]);
                 for &kind in &args {
@@ -260,9 +285,9 @@ impl Plan<'_> {
     }
 }
 
-impl Body<'_> {
+impl FunctionBody<'_> {
     pub fn ins(&mut self, i: I<'static>) {
-        self.f.instruction(&i);
+        self.function.instruction(&i);
     }
     pub fn seq<const N: usize>(&mut self, s: [I<'static>; N]) {
         for i in s {
@@ -270,20 +295,20 @@ impl Body<'_> {
         }
     }
     pub fn node(&self, v: Id) -> &Node {
-        &self.p.ir.nodes[v]
+        &self.plan.ir.nodes[v]
     }
     pub fn bits(&self, v: Id) -> u32 {
-        match self.p.ir.types[self.node(v).ty].shape {
+        match self.plan.ir.types[self.node(v).ty].shape {
             Shape::Int(n) | Shape::Float(n) => n,
             Shape::Ptr => 32,
             _ => 0,
         }
     }
-    pub fn get(&mut self, v: Id) -> R<()> {
+    pub fn get(&mut self, v: Id) -> EmitResult<()> {
         self.get_range(v, 0, u32::MAX)
     }
-    pub(super) fn get_range(&mut self, v: Id, start: u32, len: u32) -> R<()> {
-        let p = self.p;
+    pub(super) fn get_range(&mut self, v: Id, start: u32, len: u32) -> EmitResult<()> {
+        let p = self.plan;
         let n = &p.ir.nodes[v];
         let end = start.saturating_add(len);
         match &n.op {
@@ -297,7 +322,7 @@ impl Body<'_> {
                 I32Add,
             ]),
             Op::Alloca(_) => {
-                let base = if self.pair.is_some() {
+                let base = if self.callback_base.is_some() {
                     self.frame
                 } else {
                     self.base
@@ -338,22 +363,22 @@ impl Body<'_> {
     }
     // A store or select walks the lanes in order. Index the local or
     // constant directly instead of scanning the aggregate for each field.
-    fn lane(&mut self, v: Id, i: usize, l: Lane) -> R<()> {
-        let n = &self.p.ir.nodes[v];
+    fn lane(&mut self, v: Id, i: usize, l: Lane) -> EmitResult<()> {
+        let n = &self.plan.ir.nodes[v];
         match n.op {
             Op::Bits(x) => self.ins(l.constant(if l.off == 8 { x >> 64 } else { x })),
             Op::Address(_) | Op::Alloca(_) | Op::Aggregate | Op::Bytes(_) => {
                 return self.get_range(v, l.off, 1)
             }
-            _ if self.p.ir.intrinsic(v) == Some("llvm.coro.begin") => {
+            _ if self.plan.ir.intrinsic(v) == Some("llvm.coro.begin") => {
                 self.ins(LocalGet(self.frame))
             }
-            _ => self.ins(LocalGet(self.p.slots[v].local + i as u32)),
+            _ => self.ins(LocalGet(self.plan.slots[v].local + i as u32)),
         }
         Ok(())
     }
     fn save(&mut self, v: Id) {
-        let p = self.p;
+        let p = self.plan;
         let Some(off) = p.slots[v].spill else { return };
         for (i, l) in p.lanes[p.ir.nodes[v].ty].iter().enumerate() {
             self.seq([
@@ -364,7 +389,7 @@ impl Body<'_> {
         }
     }
     fn set(&mut self, v: Id) {
-        let p = self.p;
+        let p = self.plan;
         let n = &p.ir.nodes[v];
         for (i, l) in p.lanes[n.ty].iter().enumerate().rev() {
             if l.bits < 32 {
@@ -379,7 +404,7 @@ impl Body<'_> {
             self.ins(End)
         }
     }
-    fn edge(&mut self, b: Id, d: Id, depth: u32) -> R<()> {
+    fn edge(&mut self, b: Id, d: Id, depth: u32) -> EmitResult<()> {
         if let Some(moves) = self.edges.get(&(b, d)).cloned() {
             for &(_, a) in &moves {
                 self.get(a)?
@@ -389,7 +414,7 @@ impl Body<'_> {
             }
         }
         self.seq([
-            I32Const(self.p.ir.blocks[d].index as i32),
+            I32Const(self.plan.ir.blocks[d].index as i32),
             LocalSet(self.pc),
             Br(depth),
         ]);
@@ -405,13 +430,13 @@ impl Body<'_> {
             ])
         }
     }
-    fn suspend(&mut self, v: Id, sw: Id, depth: u32) -> R<()> {
-        let ir = self.p.ir;
+    fn suspend(&mut self, v: Id, sw: Id, depth: u32) -> EmitResult<()> {
+        let ir = self.plan.ir;
         let n = &ir.nodes[sw];
         let Op::Switch(exit, arms) = &n.op else {
             return Err("unsupported coro.suspend without switch".into());
         };
-        if n.args != [v] || arms.len() != 2 || self.pair.is_none() {
+        if n.args != [v] || arms.len() != 2 || self.callback_base.is_none() {
             return Err("unsupported coro.suspend switch".into());
         }
         let frame = self.frame;
@@ -438,16 +463,16 @@ impl Body<'_> {
         // default edge, which also owns the ramp's return of the handle.
         self.edge(n.block.unwrap(), *exit, depth)
     }
-    fn begin(&mut self, storage: Id) -> R<()> {
+    fn begin(&mut self, storage: Id) -> EmitResult<()> {
         let frame = self.frame;
-        let pair = self.pair.ok_or("coro.begin outside coroutine")?;
+        let callback_base = self.callback_base.ok_or("coro.begin outside coroutine")?;
         self.get(storage)?;
         self.ins(LocalSet(frame));
         for i in 0..2 {
             self.seq([
                 LocalGet(frame),
                 GlobalGet(TABLE),
-                I32Const((pair + i) as i32),
+                I32Const((callback_base + i) as i32),
                 I32Add,
                 I32Store(mem(4 * i)),
             ])
@@ -461,8 +486,8 @@ impl Body<'_> {
         }
         Ok(())
     }
-    fn instruction(&mut self, v: Id, n: &Node, b: Id, depth: u32) -> R<()> {
-        let p = self.p;
+    fn instruction(&mut self, v: Id, n: &Node, b: Id, depth: u32) -> EmitResult<()> {
+        let p = self.plan;
         let ir = p.ir;
         let a = &n.args;
         let lanes = &p.lanes[n.ty];

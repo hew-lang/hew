@@ -1058,12 +1058,15 @@ browser-compiler: ## Build: compile the opt-in browser compiler and its web bind
 	$(PYTHON) scripts/build-wasm.py hew-browser-compiler --target web --release --mode $(WASM_PACK_MODE) --no-pack --no-opt --out-dir "$(abspath $(BROWSER_COMPILER_DIR))"
 	cp hew-browser-compiler/package.json hew-browser-compiler/README.md "$(BROWSER_COMPILER_DIR)/"
 
-browser-compiler-test: browser-compiler wasm-runtime-debug hew-native ## Test: compile and run Hew in Chromium
-	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
+.PHONY: browser-compiler-host-test
+browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: compile and run Hew in Chromium
 	timeout -k 10 120 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm"
 
+browser-compiler-host-test: wasm-runtime-debug hew-native
+	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
+
 browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
-	$(PYTHON) hew-browser-compiler/test/cases.py > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
+	$(PYTHON) hew-browser-compiler/test/cases.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
 	timeout -k 10 1800 node hew-browser-compiler/test/browser.mjs "$(WASM_DEBUG_DIR)/hew_runtime.wasm" "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"
 
 .PHONY: wasm-host-test wasm-host-cases wasm-host-browser-test
@@ -1194,16 +1197,18 @@ fuzz-oracle-selftest:
 	$(PYTHON) scripts/fuzz/test_run_oracle.py
 
 # Differential execution of generated programs: native O0 and O2, WASI under
-# wasmtime and the sandbox VM must agree with each other and with the
+# wasmtime, the browser compiler and the sandbox VM must agree with each other and with the
 # generator's model. Seeds name the same programs on every host; a libFuzzer
 # corpus of fuzz_parity_gen inputs replays with FUZZ_PARITY_SOURCE="--corpus DIR".
 # Without wasmtime, drop wasi from FUZZ_PARITY_ENGINES.
 FUZZ_PARITY_SEEDS ?= 0..1000
 FUZZ_PARITY_SOURCE ?= --seeds $(FUZZ_PARITY_SEEDS)
-FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,vm
+FUZZ_PARITY_ENGINES ?= native-O0,native-O2,wasi,vm,browser
 FUZZ_PARITY_ARGS ?=
-fuzz-parity: hew-native sandbox-vm-deps $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Develop: native/WASI/sandbox-VM differential over generated programs
+fuzz-parity: hew-native $(if $(findstring wasi,$(FUZZ_PARITY_ENGINES)),wasm-runtime) $(if $(findstring browser,$(FUZZ_PARITY_ENGINES)),browser-compiler wasm-runtime-debug) $(if $(findstring vm,$(FUZZ_PARITY_ENGINES)),sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm)) ## Develop: compare native, WASI, browser and sandbox VM execution
+ifneq ($(findstring vm,$(FUZZ_PARITY_ENGINES)),)
 	npm --prefix hew-sandbox-vm run build
+endif
 	cargo build -p hew-parity-gen --bin parity_gen
 	$(PYTHON) scripts/fuzz/run-parity.py --hew "$(DEBUG_HEW)" --generator "$(DEBUG_DIR)/parity_gen" \
 		$(FUZZ_PARITY_SOURCE) --engines $(FUZZ_PARITY_ENGINES) $(FUZZ_PARITY_ARGS)

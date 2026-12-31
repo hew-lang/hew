@@ -101,7 +101,7 @@ fn assemble_module<'ctx>(
     }
     // Fault sites must refer to this module's tables, including for embedded
     // modules whose tables are private to their image.
-    symtab::emit_source_tables(&emitter.llvm, physical, debug_source.is_some());
+    source_tables::emit_source_tables(&emitter.llvm, physical, debug_source.is_some());
     // An executable or test image is the whole program: nothing outside
     // this module calls its Hew bodies by symbol, so they are internal and
     // LLVM may drop, specialize and rewrite them freely. A host or live
@@ -136,119 +136,46 @@ fn assemble_module<'ctx>(
         emitter.emit_entry(command_cleanup, reload.is_some())?;
     }
     #[cfg(feature = "llvm")]
-    for callable in &physical.callables {
-        let body = if callable.is_resumable {
-            emitter.ramps.get(&callable.id)
-        } else {
-            emitter.functions.get(&callable.id)
-        };
-        if let Some(body) = body {
-            symtab::tag_callable(*body, callable.id);
-        }
-    }
-    #[cfg(feature = "llvm")]
-    if let Some(plan) = reload {
-        reload::emit(&emitter, plan)?;
-    }
-    #[cfg(feature = "llvm")]
-    if let Some(export) = host {
-        host::emit(&emitter, export)?;
-    }
-    // Forward references must resolve before the verifier walks the module.
-    #[cfg(feature = "llvm")]
-    if let Some(debug) = &emitter.debug {
-        // LLVM drops the debug information of a body it inlines into a
-        // function that has none, and a PDB doesn't name an internal function
-        // that has none, so a stack trace calls it by its neighbour's name.
-        if debug.optimized() || debug.codeview() {
-            for function in emitter.llvm.get_functions() {
-                if function.count_basic_blocks() > 0 && function.get_subprogram().is_none() {
-                    debug.shim(ctx, function, &function.get_name().to_string_lossy());
-                }
+    {
+        for callable in &physical.callables {
+            let body = if callable.is_resumable {
+                emitter.ramps.get(&callable.id)
+            } else {
+                emitter.functions.get(&callable.id)
+            };
+            if let Some(body) = body {
+                symtab::tag_callable(*body, callable.id);
             }
         }
-        debug.finalize();
+        if let Some(plan) = reload {
+            reload::emit(&emitter, plan)?;
+        }
+        if let Some(export) = host {
+            host::emit(&emitter, export)?;
+        }
+        // Forward references must resolve before the verifier walks the module.
+        if let Some(debug) = &emitter.debug {
+            // LLVM drops the debug information of a body it inlines into a
+            // function that has none, and a PDB doesn't name an internal function
+            // that has none, so a stack trace calls it by its neighbour's name.
+            if debug.optimized() || debug.codeview() {
+                for function in emitter.llvm.get_functions() {
+                    if function.count_basic_blocks() > 0 && function.get_subprogram().is_none() {
+                        debug.shim(ctx, function, &function.get_name().to_string_lossy());
+                    }
+                }
+            }
+            debug.finalize();
+        }
     }
     c_abi::seal_c_scalar_widening(&emitter.llvm)?;
     runtime_abi::verify_imports_with_target(ctx, &emitter.llvm, &target_data, &triple_text)?;
     #[cfg(feature = "llvm")]
-    keep_frames_walkable(&emitter.llvm);
-    #[cfg(feature = "llvm")]
-    verify_bounded(&emitter.llvm)?;
+    {
+        keep_frames_walkable(&emitter.llvm);
+        verify_bounded(&emitter.llvm)?;
+    }
     Ok(emitter.llvm)
-}
-
-/// Keep a frame-pointer chain and asynchronous unwind tables through every
-/// function the module defines, at every optimization level, so sampling
-/// profilers, crash backtraces and debuggers can walk Hew frames either way.
-/// Unwind tables do not depend on `-g`: LLVM would otherwise emit them only
-/// for the functions debug information describes, and a `-g` image would lay
-/// out its code at other addresses. Bodies LLVM later splits out of these
-/// (coroutine resume and destroy parts) inherit both.
-#[cfg(feature = "llvm")]
-fn keep_frames_walkable(module: &Module<'_>) {
-    let ctx = module.get_context();
-    let frame_pointer = ctx.create_string_attribute("frame-pointer", "all");
-    let unwind_table = ctx.create_enum_attribute(
-        inkwell::attributes::Attribute::get_named_enum_kind_id("uwtable"),
-        debug::uwtable_kind_async(),
-    );
-    for function in module.get_functions() {
-        if function.count_basic_blocks() > 0 {
-            function.add_attribute(inkwell::attributes::AttributeLoc::Function, frame_pointer);
-            function.add_attribute(inkwell::attributes::AttributeLoc::Function, unwind_table);
-        }
-    }
-}
-
-/// Longest verifier report a diagnostic carries. LLVM prints every offending
-/// instruction and metadata node in full; one bad debug type can repeat across
-/// thousands of locals.
-#[cfg(feature = "llvm")]
-const VERIFY_REPORT_LIMIT: usize = 4096;
-
-/// Verify `module`, reporting a failure as a bounded diagnostic that names the
-/// failing functions. LLVM's own report is truncated to
-/// [`VERIFY_REPORT_LIMIT`] bytes so a malformed module never floods stderr.
-#[cfg(feature = "llvm")]
-pub(crate) fn verify_bounded(module: &Module<'_>) -> CodegenResult<()> {
-    let Err(report) = module.verify() else {
-        return Ok(());
-    };
-    let report = report.to_string_lossy();
-    let failing: Vec<String> = module
-        .get_functions()
-        .filter(|function| function.count_basic_blocks() > 0 && !function.verify(false))
-        .take(4)
-        .map(|function| function.get_name().to_string_lossy().into_owned())
-        .collect();
-    let mut message = String::new();
-    if !failing.is_empty() {
-        message.push_str("in function ");
-        for (index, name) in failing.iter().enumerate() {
-            if index > 0 {
-                message.push_str(", ");
-            }
-            message.push('`');
-            message.push_str(name);
-            message.push('`');
-        }
-        message.push_str(": ");
-    }
-    if report.len() <= VERIFY_REPORT_LIMIT {
-        message.push_str(report.trim_end());
-    } else {
-        let mut cut = VERIFY_REPORT_LIMIT;
-        while !report.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        message.push_str(&report[..cut]);
-        message.push_str(&format!(
-            "\n... ({} more bytes of verifier output omitted)",
-            report.len() - cut
-        ));
-    }
-    Err(CodegenError::LlvmVerify(message))
 }
 
 /// The module-private array of compiled `*HewRegex` handles. Native module
@@ -424,22 +351,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .build_return(None)
             .llvm_ctx("finish regex literal cleanup")?;
 
-        if self.module.target.triple.contains("apple") {
-            let init = self.emit_regex_lifecycle_section(
-                init,
-                "__hew_regex_ctor",
-                "__DATA,__mod_init_func,mod_init_funcs",
-            )?;
-            let fini = self.emit_regex_lifecycle_section(
-                fini,
-                "__hew_regex_dtor",
-                "__DATA,__mod_term_func,mod_term_funcs",
-            )?;
-            self.retain_regex_lifecycle_sections(&[init, fini]);
-        } else if self.module.target.triple.contains("windows") {
-            let init = self.emit_regex_lifecycle_section(init, "__hew_regex_ctor", ".CRT$XCU")?;
-            self.retain_regex_lifecycle_sections(&[init]);
-        } else if self.module.target.triple.starts_with("wasm") {
+        if self.module.target.triple.starts_with("wasm") {
             // The loader runs constructors for both commands and libraries.
             // LLVM lowers global destructors to __cxa_atexit, which WASI side
             // modules cannot import. Commands release their slots in _start.
@@ -464,77 +376,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             }
             register("llvm.global_dtors", fini);
         } else {
-            // This target machine emits LLVM global ctor/dtor tables as
-            // legacy `.ctors`/`.dtors`, which the executable linker does not
-            // execute. Use the native loader's ELF arrays explicitly.
-            let init =
-                self.emit_regex_lifecycle_section(init, "__hew_regex_ctor", ".init_array")?;
-            let fini =
-                self.emit_regex_lifecycle_section(fini, "__hew_regex_dtor", ".fini_array")?;
-            self.retain_regex_lifecycle_sections(&[init, fini]);
+            #[cfg(feature = "llvm")]
+            self.register_native_regex_hooks(init, fini)?;
+            #[cfg(not(feature = "llvm"))]
+            return Err(CodegenError::FailClosed(
+                "unsupported native regex lifecycle sections on wasm32".into(),
+            ));
         }
         Ok(None)
-    }
-
-    fn retain_regex_lifecycle_sections(&self, hooks: &[inkwell::values::GlobalValue<'ctx>]) {
-        #[cfg(feature = "llvm")]
-        use inkwell::values::AsValueRef;
-
-        let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let entries = pointer.const_array(
-            &hooks
-                .iter()
-                .map(|hook| hook.as_pointer_value())
-                .collect::<Vec<_>>(),
-        );
-        let retained = self
-            .llvm
-            .add_global(entries.get_type(), None, "llvm.compiler.used");
-        retained.set_initializer(&entries);
-        retained.set_linkage(Linkage::Appending);
-        #[cfg(feature = "llvm")]
-        let metadata = c"llvm.metadata";
-        // SAFETY: the global and section string are live for this call.
-        #[cfg(feature = "llvm")]
-        unsafe {
-            inkwell::llvm_sys::core::LLVMSetSection(retained.as_value_ref(), metadata.as_ptr());
-        }
-    }
-
-    #[cfg(not(feature = "llvm"))]
-    fn emit_regex_lifecycle_section(
-        &self,
-        _: FunctionValue<'ctx>,
-        name: &str,
-        section: &str,
-    ) -> CodegenResult<inkwell::values::GlobalValue<'ctx>> {
-        Err(CodegenError::FailClosed(format!(
-            "unsupported lifecycle section {section} for {name}"
-        )))
-    }
-
-    #[cfg(feature = "llvm")]
-    fn emit_regex_lifecycle_section(
-        &self,
-        function: FunctionValue<'ctx>,
-        name: &str,
-        section: &str,
-    ) -> CodegenResult<inkwell::values::GlobalValue<'ctx>> {
-        use inkwell::values::AsValueRef;
-
-        let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let hook = self.llvm.add_global(pointer, None, name);
-        hook.set_linkage(Linkage::Private);
-        hook.set_initializer(&function.as_global_value().as_pointer_value());
-        let section = std::ffi::CString::new(section)
-            .map_err(|_| CodegenError::FailClosed("invalid regex lifecycle section".into()))?;
-        // Inkwell rewrites Mach-O section names for the host. Set the exact
-        // target section on the LLVM global, as actor codec registration does.
-        // SAFETY: the global and section string are live for this call.
-        unsafe {
-            inkwell::llvm_sys::core::LLVMSetSection(hook.as_value_ref(), section.as_ptr());
-        }
-        Ok(hook)
     }
 
     /// Compile every regex literal into its slot. The checker already proved
@@ -1801,121 +1650,83 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     }
 }
 
-#[cfg(test)]
-mod verify_tests {
-    use inkwell::debug_info::{
-        AsDIScope, DIFlags, DIFlagsConstants, DWARFEmissionKind, DWARFSourceLanguage,
-    };
-
-    use super::*;
-
-    /// One function whose local is described by an enumerator in place of a
-    /// type: the shape of the bad `DILocalVariable` a broken type lowering
-    /// produces.
-    fn add_malformed_function<'ctx>(
-        ctx: &'ctx Context,
-        module: &Module<'ctx>,
-        builder: &inkwell::debug_info::DebugInfoBuilder<'ctx>,
-        file: inkwell::debug_info::DIFile<'ctx>,
-        index: usize,
-    ) {
-        let function = module.add_function(
-            &format!("malformed_{index}"),
-            ctx.void_type().fn_type(&[], false),
-            None,
-        );
-        let routine = builder.create_subroutine_type(file, None, &[], DIFlags::ZERO);
-        let subprogram = builder.create_function(
-            file.as_debug_info_scope(),
-            &format!("malformed_{index}"),
-            None,
-            file,
-            1,
-            routine,
-            false,
-            true,
-            1,
-            DIFlags::ZERO,
-            false,
-        );
-        function.set_subprogram(subprogram);
-        let entry = ctx.append_basic_block(function, "entry");
-        let ir = ctx.create_builder();
-        ir.position_at_end(entry);
-        let slot = ir.build_alloca(ctx.i64_type(), "slot").unwrap();
-        let location =
-            builder.create_debug_location(ctx, 1, 1, subprogram.as_debug_info_scope(), None);
-        let not_a_type = builder.create_enumerator("NotAType", 0, false).as_type();
-        let variable = builder.create_auto_variable(
-            subprogram.as_debug_info_scope(),
-            "bad",
-            file,
-            1,
-            not_a_type,
-            true,
-            DIFlags::ZERO,
-            0,
-        );
-        super::super::debug::insert_declare(builder, slot, variable, location, entry);
-        ir.set_current_debug_location(location);
-        ir.build_return(None).unwrap();
-    }
-
-    #[test]
-    fn verify_bounded_reports_a_malformed_debug_module_within_the_limit() {
-        let ctx = Context::create();
-        let module = ctx.create_module("malformed");
-        module.add_basic_value_flag(
-            "Debug Info Version",
-            inkwell::module::FlagBehavior::Warning,
-            ctx.i32_type()
-                .const_int(u64::from(debug::debug_metadata_version()), false),
-        );
-        let (builder, unit) = module.create_debug_info_builder(
-            true,
-            DWARFSourceLanguage::Rust,
-            "malformed.hew",
-            ".",
-            "hew",
-            false,
-            "",
-            0,
-            "",
-            DWARFEmissionKind::Full,
-            0,
-            false,
-            false,
-            "",
-            "",
-        );
-        let file = unit.get_file();
-        // Enough bad locals that LLVM's full report would run far past the
-        // limit.
-        for index in 0..200 {
-            add_malformed_function(&ctx, &module, &builder, file, index);
+#[cfg(feature = "llvm")]
+impl<'ctx> ModuleEmitter<'ctx, '_> {
+    fn register_native_regex_hooks(
+        &self,
+        init: FunctionValue<'ctx>,
+        fini: FunctionValue<'ctx>,
+    ) -> CodegenResult<()> {
+        if self.module.target.triple.contains("apple") {
+            let init = self.emit_regex_lifecycle_section(
+                init,
+                "__hew_regex_ctor",
+                "__DATA,__mod_init_func,mod_init_funcs",
+            )?;
+            let fini = self.emit_regex_lifecycle_section(
+                fini,
+                "__hew_regex_dtor",
+                "__DATA,__mod_term_func,mod_term_funcs",
+            )?;
+            self.retain_regex_lifecycle_sections(&[init, fini]);
+        } else if self.module.target.triple.contains("windows") {
+            let init = self.emit_regex_lifecycle_section(init, "__hew_regex_ctor", ".CRT$XCU")?;
+            self.retain_regex_lifecycle_sections(&[init]);
+        } else {
+            // This target machine emits LLVM global ctor/dtor tables as
+            // legacy `.ctors`/`.dtors`, which the executable linker does not
+            // execute. Use the native loader's ELF arrays explicitly.
+            let init =
+                self.emit_regex_lifecycle_section(init, "__hew_regex_ctor", ".init_array")?;
+            let fini =
+                self.emit_regex_lifecycle_section(fini, "__hew_regex_dtor", ".fini_array")?;
+            self.retain_regex_lifecycle_sections(&[init, fini]);
         }
-        builder.finalize();
-        let error = verify_bounded(&module).expect_err("a malformed debug type fails verification");
-        let CodegenError::LlvmVerify(message) = error else {
-            panic!("expected a verifier diagnostic, got {error:?}");
-        };
-        assert!(
-            message.len() <= VERIFY_REPORT_LIMIT + 256,
-            "diagnostic is {} bytes",
-            message.len()
-        );
-        assert!(message.contains("omitted"), "{message}");
-        assert!(message.contains("malformed_0"), "{message}");
+        Ok(())
     }
 
-    #[test]
-    fn verify_bounded_accepts_a_valid_module() {
-        let ctx = Context::create();
-        let module = ctx.create_module("valid");
-        let function = module.add_function("ok", ctx.void_type().fn_type(&[], false), None);
-        let builder = ctx.create_builder();
-        builder.position_at_end(ctx.append_basic_block(function, "entry"));
-        builder.build_return(None).unwrap();
-        verify_bounded(&module).expect("a valid module verifies");
+    fn retain_regex_lifecycle_sections(&self, hooks: &[inkwell::values::GlobalValue<'ctx>]) {
+        use inkwell::values::AsValueRef;
+
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let entries = pointer.const_array(
+            &hooks
+                .iter()
+                .map(|hook| hook.as_pointer_value())
+                .collect::<Vec<_>>(),
+        );
+        let retained = self
+            .llvm
+            .add_global(entries.get_type(), None, "llvm.compiler.used");
+        retained.set_initializer(&entries);
+        retained.set_linkage(Linkage::Appending);
+        let metadata = c"llvm.metadata";
+        // SAFETY: the global and section string are live for this call.
+        unsafe {
+            inkwell::llvm_sys::core::LLVMSetSection(retained.as_value_ref(), metadata.as_ptr());
+        }
+    }
+
+    fn emit_regex_lifecycle_section(
+        &self,
+        function: FunctionValue<'ctx>,
+        name: &str,
+        section: &str,
+    ) -> CodegenResult<inkwell::values::GlobalValue<'ctx>> {
+        use inkwell::values::AsValueRef;
+
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let hook = self.llvm.add_global(pointer, None, name);
+        hook.set_linkage(Linkage::Private);
+        hook.set_initializer(&function.as_global_value().as_pointer_value());
+        let section = std::ffi::CString::new(section)
+            .map_err(|_| CodegenError::FailClosed("invalid regex lifecycle section".into()))?;
+        // Inkwell rewrites Mach-O section names for the host. Set the exact
+        // target section on the LLVM global, as actor codec registration does.
+        // SAFETY: the global and section string are live for this call.
+        unsafe {
+            inkwell::llvm_sys::core::LLVMSetSection(hook.as_value_ref(), section.as_ptr());
+        }
+        Ok(hook)
     }
 }

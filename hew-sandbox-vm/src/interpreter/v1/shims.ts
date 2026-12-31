@@ -1108,29 +1108,32 @@ const UNIT_FAMILIES = {
     );
   },
   BytesIndex: (_host, args) => {
-    const items = vectorItems(vec(args, 0));
+    const target = vec(args, 0);
+    const len = vectorLength(target);
     const at = index(args, 1);
-    if (at < 0 || at >= items.length) {
+    if (at < 0 || at >= len) {
       throw new ShimFault(
         "vector_bounds",
-        `bytes index ${integer(args, 1)} out of bounds for length ${items.length}`,
+        `bytes index ${integer(args, 1)} out of bounds for length ${len}`,
       );
     }
-    return cloneValue(items[at]!);
+    return cloneValue(vectorElement(target, at)!);
   },
   // Nonempty views retain the exact original allocation and payload capacity.
   BytesSlice: (_host, args) => {
-    const items = vectorItems(vec(args, 0));
+    const target = vec(args, 0);
+    const len = vectorLength(target);
     const start = index(args, 1);
     const end = index(args, 2);
-    checkSliceBounds(args, items.length);
-    return sliceByteVector(vec(args, 0), start, end);
+    checkSliceBounds(args, len);
+    return sliceByteVector(target, start, end);
   },
   BytesSliceFrom: (_host, args) => {
-    const items = vectorItems(vec(args, 0));
+    const target = vec(args, 0);
+    const len = vectorLength(target);
     const start = index(args, 1);
-    checkSliceBounds(args, items.length);
-    return sliceByteVector(vec(args, 0), start, items.length);
+    checkSliceBounds(args, len);
+    return sliceByteVector(target, start, len);
   },
   BytesConcat: (_host, args) => {
     const left = vectorItems(vec(args, 0));
@@ -1180,10 +1183,11 @@ const UNIT_FAMILIES = {
         "BytesGet names no result shape to build its Option against",
       );
     }
-    const items = vectorItems(vec(args, 0));
+    const target = vec(args, 0);
     const at = index(args, 1);
-    return at >= 0 && at < items.length
-      ? host.enumValue(shape, "OptionSome", [cloneValue(items[at]!)])
+    const item = vectorElement(target, at);
+    return item !== undefined
+      ? host.enumValue(shape, "OptionSome", [cloneValue(item)])
       : host.enumValue(shape, "OptionNone", []);
   },
   // The receiver arrives by `move` and leaves in the result: alone for an

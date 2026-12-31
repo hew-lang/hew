@@ -1027,10 +1027,16 @@ pub unsafe extern "C" fn hew_quic_endpoint_close(ep: *mut HewQuicEndpoint) {
     // SAFETY: `ep` is non-null and ownership is transferred back exactly once
     // on close.
     let endpoint = unsafe { Box::from_raw(ep) };
-    {
-        let _guard = endpoint.rt.enter();
+    // Flush CONNECTION_CLOSE frames briefly so peers observe orderly disconnect,
+    // while strictly bounding shutdown so unreachable peers cannot block teardown.
+    let _ = endpoint.rt.block_on(async {
         endpoint.endpoint.close(0u32.into(), b"closed");
-    }
+        tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            endpoint.endpoint.wait_idle(),
+        )
+        .await
+    });
     let HewQuicEndpoint {
         _admission: admission,
         rt,

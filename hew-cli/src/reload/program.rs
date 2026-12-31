@@ -616,7 +616,11 @@ impl<'a> Session<'a> {
         let sockets = self.sockets.as_ref().unwrap_or(&self.directory);
         let socket = sockets.path().join(format!("c{}", self.builds));
         let listener = UnixListener::bind(&socket)
-            .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+            .and_then(|listener| {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+                listener.set_nonblocking(true).map(|()| listener)
+            })
             .map_err(|error| {
                 Failure::new(
                     Kind::File,

@@ -738,7 +738,7 @@ impl Builder<'_, '_> {
                 SirLoweringError::from(format!("discarded expression: {reason}"))
             })?;
         }
-        let live_before_expression: std::collections::HashSet<_> =
+        let live_before_expression: rustc_hash::FxHashSet<_> =
             self.owned_live.keys().copied().collect();
         if expr.intent == IntentKind::Consume
             && !matches!(self.ty(&expr.ty), ResolvedTy::Unit | ResolvedTy::Never)

@@ -736,6 +736,10 @@ impl Forest {
                 self.show_given_up(at, role);
             }
         }
+        // Told before the end, after which `node` can no longer be named.
+        if taker.is_some() {
+            self.commands.push(Command::Escalated { node });
+        }
         // Ending abandons what `node` still carried to the heir set above.
         self.begin_end(node, End::GaveUp);
         if let Some(fault) = fault {
@@ -745,10 +749,7 @@ impl Forest {
             }
         }
         match taker {
-            Some((id, role)) => {
-                self.commands.push(Command::Escalated { node });
-                self.route(id, role, true, now);
-            }
+            Some((id, role)) => self.route(id, role, true, now),
             None if parent.is_none() => self.commands.push(Command::FailProgram),
             None => {}
         }

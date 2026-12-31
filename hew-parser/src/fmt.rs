@@ -273,12 +273,12 @@ struct Formatter<'a> {
     /// The source's tokens without its doc comments, which are in `comments`.
     tokens: &'a [(hew_lexer::Token<'a>, Range<usize>)],
     /// For each opening bracket token, the index of its closing token.
-    closers: std::collections::HashMap<usize, usize>,
+    closers: rustc_hash::FxHashMap<usize, usize>,
     /// For each closing bracket token, the index of its opening token.
-    openers: std::collections::HashMap<usize, usize>,
+    openers: rustc_hash::FxHashMap<usize, usize>,
     /// Opening parentheses already printed, or owned as syntax by the
     /// expression's parent (a call's parentheses around a sole argument).
-    printed_parens: std::collections::HashSet<usize>,
+    printed_parens: rustc_hash::FxHashSet<usize>,
     /// Depth of f-string interpolations being printed; their expressions sit
     /// inside one string token, so the formatter chooses their parentheses.
     interpolation_depth: usize,
@@ -295,7 +295,7 @@ impl<'a> Formatter<'a> {
         tokens: &'a [(hew_lexer::Token<'a>, Range<usize>)],
         comments: Vec<Comment>,
     ) -> Self {
-        let mut closers = std::collections::HashMap::new();
+        let mut closers = rustc_hash::FxHashMap::default();
         let mut open = Vec::new();
         for (index, (token, _)) in tokens.iter().enumerate() {
             match token {
@@ -325,7 +325,7 @@ impl<'a> Formatter<'a> {
             tokens,
             closers,
             openers,
-            printed_parens: std::collections::HashSet::new(),
+            printed_parens: rustc_hash::FxHashSet::default(),
             interpolation_depth: 0,
             multiline_else_if: false,
             comments,
@@ -2530,7 +2530,7 @@ impl<'a> Formatter<'a> {
         // Composite-group membership: substates owned by a composite are
         // re-emitted inside their `state Composite { … }` block (driven by the
         // side-table), not as flat top-level states.
-        let composite_members: std::collections::HashSet<Ident> = decl
+        let composite_members: rustc_hash::FxHashSet<Ident> = decl
             .composite_groups
             .iter()
             .flat_map(|g| {

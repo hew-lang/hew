@@ -51,7 +51,7 @@ impl Checker {
     /// bounds rather than skipped or checked against an empty bound set.
     pub(in crate::check) fn finalize_hashmap_admission(&mut self) {
         let checks = std::mem::take(&mut self.deferred_hashmap_admission);
-        let mut reported_var_pairs = HashSet::new();
+        let mut reported_var_pairs = HashSet::default();
         for (_, check) in checks {
             let key = self
                 .subst
@@ -176,8 +176,8 @@ impl Checker {
     pub(in crate::check) fn finalize_vec_admission(&mut self) {
         let checks = std::mem::take(&mut self.deferred_vec_admission);
         let mut new_errors: Vec<crate::error::TypeError> = Vec::new();
-        let mut reported_unresolved_roots: std::collections::HashSet<Vec<u32>> =
-            std::collections::HashSet::new();
+        let mut reported_unresolved_roots: rustc_hash::FxHashSet<Vec<u32>> =
+            rustc_hash::FxHashSet::default();
 
         for (_span_key, check) in checks {
             let resolved = self
@@ -190,7 +190,7 @@ impl Checker {
             }
 
             if resolved.has_inference_var() {
-                let mut unresolved_vars = HashSet::new();
+                let mut unresolved_vars = HashSet::default();
                 collect_unresolved_inference_vars(&resolved, &mut unresolved_vars);
                 self.diagnostic_sites.vec_elements.extend(&unresolved_vars);
                 let mut unresolved_roots: Vec<u32> =

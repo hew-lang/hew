@@ -1,6 +1,6 @@
 //! Stable wire member numbers shared by source and generated declarations.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 /// A declaration cannot assign unique, unreserved wire numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

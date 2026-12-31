@@ -10,7 +10,8 @@
 //! progress again, alone, in a process of its own. Only the command that is at
 //! fault reports the crash.
 
-use std::collections::{HashMap, VecDeque};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -328,7 +329,7 @@ impl<Out: Write> Parent<Out> {
             // A container's policy may refuse it, so ask on a thread that ends.
             threads_have_directories: std::thread::spawn(own_directory).join().unwrap_or(false),
             waiting: VecDeque::new(),
-            running: HashMap::new(),
+            running: HashMap::default(),
             worker: None,
             workers_started: 0,
             tickets: 0,

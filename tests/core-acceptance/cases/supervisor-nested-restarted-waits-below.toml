@@ -1,0 +1,10 @@
+[[case]]
+id = "supervisor-nested-restarted-waits-below"
+intent = "`restarted` on a nested supervisor waits for every crash and restart below it."
+source = "cases/supervisor-nested-restarted-waits-below.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "returned early 0 times\nStopped\n"
+exit = 0

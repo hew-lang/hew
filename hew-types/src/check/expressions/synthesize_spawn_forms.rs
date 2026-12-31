@@ -1430,7 +1430,7 @@ impl Checker {
         // Every field is initialized exactly once: a base supplies the fields
         // the literal does not name, and naming one twice leaves no reading
         // that says which value wins.
-        let mut named: HashSet<&str> = HashSet::new();
+        let mut named: HashSet<&str> = HashSet::default();
         for (field_name, (_, field_span)) in fields {
             if !named.insert(field_name.name.as_str()) {
                 self.report_error(
@@ -1800,7 +1800,7 @@ impl Checker {
             // If the caller supplied explicit type args (e.g. `Wrapper<String> { ... }`),
             // pre-seed the map from them so field checking constrains against the
             // declared types immediately rather than synthesizing unconstrained.
-            let mut type_arg_map: HashMap<crate::ParamHead, Ty> = HashMap::new();
+            let mut type_arg_map: HashMap<crate::ParamHead, Ty> = HashMap::default();
             if let Some(explicit_args) = type_args {
                 if explicit_args.len() == td.type_params.len() {
                     for (tp, te) in td.type_params.iter().zip(explicit_args.iter()) {
@@ -1967,7 +1967,7 @@ impl Checker {
                     vec!["match the enum to name its payload, then construct the required variant with explicit fields".to_string()]);
             }
             // Infer generic type args from field values, mirroring the plain-struct path.
-            let mut type_arg_map: HashMap<crate::ParamHead, Ty> = HashMap::new();
+            let mut type_arg_map: HashMap<crate::ParamHead, Ty> = HashMap::default();
             // If the caller supplied explicit type args (e.g. `Keeper::Holding<int> { … }`),
             // pre-seed the map so field checking constrains against the declared types
             // rather than synthesizing unconstrained.
@@ -2142,7 +2142,7 @@ impl Checker {
         let registered = self.registered_spawn_identity(actor);
         let init_params = self.constructor_signature(&registered).cloned();
         let keys = self.actor_spawn_args.get(&registered).cloned();
-        let mut seen = HashSet::with_capacity(args.len());
+        let mut seen = HashSet::with_capacity_and_hasher(args.len(), rustc_hash::FxBuildHasher);
         for (index, (field_name, (arg, as_))) in args.iter().enumerate() {
             let typed = typed_arguments.get(&index);
             let key_span = labels
@@ -2288,7 +2288,7 @@ impl Checker {
         } else {
             "actor"
         };
-        let mut parameter_defaults = HashMap::new();
+        let mut parameter_defaults = HashMap::default();
         if let Some(signature) = self.constructor_signature(&registered).cloned() {
             let supplied: Vec<_> = args
                 .iter()
@@ -2654,7 +2654,7 @@ impl Checker {
             args,
             labels,
             span,
-            &HashMap::new(),
+            &HashMap::default(),
         )
     }
 
@@ -2714,7 +2714,7 @@ impl Checker {
             .zip(config.iter().cloned())
             .collect();
         let mut supplied = args.to_vec();
-        let mut wired = HashMap::new();
+        let mut wired = HashMap::default();
         for (key, index) in &wiring {
             let sibling = &declarations[*index];
             let ty = sibling.ty.substitute_type_params_parallel(&parameters);

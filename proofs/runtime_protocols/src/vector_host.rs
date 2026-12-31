@@ -195,8 +195,20 @@ impl NativeCleanup {
     }
 }
 
+pub mod bytes {
+    pub use crate::bytes_value::BytesTriple;
+    pub unsafe fn release_owned(_: *mut u8, _: Option<&super::owned_value_budget::ValueOwner>) {
+        panic!("vector: bytes release outside proof")
+    }
+}
 pub mod string {
     use hew_cabi::string::HewString;
+    pub unsafe fn release_owned(
+        _: *mut HewString,
+        _: Option<&super::owned_value_budget::ValueOwner>,
+    ) {
+        panic!("vector: String release outside proof")
+    }
     pub unsafe fn hew_string_clone(_: *const HewString) -> *mut HewString {
         panic!("vector: String callbacks outside proof")
     }
@@ -233,6 +245,23 @@ pub mod layout_intrinsics {
         release_flags: 0,
         drop_fn: Some(string_drop),
         clone_fn: Some(string_clone),
+    };
+
+    unsafe extern "C-unwind" fn bytes_drop(_: *mut c_void) {
+        panic!("vector: bytes layout drop outside proof")
+    }
+
+    #[allow(non_upper_case_globals)]
+    pub static hew_layout_val_bytes: HewValueLayout = HewValueLayout {
+        code_owner: std::ptr::null(),
+        managed: std::ptr::null(),
+        release_start: None,
+        size: std::mem::size_of::<crate::bytes_value::BytesTriple>(),
+        align: std::mem::align_of::<crate::bytes_value::BytesTriple>(),
+        ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+        release_flags: 0,
+        drop_fn: Some(bytes_drop),
+        clone_fn: None,
     };
 
     macro_rules! plain {

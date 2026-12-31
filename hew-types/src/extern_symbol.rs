@@ -403,7 +403,7 @@ pub struct ExternSymbolSpec {
 mod tests {
     use super::*;
     use crate::check::TypeDef;
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap as HashMap;
 
     // ── happy paths ─────────────────────────────────────────────────
 
@@ -569,10 +569,10 @@ mod tests {
                 name: "Vec".to_string(),
                 type_params: vec![crate::ParamHead::for_test("T")],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::new(),
-                variants: HashMap::new(),
+                fields: HashMap::default(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: true,

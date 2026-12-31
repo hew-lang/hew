@@ -1,4 +1,4 @@
-use crate::runtime_sync::{AtomicBool, AtomicU64};
+use crate::runtime_sync::AtomicU64;
 use std::sync::atomic::Ordering;
 /// A supervised crash's record id.
 ///
@@ -50,7 +50,7 @@ pub(crate) enum FaultRuling {
 /// than dropping the record.
 pub(super) const MAX_OPEN_RECORDS: usize = 64;
 
-/// The record table and the terminal flag, as one value so the state machine's
+/// The record table and the unrecovered count, as one value so the state machine's
 /// transitions can be exercised without touching process-global state.
 ///
 /// LOCK-FREE by requirement, not by preference: [`open_record`] is called from
@@ -61,9 +61,9 @@ pub(super) const MAX_OPEN_RECORDS: usize = 64;
 /// recovery state machine.
 #[derive(Debug)]
 pub(crate) struct ExitStatusAuthority {
-    /// A fault reached a state with no recovery authority left. Never lowered
-    /// within a runtime lifetime.
-    terminal: AtomicBool,
+    /// The faults that reached a state with no recovery authority left. Never
+    /// lowered within a runtime lifetime.
+    unrecovered: AtomicU64,
     /// Source of record ids. Starts at 1 so `0` stays the NONE sentinel.
     next_id: AtomicU64,
     /// Open records, one id per occupied slot; `0` is free.
@@ -82,7 +82,7 @@ impl ExitStatusAuthority {
         )]
         const FREE: AtomicU64 = AtomicU64::new(0);
         Self {
-            terminal: AtomicBool::new(false),
+            unrecovered: AtomicU64::new(0),
             next_id: AtomicU64::new(1),
             slots: [FREE; MAX_OPEN_RECORDS],
             publishing: AtomicU64::new(0),
@@ -92,7 +92,7 @@ impl ExitStatusAuthority {
     #[cfg(hew_fault_loom)]
     pub(crate) fn new() -> Self {
         Self {
-            terminal: AtomicBool::new(false),
+            unrecovered: AtomicU64::new(0),
             next_id: AtomicU64::new(1),
             slots: std::array::from_fn(|_| AtomicU64::new(0)),
             publishing: AtomicU64::new(0),
@@ -100,7 +100,7 @@ impl ExitStatusAuthority {
     }
 
     pub(super) fn record_unrecovered(&self) {
-        self.terminal.store(true, Ordering::Release);
+        self.unrecovered.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(super) fn begin_publication(&self) {
@@ -183,8 +183,13 @@ impl ExitStatusAuthority {
         // Read the publication counter before scanning the table. Observing
         // its final decrement acquires the record installed before that edge.
         self.publication_in_flight()
-            || self.terminal.load(Ordering::Acquire)
+            || self.unrecovered.load(Ordering::Acquire) != 0
             || self.open_count() > 0
+    }
+
+    /// The crashes that make the run fail: unrecovered, or never ruled on.
+    pub(super) fn unrecovered_count(&self) -> u64 {
+        self.unrecovered.load(Ordering::Acquire) + self.open_count() as u64
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -193,7 +198,7 @@ impl ExitStatusAuthority {
     }
 
     pub(super) fn reset(&self) {
-        self.terminal.store(false, Ordering::Release);
+        self.unrecovered.store(0, Ordering::Release);
         for slot in &self.slots {
             slot.store(0, Ordering::Release);
         }

@@ -92,7 +92,7 @@ impl Checker {
             sig.doc_comment.clone_from(&declaration.doc_comment);
         }
         let mut substitutions =
-            HashMap::from([(crate::ParamHead::receiver(declaring), receiver.clone())]);
+            HashMap::from_iter([(crate::ParamHead::receiver(declaring), receiver.clone())]);
         if let Some(bound) = self
             .impl_method_binders
             .get(&method.declaration)

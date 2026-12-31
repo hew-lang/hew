@@ -1272,11 +1272,11 @@ fn checker_output_contract_intersects_assignment_target_side_tables() {
         AssignTargetShape { is_unsigned: false },
     );
 
-    let mut expr_types = HashMap::new();
+    let mut expr_types = HashMap::default();
     let mut type_defs = crate::LayeredMap::new();
     let mut fn_sigs = crate::LayeredMap::new();
-    let mut call_type_args = HashMap::new();
-    let mut record_init_type_args = HashMap::new();
+    let mut call_type_args = HashMap::default();
+    let mut record_init_type_args = HashMap::default();
     checker.validate_checker_output_contract(
         &mut expr_types,
         &mut type_defs,
@@ -1307,7 +1307,7 @@ fn expr_output_contract_rechecks_normalized_unresolved_subset() {
         end: 20,
         module_idx: 0,
     };
-    let mut expr_types = HashMap::from([(
+    let mut expr_types = HashMap::from_iter([(
         span.clone(),
         Ty::Tuple(vec![
             Ty::named_for_test("Sender", vec![Ty::Var(sender_var)]),
@@ -1319,8 +1319,10 @@ fn expr_output_contract_rechecks_normalized_unresolved_subset() {
     // `Sender<?a>` is an ordinary unresolved var: it is covered or it is a leak.
     // The uncovered case is the sibling negative control
     // (`validate_expr_output_contract_reports_and_prunes_ty_var_leak`).
-    checker
-        .validate_expr_output_contract(&mut expr_types, &HashSet::from([covered_var, sender_var]));
+    checker.validate_expr_output_contract(
+        &mut expr_types,
+        &HashSet::from_iter([covered_var, sender_var]),
+    );
 
     assert!(
         checker
@@ -1360,7 +1362,7 @@ fn checker_output_contract_retains_valid_method_call_metadata() {
         .insert(span.clone(), MethodCallRewrite::CopyCloneNoop);
 
     // expr_types has the matching span with a concrete, fully-resolved type.
-    let mut expr_types = HashMap::new();
+    let mut expr_types = HashMap::default();
     expr_types.insert(span.clone(), Ty::I64);
     // type_defs must include "Foo" so validate_method_call_receiver_kinds_output_contract
     // retains the NamedTypeInstance entry after validate_method_call_output_contract passes it.
@@ -1371,18 +1373,18 @@ fn checker_output_contract_retains_valid_method_call_metadata() {
             name: "Foo".to_string(),
             type_params: vec![],
             bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
-            variants: HashMap::new(),
+            fields: HashMap::default(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             field_order: vec![],
             is_indirect: false,
         },
     )]);
     let mut fn_sigs = crate::LayeredMap::new();
-    let mut call_type_args = HashMap::new();
-    let mut record_init_type_args = HashMap::new();
+    let mut call_type_args = HashMap::default();
+    let mut record_init_type_args = HashMap::default();
     checker.validate_checker_output_contract(
         &mut expr_types,
         &mut type_defs,
@@ -1440,11 +1442,11 @@ fn checker_output_contract_prunes_orphaned_method_call_metadata() {
     );
 
     // expr_types is empty — no span survives.
-    let mut expr_types = HashMap::new();
+    let mut expr_types = HashMap::default();
     let mut type_defs = crate::LayeredMap::new();
     let mut fn_sigs = crate::LayeredMap::new();
-    let mut call_type_args = HashMap::new();
-    let mut record_init_type_args = HashMap::new();
+    let mut call_type_args = HashMap::default();
+    let mut record_init_type_args = HashMap::default();
     checker.validate_checker_output_contract(
         &mut expr_types,
         &mut type_defs,
@@ -1509,7 +1511,7 @@ fn checker_output_contract_prunes_method_call_metadata_for_leaked_inference_var_
 
     // Build expr_types: leaked entry has a fresh (unresolved) inference var;
     // good entry carries a concrete type.
-    let mut expr_types = HashMap::new();
+    let mut expr_types = HashMap::default();
     expr_types.insert(leaked_span.clone(), Ty::Var(TypeVar::fresh()));
     expr_types.insert(good_span.clone(), Ty::Bool);
 
@@ -1522,18 +1524,18 @@ fn checker_output_contract_prunes_method_call_metadata_for_leaked_inference_var_
             name: "Good".to_string(),
             type_params: vec![],
             bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
-            variants: HashMap::new(),
+            fields: HashMap::default(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             field_order: vec![],
             is_indirect: false,
         },
     )]);
     let mut fn_sigs = crate::LayeredMap::new();
-    let mut call_type_args = HashMap::new();
-    let mut record_init_type_args = HashMap::new();
+    let mut call_type_args = HashMap::default();
+    let mut record_init_type_args = HashMap::default();
     checker.validate_checker_output_contract(
         &mut expr_types,
         &mut type_defs,

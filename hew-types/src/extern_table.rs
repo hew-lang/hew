@@ -40,7 +40,7 @@
 //! not a linkable symbol, so call-target resolution reads endpoint-owning
 //! rows only and leaves the witness calls to their runtime families.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::Span;
 

@@ -284,6 +284,7 @@ pub unsafe extern "C" fn hew_jwt_validate_with_policy(
 mod tests {
     use super::*;
     use crate::test_string::ManagedString;
+    use base64::Engine as _;
     use hew_cabi::string::string_release;
 
     const PAYLOAD: &str = r#"{"sub":"user1","role":"admin","exp":4102444800}"#;
@@ -385,6 +386,26 @@ mod tests {
             decode(&token, SECRET, 0),
             (None, HewJwtError::SignatureInvalid)
         );
+    }
+
+    /// RFC 7515 section 4.1.11: a signature over extensions the reader does
+    /// not understand does not make the token valid.
+    #[test]
+    fn decode_rejects_unknown_critical_extensions() {
+        let base64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        for (header, expected) in [
+            (r#"{"alg":"HS256"}"#, HewJwtError::None),
+            (
+                r#"{"alg":"HS256","crit":["bound"],"bound":"device-1"}"#,
+                HewJwtError::TokenMalformed,
+            ),
+        ] {
+            let signed = format!("{}.{}", base64.encode(header), base64.encode(PAYLOAD));
+            let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, SECRET.as_bytes());
+            let signature = aws_lc_rs::hmac::sign(&key, signed.as_bytes());
+            let token = format!("{signed}.{}", base64.encode(signature));
+            assert_eq!(decode(&token, SECRET, 0).1, expected, "{header}");
+        }
     }
 
     #[test]

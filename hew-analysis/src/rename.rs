@@ -105,8 +105,8 @@ pub fn is_local_non_function_reference(
         parse_result,
         name: &name,
         token,
-        typed_bindings: std::collections::HashMap::new(),
-        pending_fields: std::collections::HashMap::new(),
+        typed_bindings: rustc_hash::FxHashMap::default(),
+        pending_fields: rustc_hash::FxHashMap::default(),
         found: false,
         ambiguous: false,
     };
@@ -118,8 +118,8 @@ struct LocalNonFunctionRoles<'a> {
     parse_result: &'a ParseResult,
     name: &'a str,
     token: OffsetSpan,
-    typed_bindings: std::collections::HashMap<usize, String>,
-    pending_fields: std::collections::HashMap<usize, OffsetSpan>,
+    typed_bindings: rustc_hash::FxHashMap<usize, String>,
+    pending_fields: rustc_hash::FxHashMap<usize, OffsetSpan>,
     found: bool,
     ambiguous: bool,
 }

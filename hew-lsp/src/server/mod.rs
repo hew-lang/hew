@@ -43,7 +43,7 @@ use self::test_runner::{hew_cli_executable, with_test_diagnostics};
 use self::uri::FileUriExt;
 use self::workspace::{collect_project_workspace_symbols, test_inventory};
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::str::FromStr;
@@ -235,10 +235,10 @@ impl HewLanguageServer {
         Self {
             client,
             documents: Arc::new(DashMap::new()),
-            open_documents: Arc::new(RwLock::new(HashMap::new())),
+            open_documents: Arc::new(RwLock::new(HashMap::default())),
             rename_analysis: Arc::default(),
             open_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            analysis_contexts: RwLock::new(HashMap::new()),
+            analysis_contexts: RwLock::new(HashMap::default()),
             rename_document_changes: RwLock::new(false),
             watched_files_supported: RwLock::new(false),
             inlay_hint_refresh_supported: RwLock::new(false),
@@ -402,7 +402,7 @@ impl LanguageServer for HewLanguageServer {
         self.workspace_index
             .handle_watched_files(&params.changes, &open_uris);
         let _analysis = self.analysis_jobs.lock().await;
-        let mut changed_paths = HashSet::new();
+        let mut changed_paths = HashSet::default();
         for event in &params.changes {
             if let Some(path) = event.uri.to_checked_file_path() {
                 changed_paths.insert(workspace::normalize_workspace_path(&path));

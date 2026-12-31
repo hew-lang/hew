@@ -701,7 +701,7 @@ pub(crate) fn verify_places(
 pub(crate) fn verify_operation(
     function: &crate::SemFunction,
     op: &crate::SemOp,
-    types: &std::collections::HashMap<crate::ValueId, ResolvedTy>,
+    types: &rustc_hash::FxHashMap<crate::ValueId, ResolvedTy>,
     facts: &crate::ownership::TypeFactTable,
     actor: Option<&SemActor>,
 ) -> Option<Result<(), String>> {

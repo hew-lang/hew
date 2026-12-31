@@ -23,6 +23,7 @@ path = "src/main.rs"
 fuzzing = []
 
 [dependencies]
+rustc-hash = { workspace = true }
 hew-runtime = { path = "../hew-runtime", default-features = false, features = [
   "quic",
 ] }
@@ -135,6 +136,7 @@ rustls = { version = "0.23", default-features = false, features = [
   "tls12",
 ] }
 serde_json = { workspace = true, features = ["unbounded_depth"] }
+signature = { version = "3", features = ["alloc", "rand_core"] }
 stable_deref_trait = { version = "1", default-features = false, features = [
   "alloc",
   "std",

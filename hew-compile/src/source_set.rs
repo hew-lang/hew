@@ -1,6 +1,7 @@
 //! In-memory source overlays and admitted file-content snapshots for frontend runs.
 
-use std::collections::{BTreeMap, HashSet};
+use rustc_hash::FxHashSet as HashSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

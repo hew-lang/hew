@@ -9,8 +9,9 @@
 //! class and no "assume `BitCopy`". A type this module cannot class is an
 //! [`Err`] the caller fails closed on.
 
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::builtin_type::BuiltinType;
 use crate::resolved_ty::{substitute_type_params as substitute, ResolvedTy};
@@ -408,14 +409,14 @@ impl Walk {
         let mut bodies = vec![root.clone()];
         let mut nodes: Vec<(crate::ty::EffectBody, crate::ParamHead)> = Vec::new();
         let mut edges: Vec<(usize, usize, bool)> = Vec::new();
-        let mut index_of = HashMap::new();
+        let mut index_of = HashMap::default();
         let mut node = |key: (crate::ty::EffectBody, crate::ParamHead), nodes: &mut Vec<_>| {
             *index_of.entry(key.clone()).or_insert_with(|| {
                 nodes.push(key);
                 nodes.len() - 1
             })
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(body) = bodies.pop() {
             if !seen.insert(body.clone()) {
                 continue;
@@ -449,11 +450,11 @@ impl Walk {
             }
         }
         let indices: Vec<usize> = (0..nodes.len()).collect();
-        let mut adjacency: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let mut adjacency: HashMap<usize, HashSet<usize>> = HashMap::default();
         for (from, to, _) in &edges {
             adjacency.entry(*from).or_default().insert(*to);
         }
-        let mut growing = HashSet::new();
+        let mut growing = HashSet::default();
         for component in crate::cycle::tarjan_scc(&indices, &adjacency) {
             let members: HashSet<usize> = component.iter().copied().collect();
             if edges
@@ -552,7 +553,7 @@ impl Walk {
                 ty: ty.clone(),
                 facts: None,
                 computing: false,
-                users: HashSet::new(),
+                users: HashSet::default(),
                 queued: false,
             });
             id
@@ -770,8 +771,8 @@ fn instantiation_growth(
     }
 
     let mut nodes = Vec::new();
-    let mut edges: HashMap<_, HashSet<_>> = HashMap::new();
-    let mut growing = HashSet::new();
+    let mut edges: HashMap<_, HashSet<_>> = HashMap::default();
+    let mut growing = HashSet::default();
     for (&id, (declaration, mentions)) in &declarations {
         nodes.extend((0..declaration.type_params.len()).map(|index| (id, index)));
         for (mentioned, args) in mentions {

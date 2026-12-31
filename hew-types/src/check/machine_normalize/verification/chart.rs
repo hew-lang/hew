@@ -1,7 +1,7 @@
 //! A second derivation from authored declarations checks the hierarchy used by
 //! SMT selection. These are exhaustive finite relation checks, not sampled
 //! executions and not an assumption that the compiler's helper rules are right.
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{Hierarchy, Ident, MachineDecl, NodeId};

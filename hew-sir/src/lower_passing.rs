@@ -10,7 +10,8 @@ use super::{
 };
 use crate::last_uses::{LastUses, Owner};
 use crate::{BoundaryDecision, BoundaryOperand, InvocationCallee, SemFunction, ValueId};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeSet;
 
 type Slot = (CallableId, usize);
 
@@ -74,7 +75,7 @@ fn reached(
     edges: &HashMap<Slot, Vec<Slot>>,
 ) -> HashSet<Slot> {
     let mut pending: Vec<_> = seeds.into_iter().collect();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(slot) = pending.pop() {
         if seen.insert(slot) {
             pending.extend(edges.get(&slot).into_iter().flatten().copied());
@@ -139,7 +140,7 @@ impl Origins {
 
     /// Whether `value` was made from the contents of `place`.
     fn reads(&self, value: ValueId, place: crate::PlaceId) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
             if self.loaded.get(&value) == Some(&place) {
@@ -155,8 +156,8 @@ impl Origins {
 
 /// The element copies of indexed reads, also after a move or a jump.
 fn element_copies(function: &SemFunction) -> HashSet<ValueId> {
-    let mut elements = HashSet::new();
-    let mut from: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+    let mut elements = HashSet::default();
+    let mut from: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
     let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
     for block in &function.blocks {
         elements.extend(crate::element_loans::copied_element(&block.terminator).map(|v| v.id));
@@ -292,9 +293,9 @@ impl Uses {
         rewritten: &HashSet<Slot>,
         implicit: usize,
     ) {
-        let mut params = HashMap::new();
+        let mut params = HashMap::default();
         // A `var` parameter that stays borrowed is read through its own local.
-        let mut private = HashMap::new();
+        let mut private = HashMap::default();
         for (index, param) in function.params.iter().enumerate() {
             let slot = (function.callable, index);
             if borrowed.contains(&slot) {
@@ -372,7 +373,7 @@ impl Uses {
     ) {
         let graph = ContentFlow::new(function);
         for &(value, slot) in params {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             let mut pending = vec![Holder::Value(value)];
             while let Some(holder) = pending.pop() {
                 if !seen.insert(holder) {
@@ -416,7 +417,7 @@ impl Uses {
     ) -> HashSet<Slot> {
         let reaching = std::mem::take(&mut self.content_forwards);
         let forwards = |keep: &dyn Fn(CallableId, ValueId, Slot) -> bool| {
-            let mut edges: HashMap<Slot, Vec<Slot>> = HashMap::new();
+            let mut edges: HashMap<Slot, Vec<Slot>> = HashMap::default();
             for (&target, sources) in &reaching {
                 for &(source, value) in sources {
                     if keep(source.0, value, target) {
@@ -463,7 +464,7 @@ impl Uses {
         mut params: HashMap<ValueId, Slot>,
         implicit: usize,
     ) {
-        let mut private = HashMap::new();
+        let mut private = HashMap::default();
         for &slot @ (_, index) in params.values() {
             if let BindingTarget::Place(place) = function.bindings[index - implicit].target {
                 private.insert(place, slot);
@@ -576,7 +577,7 @@ fn emptied_at_failure(
     callees: &HashMap<CallableId, BTreeSet<u32>>,
 ) -> BTreeSet<u32> {
     let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
-    let mut entries: HashMap<_, BTreeSet<u32>> = HashMap::new();
+    let mut entries: HashMap<_, BTreeSet<u32>> = HashMap::default();
     let mut pending = vec![(function.entry, BTreeSet::new())];
     let mut at_failure = BTreeSet::new();
     while let Some((id, incoming)) = pending.pop() {
@@ -655,7 +656,7 @@ impl<'a> InstanceService<'a> {
         boundaries.extend(self.value_capabilities.values().filter_map(|v| v.callable));
         boundaries.extend(self.structural_display.values().filter_map(|s| s.display));
         let mut graph = Uses::default();
-        let mut borrowed = HashSet::new();
+        let mut borrowed = HashSet::default();
         // Copying a parameter that is not silent could be observed.
         let mut silent = crate::element_loans::SilentTypes::new(
             self.checked_facts.rows(),
@@ -663,7 +664,7 @@ impl<'a> InstanceService<'a> {
             &self.variant_shapes,
             &self.clone_impls,
         );
-        let mut authored_copies = HashSet::new();
+        let mut authored_copies = HashSet::default();
         let implicit = |callable| usize::from(self.actor_sources.contains_key(&callable));
         for function in &self.functions {
             let header = &self.table.callables[function.callable.0 as usize];
@@ -680,7 +681,7 @@ impl<'a> InstanceService<'a> {
             ) {
                 continue;
             }
-            let mut params = HashMap::new();
+            let mut params = HashMap::default();
             let mut held = Vec::new();
             for (index, arg) in function.params.iter().enumerate() {
                 let passing = header.signature.params[index].passing;
@@ -764,7 +765,7 @@ impl<'a> InstanceService<'a> {
                 .flat_map(crate::SemBlock::operations)
                 .any(|op| matches!(op.kind, SemOpKind::LoadTake { place } if fields.contains_key(&place)))
         });
-        let mut emptied: HashMap<CallableId, BTreeSet<u32>> = HashMap::new();
+        let mut emptied: HashMap<CallableId, BTreeSet<u32>> = HashMap::default();
         let mut changed = takes_state;
         while changed {
             changed = false;
@@ -786,7 +787,7 @@ impl<'a> InstanceService<'a> {
         &self,
         emptied: &HashMap<CallableId, BTreeSet<u32>>,
     ) -> HashMap<CallableId, BTreeSet<u32>> {
-        let mut found: HashMap<_, BTreeSet<u32>> = HashMap::new();
+        let mut found: HashMap<_, BTreeSet<u32>> = HashMap::default();
         for (callable, fields) in emptied {
             let crate::SemCallableKind::HewActor(actor) =
                 self.table.callables[callable.0 as usize].kind
@@ -812,7 +813,7 @@ impl<'a> InstanceService<'a> {
         &self,
         fields: HashMap<CallableId, BTreeSet<u32>>,
     ) -> HashMap<(DefId, Vec<ResolvedTy>), Vec<u32>> {
-        let mut by_body: HashMap<_, BTreeSet<u32>> = HashMap::new();
+        let mut by_body: HashMap<_, BTreeSet<u32>> = HashMap::default();
         for (callable, fields) in fields {
             if !fields.is_empty() {
                 let declaration = self.table.callables[callable.0 as usize].declaration;
@@ -868,7 +869,7 @@ impl<'a> InstanceService<'a> {
     ) -> bool {
         use hew_types::CloneKind;
         let mut pending = vec![ty.clone()];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(ty) = pending.pop() {
             if !seen.insert(ty.clone()) {
                 continue;

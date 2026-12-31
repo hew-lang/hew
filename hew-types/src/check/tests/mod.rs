@@ -70,14 +70,14 @@ mod wire;
 
 /// Facts belonging to the authored single-module fixture, excluding prelude bodies.
 pub(super) fn root_values<T>(
-    facts: &std::collections::HashMap<SpanKey, T>,
+    facts: &rustc_hash::FxHashMap<SpanKey, T>,
 ) -> impl Iterator<Item = &T> {
     module_values(facts, 0)
 }
 
 /// Facts from a fixture's authored source file, using its module graph index.
 pub(super) fn module_values<T>(
-    facts: &std::collections::HashMap<SpanKey, T>,
+    facts: &rustc_hash::FxHashMap<SpanKey, T>,
     module_idx: u32,
 ) -> impl Iterator<Item = &T> {
     facts
@@ -423,8 +423,8 @@ pub(super) fn make_test_type_def(
         name: name.to_string(),
         type_params,
         bounds: crate::check::ParamBounds::default(),
-        fields: HashMap::new(),
-        variants: HashMap::new(),
+        fields: HashMap::default(),
+        variants: HashMap::default(),
         implicit_variant_fields: HashMap::default(),
         methods,
         doc_comment: None,
@@ -589,7 +589,7 @@ fn freshen_inner_recurses_into_pointer_pointee_vars() {
         is_mutable: false,
         pointee: Box::new(Ty::Var(original)),
     };
-    let mut mapping = HashMap::new();
+    let mut mapping = HashMap::default();
 
     let freshened = checker.freshen_inner(&ty, &mut mapping);
 
@@ -616,7 +616,7 @@ fn freshen_inner_recurses_into_trait_object_bound_args() {
             assoc_bindings: vec![],
         }],
     };
-    let mut mapping = HashMap::new();
+    let mut mapping = HashMap::default();
 
     let freshened = checker.freshen_inner(&ty, &mut mapping);
 

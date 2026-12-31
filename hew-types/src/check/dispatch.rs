@@ -19,7 +19,7 @@
 
 use crate::traits::MarkerTrait;
 use crate::{DefId, RuntimeCallFamily};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// Opaque, checker-allocated identity of one impl in the registry.
 ///
@@ -586,7 +586,7 @@ pub type PatternSubst = HashMap<String, TyPattern>;
 /// concrete pattern (linear pattern semantics).
 #[must_use]
 pub fn match_pattern(pat: &TyPattern, concrete: &TyPattern) -> Option<PatternSubst> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     if match_into(pat, concrete, &mut out) {
         Some(out)
     } else {
@@ -745,7 +745,7 @@ pub fn resolve_method_call(
 /// in `pat`, deduplicated. Used to fill [`ResolvedCall::type_args`].
 fn collect_type_args(pat: &TyPattern, subst: &PatternSubst) -> Vec<TyPattern> {
     let mut order: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::default();
     collect_vars(pat, &mut order, &mut seen);
     order
         .into_iter()

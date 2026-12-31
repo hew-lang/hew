@@ -757,11 +757,11 @@ impl Checker {
                     })
                     .collect(),
                 bounds: super::ParamBounds::default(),
-                fields: std::collections::HashMap::new(),
+                fields: rustc_hash::FxHashMap::default(),
                 field_order: Vec::new(),
-                variants: std::collections::HashMap::new(),
-                implicit_variant_fields: std::collections::HashMap::default(),
-                methods: std::collections::HashMap::new(),
+                variants: rustc_hash::FxHashMap::default(),
+                implicit_variant_fields: rustc_hash::FxHashMap::default(),
+                methods: rustc_hash::FxHashMap::default(),
                 doc_comment: None,
                 is_indirect: false,
             });

@@ -2,7 +2,7 @@
 //! The inventory is built from the library's own parses, before expansion,
 //! normalization, import bindings, inference or selection of a root.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -41,7 +41,7 @@ impl PreludeDeclarations {
         } else {
             SourceNamespace::Documents
         };
-        let mut authored = HashSet::new();
+        let mut authored = HashSet::default();
         inventory.defs.reserve_library(files);
         for (leaf, path, items) in sources {
             let id = ModulePath::new(["std", leaf]);
@@ -150,7 +150,7 @@ impl Checker {
             inventory
                 .defs
                 .set_module_package(module, PackageOrigin::StandardLibrary);
-            let mut authored = HashSet::new();
+            let mut authored = HashSet::default();
             for (index, (item, span)) in items {
                 if authored_declaration(item) {
                     inventory.mint_item_declaration_identities(

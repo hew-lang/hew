@@ -1,6 +1,6 @@
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dashmap::DashMap;
@@ -77,7 +77,7 @@ pub(super) fn sort_and_dedup_diagnostics(diagnostics: &mut Vec<Diagnostic>) {
             .then(left.message.cmp(&right.message))
     });
 
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     diagnostics.retain(|diagnostic| seen.insert(format!("{diagnostic:?}")));
 }
 
@@ -337,7 +337,7 @@ pub(super) fn finish_analysis(
             open_document_uri(target, documents)
         }
     };
-    let mut editor_diagnostics = DiagnosticMap::new();
+    let mut editor_diagnostics = DiagnosticMap::default();
     for (target, mut diagnostics) in diagnostics_by_uri {
         for diagnostic in &mut diagnostics {
             link_error_reference(diagnostic);
@@ -440,7 +440,7 @@ fn refresh_dependents(
         let document = analyze_document(&dependent, &source, documents, extra_pkg_paths);
         replaced.extend(documents.insert(dependent, document));
     }
-    let mut shown = HashSet::from([uri.clone()]);
+    let mut shown = HashSet::from_iter([uri.clone()]);
     shown.extend(documents.iter().map(|entry| entry.key().clone()));
     for document in documents {
         shown.extend(document.diagnostics_by_uri.keys().cloned());
@@ -448,7 +448,7 @@ fn refresh_dependents(
     for document in replaced {
         shown.extend(document.diagnostics_by_uri.into_keys());
     }
-    published_diagnostics(documents, shown, &HashSet::new())
+    published_diagnostics(documents, shown, &HashSet::default())
 }
 
 // ── Diagnostics ──────────────────────────────────────────────────────
@@ -516,7 +516,7 @@ impl<'a> DiagnosticSources<'a> {
                 line_offsets: Cow::Borrowed(line_offsets),
                 source_hash: OnceCell::new(),
             }),
-            files: HashMap::new(),
+            files: HashMap::default(),
         }
     }
 
@@ -709,7 +709,7 @@ fn build_frontend_diagnostics_by_uri(
 ) -> DiagnosticMap {
     use hew_compile::FrontendDiagnosticKind;
 
-    let mut diagnostics_by_uri = DiagnosticMap::new();
+    let mut diagnostics_by_uri = DiagnosticMap::default();
     let mut sources = DiagnosticSources::new(root_uri, root_source, root_line_offsets);
 
     for diagnostic in diagnostics {
@@ -788,7 +788,7 @@ fn build_semantic_lsp_diagnostics(
                     None
                 }
             };
-            (DiagnosticMap::new(), report)
+            (DiagnosticMap::default(), report)
         }
         Err(error) => {
             let findings = hew_compile::session_error_to_frontend(error, admitted_sources);
@@ -1158,8 +1158,13 @@ pub(super) mod tests {
             "task handles must stay inside fork bodies",
         )];
 
-        let by_uri =
-            build_hir_lsp_diagnostics(&uri, source, &line_offsets, &HashMap::new(), &diagnostics);
+        let by_uri = build_hir_lsp_diagnostics(
+            &uri,
+            source,
+            &line_offsets,
+            &HashMap::default(),
+            &diagnostics,
+        );
         let rendered = by_uri
             .get(&uri)
             .expect("root diagnostics must stay on the root URI");
@@ -1197,7 +1202,7 @@ pub(super) mod tests {
             "imported helper body references an unresolved name",
         )
         .with_source_module(Some("helper".to_string()))];
-        let module_sources = HashMap::from([(
+        let module_sources = HashMap::from_iter([(
             "helper".to_string(),
             DiagnosticSource {
                 uri: helper_uri.clone(),
@@ -1240,7 +1245,7 @@ pub(super) mod tests {
             &root_uri,
             root_source,
             &compute_line_offsets(root_source),
-            &HashMap::new(),
+            &HashMap::default(),
             &diagnostics,
         );
         let root_diags = by_uri
@@ -1273,7 +1278,7 @@ pub(super) mod tests {
             &root_uri,
             root_source,
             &compute_line_offsets(root_source),
-            &HashMap::new(),
+            &HashMap::default(),
             &[diagnostic],
         );
         let rendered = by_uri
@@ -1304,7 +1309,7 @@ pub(super) mod tests {
         assert_eq!(combined.len(), 1, "expected one verifier-only diagnostic");
 
         let by_uri =
-            build_hir_lsp_diagnostics(&uri, source, &line_offsets, &HashMap::new(), &combined);
+            build_hir_lsp_diagnostics(&uri, source, &line_offsets, &HashMap::default(), &combined);
         let rendered = by_uri
             .get(&uri)
             .and_then(|diagnostics| diagnostics.first())
@@ -1721,7 +1726,8 @@ pub(super) mod tests {
             "",
         )];
 
-        let by_uri = build_hir_lsp_diagnostics(&uri, source, &lo, &HashMap::new(), &diagnostics);
+        let by_uri =
+            build_hir_lsp_diagnostics(&uri, source, &lo, &HashMap::default(), &diagnostics);
         let rendered = by_uri.get(&uri).expect("root diagnostic expected");
         let diag = rendered.first().expect("expected one HIR diagnostic");
 

@@ -8,7 +8,8 @@
 mod proof;
 mod traits;
 
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -456,7 +457,7 @@ fn checked_file(
             parse_result: parsed,
             type_output: output,
             dependency_uris: None,
-            diagnostics_by_uri: HashMap::new(),
+            diagnostics_by_uri: HashMap::default(),
             cost_report: None,
         },
     }
@@ -572,7 +573,7 @@ fn legacy_documents(snapshot: &HashMap<Uri, OpenDocument>) -> dashmap::DashMap<U
                     parse_result: hew_parser::parse(&document.source),
                     type_output: None,
                     dependency_uris: None,
-                    diagnostics_by_uri: HashMap::new(),
+                    diagnostics_by_uri: HashMap::default(),
                     cost_report: None,
                 },
             )
@@ -1673,7 +1674,7 @@ mod tests {
                 offset,
             )
             .start;
-            let snapshot = HashMap::from([(uri.clone(), OpenDocument { source, version: 1 })]);
+            let snapshot = HashMap::from_iter([(uri.clone(), OpenDocument { source, version: 1 })]);
             let roots = vec![self.0.clone()];
             let index = super::super::workspace_index::WorkspaceIndex::with_pkg_paths(vec![]);
             let Some(PreparedRename::Planned(proof)) = prepare_rename(
@@ -1850,7 +1851,7 @@ mod tests {
         let alias = project.0.join("alias.hew");
         std::os::unix::fs::symlink(&physical, &alias).unwrap();
         let text = std::fs::read_to_string(&physical).unwrap();
-        let snapshot = HashMap::from([
+        let snapshot = HashMap::from_iter([
             (
                 Uri::from_checked_file_path(&physical).unwrap(),
                 OpenDocument {

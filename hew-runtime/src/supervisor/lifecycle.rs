@@ -453,8 +453,7 @@ fn path_below(sup: *mut HewSupervisor, mut path: String) -> String {
 }
 
 /// Report that `sup` exhausted its restart intensity on `role`: one line, the
-/// give-up counter, and the unrecovered crash when nothing above it can
-/// restart the subtree.
+/// give-up counter.
 pub(super) fn report_giveup(sup: &HewSupervisor, role: RoleIx, restarts: u64) {
     let root = sup.place().is_none();
     let child = {
@@ -489,7 +488,4 @@ pub(super) fn report_giveup(sup: &HewSupervisor, role: RoleIx, restarts: u64) {
         .as_bytes(),
     );
     crate::observe::record_supervisor_giveup();
-    if root {
-        crate::crash::note_unrecovered_crash();
-    }
 }

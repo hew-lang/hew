@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use hew_hir::{mangle_dotted_name, mangle_resolved_ty};
 use hew_types::{ResolvedTraitBound, ResolvedTy};
@@ -74,7 +74,7 @@ fn nested_type_fragments_distinguish_former_collision_pairs() {
 #[test]
 fn type_fragments_are_injective_and_safe_through_depth_three() {
     let types = type_family(3);
-    let mut fragments = HashSet::with_capacity(types.len());
+    let mut fragments = HashSet::with_capacity_and_hasher(types.len(), rustc_hash::FxBuildHasher);
 
     for ty in types {
         let fragment = mangle_resolved_ty(&ty);
@@ -153,7 +153,7 @@ fn type_family(depth: usize) -> Vec<ResolvedTy> {
         }
     }
 
-    let mut unique = HashSet::with_capacity(types.len());
+    let mut unique = HashSet::with_capacity_and_hasher(types.len(), rustc_hash::FxBuildHasher);
     types.retain(|ty| unique.insert(ty.clone()));
     types
 }

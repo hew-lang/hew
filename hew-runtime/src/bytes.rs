@@ -271,8 +271,22 @@ unsafe fn prepare_mutation(
 /// The pointer is null or one initialized, accounted byte backing owner.
 #[no_mangle]
 pub unsafe extern "C" fn hew_bytes_drop_managed(pointer: *mut u8) {
+    let owner = crate::owned_value_budget::current_owner();
+    // SAFETY: forwarded from this function's contract.
+    unsafe { release_owned(pointer, owner.as_ref()) };
+}
+
+/// Release a language byte buffer charged to `owner`, the current account.
+///
+/// # Safety
+/// As [`hew_bytes_drop_managed`].
+#[inline]
+pub(crate) unsafe fn release_owned(
+    pointer: *mut u8,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) {
     if !pointer.is_null() {
-        if let Some(owner) = crate::owned_value_budget::current_owner() {
+        if let Some(owner) = owner {
             // SAFETY: the backing remains allocated until the physical drop below.
             owner.release_backing(pointer.cast(), u64::from(unsafe { capacity(pointer) }));
         }

@@ -4,7 +4,7 @@
 //! calls, control flow, forks and cancellation scopes discard them. This is a
 //! warning about a proven local wait, not a claim to detect arbitrary deadlock.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{Block, Expr, Ident, Literal, Pattern, Span, Spanned, Stmt, UnaryOp};
 

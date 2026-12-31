@@ -10,7 +10,7 @@
 //! identifiers as the user types), so any sorted output keyed by `Symbol` must
 //! not depend on it.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fmt;
 use std::sync::{OnceLock, RwLock};
 
@@ -82,7 +82,7 @@ static SPELLINGS: Spellings = Spellings {
 fn table() -> &'static RwLock<HashMap<&'static str, Symbol>> {
     static TABLE: OnceLock<RwLock<HashMap<&'static str, Symbol>>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut table = HashMap::new();
+        let mut table = HashMap::default();
         for spelling in sym::PREINTERNED {
             insert(&mut table, spelling);
         }

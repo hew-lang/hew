@@ -2536,7 +2536,6 @@ fn publish_crash_fault_record(actor: &HewActor, terminal: i32, error_code: i32) 
     // A cancellation during a requested shutdown is expected termination, not
     // an unrecovered fault.
     if !crate::fault::cancelled_by_shutdown(error_code) {
-        crate::crash::note_unrecovered_crash();
         #[cfg(unix)]
         crate::reload::note_unsupervised_crash(actor.dispatch);
         crate::exit_status::record_unrecovered_actor_fault();

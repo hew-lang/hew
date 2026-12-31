@@ -840,7 +840,7 @@ impl Parser<'_> {
         context: TypeParseContext,
     ) -> Vec<Param> {
         let mut params = Vec::new();
-        let mut names = std::collections::HashSet::new();
+        let mut names = rustc_hash::FxHashSet::default();
 
         while !self.at_param_list_end(context) {
             let is_consume = if self.peek_is_consume_param_modifier() {
@@ -973,7 +973,7 @@ impl Parser<'_> {
     /// never read as a value, so it may repeat; every other name binds once.
     fn check_parameter_name(
         &mut self,
-        names: &mut std::collections::HashSet<Ident>,
+        names: &mut rustc_hash::FxHashSet<Ident>,
         name: Ident,
         span: &Span,
     ) {

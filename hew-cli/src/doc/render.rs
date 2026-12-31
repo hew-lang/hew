@@ -1,7 +1,7 @@
 //! Render [`DocModule`] items to HTML fragments.
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::fmt::Write as _;
 
 use crate::util::html_escape;
@@ -956,7 +956,7 @@ pub fn render_module_with_index(
 
     // Type entries and inherent impls share one set so a trait method and an
     // inherent method of the same name on one type cannot repeat an id.
-    let mut method_anchors = HashSet::new();
+    let mut method_anchors = HashSet::default();
     if !module.types.is_empty() {
         body.push_str("<h2>Types</h2>\n");
         for t in &module.types {
@@ -987,7 +987,7 @@ pub fn render_module_with_index(
 
     if !module.impls.is_empty() {
         body.push_str("<h2 id=\"implementations\">Inherent methods</h2>\n");
-        let mut target_anchors = HashSet::new();
+        let mut target_anchors = HashSet::default();
         for i in &module.impls {
             let target = impl_target_name(&i.target).to_string();
             let include_target_anchor = target_anchors.insert(target);
@@ -1711,19 +1711,23 @@ pub type UserId = i64;
     #[test]
     fn markdown_renders_code_blocks() {
         let md = "Some text.\n\n```\nlet x = 1;\n```\n";
-        let html = markdown_to_html(md, 0, &TypeIndex::new());
+        let html = markdown_to_html(md, 0, &TypeIndex::default());
         assert!(html.contains("<code>"));
     }
 
     #[test]
     fn markdown_highlights_hew_fences_with_modifiers() {
-        let html = markdown_to_html("```hew,no_run\nlet value = 1;\n```\n", 0, &TypeIndex::new());
+        let html = markdown_to_html(
+            "```hew,no_run\nlet value = 1;\n```\n",
+            0,
+            &TypeIndex::default(),
+        );
         assert!(html.contains("class=\"shiki\""));
     }
 
     #[test]
     fn markdown_preserves_non_hew_fence_language() {
-        let html = markdown_to_html("```json\n{\"ok\": true}\n```\n", 0, &TypeIndex::new());
+        let html = markdown_to_html("```json\n{\"ok\": true}\n```\n", 0, &TypeIndex::default());
         assert!(html.contains("<code class=\"language-json\">"));
         assert!(!html.contains("class=\"shiki\""));
     }
@@ -1734,7 +1738,7 @@ pub type UserId = i64;
         // When push_html is called once per event the state resets and tbody cells
         // are emitted as <th> instead of <td>. Batching fixes this.
         let md = "| A | B |\n|---|---|\n| a1 | b1 |\n| a2 | b2 |\n";
-        let html = markdown_to_html(md, 0, &TypeIndex::new());
+        let html = markdown_to_html(md, 0, &TypeIndex::default());
         assert!(html.contains("<tbody>"), "table body must be present");
         // Count <td> occurrences — expect 4 for a 2-row, 2-col body
         let td_count = html.matches("<td>").count();

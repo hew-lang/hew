@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -142,10 +142,16 @@ pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
     let mut verifier = Verifier {
         origins: std::sync::Arc::clone(&module.source_origins),
         pattern_scopes: module.pattern_scopes.clone(),
-        site_spans: HashMap::with_capacity(sites),
-        site_parents: HashMap::with_capacity(sites),
-        nodes: HashSet::with_capacity(sites + module.items.len()),
-        bindings: HashMap::with_capacity((module.first_synthetic_binding.0 as usize).min(sites)),
+        site_spans: HashMap::with_capacity_and_hasher(sites, rustc_hash::FxBuildHasher),
+        site_parents: HashMap::with_capacity_and_hasher(sites, rustc_hash::FxBuildHasher),
+        nodes: HashSet::with_capacity_and_hasher(
+            sites + module.items.len(),
+            rustc_hash::FxBuildHasher,
+        ),
+        bindings: HashMap::with_capacity_and_hasher(
+            (module.first_synthetic_binding.0 as usize).min(sites),
+            rustc_hash::FxBuildHasher,
+        ),
         ..Verifier::default()
     };
     verifier.module(module);
@@ -198,7 +204,7 @@ impl Verifier {
             // Record raw extents. Origin projection and attribution are
             // properties of the receiving module, including macro edits.
             let mut local = Self {
-                extent_parts: Some(HashMap::new()),
+                extent_parts: Some(HashMap::default()),
                 ..Self::default()
             };
             local.function(func);
@@ -1108,7 +1114,7 @@ impl Verifier {
 
                 self.expr(body);
 
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = rustc_hash::FxHashSet::default();
                 for capture in captures {
                     if !self.bindings.contains_key(&capture.binding) {
                         self.diagnostics.push(self.diagnostic(
@@ -1140,7 +1146,7 @@ impl Verifier {
                 // resolved HIR, and no binding may appear twice (the env field
                 // layout is keyed by binding — duplicates would collide). Mirrors
                 // the closure/lambda capture verification above.
-                let mut seen_captures = std::collections::HashSet::new();
+                let mut seen_captures = rustc_hash::FxHashSet::default();
                 for capture in captures {
                     if !self.bindings.contains_key(&capture.binding) {
                         self.diagnostics.push(self.diagnostic(
@@ -1643,10 +1649,8 @@ impl Verifier {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{HashMap, HashSet},
-        sync::Arc,
-    };
+    use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+    use std::sync::Arc;
 
     use super::verify_hir;
     use crate::ids::IdGen;
@@ -1717,22 +1721,22 @@ mod tests {
             session_entry: None,
             source_origins: Arc::default(),
             pattern_scopes: crate::HirPatternScopes::default(),
-            checked_sites: HashMap::new(),
+            checked_sites: HashMap::default(),
             io_timeouts: HashSet::default(),
-            indexed_place_operations: HashMap::new(),
+            indexed_place_operations: HashMap::default(),
             entry_exit_plan: None,
             test_entry_plans: Vec::new(),
             items,
-            diagnostic_source_modules: HashMap::new(),
-            item_files: HashMap::new(),
-            item_receivers: HashMap::new(),
+            diagnostic_source_modules: HashMap::default(),
+            item_files: HashMap::default(),
+            item_receivers: HashMap::default(),
             root_item_ids: HashSet::default(),
             trait_object_layouts: Arc::default(),
             type_classes: TypeClassTable::default(),
 
-            call_site_type_args: HashMap::new(),
+            call_site_type_args: HashMap::default(),
 
-            supervisor_child_slots: HashMap::new(),
+            supervisor_child_slots: HashMap::default(),
             regex_literals: Vec::new(),
             defs: Arc::default(),
         }

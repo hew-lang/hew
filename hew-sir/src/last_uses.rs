@@ -7,7 +7,7 @@ use crate::{
     BlockId, OwnKind, PlaceBase, PlaceId, PlaceOrigin, SemBlock, SemFunction, SemOp, SemOpKind,
     SemTerminator, ValueId,
 };
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Owner {
@@ -67,8 +67,8 @@ pub(crate) struct LastUses<'a> {
 
 impl<'a> LastUses<'a> {
     pub(crate) fn new(function: &'a SemFunction) -> Self {
-        let mut borrows = HashMap::new();
-        let mut owned = HashSet::new();
+        let mut borrows = HashMap::default();
+        let mut owned = HashSet::default();
         let mut define = |value, own| {
             if own == OwnKind::Owned {
                 owned.insert(value);
@@ -106,7 +106,7 @@ impl<'a> LastUses<'a> {
             positions,
             borrows,
             owned,
-            named: HashMap::new(),
+            named: HashMap::default(),
             deferred: Vec::new(),
         };
         for (at, block) in function.blocks.iter().enumerate() {

@@ -10,7 +10,7 @@
 //! and an exact source declaration resolves to one `DefId`. Downstream code
 //! must carry these identities rather than reconstructing them from names.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -263,7 +263,7 @@ pub fn lambda_actor_handler_path(actor_path: &str) -> String {
 /// ```compile_fail
 /// use hew_types::DefId;
 ///
-/// let table: std::collections::HashMap<DefId, ()> = std::collections::HashMap::new();
+/// let table: rustc_hash::FxHashMap<DefId, ()> = rustc_hash::FxHashMap::new();
 /// let _ = table.get("Widget");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -790,7 +790,7 @@ const MIRROR_START: u32 = SLOT_SIZE / 2;
 struct Definitions {
     catalogue: Rows<DefRow>,
     library: Vec<Rows<DefRow>>,
-    mirrors: std::collections::HashMap<u32, Rows<DefRow>>,
+    mirrors: rustc_hash::FxHashMap<u32, Rows<DefRow>>,
     program: Rows<DefRow>,
     order: Rows<DefId>,
 }
@@ -1161,7 +1161,7 @@ impl DefTable {
     #[must_use]
     pub fn new() -> Self {
         let mut table = Self {
-            std_bodies: HashMap::new(),
+            std_bodies: HashMap::default(),
             library_files: hew_parser::module::LibraryFiles::default(),
             modules: Rows::default(),
             source_namespace: crate::module_registry::SourceNamespace::Filesystem,
@@ -1169,14 +1169,14 @@ impl DefTable {
             module_by_path: LayeredMap::default(),
             root: None,
             defs: Definitions::default(),
-            sources: HashMap::new(),
+            sources: HashMap::default(),
             by_occurrence: LayeredMap::default(),
             restricted: LayeredMap::default(),
             private_record_fields: LayeredMap::default(),
             by_path: LayeredMap::default(),
-            builtin_callables: HashMap::new(),
-            documented_callables: HashMap::new(),
-            default_bodies: HashMap::new(),
+            builtin_callables: HashMap::default(),
+            documented_callables: HashMap::default(),
+            default_bodies: HashMap::default(),
             lambda_actor_protocol: None,
             builtin_declarations: LayeredMap::default(),
             members: LayeredMap::default(),
@@ -2503,7 +2503,7 @@ mod tests {
             table.module_path(b).to_string(),
             table.module_path(c).to_string(),
         ];
-        let unique: std::collections::HashSet<&String> = renders.iter().collect();
+        let unique: rustc_hash::FxHashSet<&String> = renders.iter().collect();
         assert_eq!(
             unique.len(),
             3,

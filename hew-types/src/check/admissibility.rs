@@ -209,7 +209,7 @@ pub(crate) fn primitive_copy_layout(ty: &Ty, types: TypeDefView<'_>) -> Option<(
     primitive_copy_layout_on_path(
         ty,
         types,
-        &mut HashSet::new(),
+        &mut HashSet::default(),
         &mut CopyLayoutWalk::default(),
     )
 }
@@ -307,7 +307,7 @@ fn primitive_copy_layout_member_on_path(
             if !declaration_walk_terminates(&resolved_arg, types) {
                 return None;
             }
-            primitive_copy_layout_on_path(type_arg, types, &mut HashSet::new(), walk)
+            primitive_copy_layout_on_path(type_arg, types, &mut HashSet::default(), walk)
         }
         Ty::Array(elem, count) => {
             let (elem_size, elem_align) = primitive_copy_layout_member_on_path(
@@ -621,9 +621,9 @@ impl Checker {
                 _ => {}
             }
         }
-        let mut reverse: HashMap<crate::NominalId, HashSet<crate::NominalId>> = HashMap::new();
+        let mut reverse: HashMap<crate::NominalId, HashSet<crate::NominalId>> = HashMap::default();
         for (id, definition) in &self.type_defs {
-            let mut edges = HashSet::new();
+            let mut edges = HashSet::default();
             for member in Self::structural_member_types_for_type(definition) {
                 dependencies(&member, &mut edges);
             }
@@ -631,7 +631,7 @@ impl Checker {
                 reverse.entry(dependency).or_default().insert(*id);
             }
         }
-        let mut demands: HashMap<crate::NominalId, HashSet<usize>> = HashMap::new();
+        let mut demands: HashMap<crate::NominalId, HashSet<usize>> = HashMap::default();
         let mut pending: std::collections::VecDeque<_> = self.type_defs.keys().copied().collect();
         let mut queued: HashSet<_> = pending.iter().copied().collect();
         while let Some(id) = pending.pop_front() {
@@ -647,7 +647,7 @@ impl Checker {
             if stops_at_marker {
                 continue;
             }
-            let mut found = HashSet::new();
+            let mut found = HashSet::default();
             for member in Self::structural_member_types_for_type(definition) {
                 parameters(&member, &demands, demand, &mut found);
             }
@@ -798,7 +798,7 @@ impl Checker {
         let mut leaked: Vec<(SpanKey, bool)> = expr_types
             .iter()
             .filter_map(|(span, ty)| {
-                let mut unresolved = HashSet::new();
+                let mut unresolved = HashSet::default();
                 collect_unresolved_inference_vars(ty, &mut unresolved);
                 (!unresolved.is_empty())
                     .then(|| (span.clone(), unresolved.is_subset(covered_inference_vars)))
@@ -840,7 +840,7 @@ impl Checker {
             .filter(|(site, _)| self.expr_types.contains_key(site))
             .filter_map(|(site, arguments)| {
                 let index = arguments.iter().position(Ty::has_inference_var)?;
-                let mut unsettled = HashSet::new();
+                let mut unsettled = HashSet::default();
                 for argument in arguments {
                     collect_unresolved_inference_vars(argument, &mut unsettled);
                 }
@@ -2482,10 +2482,10 @@ mod tests {
             ),
         ]);
 
-        let mut expr_types = HashMap::new();
+        let mut expr_types = HashMap::default();
         let mut type_defs = crate::LayeredMap::new();
-        let mut call_type_args = HashMap::new();
-        let mut record_init_type_args = HashMap::new();
+        let mut call_type_args = HashMap::default();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -2567,10 +2567,10 @@ mod tests {
             ),
         ]);
 
-        let mut expr_types = HashMap::new();
+        let mut expr_types = HashMap::default();
         let mut type_defs = crate::LayeredMap::new();
-        let mut call_type_args = HashMap::new();
-        let mut record_init_type_args = HashMap::new();
+        let mut call_type_args = HashMap::default();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -2616,10 +2616,10 @@ mod tests {
                     name: "Good".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::from([("value".to_string(), Ty::I32)]),
-                    variants: HashMap::new(),
+                    fields: HashMap::from_iter([("value".to_string(), Ty::I32)]),
+                    variants: HashMap::default(),
                     implicit_variant_fields: HashMap::default(),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     field_order: vec![],
                     is_indirect: false,
@@ -2632,19 +2632,19 @@ mod tests {
                     name: "NormalizedHandles".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::from([(
+                    fields: HashMap::from_iter([(
                         "tx".to_string(),
                         Ty::named_for_test("Sender", vec![Ty::Var(normalized_field_var)]),
                     )]),
                     implicit_variant_fields: HashMap::default(),
-                    variants: HashMap::from([(
+                    variants: HashMap::from_iter([(
                         "Recv".to_string(),
                         VariantDef::Tuple(vec![Ty::named_for_test(
                             "Receiver",
                             vec![Ty::Var(normalized_variant_var)],
                         )]),
                     )]),
-                    methods: HashMap::from([(
+                    methods: HashMap::from_iter([(
                         "close".to_string(),
                         FnSig {
                             params: vec![crate::CallableParameter::borrowed(Ty::named_for_test(
@@ -2667,13 +2667,13 @@ mod tests {
                     name: "LeakedField".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::from([(
+                    fields: HashMap::from_iter([(
                         "value".to_string(),
                         Ty::Tuple(vec![Ty::Var(leaked_field_var)]),
                     )]),
-                    variants: HashMap::new(),
+                    variants: HashMap::default(),
                     implicit_variant_fields: HashMap::default(),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     field_order: vec![],
                     is_indirect: false,
@@ -2686,13 +2686,13 @@ mod tests {
                     name: "LeakedVariant".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::new(),
+                    fields: HashMap::default(),
                     implicit_variant_fields: HashMap::default(),
-                    variants: HashMap::from([(
+                    variants: HashMap::from_iter([(
                         "Recv".to_string(),
                         VariantDef::Tuple(vec![Ty::Var(leaked_variant_var)]),
                     )]),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     field_order: vec![],
                     is_indirect: false,
@@ -2700,10 +2700,10 @@ mod tests {
             ),
         ]);
 
-        let mut expr_types = HashMap::new();
+        let mut expr_types = HashMap::default();
         let mut fn_sigs = crate::LayeredMap::new();
-        let mut call_type_args = HashMap::new();
-        let mut record_init_type_args = HashMap::new();
+        let mut call_type_args = HashMap::default();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -2739,9 +2739,9 @@ mod tests {
             module_idx: 0,
         };
         let leaked_var = TypeVar::fresh();
-        let mut expr_types = HashMap::from([(leaked_span.clone(), Ty::Var(leaked_var))]);
+        let mut expr_types = HashMap::from_iter([(leaked_span.clone(), Ty::Var(leaked_var))]);
 
-        checker.validate_expr_output_contract(&mut expr_types, &HashSet::new());
+        checker.validate_expr_output_contract(&mut expr_types, &HashSet::default());
 
         assert!(
             expr_types.is_empty(),
@@ -2802,10 +2802,10 @@ mod tests {
                 name: "Widget".to_string(),
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::new(),
-                variants: HashMap::new(),
+                fields: HashMap::default(),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -2815,10 +2815,10 @@ mod tests {
         // Populate expr_types for both spans so that validate_method_call_output_contract
         // (span-based pruner) does not wipe entries before validate_method_call_receiver_kinds_output_contract runs.
         let mut expr_types =
-            HashMap::from([(known_key.clone(), Ty::I64), (unknown_key.clone(), Ty::I64)]);
+            HashMap::from_iter([(known_key.clone(), Ty::I64), (unknown_key.clone(), Ty::I64)]);
         let mut fn_sigs = crate::LayeredMap::new();
-        let mut call_type_args = HashMap::new();
-        let mut record_init_type_args = HashMap::new();
+        let mut call_type_args = HashMap::default();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -2860,10 +2860,10 @@ mod tests {
         let mut type_defs = crate::LayeredMap::new(); // empty — json.Value is not a user type
                                                       // Populate expr_types for the span so that validate_method_call_output_contract
                                                       // (span-based pruner) does not wipe the entry before the name-based validator runs.
-        let mut expr_types = HashMap::from([(handle_key.clone(), Ty::I64)]);
+        let mut expr_types = HashMap::from_iter([(handle_key.clone(), Ty::I64)]);
         let mut fn_sigs = crate::LayeredMap::new();
-        let mut call_type_args = HashMap::new();
-        let mut record_init_type_args = HashMap::new();
+        let mut call_type_args = HashMap::default();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -2924,13 +2924,13 @@ mod tests {
         let mut type_defs = crate::LayeredMap::new();
         // Populate expr_types for both trait spans so the span-based pruner does not
         // wipe entries before validate_method_call_receiver_kinds_output_contract runs.
-        let mut expr_types = HashMap::from([
+        let mut expr_types = HashMap::from_iter([
             (known_trait_key.clone(), Ty::I64),
             (unknown_trait_key.clone(), Ty::I64),
         ]);
         let mut fn_sigs = crate::LayeredMap::new();
-        let mut call_type_args = HashMap::new();
-        let mut record_init_type_args = HashMap::new();
+        let mut call_type_args = HashMap::default();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -3004,9 +3004,9 @@ mod tests {
         let mut type_defs = crate::LayeredMap::new(); // "T" is not a user-defined type
                                                       // Populate expr_types for the span so the span-based pruner does not wipe
                                                       // the entry before validate_method_call_receiver_kinds_output_contract runs.
-        let mut expr_types = HashMap::from([(param_key.clone(), Ty::I64)]);
-        let mut call_type_args = HashMap::new();
-        let mut record_init_type_args = HashMap::new();
+        let mut expr_types = HashMap::from_iter([(param_key.clone(), Ty::I64)]);
+        let mut call_type_args = HashMap::default();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -3030,8 +3030,8 @@ mod tests {
             end: 20,
             module_idx: 0,
         };
-        let mut call_type_args = HashMap::from([(valid_key.clone(), vec![Ty::I32, Ty::Bool])]);
-        let expr_types = HashMap::from([(valid_key.clone(), Ty::I32)]);
+        let mut call_type_args = HashMap::from_iter([(valid_key.clone(), vec![Ty::I32, Ty::Bool])]);
+        let expr_types = HashMap::from_iter([(valid_key.clone(), Ty::I32)]);
 
         Checker::validate_call_type_args_output_contract(&mut call_type_args, &expr_types);
 
@@ -3053,9 +3053,9 @@ mod tests {
             end: 40,
             module_idx: 0,
         };
-        let mut call_type_args = HashMap::from([(orphan_key.clone(), vec![Ty::I32])]);
+        let mut call_type_args = HashMap::from_iter([(orphan_key.clone(), vec![Ty::I32])]);
         // expr_types is empty — the owning expression was pruned.
-        let expr_types: HashMap<SpanKey, Ty> = HashMap::new();
+        let expr_types: HashMap<SpanKey, Ty> = HashMap::default();
 
         Checker::validate_call_type_args_output_contract(&mut call_type_args, &expr_types);
 
@@ -3077,9 +3077,9 @@ mod tests {
         };
         let inference_var = Ty::Var(crate::ty::TypeVar(42));
         let mut call_type_args =
-            HashMap::from([(present_key.clone(), vec![Ty::I32, inference_var])]);
+            HashMap::from_iter([(present_key.clone(), vec![Ty::I32, inference_var])]);
         // The span IS present in expr_types — only the inference var triggers pruning.
-        let expr_types = HashMap::from([(present_key.clone(), Ty::I32)]);
+        let expr_types = HashMap::from_iter([(present_key.clone(), Ty::I32)]);
 
         Checker::validate_call_type_args_output_contract(&mut call_type_args, &expr_types);
 
@@ -3110,14 +3110,14 @@ mod tests {
         };
         let inference_var = Ty::Var(crate::ty::TypeVar(7));
 
-        let mut call_type_args = HashMap::from([
+        let mut call_type_args = HashMap::from_iter([
             (valid_key.clone(), vec![Ty::I64]),
             (orphan_key.clone(), vec![Ty::Bool]),
             (leaked_key.clone(), vec![inference_var]),
         ]);
         // Only valid_key and leaked_key are present in expr_types.
         let expr_types =
-            HashMap::from([(valid_key.clone(), Ty::I64), (leaked_key.clone(), Ty::I64)]);
+            HashMap::from_iter([(valid_key.clone(), Ty::I64), (leaked_key.clone(), Ty::I64)]);
 
         Checker::validate_call_type_args_output_contract(&mut call_type_args, &expr_types);
 
@@ -3156,10 +3156,10 @@ mod tests {
                 name: "fake.Handle".to_string(),
                 type_params: vec![],
                 bounds: crate::check::ParamBounds::default(),
-                fields: HashMap::from([("fd".to_string(), Ty::I32)]),
-                variants: HashMap::new(),
+                fields: HashMap::from_iter([("fd".to_string(), Ty::I32)]),
+                variants: HashMap::default(),
                 implicit_variant_fields: HashMap::default(),
-                methods: HashMap::new(),
+                methods: HashMap::default(),
                 doc_comment: None,
                 field_order: vec![],
                 is_indirect: false,
@@ -3211,10 +3211,10 @@ mod tests {
                     name: "TlsStream".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::from([("fd".to_string(), Ty::I32)]),
-                    variants: HashMap::new(),
+                    fields: HashMap::from_iter([("fd".to_string(), Ty::I32)]),
+                    variants: HashMap::default(),
                     implicit_variant_fields: HashMap::default(),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     field_order: vec![],
                     is_indirect: false,
@@ -3228,10 +3228,10 @@ mod tests {
                     name: "tls.TlsStream".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::new(), // fieldless — not a conflict
-                    variants: HashMap::new(),
+                    fields: HashMap::default(), // fieldless — not a conflict
+                    variants: HashMap::default(),
                     implicit_variant_fields: HashMap::default(),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     field_order: vec![],
                     is_indirect: false,
@@ -3270,10 +3270,10 @@ mod tests {
                     name: "Handle".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::from([("fd".to_string(), Ty::I32)]),
-                    variants: HashMap::new(),
+                    fields: HashMap::from_iter([("fd".to_string(), Ty::I32)]),
+                    variants: HashMap::default(),
                     implicit_variant_fields: HashMap::default(),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     field_order: vec![],
                     is_indirect: false,
@@ -3286,10 +3286,10 @@ mod tests {
                     name: "fake.Handle".to_string(),
                     type_params: vec![],
                     bounds: crate::check::ParamBounds::default(),
-                    fields: HashMap::from([("fd".to_string(), Ty::I32)]),
-                    variants: HashMap::new(),
+                    fields: HashMap::from_iter([("fd".to_string(), Ty::I32)]),
+                    variants: HashMap::default(),
                     implicit_variant_fields: HashMap::default(),
-                    methods: HashMap::new(),
+                    methods: HashMap::default(),
                     doc_comment: None,
                     field_order: vec![],
                     is_indirect: false,
@@ -3297,11 +3297,11 @@ mod tests {
             ),
         ]);
 
-        let mut expr_types = HashMap::new();
+        let mut expr_types = HashMap::default();
         let mut fn_sigs = crate::LayeredMap::new();
-        let mut call_type_args = HashMap::new();
+        let mut call_type_args = HashMap::default();
 
-        let mut record_init_type_args = HashMap::new();
+        let mut record_init_type_args = HashMap::default();
         checker.validate_checker_output_contract(
             &mut expr_types,
             &mut type_defs,
@@ -3347,7 +3347,7 @@ mod tests {
             end: 5,
             module_idx: 0,
         };
-        let mut facts = HashMap::from([(
+        let mut facts = HashMap::from_iter([(
             key.clone(),
             LoweringFact {
                 kind: LoweringKind::HashSet,
@@ -3356,7 +3356,7 @@ mod tests {
                 drop_kind: DropKind::HashSetFree,
             },
         )]);
-        let expr_types = HashMap::from([(key.clone(), Ty::Bool)]);
+        let expr_types = HashMap::from_iter([(key.clone(), Ty::Bool)]);
         validate_lowering_facts_output_contract(&mut facts, &expr_types);
         assert!(
             facts.contains_key(&key),
@@ -3377,7 +3377,7 @@ mod tests {
             end: 20,
             module_idx: 0,
         };
-        let mut facts = HashMap::from([(
+        let mut facts = HashMap::from_iter([(
             key.clone(),
             LoweringFact {
                 kind: LoweringKind::HashSet,
@@ -3388,7 +3388,7 @@ mod tests {
         )]);
         // Span is absent from expr_types — simulates the expression being pruned
         // by validate_expr_output_contract due to a leaked inference variable.
-        let expr_types: HashMap<SpanKey, Ty> = HashMap::new();
+        let expr_types: HashMap<SpanKey, Ty> = HashMap::default();
         validate_lowering_facts_output_contract(&mut facts, &expr_types);
         assert!(
             facts.is_empty(),
@@ -3408,7 +3408,7 @@ mod tests {
             end: 40,
             module_idx: 0,
         };
-        let mut facts = HashMap::from([(
+        let mut facts = HashMap::from_iter([(
             key.clone(),
             // Intentionally wrong pairing: Str element with Int64 ABI.
             LoweringFact {
@@ -3418,7 +3418,7 @@ mod tests {
                 drop_kind: DropKind::HashSetFree,
             },
         )]);
-        let expr_types = HashMap::from([(key.clone(), Ty::Bool)]);
+        let expr_types = HashMap::from_iter([(key.clone(), Ty::Bool)]);
         validate_lowering_facts_output_contract(&mut facts, &expr_types);
         assert!(
             facts.is_empty(),
@@ -3441,9 +3441,9 @@ mod tests {
                 .map(|(n, t)| (n.to_string(), t))
                 .collect(),
             field_order,
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         }
@@ -3619,11 +3619,11 @@ mod tests {
             name: "Pair".to_string(),
             type_params: Vec::new(),
             bounds: crate::check::ParamBounds::default(),
-            fields: HashMap::new(),
+            fields: HashMap::default(),
             field_order: Vec::new(),
-            variants: HashMap::new(),
+            variants: HashMap::default(),
             implicit_variant_fields: HashMap::default(),
-            methods: HashMap::new(),
+            methods: HashMap::default(),
             doc_comment: None,
             is_indirect: false,
         };

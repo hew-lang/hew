@@ -6,7 +6,8 @@
 //! this table; nothing downstream re-asks.
 
 use crate::resolved_ty::ResolvedTy;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 
 use crate::check::TypeDef;
 use crate::traits::{MarkerTrait, TraitRegistry};
@@ -895,10 +896,10 @@ impl TypeFactContext {
             trait_selection: None,
             defs: std::sync::Arc::default(),
             display_method: None,
-            aliases: HashMap::new(),
-            rendering_members: HashMap::new(),
-            serial_layouts: HashMap::new(),
-            generator_frames: HashMap::new(),
+            aliases: HashMap::default(),
+            rendering_members: HashMap::default(),
+            serial_layouts: HashMap::default(),
+            generator_frames: HashMap::default(),
         }
     }
 
@@ -1401,7 +1402,7 @@ impl TypeFactService {
     ) -> Result<Vec<(crate::DefId, Vec<ResolvedTy>)>, String> {
         let mut calls = Vec::new();
         let mut pending = vec![source.clone()];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(source) = pending.pop() {
             if !seen.insert(source.clone()) {
                 continue;
@@ -1473,7 +1474,7 @@ impl TypeFactService {
     /// Refuses recursive aliases, incorrect arity or unresolved target types.
     pub fn rendering_source(&self, source: &ResolvedTy) -> Result<ResolvedTy, String> {
         let mut source = source.clone();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let ResolvedTy::Named { head, args, .. } = &source {
             let Some(declaration) = head.declaration(&self.context.defs) else {
                 break;
@@ -2318,8 +2319,8 @@ pub fn push_type_components(ty: &ResolvedTy, out: &mut Vec<ResolvedTy>) {
 #[cfg(test)]
 mod tests {
     use super::{CapabilityWalk, ValueCapability, ValueMethodPlan};
+    use rustc_hash::FxHashSet as HashSet;
     use std::collections::BTreeMap;
-    use std::collections::HashSet;
 
     use super::{
         CloneKind, SendFact, TypeFactContext, TypeFactService, TypeFacts, TypeInstanceKey,
@@ -2347,7 +2348,7 @@ mod tests {
             impl_params: vec![crate::ParamHead::for_test("T")],
             method_params: vec![],
             obligations: vec![],
-            checked_receivers: HashSet::new(),
+            checked_receivers: HashSet::default(),
             implemented_trait: None,
             default_bindings: Vec::new(),
         }

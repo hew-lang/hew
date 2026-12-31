@@ -156,8 +156,7 @@ fn regex_literals_table_deduplicates_identical_patterns() {
         table.len()
     );
 
-    let patterns: std::collections::HashSet<&str> =
-        table.iter().map(|e| e.pattern.as_str()).collect();
+    let patterns: rustc_hash::FxHashSet<&str> = table.iter().map(|e| e.pattern.as_str()).collect();
     assert!(patterns.contains("foo"), "foo missing from table");
     assert!(patterns.contains("bar"), "bar missing from table");
 

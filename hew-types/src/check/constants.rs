@@ -1,5 +1,6 @@
+use rustc_hash::FxHashMap as HashMap;
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use hew_parser::ast::{ArrayElement, CallArg, ConstDecl, Expr, Ident, Span, Spanned};
 use hew_parser::module::{FileSpanIndices, Module, ModulePath};
@@ -249,7 +250,7 @@ impl Checker {
         let saved_ordinal = self.current_item_ordinal;
 
         let mut order = Vec::new();
-        let mut entries: HashMap<DefId, ModuleConstEntry<'_>> = HashMap::new();
+        let mut entries: HashMap<DefId, ModuleConstEntry<'_>> = HashMap::default();
         for (item_idx, (item, span)) in module.items.iter().enumerate() {
             let hew_parser::ast::Item::Const(decl) = item else {
                 continue;
@@ -320,7 +321,7 @@ impl Checker {
         let root_module = self.defs.root_module();
 
         let mut order = Vec::new();
-        let mut entries: HashMap<DefId, ModuleConstEntry<'_>> = HashMap::new();
+        let mut entries: HashMap<DefId, ModuleConstEntry<'_>> = HashMap::default();
         for (item_idx, (item, span)) in program.items.iter().enumerate() {
             let hew_parser::ast::Item::Const(decl) = item else {
                 continue;

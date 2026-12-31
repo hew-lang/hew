@@ -21,7 +21,7 @@
 //! `Display` trait or its `fmt` method in stdlib only requires moving the
 //! attributes — no code change.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::DefId;
 
@@ -106,7 +106,7 @@ impl LangItemRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            entries: HashMap::new(),
+            entries: HashMap::default(),
         }
     }
 

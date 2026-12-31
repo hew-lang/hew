@@ -22,10 +22,10 @@ hmac.workspace = true
 jsonwebtoken.workspace = true
 sha2.workspace = true
 
-# jsonwebtoken depends on getrandom 0.2 on wasm32. Its browser backend must
+# jsonwebtoken depends on getrandom 0.4 on wasm32. Its browser backend must
 # be enabled explicitly even when the only algorithms used are HMAC.
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [lints]
 workspace = true

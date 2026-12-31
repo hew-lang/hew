@@ -4,7 +4,7 @@
 //! plus inferred lambda/function/method return types) using byte offsets rather
 //! than LSP positions.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{
     condition_exprs, Block, CallArg, Expr, Item, Span, Stmt, StringPart, Symbol, TraitItem,
@@ -32,7 +32,7 @@ struct InlayHintIndex<'tc> {
 impl<'tc> InlayHintIndex<'tc> {
     fn new(tc: &'tc TypeCheckOutput) -> Self {
         let viewed = tc.viewed_source();
-        let mut decl_sigs = HashMap::new();
+        let mut decl_sigs = HashMap::default();
         for (id, sig) in &tc.fn_sigs {
             let Some(site) = tc.defs.site(*id) else {
                 continue;
@@ -59,7 +59,7 @@ impl<'tc> InlayHintIndex<'tc> {
             resolutions_max_end.push(running_max);
         }
 
-        let mut expr_types_by_end: HashMap<usize, (&'tc SpanKey, &'tc Ty)> = HashMap::new();
+        let mut expr_types_by_end: HashMap<usize, (&'tc SpanKey, &'tc Ty)> = HashMap::default();
         for (span_key, ty) in &tc.expr_types {
             if span_key.module_idx != 0 {
                 continue;
@@ -895,7 +895,7 @@ fn find_var_name_end(source: &str, value_span: &Span, name: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet as HashSet;
 
     fn parse(source: &str) -> hew_parser::ParseResult {
         hew_parser::parse(source)
@@ -910,7 +910,7 @@ mod tests {
 
     /// Build a `TypeCheckOutput` with a single manually placed expression type.
     fn make_tc_with_expr_type(span_start: usize, span_end: usize, ty: Ty) -> TypeCheckOutput {
-        let mut expr_types = HashMap::new();
+        let mut expr_types = HashMap::default();
         expr_types.insert(
             SpanKey {
                 start: span_start,
@@ -923,47 +923,47 @@ mod tests {
             expr_types,
             resolved_expr_types: hew_types::LayeredMap::new(),
             resolved_binding_types: hew_types::LayeredMap::new(),
-            is_type_patterns: HashMap::new(),
-            assign_target_kinds: HashMap::new(),
-            assign_target_shapes: HashMap::new(),
+            is_type_patterns: HashMap::default(),
+            assign_target_kinds: HashMap::default(),
+            assign_target_shapes: HashMap::default(),
             errors: vec![],
             warnings: vec![],
             type_defs: hew_types::LayeredMap::new(),
             fn_sigs: hew_types::LayeredMap::new(),
-            root_value_bindings: HashSet::new(),
-            handle_bearing_structs: std::collections::HashSet::new(),
-            resource_close: HashMap::new(),
-            linear_abandon: HashMap::new(),
+            root_value_bindings: HashSet::default(),
+            handle_bearing_structs: rustc_hash::FxHashSet::default(),
+            resource_close: HashMap::default(),
+            linear_abandon: HashMap::default(),
             opaque_resource_candidates: hew_types::check::OpaqueResourceCandidateGraph::default(),
-            cycle_capable_actors: HashSet::new(),
-            user_modules: HashSet::new(),
-            call_type_args: HashMap::new(),
-            record_init_type_args: HashMap::new(),
-            intrinsic_declarations: HashMap::new(),
+            cycle_capable_actors: HashSet::default(),
+            user_modules: HashSet::default(),
+            call_type_args: HashMap::default(),
+            record_init_type_args: HashMap::default(),
+            intrinsic_declarations: HashMap::default(),
             stack_hints: Vec::new(),
-            actor_handler_state_guards: HashMap::new(),
-            supervisor_child_slots: HashMap::new(),
-            children_sites: HashMap::new(),
-            dyn_trait_coercions: HashMap::new(),
-            error_conversions: HashMap::new(),
-            dyn_trait_method_calls: HashMap::new(),
-            closure_capture_facts: std::collections::HashMap::new(),
-            closure_escape_facts: std::collections::HashMap::new(),
-            method_call_receiver_kinds: HashMap::new(),
-            lowering_facts: HashMap::new(),
-            method_call_rewrites: HashMap::new(),
-            width_cast_lowerings: HashMap::new(),
-            try_width_cast_lowerings: HashMap::new(),
-            actor_method_dispatch: HashMap::new(),
-            actor_protocol_descriptors: HashMap::new(),
-            machine_method_dispatch: HashMap::new(),
-            tail_ok_coercions: std::collections::HashSet::new(),
-            pattern_resolutions: HashMap::new(),
-            pattern_plans: HashMap::new(),
+            actor_handler_state_guards: HashMap::default(),
+            supervisor_child_slots: HashMap::default(),
+            children_sites: HashMap::default(),
+            dyn_trait_coercions: HashMap::default(),
+            error_conversions: HashMap::default(),
+            dyn_trait_method_calls: HashMap::default(),
+            closure_capture_facts: rustc_hash::FxHashMap::default(),
+            closure_escape_facts: rustc_hash::FxHashMap::default(),
+            method_call_receiver_kinds: HashMap::default(),
+            lowering_facts: HashMap::default(),
+            method_call_rewrites: HashMap::default(),
+            width_cast_lowerings: HashMap::default(),
+            try_width_cast_lowerings: HashMap::default(),
+            actor_method_dispatch: HashMap::default(),
+            actor_protocol_descriptors: HashMap::default(),
+            machine_method_dispatch: HashMap::default(),
+            tail_ok_coercions: rustc_hash::FxHashSet::default(),
+            pattern_resolutions: HashMap::default(),
+            pattern_plans: HashMap::default(),
             lang_items: hew_types::LangItemRegistry::new(),
-            resolved_calls: HashMap::new(),
+            resolved_calls: HashMap::default(),
             user_clone_record_seeds: vec![],
-            import_type_name_aliases: HashMap::new(),
+            import_type_name_aliases: HashMap::default(),
             ..TypeCheckOutput::default()
         }
     }

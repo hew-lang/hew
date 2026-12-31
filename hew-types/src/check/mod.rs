@@ -18,7 +18,8 @@ use hew_parser::ast::{
     TypeExpr, TypeParam, UnaryOp, VariantKind, WhereClause,
 };
 use hew_parser::ast::{Ident, Symbol};
-use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::{hash_map::Entry, BTreeMap};
 use std::sync::OnceLock;
 
 // Moving the products out leaves a clean writer for the next body. Only
@@ -635,7 +636,7 @@ pub(crate) fn declaration_walk_terminates(
     let mut roots = Vec::new();
     nominal_heads(ty, &mut roots);
     let mut stack = Vec::new();
-    let mut done = HashSet::new();
+    let mut done = HashSet::default();
     roots
         .iter()
         .all(|root| visit(*root, types, &mut stack, &mut done))
@@ -1877,7 +1878,7 @@ impl Checker {
         resolved_fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     ) {
         let mut targets: HashMap<crate::DefId, crate::actor_protocol::ReceiveFailureDisplay> =
-            HashMap::new();
+            HashMap::default();
         for handler in self.receive_fails_methods.clone() {
             let Some(sig) = resolved_fn_sigs.get(&handler) else {
                 continue;
@@ -2020,7 +2021,7 @@ impl Checker {
         let Some(selections) = self.test_entry_selections.clone() else {
             return Vec::new();
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut plans = Vec::with_capacity(selections.len());
         let count = selections.len();
         for selection in selections {
@@ -3883,7 +3884,7 @@ impl Checker {
         // defaulting exposes an associated-type projection or inference var.
         let has_type_aliases = !self.type_aliases.is_empty();
         let mut resolved_expr_types: HashMap<SpanKey, Ty> =
-            HashMap::with_capacity(self.expr_types.len());
+            HashMap::with_capacity_and_hasher(self.expr_types.len(), rustc_hash::FxBuildHasher);
         let library = self.finalization_memo.shared();
         for (k, v) in &self.expr_types {
             if library
@@ -3986,7 +3987,7 @@ impl Checker {
                 })
                 .collect()
         } else {
-            HashMap::new()
+            HashMap::default()
         };
         let resolved_type_aliases = self.resolved_type_aliases();
         let trait_defaults = self.resolved_trait_defaults();
@@ -4106,7 +4107,7 @@ impl Checker {
             .as_ref()
             .is_some_and(|program| !program.payloads.is_empty())
         {
-            let mut reported = HashSet::new();
+            let mut reported = HashSet::default();
             self.errors.retain(|error| {
                 error.kind != TypeErrorKind::MachineDeclaration
                     || reported.insert((
@@ -4243,7 +4244,7 @@ impl Checker {
                     .or_insert(scope::Resolution::Param(id));
             }
         }
-        let mut authored_declarations = HashMap::new();
+        let mut authored_declarations = HashMap::default();
         if let Some(normalized) = &normalized_program {
             publish_authored_payloads(
                 &normalized.authored_payload_spans,
@@ -4316,7 +4317,7 @@ impl Checker {
                 })
                 .collect()
         } else {
-            HashMap::new()
+            HashMap::default()
         };
         let opaque_resource_candidates = self.derive_opaque_resource_candidate_graph(&self.fn_sigs);
         let mut source_function_targets = crate::LayeredMap::default();
@@ -4385,7 +4386,7 @@ impl Checker {
                     .map(|(key, ty)| (key, self.subst.resolve(&ty).materialize_literal_defaults()))
                     .collect()
             } else {
-                HashMap::new()
+                HashMap::default()
             },
             unrendered_assertion_operands: std::mem::take(&mut self.unrendered_assertion_operands),
             unbounded_stops: std::mem::take(&mut self.unbounded_stops),
@@ -4429,12 +4430,12 @@ impl Checker {
             width_cast_lowerings: if program_accepted {
                 self.width_cast_lowerings()
             } else {
-                HashMap::new()
+                HashMap::default()
             },
             try_width_cast_lowerings: if program_accepted {
                 self.try_width_cast_lowerings()
             } else {
-                HashMap::new()
+                HashMap::default()
             },
             actor_method_dispatch: std::mem::take(&mut self.actor_method_dispatch),
             actor_delivery_calls: std::mem::take(&mut self.actor_delivery_calls),
@@ -4483,7 +4484,7 @@ impl Checker {
             consuming_methods: std::mem::take(&mut self.consuming_methods),
             root_value_bindings: std::mem::take(&mut self.root_value_bindings),
             handle_bearing_structs: std::mem::take(&mut self.handle_bearing_structs),
-            cycle_capable_actors: HashSet::new(),
+            cycle_capable_actors: HashSet::default(),
             user_modules: std::mem::take(&mut self.user_modules),
             call_type_args: resolved_call_type_args,
             callable_value_specializations,
@@ -4505,7 +4506,7 @@ impl Checker {
                     })
                     .collect()
             } else {
-                HashMap::new()
+                HashMap::default()
             },
             closure_escape_facts: std::mem::take(&mut self.closure_escape_facts),
             actor_protocol_descriptors,
@@ -4522,7 +4523,7 @@ impl Checker {
                     })
                     .collect()
             } else {
-                HashMap::new()
+                HashMap::default()
             },
             unavailable_default_bodies: std::mem::take(&mut self.unavailable_default_bodies),
             pattern_resolutions: std::mem::take(&mut self.pending_pattern_resolutions)
@@ -4551,12 +4552,12 @@ impl Checker {
                     })
                     .collect()
             } else {
-                HashMap::new()
+                HashMap::default()
             },
             lang_items: std::mem::take(&mut self.lang_items),
             // Publish after the remaining pattern/signature finalization has
             // finished crediting lexical and implementation-provider routes.
-            used_imports: HashSet::new(),
+            used_imports: HashSet::default(),
             scopes: std::sync::Arc::new(self.scopes.clone()),
             focused_file: None,
             focused_file_index: 0,
@@ -4638,8 +4639,8 @@ impl Checker {
         normalized: &NormalizedProgram,
         expr_types: &mut HashMap<SpanKey, Ty>,
     ) {
-        let mut projected: HashMap<SpanKey, Ty> = HashMap::new();
-        let mut ambiguous: HashSet<SpanKey> = HashSet::new();
+        let mut projected: HashMap<SpanKey, Ty> = HashMap::default();
+        let mut ambiguous: HashSet<SpanKey> = HashSet::default();
         for (key, ty) in expr_types.iter() {
             let Some(source) = normalized.source_span(&(key.start..key.end)) else {
                 continue;
@@ -5710,7 +5711,7 @@ fn collect_program_actors<'a>(
         // Editor and embedding clients can supply resolved imports directly.
         // Use their declaration owners even without a filesystem module graph.
         let mut pending = vec![program.items.as_slice()];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = rustc_hash::FxHashSet::default();
         while let Some(items) = pending.pop() {
             for (item, _) in items {
                 let Item::Import(import) = item else { continue };
@@ -5798,7 +5799,7 @@ fn build_actor_protocol_descriptors(
     use hew_parser::ast::{MailboxDecl, OverflowFallback, OverflowPolicy};
 
     let mut descriptors: HashMap<String, crate::actor_protocol::ActorProtocolDescriptor> =
-        HashMap::new();
+        HashMap::default();
     for (actor, ad) in collect_program_actors(program, defs) {
         let actor_identity = defs.path(actor).to_string();
         // A handler signature that failed to resolve already reported its

@@ -1,6 +1,6 @@
 //! Project checked callable identities onto their emitted symbols.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::node::HirItem;
 use hew_types::DefId;
@@ -11,7 +11,7 @@ use hew_types::DefId;
 /// `Type::method` presentation string when lowering `CallTarget::ImplMethod`.
 #[must_use]
 pub fn build_direct_call_symbol_index(items: &[HirItem]) -> HashMap<DefId, String> {
-    let mut index = HashMap::new();
+    let mut index = HashMap::default();
     for item in items {
         match item {
             HirItem::Function(function) => {

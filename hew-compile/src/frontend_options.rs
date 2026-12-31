@@ -1,6 +1,7 @@
 //! Frontend configuration options and host-operation admission settings.
 
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -168,7 +169,7 @@ pub(crate) fn order_handlers(
         }
     }
     order_item_handlers(&mut program.items, "", order);
-    order_imported_handlers(&mut program.items, &modules, order, &mut HashMap::new());
+    order_imported_handlers(&mut program.items, &modules, order, &mut HashMap::default());
 }
 
 fn order_item_handlers(

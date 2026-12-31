@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 use hew_parser::ast::{Pattern as SyntaxPattern, Symbol};
@@ -134,7 +134,7 @@ impl Pattern {
         let mut pattern = Self {
             attribute: None,
             elements: Vec::new(),
-            captures: HashMap::new(),
+            captures: HashMap::default(),
             repetitions: 0,
         };
         pattern.elements = pattern.compile_sequence(children, None, ")")?;

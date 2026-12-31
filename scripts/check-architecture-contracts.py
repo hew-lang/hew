@@ -1079,6 +1079,26 @@ def check_cross_lang_abi_tables(root: Path) -> list[str]:
     return errors
 
 
+def check_fixed_hash_order(root: Path) -> list[str]:
+    """Keep randomly seeded maps out of the compiler.
+
+    Output may then depend on the source alone, never on the order in which one
+    run happened to visit a map.
+    """
+    seeded = re.compile(r"\b(?:std::)?collections::(?:\{[^;]*?\b)?Hash(?:Map|Set)\b")
+    errors: list[str] = []
+    for crate in FIXED_HASH_CRATES:
+        for path in sorted((root / crate / "src").rglob("*.rs")):
+            text = path.read_text(encoding="utf-8")
+            for match in seeded.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                errors.append(
+                    f"fixed-hash-order: {path.relative_to(root).as_posix()}:{line}: "
+                    "use rustc_hash::FxHashMap or FxHashSet"
+                )
+    return errors
+
+
 CHECKS = {
     "crate-dag": check_crate_dag,
     "workspace-versions": check_workspace_versions,
@@ -1087,7 +1107,22 @@ CHECKS = {
     "shortcut-comments": check_shortcut_comments,
     "doc-code-fidelity": check_doc_code_fidelity,
     "cross-lang-abi-tables": check_cross_lang_abi_tables,
+    "fixed-hash-order": check_fixed_hash_order,
 }
+
+FIXED_HASH_CRATES = (
+    "hew-lexer",
+    "hew-parser",
+    "hew-expand",
+    "hew-types",
+    "hew-hir",
+    "hew-sir",
+    "hew-mir",
+    "hew-codegen-rs",
+    "hew-codegen-wasm",
+    "hew-wasm-ir",
+    "hew-compile",
+)
 
 
 def main(argv: list[str] | None = None) -> int:

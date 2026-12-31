@@ -57,7 +57,7 @@ struct LentArm {
     settled: bool,
 }
 
-type LentArms = std::collections::HashMap<LentArmId, LentArm>;
+type LentArms = rustc_hash::FxHashMap<LentArmId, LentArm>;
 
 /// What reached a lent place before its arm gave the payload away.
 #[derive(Debug, Clone)]
@@ -1000,7 +1000,7 @@ impl TypeEnv {
             initialization_floors: Vec::new(),
             deadline_scope_floors: Vec::new(),
             mutation_root: None,
-            lent_arms: LentArms::new(),
+            lent_arms: LentArms::default(),
             lent_uses: Vec::new(),
             refused_uses: Vec::new(),
             body_start: 0,
@@ -2152,15 +2152,16 @@ impl TypeEnv {
             MutationState,
             crate::ClosureCaptureConsumption,
         )>,
-    ) -> std::collections::HashMap<TypeBindingId, (MutationState, crate::ClosureCaptureConsumption)>
+    ) -> rustc_hash::FxHashMap<TypeBindingId, (MutationState, crate::ClosureCaptureConsumption)>
     {
         let rank = |state: MutationState| match state {
             MutationState::Unwritten => 0,
             MutationState::Unobserved => 1,
             MutationState::Observed => 2,
         };
-        let mut observed = std::collections::HashMap::with_capacity(saved.len());
-        let saved_map: std::collections::HashMap<_, _> = saved
+        let mut observed =
+            rustc_hash::FxHashMap::with_capacity_and_hasher(saved.len(), rustc_hash::FxBuildHasher);
+        let saved_map: rustc_hash::FxHashMap<_, _> = saved
             .into_iter()
             .map(|(id, mutation, consumption)| (id, (mutation, consumption)))
             .collect();

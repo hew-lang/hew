@@ -570,8 +570,8 @@ impl Checker {
         &mut self,
         id: &ImplDecl,
     ) -> HashMap<String, ImplAliasEntry> {
-        let mut entries = HashMap::new();
-        let mut seen_spans: HashMap<String, Span> = HashMap::new();
+        let mut entries = HashMap::default();
+        let mut seen_spans: HashMap<String, Span> = HashMap::default();
         for alias in &id.type_aliases {
             if let Some(prev_span) = seen_spans.insert(alias.name.to_string(), alias.ty.1.clone()) {
                 self.errors.push(TypeError::duplicate_definition(

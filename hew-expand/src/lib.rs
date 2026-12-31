@@ -23,8 +23,9 @@ pub struct ExpansionError {
 mod control;
 mod registry;
 
+use rustc_hash::FxHashSet as HashSet;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -88,7 +89,7 @@ pub fn expand_program_with_shared_modules<'a>(
     let Some(graph) = program.module_graph.as_mut() else {
         return Ok(());
     };
-    let mut shared = HashSet::new();
+    let mut shared = HashSet::default();
     for id in &graph.topo_order {
         let Some(module) = graph.modules.get(id) else {
             continue;

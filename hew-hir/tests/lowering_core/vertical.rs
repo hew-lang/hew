@@ -1039,7 +1039,7 @@ fn top_level_const_folds_signed_negative_initializers() {
     );
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
 
-    let values: std::collections::HashMap<_, _> = output
+    let values: rustc_hash::FxHashMap<_, _> = output
         .module
         .items
         .iter()
@@ -1179,7 +1179,7 @@ fn top_level_float_consts_fold_literals_and_resolve_references() {
     let verify = verify_hir(&output.module);
     assert!(verify.is_empty(), "{verify:?}");
 
-    let values: std::collections::HashMap<_, _> = output
+    let values: rustc_hash::FxHashMap<_, _> = output
         .module
         .items
         .iter()

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -284,7 +284,7 @@ pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDo
         reports.remove(closed);
     }
     server.test_diagnostics.remove(closed);
-    let mut shown = HashSet::from([closed.clone()]);
+    let mut shown = HashSet::from_iter([closed.clone()]);
     if let Some((_, document)) = server.documents.remove(closed) {
         shown.extend(document.diagnostics_by_uri.into_keys());
     }
@@ -343,7 +343,7 @@ mod tests {
         let defines = |word| {
             server
                 .workspace_index
-                .find_definition_in_root(&root, word, &HashSet::new(), &[])
+                .find_definition_in_root(&root, word, &HashSet::default(), &[])
                 .is_some()
         };
 

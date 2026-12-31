@@ -7,7 +7,8 @@
 //! are compared by where their names are written, because each frontend run
 //! mints its own IDs.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hew_analysis::identity;
@@ -256,8 +257,8 @@ impl<'a> Reader<'a> {
         overlay: &'a hew_compile::SourceSet,
     ) -> Option<Self> {
         let output = checked.doc.type_output.as_ref()?;
-        let mut resolutions = HashMap::new();
-        let mut bindings: HashMap<Resolution, OffsetSpan> = HashMap::new();
+        let mut resolutions = HashMap::default();
+        let mut bindings: HashMap<Resolution, OffsetSpan> = HashMap::default();
         for (key, resolution) in &output.resolutions {
             if key.module_idx != 0 {
                 continue;
@@ -296,8 +297,8 @@ impl<'a> Reader<'a> {
             overlay,
             resolutions,
             bindings,
-            referents: HashMap::new(),
-            parsed: HashMap::new(),
+            referents: HashMap::default(),
+            parsed: HashMap::default(),
         })
     }
 
@@ -1033,7 +1034,7 @@ pub(super) fn prepare(
 
 /// The files that an editor-level plan changes, each with its edits.
 fn planned_edits(
-    changes: HashMap<Uri, Vec<TextEdit>>,
+    changes: std::collections::HashMap<Uri, Vec<TextEdit>>,
     query: &Source,
     overlay: &hew_compile::SourceSet,
 ) -> Result<Vec<(Source, Vec<RenameEdit>)>, RenameError> {
@@ -1270,7 +1271,7 @@ impl Proof {
     ) -> Result<PlannedRename, RenameError> {
         let mut before = BTreeMap::new();
         // Files that only a trait can tie to the target.
-        let mut beside = HashSet::new();
+        let mut beside = HashSet::default();
         // Any other file can only depend on a method through its name, or
         // through a trait that declares it.
         let by_name_only = self.project.as_ref().is_some_and(|project| {

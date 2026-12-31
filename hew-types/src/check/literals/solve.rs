@@ -3,7 +3,8 @@
 //! width. Keeping these as distinct edges prevents an operator from equating
 //! two mutable bindings or selecting the width of a nested operation.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::VecDeque;
 
 use super::{
     narrowest, widens_to, widest, Checker, NumericSite, SpanKey, Ty, TypeErrorKind, TypeVar,
@@ -669,7 +670,7 @@ impl Graph {
 
     /// Variables connected through fixed concrete types remain independent.
     fn component(&self, start: usize) -> Vec<usize> {
-        let mut seen = HashSet::from([start]);
+        let mut seen = HashSet::from_iter([start]);
         let mut nodes = vec![start];
         let mut i = 0;
         while i < nodes.len() {
@@ -696,7 +697,7 @@ impl Graph {
         let mut queue: VecDeque<_> = (0..self.nodes.len()).collect();
         let mut queued = vec![true; self.nodes.len()];
         let mut visits = vec![0usize; self.nodes.len()];
-        let mut configurations = HashSet::new();
+        let mut configurations = HashSet::default();
         while let Some(id) = queue.pop_front() {
             queued[id] = false;
             if failed[id] {

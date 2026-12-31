@@ -4,13 +4,26 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::diagnostic::emit_plain_diagnostic_line;
 use crate::failure::{Failure, Kind};
 use crate::target::{DebugInfoLayout, EntryAlias, TargetArch, TargetOs, TargetSpec};
 use hew_codegen_rs::Sanitizer;
 use hew_mir::physical::debug_names::C_ENTRY_DEBUG_NAME;
+
+/// The linker to use where it is installed: lld is about 20 times faster than
+/// GNU ld for large static libraries. macOS links with Apple's system linker:
+/// Homebrew's ld64.lld cannot read the TAPI stubs in current Xcode SDKs
+/// (`unknown architecture arm64e.x1`), and people who install Hew have the
+/// Command Line Tools linker, not Homebrew lld.
+const FAST_LINKER: Option<&str> = if cfg!(target_os = "macos") {
+    None
+} else if cfg!(target_os = "windows") {
+    Some("lld-link")
+} else {
+    Some("ld.lld")
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NativeCompiler {
@@ -335,17 +348,10 @@ pub(crate) fn link_executable_with_hew_lib(
 
     let mut cmd = std::process::Command::new(&compiler.program);
 
-    // lld is ~20x faster than GNU ld for large static libs.
-    // macOS links with Apple's system linker: Homebrew's ld64.lld cannot read
-    // the TAPI stubs in current Xcode SDKs (`unknown architecture arm64e.x1`),
-    // and end users have the Command Line Tools linker, not Homebrew lld.
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    if has_tool("ld.lld") {
-        cmd.arg("-fuse-ld=lld");
-    }
-    #[cfg(target_os = "windows")]
-    if has_tool("lld-link") {
-        cmd.arg("-fuse-ld=lld-link");
+    if let Some(linker) = FAST_LINKER.filter(|linker| has_tool(linker)) {
+        // GCC and clang name ld.lld by its flavour alone.
+        let flavour = linker.strip_prefix("ld.").unwrap_or(linker);
+        cmd.arg(format!("-fuse-ld={flavour}"));
     }
 
     // GCC `cc` rejects `-target`, but for host-native links its default
@@ -2436,24 +2442,39 @@ fn has_tool(name: &str) -> bool {
 
 /// Probe a tool and return its version banner. A tool that answered is not
 /// asked again, while one that is missing may be installed before the next
-/// build of this process.
+/// build of this process. A caller waits for a probe of the same tool that is
+/// already running.
 fn driver_version(name: &str) -> Option<String> {
-    static ANSWERED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-    let answered = || ANSWERED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(version) = answered().get(name) {
-        return Some(version.clone());
+    type Answer = Arc<Mutex<Option<String>>>;
+    static ANSWERS: Mutex<BTreeMap<String, Answer>> = Mutex::new(BTreeMap::new());
+    let answer = Arc::clone(
+        ANSWERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(name.to_owned())
+            .or_default(),
+    );
+    let mut answer = answer.lock().unwrap_or_else(PoisonError::into_inner);
+    if answer.is_none() {
+        *answer = std::process::Command::new(name)
+            .arg("--version")
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    let output = std::process::Command::new(name)
-        .arg("--version")
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    answer.clone()
+}
+
+/// Start probing the tools that a native link asks for, so that their answers
+/// are ready when code generation ends. The link itself reports a missing one.
+pub(crate) fn probe_native_tools() {
+    let driver = std::env::var("HEW_CC").unwrap_or_else(|_| "clang".to_owned());
+    for tool in std::iter::once(driver).chain(FAST_LINKER.map(str::to_owned)) {
+        // Without a thread to spare, the link asks for itself.
+        let _ = std::thread::Builder::new().spawn(move || driver_version(&tool));
     }
-    let version = String::from_utf8_lossy(&output.stdout).into_owned();
-    answered().insert(name.to_owned(), version.clone());
-    Some(version)
 }
 
 #[cfg(test)]

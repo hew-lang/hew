@@ -4,7 +4,8 @@
 //! by searching the filesystem and parsing `.hew` files at user compile time.
 
 use hew_parser::ast::Ident;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -856,7 +857,7 @@ impl ModuleRegistry {
         Self {
             input_provider: None,
             cache: ModuleParseCache::default(),
-            source_owners: HashMap::new(),
+            source_owners: HashMap::default(),
             configured: ProgramModuleState::default(),
             active: ProgramModuleState::default(),
             search_paths,
@@ -886,7 +887,7 @@ impl ModuleRegistry {
             cache,
             configured,
             active,
-            source_owners: HashMap::new(),
+            source_owners: HashMap::default(),
             search_paths,
         }
     }

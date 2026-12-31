@@ -3,8 +3,8 @@
 //! A program can extend a bucket (e.g. methods of an existing nominal) without
 //! copying other keys or publishing its additions to the next program.
 
+use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Borrow;
-use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ impl<K: Eq + Hash, V> Default for LayeredMap<K, V> {
     fn default() -> Self {
         Self {
             base: None,
-            local: HashMap::new(),
+            local: HashMap::default(),
         }
     }
 }
@@ -279,7 +279,7 @@ impl<T> Default for Rows<T> {
         Self {
             base: None,
             local: Vec::new(),
-            adopted: HashMap::new(),
+            adopted: HashMap::default(),
         }
     }
 }

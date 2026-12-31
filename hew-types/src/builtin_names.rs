@@ -6,7 +6,7 @@
 
 use crate::check::{FnSig, TypeDef, TypeDefKind};
 use crate::{BuiltinType, Ty};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,8 +441,8 @@ pub fn builtin_type_def(kind: BuiltinNamedType) -> &'static TypeDef {
                         name: info.canonical_name.to_string(),
                         type_params: vec![type_parameter(info.kind)],
                         bounds: crate::check::ParamBounds::default(),
-                        fields: HashMap::new(),
-                        variants: HashMap::new(),
+                        fields: HashMap::default(),
+                        variants: HashMap::default(),
                         implicit_variant_fields: HashMap::default(),
                         methods: builtin_method_sigs(info.kind).clone(),
                         doc_comment: None,

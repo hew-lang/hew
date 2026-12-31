@@ -8,7 +8,7 @@
     )
 )]
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use hew_parser::ast::{
     sym, Block, Expr, Ident, MachineDecl, MachineTrigger, Span, Spanned, TypeExpr,
@@ -101,8 +101,8 @@ impl Hierarchy {
     pub(super) fn check(machine: &MachineDecl) -> Result<Self, TypeError> {
         let mut result = Self {
             nodes: Vec::new(),
-            names: HashMap::new(),
-            regions: HashMap::new(),
+            names: HashMap::default(),
+            regions: HashMap::default(),
             rules: Vec::new(),
         };
         for (index, state) in machine.states.iter().enumerate() {
@@ -682,7 +682,7 @@ impl Hierarchy {
         node: NodeId,
     ) -> Result<Vec<(Ident, Spanned<TypeExpr>)>, TypeError> {
         let mut fields = Vec::new();
-        let mut owners = HashMap::new();
+        let mut owners = HashMap::default();
         for owner in self.ancestors(node).into_iter().rev() {
             let declared = &self.nodes[owner.0].fields;
             for (field, ty) in declared {

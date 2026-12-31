@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rustc-hash = { workspace = true }
 wasm-encoder = { version = "0.262", default-features = false }
 wasmparser = { version = "0.262", default-features = false, features = ["std"] }
 hew-cabi = { path = "../hew-cabi" }

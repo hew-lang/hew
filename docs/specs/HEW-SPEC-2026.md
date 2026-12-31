@@ -8201,7 +8201,9 @@ fn main() {
   the role is permanently gone; a role with nothing pending resumes at once. A
   sibling's crash whose restart takes the role with it counts as the role's
   own: any sibling's under `one_for_all`, an earlier one's under
-  `rest_for_one`. A crash the caller has already observed — its own completion
+  `rest_for_one`. A nested supervisor's role waits for every crash and restart
+  below it to settle, because each can still replace that supervisor (§5.5).
+  A crash the caller has already observed — its own completion
   call returned `Err` — is pending by then, so
   `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and
   `let _ = sup.sibling.fail(); restarted(sup.child);` waits for the group. A crash from a one-way mailbox submission that has not been
@@ -8428,6 +8430,12 @@ example `hew: failure: IndexOutOfBounds (205)`. The code in that line is the
 runtime's internal fault tag and names the failure for a reader; it is never
 the process exit status.
 
+**An exit that crashes decide says so.** When `final` is 1 only because
+faults of actors went unrecovered, a native run writes a last line to stderr,
+`hew: exiting 1: 2 unrecovered actor crashes`, with their number. It counts
+each fault this section calls unrecovered once, however it came to be: no
+supervisor, a spent budget, a restart that was cut, or a stop hook.
+
 **A failure names the actor it ends.** When a fault ends an incarnation as
 `Crashed` (§5.10.1), the failure line is followed by a line that names that
 incarnation and, for a supervised actor, a line that gives its role:
@@ -8462,6 +8470,11 @@ whose incarnation the fault ends:
 - A fault in an `#[on(stop)]` hook, or in a `#[resource]` close of the state
   an ending actor releases, names the ending actor without a handler, and its
   role. The actor that asked for the stop is not charged.
+- A fault in the `init` of a replacement (§5.5) ends no actor and no turn: the
+  supervisor starts the replacement by itself. The failure line is followed by
+  the line that gives the role the replacement was made for, and by no line
+  that names an actor. When the replacement is of a nested supervisor and the
+  fault is in one of its children, the role is that child's.
 - A fault that ends no actor, such as one in `main` or in a `spawn` that
   `main` evaluates, is followed by neither line.
 

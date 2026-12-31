@@ -366,7 +366,7 @@ fn emit_debug_ir(path: &std::path::Path) -> String {
 /// line prevents `declare` prototypes, glue functions (`hew.val.clone.*`), or
 /// calls on sibling lines from satisfying a check.
 fn llvm_defined_calls_with_lines(ir: &str) -> Vec<(Option<usize>, &str)> {
-    let mut dbg_lines = std::collections::HashMap::<u32, usize>::new();
+    let mut dbg_lines = rustc_hash::FxHashMap::<u32, usize>::default();
     for line in ir.lines() {
         let trimmed = line.trim();
         let Some(rest) = trimmed.strip_prefix('!') else {

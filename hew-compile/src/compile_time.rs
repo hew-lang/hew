@@ -145,7 +145,7 @@ impl InputProvider for Inputs {
     }
 
     fn inputs(&self) -> Vec<hew_types::compile_time::CompilationInput> {
-        let mut manifests = std::collections::HashMap::new();
+        let mut manifests = rustc_hash::FxHashMap::default();
         self.documents
             .inputs()
             .into_iter()

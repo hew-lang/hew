@@ -202,6 +202,41 @@ fn main() {
 }
 "#;
 
+/// The program cuts the restart that answers a crash: the replacement never
+/// leaves `init`, and `terminate` does not wait for it.
+const TERMINATED_RESTART: &str = r#"actor Gate {
+    var starts: i64 = 0;
+    receive fn next() -> i64 {
+        starts += 1;
+        starts
+    }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        if gate.next().expect("gate") > 1 {
+            loop { sleep(1s); }
+        }
+    }
+    receive fn fail() {
+        panic("worker failed");
+    }
+}
+
+supervisor App(gate: Gate) {
+    child worker: Worker { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    terminate(app);
+    stopped(app);
+    println("MAIN_DONE");
+}
+"#;
+
 /// A failed child crash hook drains its own cleanup and falls back to the
 /// child's ordinary restart policy. The replacement and independent probe
 /// remain usable; the recovered failure does not fail the process.
@@ -880,7 +915,24 @@ fn root_supervisor_exhausting_its_budget_fails_the_process() {
         "supervisor_exhausts_its_budget",
         1,
         &["MAIN_DONE"],
-        &["persistent child failure"],
+        &[
+            "persistent child failure",
+            "hew: exiting 1: 1 unrecovered actor crash\n",
+        ],
+    );
+}
+
+/// A run that a cut restart fails says so, as it does for every other crash
+/// nobody recovered.
+#[test]
+fn a_terminated_restart_is_named_as_the_reason_for_the_exit_status() {
+    require_codegen();
+    assert_fixture_under_every_worker_pool(
+        TERMINATED_RESTART,
+        "terminated_restart",
+        1,
+        &["MAIN_DONE"],
+        &["hew: exiting 1: 1 unrecovered actor crash\n"],
     );
 }
 

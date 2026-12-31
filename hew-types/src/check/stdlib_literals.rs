@@ -1188,11 +1188,11 @@ fn cron_endpoint(text: &str, field: usize, lower: i64, upper: i64) -> Result<i64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
+    use rustc_hash::FxHashSet as HashSet;
 
     #[test]
     fn reserved_metric_names_match_runtime_observe_builtins() {
-        let mut unique = HashSet::new();
+        let mut unique = HashSet::default();
         for &name in RESERVED_RENDERED_METRIC_NAMES {
             assert!(
                 unique.insert(name),

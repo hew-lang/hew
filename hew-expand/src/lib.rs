@@ -66,7 +66,7 @@ pub fn expand_program(
     {
         return Ok(());
     }
-    expand_program_with_shared_modules(program, sources, |_| false)
+    expand_program_with_shared_modules(program, sources, |_| false, |_| None)
 }
 
 /// Expand a graph already known to need expansion. A host may retain sources
@@ -79,10 +79,11 @@ pub fn expand_program(
 /// # Panics
 /// Panics if the module graph does not contain its root module.
 #[allow(clippy::result_large_err, reason = "matches expand_program")]
-pub fn expand_program_with_shared_modules(
+pub fn expand_program_with_shared_modules<'a>(
     program: &mut Program,
     sources: BTreeMap<PathBuf, String>,
     shared_source: impl Fn(&Path) -> bool,
+    example: impl Fn(&Path) -> Option<&'a hew_parser::Example>,
 ) -> Result<(), (PathBuf, ParseError)> {
     let Some(graph) = program.module_graph.as_mut() else {
         return Ok(());
@@ -141,7 +142,7 @@ pub fn expand_program_with_shared_modules(
                 items.push(item.clone());
                 continue;
             };
-            let expanded = expand_item(item, source, &registry, &mut cache, &shared)?;
+            let expanded = expand_item(item, source, &registry, &mut cache, &shared, &example)?;
             item_sources.extend(std::iter::repeat_n(source.clone(), expanded.len()));
             items.extend(expanded);
         }
@@ -170,12 +171,13 @@ type ExpandedItems = BTreeMap<(PathBuf, usize, usize), Vec<Spanned<Item>>>;
     clippy::result_large_err,
     reason = "cold diagnostics use the same parser error as expand_program"
 )]
-fn expand_item(
+fn expand_item<'a>(
     item: &Spanned<Item>,
     source: &Path,
     registry: &Rc<RefCell<registry::Registry>>,
     cache: &mut ExpandedItems,
     shared: &HashSet<*const Vec<Spanned<Item>>>,
+    example: &impl Fn(&Path) -> Option<&'a hew_parser::Example>,
 ) -> Result<Vec<Spanned<Item>>, (PathBuf, ParseError)> {
     // Synthetic items share `0..0` spans and must not alias in the expansion cache.
     let cache_key =
@@ -201,7 +203,7 @@ fn expand_item(
                         .get(index)
                         .or_else(|| import.resolved_source_paths.first())
                         .map_or(source, PathBuf::as_path);
-                    let expanded = expand_item(imported, path, registry, cache, shared)?;
+                    let expanded = expand_item(imported, path, registry, cache, shared, example)?;
                     sources.extend(std::iter::repeat_n(path.to_path_buf(), expanded.len()));
                     items.extend(expanded);
                 }
@@ -210,7 +212,7 @@ fn expand_item(
             }
             vec![(Item::Import(import), item.1.clone())]
         }
-        _ => expand_source_item(item, source, registry)?,
+        _ => expand_source_item(item, source, registry, example(source))?,
     };
     if let Some(key) = cache_key {
         cache.insert(key, expanded.clone());
@@ -226,22 +228,30 @@ fn expand_source_item(
     item: &Spanned<Item>,
     source: &Path,
     registry: &Rc<RefCell<registry::Registry>>,
+    example: Option<&hew_parser::Example>,
 ) -> Result<Vec<Spanned<Item>>, (PathBuf, ParseError)> {
-    let has_macro_call = detect::item_contains_macro_syntax(&item.0);
-    let text = registry
-        .borrow()
-        .map
-        .sources
-        .get(source)
-        .and_then(|text| text.get(item.1.clone()))
-        .filter(|text| has_macro_call || detect::source_contains_non_builtin_attribute(text))
-        .map(str::to_owned);
-    let Some(text) = text else {
-        return Ok(vec![item.clone()]);
+    let text;
+    let parser = if let Some(parser) = example.and_then(|example| example.item_parser(&item.1)) {
+        parser
+    } else {
+        let has_macro_call = detect::item_contains_macro_syntax(&item.0);
+        let Some(original) = registry
+            .borrow()
+            .map
+            .sources
+            .get(source)
+            .and_then(|text| text.get(item.1.clone()))
+            .filter(|text| has_macro_call || detect::source_contains_non_builtin_attribute(text))
+            .map(str::to_owned)
+        else {
+            return Ok(vec![item.clone()]);
+        };
+        text = original;
+        Parser::with_contexts(&text, item.1.start, Arc::new(TokenContexts::default()))
     };
     let before = registry.borrow().map.expansions.len();
     let expander: SharedExpander = registry.clone();
-    let result = Parser::with_contexts(&text, item.1.start, Arc::new(TokenContexts::default()))
+    let result = parser
         .with_expander(expander, source.to_path_buf())
         .finish_expanded();
     if let Some(error) = result

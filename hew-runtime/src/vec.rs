@@ -4618,8 +4618,6 @@ mod vec_owned_tests {
             hew_vec_push_owned(&raw mut custom, (&raw const s).cast());
             crate::string::hew_string_drop_managed(s);
             hew_vec_free(custom);
-            // The push cloned the string, so this owner remains.
-            crate::string::hew_string_drop_managed(s);
         }
         assert_eq!(CUSTOM_DROPS.load(Ordering::SeqCst), 1);
     }

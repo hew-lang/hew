@@ -66,8 +66,18 @@ Linux, 4 cores, `release-lib` build, the 45 programs of `examples/playground`:
 | Start the compiler | 0.2 s |
 | Memory of its process | 70 MB |
 
-## Tests
+## Working on it
 
 ```sh
 make compiler-package-test
 ```
+
+This writes the package to `target/compiler-package/hew/compiler` as a release
+publishes it, and runs its tests there. In a published package, the crate takes
+the compiler from a Git tag:
+
+```sh
+make compiler-package COMPILER_PACKAGE_REV=v0.16.0
+```
+
+Each version of the package is for the Hew release with the same number.

@@ -1071,9 +1071,20 @@ browser-compiler-test: browser-compiler browser-compiler-host-test ## Test: comp
 browser-compiler-host-test: wasm-runtime-debug hew-native
 	HEW_TEST_CLI="$(abspath $(DEBUG_HEW))" HEW_TEST_RUNTIME="$(abspath $(WASM_DEBUG_DIR))/hew_runtime.wasm" timeout -k 10 400 cargo test -p hew-wasm-ir -p hew-browser-compiler -- --include-ignored
 
-.PHONY: compiler-package-test
-compiler-package-test: hew wasm-runtime-release ## Test: compile Hew from inside a Hew program
-	cd packages && HEW_WASM_RUNTIME="$(abspath $(WASM_RELEASE_DIR))/hew_runtime.wasm" timeout -k 10 1200 "$(abspath $(RELEASE_LIB_DIR))/hew" test hew/compiler/tests
+# The package as `hew pkg publish` takes it. COMPILER_PACKAGE_REV names the Git
+# tag or commit its crate gets the compiler from; without it, this checkout.
+COMPILER_PACKAGE_DIR ?= $(CARGO_TARGET_ROOT)/compiler-package
+COMPILER_PACKAGE_REV ?=
+COMPILER_PACKAGE_HEW ?= $(RELEASE_LIB_DIR)/hew
+COMPILER_PACKAGE_RUNTIME ?= $(WASM_RELEASE_DIR)/hew_runtime.wasm
+
+.PHONY: compiler-package compiler-package-test
+compiler-package: $(XTASK_PREREQ) wasm-runtime-release ## Release: write the hew.compiler package for publishing
+	@rm -rf "$(COMPILER_PACKAGE_DIR)/hew/compiler"
+	"$(XTASK)" compiler-package --output "$(abspath $(COMPILER_PACKAGE_DIR))/hew/compiler" --runtime "$(COMPILER_PACKAGE_RUNTIME)" $(if $(COMPILER_PACKAGE_REV),--rev "$(COMPILER_PACKAGE_REV)")
+
+compiler-package-test: hew compiler-package ## Test: compile Hew from inside a Hew program
+	cd "$(COMPILER_PACKAGE_DIR)" && timeout -k 10 1200 "$(abspath $(COMPILER_PACKAGE_HEW))" test hew/compiler/tests
 
 browser-compiler-cases: browser-compiler wasm-runtime-debug ## Test: compile the WASI acceptance corpus in Chromium
 	$(PYTHON) hew-browser-compiler/test/cases.py $(BROWSER_COMPILER_CASES_ARGS) > "$(CARGO_TARGET_ROOT)/browser-compiler-cases.json"

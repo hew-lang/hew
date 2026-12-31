@@ -193,9 +193,9 @@ pub unsafe extern "C" fn hew_compiler_web_file(name: *const HewString) -> Bytes 
     // SAFETY: the caller passes a live Hew string.
     let file: &[u8] = match unsafe { string_as_str(name) } {
         "hew_runtime.wasm" => RUNTIME,
-        "index.js" => include_bytes!("../../../../hew-wasm-host/src/index.js"),
-        "wasi.js" => include_bytes!("../../../../hew-wasm-host/src/wasi.js"),
-        "worker.js" => include_bytes!("../../../../hew-wasm-host/src/worker.js"),
+        "index.js" => include_bytes!(concat!(env!("OUT_DIR"), "/index.js")),
+        "wasi.js" => include_bytes!(concat!(env!("OUT_DIR"), "/wasi.js")),
+        "worker.js" => include_bytes!(concat!(env!("OUT_DIR"), "/worker.js")),
         _ => &[],
     };
     let length = u32::try_from(file.len()).expect("embedded files are small");

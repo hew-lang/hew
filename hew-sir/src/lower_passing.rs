@@ -388,7 +388,8 @@ fn failure_only_blocks(
     let mut grew = true;
     while grew {
         grew = false;
-        for block in &function.blocks {
+        // Later blocks mostly follow earlier ones, so a chain settles in one pass.
+        for block in function.blocks.iter().rev() {
             if failure_only.contains(&block.id) {
                 continue;
             }

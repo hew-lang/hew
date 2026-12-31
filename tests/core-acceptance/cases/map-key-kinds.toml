@@ -1,0 +1,12 @@
+[[case]]
+id = "map-key-kinds"
+intent = "Every built-in key kind hashes and compares by its whole value in lookups, inserts, removals, sets and equality between shallow and deeply nested maps."
+source = "cases/map-key-kinds.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+workers = [2]
+
+[case.expected]
+stdout = "i8: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\nu8: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\ni16: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\nu16: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\ni32: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\nu32: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\ni64: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\nu64: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\nduration: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\nbool: 1 wrong=0 same=true half=0 changed=false again=true missing=false/false deep=true\nchar: 32 wrong=0 same=true half=32 changed=false again=true missing=false/false deep=true\nstring: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\nbytes: 30 wrong=0 same=true half=30 changed=false again=true missing=false/false deep=true\noffsets: 1 2\n"
+exit = 0

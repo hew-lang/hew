@@ -52,13 +52,14 @@ pub type HewLayoutHashSet = HewLayoutHashMap;
 /// must be completed or cancelled and drained before those loans end.
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashset_probe_begin(
+    probe: *mut crate::hashmap::HewLayoutMapProbe,
     set: *mut HewLayoutHashSet,
     elem: *const c_void,
     inserting: i32,
-) -> *mut crate::hashmap::HewLayoutMapProbe {
+) -> bool {
     require_set_elem(set.cast_const(), elem, "hew_hashset_probe_begin");
-    // SAFETY: the caller lends a live set and matching element through the probe.
-    unsafe { crate::hashmap::hew_hashmap_probe_begin(set, elem, inserting) }
+    // SAFETY: the caller lends a writable probe slot, live set, and matching element.
+    unsafe { crate::hashmap::hew_hashmap_probe_begin(probe, set, elem, inserting) }
 }
 
 /// A set cursor retains the same backing as a map cursor.

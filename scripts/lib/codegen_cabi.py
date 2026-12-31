@@ -48,6 +48,7 @@ RECORDS = {
         "HewManagedValueDescriptor",
     ),
     "map_header": ("hew-runtime/src/hashmap.rs", "HewLayoutHashMap"),
+    "map_probe": ("hew-cabi/src/map.rs", "HewLayoutMapProbe"),
     "string_header": ("hew-cabi/src/string.rs", "HewStringHeader"),
     "map_key_layout": ("hew-cabi/src/map.rs", "HewMapKeyLayout"),
     "native_child_spec": (

@@ -53,7 +53,8 @@ cannot open any. `Limits` bounds its time and memory and the length of the
 source and the result. When a compile goes over them, that process ends, and
 the next compile starts a new one in about 0.2 seconds.
 
-- The memory limit holds on Linux. macOS and FreeBSD do not enforce it.
+- On macOS and FreeBSD the process checks its own memory every 10 ms, so a
+  compile can go over the limit for a moment.
 - Windows is not supported yet.
 - The process runs as the user of your program. It is not a container.
 - What a compiled program may do is up to the host that runs it. In a page it
@@ -70,7 +71,8 @@ let hew = spawn compiler.Compiler { installed: .Some("/usr/local/bin/hew") };
 
 Everything else stays the same. A compile takes about five times as long, and
 the result runs with the same runtime. Use it only for source you trust: that
-`hew` can open files, and its memory limit counts for each process it starts.
+`hew` can open files. On Linux the memory limit counts for each process it
+starts, and elsewhere it does not cover them.
 
 ## Sizes and times
 

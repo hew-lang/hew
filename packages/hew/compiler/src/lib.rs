@@ -29,6 +29,10 @@ const WORKER: &str = "HEW_COMPILER_WORKER";
 /// `hew`. Its value is the path of that program.
 const INSTALLED: &str = "HEW_COMPILER_INSTALLED";
 
+/// The exit status after going over the memory limit. `compiler.hew` names it.
+#[cfg(all(unix, not(target_os = "linux")))]
+const OUT_OF_MEMORY: i32 = 12;
+
 /// Nested source uses stack in proportion to its depth.
 const STACK: usize = 64 << 20;
 
@@ -70,8 +74,10 @@ fn work(memory_mb: u64) -> ! {
     // The compiler works on its thread, so this one always sees the end of the
     // input, also when a compile never finishes.
     let (requests, received) = mpsc::channel::<Request>();
-    // Other systems do not count mapped memory here.
+    #[cfg(target_os = "linux")]
     limit(libc::RLIMIT_DATA, (memory_mb << 20) + STACK as u64);
+    #[cfg(not(target_os = "linux"))]
+    std::thread::spawn(move || watch_memory(memory_mb));
     let hew = std::env::var_os(INSTALLED);
     let installed = hew.is_some();
     let started = std::thread::Builder::new()
@@ -93,6 +99,27 @@ fn work(memory_mb: u64) -> ! {
         installed::end();
     }
     std::process::exit(0)
+}
+
+/// End this process when it has used more memory than it may. Other systems do
+/// not count mapped memory in `RLIMIT_DATA`, and macOS refuses to set it.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn watch_memory(memory_mb: u64) {
+    // macOS counts in bytes, FreeBSD in KiB.
+    let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+    loop {
+        // SAFETY: zeroes are a valid rusage, and the call only writes to it.
+        let peak = unsafe {
+            let mut usage: libc::rusage = std::mem::zeroed();
+            libc::getrusage(libc::RUSAGE_SELF, &raw mut usage);
+            u64::try_from(usage.ru_maxrss).unwrap_or(0) * unit
+        };
+        if peak > memory_mb << 20 {
+            // SAFETY: this ends the process without running anything else.
+            unsafe { libc::_exit(OUT_OF_MEMORY) };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]

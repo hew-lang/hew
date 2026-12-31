@@ -717,8 +717,10 @@ jobs:
           HEW_FULL_INVENTORY="${{ runner.temp }}/compiled-hew-full.txt"
           HEW_SHARD_COUNT="${{ needs.compiled-hew-shards.outputs.count }}"
 
+      # A newer push cancels the shards but not this job, and a missing report
+      # would read as failed tests.
       - name: Finalize compiled Hew JUnit reports
-        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' && needs.compiled-hew-shards.result != 'cancelled' }}
         env:
           HEW_XTASK_BIN: ${{ runner.temp }}/compiled-hew-artifact/compiled-hew/debug/xtask
         run: >-
@@ -729,7 +731,7 @@ jobs:
           --prerequisites-succeeded "${{ steps.hew-ratchet.outcome == 'success' && steps.o2-differential.outcome == 'success' }}"
 
       - name: Upload compiled Hew test reports
-        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' }}
+        if: ${{ !cancelled() && needs.plan.outputs.suites == 'true' && needs.compiled-hew-shards.result != 'cancelled' }}
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: "${{ runner.temp }}/compiled-hew-published/*.xml"

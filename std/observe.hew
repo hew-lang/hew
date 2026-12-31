@@ -37,8 +37,8 @@ pub enum ObserveError {
 impl Display for ObserveError {
     fn fmt(self) -> string {
         match self {
-            ObserveError.ActorTurn => "observe.barrier cannot wait from an actor turn",
-            ObserveError.TimedOut => "observe.barrier timed out",
+            ObserveError.ActorTurn => "ActorTurn: observe.barrier cannot wait from an actor turn",
+            ObserveError.TimedOut => "TimedOut: the barrier did not finish in time",
         }
     }
 }

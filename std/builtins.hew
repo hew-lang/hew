@@ -58,8 +58,8 @@ pub enum OffloadError {
 impl Display for OffloadError {
     fn fmt(self) -> string {
         match self {
-            OffloadError.TimedOut => "the operation timed out",
-            OffloadError.Failed => "the blocking pool could not complete the operation",
+            OffloadError.TimedOut => "TimedOut: the operation timed out",
+            OffloadError.Failed => "Failed: the blocking pool could not complete the operation",
         }
     }
 }
@@ -236,9 +236,9 @@ pub enum MailboxError {
 impl Display for MailboxError {
     fn fmt(self) -> string {
         match self {
-            MailboxError.InvalidLimit(detail) => detail,
-            MailboxError.Unbounded => "an unbounded mailbox has no limits",
-            MailboxError.NoContext => "no actor turn with open admission",
+            MailboxError.InvalidLimit(detail) => f"InvalidLimit: {detail}",
+            MailboxError.Unbounded => "Unbounded: an unbounded mailbox has no limits",
+            MailboxError.NoContext => "NoContext: no actor turn with open admission",
         }
     }
 }
@@ -613,9 +613,9 @@ pub enum StartError<A> {
 impl<A> Display for StartError<A> {
     fn fmt(self) -> string {
         match self {
-            StartError.Full(_) => "the children set is full",
-            StartError.Stopping(_) => "the supervisor is stopping",
-            StartError.Faulted(_) => "the member faulted during init",
+            StartError.Full(_) => "Full: the children set is full",
+            StartError.Stopping(_) => "Stopping: the supervisor is stopping",
+            StartError.Faulted(_) => "Faulted: the member faulted during init",
         }
     }
 }
@@ -861,8 +861,8 @@ pub enum MachineStepError {
 impl Display for MachineStepError {
     fn fmt(self) -> string {
         match self {
-            .InvalidLimit => "machine step limit must be positive",
-            .LimitExceeded => "machine stabilization limit exceeded",
+            .InvalidLimit => "InvalidLimit: the step limit must be positive",
+            .LimitExceeded => "LimitExceeded: the machine did not settle within its step limit",
         }
     }
 }
@@ -1488,8 +1488,8 @@ pub enum TimestampError {
 impl Display for TimestampError {
     fn fmt(self) -> string {
         match self {
-            TimestampError.InvalidNanoseconds => "timestamp nanoseconds must be less than one billion",
-            TimestampError.OutOfRange => "timestamp does not fit the requested Unix unit",
+            TimestampError.InvalidNanoseconds => "InvalidNanoseconds: nanoseconds must be less than one billion",
+            TimestampError.OutOfRange => "OutOfRange: the timestamp does not fit the requested Unix unit",
         }
     }
 }

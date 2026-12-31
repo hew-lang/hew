@@ -55,7 +55,7 @@ pub enum ParseError {
 impl Display for ParseError {
     fn fmt(self) -> string {
         match self {
-            ParseError.Invalid(message) => message,
+            ParseError.Invalid(message) => f"Invalid: {message}",
         }
     }
 }
@@ -73,7 +73,7 @@ pub enum EncodeError {
 impl Display for EncodeError {
     fn fmt(self) -> string {
         match self {
-            EncodeError.Invalid(message) => message,
+            EncodeError.Invalid(message) => f"Invalid: {message}",
         }
     }
 }
@@ -94,9 +94,9 @@ pub enum AccessError {
 impl Display for AccessError {
     fn fmt(self) -> string {
         match self {
-            AccessError.WrongKind(expected, actual) => f"value: expected {expected:?}, found {actual:?}",
-            AccessError.IntegerRange => "value: integer outside the requested range",
-            AccessError.InvalidIndex(index) => f"value: negative array index {index}",
+            AccessError.WrongKind(expected, actual) => f"WrongKind: expected {expected:?}, found {actual:?}",
+            AccessError.IntegerRange => "IntegerRange: the integer is outside the requested range",
+            AccessError.InvalidIndex(index) => f"InvalidIndex: {index}",
         }
     }
 }

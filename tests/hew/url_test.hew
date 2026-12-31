@@ -161,7 +161,7 @@ fn reference_decode(text: string, form: bool) -> string {
     while i < data.len() {
         if data[i] == 37 {
             if i + 2 >= data.len() || reference_nibble(data[i + 1]) < 0 || reference_nibble(data[i + 2]) < 0 {
-                return f"malformed percent escape at byte {i}";
+                return f"MalformedEscape: at byte {i}";
             }
             out.push((reference_nibble(data[i + 1]) * 16 + reference_nibble(data[i + 2])) as u8);
             i += 3;
@@ -172,7 +172,7 @@ fn reference_decode(text: string, form: bool) -> string {
     }
     match utf8.decode(out) {
         .Ok(decoded) => "ok:" + decoded,
-        .Err(error) => f"decoded URL component: {error}",
+        .Err(error) => f"InvalidUtf8: {error}",
     }
 }
 

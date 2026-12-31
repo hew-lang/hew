@@ -7,5 +7,5 @@ timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "200: users\n200: user 42\n400: path parameter `id`: invalid number literal: `nope`\n404: not found\n405: method not allowed\nAllow: GET\n"
+stdout = "200: users\n200: user 42\n400: Number: path parameter `id`: Invalid: `nope` is not a number\n404: not found\n405: method not allowed\nAllow: GET\n"
 exit = 0

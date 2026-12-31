@@ -21,7 +21,7 @@ fn invalid(text: string) {
     match (text).to_float() {
         .Ok(_) => panic("invalid float accepted"),
         .Err(error) => {
-            if f"{error}" != f"invalid number literal: `{text}`" { panic("wrong float error"); }
+            if f"{error}" != f"Invalid: `{text}` is not a number" { panic("wrong float error"); }
         }
     }
 }

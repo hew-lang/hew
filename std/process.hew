@@ -147,13 +147,13 @@ impl Command {
     /// conversion have separate memory costs.
     pub fn output(self, limits: CaptureLimits, options: SpawnOptions = inherited_options()) -> CommandOutput fails ProcessError {
         if limits.timeout <= 0ns {
-            return error ProcessError.InvalidArguments("process output: timeout must be positive");
+            return error ProcessError.InvalidArguments("timeout must be positive");
         }
         if limits.max_output_bytes < 0 {
-            return error ProcessError.InvalidArguments("process output: max_output_bytes must be nonnegative");
+            return error ProcessError.InvalidArguments("max_output_bytes must be nonnegative");
         }
         if let Stdio.Piped = self.stdin {
-            return error ProcessError.InvalidArguments("process output: piped stdin requires process.start");
+            return error ProcessError.InvalidArguments("piped stdin requires process.start");
         }
         var specification = self;
         specification.stdout = Stdio.Piped;
@@ -350,31 +350,31 @@ impl Display for ExitStatus {
     }
 }
 
-fn format_system_error(code: i64) -> string {
+fn format_os_error(label: string, code: i64) -> string {
     if code > 0 && code <= 2147483647 {
         let detail = unsafe {
             hew_errno_message(code as i32)
         };
         if !detail.is_empty() {
-            return f"System({code}): {detail}";
+            return f"{label}({code}): {detail}";
         }
     }
-    f"System({code}): the operating system refused the operation"
+    f"{label}({code}): the operating system refused the operation"
 }
 
 impl Display for ProcessError {
     fn fmt(self) -> string {
         match self {
-            ProcessError.InvalidArguments(message) => message,
-            ProcessError.NotFound(message) => message,
-            ProcessError.PermissionDenied(message) => message,
-            ProcessError.LaunchFailed(message) => message,
-            ProcessError.Io(error) => f"process output: {error}",
-            ProcessError.Fault(message) => f"process fault: {message}",
+            ProcessError.InvalidArguments(message) => f"InvalidArguments: {message}",
+            ProcessError.NotFound(message) => f"NotFound: {message}",
+            ProcessError.PermissionDenied(message) => f"PermissionDenied: {message}",
+            ProcessError.LaunchFailed(message) => f"LaunchFailed: {message}",
+            ProcessError.Io(error) => f"Io: {error}",
+            ProcessError.Fault(message) => f"Fault: {message}",
             ProcessError.NotPiped => "NotPiped: the stream was not piped or was already taken",
-            ProcessError.System(code) => format_system_error(code),
-            ProcessError.TimedOut(timeout) => f"process: timed out after {timeout.nanos()} ns",
-            ProcessError.OutputLimitExceeded(limit) => f"process output: exceeded the {limit} byte output limit",
+            ProcessError.System(code) => format_os_error("System", code),
+            ProcessError.TimedOut(timeout) => f"TimedOut: still running after {timeout}",
+            ProcessError.OutputLimitExceeded(limit) => f"OutputLimitExceeded: the output passes {limit} bytes",
         }
     }
 }
@@ -568,10 +568,10 @@ pub fn start(command: Command, options: SpawnOptions = inherited_options(), grou
     var values: Vec<string> = [];
     for binding in bindings {
         if binding.name.is_empty() || binding.name.contains("=") || binding.name.contains("\0") {
-            return .Err(ProcessError.InvalidArguments("process: invalid environment variable name"));
+            return .Err(ProcessError.InvalidArguments("invalid environment variable name"));
         }
         if binding.value.contains("\0") {
-            return .Err(ProcessError.InvalidArguments("process: environment value contains NUL"));
+            return .Err(ProcessError.InvalidArguments("environment value contains NUL"));
         }
         names.push(binding.name);
         values.push(binding.value);
@@ -579,7 +579,7 @@ pub fn start(command: Command, options: SpawnOptions = inherited_options(), grou
     let (has_cwd, cwd) = match options.cwd {
         .Some(directory) => {
             if directory.is_empty() || directory.contains("\0") {
-                return .Err(ProcessError.InvalidArguments("process: invalid working directory"));
+                return .Err(ProcessError.InvalidArguments("invalid working directory"));
             }
             (true, directory)
         }
@@ -591,7 +591,7 @@ pub fn start(command: Command, options: SpawnOptions = inherited_options(), grou
         if hew_process_is_valid(handle) {
             .Ok(Child { handle })
         } else {
-            let error = last_process_error(f"process: could not launch {command.program}");
+            let error = last_process_error(f"could not launch {command.program}");
             hew_process_drop(handle);
             .Err(error)
         }

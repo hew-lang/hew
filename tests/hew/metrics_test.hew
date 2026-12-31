@@ -149,12 +149,11 @@ fn test_self_metrics_present_in_scrape() {
 #[test]
 fn test_metrics_error_display_prints_the_rejection_reason() {
     let invalid = MetricsError.InvalidName("9bad");
-    assert(to_string(invalid).contains("invalid metric name"));
-    assert(to_string(invalid).contains("9bad"));
+    assert(to_string(invalid) == "InvalidName: `9bad`");
     let reserved = MetricsError.ReservedName("heap.live_bytes");
-    assert(to_string(reserved).contains("reserved runtime built-in"));
+    assert(to_string(reserved) == "ReservedName: `heap.live_bytes` belongs to a built-in metric");
     let collision = MetricsError.Collision("app.dup");
-    assert(to_string(collision).contains("existing user metric"));
+    assert(to_string(collision) == "Collision: `app.dup` is already registered");
     let cap = MetricsError.CapacityExceeded("app.over");
-    assert(to_string(cap).contains("capacity exceeded"));
+    assert(to_string(cap) == "CapacityExceeded: no room to register `app.over`");
 }

@@ -283,7 +283,7 @@ fn _test_render_rejects_a_duplicate_else_in_one_if() {
     let r = render("{{if .a}}A{{else}}B{{else}}C{{end}}", ctx);
     match r {
         .Ok(out) => panic(f"expected a duplicate else to be rejected, rendered `{out}`"),
-        .Err(e) => assert(f"{e}" == "template: duplicate `{{else}}` in one `{{if}}`"),
+        .Err(e) => assert(f"{e}" == "DuplicateElse: duplicate `{{else}}` in one `{{if}}`"),
     }
 }
 
@@ -334,8 +334,8 @@ fn _test_render_selects_the_else_branch_with_a_spaced_end_tag() {
 
 #[test]
 fn test_template_error_display_prints_the_carried_detail() {
-    let err = TemplateError.UnknownDirective("template: unknown directive `{{foo}}`");
-    assert(to_string(err) == "template: unknown directive `{{foo}}`");
+    let err = TemplateError.UnknownDirective("unknown directive `{{foo}}`");
+    assert(to_string(err) == "UnknownDirective: unknown directive `{{foo}}`");
 }
 
 #[test]

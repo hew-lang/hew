@@ -15,7 +15,7 @@ use std::ffi::{c_char, CStr};
 
 /// The deepest nesting `to_json` converts, shared with `value.parse` and the wire codec.
 const MAX_MSGPACK_DEPTH: usize = hew_codec::MAX_DEPTH;
-const MALFORMED_MSGPACK_ERROR: &str = "msgpack: malformed input during depth pre-scan";
+const MALFORMED_MSGPACK_ERROR: &str = "malformed input during depth pre-scan";
 
 /// Last-error classification tags returned by [`hew_msgpack_last_error_kind`].
 const MSGPACK_ERROR_OK: i32 = 0;
@@ -78,13 +78,13 @@ fn set_encode_error(err: &rmp_serde::encode::Error) {
         | rmp_serde::encode::Error::Syntax(_) => {
             set_msgpack_last_error(
                 MSGPACK_ERROR_UNSUPPORTED_VALUE,
-                format!("msgpack: unsupported value for MessagePack: {err}"),
+                format!("unsupported value for MessagePack: {err}"),
             );
         }
         rmp_serde::encode::Error::InvalidValueWrite(_) => {
             set_msgpack_last_error(
                 MSGPACK_ERROR_CODEC_FAILED,
-                format!("msgpack: failed to serialize to MessagePack: {err}"),
+                format!("failed to serialize to MessagePack: {err}"),
             );
         }
     }
@@ -99,7 +99,7 @@ fn set_decode_error(err: &rmp_serde::decode::Error) {
         | rmp_serde::decode::Error::DepthLimitExceeded => {
             set_msgpack_last_error(
                 MSGPACK_ERROR_INVALID_MSGPACK,
-                format!("msgpack: invalid MessagePack input: {err}"),
+                format!("invalid MessagePack input: {err}"),
             );
         }
         rmp_serde::decode::Error::TypeMismatch(_)
@@ -108,7 +108,7 @@ fn set_decode_error(err: &rmp_serde::decode::Error) {
         | rmp_serde::decode::Error::Uncategorized(_) => {
             set_msgpack_last_error(
                 MSGPACK_ERROR_UNSUPPORTED_VALUE,
-                format!("msgpack: unsupported value for JSON: {err}"),
+                format!("unsupported value for JSON: {err}"),
             );
         }
     }
@@ -147,7 +147,7 @@ fn alloc_msgpack_string(text: &str) -> *mut c_char {
 }
 
 fn depth_exceeded_error() -> String {
-    format!("msgpack: maximum nesting depth ({MAX_MSGPACK_DEPTH}) exceeded")
+    format!("maximum nesting depth ({MAX_MSGPACK_DEPTH}) exceeded")
 }
 
 fn malformed_msgpack_error() -> (i32, String) {
@@ -316,7 +316,7 @@ fn check_depth(slice: &[u8]) -> Result<(), (i32, String)> {
     if saw_non_finite_float {
         return Err((
             MSGPACK_ERROR_UNSUPPORTED_VALUE,
-            "msgpack: non-finite float cannot be represented in JSON".to_owned(),
+            "non-finite float cannot be represented in JSON".to_owned(),
         ));
     }
 
@@ -344,15 +344,12 @@ pub unsafe extern "C" fn hew_msgpack_from_json(
     out_len: *mut usize,
 ) -> *mut u8 {
     if json_str.is_null() || out_len.is_null() {
-        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "msgpack: null JSON input");
+        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "null JSON input");
         return std::ptr::null_mut();
     }
     // SAFETY: json_str is a valid NUL-terminated C string per caller contract.
     let Some(s) = (unsafe { cstr_to_str(json_str) }) else {
-        set_msgpack_last_error(
-            MSGPACK_ERROR_INVALID_JSON,
-            "msgpack: JSON input was not valid UTF-8",
-        );
+        set_msgpack_last_error(MSGPACK_ERROR_INVALID_JSON, "JSON input was not valid UTF-8");
         return std::ptr::null_mut();
     };
     let value = match serde_json::from_str::<serde_json::Value>(s) {
@@ -360,7 +357,7 @@ pub unsafe extern "C" fn hew_msgpack_from_json(
         Err(err) => {
             set_msgpack_last_error(
                 MSGPACK_ERROR_INVALID_JSON,
-                format!("msgpack: failed to parse JSON input: {err}"),
+                format!("failed to parse JSON input: {err}"),
             );
             return std::ptr::null_mut();
         }
@@ -376,7 +373,7 @@ pub unsafe extern "C" fn hew_msgpack_from_json(
     if ptr.is_null() {
         set_msgpack_last_error(
             MSGPACK_ERROR_CODEC_FAILED,
-            "msgpack: allocation failed while returning encoded bytes",
+            "allocation failed while returning encoded bytes",
         );
         // SAFETY: out_len is a valid pointer per caller contract.
         unsafe { *out_len = 0 };
@@ -402,7 +399,7 @@ pub unsafe extern "C" fn hew_msgpack_from_json(
 #[must_use]
 pub unsafe extern "C" fn hew_msgpack_to_json(data: *const u8, len: usize) -> *mut c_char {
     if data.is_null() || len == 0 {
-        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "msgpack: invalid input buffer");
+        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "invalid input buffer");
         return std::ptr::null_mut();
     }
     // SAFETY: data is valid for len bytes per caller contract.
@@ -423,7 +420,7 @@ pub unsafe extern "C" fn hew_msgpack_to_json(data: *const u8, len: usize) -> *mu
         Err(err) => {
             set_msgpack_last_error(
                 MSGPACK_ERROR_UNSUPPORTED_VALUE,
-                format!("msgpack: failed to serialize JSON output: {err}"),
+                format!("failed to serialize JSON output: {err}"),
             );
             return std::ptr::null_mut();
         }
@@ -432,7 +429,7 @@ pub unsafe extern "C" fn hew_msgpack_to_json(data: *const u8, len: usize) -> *mu
     if ptr.is_null() {
         set_msgpack_last_error(
             MSGPACK_ERROR_CODEC_FAILED,
-            "msgpack: allocation failed while returning JSON",
+            "allocation failed while returning JSON",
         );
         return std::ptr::null_mut();
     }
@@ -535,7 +532,7 @@ fn bytes_triple_from_slice(data: &[u8]) -> BytesTriple {
         set_msgpack_last_error(
             MSGPACK_ERROR_CODEC_FAILED,
             format!(
-                "msgpack: encoded output of {} bytes exceeds the maximum a bytes value can hold",
+                "encoded output of {} bytes exceeds the maximum a bytes value can hold",
                 data.len()
             ),
         );
@@ -565,7 +562,7 @@ pub unsafe extern "C" fn hew_msgpack_from_json_hew(json: *const HewString) -> By
         Err(err) => {
             set_msgpack_last_error(
                 MSGPACK_ERROR_INVALID_JSON,
-                format!("msgpack: failed to parse JSON input: {err}"),
+                format!("failed to parse JSON input: {err}"),
             );
             return BytesTriple {
                 ptr: std::ptr::null_mut(),
@@ -602,7 +599,7 @@ pub unsafe extern "C" fn hew_msgpack_to_json_hew(v: *const BytesTriple) -> *mut 
     // SAFETY: v is null-or-valid per caller contract.
     let bytes = unsafe { bytes_slice_from_triple(v) };
     if bytes.is_empty() {
-        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "msgpack: invalid input buffer");
+        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "invalid input buffer");
         return std::ptr::null_mut();
     }
     // SAFETY: bytes slice is valid for its length.
@@ -648,7 +645,7 @@ mod tests {
         assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_CODEC_FAILED);
         assert_eq!(
             get_msgpack_last_error(),
-            "msgpack: allocation failed while returning JSON"
+            "allocation failed while returning JSON"
         );
     }
 
@@ -950,7 +947,7 @@ mod tests {
             assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_CODEC_FAILED);
             assert_eq!(
                 read_and_free_managed(hew_msgpack_last_error()),
-                "msgpack: invalid input buffer"
+                "invalid input buffer"
             );
         }
 

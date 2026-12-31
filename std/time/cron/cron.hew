@@ -28,9 +28,9 @@ impl Error for CronError {}
 impl Display for CronError {
     fn fmt(self) -> string {
         match self {
-            .NoNextOccurrence(message) => message,
-            .InvalidInput(message) => message,
-            .CalendarRange(message) => message,
+            .NoNextOccurrence(message) => f"NoNextOccurrence: {message}",
+            .InvalidInput(message) => f"InvalidInput: {message}",
+            .CalendarRange(message) => f"CalendarRange: {message}",
         }
     }
 }

@@ -546,10 +546,115 @@ class HewBacktraceCommand(gdb.Command):
         gdb.execute(f"backtrace -full {arg}")
 
 
+class HewSteps:
+    """End a step that leaves Hew code on the next Hew line that runs.
+
+    Between any two Hew functions lie the compiler's adapters and the runtime. A
+    step out of a handler, into a closure or into a call to an actor would
+    otherwise end in one of them. `stepi` still goes there.
+    """
+
+    def __init__(self):
+        self.lines = {}
+        self.thread = None
+        self.stop = None
+        for command in ("step", "next", "finish"):
+            gdb.execute(
+                f"define hook-{command}\npython hew_steps.start()\nend\n"
+                f"define hookpost-{command}\npython hew_steps.finish()\nend"
+            )
+
+    def start(self):
+        """A step begins. Let it stop in an adapter, which has no lines."""
+        self.thread = None
+        if gdb.selected_thread() and is_hew_frame(gdb.newest_frame()):
+            self.thread = gdb.selected_thread()
+            gdb.execute("set step-mode on")
+
+    def finish(self):
+        """A step has ended. Go on to a Hew line if it left Hew code."""
+        started, self.thread = self.thread, None
+        if started is None:
+            return
+        gdb.execute("set step-mode off")
+        if (
+            isinstance(self.stop, (gdb.BreakpointEvent, gdb.SignalEvent))
+            or not started.is_valid()
+            or gdb.selected_thread() != started
+            or is_hew_frame(gdb.newest_frame())
+        ):
+            return
+        # A closure runs on the thread that calls it. Whatever follows a handler
+        # can run on another one.
+        called = "_callable_" in (gdb.newest_frame().name() or "")
+        lines = self.breakpoints()
+        for line in lines:
+            line.thread = started.global_num if called else None
+            line.enabled = True
+        try:
+            gdb.execute("continue")
+        finally:
+            for line in lines:
+                line.enabled = False
+        if isinstance(self.stop, gdb.BreakpointEvent) and all(
+            stop in lines for stop in self.stop.breakpoints
+        ):
+            gdb.execute("frame")
+
+    def stopped(self, event):
+        self.stop = event
+
+    def breakpoints(self):
+        """A disabled breakpoint on each line of the program's own files."""
+        program = gdb.current_progspace().filename
+        if program not in self.lines:
+            self.lines[program] = [
+                breakpoint_on(file, line) for file, line in hew_lines()
+            ]
+        return self.lines[program]
+
+
+def hew_lines():
+    """The (file, line) of each line with code in the program's own files.
+
+    The line where a function that waits is declared is left out, because its
+    second half is entered there.
+    """
+    listing = gdb.execute(
+        r"with width unlimited -- info sources -- \.hew$", to_string=True
+    )
+    lines, entered = set(), set()
+    for row in listing.splitlines():
+        for file in row.split(", "):
+            if not file.endswith(".hew") or "/std/" in file:
+                continue
+            for table in {
+                place.symtab for place in gdb.decode_line(f"{file}:1")[1] or ()
+            }:
+                for entry in table.linetable():
+                    lines.add((file, entry.line))
+                    block = gdb.block_for_pc(entry.pc)
+                    while block and not block.function:
+                        block = block.superblock
+                    name = block.function.name if block else ""
+                    if name.endswith(".resume") and not name.endswith(".spawn.resume"):
+                        entered.add((file, block.function.line))
+    return sorted(place for place in lines - entered if place[1])
+
+
+def breakpoint_on(file, line):
+    place = gdb.Breakpoint(source=file, line=line, internal=True)
+    place.silent = True
+    place.enabled = False
+    return place
+
+
 # A program built with `-g` names this file, so gdb may load it twice.
 if "hew" not in gdb.frame_filters:
     gdb.pretty_printers.append(hew_lookup_function)
     gdb.events.stop.connect(show_failing_line)
+    hew_steps = HewSteps()
+    gdb.events.stop.connect(hew_steps.stopped)
     HewFrameFilter()
     HewActorsCommand()
     HewActorCommand()

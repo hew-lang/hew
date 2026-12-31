@@ -1525,9 +1525,10 @@ impl Checker {
         }
     }
 
-    /// Validate that an `impl <Trait> for <Type>` provides EXACTLY the trait's
-    /// method set: every required (bodyless) trait method present, and no method
-    /// that is not declared on the trait. The trait is the declaration the
+    /// Refuse a method the trait does not declare, and return the required
+    /// (bodyless) methods the block leaves out: the type's own methods can still
+    /// supply those (`fill_omitted_methods`). `None` means the block needs no
+    /// further look. The trait is the declaration the
     /// written path resolves to in the impl's scope. Per-method signature
     /// equivalence is enforced separately by `check_impl_method_against_trait`.
     pub(in crate::check) fn check_impl_method_set_against_trait(
@@ -1536,7 +1537,7 @@ impl Checker {
         trait_bound: &TraitBound,
         impl_methods: &[FnDecl],
         impl_span: &Span,
-    ) {
+    ) -> Option<Vec<String>> {
         let type_name = self.impl_type_display(type_name);
         let trait_name = &trait_bound.path.to_string();
         let trait_id = self.resolve_trait_path(&trait_bound.path);
@@ -1548,7 +1549,7 @@ impl Checker {
             && trait_id.is_some_and(|id| crate::DefTable::as_predicate(id).is_some())
         {
             // The remaining compiler predicates carry no user method set.
-            return;
+            return None;
         }
         let method_set = trait_id.and_then(|id| self.trait_required_and_known_methods(id));
         let Some((required, known)) = method_set else {
@@ -1562,27 +1563,11 @@ impl Checker {
                 format!("cannot find trait `{trait_name}` in this scope"),
                 similar,
             );
-            return;
+            return None;
         };
 
         let trait_id = trait_id.expect("a trait with a method set resolved");
-        let mut provided: HashSet<String> =
-            impl_methods.iter().map(|m| m.name.to_string()).collect();
-        // Split trait surfaces are cumulative on one exact nominal identity.
-        // This is how a subtrait that redeclares inherited methods is satisfied
-        // by the already-registered supertrait impl for the same type.
-        if !ordering_predicate {
-            if let Some(key) = self
-                .current_impl_target()
-                .and_then(|target| Self::impl_self_key(&target))
-            {
-                for ((implemented_type, _), methods) in &self.trait_impl_method_names {
-                    if *implemented_type == key {
-                        provided.extend(methods.iter().map(ToString::to_string));
-                    }
-                }
-            }
-        }
+        let provided: HashSet<String> = impl_methods.iter().map(|m| m.name.to_string()).collect();
 
         // INHERITED method names: every method declared by a (transitively
         // reachable) SUPERTRAIT of this trait. A sub-trait may REDECLARE its
@@ -1619,72 +1604,32 @@ impl Checker {
             .collect();
         extra.sort_unstable();
         extra.dedup();
-        self.report_impl_method_differences(
-            &type_name,
-            trait_name,
-            impl_methods,
-            impl_span,
-            &missing,
-            &extra,
-        );
-    }
-
-    fn report_impl_method_differences(
-        &mut self,
-        type_name: &str,
-        trait_name: &str,
-        impl_methods: &[FnDecl],
-        impl_span: &Span,
-        missing: &[String],
-        extra: &[String],
-    ) {
         // A single renamed method accounts for both differences. Anchor
         // the diagnostic on the old name and show the required one.
-        if let ([required], [written]) = (missing, extra) {
+        if let ([required], [written]) = (missing.as_slice(), extra.as_slice()) {
             let method = impl_methods
                 .iter()
                 .find(|m| m.name.name.as_str() == written)
                 .expect("extra method comes from this impl");
             self.report_error_with_suggestions(
                 TypeErrorKind::TraitImplExtraMethods {
-                    trait_name: trait_name.to_owned(), type_name: type_name.to_owned(), methods: extra.to_vec()
+                    trait_name: trait_name.clone(),
+                    type_name: type_name.clone(),
+                    methods: extra.clone(),
                 },
                 &method.decl_span,
                 format!("trait `{trait_name}` has no method `{written}` and the impl for `{type_name}` is missing `{required}`"),
                 vec![required.clone()],
             );
-            return;
-        }
-        if !missing.is_empty() {
-            self.report_error_with_note(
-                TypeErrorKind::TraitImplMissingMethods {
-                    trait_name: trait_name.to_owned(),
-                    type_name: type_name.to_owned(),
-                    methods: missing.to_vec(),
-                },
-                impl_span,
-                format!(
-                    "impl `{trait_name}` for `{type_name}` is missing required method(s): {}",
-                    missing.join(", ")
-                ),
-                impl_span,
-                format!(
-                    "trait `{trait_name}` requires {}",
-                    if missing.len() == 1 {
-                        format!("method `{}`", missing[0])
-                    } else {
-                        format!("methods {}", missing.join(", "))
-                    }
-                ),
-            );
+            return None;
         }
 
         if !extra.is_empty() {
             self.report_error_with_note(
                 TypeErrorKind::TraitImplExtraMethods {
-                    trait_name: trait_name.to_owned(),
-                    type_name: type_name.to_owned(),
-                    methods: extra.to_vec(),
+                    trait_name: trait_name.clone(),
+                    type_name: type_name.clone(),
+                    methods: extra.clone(),
                 },
                 impl_span,
                 format!(
@@ -1694,11 +1639,49 @@ impl Checker {
                 impl_span,
                 format!("trait `{trait_name}` declares no such method(s)"),
             );
-            if let ([name], Some(error)) = (extra, self.errors.last_mut()) {
+            if let ([name], Some(error)) = (extra.as_slice(), self.errors.last_mut()) {
                 error.suggestions =
                     crate::error::find_similar(name, missing.iter().map(String::as_str));
             }
         }
+        if ordering_predicate && !missing.is_empty() {
+            // The compiler calls an ordering's methods itself, so they are
+            // written in the impl.
+            self.report_missing_impl_methods(trait_name, &type_name, missing, impl_span);
+            return None;
+        }
+        Some(missing)
+    }
+
+    pub(super) fn report_missing_impl_methods(
+        &mut self,
+        trait_name: &str,
+        type_name: &str,
+        missing: Vec<String>,
+        impl_span: &Span,
+    ) {
+        let message = format!(
+            "impl `{trait_name}` for `{type_name}` is missing required method(s): {}",
+            missing.join(", ")
+        );
+        let note = match missing.as_slice() {
+            [method] => format!("trait `{trait_name}` requires method `{method}`"),
+            methods => format!(
+                "trait `{trait_name}` requires methods {}",
+                methods.join(", ")
+            ),
+        };
+        self.report_error_with_note(
+            TypeErrorKind::TraitImplMissingMethods {
+                trait_name: trait_name.to_string(),
+                type_name: type_name.to_string(),
+                methods: missing,
+            },
+            impl_span,
+            message,
+            impl_span,
+            note,
+        );
     }
 
     /// Check a method of a predicate trait's impl against the one signature the

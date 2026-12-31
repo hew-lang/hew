@@ -930,9 +930,6 @@ pub fn lower_program(
     // any real ones when it produces the canonical HirTypeDecl/HirRecordDecl.
     ctx.diagnostics.clear();
 
-    // After the diagnostics reset above, so these survive.
-    check_vec_index_element_type_gates(&mut ctx, program);
-
     // Second pass: lower type declarations, which function bodies depend on
     // through their markers. They are cached for the source-order pass.
     let mut type_decl_cache: HashMap<*const hew_parser::ast::TypeDecl, HirTypeDecl> =

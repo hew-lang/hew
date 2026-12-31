@@ -977,6 +977,8 @@ fn teardown_workers(
     sched
         .worker_join_state
         .store(WORKERS_JOINED, Ordering::Release);
+    std::sync::atomic::fence(Ordering::SeqCst);
+    finish_queued_work(sched);
 
     WorkerTeardown {
         runtime: take_scheduler.then(runtime::take_default).flatten(),
@@ -1317,12 +1319,14 @@ pub(crate) use crate::activation::{activate_actor_for_test, release_scheduler_qu
 #[cfg(test)]
 use crate::mailbox::{self, hew_mailbox_has_messages, hew_msg_node_free, HewMailbox};
 
+#[cfg(test)]
+pub(crate) use crate::activation::release_scheduler_queue_ref;
 #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 pub(crate) use crate::activation::ACTIVATIONS_COMPLETED as TASKS_COMPLETED;
 #[cfg(any(test, all(feature = "profiler", not(target_arch = "wasm32"))))]
 pub(crate) use crate::activation::ACTIVE_ACTIVATIONS as ACTIVE_WORKERS;
 pub(crate) use crate::activation::{
-    activate_queued_actor, release_scheduler_queue_ref, SchedulerQueueEntry,
+    abandon_queued_turn, activate_queued_actor, SchedulerQueueEntry,
 };
 /// Submit an actor to the global queue and wake a worker.
 ///
@@ -1384,6 +1388,29 @@ pub(crate) fn enqueue_work(task: std::sync::Arc<dyn crate::wake::scheduled::Read
     sched.pending_tasks.fetch_add(1, Ordering::SeqCst);
     sched.task_queue.push(task);
     sched_try_wake();
+    // Pairs with the fence after the workers are joined: that thread sees this
+    // task, or this one sees that no worker is left to take it.
+    std::sync::atomic::fence(Ordering::SeqCst);
+    if sched.worker_join_state.load(Ordering::Relaxed) == WORKERS_JOINED {
+        finish_queued_work(&sched);
+    }
+}
+
+/// Poll what the workers left queued and the program's end still waits for.
+/// The rest is dropped with the scheduler. No worker is left.
+fn finish_queued_work(sched: &Scheduler) {
+    let mut dropped_later = Vec::new();
+    while let Some(task) = pop_task(sched) {
+        if task.outlives_workers() {
+            task.poll();
+        } else {
+            dropped_later.push(task);
+        }
+    }
+    for task in dropped_later {
+        sched.pending_tasks.fetch_add(1, Ordering::SeqCst);
+        sched.task_queue.push(task);
+    }
 }
 
 /// Maximum consecutive LIFO-slot activations before the oldest entry of the
@@ -1554,7 +1581,7 @@ pub(crate) fn release_late_global_queue_refs() {
     }
 }
 
-/// Release every scheduler reference still resident in the global injector.
+/// Give up every turn still queued in the global injector.
 ///
 /// Called only after worker joins. Batch-steal may move extra entries into the
 /// temporary local deque, so both the returned entry and the whole batch are
@@ -1564,10 +1591,10 @@ fn release_abandoned_global_queue_refs(sched: &Scheduler) {
     let (local, _stealer) = unsafe { WorkDeque::new() };
     while let Some(ptr) = sched.global_queue.steal_batch_and_pop(&local) {
         // SAFETY: removing the entry transfers its one queue reference here.
-        unsafe { release_scheduler_queue_ref(ptr.cast::<HewActor>()) };
+        unsafe { abandon_queued_turn(ptr.cast::<HewActor>()) };
         while let Some(extra) = local.pop() {
             // SAFETY: as above, for an entry moved into the temporary deque.
-            unsafe { release_scheduler_queue_ref(extra.cast::<HewActor>()) };
+            unsafe { abandon_queued_turn(extra.cast::<HewActor>()) };
         }
     }
 }
@@ -1706,11 +1733,11 @@ impl Drop for LocalQueueRefDrain<'_> {
         let lifo = self.slot.swap(std::ptr::null_mut(), Ordering::Acquire);
         if !lifo.is_null() {
             // SAFETY: taking from the LIFO slot transfers the entry's queue reference.
-            unsafe { release_scheduler_queue_ref(lifo) };
+            unsafe { abandon_queued_turn(lifo) };
         }
         while let Some(ptr) = self.local.pop() {
             // SAFETY: popping transfers the entry's queue reference.
-            unsafe { release_scheduler_queue_ref(ptr.cast::<HewActor>()) };
+            unsafe { abandon_queued_turn(ptr.cast::<HewActor>()) };
         }
     }
 }
@@ -2965,6 +2992,34 @@ pub(crate) struct NoWorkerSchedulerForTest {
     _sched_lock: SchedTestLock,
 }
 
+/// Let go of every reference the installed worker-less scheduler's queue still
+/// holds, before a test guard frees that scheduler. An actor that has ended is
+/// freed by whoever takes it off the queue.
+#[cfg(test)]
+pub(crate) fn release_queue_for_test() {
+    while let Some(actor) = take_global_queue_entry() {
+        // SAFETY: the entry came off the queue once, with its reference.
+        unsafe { release_scheduler_queue_ref(actor) };
+    }
+}
+
+/// Pop one actor pointer from the installed scheduler's global queue.
+#[cfg(test)]
+fn take_global_queue_entry() -> Option<*mut HewActor> {
+    let sched = get_scheduler()?;
+    // SAFETY: single-threaded test deque used only to receive the pop.
+    let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
+    let first = sched
+        .global_queue
+        .steal_batch_and_pop(&local)
+        .map(<*mut ()>::cast::<HewActor>);
+    // The batch may have moved further entries into `local`.
+    while let Some(extra) = local.pop() {
+        sched.global_queue.push(extra);
+    }
+    first
+}
+
 #[cfg(test)]
 impl NoWorkerSchedulerForTest {
     /// Install a runtime whose scheduler has a single global queue and no
@@ -2987,35 +3042,9 @@ impl NoWorkerSchedulerForTest {
         }
     }
 
-    /// Pop one actor pointer from the global queue, or `None` if empty.
-    ///
-    /// Takes `&self` so it can only be called while the guard (and thus the
-    /// installed scheduler) is alive; the queue itself is the process-global one.
-    #[allow(
-        clippy::unused_self,
-        reason = "receiver ties the call to the installed-scheduler guard lifetime"
-    )]
-    fn take_global_queue_entry(&self) -> Option<*mut HewActor> {
-        let sched = get_scheduler()?;
-        // SAFETY: single-threaded test deque used only to receive the pop.
-        let (local, _stealer) = unsafe { crate::deque::WorkDeque::new() };
-        let popped = sched.global_queue.steal_batch_and_pop(&local);
-        let first = popped.map(<*mut ()>::cast::<HewActor>);
-        // The batch-and-pop may have moved extra items into `local`; push them
-        // back so a follow-up pop still sees them. The test only enqueues one
-        // item, so this is defensive.
-        let mut extra = Vec::new();
-        while let Some(p) = local.pop() {
-            extra.push(p);
-        }
-        for p in extra {
-            sched.global_queue.push(p);
-        }
-        first
-    }
-
+    #[expect(clippy::unused_self, reason = "the guard retains this scheduler")]
     pub(crate) fn pop_global(&self) -> Option<*mut HewActor> {
-        let first = self.take_global_queue_entry();
+        let first = take_global_queue_entry();
         if let Some(actor) = first {
             // Test callers receive a raw pointer they already keep live; the
             // removed scheduler entry's ownership ends at this dequeue.
@@ -3031,12 +3060,13 @@ impl NoWorkerSchedulerForTest {
         reason = "receiver ties the call to the installed-scheduler guard lifetime"
     )]
     pub(crate) fn take_global_with_queue_ref(&self) -> Option<*mut HewActor> {
-        self.take_global_queue_entry()
+        take_global_queue_entry()
     }
 
     /// Pop an entry created by the explicit no-reference counterfactual.
+    #[expect(clippy::unused_self, reason = "the guard retains this scheduler")]
     pub(crate) fn pop_global_without_queue_ref(&self) -> Option<*mut HewActor> {
-        self.take_global_queue_entry()
+        take_global_queue_entry()
     }
 
     /// Poll one scheduler task, including admission work woken by a dequeue.
@@ -3050,8 +3080,9 @@ impl NoWorkerSchedulerForTest {
     }
 
     /// Pop one queue entry and drive the real dequeue-before-claim activation.
+    #[expect(clippy::unused_self, reason = "the guard retains this scheduler")]
     pub(crate) fn activate_one_global(&self) -> bool {
-        let Some(actor) = self.take_global_queue_entry() else {
+        let Some(actor) = take_global_queue_entry() else {
             return false;
         };
         activate_queued_actor(actor, None);
@@ -3062,6 +3093,7 @@ impl NoWorkerSchedulerForTest {
 #[cfg(test)]
 impl Drop for NoWorkerSchedulerForTest {
     fn drop(&mut self) {
+        release_queue_for_test();
         let ptr = runtime::swap_default(self.previous);
         if !ptr.is_null() {
             // SAFETY: `ptr` was allocated by `install` via Box::into_raw and has
@@ -3225,6 +3257,65 @@ mod tests {
         fn drop(&mut self) {
             WORKER_SHUTDOWN_GATE.access(|gate| *gate = None);
         }
+    }
+
+    /// Stop a supervisor on one thread while another cleans the runtime up,
+    /// with the teardown queued for workers that are leaving (`joined` false)
+    /// or gone (`joined` true). Cleanup waits for the teardown either way.
+    fn check_teardown_queued_as_the_workers_leave(joined: bool) {
+        use crate::supervisor::order_hooks::{self as order, Point};
+        let _rt = crate::runtime_test_guard();
+        let _hooks = order::Reset::install();
+        let _scheduler = RealSchedulerForTest::install_with_workers(1);
+        // SAFETY: it has no roles, and this test ends it.
+        let sup = unsafe { crate::supervisor::test_tree::spawn_tree(0, 1, &[]) };
+        // SAFETY: the supervisor is live.
+        let token = unsafe { crate::supervisor::hew_supervisor_direct_id(sup) };
+        let gate = (!joined).then(|| WorkerShutdownGateGuard::install(0));
+
+        order::hold(Point::TeardownQueueing, sup as usize);
+        let stop = std::thread::spawn(move || crate::supervisor::hew_supervisor_stop_native(token));
+        order::wait_held(Point::TeardownQueueing);
+        let cleanup = std::thread::spawn(|| hew_runtime_cleanup());
+        if let Some((_, entered, _)) = &gate {
+            entered.wait();
+        } else {
+            wait_until("every worker joined", || {
+                get_scheduler().is_some_and(|sched| {
+                    sched.worker_join_state.load(Ordering::Acquire) == WORKERS_JOINED
+                })
+            });
+        }
+        order::release(Point::TeardownQueueing);
+        stop.join().expect("the stop returns");
+        if let Some((_, _, release)) = &gate {
+            release.wait();
+        }
+
+        wait_until("the end of cleanup", || cleanup.is_finished());
+        cleanup.join().expect("cleanup finishes");
+        assert_eq!(
+            crate::lifetime::local_handles::current_supervisor_counts_for_test(),
+            (0, 0)
+        );
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "no {what} within 20 s");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_teardown_queued_while_the_workers_leave_ends() {
+        check_teardown_queued_as_the_workers_leave(false);
+    }
+
+    #[test]
+    fn a_teardown_queued_after_the_workers_left_ends() {
+        check_teardown_queued_as_the_workers_leave(true);
     }
 
     // `SCHED_TEST_MUTEX` is defined at module scope (see above) so the
@@ -5958,6 +6049,8 @@ mod tests {
             "a queued message after a completed resume re-enqueues the actor"
         );
 
+        // The queued turns refer to the actor.
+        release_queue_for_test();
         // Teardown: drain the queued message + free the mailbox safely.
         // SAFETY: single-threaded test; nothing else references the mailbox.
         unsafe {

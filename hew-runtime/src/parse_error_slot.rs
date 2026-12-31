@@ -102,7 +102,11 @@ pub(crate) struct ErrorSlotValue {
 /// `HewActor: Sync` sound under concurrent inspection or teardown.
 #[derive(Debug)]
 pub(crate) struct ActorParseErrors {
-    slots: InlineMutex<Option<HashMap<ErrorSlotKind, ErrorSlotValue>>>,
+    #[expect(
+        clippy::box_collection,
+        reason = "every actor carries this field and few ever record an error"
+    )]
+    slots: InlineMutex<Option<Box<HashMap<ErrorSlotKind, ErrorSlotValue>>>>,
 }
 
 impl ActorParseErrors {
@@ -116,7 +120,7 @@ impl ActorParseErrors {
     fn set(&self, kind: ErrorSlotKind, value: ErrorSlotValue) {
         self.slots
             .lock()
-            .get_or_insert_with(HashMap::new)
+            .get_or_insert_with(Box::default)
             .insert(kind, value);
     }
 

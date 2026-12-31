@@ -302,6 +302,35 @@ impl Checker {
             );
             return self.reject_source_impl(declaration, error);
         }
+        if id.trait_bound.is_none()
+            && origin == SourceImplOrigin::Source
+            && !target
+                .named_builtin()
+                .is_some_and(|builtin| builtin.owns_method_surface(self.current_module.as_deref()))
+            && self.declaration_package(declaration) != PackageOrigin::StandardLibrary
+            && (target.named_builtin().is_some() || matches!(target, crate::Ty::Duration))
+            && (id.methods.is_empty()
+                || id.methods.iter().any(|method| {
+                    !method
+                        .attributes
+                        .iter()
+                        .any(|attr| attr.name == "extern_symbol")
+                }))
+            && !matches!(&id.target_type.0, hew_parser::ast::TypeExpr::Named { path, .. }
+                if matches!(self.resolve_type_path(path), Some(super::super::scope::Resolution::Nominal(name))
+                    if self.defs.kind(name.declaration()) == DeclarationKind::TypeAlias))
+        {
+            let error = TypeError::new(
+                TypeErrorKind::ImplReceiver,
+                id.target_type.1.clone(),
+                format!(
+                    "only the standard library can add inherent methods to `{}`",
+                    target.user_facing()
+                ),
+            )
+            .with_suggestion("declare a trait of your own and implement it for this type");
+            return self.reject_source_impl(declaration, error);
+        }
         if id.trait_bound.is_none() && target.is_structural_impl_receiver() {
             let error = self.unowned_receiver_error(None, &target, span);
             return self.reject_source_impl(declaration, error);

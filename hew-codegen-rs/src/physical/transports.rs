@@ -5,7 +5,8 @@ use hew_cabi::node::{ALL, QUIC, TCP, UNIX};
 use hew_mir::physical::debug_names::C_ENTRY_DEBUG_NAME;
 use inkwell::values::{BasicValue, CallSiteValue, InstructionValue};
 
-fn infer(verified: &VerifiedPhysicalModule) -> u8 {
+/// The carriers a program that starts a node enables, unless it names them.
+pub(super) fn infer(verified: &VerifiedPhysicalModule) -> u8 {
     let Some(endpoints) = verified.node_endpoint_prefixes() else {
         return ALL;
     };
@@ -69,17 +70,15 @@ fn enable_carriers<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
     builder: &Builder<'ctx>,
-    verified: &VerifiedPhysicalModule,
-    explicit: Option<u8>,
+    carriers: u8,
 ) -> CodegenResult<()> {
-    let mask = explicit.unwrap_or_else(|| infer(verified));
-    if mask == 0 {
+    if carriers == 0 {
         return Err(CodegenError::Link(
             "Node.start requires node support. Remove --transports=none or select a carrier."
                 .into(),
         ));
     }
-    enable(ctx, module, builder, mask)
+    enable(ctx, module, builder, carriers)
 }
 
 fn enable<'ctx>(
@@ -119,8 +118,7 @@ pub(super) fn register_all<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> C
 pub(super) fn register<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
-    verified: &VerifiedPhysicalModule,
-    explicit: Option<u8>,
+    carriers: u8,
 ) -> CodegenResult<()> {
     let Some(entry) = module.get_function(C_ENTRY_DEBUG_NAME) else {
         // Object-only libraries rely on their embedding process.
@@ -130,7 +128,7 @@ pub(super) fn register<'ctx>(
         return Ok(());
     }
     let builder = after_image_registration(ctx, module, entry)?;
-    enable_carriers(ctx, module, &builder, verified, explicit)?;
+    enable_carriers(ctx, module, &builder, carriers)?;
     verify_bounded(module)
 }
 
@@ -158,15 +156,14 @@ pub(super) fn call_hook<'ctx>(
 pub(super) fn define_hook<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
-    verified: &VerifiedPhysicalModule,
-    explicit: Option<u8>,
+    carriers: u8,
     starts_node: bool,
 ) -> CodegenResult<()> {
     let hook = declare_hook(ctx, module);
     let builder = ctx.create_builder();
     builder.position_at_end(ctx.append_basic_block(hook, "entry"));
     if starts_node {
-        enable_carriers(ctx, module, &builder, verified, explicit)?;
+        enable_carriers(ctx, module, &builder, carriers)?;
     }
     builder
         .build_return(None)

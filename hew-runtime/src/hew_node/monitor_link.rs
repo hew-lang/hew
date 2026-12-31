@@ -1659,6 +1659,7 @@ pub(crate) unsafe fn start_imported_observation(
             authority,
             operation.transport.completion.clone(),
         );
+        rt.monitors.hold_grant(ref_id, imported.hold_grant());
         operation.transport.remote = Some((offer.target, authority));
         operation.ref_id = ref_id;
         operation.transport.pending = Some((setup_id, pending));

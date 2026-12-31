@@ -140,6 +140,34 @@ impl Drop for Hold {
     }
 }
 
+/// A task's wait for a set to take in the member it started. The set does so
+/// once its supervisor's restart is over, which is the program's own work.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub(crate) struct StartWait(u64);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StartWait {
+    /// Enter the running task's wait. `None` outside a task: a turn that waits
+    /// is not at work, so it needs no entry.
+    pub(crate) fn enter() -> Option<Self> {
+        let task = current_task()?;
+        let owner = Owner::current();
+        let mut graph = observers();
+        let id = graph.next_id();
+        graph.starts.insert(id, (owner, task));
+        Some(Self(id))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for StartWait {
+    fn drop(&mut self) {
+        let listed = observers().starts.remove(&self.0);
+        drop(listed);
+    }
+}
+
 /// The join census is shared with shutdown. A scope drain needs every
 /// child to finish. A selection of several tasks may take any ready arm.
 impl crate::program_end::observer::Observers {
@@ -217,9 +245,14 @@ impl crate::program_end::observer::Observers {
             .values()
             .map(|call| (call.owner, &call.task))
             .chain(self.joins.values().map(|join| (join.owner, &join.task)))
+            .map(|(owner, root)| (owner, root.as_ref()))
+            .chain(
+                self.starts
+                    .values()
+                    .map(|(owner, root)| (*owner, Some(root))),
+            )
         {
             if root
-                .as_ref()
                 .and_then(TaskRoot::upgrade)
                 .is_some_and(|task| task.parked())
             {

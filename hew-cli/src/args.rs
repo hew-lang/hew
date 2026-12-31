@@ -59,7 +59,7 @@ pub enum Command {
     Live(crate::reload::LiveArgs),
     /// Debug a program, attach to a process or symbolize addresses.
     Debug(DebugArgs),
-    /// Parse and typecheck only.
+    /// Check syntax, types, ownership and effects without building an executable.
     Check(CheckArgs),
     /// Apply the compiler's machine-checked fixes to the selected sources.
     Fix(FixArgs),
@@ -200,6 +200,15 @@ pub struct CompileArgs {
     /// or `dynamic`, which links many times faster.
     #[arg(long, value_enum, default_value_t = crate::link::RuntimeLink::Static, value_name = "MODE")]
     pub link: crate::link::RuntimeLink,
+    /// Take objects compiled before from this directory, and keep new ones
+    /// there. The program is still checked and linked. Its executable carries
+    /// no build information.
+    #[arg(
+        long = "object-cache",
+        value_name = "DIR",
+        conflicts_with = "emit_llvm"
+    )]
+    pub object_cache: Option<PathBuf>,
     /// Refuse a program that reaches host operations the deterministic driver
     /// cannot schedule, as `hew run --deterministic` does.
     #[arg(long)]

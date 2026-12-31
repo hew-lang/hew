@@ -266,6 +266,7 @@ impl Compiler {
                 link_units: false,
                 node_support: self.options.node_support.mask(),
                 reload: Some(plan),
+                objects: None,
             },
         )?;
         artefacts.native_obj_path.ok_or_else(|| {

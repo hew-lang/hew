@@ -1,34 +1,24 @@
-use crate::support::checker_pipeline::lower_through_checker;
-use hew_hir::HirDiagnosticKind;
+use crate::support::checker_pipeline::typecheck_source;
+use hew_types::error::TypeErrorKind;
 
 #[test]
-fn tuple_pattern_arity_mismatch_is_a_user_error() {
-    let output = lower_through_checker(
-        r"
-fn main() {
-    let (first, second) = (1, 2, 3);
-}",
-    );
-
+fn tuple_pattern_arity_mismatch_is_a_checker_error() {
+    let source = "fn main() {\n    let (first, second) = (1, 2, 3);\n}\n";
+    let (_, checked) = typecheck_source(source);
+    let diagnostic = checked
+        .errors
+        .iter()
+        .find(|error| error.kind == TypeErrorKind::ArityMismatch)
+        .unwrap_or_else(|| panic!("{:?}", checked.errors));
     assert!(
-        output.diagnostics.iter().any(|diagnostic| {
-            diagnostic.kind.channel() == hew_types::error::DiagChannel::User
-                && matches!(
-                    diagnostic.kind,
-                    HirDiagnosticKind::TuplePatternArityMismatch {
-                        expected: 3,
-                        actual: 2,
-                    }
-                )
-        }),
-        "tuple arity mismatch must have a structured user-error diagnostic: {:#?}",
-        output.diagnostics
+        diagnostic.message.contains("2 elements but type has 3"),
+        "{diagnostic:?}"
     );
+    assert_eq!(&source[diagnostic.span.clone()], "(first, second)");
 }
 
 #[test]
 fn enum_constructor_mistakes_are_structured_user_errors() {
-    use hew_types::error::TypeErrorKind;
     for (expression, kind, detail) in [
         ("Shape.Pair(1)", TypeErrorKind::ArityMismatch, "2 argument"),
         (
@@ -60,7 +50,7 @@ fn enum_constructor_mistakes_are_structured_user_errors() {
         let source = format!("enum Shape {{ Pair(i64, i64); Record {{ left: i64; right: i64; }} Unit; }}\nfn main() {{ let value = {expression}; }}");
         // These are checker errors. A rejected program does not have the
         // complete declaration facts needed to enter HIR.
-        let (_, checked) = crate::support::checker_pipeline::typecheck_source(&source);
+        let (_, checked) = typecheck_source(&source);
         let diagnostic = checked
             .errors
             .iter()

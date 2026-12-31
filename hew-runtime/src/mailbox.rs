@@ -710,8 +710,7 @@ unsafe fn msg_node_alloc(
 /// from `hew_actor_trap`, which runs in signal-handler-adjacent context where
 /// minting a root is forbidden. So this path captures only an already-installed
 /// context (via `tracing::system_context`) and otherwise carries zero/absent
-/// context, deferring the crash-recovery mint to
-/// `tracing::ensure_supervisor_trace_root` on the supervisor-dispatch side.
+/// context.
 ///
 /// # Safety
 ///
@@ -724,21 +723,14 @@ unsafe fn msg_node_alloc_sys(
 ) -> *mut HewMsgNode {
     // SAFETY: forwards the caller's `data`/`data_size`/`reply_channel` contract.
     unsafe {
-        let node = msg_node_alloc_with_trace(
+        msg_node_alloc_with_trace(
             msg_type,
             data,
             data_size,
             reply_channel,
             crate::tracing::system_context(),
             crate::actor_caller::HewCallerStamp::default(),
-        );
-        if !node.is_null() {
-            (*(*node).envelope).ingress_drop = Some(crate::cow_envelope::IngressDrop {
-                message: msg_type,
-                callback: crate::supervisor::discard_child_event,
-            });
-        }
-        node
+        )
     }
 }
 
@@ -1734,8 +1726,10 @@ impl Drop for CapacityRegistration {
     }
 }
 
-/// Keeps the consumer's end of the user queue off the cache line that producers
-/// write: 128 bytes on aarch64, where lines are fetched in pairs.
+/// Keeps the consumer's end of the user queue off the cache line where every
+/// producer swaps `head`: 128 bytes on aarch64, where lines are fetched in
+/// pairs. The end can still share a line with the mailbox's counters, which
+/// both sides write for every message.
 const USER_QUEUE_GAP: usize = if cfg!(target_arch = "aarch64") {
     128
 } else {
@@ -1793,9 +1787,9 @@ pub struct HewMailbox {
     /// forceful close publishes rejection, cancellation and the end mode
     /// together.
     admission: AtomicUsize,
-    /// Shared with the supervisor's role book before the child is published.
+    /// The supervisor this actor is a child of, set before it is published.
     /// No actor or supervisor allocation is retained by this link.
-    supervision: std::sync::OnceLock<std::sync::Arc<crate::supervisor::TreeEnd>>,
+    supervision: std::sync::OnceLock<crate::supervisor::Membership>,
     /// Where a stall's cancellation of the parked handler turn stands: none,
     /// requested or taken. The actor goes on. See
     /// [`mailbox_request_turn_cancel`].
@@ -2190,23 +2184,19 @@ impl HewMailbox {
         }
     }
 
-    pub(crate) fn attach_supervisor(&self, tree: &std::sync::Arc<crate::supervisor::TreeEnd>) {
-        let current = self.supervision.get_or_init(|| std::sync::Arc::clone(tree));
-        debug_assert!(std::sync::Arc::ptr_eq(current, tree));
+    pub(crate) fn attach_supervisor(&self, supervisor: crate::supervisor::Membership) {
+        let _ = self.supervision.set(supervisor);
     }
 
-    pub(crate) fn belongs_to(&self, tree: &crate::supervisor::TreeEnd) -> bool {
-        self.supervision.get().is_some_and(|own| own.inside(tree))
+    pub(crate) fn supervision(&self) -> Option<&crate::supervisor::Membership> {
+        self.supervision.get()
     }
 
     /// A timer and members of the outermost stopping tree can still send.
     fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
         self.supervision
             .get()
-            .and_then(|tree| tree.outermost())
-            .is_none_or(|owner| {
-                caller.is_timer() || crate::supervisor::sender_inside(caller, owner)
-            })
+            .is_none_or(|supervision| supervision.admits(caller))
     }
 
     fn is_closed(&self) -> bool {
@@ -3815,10 +3805,8 @@ pub(crate) unsafe fn mailbox_send_sys_checked(
     let mb = unsafe { &*mb };
 
     // SAFETY: `data` validity guaranteed by caller.
-    // System sends use the NON-minting node allocator: the crash-recovery trace
-    // root must be minted only on the supervisor-dispatch side (via
-    // `ensure_supervisor_trace_root`), never in or under the `hew_actor_trap`
-    // signal-handler context that originates child-crash notifications.
+    // System sends use the NON-minting node allocator: a trace root must never
+    // be minted in or under the `hew_actor_trap` signal-handler context.
     let node = unsafe { msg_node_alloc_sys(sys_msg.as_i32(), data, size, ptr::null_mut()) };
     if node.is_null() {
         set_last_error(format!(
@@ -4075,39 +4063,55 @@ pub(crate) unsafe fn mailbox_close_for_termination(mb: *mut HewMailbox) {
     std::sync::atomic::fence(Ordering::SeqCst);
 }
 
+/// The first half of a close: refuse later sends, without waking the senders
+/// that wait. A supervisor's tree does this under its lock, where nothing may
+/// be woken; the close that follows wakes them.
+///
+/// # Safety
+/// `mb` must be a valid mailbox pointer or null.
+pub(crate) unsafe fn mailbox_shut(mb: *mut HewMailbox, terminated: bool) {
+    // SAFETY: the caller keeps the mailbox live.
+    let Some(mb) = (unsafe { mb.as_ref() }) else {
+        return;
+    };
+    let cut = if terminated { ADMISSION_TERMINATED } else { 0 };
+    mb.admission
+        .fetch_or(ADMISSION_CLOSED | cut, Ordering::AcqRel);
+}
+
 unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
     if mb.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `mb` is valid.
     let mb = unsafe { &*mb };
-    if mb.admission.fetch_or(flags, Ordering::AcqRel) & ADMISSION_CLOSED == 0 {
-        let (blocked, native_wakers) = {
-            let mut waiters = mb.waiters.lock();
-            waiters.drain()
-        };
-        for waiter in blocked {
-            // SAFETY: draining transferred exclusive ownership of the unpublished node.
-            unsafe { hew_msg_node_free(waiter.node) };
-            // SAFETY: the drained waiter owns its retained slot ref; Error wakes
-            // the sender so it can continue across the now-stopped recipient.
-            unsafe { wake_blocked_sender(&waiter, ReadStatus::Error) };
-        }
-        for waker in native_wakers {
-            waker.wake();
-        }
-        // Blocking senders join `block_wait` while still owning the queue,
-        // recheck `closed`, release the queue, and atomically release
-        // `block_wait` in `Condvar::wait`. Joining that dedicated predicate
-        // mutex here prevents a one-shot close notification from passing the
-        // check-to-park seam without recursively acquiring `slow_path` from a
-        // coalesce key/drop callback. Always use the protocol: a sender may
-        // already be parked even if coalesce configuration changed afterward.
-        mb.notify_not_full_all();
-        // A role waiter can reuse its waker on the replacement mailbox.
-        // Retiring this mailbox's queued nodes must not wake it again.
-        mb.capacity_readiness().finish();
+    // One that was only shut, or closed before, may still have waiters.
+    mb.admission.fetch_or(flags, Ordering::AcqRel);
+    let (blocked, native_wakers) = {
+        let mut waiters = mb.waiters.lock();
+        waiters.drain()
+    };
+    for waiter in blocked {
+        // SAFETY: draining transferred exclusive ownership of the unpublished node.
+        unsafe { hew_msg_node_free(waiter.node) };
+        // SAFETY: the drained waiter owns its retained slot ref; Error wakes
+        // the sender so it can continue across the now-stopped recipient.
+        unsafe { wake_blocked_sender(&waiter, ReadStatus::Error) };
     }
+    for waker in native_wakers {
+        waker.wake();
+    }
+    // Blocking senders join `block_wait` while still owning the queue,
+    // recheck `closed`, release the queue, and atomically release
+    // `block_wait` in `Condvar::wait`. Joining that dedicated predicate
+    // mutex here prevents a one-shot close notification from passing the
+    // check-to-park seam without recursively acquiring `slow_path` from a
+    // coalesce key/drop callback. Always use the protocol: a sender may
+    // already be parked even if coalesce configuration changed afterward.
+    mb.notify_not_full_all();
+    // A role waiter can reuse its waker on the replacement mailbox.
+    // Retiring this mailbox's queued nodes must not wake it again.
+    mb.capacity_readiness().finish();
 }
 
 /// Returns `true` if the mailbox has been closed.
@@ -6124,7 +6128,12 @@ mod tests {
             let mb = hew_mailbox_new();
             let s: i32 = 99;
 
-            hew_mailbox_send_sys(mb, 2, (&raw const s).cast_mut().cast(), size_of::<i32>());
+            hew_mailbox_send_sys(
+                mb,
+                HewSysMsg::Exit.as_i32(),
+                (&raw const s).cast_mut().cast(),
+                size_of::<i32>(),
+            );
 
             assert_eq!(
                 hew_mailbox_has_user_messages(mb),
@@ -6199,11 +6208,16 @@ mod tests {
 
             // Send a user message first, then a system message.
             hew_mailbox_send(mb, 1, (&raw const u).cast_mut().cast(), size_of::<i32>());
-            hew_mailbox_send_sys(mb, 2, (&raw const s).cast_mut().cast(), size_of::<i32>());
+            hew_mailbox_send_sys(
+                mb,
+                HewSysMsg::Exit.as_i32(),
+                (&raw const s).cast_mut().cast(),
+                size_of::<i32>(),
+            );
 
             // Recv should return the system message first.
             let node = hew_mailbox_try_recv(mb);
-            assert_eq!((*node).msg_type, 2);
+            assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
             hew_msg_node_free(node);
 
             let node = hew_mailbox_try_recv(mb);
@@ -6223,12 +6237,12 @@ mod tests {
             let p = (&raw const val).cast_mut().cast();
 
             hew_mailbox_send(mb, 1, p, size_of::<i32>());
-            hew_mailbox_send_sys(mb, 2, p, size_of::<i32>());
+            hew_mailbox_send_sys(mb, HewSysMsg::Exit.as_i32(), p, size_of::<i32>());
 
             // try_recv_sys should only return system messages.
             let node = hew_mailbox_try_recv_sys(mb);
             assert!(!node.is_null());
-            assert_eq!((*node).msg_type, 2);
+            assert_eq!((*node).msg_type, HewSysMsg::Exit.as_i32());
             hew_msg_node_free(node);
 
             // No more system messages.
@@ -6517,7 +6531,7 @@ mod tests {
             // member of the closed `HewSysMsg` set: this entry point refuses
             // anything else, so an arbitrary integer here would make the
             // assertion pass on the queued USER message alone.
-            hew_mailbox_send_sys(mb, HewSysMsg::ChildStopped.as_i32(), p, size_of::<i32>());
+            hew_mailbox_send_sys(mb, HewSysMsg::Exit.as_i32(), p, size_of::<i32>());
             assert_eq!(hew_mailbox_sys_len(mb), 1);
             assert_eq!(hew_mailbox_has_messages(mb), 1);
 
@@ -8237,7 +8251,7 @@ mod tests {
             );
             hew_mailbox_send_sys(
                 ptr::null_mut(),
-                HewSysMsg::ChildStopped.as_i32(),
+                HewSysMsg::Exit.as_i32(),
                 ptr::null_mut(),
                 0,
             );
@@ -8331,7 +8345,7 @@ mod tests {
                 let mb_send_sys = mb_send_sys;
                 assert!(mailbox_send_sys_checked(
                     mb_send_sys.as_ptr(),
-                    HewSysMsg::DelayedRestart,
+                    HewSysMsg::Down,
                     ptr::null_mut(),
                     0,
                 ));

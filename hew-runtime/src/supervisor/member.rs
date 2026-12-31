@@ -6,6 +6,8 @@
     reason = "supervision shares one private contract"
 )]
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::actor_native::wait_graph::join::StartWait;
 use crate::failure_snapshot::FailureSnapshot;
 use crate::lifetime::local_handles::{self, HeldSupervisorPin, HewLocalPidId, SupervisorPin};
 use crate::wake::{HewWaker, OwnedWaker};
@@ -80,6 +82,9 @@ pub struct HewMemberStart {
     invocation: Option<Box<native::NativeInvocation>>,
     /// The actor `init` returned, held undispatched until publication.
     built: Option<HewLocalPidId>,
+    /// A task's wait for a construction or restart to end.
+    #[cfg(not(target_arch = "wasm32"))]
+    waiting: Option<StartWait>,
     result: HewLocalPidId,
     failure: Option<Arc<FailureSnapshot>>,
     outcome: Option<Outcome>,
@@ -180,6 +185,8 @@ pub unsafe extern "C" fn hew_supervisor_member_new(
         reservation: None,
         invocation: None,
         built: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        waiting: None,
         result: HewLocalPidId::INVALID,
         failure: None,
         outcome: None,
@@ -208,12 +215,13 @@ pub unsafe extern "C" fn hew_supervisor_member_retry(
     op
 }
 
-impl SupervisorRoster {
-    pub(super) fn refuses_starts(&self, sup: &HewSupervisor) -> bool {
-        sup.cancelled.load(Ordering::Acquire)
-            || sup.book.end.outermost().is_some()
-            || self.stop_held.is_some()
-    }
+/// Whether `sup` takes in no more members.
+fn refuses_starts(sup: &HewSupervisor) -> bool {
+    sup.cancelled.load(Ordering::Acquire)
+        || sup
+            .book
+            .tree
+            .read(|forest| forest.refuses_starts(sup.book.node))
 }
 
 /// Whether this poll carries a cancellation, or the code that waits for the
@@ -244,7 +252,7 @@ impl HewMemberStart {
         // SAFETY: the pin retains the roster, book and cancellation bit.
         let sup = unsafe { &*pin.supervisor() };
         let mut roster = sup.roster.lock_or_recover();
-        if roster.refuses_starts(sup) || sup.running.load(Ordering::Acquire) == 0 {
+        if refuses_starts(sup) {
             return Err(Outcome::Stopping);
         }
         let entry = roster
@@ -268,7 +276,7 @@ impl HewMemberStart {
     /// nothing supervisor-wide waits for `init`.
     fn begin(&mut self, sup: &HewSupervisor) -> Result<(), Outcome> {
         let waker = self.waker.as_ref().expect("polling a start");
-        if sup.roster.lock_or_recover().refuses_starts(sup) {
+        if refuses_starts(sup) {
             return Err(Outcome::Stopping);
         }
         let config = self.config.as_ref().expect("owned keys");
@@ -287,124 +295,90 @@ impl HewMemberStart {
         Ok(())
     }
 
-    /// Publication joins the serialized section: no supervisor turn,
-    /// construction or group restart runs beside it, and lifecycle events
-    /// that arrive meanwhile are buffered as during construction. Register
-    /// before releasing the lock guarding that decision so no completion
-    /// notification can be missed. A supervisor that is stopping is not
-    /// waited for: the publication it refuses stops the member.
+    /// Take in the member `invocation` constructed, in one step with the
+    /// tree's leave to do so. `None` while a construction or a restart of the
+    /// supervisor is under way: any change in the tree polls this again.
     ///
-    /// A start made from an `init` that the supervisor's own turn runs, as a
-    /// restart's replacement, can publish only once that construction ends,
-    /// so it waits until the construction is cancelled, which wakes the code
-    /// that polls it. It is not registered: the end of that same turn would
-    /// wake it and poll it again at once, without end.
-    fn acquire_publication(&self, sup: &HewSupervisor) -> Option<bool> {
+    /// A start made from an `init` that the supervisor's own turn runs can
+    /// only be taken in once that construction is over, so it waits until the
+    /// construction is cancelled, which wakes the code that polls it.
+    fn publish(&mut self, sup: &HewSupervisor, token: HewLocalPidId) -> Option<Result<Orders, ()>> {
+        use crate::supervision::{Admission, RoleIx};
         let waker = self.waker.as_ref().expect("polling a start");
-        let own_turn = crate::turn_wait::turn_actor()
-            .is_some_and(|actor| ptr::eq(ptr::from_ref(actor), sup.self_actor().cast_const()));
-        let roster = sup.roster.lock_or_recover();
-        if roster.refuses_starts(sup) {
-            roster.starts.unregister(waker);
-            return Some(false);
-        }
-        if roster.dispatching
-            || roster.pending_group_restart.is_some()
-            || sup.constructing.load(Ordering::Acquire)
-        {
-            if own_turn {
-                roster.starts.unregister(waker);
-            } else {
-                roster.starts.register(waker);
+        sup.book.tree.register(waker);
+        let mut roster = sup.roster.lock_or_recover();
+        let role = RoleIx(roster.last_identity + 1);
+        let declared = roster.declarations[self.declaration]
+            .spec
+            .declared(self.declaration);
+        let (admission, joined) =
+            sup.book
+                .tree
+                .admit(sup.book.node, role, declared, tree::actor_id(token));
+        match admission {
+            Admission::Wait => return None,
+            Admission::Refused => {
+                sup.book.tree.wakers.unregister(waker);
+                return Some(Err(()));
             }
-            return None;
+            Admission::Joined => sup.book.tree.wakers.unregister(waker),
         }
-        roster.starts.unregister(waker);
-        sup.constructing.store(true, Ordering::Release);
-        Some(true)
-    }
-
-    fn publish(&mut self, sup: &HewSupervisor, token: HewLocalPidId) -> Option<HewLocalPidId> {
-        let (index, temporary) = {
-            let mut roster = sup.roster.lock_or_recover();
-            let index = roster.register_member(&sup.book, self.declaration, self.spawn)?;
-            let spec = &mut roster.child_specs[index];
-            let temporary = spec.restart_policy == RESTART_TEMPORARY;
-            if !temporary {
-                spec.install_replay(self.spawn, self.config.take().expect("replay config"));
-            }
-            (index, temporary)
-        };
-        // SAFETY: the reservation retains the owner and the invocation holds
-        // the result token until adoption or rollback completes.
-        let adopted = unsafe {
-            declaration::adopt_native_child(
-                ptr::from_ref(sup).cast_mut(),
-                index,
-                ROLE_KIND_SET,
-                token,
-            )
-        };
-        if !adopted {
-            let mut roster = sup.roster.lock_or_recover();
-            roster.child_specs[index].spent = true;
-            let replay = roster.retire_member(index);
-            drop(roster);
-            // No role has been published, so this is the sole replay owner.
-            if let Some(keys) = replay {
-                self.config = Some(Arc::try_unwrap(keys).expect("unpublished replay keys"));
-            }
-            return None;
+        #[cfg(test)]
+        super::order_hooks::hit(
+            super::order_hooks::Point::MemberAdmitted,
+            ptr::from_ref(sup) as usize,
+        );
+        let index = roster
+            .register_member(&sup.book, self.declaration, self.spawn)
+            .expect("a set's size fits its slots");
+        let spec = &mut roster.child_specs[index];
+        debug_assert_eq!(spec.identity, role.0);
+        let stop_ns = spec.stop_ns;
+        let temporary = spec.restart_policy == RESTART_TEMPORARY;
+        if !temporary {
+            spec.install_replay(self.spawn, self.config.take().expect("replay config"));
         }
+        // From a reservation to a member of the set, under one lock.
+        roster.declarations[self.declaration].reserved -= 1;
+        let slot = u32::try_from(index).expect("actor slot fits i32");
+        let orders = seat::install(
+            sup,
+            &mut roster,
+            sup.berth(role, Slot::actor(slot), stop_ns),
+            token,
+            |_| joined,
+        );
+        drop(roster);
         // A temporary handle is the incarnation. A restartable member
         // belongs to this exact supervisor, never a later incarnation of a
         // nested owner whose roster could reuse the same slot.
-        let result = if temporary {
+        self.result = if temporary {
             local_handles::hew_actor_handle_retain(token)
         } else {
             let role = local_handles::current_supervisor_role_owner(
                 local_handles::hew_actor_handle_retain(sup.local_pid_id),
-                u32::try_from(index).expect("actor slot fits i32"),
+                slot,
                 local_handles::SupervisorRoleKind::Actor,
             );
             sup.book.bind_member(index, role);
             role
         };
-        Some(result)
+        Some(Ok(orders))
     }
 
-    /// Adopt the member `invocation` constructed, or stop it. Either way its
-    /// first turn begins here, never before its supervisor could hold it.
-    fn complete(
-        &mut self,
-        sup: &HewSupervisor,
-        invocation: &native::NativeInvocation,
-        token: HewLocalPidId,
-        admission: Result<(), Outcome>,
-    ) -> Outcome {
-        let published = admission
-            .is_ok()
-            .then(|| self.publish(sup, token))
-            .flatten();
-        invocation.release_member();
-        if let Some(result) = published {
-            self.result = result;
-            return Outcome::Started;
-        }
-        if let Some(pin) = crate::lifetime::live_actors::pin_actor(token) {
-            let raw = ptr::from_ref(sup).cast_mut();
-            if let Some(end) = pin.actor().native_completion().cloned() {
-                retain_child_completion(raw, end);
+    /// Stop the member its set did not take in.
+    fn discard(&self, sup: &HewSupervisor, token: HewLocalPidId) {
+        let Some(pin) = crate::lifetime::live_actors::pin_actor(token) else {
+            return;
+        };
+        let bound = {
+            let mut roster = sup.roster.lock_or_recover();
+            if let Some(end) = pin.actor().native_completion() {
+                roster.retire(end);
             }
-            let bound = sup.roster.lock_or_recover().declarations[self.declaration]
-                .spec
-                .stop_ns;
-            // SAFETY: this completed but unadopted child remains runtime-owned.
-            unsafe { child_stop::stop_detached(pin.as_ptr(), bound) };
-        }
-        admission
-            .err()
-            .unwrap_or_else(|| self.stopped_during_init(&sup.roster.lock_or_recover()))
+            roster.declarations[self.declaration].spec.stop_ns
+        };
+        child_stop::stop_detached(&pin, bound);
     }
 
     fn poll(
@@ -452,26 +426,41 @@ impl HewMemberStart {
         // returns, and a cancellation may arrive while publication waits.
         // Recheck before publishing a member.
         let cancelled = start_cancelled(cancellation, caller);
-        // A refusal is final. Publishing would ask again, and a held stop is
-        // between two states while its supervisor's turn applies it.
-        let admission = if cancelled {
-            Err(Outcome::Cancelled)
-        } else if self.acquire_publication(sup)? {
-            Ok(())
+        let token = self.built.expect("built member");
+        let published = if cancelled {
+            Err(())
         } else {
-            #[cfg(test)]
-            super::order_hooks::hit(super::order_hooks::Point::StartRefused, raw as usize);
-            Err(self.stopped_during_init(&sup.roster.lock_or_recover()))
+            let Some(published) = self.publish(sup, token) else {
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.waiting.is_none() {
+                    self.waiting = StartWait::enter();
+                }
+                return None;
+            };
+            published
         };
-        let token = self.built.take().expect("built member");
+        #[cfg(not(target_arch = "wasm32"))]
+        self.waiting.take();
+        self.built = None;
+        // Either way its first turn begins here, never before its supervisor
+        // could hold it.
         let invocation = self.invocation.take().expect("constructor acquired");
-        let outcome = self.complete(sup, &invocation, token, admission);
-        if admission.is_ok() {
-            // SAFETY: the reservation retains both the parent and its dispatch
-            // actor until the buffered messages have been handed off.
-            unsafe { flush_construction_events(raw, sup.self_actor()) };
+        invocation.release_member();
+        #[cfg(test)]
+        super::order_hooks::hit(
+            super::order_hooks::Point::MemberReleased,
+            ptr::from_ref(sup) as usize,
+        );
+        if let Ok(orders) = published {
+            orders.carry_out();
+            return Some(Outcome::Started);
         }
-        Some(outcome)
+        self.discard(sup, token);
+        Some(if cancelled {
+            Outcome::Cancelled
+        } else {
+            self.stopped_during_init(&sup.roster.lock_or_recover())
+        })
     }
 
     fn init_faulted(
@@ -488,11 +477,9 @@ impl HewMemberStart {
         if cancelled {
             return Outcome::Cancelled;
         }
-        let roster = sup.roster.lock_or_recover();
-        if roster.refuses_starts(sup) {
-            return self.stopped_during_init(&roster);
+        if refuses_starts(sup) {
+            return self.stopped_during_init(&sup.roster.lock_or_recover());
         }
-        drop(roster);
         // SAFETY: the defining image is retained until cleanup.
         self.failure = unsafe { fault.snapshot() }.or_else(|| {
             Some(Arc::new(FailureSnapshot::without_detail(
@@ -511,10 +498,12 @@ impl HewMemberStart {
             if outcome != Outcome::Started {
                 roster.declarations[self.declaration].reserved -= 1;
             }
-            let starts = Arc::clone(&roster.starts);
             drop(roster);
-            starts.unregister(self.waker.as_ref().expect("start retained its waiter"));
-            starts.notify();
+            // SAFETY: as above.
+            unsafe { &(*pin.supervisor()).book }
+                .tree
+                .wakers
+                .unregister(self.waker.as_ref().expect("start retained its waiter"));
         }
         self.waker.take();
         self.outcome = Some(outcome);

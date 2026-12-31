@@ -107,7 +107,13 @@ pub fn machine_applicable_edits(
 
 fn normalized_edits(source: &str, edits: &[RenameEdit]) -> Result<Vec<RenameEdit>, EditError> {
     let mut edits = edits.to_vec();
-    edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
+    edits.sort_by(|left, right| {
+        (left.span.start, left.span.end, &left.new_text).cmp(&(
+            right.span.start,
+            right.span.end,
+            &right.new_text,
+        ))
+    });
     edits.dedup();
     for edit in &edits {
         if edit.span.start > edit.span.end || source.get(edit.span.start..edit.span.end).is_none() {
@@ -117,7 +123,11 @@ fn normalized_edits(source: &str, edits: &[RenameEdit]) -> Result<Vec<RenameEdit
     for pair in edits.windows(2) {
         let left = pair[0].span;
         let right = pair[1].span;
-        if right.start < left.end || (right.start == left.start && left.start == left.end) {
+        let same_place = right.start == left.start && left.start == left.end;
+        // Text that starts its own line reads the same after another's.
+        let own_lines =
+            left.start == right.end && pair.iter().all(|edit| edit.new_text.starts_with('\n'));
+        if right.start < left.end || (same_place && !own_lines) {
             return Err(EditError::OverlappingEdits);
         }
     }
@@ -222,6 +232,51 @@ mod producer_tests {
         let info = DiagnosticInfo::new(source, diagnostic.fixes);
         // Human prose is absent from the edit contract entirely.
         build_code_actions(source, std::slice::from_ref(&info)).remove(0)
+    }
+
+    #[test]
+    fn missing_impls_of_one_type_are_all_written() {
+        let source = "trait Base { fn base(self) -> i64; }
+trait Tagged: Base { fn tag(self) -> i64; }
+trait Named { fn name(self) -> i64; }
+
+type Widget { id: i64; }
+
+impl Widget {
+    fn base(self) -> i64 { 1 }
+    fn tag(self) -> i64 { 2 }
+    fn name(self) -> i64 { self.id }
+}
+
+fn tagged<T: Tagged>(value: T) -> i64 { value.tag() }
+fn named<T: Named>(value: T) -> i64 { value.name() }
+fn main() {
+    let _ = named(Widget { id: 1 });
+    let _ = tagged(Widget { id: 2 });
+    let _ = named(Widget { id: 3 });
+}
+";
+        let infos: Vec<_> = diagnostics(source)
+            .into_iter()
+            .map(|error| DiagnosticInfo::new(source, error.fixes))
+            .collect();
+        let edits = machine_applicable_edits(source, &infos).unwrap();
+        let fixed = apply_edits(source, &edits).unwrap();
+        assert!(
+            fixed.contains(
+                "type Widget { id: i64; }
+
+impl Base for Widget {}
+
+impl Named for Widget {}
+
+impl Tagged for Widget {}
+
+impl Widget {"
+            ),
+            "{fixed}"
+        );
+        assert!(diagnostics(&fixed).is_empty(), "{:?}", diagnostics(&fixed));
     }
 
     #[test]

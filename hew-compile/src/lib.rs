@@ -22,6 +22,7 @@ mod module_graph;
 mod module_loader;
 mod pipeline;
 mod session;
+mod shared_std;
 mod source_paths;
 mod source_set;
 #[cfg(test)]

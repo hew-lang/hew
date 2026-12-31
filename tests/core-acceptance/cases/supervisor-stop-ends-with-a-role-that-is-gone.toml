@@ -1,0 +1,17 @@
+[[case]]
+id = "supervisor-stop-ends-with-a-role-that-is-gone"
+intent = "A stop that waited below a supervisor gone for good does not reach a later replacement."
+source = "cases/supervisor-stop-ends-with-a-role-that-is-gone.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+leaf 1
+Err(Dead: the destination actor is gone and will not come back)
+Ok(2)
+leaf 2 stops
+Stopped
+"""
+exit = 0

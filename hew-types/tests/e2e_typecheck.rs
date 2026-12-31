@@ -1661,10 +1661,10 @@ fn actor_lambda_self_escape_rejected() {
     assert_eq!(error.kind, TypeErrorKind::LambdaSelfEscape);
 }
 
-/// Lambda actor recursive self-call via let-binding name typechecks clean.
-/// The let-binding name is the recursion handle.
+/// The let-binding resolves to the recursion handle. Its use still needs
+/// a lowering path, so the only diagnostic should be a compiler limit.
 #[test]
-fn lambda_actor_recursive_self_call_typechecks() {
+fn lambda_actor_recursive_self_call_resolves_but_cannot_lower() {
     let output = typecheck_inline(
         r"
         fn main() {
@@ -1677,11 +1677,8 @@ fn lambda_actor_recursive_self_call_typechecks() {
         }
         ",
     );
-    assert!(
-        output.errors.is_empty(),
-        "recursive self-call in actor body must typecheck clean, got: {:#?}",
-        output.errors
-    );
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::LambdaActorCallLimit);
 }
 
 #[test]

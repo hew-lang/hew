@@ -83,7 +83,7 @@ impl Run {
             });
         }
         let runner = runner
-            .args(["core-acceptance", "--case", "probe", "--hew-bin"])
+            .args(["core-acceptance", "--alone", "--case", "probe", "--hew-bin"])
             .arg(path("hew"))
             .env("HEW_BUILD_SOURCE_ROOT", root.path())
             .env("PROGRAM", path("program"))

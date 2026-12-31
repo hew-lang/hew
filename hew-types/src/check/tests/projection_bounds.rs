@@ -174,7 +174,7 @@ fn conditional_impl_proofs_require_finite_evidence() {
 }
 
 #[test]
-fn structural_witnesses_require_the_inherent_receivers_conditions() {
+fn own_methods_keep_their_receivers_conditions() {
     for (item, accepted) in [("string", true), ("i64", false)] {
         let source = format!(
             r"
@@ -186,6 +186,7 @@ fn structural_witnesses_require_the_inherent_receivers_conditions() {
             impl<T: Cursor<Item = string>> Inventory<T> {{
                 fn label(self) -> i64 {{ 1 }}
             }}
+            impl<T: Cursor<Item = string>> Label for Inventory<T> {{}}
             fn demand<R: Label>(rows: R) {{}}
             fn main() {{ demand(Inventory {{ cursor: Current {{}} }}); }}
             "
@@ -207,7 +208,7 @@ fn structural_witnesses_require_the_inherent_receivers_conditions() {
 }
 
 #[test]
-fn conditional_inherent_witness_requires_finite_evidence() {
+fn conditional_own_method_requires_finite_evidence() {
     let output = check_source(
         r"
         trait Link { type Next; }
@@ -218,6 +219,7 @@ fn conditional_inherent_witness_requires_finite_evidence() {
         impl<T: Link> Inventory<T> where T.Next: Ready {
             fn ready(self) -> i64 { 1 }
         }
+        impl<T: Link> Ready for Inventory<T> where T.Next: Ready {}
         fn demand<R: Ready>(rows: R) {}
         fn main() { demand(Inventory { cursor: LinkNode {} }); }
         ",

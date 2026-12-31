@@ -587,7 +587,7 @@ pub(crate) fn build_glue(
         .enumerate()
         .map(|(index, (aggregate, _))| {
             let index = u32::try_from(index)
-                .map_err(|_| PhysicalError::new("physical aggregate count exceeds u32"))?;
+                .map_err(|_| PhysicalError::limit("physical aggregate count exceeds u32"))?;
             Ok((aggregate.ty.clone(), PhysicalAggregateId(index)))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -596,7 +596,7 @@ pub(crate) fn build_glue(
         .enumerate()
         .map(|(index, (variant, _))| {
             let index = u32::try_from(index)
-                .map_err(|_| PhysicalError::new("physical variant count exceeds u32"))?;
+                .map_err(|_| PhysicalError::limit("physical variant count exceeds u32"))?;
             Ok((variant.ty.clone(), PhysicalVariantId(index)))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -605,7 +605,7 @@ pub(crate) fn build_glue(
         .enumerate()
         .map(|(index, vector)| {
             let index = u32::try_from(index)
-                .map_err(|_| PhysicalError::new("physical vector count exceeds u32"))?;
+                .map_err(|_| PhysicalError::limit("physical vector count exceeds u32"))?;
             Ok((vector.ty.clone(), PhysicalVectorId(index)))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -614,7 +614,7 @@ pub(crate) fn build_glue(
         .enumerate()
         .map(|(index, map)| {
             let index = u32::try_from(index)
-                .map_err(|_| PhysicalError::new("physical map count exceeds u32"))?;
+                .map_err(|_| PhysicalError::limit("physical map count exceeds u32"))?;
             Ok((map.ty.clone(), PhysicalMapId(index)))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -623,7 +623,7 @@ pub(crate) fn build_glue(
         .enumerate()
         .map(|(index, set)| {
             let index = u32::try_from(index)
-                .map_err(|_| PhysicalError::new("physical set count exceeds u32"))?;
+                .map_err(|_| PhysicalError::limit("physical set count exceeds u32"))?;
             Ok((set.ty.clone(), PhysicalSetId(index)))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -632,7 +632,7 @@ pub(crate) fn build_glue(
         .enumerate()
         .map(|(index, shared)| {
             let index = u32::try_from(index)
-                .map_err(|_| PhysicalError::new("physical shared handle count exceeds u32"))?;
+                .map_err(|_| PhysicalError::limit("physical shared handle count exceeds u32"))?;
             Ok((shared.ty.clone(), PhysicalSharedId(index)))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -641,7 +641,7 @@ pub(crate) fn build_glue(
         .enumerate()
         .map(|(index, resource)| {
             let index = u32::try_from(index)
-                .map_err(|_| PhysicalError::new("physical resource count exceeds u32"))?;
+                .map_err(|_| PhysicalError::limit("physical resource count exceeds u32"))?;
             Ok((resource.ty.clone(), PhysicalResourceId(index)))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -697,7 +697,7 @@ pub(crate) fn build_glue(
                 .enumerate()
                 .map(|(index, _)| {
                     let index = u32::try_from(index)
-                        .map_err(|_| PhysicalError::new("variant index exceeds u32"))?;
+                        .map_err(|_| PhysicalError::limit("variant index exceeds u32"))?;
                     let recipes = hew_sir::variant_field_recipes(
                         shape.id,
                         index,

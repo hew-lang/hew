@@ -136,7 +136,11 @@ def tracked_markdown(root: Path) -> list[Path]:
         check=True,
         capture_output=True,
     ).stdout.decode()
-    return [root / name for name in listing.split("\0") if name]
+    # Unstaged deletions remain in the index. Check links to those paths
+    # from surviving documents, but only read sources in the working tree.
+    return [
+        root / name for name in listing.split("\0") if name and (root / name).is_file()
+    ]
 
 
 def main(argv: list[str]) -> int:

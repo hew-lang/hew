@@ -1,9 +1,9 @@
 //! Whether some trait can make a file depend on a method that the file never
 //! names.
 //!
-//! A type satisfies a trait by declaring its methods, so passing a value to a
-//! generic function can use a method that the caller does not write. Only a
-//! trait that declares a method with that name does this.
+//! An impl that leaves a method out uses the type's own method of that name, so
+//! an empty impl depends on methods it does not write. Only a trait that
+//! declares a method with that name does this.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

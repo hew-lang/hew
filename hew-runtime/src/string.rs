@@ -3126,6 +3126,8 @@ mod tests {
                     let elem = unsafe { crate::vec::hew_vec_get_str(v, i) };
                     // SAFETY: `elem` is a live managed string handle (or null for empty).
                     actual.push(unsafe { string_as_str(elem) }.to_owned());
+                    // SAFETY: the read gave this test one reference.
+                    unsafe { hew_string_drop(elem.cast_mut()) };
                 }
                 let expected: Vec<String> = if delim.is_empty() {
                     hay.chars().map(|c| c.to_string()).collect()

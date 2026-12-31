@@ -45,10 +45,15 @@ fn snapshot_mismatch(
         .parent()
         .is_some_and(|parent| parent.ends_with("warn"));
     // The success line and the repair count belong to the command. Parse
-    // errors and the missing spawn have repairs against the physical file.
+    // errors, the missing spawn and the missing impl have repairs against the
+    // physical file.
     // Record new snapshots from the command as well.
     let parse_error = relative.parent().is_some_and(|dir| dir.ends_with("reject"));
-    let actual = if bless || warning || parse_error || relative.ends_with("actor_without_spawn.hew")
+    let actual = if bless
+        || warning
+        || parse_error
+        || relative.ends_with("actor_without_spawn.hew")
+        || relative.ends_with("trait_default_without_impl.hew")
     {
         let output = Command::new(hew_binary())
             .arg("check")

@@ -1,0 +1,27 @@
+[[case]]
+id = "trait-undeclared-default-reject"
+intent = "A type that has a trait's methods, but no impl, does not satisfy it or its supertrait"
+source = "cases/trait-undeclared-default-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 40
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 41
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 42
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_MISMATCH"
+line = 43
+column = 29

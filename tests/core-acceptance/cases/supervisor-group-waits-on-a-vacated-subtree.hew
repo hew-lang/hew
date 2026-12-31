@@ -1,0 +1,59 @@
+// A group restart stops `inner` before `watcher`. The watcher's turn then waits
+// for a role below `inner`, which returns only once the watcher has ended, so
+// the group cuts it at once (HEW-SPEC-2026 §5.10.2), also when `inner` is
+// already gone.
+actor Leaf {
+    receive fn read() -> i64 {
+        7
+    }
+}
+
+actor Watcher {
+    receive fn read() -> i64 {
+        7
+    }
+    receive fn watch(leaf: Leaf) {
+        while leaf.read().is_ok() {
+            sleep(1ms);
+        }
+        sleep(50ms);
+        println("watcher waits");
+        restarted(leaf);
+        println("not reached");
+    }
+    #[on(stop)]
+    fn wind() {
+        println("watcher stops");
+    }
+}
+
+actor Failing {
+    receive fn fail() {
+        panic("fault");
+    }
+}
+
+supervisor Inner {
+    child leaf: Leaf;
+}
+
+supervisor App {
+    strategy: one_for_all;
+    intensity: 1 within 60s;
+    child watcher: Watcher stop: 1h;
+    child inner: Inner;
+    child failing: Failing;
+}
+
+fn main() {
+    let app = spawn App;
+    println(f"{app.watcher.read():?}");
+    mailbox(app.watcher).watch(app.inner.leaf).expect("queued");
+    let _ = app.failing.fail();
+    println(f"{stopped(app.watcher):?}");
+    restarted(app.watcher);
+    restarted(app.inner.leaf);
+    println(f"{app.watcher.read():?} {app.inner.leaf.read():?}");
+    stop(app);
+    println(f"{stopped(app):?}");
+}

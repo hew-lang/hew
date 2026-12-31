@@ -360,6 +360,7 @@ impl Drop for RuntimeTestGuard {
             let slot_is_worker_backed =
                 unsafe { crate::runtime::runtime_ptr_is_worker_backed(slot) };
             if slot == self.installed_runtime && !slot_is_worker_backed {
+                crate::scheduler::release_queue_for_test();
                 // The test lock excludes installers, but a pool thread can still
                 // be reading the scheduler after reporting a job's result.
                 let detached = crate::runtime::swap_default(std::ptr::null_mut());
@@ -447,13 +448,10 @@ pub mod profiler {
     pub fn shutdown() {}
 }
 
-// The native and WASI allocators delegate to System and record requested
-// storage. Unit tests and fuzz targets supply their own allocator.
-#[cfg(all(
-    not(test),
-    not(feature = "fuzzing"),
-    any(not(target_arch = "wasm32"), target_os = "wasi")
-))]
+// WASI programs link this crate's archive. Native programs link `hew-lib`'s,
+// which sets the same allocator there: the compiler and other host tools
+// depend on this crate too, and must not pay for the counters.
+#[cfg(all(target_os = "wasi", not(test)))]
 #[global_allocator]
 static GLOBAL: profiler::allocator::ProfilingAllocator = profiler::allocator::ProfilingAllocator;
 
@@ -672,6 +670,7 @@ pub mod timer_wheel;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hew_node;
+mod supervision;
 pub mod supervisor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transport;
@@ -873,7 +872,10 @@ mod exit_code_resolution_tests {
         let _guard = crate::runtime_test_guard();
         crate::exit_status::reset_process_exit_status();
 
-        let record = crate::exit_status::open_supervised_fault();
+        let record = crate::exit_status::open_supervised_fault(crate::exit_status::RoleLabel {
+            path: String::from("App#1/worker"),
+            background: false,
+        });
         let supervisor = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(20));
             crate::exit_status::settle_supervised_fault(

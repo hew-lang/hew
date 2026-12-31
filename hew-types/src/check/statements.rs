@@ -1632,16 +1632,9 @@ impl Checker {
                 };
                 let deferred_hole_mark = self.deferred_inference_holes.len();
                 let deferred_cast_mark = self.deferred_cast_checks.len();
-                // Forward-bind for actor-lambda RHS: when `let name = actor |params| { body }`,
-                // the body may reference `name` for recursive self-dispatch. Pre-bind the name with the Duplex type computed from
-                // param/return annotations BEFORE synthesizing the body so that the recursive
-                // call resolves during body synthesis. The real `define_with_span` call below
-                // overwrites this synthetic binding with the user-visible one.
-                //
-                // WHY: statement order synthesizes the RHS before inserting the let-binding
-                //   into scope; the actor body would see `fib` as undefined.
-                // WHEN-OBSOLETE: if a general "let-rec" deferred-binding pass is added.
-                // WHAT (real solution): a proper letrec/fix-point binder in the type checker.
+                // Track the synthetic binding only while checking its initializer.
+                // A capture of that exact handle would create an ownership cycle.
+                let mut pending_actor = None;
                 if ty.is_none() {
                     if let (
                         Pattern::Identifier(bind_name),
@@ -1677,6 +1670,10 @@ impl Checker {
                         // Marked as already-used (read_count=1 in `define`) to avoid a
                         // spurious unused-variable warning at this site.
                         self.env.define(*bind_name, handle_ty, false);
+                        if let Some(binding) = self.env.lookup_ref(*bind_name) {
+                            pending_actor = Some(binding.id);
+                            self.diagnostic_sites.actor_handles.insert(binding.id);
+                        }
                         self.record_binding_value_candidates(*bind_name, value.as_ref());
                     }
                 }
@@ -1717,6 +1714,9 @@ impl Checker {
                     .as_ref()
                     .is_some_and(|(expr, span)| self.reads_affine_loan(expr, span));
                 self.pending_let_closure_name = prev_pending;
+                if let Some(id) = pending_actor {
+                    self.diagnostic_sites.actor_handles.remove(&id);
+                }
                 // A required optional binding is the existing Some-pattern
                 // bind-or-diverge operation. Preserve the user's binder span
                 // so resolution and HIR use its ordinary binding identity.

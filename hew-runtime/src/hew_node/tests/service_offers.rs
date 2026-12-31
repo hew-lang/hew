@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::envelope::{NodeSessionIdentity, ServiceOfferPayload};
+use crate::lifetime::local_handles::HewLocalPidId;
+use crate::monitor::{ObservationAuthority, WatcherAction};
 use hew_codec::contract::{Key, Member, Shape, Table};
 use std::time::Instant;
 
@@ -1600,11 +1602,55 @@ fn revoked_lookup_preserves_an_independent_session_grant() {
     pair.stop();
 }
 
-/// A name moves to another actor and then its first actor stops. The grants
-/// issued under the first publication end with that actor, although its lease
-/// is still open.
+/// An explicit export of a handle that a lookup returned keeps that lookup's
+/// publication. The actor's own end leaves the export observable, and its
+/// owner closing the name does not.
 #[test]
-fn an_actor_whose_name_moved_frees_its_grants_when_it_stops() {
+fn an_exported_lookup_stays_observable_only_after_the_actors_own_end() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(721, 722);
+    let exports = &pair.issuer_manager().service_exports;
+    let peer = pair.recipient_session();
+    // SAFETY: the pair owns the live actor.
+    let (id, token) = unsafe {
+        (
+            (*pair.actor).id,
+            crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token(),
+        )
+    };
+    let target = connection::local_location_for_actor(pair.issuer_manager(), id).unwrap();
+    for (request, by_actor) in [(1, true), (2, false)] {
+        let authority = crate::lifetime::local_handles::PublicationAuthority::new(token);
+        let offer = exports
+            .grant(
+                peer,
+                request,
+                target,
+                service_contract(HANDLER),
+                Some(authority.clone()),
+                None,
+            )
+            .unwrap();
+        let alive = AtomicBool::new(false);
+        let observe =
+            || exports.claim_observation(offer.target, peer, offer.grant_id, &alive, || ());
+        assert_eq!(observe(), Ok(()));
+        if by_actor {
+            authority.end();
+            assert_eq!(observe(), Ok(()));
+        } else {
+            authority.revoke();
+            assert_eq!(observe(), Err(AskError::StaleRef));
+        }
+    }
+    pair.stop();
+}
+
+/// A name moves to another actor and then its first actor stops. The grant
+/// issued under the first publication then serves only to observe how that
+/// actor ended, until its recipient returns it.
+#[test]
+fn an_actor_whose_name_moved_stays_observable_until_its_grant_returns() {
     let _guard = crate::runtime_test_guard();
     let pair = Pair::start(707, 708);
     let first = spawn_remote_test_actor(noop_dispatch);
@@ -1626,14 +1672,30 @@ fn an_actor_whose_name_moved_frees_its_grants_when_it_stops() {
     let old = acquire();
     let publication = publish_ledger(&pair);
     let current = acquire();
+    let descriptor = crate::lifetime::local_handles::current_imported_actor(old).unwrap();
+    let (target, grant) = (descriptor.identity(), descriptor.grant_for_test());
+    drop(descriptor);
     let issuer = &pair.issuer_manager().service_exports;
     assert_eq!(issuer.lookup_count_for_test(), 2);
 
     // SAFETY: the test owns this actor and does not use it again.
     assert_eq!(unsafe { crate::actor::hew_actor_free(first) }, 0);
-    assert_eq!(issuer.lookup_count_for_test(), 1);
+    assert_eq!(issuer.lookup_count_for_test(), 2);
+    let observe = || {
+        issuer.claim_observation(
+            target,
+            pair.recipient_session(),
+            grant,
+            &AtomicBool::new(false),
+            || (),
+        )
+    };
+    assert_eq!(observe(), Ok(()));
+    assert!(!pair.admits(grant));
 
     crate::lifetime::local_handles::hew_actor_handle_release(old);
+    assert!(eventually(|| issuer.lookup_count_for_test() == 1));
+    assert_eq!(observe(), Err(AskError::StaleRef));
     crate::lifetime::local_handles::hew_actor_handle_release(current);
     // SAFETY: this test owns both publication leases.
     unsafe {
@@ -1738,6 +1800,275 @@ fn lookup_release_replays_after_session_reconnect() {
     // SAFETY: this test owns the sole publication lease.
     unsafe { names::hew_publication_close(publication) };
     pair.stop();
+}
+
+/// Grants of ended actors that a recipient has not returned give way to new
+/// ones instead of using up its budget.
+#[test]
+fn grants_of_ended_actors_give_way_to_new_ones() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(715, 716);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    let peer = pair.recipient_session();
+    let mut request = 0;
+    let mut grant = |actor: *mut crate::actor::HewActor| {
+        request += 1;
+        // SAFETY: the caller's actor is live.
+        let (id, token) = unsafe {
+            (
+                (*actor).id,
+                crate::lifetime::live_actors::ActorIncarnation::of(actor).token(),
+            )
+        };
+        let target = connection::local_location_for_actor(manager, id).unwrap();
+        let authority = crate::lifetime::local_handles::PublicationAuthority::new(token);
+        let pending = exports.begin_lookup(peer, request).unwrap();
+        let offer = exports.grant(
+            peer,
+            request,
+            target,
+            service_contract(HANDLER),
+            Some(authority.clone()),
+            Some(&pending),
+        );
+        exports.finish_lookup(peer, request, &pending);
+        offer.map(|offer| (offer, authority))
+    };
+    let ended = spawn_remote_test_actor(noop_dispatch);
+    let mut held = Vec::new();
+    while let Ok(granted) = grant(ended) {
+        held.push(granted);
+    }
+    assert!(held.len() > 1);
+    assert!(grant(pair.actor).is_err());
+    // The actor's end closes the names it was published under.
+    // SAFETY: the test owns this actor and does not use it again.
+    assert_eq!(unsafe { crate::actor::hew_actor_free(ended) }, 0);
+    for (_, authority) in &held {
+        authority.end();
+    }
+    assert_eq!(exports.lookup_count_for_test(), held.len());
+    let observe = |index: usize| {
+        let offer: &crate::envelope::ServiceOfferPayload = &held[index].0;
+        let alive = AtomicBool::new(false);
+        exports.claim_observation(offer.target, peer, offer.grant_id, &alive, || ())
+    };
+    grant(pair.actor).expect("an ended actor leaves room for a live one");
+    // Only the oldest gave way.
+    assert_eq!(exports.lookup_count_for_test(), held.len());
+    assert_eq!(observe(0), Err(AskError::StaleRef));
+    assert_eq!(observe(1), Ok(()));
+    exports.release_lookup(peer, request);
+    pair.stop();
+}
+
+/// A connected pair whose issuer published "ledger", and the waker that its
+/// lookups share.
+struct LedgerPair {
+    pair: Pair,
+    publication: *mut names::HewPublication,
+    readiness: Arc<crate::wake::blocking::Readiness>,
+    waker: crate::wake::OwnedWaker,
+}
+
+impl LedgerPair {
+    fn start(issuer_slot: u16, recipient_slot: u16) -> Self {
+        let pair = Pair::start(issuer_slot, recipient_slot);
+        let publication = publish_ledger(&pair);
+        let (readiness, waker) = crate::wake::blocking::Readiness::new();
+        Self {
+            pair,
+            publication,
+            readiness,
+            waker,
+        }
+    }
+
+    fn acquire(&self) -> Result<HewLocalPidId, AskError> {
+        let operation = lookup::RemoteLookup::start(
+            self.pair.recipient_manager(),
+            "ledger",
+            Some(service_contract(HANDLER)),
+            &self.waker,
+        )?;
+        while !operation.ready() {
+            self.readiness.wait();
+        }
+        lookup::Lookup::Remote(operation).take()
+    }
+
+    fn grants(&self) -> usize {
+        self.pair
+            .issuer_manager()
+            .service_exports
+            .lookup_count_for_test()
+    }
+
+    /// Register an observation made through `handle`, as an accepted setup does.
+    fn observe(handle: HewLocalPidId, action: WatcherAction, publication: u64) -> u64 {
+        let imported = crate::lifetime::local_handles::current_imported_actor(handle).unwrap();
+        let monitors = &crate::runtime::rt_current().monitors;
+        let id = monitors.next_observation_id().unwrap();
+        monitors.insert_admitted_observation(
+            id,
+            imported.identity(),
+            action,
+            ObservationAuthority {
+                grant: imported.grant_for_test(),
+                publication,
+                watcher: imported.identity(),
+            },
+            None,
+        );
+        monitors.hold_grant(id, imported.hold_grant());
+        id
+    }
+
+    fn stop(self) {
+        // SAFETY: this fixture owns the sole publication lease.
+        unsafe { names::hew_publication_close(self.publication) };
+        self.pair.stop();
+    }
+}
+
+fn orders<T: Copy>(steps: &[T]) -> Vec<Vec<T>> {
+    if steps.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut all = Vec::new();
+    for index in 0..steps.len() {
+        let mut rest = steps.to_vec();
+        let first = rest.remove(index);
+        for mut order in orders(&rest) {
+            order.insert(0, first);
+            all.push(order);
+        }
+    }
+    all
+}
+
+/// A handle and the observations made through it share one grant. It returns
+/// once, with the last of them, whichever that is and however it ends.
+#[test]
+fn a_grant_returns_with_the_last_of_its_handle_and_observations() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        DropHandle,
+        GiveUpHandle,
+        CloseMonitor,
+        LoseMonitor,
+        Unlink,
+        LoseLink,
+    }
+    use Step::{CloseMonitor, DropHandle, GiveUpHandle, LoseLink, LoseMonitor, Unlink};
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = init_real_scheduler();
+    let ledger = LedgerPair::start(717, 718);
+    let peer = ledger.pair.issuer_session();
+    let monitors = &crate::runtime::rt_current().monitors;
+    let (closed_owner, lost_owner) = (900_001, 900_002);
+    let mut actor = 900_000;
+    for handle_step in [DropHandle, GiveUpHandle] {
+        for order in orders(&[handle_step, CloseMonitor, LoseMonitor, Unlink, LoseLink]) {
+            let handle = ledger.acquire().unwrap();
+            let target = crate::lifetime::local_handles::current_imported_actor(handle)
+                .unwrap()
+                .identity();
+            actor += 1;
+            let monitor = WatcherAction::Monitor {
+                watcher_actor_id: actor,
+            };
+            let link = |local_actor_id| WatcherAction::Link {
+                local_actor_id,
+                policy_tag: 0,
+            };
+            let closed = LedgerPair::observe(handle, monitor, closed_owner);
+            LedgerPair::observe(handle, monitor, lost_owner);
+            LedgerPair::observe(handle, link(actor), closed_owner);
+            LedgerPair::observe(handle, link(actor + 1_000_000), lost_owner);
+            let mut dropped = false;
+            for (done, step) in order.iter().enumerate() {
+                assert_eq!(ledger.grants(), 1, "{order:?} before step {done}");
+                match step {
+                    DropHandle => {
+                        crate::lifetime::local_handles::hew_actor_handle_release(handle);
+                        dropped = true;
+                    }
+                    GiveUpHandle => {
+                        crate::lifetime::local_handles::current_imported_actor(handle)
+                            .unwrap()
+                            .release();
+                    }
+                    CloseMonitor => crate::monitor::hew_actor_demonitor(closed),
+                    LoseMonitor => drop(monitors.take_monitor_downs_for_owner(
+                        peer.node_id,
+                        peer.session_incarnation,
+                        lost_owner,
+                    )),
+                    Unlink => drop(monitors.remove_imported_links(actor, target)),
+                    LoseLink => drop(monitors.take_link_downs_for_owner(
+                        peer.node_id,
+                        peer.session_incarnation,
+                        lost_owner,
+                    )),
+                }
+                if done + 1 < order.len() {
+                    // A return is ahead of the next request on the connection.
+                    let marker = ledger.acquire().unwrap();
+                    assert_eq!(ledger.grants(), 2, "{order:?} after step {done}");
+                    crate::lifetime::local_handles::hew_actor_handle_release(marker);
+                    assert!(eventually(|| ledger.grants() == 1));
+                }
+            }
+            assert!(eventually(|| ledger.grants() == 0), "{order:?} kept it");
+            if !dropped {
+                crate::lifetime::local_handles::hew_actor_handle_release(handle);
+            }
+        }
+    }
+    ledger.stop();
+}
+
+/// Observations alone can fill a recipient's budget. It then refuses lookups,
+/// and each observation closed makes room for the lookup that follows it.
+#[test]
+fn closing_an_observation_in_a_full_table_makes_room_at_once() {
+    let _guard = crate::runtime_test_guard();
+    let ledger = LedgerPair::start(719, 720);
+    let monitor = WatcherAction::Monitor {
+        watcher_actor_id: 900_000,
+    };
+    let mut observations = std::collections::VecDeque::new();
+    let refusal = loop {
+        match ledger.acquire() {
+            Ok(handle) => {
+                assert_eq!(ledger.grants(), observations.len() + 1);
+                observations.push_back(LedgerPair::observe(handle, monitor, 900_001));
+                crate::lifetime::local_handles::hew_actor_handle_release(handle);
+            }
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(refusal, AskError::WorkerAtCapacity);
+    let full = observations.len();
+    assert!(full > 1);
+    assert_eq!(ledger.grants(), full);
+    for _ in 0..2 * full {
+        crate::monitor::hew_actor_demonitor(observations.pop_front().unwrap());
+        let handle = ledger
+            .acquire()
+            .expect("a closed monitor returned its grant");
+        observations.push_back(LedgerPair::observe(handle, monitor, 900_001));
+        crate::lifetime::local_handles::hew_actor_handle_release(handle);
+        assert_eq!(ledger.acquire(), Err(AskError::WorkerAtCapacity));
+        assert_eq!(ledger.grants(), full);
+    }
+    for observation in observations {
+        crate::monitor::hew_actor_demonitor(observation);
+    }
+    assert!(eventually(|| ledger.grants() == 0));
+    ledger.stop();
 }
 
 /// Closing a publication reclaims its lookup grants from the capacity budget

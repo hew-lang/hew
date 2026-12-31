@@ -136,9 +136,9 @@ pub use self::types::{
     OpaqueResourceLifecycleConflict, OpaqueResourceLifecycleConflictKind, ParamBounds, PatternKind,
     PatternPlan, PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub,
     RcIntrinsicOp, ReceiverObligation, ReceiverUpdate, RecoveryKind, ResolvedTraitDefault,
-    ResultReturnKind, ScrutineeRead, SpanKey, SpawnSlot, StackHint, StructuralWitness,
-    SupervisorRestartBudget, TestEntryPlan, TraitRef, TryConversionKind, TryWidthCastLowering,
-    TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView, UserComparisonDispatch,
+    ResultReturnKind, ScrutineeRead, SpanKey, SpawnSlot, StackHint, SupervisorRestartBudget,
+    TestEntryPlan, TraitRef, TryConversionKind, TryWidthCastLowering, TypeAliasDef,
+    TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView, UserComparisonDispatch,
     VariantConstructorField, VariantConstructorPlan, VariantConstructorValue, VariantDef,
     VariantMatch, VecHigherOrderOp, WidthCastKind, WidthCastLowering, WritableIndex,
 };
@@ -813,7 +813,6 @@ impl Checker {
             impl_method_declaration_ids: self.impl_method_declaration_ids.clone(),
             impl_method_binders: self.impl_method_binders.clone(),
             impl_bounds: self.impl_bounds.clone(),
-            structural_witnesses: self.structural_witnesses.clone(),
             active_trait_proofs: self.active_trait_proofs.clone(),
             current_type_param_bounds: self.current_type_param_bounds.clone(),
             serial_layouts: self.serial_layouts.clone(),
@@ -3163,6 +3162,7 @@ impl Checker {
                     &normalized.program,
                     Some(&normalized.source_origins.implied_displays),
                 );
+                self.fill_omitted_methods();
                 Some(normalized)
             }
             None => normalized_program,
@@ -3456,7 +3456,8 @@ impl Checker {
             supervisor_child_slots: self.supervisor_child_slots.clone(),
             children_sites: self.children_sites.clone(),
             dyn_trait_coercions: self.dyn_trait_coercions.clone(),
-            structural_witnesses: self.structural_witnesses.clone(),
+            omitted_methods: self.omitted_methods.clone(),
+            own_method_slots: self.own_method_slots.clone(),
             trait_object_layouts: self.trait_object_layouts.clone(),
             error_conversions: self.error_conversions.clone(),
             from_impls: self.from_impls.clone(),
@@ -3700,6 +3701,7 @@ impl Checker {
         self.cross_module_colliding_record_names =
             Self::compute_cross_module_colliding_record_names(program);
         self.collect_declarations(program);
+        self.fill_omitted_methods();
         self.intern_member_projections();
         // Validate the full `#[resource]` close contract and `#[linear]`
         // consuming-method rule once at registration, publishing
@@ -4366,6 +4368,7 @@ impl Checker {
             }
             typed
         };
+        self.check_vector_reads(&resolved_expr_types_typed);
 
         let mut resolved_annotation_types = HashMap::new();
         let saved_module = self.current_module.clone();
@@ -4628,6 +4631,7 @@ impl Checker {
             resolutions,
             shorthand_field_labels,
             argument_labels: std::mem::take(&mut self.argument_labels),
+            own_method_slots: std::mem::take(&mut self.own_method_slots),
             authored_declarations,
             contexts,
             c_abi: std::mem::take(&mut self.c_abi),
@@ -4659,7 +4663,6 @@ impl Checker {
             record_init_type_args: resolved_record_init_type_args,
             stack_hints: std::mem::take(&mut self.stack_hints),
             dyn_trait_coercions: std::mem::take(&mut self.dyn_trait_coercions),
-            structural_witnesses: std::mem::take(&mut self.structural_witnesses),
             error_conversions: std::mem::take(&mut self.error_conversions),
             dyn_trait_method_calls: std::mem::take(&mut self.dyn_trait_method_calls),
             trait_object_layouts,

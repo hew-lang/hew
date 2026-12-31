@@ -478,14 +478,10 @@ pub(super) fn report_giveup(sup: &HewSupervisor, role: RoleIx, restarts: u64) {
     } else {
         format!("{}ns", sup.window_ns)
     };
-    crate::output::write(
-        crate::output::Stream::Err,
-        format!(
-            "hew: supervisor {} [{}] giving up on child {child}: restart intensity {restarts} in {window} exceeded; {outcome}\n",
-            supervisor_label(sup),
-            supervisor_strategy_name(sup.strategy),
-        )
-        .as_bytes(),
-    );
+    crate::output::report(&format!(
+        "hew: supervisor {} [{}] giving up on child {child}: restart intensity {restarts} in {window} exceeded; {outcome}\n",
+        supervisor_label(sup),
+        supervisor_strategy_name(sup.strategy),
+    ));
     crate::observe::record_supervisor_giveup();
 }

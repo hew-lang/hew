@@ -1349,6 +1349,7 @@ pub(crate) fn run_cut() {
 
 /// Record an unfinished run, flush output and end the process with its status.
 fn exit_unfinished() -> ! {
+    crate::supervisor::write_reports();
     crate::exit_status::record_unfinished_work();
     let status = crate::exit_status::hew_runtime_exit_status();
     crate::profiler::record();

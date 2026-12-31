@@ -73,7 +73,7 @@ impl Lane {
 
     /// Whether the lane runs programs with the shared Linux compiler build.
     const fn needs_compiler(self) -> bool {
-        !matches!(self, Self::Asan | Self::Arm64 | Self::Playground)
+        !matches!(self, Self::Arm64 | Self::Playground)
     }
 }
 

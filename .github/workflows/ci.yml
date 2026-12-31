@@ -447,7 +447,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   stack-switch-asan:
     name: Pooled stacks under ASan
-    needs: plan
+    needs: [plan, compiled-hew-linux]
     if: ${{ needs.plan.outputs.asan == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -468,7 +468,7 @@ jobs:
       - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
         # Refreshes only apt.llvm.org: a third-party source on the image
         # must not fail the install.
-        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }}
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
@@ -479,18 +479,32 @@ jobs:
           path: |
             ~/.cargo/registry/
             ~/.cargo/git/
-            target/core-safety/
+            target/core-safety/x86_64-unknown-linux-gnu/
             target/sanitizer-runtime-asan/
-          key: stack-switch-asan-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: stack-switch-asan-${{ runner.os }}-
+          key: fiber-asan-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: fiber-asan-${{ runner.os }}-
 
       - name: Fiber unit tests under ASan
         run: make asan ASAN_TEST_ARGS=--lib "ASAN_TEST_FILTER=fiber::"
 
+      - name: Download compiled Hew bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-hew-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/compiled-hew-download
+
+      - name: Build the instrumented runtime
+        run: make core-safety-lib
+
       - name: Turns that start, park and finish under ASan
-        run: >-
-          make core-safety CORE_ACCEPTANCE_ARGS="--match actor-call-
-          --match close-safepoints --match program-end-deadline"
+        # The compiler itself is an ordinary build, so it comes from the bundle.
+        run: |
+          mkdir -p target/core-safety/debug
+          tar --zstd -xf "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.zst" \
+            -C target/core-safety/debug --strip-components=2 \
+            compiled-hew/debug/hew compiled-hew/debug/xtask
+          make -o core-safety-build core-safety CORE_ACCEPTANCE_ARGS="--match actor-call- \
+            --match close-safepoints --match program-end-deadline"
 
   # ─────────────────────────────────────────────────────────────────────────
   # Compiled-Hew suites — stable O0/O2 hash partitions

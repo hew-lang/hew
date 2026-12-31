@@ -696,12 +696,19 @@ pub unsafe extern "C" fn hew_string_split(
         }
     } else if let [byte] = separator.as_bytes() {
         let bytes = text.as_bytes();
-        let mut start = 0;
-        for pos in memchr::memchr_iter(*byte, bytes) {
-            push(&text[start..pos]);
-            start = pos + 1;
+        let count = memchr::memchr_iter(*byte, bytes).count() + 1;
+        // SAFETY: `v` is uniquely owned.
+        unsafe { crate::vec::vec_reserve_unique(v, count) };
+        if count == 1 {
+            push(text);
+        } else {
+            let mut start = 0;
+            for pos in memchr::memchr_iter(*byte, bytes) {
+                push(&text[start..pos]);
+                start = pos + 1;
+            }
+            push(&text[start..]);
         }
-        push(&text[start..]);
     } else {
         for part in text.split(separator) {
             push(part);
@@ -2977,5 +2984,33 @@ mod tests {
             // SAFETY: `hs` is owned by this test.
             unsafe { hew_string_drop(hs) };
         }
+    }
+
+    #[test]
+    fn split_single_byte_reserves_exact_power_of_two_capacity_without_inflating_short_lists() {
+        let cases = [
+            ("", 1usize, 4usize),
+            ("single", 1, 4),
+            ("a,b", 2, 4),
+            ("a,b,c,d", 4, 4),
+            ("a,b,c,d,e", 5, 8),
+            ("ts,svc,reg,200,12,512", 6, 8),
+            ("1,2,3,4,5,6,7,8,9", 9, 16),
+        ];
+        let delim = string_from_str(",");
+        for (hay, expected_len, expected_cap) in cases {
+            let hs = string_from_str(hay);
+            // SAFETY: both handles are live managed strings.
+            let v = unsafe { hew_string_split(hs, delim) };
+            // SAFETY: `v` is owned by this test.
+            unsafe {
+                assert_eq!((*v).len, expected_len, "hay={hay:?}");
+                assert_eq!((*v).cap, expected_cap, "hay={hay:?}");
+                crate::vec::hew_vec_free(v);
+                hew_string_drop(hs);
+            }
+        }
+        // SAFETY: `delim` is owned by this test.
+        unsafe { hew_string_drop(delim) };
     }
 }

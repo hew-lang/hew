@@ -1,0 +1,11 @@
+[[case]]
+id = "reply-waits-for-transfer"
+intent = "A reply waits while its channel moves to another actor, and arrives once."
+source = "cases/reply-waits-for-transfer.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = "value 3\n300000\nvalue 6\n300000\nvalue 9\n300000\nvalue 12\n300000\nvalue 15\n300000\nvalue 18\n300000\nvalue 21\n300000\nvalue 24\n300000\nvalue 27\n300000\n"
+exit = 0

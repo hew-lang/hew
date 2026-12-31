@@ -1,0 +1,12 @@
+[[case]]
+id = "terminate-then-receive"
+intent = "A handler that terminates its own actor still receives an item that is ready."
+source = "cases/terminate-then-receive.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "waits false\nitem one\nafter recv\neach defer\n3\nwaits true\nitem one\nafter recv\neach defer\n3\nend\n"
+exit = 0

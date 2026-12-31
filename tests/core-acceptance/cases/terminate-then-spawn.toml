@@ -1,0 +1,12 @@
+[[case]]
+id = "terminate-then-spawn"
+intent = "A handler that terminates its own actor and then spawns ends cancelled when the construction waits, and replies when it does not."
+source = "cases/terminate-then-spawn.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "wait false\ninit\nreply\nstart\nreply\ninit\ninit\nreply\nwait true\nDead: the destination actor is gone and will not come back\nDead: the destination actor is gone and will not come back\nDead: the destination actor is gone and will not come back\n"
+exit = 0

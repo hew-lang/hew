@@ -458,6 +458,10 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
             "hew_checked_scope_close",
             hew_runtime::task_scope::checked::hew_checked_scope_close as *const () as usize,
         ),
+        (
+            "hew_actor_reply_direct_native",
+            hew_runtime::reply_channel::native::hew_actor_reply_direct_native as *const () as usize,
+        ),
     ] {
         if let Some(function) = llvm.get_function(name) {
             engine.add_global_mapping(&function, address);

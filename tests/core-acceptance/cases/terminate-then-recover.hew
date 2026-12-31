@@ -1,0 +1,26 @@
+actor Work {
+    receive fn body(me: Work, waits: bool) -> string {
+        if waits {
+            sleep(1ms);
+        }
+        terminate(me);
+        scope {
+            panic("inner");
+        } handle failure {
+            println("recovered");
+        };
+        "reply"
+    }
+}
+
+fn main() {
+    for waits in [false, true] {
+        let work = spawn Work;
+        match work.body(work, waits) {
+            .Ok(value) => println(value),
+            .Err(error) => println(f"waits={waits}: {error}"),
+        }
+        stopped(work);
+    }
+    println("end");
+}

@@ -61,6 +61,22 @@ pub unsafe extern "C" fn hew_actor_coro_state_new() -> *mut crate::coro_state::H
     let context = crate::execution_context::current_context();
     // SAFETY: the generated dispatch adapter runs under its live context.
     let context = unsafe { &*context };
+    // A direct (non-resumable) handler that already lazily opened its actor
+    // invocation during a stackful poll or wait hands that same invocation to
+    // the reply-wait coroutine rather than allocating a second one.
+    let existing = crate::turn_poll::published_invocation();
+    if !existing.is_null() && !context.actor.is_null() {
+        // SAFETY: the current dispatch pins its actor.
+        let actor = unsafe { &*context.actor };
+        if actor
+            .checked_invocation
+            .load(std::sync::atomic::Ordering::Acquire)
+            == existing.cast()
+        {
+            crate::turn_poll::publish_invocation(ptr::null_mut());
+            return existing;
+        }
+    }
     // SAFETY: the current dispatch pins both actor and cancellation ancestry.
     unsafe {
         let state = new_actor_state(context.actor, context.cancel_token);
@@ -72,6 +88,53 @@ pub unsafe extern "C" fn hew_actor_coro_state_new() -> *mut crate::coro_state::H
         execution.trace = context.trace;
         state
     }
+}
+
+/// Return this thread's published invocation, lazily opening the running
+/// actor's checked invocation when a direct (non-resumable) handler reaches a
+/// stackful poll or wait for the first time.
+///
+/// Direct handlers skip creating `HewCoroState` up front; allocating it here on
+/// the cold path preserves exact cancellation, stop, deadline, budget, trace,
+/// and wait-graph semantics without touching `coro_state.rs`.
+pub(crate) fn ensure_direct_actor_invocation() -> *mut crate::coro_state::HewCoroState {
+    let published = crate::turn_poll::published_invocation();
+    if !published.is_null() {
+        return published;
+    }
+    let ctx = crate::execution_context::current_context();
+    if ctx.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: `ctx` is the live installed execution context.
+    let ctx_ref = unsafe { &*ctx };
+    if ctx_ref.actor.is_null()
+        || !ctx_ref.task_scope.is_null()
+        || (ctx_ref.flags & crate::execution_context::HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED) == 0
+    {
+        return ptr::null_mut();
+    }
+    // SAFETY: the installed dispatch context retains its actor.
+    let actor = unsafe { &*ctx_ref.actor };
+    if !actor
+        .checked_invocation
+        .load(std::sync::atomic::Ordering::Acquire)
+        .is_null()
+    {
+        return ptr::null_mut();
+    }
+    if actor
+        .native
+        .as_ref()
+        .is_some_and(|native| native.cleanup.is_driving())
+    {
+        return ptr::null_mut();
+    }
+    // SAFETY: this dispatch exclusively owns the actor turn and has no checked
+    // invocation yet.
+    let state = unsafe { hew_actor_coro_state_new() };
+    crate::turn_poll::publish_invocation(state);
+    state
 }
 
 /// Associate one generated actor stream handler with its exact output sink.
@@ -298,9 +361,6 @@ pub(crate) unsafe fn retire_unwound_turn(actor: &crate::actor::HewActor) {
         .checked_invocation
         .swap(ptr::null_mut(), std::sync::atomic::Ordering::AcqRel)
         .cast::<crate::coro_state::HewCoroState>();
-    if state.is_null() {
-        return;
-    }
     let native = actor.native.as_ref();
     if let Some(owner) = native.and_then(|native| native.cleanup.value_owner.as_ref()) {
         owner.lose_turn();
@@ -318,6 +378,9 @@ pub(crate) unsafe fn retire_unwound_turn(actor: &crate::actor::HewActor) {
     }
     // Ordinary code on this thread no longer belongs to the invocation.
     crate::turn_poll::publish_invocation(ptr::null_mut());
+    if state.is_null() {
+        return;
+    }
     // SAFETY: the activation owned this detached invocation. Its stream stays
     // with the context until the activation publishes the crash.
     unsafe {
@@ -825,6 +888,28 @@ pub unsafe extern "C" fn hew_actor_dispatch_set_fault(
     ctx: *mut HewExecutionContext,
     fault: *mut HewFault,
 ) {
+    // If a direct handler lazily opened a checked invocation during a stackful
+    // poll or wait, retire it through `hew_actor_coro_finish` before storing
+    // the fault on `ctx`.
+    let published = crate::turn_poll::published_invocation();
+    if !published.is_null() {
+        // SAFETY: `ctx` is the live dispatch context supplied by the adapter.
+        let actor = unsafe { (*ctx).actor };
+        if !actor.is_null()
+            // SAFETY: `ctx` retains its live actor for the dispatch.
+            && unsafe { &*actor }
+                .checked_invocation
+                .load(std::sync::atomic::Ordering::Acquire)
+                == published.cast()
+        {
+            crate::turn_poll::publish_invocation(ptr::null_mut());
+            // SAFETY: `published` is this actor's live lazy invocation;
+            // `hew_actor_coro_finish` clears `checked_invocation` and frees it
+            // before re-entering `hew_actor_dispatch_set_fault`.
+            unsafe { hew_actor_coro_finish(published, fault) };
+            return;
+        }
+    }
     // SAFETY: the generated dispatch adapter supplies its live context.
     let ctx = unsafe { &mut *ctx };
     // SAFETY: the context slot and argument are distinct optional owners.
@@ -1026,6 +1111,7 @@ pub(crate) unsafe fn finish_dispatch_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::types::HewActorState;
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
 
@@ -1277,7 +1363,7 @@ mod tests {
         }
     }
 
-    fn crash_one_turn(dispatch: crate::internal::types::HewDispatchFn) {
+    fn run_one_turn(dispatch: crate::internal::types::HewDispatchFn, end: HewActorState) {
         let _guard = crate::runtime_test_guard();
         let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
         let mut state = 3_i64;
@@ -1297,10 +1383,7 @@ mod tests {
                 0
             );
             crate::scheduler::activate_actor_for_test(&raw mut actor);
-            assert_eq!(
-                actor.actor_state.load(Ordering::Acquire),
-                crate::internal::types::HewActorState::Crashed as i32
-            );
+            assert_eq!(actor.actor_state.load(Ordering::Acquire), end as i32);
             assert!(actor.checked_invocation.load(Ordering::Acquire).is_null());
             crate::mailbox::hew_mailbox_free(mailbox);
         }
@@ -1308,11 +1391,37 @@ mod tests {
         assert!(crate::turn_poll::published_invocation().is_null());
     }
 
+    unsafe extern "C-unwind" fn direct_turn_whose_reply_waits(
+        _ctx: *mut HewExecutionContext,
+        _state: *mut c_void,
+        _message: i32,
+        _data: *mut c_void,
+        _size: usize,
+        _borrow_mode: i32,
+    ) -> *mut c_void {
+        let opened = ensure_direct_actor_invocation();
+        assert!(!opened.is_null());
+        // SAFETY: the activation installed this turn's context and actor.
+        unsafe {
+            let adopted = hew_actor_coro_state_new();
+            assert_eq!(adopted, opened);
+            hew_actor_coro_finish(adopted, ptr::null_mut());
+        }
+        ptr::null_mut()
+    }
+
+    /// Counterfactual: the reply opened a second invocation and leaked the one
+    /// that the handler's wait had opened.
+    #[test]
+    fn waiting_reply_adopts_the_invocation_its_handler_opened() {
+        run_one_turn(direct_turn_whose_reply_waits, HewActorState::Idle);
+    }
+
     /// Counterfactual: the invocation stayed attached to the crashed actor, so
     /// waiting for the actor to finish stopping never completed.
     #[test]
     fn unwound_turn_leaves_no_open_invocation() {
-        crash_one_turn(unwound_with_open_invocation);
+        run_one_turn(unwound_with_open_invocation, HewActorState::Crashed);
     }
 
     /// Counterfactual: the actor's state was torn down under tasks that still
@@ -1321,7 +1430,7 @@ mod tests {
     fn unwound_turn_with_an_open_task_scope_ends_the_program() {
         let name = "actor_native::tests::unwound_turn_with_an_open_task_scope_ends_the_program";
         if std::env::var("HEW_DEATH_TEST").is_ok_and(|value| value == name) {
-            crash_one_turn(unwound_with_open_scope);
+            run_one_turn(unwound_with_open_scope, HewActorState::Crashed);
             return;
         }
         let run = std::process::Command::new(std::env::current_exe().unwrap())

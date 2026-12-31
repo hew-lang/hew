@@ -1184,10 +1184,14 @@ unsafe extern "C" fn poll(budget: u32, frame: usize, returns_to: usize) -> i32 {
     // SAFETY: this thread's own slot.
     let slots = unsafe { &mut *slots() };
     slots.budget = i32::try_from(budget).unwrap_or(i32::MAX);
-    let state = slots.state.cast::<HewCoroState>();
     if suppressed() {
         return 0;
     }
+    let state = if slots.state.is_null() {
+        crate::actor_native::ensure_direct_actor_invocation()
+    } else {
+        slots.state.cast::<HewCoroState>()
+    };
     #[cfg(not(target_arch = "wasm32"))]
     if crate::hew_node::admission::expired() {
         return crate::fault::HEW_FAULT_DEADLINE;

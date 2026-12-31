@@ -296,6 +296,7 @@ unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
 /// operation is freed.
 #[no_mangle]
 pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
+    let parent = crate::actor_native::ensure_direct_actor_invocation();
     let signal = crate::recycle::arc(
         &SIGNALS,
         WaitSignal::for_waiter(crate::actor_native::wait_graph::Waiter::current()),
@@ -303,9 +304,7 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.
-    unsafe {
-        crate::coro_state::wait_child(super::published_invocation(), &waker, super::suppressed())
-    }
+    unsafe { crate::coro_state::wait_child(parent, &waker, super::suppressed()) }
 }
 
 /// Whether the invocation ordinary code runs for is cancelled, as a wait
@@ -360,7 +359,7 @@ pub extern "C" fn hew_stackful_suppress(change: i32) {
 /// Returns the invocation to give back to [`hew_stackful_close_leave`].
 #[no_mangle]
 pub extern "C" fn hew_stackful_close_enter() -> *mut HewCoroState {
-    let outer = super::published_invocation();
+    let outer = crate::actor_native::ensure_direct_actor_invocation();
     // SAFETY: the published invocation is live while code that belongs to
     // it runs; a null one has no cleanup child.
     let cleanup = unsafe { crate::coro_state::hew_coro_state_cleanup_child(outer) };

@@ -134,6 +134,8 @@
   incarnation as in a native program while a supervisor is being replaced. It
   could be lost, end the wrong incarnation, or leave `stopped` answering for an
   old one.
+- A program could, very rarely, end with "program cannot finish" while an actor
+  that had waited in an ordinary function was about to go on.
 
 ### Removed
 

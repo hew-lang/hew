@@ -357,10 +357,15 @@ pub(crate) fn worker_awake() -> bool {
 
 /// Whether every worker sleeps until something wakes it. A notified worker
 /// still counts itself parked until it leaves its wait, and so does the slot
-/// watcher through the interval it waits out; either will run regardless.
+/// watcher through the interval it waits out; either will run regardless. So
+/// will a worker that counts itself parked and has yet to look at its inbox a
+/// last time, when a woken turn waits there. The inboxes are read before the
+/// parked flags: a worker clears its flag before it empties its inbox, so one
+/// that took a turn in between shows here as awake.
 fn all_asleep(sched: &Scheduler) -> bool {
     usize::try_from(sched.parked_workers.load(Ordering::SeqCst)) == Ok(sched.worker_count)
         && sched.watcher.load(Ordering::SeqCst) != WATCH_HELD
+        && sched.workers.iter().all(|worker| !worker.inbox.has_woken())
         && sched
             .parkers
             .iter()
@@ -4349,6 +4354,24 @@ mod tests {
         assert!(all_asleep(&sched));
         sched.watcher.store(WATCH_HELD, Ordering::SeqCst);
         assert!(!all_asleep(&sched));
+    }
+
+    /// A worker counts itself parked before it looks at its inbox a last time.
+    /// A turn woken just before that runs with nothing else happening, so a
+    /// peer that parks meanwhile has not found a program that cannot finish.
+    #[test]
+    fn a_woken_turn_in_a_parking_workers_inbox_keeps_the_scheduler_awake() {
+        let (sched, _local0, _local1) = two_worker_scheduler();
+        let inbox = &sched.workers[1].inbox;
+        inbox.open(Arc::new(|| {}));
+        inbox.deliver(7);
+        for id in 0..2 {
+            sched.parkers[id].parked.store(true, Ordering::SeqCst);
+        }
+        sched.parked_workers.store(2, Ordering::SeqCst);
+        assert!(!all_asleep(&sched));
+        assert_eq!(inbox.take_woken(), [7]);
+        assert!(all_asleep(&sched));
     }
 
     /// With nothing to watch a parker does not take the role, and it settles

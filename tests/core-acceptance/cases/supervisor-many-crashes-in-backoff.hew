@@ -1,0 +1,43 @@
+// 200 children crash and wait out the same restart delay together. Every one
+// comes back, so no crash is left unrecovered.
+import std.restart;
+
+actor Worker {
+    receive fn crash() {
+        panic("crash once");
+    }
+
+    receive fn answer() -> i64 {
+        1
+    }
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 1000 within 60s;
+    children crew: Worker max: 200 restart: permanent backoff: restart.exponential(initial: 10s);
+}
+
+fn main() {
+    let app = spawn App;
+    var workers: Vec<Worker> = [];
+    for _ in 0..200 {
+        workers.push(spawn app.crew {}.expect("a place in the crew"));
+    }
+    var crashed = 0;
+    for worker in workers {
+        match worker.crash() {
+            .Ok(_) => {}
+            .Err(_) => {
+                crashed += 1;
+            }
+        }
+    }
+    println(f"{crashed} crashed");
+    var back = 0;
+    for worker in workers {
+        let _ = restarted(worker);
+        back += worker.answer().expect("a replacement");
+    }
+    println(f"{back} back");
+}

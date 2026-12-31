@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-many-crashes-in-backoff"
+intent = "However many children wait out a restart delay at once, each restart recovers its own crash and the run exits 0."
+source = "cases/supervisor-many-crashes-in-backoff.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
+
+[case.expected]
+stdout = "200 crashed\n200 back\n"
+exit = 0

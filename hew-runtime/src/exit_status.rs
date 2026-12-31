@@ -51,8 +51,6 @@
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-use crate::util::MutexExt as _;
-
 mod state;
 
 pub(crate) use state::{ExitStatusAuthority, FaultRecord, FaultRuling};
@@ -76,18 +74,12 @@ pub(crate) fn record_unrecovered_actor_fault() {
 /// joins the workers first, leaves the status non-zero rather than silently
 /// successful.
 pub(crate) fn open_supervised_fault(label: RoleLabel) -> FaultRecord {
-    let record = AUTHORITY.open_record();
-    if record.is_some() {
-        LABELS.lock_or_recover().push((record, label));
-    }
-    record
+    AUTHORITY.open_record(label)
 }
 
 /// Settle a supervised crash with its tree's one ruling.
 pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) {
-    if AUTHORITY.settle(record, ruling) {
-        LABELS.lock_or_recover().retain(|(held, _)| *held != record);
-    }
+    AUTHORITY.settle(record, ruling);
     crate::program_end::idle_edge();
 }
 
@@ -123,7 +115,7 @@ pub(crate) fn has_waking_armed_restarts() -> bool {
 pub(crate) fn describe_armed_restarts(out: &mut String) {
     use std::fmt::Write as _;
     for (record, delayed) in restarting() {
-        let label = fault_label(record).map(|label| label.path);
+        let label = AUTHORITY.label(record).map(|label| label.path);
         let _ = writeln!(
             out,
             "armed restart record={} role={label:?} delayed={delayed}",
@@ -136,12 +128,13 @@ pub(crate) fn describe_armed_restarts(out: &mut String) {
 /// effect. A `#[background]` child's backoff is not work (HEW-SPEC-2026
 /// §5.9.1).
 pub(crate) fn has_foreground_armed_restarts() -> bool {
-    restarting()
-        .into_iter()
-        .any(|(record, _)| !fault_label(record).is_some_and(|label| label.background))
-        || crate::supervisor::delayed_returns()
-            .iter()
-            .any(|label| !label.background)
+    restarting().into_iter().any(|(record, _)| {
+        !AUTHORITY
+            .label(record)
+            .is_some_and(|label| label.background)
+    }) || crate::supervisor::delayed_returns()
+        .iter()
+        .any(|label| !label.background)
 }
 
 /// The role path of each child whose restart holds the program, as its crash
@@ -149,7 +142,7 @@ pub(crate) fn has_foreground_armed_restarts() -> bool {
 pub(crate) fn armed_restart_roles() -> Vec<String> {
     let mut roles: Vec<String> = restarting()
         .into_iter()
-        .filter_map(|(record, _)| fault_label(record))
+        .filter_map(|(record, _)| AUTHORITY.label(record))
         .chain(crate::supervisor::delayed_returns())
         .filter(|label| !label.background)
         .map(|label| label.path)
@@ -169,18 +162,6 @@ pub(crate) struct RoleLabel {
     pub(crate) path: String,
     /// Whether the child's actor type is `#[background]`.
     pub(crate) background: bool,
-}
-
-/// How each open record's role is named. Bounded by
-/// [`state::MAX_OPEN_RECORDS`].
-static LABELS: std::sync::Mutex<Vec<(FaultRecord, RoleLabel)>> = std::sync::Mutex::new(Vec::new());
-
-fn fault_label(record: FaultRecord) -> Option<RoleLabel> {
-    LABELS
-        .lock_or_recover()
-        .iter()
-        .find(|(held, _)| *held == record)
-        .map(|(_, label)| label.clone())
 }
 
 /// Whether this runtime's fault accounting is still moving.
@@ -377,7 +358,6 @@ pub extern "C" fn hew_process_exit_byte(code: i32) -> i32 {
 pub fn reset_process_exit_status() {
     AUTHORITY.reset();
     OUTCOME.reset();
-    LABELS.lock_or_recover().clear();
 }
 
 /// C ABI: the process exit status of a `main` that returned zero.
@@ -397,7 +377,9 @@ pub extern "C" fn hew_runtime_exit_status() -> c_int {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code_rule, ExitStatusAuthority, FaultRecord, FaultRuling, RunOutcome};
+    use super::{
+        exit_code_rule, ExitStatusAuthority, FaultRecord, FaultRuling, RoleLabel, RunOutcome,
+    };
 
     /// A crash counts as failing from the instant its teardown begins, not from
     /// the instant its record is opened. The teardown wakes other threads in
@@ -417,7 +399,7 @@ mod tests {
 
         // The trap opens the real record before the frame lowers its count, so
         // there is no instant in between at which the run reads clean.
-        let record = authority.open_record();
+        let record = authority.open_record(RoleLabel::default());
         authority.end_publication();
         assert!(authority.faulted());
 
@@ -461,7 +443,7 @@ mod tests {
     fn an_open_record_is_failing_until_a_ruling_settles_it() {
         let authority = ExitStatusAuthority::new();
         assert!(!authority.faulted());
-        let record = authority.open_record();
+        let record = authority.open_record(RoleLabel::default());
         assert!(authority.faulted());
         assert!(authority.settle(record, FaultRuling::Handled));
         assert!(!authority.faulted());
@@ -472,8 +454,8 @@ mod tests {
     #[test]
     fn a_ruling_settles_exactly_one_record() {
         let authority = ExitStatusAuthority::new();
-        let first = authority.open_record();
-        let second = authority.open_record();
+        let first = authority.open_record(RoleLabel::default());
+        let second = authority.open_record(RoleLabel::default());
         assert!(authority.settle(first, FaultRuling::Handled));
         assert!(
             !authority.settle(first, FaultRuling::Handled),
@@ -489,11 +471,10 @@ mod tests {
     #[test]
     fn an_accepted_ruling_settles_without_failing_the_run() {
         let authority = ExitStatusAuthority::new();
-        let record = authority.open_record();
+        let record = authority.open_record(RoleLabel::default());
         assert!(authority.faulted(), "an open record counts as failing");
         assert!(authority.settle(record, FaultRuling::Accepted));
         assert!(!authority.faulted());
-        assert!(!authority.is_open(record));
     }
 
     /// Two unrelated supervisors: one recovers its child, the other does not.
@@ -501,11 +482,25 @@ mod tests {
     #[test]
     fn one_handled_supervisor_does_not_clear_an_unrecovered_sibling() {
         let authority = ExitStatusAuthority::new();
-        let handled = authority.open_record();
-        let unrecovered = authority.open_record();
+        let handled = authority.open_record(RoleLabel::default());
+        let unrecovered = authority.open_record(RoleLabel::default());
         authority.settle(unrecovered, FaultRuling::Unrecovered);
         authority.settle(handled, FaultRuling::Handled);
         assert!(authority.faulted());
+    }
+
+    /// However many crashes wait at once, each is settled by its own ruling.
+    #[test]
+    fn a_thousand_open_records_are_all_recovered() {
+        let authority = ExitStatusAuthority::new();
+        let records: Vec<_> = (0..1000)
+            .map(|_| authority.open_record(RoleLabel::default()))
+            .collect();
+        assert_eq!(authority.unrecovered_count(), 1000);
+        for record in records {
+            assert!(authority.settle(record, FaultRuling::Handled));
+        }
+        assert!(!authority.faulted());
     }
 
     /// `Unrecovered` is terminal: a later handled record cannot retract it.
@@ -513,7 +508,7 @@ mod tests {
     fn a_later_handled_record_cannot_retract_a_terminal_fault() {
         let authority = ExitStatusAuthority::new();
         authority.record_unrecovered();
-        let record = authority.open_record();
+        let record = authority.open_record(RoleLabel::default());
         authority.settle(record, FaultRuling::Handled);
         assert!(authority.faulted());
     }

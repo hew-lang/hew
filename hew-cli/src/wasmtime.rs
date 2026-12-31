@@ -97,8 +97,10 @@ fn clamped_engine_stack(
 fn macos_page_size() -> Option<libc::rlim_t> {
     // SAFETY: sysconf(_SC_PAGESIZE) takes no pointers and has no preconditions.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let size = libc::rlim_t::try_from(size).ok().filter(|&n| n > 0);
-    Some(size.unwrap_or(16 * 1024))
+    libc::rlim_t::try_from(size)
+        .ok()
+        .filter(|&page| page > 0)
+        .or(Some(16 * 1024))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

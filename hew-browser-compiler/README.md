@@ -8,7 +8,8 @@ matching `Cargo.lock` on `PATH` and set `WASM_PACK_MODE=no-install`.
 make browser-compiler wasm-runtime-release
 ```
 
-The opt-in npm package is `@hew-lang/browser-compiler`. Import its default
+The npm package will be `@hew-lang/browser-compiler`. It is experimental and not
+published yet. Import its default
 initializer and named `Compiler` export. For a page without a bundler, serve the
 contents of `target/browser-compiler/` together with
 `target/wasm32-wasip1/release/hew_runtime.wasm` and the JavaScript files from

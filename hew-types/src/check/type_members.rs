@@ -338,10 +338,16 @@ impl Checker {
                 .collect()
         });
         let receiver = head.receiver_type(owner_args.clone().unwrap_or_default());
-        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration, _) =
-            self.select_method(&receiver, member)
+        let selection = self.select_method(&receiver, member);
+        if let super::dispatch_table::MethodSelection::AmbiguousExtensions(ids) = &selection {
+            self.report_ambiguous_extensions(member, ids, span);
+            return Some(Ty::Error);
+        }
+        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration, _) = selection
         else {
-            return None;
+            return self
+                .report_hidden_method(&receiver, member, span)
+                .then_some(Ty::Error);
         };
         if !self.check_declaration_visible(declaration, span) {
             return Some(Ty::Error);
@@ -687,6 +693,11 @@ impl Checker {
                 .get(&declaration)
                 .cloned()
                 .map(|sig| (Some(declaration), sig)),
+            super::dispatch_table::MethodSelection::AmbiguousExtensions(ids) => {
+                self.synthesize_call_arguments(args);
+                self.report_ambiguous_extensions(method, &ids, span);
+                return Some(Ty::Error);
+            }
             crate::check::dispatch_table::MethodSelection::Ambiguous(traits) => {
                 if let Some(result) =
                     self.check_concrete_from_call(&receiver, method, &traits, args, span)
@@ -695,6 +706,12 @@ impl Checker {
                 }
                 self.synthesize_call_arguments(args);
                 self.report_ambiguous_method(&receiver, method, &traits, span);
+                return Some(Ty::Error);
+            }
+            crate::check::dispatch_table::MethodSelection::Missing
+                if self.report_hidden_method(&receiver, method, span) =>
+            {
+                self.synthesize_call_arguments(args);
                 return Some(Ty::Error);
             }
             crate::check::dispatch_table::MethodSelection::Missing => None,
@@ -753,6 +770,16 @@ impl Checker {
         if !explicit_owner_args.is_empty() {
             self.record_concrete_call_type_args(span, &explicit_owner_args);
         }
+        self.record_static_type_call(declaration, internal_member, span);
+        Some(self.subst.resolve(&applied.return_type))
+    }
+
+    fn record_static_type_call(
+        &mut self,
+        declaration: Option<crate::DefId>,
+        internal_member: String,
+        span: &Span,
+    ) {
         let target = if let Some(id) = declaration {
             self.classify_callable(&internal_member, Some(id))
         } else {
@@ -768,7 +795,6 @@ impl Checker {
                 c_symbol: internal_member,
             },
         );
-        Some(self.subst.resolve(&applied.return_type))
     }
 
     /// `i64.make()` where a blanket impl gives every type `make`.

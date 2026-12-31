@@ -50,7 +50,7 @@ fn scalar_literal_predicates_cannot_change_the_checked_width_or_kind() {
                 HirItem::Function(function)
                     if invalid.defs.path(function.declaration) == "tag_kind" =>
                 {
-                    Some(function)
+                    Some(std::sync::Arc::make_mut(function))
                 }
                 _ => None,
             })

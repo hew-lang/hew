@@ -66,6 +66,7 @@ mod impl_plan;
 mod imports;
 mod items;
 mod iteration;
+mod library;
 mod literals;
 mod methods;
 mod patterns;
@@ -100,7 +101,7 @@ pub use self::program::lower_program;
 pub use self::substitution::substitute_ty;
 
 /// The part of the CLI's target spec that HIR target gates need.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetArch {
     Aarch64,
     X86_64,
@@ -535,6 +536,7 @@ struct ImplBodyPlan {
     /// rather than selected from source/import traversal.
     compiler_selected: HashSet<hew_types::DefId>,
     symbol_self_names: HashMap<*const hew_parser::ast::ImplDecl, String>,
+    skipped: HashMap<*const hew_parser::ast::ImplDecl, HashSet<hew_types::DefId>>,
 }
 
 /// Convenience helper that defaults to the host's target architecture.
@@ -634,6 +636,8 @@ impl<'checked> LazyDisplayFacts<'checked> {
 
 #[derive(Debug)]
 struct LowerCtx<'checked> {
+    function_proofs: crate::verify::FunctionProofs,
+    library: &'checked HashMap<hew_types::ModuleId, Arc<hew_types::check::LoweringSlot>>,
     /// Authored origins for machine/desugaring-generated spans, if any.
     source_origins: Option<&'checked hew_types::check::SourceSpanOrigins>,
     default_bindings: DefaultBindings,
@@ -682,7 +686,7 @@ struct LowerCtx<'checked> {
     diagnostics: Vec<HirDiagnostic>,
     /// Checker-owned function and method signatures used for iterator dispatch
     /// and concrete call instantiation.
-    fn_sigs: &'checked HashMap<hew_types::DefId, hew_types::FnSig>,
+    fn_sigs: &'checked hew_types::LayeredMap<hew_types::DefId, hew_types::FnSig>,
     /// Checker-selected targets for ordinary calls, keyed by the call span.
     /// Missing facts lower as an explicit unsupported target; HIR never
     /// guesses from the callee spelling.
@@ -796,13 +800,13 @@ struct LowerCtx<'checked> {
         HashMap<(hew_types::DefId, String), (ItemId, hew_types::ExternMethodSignature)>,
     /// Checker-resolved expression types, borrowed for the lowering transaction.
     /// Queries apply the current trait-default receiver without rewriting facts.
-    resolved_expr_types: &'checked HashMap<SpanKey, ResolvedTy>,
+    resolved_expr_types: &'checked hew_types::LayeredMap<SpanKey, ResolvedTy>,
     generator_views: &'checked HashSet<SpanKey>,
     declaration_type_parameters: &'checked HashMap<
         hew_types::DefId,
         (hew_types::ModuleId, Vec<Span>, Vec<hew_types::ParamHead>),
     >,
-    resolved_annotation_types: &'checked HashMap<SpanKey, ResolvedTy>,
+    resolved_annotation_types: &'checked hew_types::LayeredMap<SpanKey, ResolvedTy>,
     associated_type_schemas: &'checked hew_types::AssociatedTypeSchemas,
     /// Checker-authoritative RHS spans for accepted `lhs is TypeName`
     /// patterns. When present, the RHS identifier is a type pattern, not a
@@ -817,7 +821,7 @@ struct LowerCtx<'checked> {
     /// `HirExprKind::Closure::escape_kind`.
     closure_escape_facts: &'checked HashMap<SpanKey, ClosureEscapeFact>,
     generator_capture_facts: &'checked HashMap<hew_types::ty::EffectBody, Vec<ClosureCaptureFact>>,
-    resolved_binding_types: &'checked HashMap<TypeBindingId, ResolvedTy>,
+    resolved_binding_types: &'checked hew_types::LayeredMap<TypeBindingId, ResolvedTy>,
     /// Stack of checker-inferred generator Yield parameters while lowering
     /// nested `gen {}` bodies. `Expr::Yield` consumes the innermost entry.
     generator_yield_tys: Vec<ResolvedTy>,
@@ -948,7 +952,8 @@ struct LowerCtx<'checked> {
     canonical_std_source_type_identities: HashSet<String>,
     /// Exact nominal definitions accepted by the checker, keyed by their
     /// nominal identity.
-    checked_type_defs: &'checked HashMap<hew_types::NominalId, hew_types::check::TypeDef>,
+    checked_type_defs:
+        &'checked hew_types::LayeredMap<hew_types::NominalId, hew_types::check::TypeDef>,
     /// Mirrors `Checker::current_module_idx` so `mk_key` agrees with the
     /// checker's module-scoped span keys; otherwise equal byte offsets in
     /// different files collide.

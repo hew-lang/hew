@@ -63,106 +63,6 @@ impl Checker {
         self.scopes.declaration_parameters(owner)
     }
 
-    /// Populate `declared_type_param_names` with every type-parameter name
-    /// declared anywhere in the program and its modules — on type / record /
-    /// trait / impl / machine / actor declarations and on every generic method
-    /// (impl method, trait method, actor receive-fn) or free function — and
-    /// `declared_nominal_type_names` with every declared NOMINAL type name
-    /// (type / type-alias / record / trait / actor / supervisor / machine, plus
-    /// the synthesized `<Machine>Event` companion).
-    ///
-    /// The undefined-named-type guard consults both sets. A name declared as a
-    /// type parameter somewhere is intentionally left opaque (`Ty::named`) by
-    /// the resolver and re-resolved at several secondary sites (signature
-    /// rebuilds, receiver probes, trait-conformance checks) WITHOUT its scope
-    /// re-pushed, so it must never be reported as undefined. A nominal type
-    /// declared in an imported `module_graph` module is likewise resolvable even
-    /// while that module's signatures are registered in a pass where the global
-    /// `trait_defs` / `known_types` still hold only the root module's
-    /// declarations. A genuinely undefined type (`Bogus`) is in neither set, so
-    /// it is still caught.
-    pub(in crate::check) fn collect_declared_type_param_names(&mut self, program: &Program) {
-        for (item, _) in &program.items {
-            self.collect_item_type_param_names(item);
-            self.collect_item_nominal_type_name(item);
-        }
-        if let Some(mg) = &program.module_graph {
-            for module in mg.modules.values() {
-                for (item, _) in module.items.iter() {
-                    self.collect_item_type_param_names(item);
-                    self.collect_item_nominal_type_name(item);
-                }
-            }
-        }
-        // Harvest trait-level type parameters from every registered trait def.
-        // Built-in and stdlib traits (e.g. `Index<Idx>` from std/builtins.hew)
-        // are registered into `trait_defs` by `register_builtins` rather than
-        // appearing in the walked program AST; their parameter names surface in
-        // user code when a `dyn Trait<...>` annotation pulls the trait's method
-        // signatures through resolution without the trait scope re-pushed.
-        let trait_param_names: Vec<String> = self
-            .trait_defs
-            .values()
-            .flat_map(|trait_def| {
-                trait_def
-                    .type_params
-                    .iter()
-                    .map(|parameter| parameter.spelling.to_string())
-            })
-            .collect();
-        self.declared_type_param_names.extend(trait_param_names);
-    }
-
-    pub(super) fn collect_item_type_param_names(&mut self, item: &Item) {
-        match item {
-            Item::Supervisor(sd) => {
-                self.insert_type_param_names(&sd.type_params);
-                for method in &sd.methods {
-                    self.insert_opt_type_param_names(method.type_params.as_ref());
-                }
-            }
-            Item::Function(fd) => self.insert_opt_type_param_names(fd.type_params.as_ref()),
-            Item::TypeDecl(td) => self.insert_opt_type_param_names(td.type_params.as_ref()),
-            Item::Record(rd) => self.insert_opt_type_param_names(rd.type_params.as_ref()),
-            Item::Trait(tr) => {
-                self.insert_opt_type_param_names(tr.type_params.as_ref());
-                for trait_item in &tr.items {
-                    if let TraitItem::Method(method) = trait_item {
-                        self.insert_opt_type_param_names(method.type_params.as_ref());
-                    }
-                }
-            }
-            Item::Impl(id) => {
-                self.insert_opt_type_param_names(id.type_params.as_ref());
-                for method in &id.methods {
-                    self.insert_opt_type_param_names(method.type_params.as_ref());
-                }
-            }
-            Item::Actor(ad) => {
-                self.insert_type_param_names(&ad.type_params);
-                for receive_fn in &ad.receive_fns {
-                    self.insert_opt_type_param_names(receive_fn.type_params.as_ref());
-                }
-                for method in &ad.methods {
-                    self.insert_opt_type_param_names(method.type_params.as_ref());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn insert_opt_type_param_names(&mut self, tps: Option<&Vec<TypeParam>>) {
-        if let Some(tps) = tps {
-            self.insert_type_param_names(tps);
-        }
-    }
-
-    pub(super) fn insert_type_param_names(&mut self, tps: &[TypeParam]) {
-        for tp in tps {
-            self.declared_type_param_names.insert(tp.name.to_string());
-        }
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "signature collection maintains one ordered registration walk"
@@ -894,28 +794,7 @@ impl Checker {
         self.exit_primary_sig_scope(guard);
     }
 
-    /// Open a primary item-signature registration block: resolve the item's
-    /// signature annotations in scope-LOCAL mode, where a type-parameter name is
-    /// proven resolvable ONLY through the in-scope frames (the enclosing item's
-    /// generics pushed here, plus the item's own generics pushed by
-    /// `register_fn_sig_with_name` / `register_receive_fn` while it resolves),
-    /// NOT the program-wide `declared_type_param_names` fallback.
-    ///
-    /// This is the totality boundary for type-param names: an out-of-scope
-    /// generic (declared only on a *different* item) fails closed AT the
-    /// annotation with `unknown type` instead of leaking an opaque `Ty::named`
-    /// that only aborts downstream as `E_MIR: unknown type` at the MIR boundary.
-    /// The program-wide fallback is too broad to prove a SOURCE annotation valid
-    /// — it would exempt `fn bad(x: T)` merely because some unrelated `fn id<T>`
-    /// declared `T` somewhere — so suppressing it here makes the in-scope frames
-    /// authoritative for the names a signature is allowed to spell.
-    ///
-    /// `scopes` lists the enclosing type-param sets to push as ONE names-only
-    /// bounds frame (e.g. an actor or trait's `<T>`). Pass `&[]` for items with no
-    /// enclosing generics (free functions) or where the enclosing frame is
-    /// already on the stack (impl methods, whose impl params `register_impl_method`
-    /// pushes itself) — then only the scope-local flag is armed. Pair every
-    /// call with [`Self::exit_primary_sig_scope`].
+    /// Resolve the signature with its enclosing generics in scope.
     pub(in crate::check) fn enter_primary_sig_scope(
         &mut self,
         scopes: &[(Option<&Vec<TypeParam>>, Option<&WhereClause>)],
@@ -930,16 +809,10 @@ impl Checker {
         if pushed_frame {
             self.current_type_param_bounds.push(bounds);
         }
-        let prev_scope_local = self.scope_local_type_params_only;
-        self.scope_local_type_params_only = true;
-        PrimarySigScope {
-            prev_scope_local,
-            pushed_frame,
-        }
+        PrimarySigScope { pushed_frame }
     }
 
-    /// Close a block opened by [`Self::enter_primary_sig_scope`], restoring the
-    /// previous scope-local flag and popping the enclosing-generics frame.
+    /// Pop the frame opened by [`Self::enter_primary_sig_scope`].
     #[allow(
         clippy::needless_pass_by_value,
         reason = "the by-value parameter is the contract: consuming this one-shot \
@@ -948,7 +821,6 @@ impl Checker {
                   from being popped twice. Taking it by reference would defeat that."
     )]
     pub(in crate::check) fn exit_primary_sig_scope(&mut self, scope: PrimarySigScope) {
-        self.scope_local_type_params_only = scope.prev_scope_local;
         if scope.pushed_frame {
             self.current_type_param_bounds.pop();
         }
@@ -1550,15 +1422,7 @@ impl Checker {
         if pushed_impl_bounds {
             self.current_type_param_bounds.push(impl_bounds.clone());
         }
-        // The impl's own params are already pushed above; `register_fn_sig_with_name`
-        // pushes the method's own params internally. Enable scope-local resolution
-        // for this primary signature registration so an out-of-scope generic name is
-        // rejected at the annotation. The secondary resolution below stays on the
-        // program-wide fallback: out-of-scope names are already rejected here, and
-        // the impl/method's legitimate params are in `declared_type_param_names`.
-        let impl_method_sig_scope = self.enter_primary_sig_scope(&[]);
         self.register_fn_sig_with_name(&method_key, method, Some(declaration_id));
-        self.exit_primary_sig_scope(impl_method_sig_scope);
         if pushed_impl_bounds {
             self.current_type_param_bounds.pop();
         }

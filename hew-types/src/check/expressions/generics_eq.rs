@@ -37,6 +37,12 @@ pub(in crate::check) struct UnboundedInstantiations {
     edges: GenericEdges,
 }
 
+impl UnboundedInstantiations {
+    pub(in crate::check) fn take_body_rows(&mut self) -> impl Fn(&mut Self) + use<> {
+        take_body_rows!(self; declarations, edges)
+    }
+}
+
 /// Why a trait call selects no body.
 enum SelectionFailure {
     /// It selects by a type that a concrete application leaves abstract.
@@ -921,7 +927,6 @@ impl Checker {
     pub(super) fn partition_generic_instantiation_sites(
         &self,
         sites: Vec<GenericFnInstantiationSite>,
-        actor_callbacks: bool,
     ) -> (Vec<(Dispatch, PendingInstantiation)>, GenericEdges) {
         let mut roots = Vec::new();
         let mut edges = GenericEdges::new();
@@ -977,9 +982,8 @@ impl Checker {
             };
             roots.push((site.dispatch, root));
         }
-        // A checkpoint root declares no actor; its dependencies' callback
-        // edges are already settled.
-        for (nominal, actor) in self.type_defs.iter().filter(|_| actor_callbacks) {
+        // The frozen declarations already contributed callback edges.
+        for (nominal, actor) in self.type_defs.local() {
             if actor.kind != TypeDefKind::Actor || actor.type_params.is_empty() {
                 continue;
             }
@@ -2051,9 +2055,10 @@ impl Checker {
                 }
             }
         }
-        if settled.is_some() {
-            self.finalization_memo
-                .reused(|reused| reused.generic_requirements += 1);
+        // With no new requirements or applications, no root can reach the
+        // dependency graph. Recording still needs its complete edge index.
+        if requirements.is_empty() && sites.is_empty() && recording.is_none() {
+            return;
         }
         let (generic, edges) = self.discharge_generic_requirements(requirements, sites, settled);
         if let Some((recorded_requirements, recorded_sites)) = recording {
@@ -2075,7 +2080,7 @@ impl Checker {
         }
     }
 
-    /// Discharge `requirements` and `sites` on top of a checkpoint's settled
+    /// Discharge `requirements` and `sites` on top of the library’s settled
     /// generic demands and call edges, returning the combined ones.
     fn discharge_generic_requirements(
         &mut self,
@@ -2183,7 +2188,7 @@ impl Checker {
         settled
     }
 
-    /// The roots and call edges of `sites`, on top of a checkpoint's edges.
+    /// The roots and call edges of `sites`, on top of the library’s edges.
     fn generic_call_graph(
         &self,
         sites: Vec<GenericFnInstantiationSite>,
@@ -2191,8 +2196,7 @@ impl Checker {
     ) -> (Vec<(Dispatch, PendingInstantiation)>, GenericEdges) {
         // Every edge stays in the memo: a root's impl can fill a slot that a
         // dependency dispatches to.
-        let (roots, mut edges) =
-            self.partition_generic_instantiation_sites(sites, settled.is_none());
+        let (roots, mut edges) = self.partition_generic_instantiation_sites(sites);
         for (caller, calls) in settled.into_iter().flat_map(|settled| &settled.edges) {
             edges
                 .entry(*caller)
@@ -2211,19 +2215,27 @@ impl Checker {
     pub(in crate::check) fn mark_unbounded_instantiations(&mut self) {
         let memo = self.finalization_memo.shared();
         let settled = memo.as_ref().map(|memo| &memo.generics);
-        let sites = self
+        let sites: Vec<_> = self
             .generic_fn_instantiation_sites
             .iter()
             .filter(|site| settled.is_none_or(|settled| !settled.sites.contains(&site.key())))
             .cloned()
             .collect();
+        if sites.is_empty() {
+            self.unbounded_instantiations = UnboundedInstantiations::default();
+            return;
+        }
         let (roots, edges) = self.generic_call_graph(sites, settled);
-        let requirements =
-            settled.map_or_else(GenericDemands::new, |settled| settled.generic.clone());
+        if roots.is_empty() {
+            self.unbounded_instantiations = UnboundedInstantiations::default();
+            return;
+        }
+        let empty = GenericDemands::new();
+        let requirements = settled.map_or(&empty, |settled| &settled.generic);
         let service = TypeFactService::new(self.type_fact_context(), BTreeMap::new());
         let mut graph = InstanceGraph {
             edges: &edges,
-            requirements: &requirements,
+            requirements,
             ids: HashMap::new(),
             nodes: Vec::new(),
         };

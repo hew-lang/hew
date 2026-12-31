@@ -43,6 +43,12 @@ pub(super) struct ActorCallbacks {
     pub(super) deferred: Vec<SpanKey>,
 }
 
+impl ActorCallbacks {
+    pub(in crate::check) fn take_body_rows(&mut self) -> impl Fn(&mut Self) + use<> {
+        take_body_rows!(self; pending, state_holes, detached, writes, suspensions, loops, deferred)
+    }
+}
+
 struct MethodInputs<'a> {
     checker: &'a Checker,
     actor: DefId,

@@ -983,7 +983,8 @@ impl Checker {
                 vec![(trait_id, declaration)]
             }
             MethodSelection::Ambiguous(methods) => methods,
-            MethodSelection::Unique(MethodOwner::Inherent, ..) => Vec::new(),
+            MethodSelection::Unique(MethodOwner::Inherent, ..)
+            | MethodSelection::AmbiguousExtensions(_) => Vec::new(),
             MethodSelection::Missing => {
                 match self.select_primitive_trait_method(receiver, method, None) {
                     Ok(Some((trait_id, signature, _))) => signature
@@ -2144,6 +2145,14 @@ impl Checker {
                 let mut selected_declaration = None;
                 let mut impl_arguments = None;
                 let sig = match (builtin, selection) {
+                    (
+                        _,
+                        crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(ids),
+                    ) => {
+                        self.synthesize_call_arguments(args);
+                        self.report_ambiguous_extensions(method, &ids, method_span.unwrap_or(span));
+                        return Ty::Error;
+                    }
                     (_, crate::check::dispatch_table::MethodSelection::Ambiguous(traits)) => {
                         for arg in args {
                             let (expr, arg_span) = arg.expr();
@@ -2782,6 +2791,9 @@ impl Checker {
                         refusal,
                         vec![help],
                     );
+                    return Ty::Error;
+                }
+                if self.report_hidden_method(&resolved, method, method_span.unwrap_or(span)) {
                     return Ty::Error;
                 }
                 let mut help = help;

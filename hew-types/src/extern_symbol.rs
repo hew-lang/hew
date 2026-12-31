@@ -557,11 +557,11 @@ mod tests {
 
     // ── expand: substitution semantics ──────────────────────────────
 
-    fn type_defs_with_vec_handle() -> HashMap<crate::NominalId, TypeDef> {
+    fn type_defs_with_vec_handle() -> crate::LayeredMap<crate::NominalId, TypeDef> {
         // Pointer discrimination flows through `TypeDef::is_indirect`, not
         // via name comparison.
         use crate::check::TypeDefKind;
-        let mut m = HashMap::new();
+        let mut m = crate::LayeredMap::new();
         m.insert(
             crate::NominalId::for_test("Vec"),
             TypeDef {
@@ -587,7 +587,7 @@ mod tests {
         let out = t
             .expand(
                 &Ty::I32,
-                crate::check::TypeDefView::for_test(&HashMap::new()),
+                crate::check::TypeDefView::for_test(&crate::LayeredMap::new()),
             )
             .unwrap();
         assert_eq!(out, "hew_vec_len");
@@ -611,7 +611,10 @@ mod tests {
         ];
         for (ty, expected) in cases {
             let out = t
-                .expand(&ty, crate::check::TypeDefView::for_test(&HashMap::new()))
+                .expand(
+                    &ty,
+                    crate::check::TypeDefView::for_test(&crate::LayeredMap::new()),
+                )
                 .unwrap();
             assert_eq!(out, expected, "expand mismatch for {ty:?}");
         }
@@ -636,7 +639,10 @@ mod tests {
         // reports the would-be `_layout`-suffixed symbol.
         let user = Ty::named_for_test("Connection", vec![]);
         let err = t
-            .expand(&user, crate::check::TypeDefView::for_test(&HashMap::new()))
+            .expand(
+                &user,
+                crate::check::TypeDefView::for_test(&crate::LayeredMap::new()),
+            )
             .unwrap_err();
         match err {
             TemplateExpansionError::UnsupportedCallingConvention {
@@ -655,7 +661,7 @@ mod tests {
         assert_eq!(
             t.expand(
                 &Ty::Bool,
-                crate::check::TypeDefView::for_test(&HashMap::new())
+                crate::check::TypeDefView::for_test(&crate::LayeredMap::new())
             )
             .unwrap(),
             "hew_vec_push_bool"
@@ -663,7 +669,7 @@ mod tests {
         assert_eq!(
             t.expand(
                 &Ty::Char,
-                crate::check::TypeDefView::for_test(&HashMap::new())
+                crate::check::TypeDefView::for_test(&crate::LayeredMap::new())
             )
             .unwrap(),
             "hew_vec_push_i32"

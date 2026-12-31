@@ -58,11 +58,13 @@ pub fn focus_file(output: &mut TypeCheckOutput, file: u32) {
             (key, plan)
         })
         .collect();
-    output.resolved_annotation_types = std::mem::take(&mut output.resolved_annotation_types)
-        .into_iter()
-        .map(|(mut key, ty)| {
+    output.resolved_annotation_types = output
+        .resolved_annotation_types
+        .iter()
+        .map(|(key, ty)| {
+            let mut key = key.clone();
             swap(&mut key);
-            (key, ty)
+            (key, ty.clone())
         })
         .collect();
     output.input_references = std::mem::take(&mut output.input_references)

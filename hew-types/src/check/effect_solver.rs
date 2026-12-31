@@ -8,7 +8,7 @@ use super::{
 };
 use crate::check::cleanup_effects::{CleanupSession, CleanupTarget};
 use crate::check::expressions::ty_specialization_bound_violation;
-use crate::{ParamHead, Ty};
+use crate::{layered::Rows, LayeredMap, ParamHead, Ty};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -97,7 +97,7 @@ struct ParameterTransfer {
 /// parameters need their release effects; executable dispatch retains types.
 ///
 /// `settled` owners already carry their final demands in `parameters` and
-/// `values`: a checkpoint's dependencies never call a root body, so demand
+/// `values`: library bodies never call a root body, so demand
 /// only flows from them to the new owners scanned here.
 fn effect_parameters(
     checker: &CleanupSession<'_>,
@@ -496,16 +496,16 @@ impl Dependencies {
 }
 
 /// A solved graph's owned answers: the demands, every interned instance and
-/// its witness, and the value environments they were solved in. A checkpoint
-/// keeps its dependencies' progress and each root resumes from a copy.
+/// its witness, and the value environments they were solved in. A library revision
+/// shares the settled prefix. A new specialization appends its own rows.
 #[derive(Clone, Default)]
 pub(super) struct EffectProgress {
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
-    identities: HashMap<Instance, usize>,
+    identities: LayeredMap<Instance, usize>,
     body_instances: HashSet<(EffectBody, bool, EffectScope)>,
-    instances: Vec<Instance>,
-    nodes: Vec<Node>,
+    instances: Rows<Instance>,
+    nodes: Rows<Node>,
     values: OriginEnvironments,
 }
 
@@ -533,10 +533,10 @@ pub(super) struct EffectSolver<'a> {
     releases: HashMap<EffectBody, Vec<&'a super::super::cleanup_effects::CleanupEffect>>,
     parameters: HashMap<EffectBody, Parameters>,
     value_parameters: HashSet<EffectBody>,
-    identities: HashMap<Instance, usize>,
+    identities: LayeredMap<Instance, usize>,
     body_instances: HashSet<(EffectBody, bool, EffectScope)>,
-    instances: Vec<Instance>,
-    nodes: Vec<Node>,
+    instances: Rows<Instance>,
+    nodes: Rows<Node>,
     expanded: usize,
     changed: VecDeque<usize>,
     values: RefCell<OriginEnvironments>,
@@ -548,29 +548,44 @@ pub(super) struct EffectSolver<'a> {
 }
 
 impl<'a> EffectSolver<'a> {
+    /// A generic library body has no knowledge of the callbacks supplied
+    /// by its importers. The concrete call still supplies its own bindings.
+    fn local_sources<'f>(
+        checker: &'f Checker,
+        flows: &'f HashMap<SpanKey, Vec<super::super::CallableArgumentFlow>>,
+        settled: Option<&'f HashSet<SpanKey>>,
+    ) -> impl Iterator<Item = &'f super::super::CallableArgumentFlow> {
+        flows
+            .iter()
+            .filter(move |(site, _)| settled.is_none_or(|s| !s.contains(*site)))
+            .flat_map(move |(site, flows)| {
+                flows.iter().filter(move |flow| {
+                    flow.callee
+                        .library_row()
+                        .is_none_or(|(file, _)| checker.span_file_of(file) == Some(site.module_idx))
+                })
+            })
+    }
+
     pub(super) fn new(
         checker: &'a Checker,
         graph: &'a EffectGraph,
         flows: &HashMap<SpanKey, Vec<super::super::CallableArgumentFlow>>,
     ) -> Self {
-        let values = Checker::value_environments(flows);
+        let mut values = Checker::value_environments(&HashMap::new());
+        Checker::extend_value_sources(Self::local_sources(checker, flows, None), &mut values);
         Self::start(
             checker,
             graph,
             EffectProgress {
-                parameters: HashMap::new(),
-                value_parameters: HashSet::new(),
-                identities: HashMap::new(),
-                body_instances: HashSet::new(),
-                instances: Vec::new(),
-                nodes: Vec::new(),
                 values,
+                ..EffectProgress::default()
             },
             &HashSet::new(),
         )
     }
 
-    /// Continue a checkpoint's solved dependency graph with a root's bodies.
+    /// Continue the library’s solved dependency graph with a root's bodies.
     /// `settled` names the dependency bodies whose answers `progress` holds;
     /// the root's flows must reach only its own formals (the caller checks).
     pub(super) fn resume(
@@ -582,18 +597,18 @@ impl<'a> EffectSolver<'a> {
         settled_flows: &HashSet<SpanKey>,
     ) -> Self {
         Checker::extend_value_sources(
-            flows
-                .iter()
-                .filter(|(site, _)| !settled_flows.contains(*site))
-                .flat_map(|(_, flows)| flows),
+            Self::local_sources(checker, flows, Some(settled_flows)),
             &mut progress.values,
         );
         Self::start(checker, graph, progress, settled)
     }
 
-    /// The owned answers so far, for a checkpoint to share with its roots.
-    pub(super) fn into_progress(self) -> EffectProgress {
+    /// The owned answers so far, for a library revision to share with programs.
+    pub(super) fn into_progress(mut self) -> EffectProgress {
         debug_assert!(self.changed.is_empty() && self.expanded == self.nodes.len());
+        self.identities.freeze();
+        self.instances.freeze();
+        self.nodes.freeze();
         EffectProgress {
             parameters: self.parameters,
             value_parameters: self.value_parameters,
@@ -959,7 +974,7 @@ impl<'a> EffectSolver<'a> {
 
     fn mark(&mut self, id: usize, witness: String) {
         if self.nodes[id].witness.is_none() {
-            self.nodes[id].witness = Some(witness);
+            self.nodes.adopt(id).witness = Some(witness);
             self.changed.push_back(id);
         }
     }
@@ -992,7 +1007,12 @@ impl<'a> EffectSolver<'a> {
             }
             for (dependency, witness) in dependencies.bodies {
                 let dependency = self.intern_dependency(dependency, Some(id));
-                self.nodes[dependency].users.push((id, witness.clone()));
+                // A settled library node can never change its answer. Read
+                // its witness below without adding a program-owned reverse
+                // edge to the shared graph.
+                if let Some(node) = self.nodes.local_row_mut(dependency) {
+                    node.users.push((id, witness.clone()));
+                }
                 if let Some(dep_witness) = self.nodes[dependency].witness.clone() {
                     self.mark(id, witness.unwrap_or(dep_witness));
                 }

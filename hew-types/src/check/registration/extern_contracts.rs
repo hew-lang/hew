@@ -976,7 +976,7 @@ impl Checker {
     /// inherit a lifecycle.
     pub(in crate::check) fn derive_opaque_resource_candidate_graph(
         &self,
-        fn_sigs: &HashMap<crate::DefId, FnSig>,
+        fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     ) -> OpaqueResourceCandidateGraph {
         derive_opaque_resource_candidate_graph(
             &self.source_extern_declarations,
@@ -992,7 +992,7 @@ impl Checker {
     #[cfg(test)]
     pub(in crate::check) fn derive_opaque_resource_candidate_graph_for_contracts(
         &self,
-        fn_sigs: &HashMap<crate::DefId, FnSig>,
+        fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
         contracts: &[(&str, crate::ffi_contracts::ExternOwnershipContract)],
     ) -> OpaqueResourceCandidateGraph {
         derive_opaque_resource_candidate_graph(

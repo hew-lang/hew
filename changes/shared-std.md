@@ -1,10 +1,14 @@
 ### Changed
 
-- The language server reuses parsed standard-library modules across edits and
-  rename checks. Unsaved changes to standard-library files take effect when
-  the editor checks the next document.
+- Repeated checks and rename checks in the language server reuse parsed
+  standard-library files, signatures, checked bodies, type facts and lowered
+  items. Each request reads only the standard-library files it reaches.
+  Edits on disk and unsaved changes in the editor take effect on the next
+  check.
 
 ### Changed (breaking)
 
-- Rust hosts that construct Hew module graphs or inspect the checker's builtin
-  declarations now use shared item lists. See [the migration notes](shared-std.breaking.md).
+- Rust compiler hosts now use shared module item lists, signature tables and
+  lowered functions.
+  Library modules, files and declarations have reserved
+  number ranges in compiler inspection output. See [the migration notes](shared-std.breaking.md).

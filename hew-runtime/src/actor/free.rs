@@ -2561,33 +2561,30 @@ pub(crate) unsafe fn publish_supervised_crash_ruling(actor: *mut HewActor) {
     }
 }
 
-/// Retained terminal observation, published only after native state cleanup.
-#[derive(Debug)]
+/// How an actor ended, as its terminal edge saw it. A native actor keeps this
+/// until its state is cleaned up, and only then publishes it.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalNotification {
-    actor: live_actors::ActorIncarnation,
-    terminal: i32,
     end_reason: crate::internal::types::ActorEndReason,
     error_code: i32,
 }
 
-// SAFETY: only the unique terminal owner transfers this notice to its scheduler turn.
-unsafe impl Send for TerminalNotification {}
-
 impl TerminalNotification {
     /// The end and crash code this notification publishes.
-    pub(crate) fn reason(&self) -> crate::monitor::TerminalMonitorReason {
+    pub(crate) fn reason(self) -> crate::monitor::TerminalMonitorReason {
         crate::monitor::TerminalMonitorReason::new(self.end_reason, self.error_code)
     }
 
-    /// Publish after cleanup, before the actor's supervisor hears of the end.
-    pub(crate) fn publish_terminal_notification(self, close_fault: Option<&(i32, String)>) {
+    /// Publish that `actor` ended in the state `terminal`, after cleanup and
+    /// before its supervisor hears of the end.
+    pub(crate) fn publish_terminal_notification(
+        self,
+        actor: live_actors::ActorIncarnation,
+        terminal: i32,
+        close_fault: Option<&(i32, String)>,
+    ) {
         let reason = self.reason();
-        let Self {
-            actor,
-            terminal,
-            error_code,
-            ..
-        } = self;
+        let error_code = self.error_code;
         let actor_id = actor.actor_id();
         let lifecycle_event = if terminal == HewActorState::Crashed as i32 {
             crate::tracing::SPAN_CRASH
@@ -2726,9 +2723,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     }
 
     publish_crash_fault_record(a, terminal, error_code);
+    let incarnation = live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id);
     let notice = TerminalNotification {
-        actor: live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
-        terminal,
         end_reason: crate::internal::types::ActorEndReason::from_terminal(
             terminal,
             // SAFETY: the actor retains its mailbox through this terminal edge.
@@ -2807,7 +2803,7 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     if let Some(notice) = notice {
         // SAFETY: legacy terminal publication retains the same supervisor
         // lifetime through this tail as the original trap activation.
-        notice.publish_terminal_notification(None);
+        notice.publish_terminal_notification(incarnation, terminal, None);
     }
 }
 

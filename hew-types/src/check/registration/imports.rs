@@ -709,6 +709,13 @@ impl Checker {
         decl: &ImportDecl,
         import_span: Option<&Span>,
     ) {
+        // The prelude's synthetic imports add no names or qualifiers.
+        // The library has already registered their entire source graph.
+        if Self::is_synthetic_declaration_only_import(decl, import_span)
+            && self.checked_library.contains(&import_module_path(decl))
+        {
+            return;
+        }
         if let Some(span) = import_span {
             self.reject_unknown_selected_names(decl, span);
         }
@@ -716,6 +723,48 @@ impl Checker {
         let target = self.register_import_publications(decl, import_span);
         if let Some(file) = importer {
             self.bind_import_to(file, decl, import_span, target);
+        }
+    }
+
+    /// A registry import and a resolved file import publish bindings in
+    /// the importing scope. Only new sources need declaration identities.
+    fn admit_import_declarations(
+        &mut self,
+        primary: crate::ModuleId,
+        items: &[Spanned<Item>],
+        item_paths: &[std::path::PathBuf],
+        sources: &[std::path::PathBuf],
+    ) {
+        if self.library_lowering.contains_key(&primary) {
+            return;
+        }
+        self.assign_module_packages();
+        let known = self.defs.module_has_source_declarations(primary);
+        if known {
+            let mut files: Vec<_> = item_paths
+                .iter()
+                .chain(sources)
+                .filter_map(|source| self.defs.module_for_source(source))
+                .collect();
+            files.push(primary);
+            self.declare_minted_items_in_scope(&files, primary);
+        }
+        for (index, (item, span)) in items.iter().enumerate() {
+            if known && !self.item_needs_mint_in_scope(primary, item) {
+                continue;
+            }
+            let file = item_paths
+                .get(index)
+                .and_then(|source| self.defs.module_for_source(source))
+                .unwrap_or(primary);
+            self.mint_item_declaration_identities(
+                Some(file),
+                Some(primary),
+                crate::check::NominalNamespace::Owned,
+                index,
+                item,
+                span,
+            );
         }
     }
 
@@ -762,50 +811,12 @@ impl Checker {
             for source in decl.resolved_source_paths.iter().skip(1) {
                 self.defs.mint_source_file_module(&owner, source);
             }
-            self.assign_module_packages();
-            if self.defs.module_has_source_declarations(primary) {
-                let mut files: Vec<crate::ModuleId> = decl
-                    .resolved_item_source_paths
-                    .iter()
-                    .chain(&decl.resolved_source_paths)
-                    .filter_map(|source| self.defs.module_for_source(source))
-                    .collect();
-                files.push(primary);
-                self.declare_minted_items_in_scope(&files, primary);
-                for (index, (item, span)) in items.iter().enumerate() {
-                    let module = decl
-                        .resolved_item_source_paths
-                        .get(index)
-                        .and_then(|source| self.defs.module_for_source(source))
-                        .unwrap_or(primary);
-                    if self.item_needs_mint_in_scope(primary, item) {
-                        self.mint_item_declaration_identities(
-                            Some(module),
-                            Some(primary),
-                            crate::check::NominalNamespace::Owned,
-                            index,
-                            item,
-                            span,
-                        );
-                    }
-                }
-            } else {
-                for (index, (item, span)) in items.iter().enumerate() {
-                    let module = decl
-                        .resolved_item_source_paths
-                        .get(index)
-                        .and_then(|source| self.defs.module_for_source(source))
-                        .unwrap_or(primary);
-                    self.mint_item_declaration_identities(
-                        Some(module),
-                        Some(primary),
-                        crate::check::NominalNamespace::Owned,
-                        index,
-                        item,
-                        span,
-                    );
-                }
-            }
+            self.admit_import_declarations(
+                primary,
+                items,
+                &decl.resolved_item_source_paths,
+                &decl.resolved_source_paths,
+            );
         }
         let module_path = decl.path.to_string();
 
@@ -854,33 +865,12 @@ impl Checker {
                     // A peer's registry source does not replace the resolved
                     // directory module's namespace at the import site.
                     target.get_or_insert(registry_module);
-                    self.assign_module_packages();
-                    if self.defs.module_has_source_declarations(registry_module) {
-                        self.declare_minted_items_in_scope(&[registry_module], registry_module);
-                        for (ordinal, (item, span)) in registry_source_items.iter().enumerate() {
-                            if self.item_needs_mint_in_scope(registry_module, item) {
-                                self.mint_item_declaration_identities(
-                                    Some(registry_module),
-                                    Some(registry_module),
-                                    crate::check::NominalNamespace::Owned,
-                                    ordinal,
-                                    item,
-                                    span,
-                                );
-                            }
-                        }
-                    } else {
-                        for (ordinal, (item, span)) in registry_source_items.iter().enumerate() {
-                            self.mint_item_declaration_identities(
-                                Some(registry_module),
-                                Some(registry_module),
-                                crate::check::NominalNamespace::Owned,
-                                ordinal,
-                                item,
-                                span,
-                            );
-                        }
-                    }
+                    self.admit_import_declarations(
+                        registry_module,
+                        registry_source_items,
+                        &[],
+                        &[],
+                    );
                     // Preserve the importer's lexical module binding even
                     // when the selected source belongs to a directory
                     // module whose canonical owner has a different leaf

@@ -92,16 +92,30 @@ impl LowerCtx<'_> {
     /// Lower a `supervisor` declaration to `HirSupervisorDecl`.
     ///
     /// Lift configuration, child slots and interceptor declarations into HIR.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps supervisor scope, child slots and interceptor facts in one lowering transaction"
-    )]
     pub(super) fn lower_supervisor(
         &mut self,
         decl: &SupervisorDecl,
         span: Span,
     ) -> Option<HirSupervisorDecl> {
         let (declaration, bootstrap_declaration) = self.source_supervisor_declarations(&span)?;
+        self.lower_item(
+            declaration,
+            |items| &items.supervisors,
+            |ctx| ctx.build_supervisor(decl, span, declaration, bootstrap_declaration),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps supervisor scope, child slots and interceptor facts in one lowering transaction"
+    )]
+    fn build_supervisor(
+        &mut self,
+        decl: &SupervisorDecl,
+        span: Span,
+        declaration: hew_types::DefId,
+        bootstrap_declaration: hew_types::DefId,
+    ) -> Option<HirSupervisorDecl> {
         let strategy = decl.strategy.map(lower_supervisor_strategy);
         let previous_type_params = std::mem::replace(
             &mut self.current_fn_type_params,
@@ -337,6 +351,7 @@ impl LowerCtx<'_> {
                     .map_or_else(Vec::new, |(_, _, parameters)| parameters.clone()),
                 Some(member),
             )
+            .map(Arc::unwrap_or_clone)
         });
         Some(HirSupervisorDecl {
             owner,
@@ -476,10 +491,6 @@ impl LowerCtx<'_> {
     ///
     /// `decl_module` is `None` for a root actor and `Some(module_short)` for
     /// an imported actor.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the actor declaration owns one generic scope across all of its members"
-    )]
     pub(super) fn lower_actor(
         &mut self,
         decl: &ActorDecl,
@@ -487,6 +498,24 @@ impl LowerCtx<'_> {
         decl_module: Option<&str>,
     ) -> Option<HirActorDecl> {
         let declaration = self.source_declaration(&span, hew_types::DeclarationKind::Actor, 0)?;
+        self.lower_item(
+            declaration,
+            |items| &items.actors,
+            |ctx| ctx.build_actor(decl, span, decl_module, declaration),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the actor declaration owns one generic scope across all of its members"
+    )]
+    fn build_actor(
+        &mut self,
+        decl: &ActorDecl,
+        span: Span,
+        decl_module: Option<&str>,
+        declaration: hew_types::DefId,
+    ) -> Option<HirActorDecl> {
         let init_declaration = if decl.init.is_some() {
             Some(self.source_declaration(&span, hew_types::DeclarationKind::ActorInit, 0)?)
         } else {

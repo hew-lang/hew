@@ -57,7 +57,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Upload test reports
-        if: always() && matrix.part == 'tests'
+        if: ${{ !cancelled() && matrix.part == 'tests' }}
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ inputs.source_sha }}
@@ -103,7 +103,7 @@ jobs:
       # Core acceptance writes no report; its first partition also runs the Hew
       # test suite, which does.
       - name: Upload test reports
-        if: always() && (matrix.suite == 'nextest' || matrix.shard == 0)
+        if: ${{ !cancelled() && (matrix.suite == 'nextest' || matrix.shard == 0) }}
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ inputs.source_sha }}

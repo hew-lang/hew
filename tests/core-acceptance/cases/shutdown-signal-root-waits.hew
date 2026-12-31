@@ -55,8 +55,11 @@ fn main() {
         .Err(.LaunchFailed(_)) => println("run refused"),
         .Err(e) => println(f"run failed {e}"),
     }
+    // The attempt reaches the network, where this program's own listener has
+    // stopped and refuses it.
     match net.connect(f"127.0.0.1:{listener.local_port()}") {
-        .Ok(_) => println("connect admitted"),
+        .Ok(_) => println("connect accepted by a stopped listener"),
+        .Err(.ConnectionRefused(_)) => println("connect attempted"),
         .Err(.Cancelled(_)) => println("connect cancelled"),
         .Err(e) => println(f"connect failed {e}"),
     }

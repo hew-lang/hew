@@ -70,10 +70,12 @@ def check(values: dict[str, str]) -> list[str]:
 
     manifest = tomllib.loads(CODEGEN.read_text())["dependencies"]
     llvm_sys = series.replace(".", "")
-    found = str(manifest["llvm-sys"]).split(".")[0]
+    pin = manifest["llvm-sys"]
+    requirement = pin["version"] if isinstance(pin, dict) else pin
+    found = requirement.split(".")[0]
     if found != llvm_sys:
         errors.append(
-            f"hew-codegen-rs/Cargo.toml: llvm-sys = {manifest['llvm-sys']!r}, "
+            f"hew-codegen-rs/Cargo.toml: llvm-sys = {requirement!r}, "
             f"expected {llvm_sys!r} for LLVM {series}"
         )
     feature = f"llvm{series.replace('.', '-')}"

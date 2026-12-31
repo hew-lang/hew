@@ -15,7 +15,9 @@
 mod recovery;
 mod view;
 
-#[cfg(test)]
+// Deciding uses no unsafe code and no thread, so a sanitizer finds nothing in
+// it that the ordinary run does not.
+#[cfg(all(test, not(hew_sanitized)))]
 mod explore;
 
 use std::collections::{BTreeMap, BTreeSet};

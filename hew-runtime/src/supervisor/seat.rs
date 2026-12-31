@@ -361,7 +361,7 @@ pub(super) fn install(
             }
         }
     }
-    let seat = completion.seat.get_or_init(|| berth.seat(token));
+    let seat = completion.seat.get_or_init(|| Box::new(berth.seat(token)));
     // Pairs with a crash or a request that looks for the seat after it has
     // recorded itself.
     fence(Ordering::SeqCst);

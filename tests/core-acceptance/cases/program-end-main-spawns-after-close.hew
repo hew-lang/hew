@@ -1,0 +1,33 @@
+// A `main` that has no part in the stop can still spawn, which starts no
+// work. Its first call ends it, also a call to an actor it has just spawned,
+// so a loop that spawns an actor for each round ends too.
+actor Session {
+    receive fn serve() -> i64 {
+        7
+    }
+
+    #[on(stop)]
+    fn stopped() {
+        println("session stopped");
+    }
+}
+
+actor Relay {
+    receive fn close() {
+        shutdown();
+    }
+}
+
+fn main() {
+    let relay = spawn Relay;
+    relay.close().expect("close");
+    defer {
+        println("main ended");
+    }
+    loop {
+        let session = spawn Session;
+        println("spawned");
+        let _ = session.serve();
+        println("unreachable");
+    }
+}

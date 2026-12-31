@@ -43,9 +43,9 @@ fn refusal(
             "limitation"
         },
         kind: if phase == "frontend" {
-            "E_PROJECT"
+            "ProjectError"
         } else {
-            "E_CODEGEN"
+            "CodegenError"
         }
         .into(),
         message,

@@ -413,8 +413,28 @@ where
         ));
     }
 
-    let matches = crate::help::hew_command().try_get_matches_from(raw_args)?;
+    let matches = crate::help::hew_command()
+        .try_get_matches_from(raw_args)
+        .map_err(explain_check_only_flag)?;
     Cli::from_arg_matches(&matches)
+}
+
+/// Name `hew check` when another command is given a flag only it takes.
+fn explain_check_only_flag(error: clap::Error) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    let check_only = error.kind() == ErrorKind::UnknownArgument
+        && matches!(
+            error.get(ContextKind::InvalidArg),
+            Some(ContextValue::String(flag)) if flag == "--no-typecheck"
+        );
+    if !check_only {
+        return error;
+    }
+    crate::help::hew_command().error(
+        ErrorKind::UnknownArgument,
+        "`--no-typecheck` belongs to `hew check`: a command that compiles a program needs its types",
+    )
 }
 
 /// Where a command that used to sit at the top level lives now.
@@ -541,6 +561,30 @@ mod tests {
             assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
             assert!(error.to_string().contains(new), "{old}: {error}");
         }
+    }
+
+    #[test]
+    fn only_check_takes_no_typecheck() {
+        let parse = |command: &str| {
+            try_parse_cli(["hew", command, "a.hew", "--no-typecheck"].map(OsString::from))
+        };
+        assert!(parse("check").is_ok());
+        for command in ["build", "run", "debug", "fix", "live"] {
+            let error = parse(command).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+            assert_eq!(error.exit_code(), 2);
+            assert!(
+                error
+                    .to_string()
+                    .contains("`--no-typecheck` belongs to `hew check`"),
+                "{command}: {error}"
+            );
+        }
+        // After `--` it is the program's own argument.
+        assert!(
+            try_parse_cli(["hew", "run", "a.hew", "--", "--no-typecheck"].map(OsString::from))
+                .is_ok()
+        );
     }
 
     #[test]

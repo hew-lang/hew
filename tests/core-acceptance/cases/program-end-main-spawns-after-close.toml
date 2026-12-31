@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-main-spawns-after-close"
+intent = "A main that has no part in the stop ends at its first call to an actor it spawned."
+source = "cases/program-end-main-spawns-after-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "spawned\nmain ended\nsession stopped\n"
+exit = 0
+reports = ""

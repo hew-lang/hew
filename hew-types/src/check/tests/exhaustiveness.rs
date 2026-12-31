@@ -8,7 +8,7 @@ pub(super) use super::*;
 fn typecheck_match_statement_exhaustive_enum_ok() {
     let (errors, _) = parse_and_check(concat!(
         "enum Light {\n    Red;\n    Green;\n}\n",
-        "fn main() { let v: Light = .Red; match v { .Red => 1, .Green => 2, } let _done = 0; }\n",
+        "fn main() { let v: Light = .Red; match v { .Red => {}, .Green => {}, } let _done = 0; }\n",
     ));
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
 }
@@ -191,9 +191,9 @@ fn typecheck_integer_literal_with_catchall_is_exhaustive() {
             "fn main() {{\n\
                  let x: {ty} = 1;\n\
                  match x {{\n\
-                     0 => 10,\n\
-                     1 => 20,\n\
-                     _ => 0,\n\
+                     0 => {{}},\n\
+                     1 => {{}},\n\
+                     _ => {{}},\n\
                  }}\n\
                  let _done = 0;\n\
              }}\n"
@@ -258,8 +258,8 @@ fn typecheck_bool_true_false_match_remains_exhaustive() {
         "fn main() {\n",
         "    let x = true;\n",
         "    match x {\n",
-        "        true => 1,\n",
-        "        false => 0,\n",
+        "        true => {},\n",
+        "        false => {},\n",
         "    }\n",
         "    let _done = 0;\n",
         "}\n",
@@ -389,9 +389,9 @@ fn typecheck_string_literal_with_catchall_is_exhaustive() {
         "fn main() {\n",
         "    let s: string = \"maybe\";\n",
         "    match s {\n",
-        "        \"yes\" => 1,\n",
-        "        \"no\" => 0,\n",
-        "        _ => -1,\n",
+        "        \"yes\" => {},\n",
+        "        \"no\" => {},\n",
+        "        _ => {},\n",
         "    }\n",
         "    let _done = 0;\n",
         "}\n",

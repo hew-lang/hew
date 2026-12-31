@@ -386,10 +386,10 @@ impl Checker {
                 else_block,
                 ..
             } => {
-                self.refuse_results_dropped_by_block(then_block);
+                self.refuse_results_dropped_by_block(then_block, true);
                 if let Some(hew_parser::ast::ElseBlock { block, if_stmt, .. }) = else_block {
                     if let Some(block) = block {
-                        self.refuse_results_dropped_by_block(block);
+                        self.refuse_results_dropped_by_block(block, true);
                     }
                     if let Some(if_stmt) = if_stmt {
                         self.refuse_results_dropped_by_stmt(&if_stmt.0);
@@ -399,59 +399,64 @@ impl Checker {
             Stmt::IfLet {
                 body, else_body, ..
             } => {
-                self.refuse_results_dropped_by_block(body);
+                self.refuse_results_dropped_by_block(body, true);
                 if let Some(else_body) = else_body {
-                    self.refuse_results_dropped_by_expr(else_body);
+                    self.refuse_results_dropped_by_expr(else_body, true);
                 }
             }
             Stmt::Match { arms, .. } => {
                 for arm in arms {
-                    self.refuse_results_dropped_by_expr(&arm.body);
+                    self.refuse_results_dropped_by_expr(&arm.body, true);
                 }
             }
             _ => {}
         }
     }
 
-    fn refuse_results_dropped_by_block(&mut self, block: &Block) {
+    /// `in_branch` says that the block is a branch of an `if` or `match`, which
+    /// may not drop any value; a loop body or a deferred action drops all but
+    /// a `Result`, as `f();` does.
+    fn refuse_results_dropped_by_block(&mut self, block: &Block, in_branch: bool) {
         if let Some(tail) = &block.trailing_expr {
-            self.refuse_results_dropped_by_expr(tail);
+            self.refuse_results_dropped_by_expr(tail, in_branch);
         } else if let Some((stmt, _)) = block.stmts.last() {
             self.refuse_results_dropped_by_stmt(stmt);
         }
     }
 
-    fn refuse_results_dropped_by_expr(&mut self, (expr, span): &Spanned<Expr>) {
+    fn refuse_results_dropped_by_expr(&mut self, (expr, span): &Spanned<Expr>, in_branch: bool) {
         match expr {
-            Expr::Block(block) => self.refuse_results_dropped_by_block(block),
+            Expr::Block(block) => self.refuse_results_dropped_by_block(block, in_branch),
             Expr::If {
                 then_block,
                 else_block,
                 ..
             } => {
-                self.refuse_results_dropped_by_expr(then_block);
+                self.refuse_results_dropped_by_expr(then_block, true);
                 if let Some(else_block) = else_block {
-                    self.refuse_results_dropped_by_expr(else_block);
+                    self.refuse_results_dropped_by_expr(else_block, true);
                 }
             }
             Expr::IfLet {
                 body, else_body, ..
             } => {
-                self.refuse_results_dropped_by_block(body);
+                self.refuse_results_dropped_by_block(body, true);
                 if let Some(else_body) = else_body {
-                    self.refuse_results_dropped_by_expr(else_body);
+                    self.refuse_results_dropped_by_expr(else_body, true);
                 }
             }
             Expr::Match { arms, .. } => {
                 for arm in arms {
-                    self.refuse_results_dropped_by_expr(&arm.body);
+                    self.refuse_results_dropped_by_expr(&arm.body, true);
                 }
             }
             _ => {
                 let key = SpanKey::in_module(span, self.current_module_idx);
                 if let Some(ty) = self.expr_types.get(&key).cloned() {
                     self.refuse_dropped_result(&ty, span);
-                    self.refuse_dropped_branch_value(&ty, span);
+                    if in_branch {
+                        self.refuse_dropped_branch_value(&ty, span);
+                    }
                 }
             }
         }
@@ -1629,7 +1634,7 @@ impl Checker {
             Stmt::Loop { body, .. }
             | Stmt::For { body, .. }
             | Stmt::While { body, .. }
-            | Stmt::WhileLet { body, .. } => self.refuse_results_dropped_by_block(body),
+            | Stmt::WhileLet { body, .. } => self.refuse_results_dropped_by_block(body, false),
             _ => self.refuse_results_dropped_by_stmt(stmt),
         }
     }
@@ -2717,7 +2722,7 @@ impl Checker {
                 self.env.enter_initialization_boundary();
                 self.env.enter_defer_body();
                 self.synthesize(&expr.0, &expr.1);
-                self.refuse_results_dropped_by_expr(expr);
+                self.refuse_results_dropped_by_expr(expr, false);
                 let action = Arc::new(self.env.exit_defer_body(*failure_only));
                 self.env.exit_initialization_boundary();
                 self.deferred_body = previous;

@@ -11143,8 +11143,10 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 > not the block's tail and has no `;` must have type `()`; a value it would
 > drop is `E_BLOCK_STATEMENT_VALUE`, fixed by parenthesizing or by
 > `let _ = …`. An `if`, `if let` or `match` reports each branch whose value it
-> would drop, and a `;` after that value discards it. The same forms in operand position (`let n = { s }.len();`) are
-> ordinary expressions.
+> would drop, and a `;` after that value discards it. A `;` after the closing
+> `}` of the `if` or `match` itself discards no branch's value; it only keeps
+> the form from being the value of the enclosing block. The same forms in
+> operand position (`let n = { s }.len();`) are ordinary expressions.
 
 ### 12.3 Duration Literals
 

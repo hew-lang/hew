@@ -414,6 +414,7 @@ fn failed_nested_callable_clone_rolls_back_completed_fields_and_preserves_output
             id: hew_mir::physical::PhysicalManagedId(0),
             slot_bytes: hew_sir::managed_callable_carrier().bytes,
             shape: hew_sir::ManagedStorageShape::Callable { captures: None },
+            has_managed_children: true,
             recipe: nested_recipe,
         },
     );

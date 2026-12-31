@@ -1199,13 +1199,16 @@ pub(crate) unsafe fn try_submit_native_envelope(
 ) -> crate::mailbox::SendOutcome {
     // SAFETY: sends have no reply reference; the envelope transfers on admission.
     unsafe {
-        try_submit_native_request(
+        submit_native_request(
             token,
             message,
             envelope,
             std::ptr::null_mut(),
             false,
+            false,
+            false,
             caller,
+            None,
             None,
         )
     }
@@ -1227,7 +1230,16 @@ pub(crate) unsafe fn try_submit_native_request(
     // SAFETY: forwards the uniquely owned request and its optional reply.
     unsafe {
         submit_native_request(
-            token, message, envelope, reply, obligated, false, caller, capacity, None,
+            token,
+            message,
+            envelope,
+            reply,
+            obligated,
+            false,
+            reply.is_null(),
+            caller,
+            capacity,
+            None,
         )
     }
 }
@@ -1260,6 +1272,7 @@ pub(crate) unsafe fn try_submit_native_request_capturing_target(
             reply,
             obligated,
             false,
+            reply.is_null(),
             caller,
             capacity,
             Some(target_out),
@@ -1281,6 +1294,7 @@ pub(crate) unsafe fn submit_native_terminal(
             std::ptr::null_mut(),
             true,
             true,
+            false,
             crate::actor_caller::local_sender(),
             None,
             None,
@@ -1299,6 +1313,7 @@ unsafe fn submit_native_request(
     reply: *mut c_void,
     obligated: bool,
     terminal: bool,
+    keep_on_quota_refusal: bool,
     caller: crate::actor_caller::HewCallerStamp,
     mut capacity: Option<&mut mailbox::CapacityRegistration>,
     target_out: Option<&mut Option<live_actors::ActorIncarnation>>,
@@ -1361,7 +1376,15 @@ unsafe fn submit_native_request(
         // SAFETY: the send pin and receiver binding cover publication.
         let outcome = unsafe {
             admit_bound_native_request(
-                actor, message, envelope, reply, obligated, terminal, caller, capacity,
+                actor,
+                message,
+                envelope,
+                reply,
+                obligated,
+                terminal,
+                keep_on_quota_refusal,
+                caller,
+                capacity,
             )
         };
 
@@ -1411,6 +1434,7 @@ pub(crate) unsafe fn submit_bound_native_envelope(
             ptr::null_mut(),
             false,
             false,
+            false,
             caller,
             None,
         )
@@ -1429,6 +1453,7 @@ unsafe fn admit_bound_native_request(
     reply: *mut c_void,
     obligated: bool,
     terminal: bool,
+    keep_on_quota_refusal: bool,
     caller: crate::actor_caller::HewCallerStamp,
     registration: Option<&mut mailbox::CapacityRegistration>,
 ) -> crate::mailbox::SendOutcome {
@@ -1549,7 +1574,7 @@ unsafe fn admit_bound_native_request(
                 // The actor stopped first, as it would for a later request.
                 return mailbox::SendOutcome::Closed;
             }
-            if reply.is_null() && (*envelope).request.is_some() {
+            if reply.is_null() && keep_on_quota_refusal {
                 return mailbox::SendOutcome::Oom;
             }
             if !reply.is_null() {

@@ -520,7 +520,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let row = self.module.managed_types.get(ty).ok_or_else(|| {
             CodegenError::FailClosed(format!("managed type has no owning descriptor: {ty:?}"))
         })?;
-        if !row.shape.has_managed_children() {
+        if !row.has_managed_children {
             return Ok(None);
         }
         if let Some(runtime) = runtime_managed_visit(ty, &row.shape) {
@@ -546,7 +546,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let Some(row) = self.module.managed_types.get(ty) else {
             return false;
         };
-        if !row.shape.has_managed_children()
+        if !row.has_managed_children
             || runtime_managed_visit(ty, &row.shape).is_some()
             || !seen.insert(ty)
         {
@@ -665,7 +665,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         // wasm32) instead of emitting a forwarding trampoline.
         for (ty, row) in &self.module.managed_types {
             let index = row.id.0;
-            let visit = if !row.shape.has_managed_children() {
+            let visit = if !row.has_managed_children {
                 pointer.const_null()
             } else if let Some(runtime) = runtime_managed_visit(ty, &row.shape) {
                 get_or_declare_external(&self.llvm, runtime, callback)?
@@ -705,8 +705,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             ));
         }
         for (ty, row) in &self.module.managed_types {
-            if !row.shape.has_managed_children() || runtime_managed_visit(ty, &row.shape).is_some()
-            {
+            if !row.has_managed_children || runtime_managed_visit(ty, &row.shape).is_some() {
                 continue;
             }
             let visit = self

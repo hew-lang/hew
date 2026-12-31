@@ -431,6 +431,11 @@ impl HewActorCall {
                         };
                         debug_assert_eq!(taken, 0, "ready reply changes before its unique take");
                         clean_local = local.admission.is_none();
+                    } else if matches!(outcome, RequestOutcome::Submitted { .. }) {
+                        // A clean one-way submission with no pending admission
+                        // wait and no request state has nothing left for
+                        // `prepare_cleanup` to withdraw or release.
+                        clean_local = local.admission.is_none() && local.request.is_none();
                     }
                     outcome
                 }
@@ -902,12 +907,16 @@ unsafe fn actor_call_resume_into(
     // SAFETY: metadata is installed once before either owner publishes it.
     let request = unsafe {
         if channel.is_null() {
-            let state = RequestState::new(deadline, admission);
-            Some(Arc::new(if observe_queue {
-                state.with_observer(crate::wake::OwnedWaker::retain(&*waker))
+            if deadline.raw() >= 0 || admission.is_some() || observe_queue {
+                let state = RequestState::new(deadline, admission);
+                Some(Arc::new(if observe_queue {
+                    state.with_observer(crate::wake::OwnedWaker::retain(&*waker))
+                } else {
+                    state
+                }))
             } else {
-                state
-            }))
+                None
+            }
         } else if deadline.raw() >= 0 || admission.is_some() {
             crate::reply_channel::configure_native_request(channel, deadline, admission);
             crate::reply_channel::native_request_state(channel)

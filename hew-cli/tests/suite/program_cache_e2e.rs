@@ -5,6 +5,7 @@
 
 use crate::support;
 
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -230,6 +231,53 @@ fn a_changed_source_is_compiled() {
     project.assert_rebuilt_after("a deleted module", |project| {
         std::fs::remove_file(project.path("package/greeting.hew")).unwrap();
     });
+}
+
+#[test]
+fn an_edit_of_a_large_program_changes_only_what_it_says() {
+    // Large enough to be compiled in parts, which share a small function, a
+    // function that faults and the program's tables.
+    let program = |factor: usize| {
+        let mut source = String::from(
+            "fn small(n: i64) -> i64 { n * 3 + 1 }\n\n\
+             fn checked(n: i64) -> i64 {\n    if n > 1000000 { panic(\"too large\") }\n    n\n}\n",
+        );
+        let mut calls = String::new();
+        for step in 0..200 {
+            let factor = if step == 90 { factor } else { step + 2 };
+            write!(
+                source,
+                "fn step_{step}(items: Vec<string>, n: i64) -> i64 {{\n    \
+                 var sum = checked(small(n + {step}));\n    \
+                 for item in items {{\n        \
+                 sum = sum + item.split(\",\").len() * {factor} + item.len();\n        \
+                 if item.contains(\"b{step}\") {{ sum = sum % 9973; }}\n    }}\n    \
+                 sum % 9973\n}}\n"
+            )
+            .unwrap();
+            writeln!(calls, "    total = step_{step}(items, total);").unwrap();
+        }
+        format!(
+            "{source}fn main() {{\n    \
+             let items: Vec<string> = [\"a,b7\", \"c\", \"d,e,b3\"];\n    \
+             var total = 0;\n{calls}    println(total);\n    \
+             println(checked(total + 1000000));\n}}\n"
+        )
+    };
+    let project = Project::new();
+    project.write("package/main.hew", &program(2));
+    let (first, _) = project.run();
+    project.write("package/main.hew", &program(3));
+    let edited = project.assert_rebuilt("one of many functions");
+    assert_ne!(edited.stdout, first.stdout);
+    for seen in [first, edited] {
+        assert!(!seen.success, "{seen:?}");
+        assert!(
+            seen.stderr.starts_with("hew: failure: UserPanic"),
+            "{seen:?}"
+        );
+        assert!(seen.stderr.contains("at main (declared at"), "{seen:?}");
+    }
 }
 
 #[test]

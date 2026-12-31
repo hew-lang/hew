@@ -1,20 +1,17 @@
 // Divide an unoptimized program into units that LLVM optimizes and emits
-// independently, and load one unit back into a worker's own context.
+// independently.
 #include "llvm-c/Types.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
-#include "llvm/Bitcode/BitcodeReader.h"
-#include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
-#include "llvm/Support/Error.h"
-#include "llvm/Support/MemoryBuffer.h"
-#include "llvm/Support/raw_ostream.h"
 #include "llvm/Support/xxhash.h"
+#include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include <cstdint>
 #include <memory>
@@ -60,7 +57,6 @@ struct Units {
   }
 };
 
-// One row per global value, in module order: functions, then variables.
 struct Placement {
   // The units that hold a definition or a copy.
   Units units;
@@ -70,7 +66,7 @@ struct Placement {
 };
 
 enum Kind : uint32_t {
-  // A declaration, or a definition only its owner holds.
+  // Only its owner holds the definition.
   Owned = 0,
   // Every unit that uses the value has its own private copy.
   Copied = 1,
@@ -103,6 +99,124 @@ void collectGlobals(const Value *root, SmallPtrSetImpl<const Value *> &seen,
   }
 }
 
+using Places = DenseMap<const GlobalValue *, Placement>;
+
+// Builds the module of one unit. It takes the bodies only this unit holds out
+// of the program, copies the others, and declares what they refer to when a
+// body or an initializer first names it.
+class UnitBuilder final : public ValueMaterializer {
+public:
+  UnitBuilder(Module &program, const Places &places, unsigned index)
+      : places(places), index(index),
+        unit(std::make_unique<Module>("hew.unit", program.getContext())),
+        mapper(values, RF_IgnoreMissingLocals, nullptr, this) {
+    unit->setSourceFileName(program.getSourceFileName());
+    unit->setTargetTriple(program.getTargetTriple());
+    unit->setDataLayout(program.getDataLayout());
+  }
+
+  std::unique_ptr<Module> build(Module &program, ArrayRef<Function *> functions,
+                                ArrayRef<GlobalVariable *> variables) {
+    // The unit keeps the program's order of definitions.
+    for (Function *function : functions)
+      values[function] = add(*function, function->getLinkage());
+    for (GlobalVariable *variable : variables) {
+      const Placement place = places.lookup(variable);
+      const bool visible = place.kind == Visible && place.owner != index;
+      values[variable] = add(*variable, variable->getValueType(),
+                             visible ? GlobalValue::AvailableExternallyLinkage
+                                     : variable->getLinkage());
+    }
+    for (Function *function : functions) {
+      auto *target = cast<Function>(values[function]);
+      if (places.lookup(function).kind == Copied)
+        copyBody(*function, *target);
+      else
+        takeBody(*function, *target);
+    }
+    for (GlobalVariable *variable : variables) {
+      auto *target = cast<GlobalVariable>(values[variable]);
+      target->setInitializer(mapper.mapConstant(*variable->getInitializer()));
+      mapper.remapGlobalObjectMetadata(*target);
+    }
+    // Copying a body names a list of compile units even where there are none.
+    if (NamedMDNode *none = unit->getNamedMetadata("llvm.dbg.cu"))
+      unit->eraseNamedMetadata(none);
+    for (const NamedMDNode &named : program.named_metadata()) {
+      NamedMDNode *target = unit->getOrInsertNamedMetadata(named.getName());
+      for (const MDNode *node : named.operands())
+        target->addOperand(mapper.mapMDNode(*node));
+    }
+    return std::move(unit);
+  }
+
+  Value *materialize(Value *value) override {
+    if (auto *function = dyn_cast<Function>(value)) {
+      Function *target = add(*function, declaredLinkage(*function));
+      target->setPersonalityFn(nullptr);
+      target->setPrefixData(nullptr);
+      target->setPrologueData(nullptr);
+      return target;
+    }
+    if (auto *variable = dyn_cast<GlobalVariable>(value)) {
+      Type *type = variable->getValueType();
+      // The size of another unit's table is no part of this one.
+      if (places.count(variable) && variable->isConstant() &&
+          unit->getDataLayout().getTypeAllocSize(type) > VisibleConstantBytes)
+        type = Type::getInt8Ty(unit->getContext());
+      return add(*variable, type, declaredLinkage(*variable));
+    }
+    return nullptr;
+  }
+
+private:
+  GlobalValue::LinkageTypes declaredLinkage(const GlobalValue &value) const {
+    return places.count(&value) ? GlobalValue::ExternalLinkage
+                                : value.getLinkage();
+  }
+
+  Function *add(const Function &function, GlobalValue::LinkageTypes linkage) {
+    Function *target = Function::Create(function.getFunctionType(), linkage,
+                                        function.getAddressSpace(),
+                                        function.getName(), unit.get());
+    target->copyAttributesFrom(&function);
+    return target;
+  }
+
+  GlobalVariable *add(const GlobalVariable &variable, Type *type,
+                      GlobalValue::LinkageTypes linkage) {
+    auto *target = new GlobalVariable(*unit, type, variable.isConstant(),
+                                      linkage, nullptr, variable.getName(),
+                                      nullptr, variable.getThreadLocalMode(),
+                                      variable.getAddressSpace());
+    target->copyAttributesFrom(&variable);
+    target->copyMetadata(&variable, 0);
+    return target;
+  }
+
+  void takeBody(Function &function, Function &target) {
+    target.stealArgumentListFrom(function);
+    target.splice(target.end(), &function);
+    target.copyMetadata(&function, 0);
+    mapper.remapFunction(target);
+  }
+
+  void copyBody(const Function &function, Function &target) {
+    for (auto [from, to] : zip(function.args(), target.args()))
+      values[&from] = &to;
+    SmallVector<ReturnInst *, 8> returns;
+    CloneFunctionInto(&target, &function, values,
+                      CloneFunctionChangeType::DifferentModule, returns, "",
+                      nullptr, nullptr, this);
+  }
+
+  const Places &places;
+  const unsigned index;
+  std::unique_ptr<Module> unit;
+  ValueToValueMapTy values;
+  ValueMapper mapper;
+};
+
 } // namespace
 
 // Choose units of about `weight` instructions each and rename what they
@@ -111,12 +225,13 @@ void collectGlobals(const Value *root, SmallPtrSetImpl<const Value *> &seen,
 // The last unit holds the program's tables, which almost every edit changes.
 // Functions of at most `copyLimit` instructions are copied into each unit that
 // calls them, which keeps them inlinable. One whose address is taken keeps a
-// single identity instead. Returns the unit count, or 0 when the module must
-// stay whole.
-extern "C" unsigned hewLLVMPartitionModule(
-    LLVMModuleRef input, uint64_t weight, unsigned maxUnits, unsigned copyLimit,
-    void *output,
-    void (*take)(void *, const uint8_t *, size_t, const void *, size_t)) {
+// single identity instead. Passes the unit count and each unit's module to
+// `take`, in order, and returns the count, or returns 0 when the module must
+// stay whole. A divided module has lost the bodies its units took.
+extern "C" unsigned
+hewLLVMPartitionModule(LLVMModuleRef input, uint64_t weight, unsigned maxUnits,
+                       unsigned copyLimit, void *output,
+                       void (*take)(void *, uint32_t, LLVMModuleRef)) {
   auto &module = *reinterpret_cast<Module *>(input);
   if (!module.getModuleInlineAsm().empty() || !module.alias_empty() ||
       !module.ifunc_empty() || maxUnits < 3 || maxUnits > Units::Limit)
@@ -136,7 +251,7 @@ extern "C" unsigned hewLLVMPartitionModule(
   if (total / std::max<uint64_t>(weight, 1) < 2)
     return 0;
 
-  DenseMap<const GlobalValue *, Placement> places;
+  Places places;
   const auto copied = [&](const Function &function) {
     return function.hasLocalLinkage() && !function.isPresplitCoroutine() &&
            !function.hasFnAttribute(Attribute::NoInline) &&
@@ -230,114 +345,45 @@ extern "C" unsigned hewLLVMPartitionModule(
     }
   }
 
-  std::vector<Placement> rows;
-  const auto settle = [&](GlobalValue &value) {
-    auto place = places.find(&value);
-    if (place == places.end()) {
-      rows.push_back({{}, 0, Owned});
+  std::vector<SmallVector<Function *, 0>> functions(units);
+  std::vector<SmallVector<GlobalVariable *, 0>> variables(units);
+  // Another unit refers to a shared definition by name. The suffix keeps the
+  // name out of reach of native code and the runtime.
+  const auto share = [&](GlobalValue &value, const Placement &place) {
+    if (place.kind == Copied || !value.hasLocalLinkage() ||
+        place.units.count() < 2)
       return;
-    }
-    Placement &row = place->second;
-    // A program's tables stay in the last unit, whatever reads them.
-    if (!isa<Function>(value))
-      row.owner = row.units.has(tables) ? tables : row.units.first();
-    // Another unit refers to this definition by name. The suffix keeps the
-    // name out of reach of native code and the runtime.
-    if (row.kind != Copied && value.hasLocalLinkage() &&
-        row.units.count() > 1) {
-      value.setName(value.getName() + ".hew");
-      value.setLinkage(GlobalValue::ExternalLinkage);
-      value.setVisibility(GlobalValue::HiddenVisibility);
-      value.setDSOLocal(true);
-    }
-    rows.push_back(row);
+    value.setName(value.getName() + ".hew");
+    value.setLinkage(GlobalValue::ExternalLinkage);
+    value.setVisibility(GlobalValue::HiddenVisibility);
+    value.setDSOLocal(true);
   };
-  for (Function &function : module)
-    settle(function);
-  for (GlobalVariable &variable : module.globals())
-    settle(variable);
-
-  SmallVector<char, 0> bytes;
-  raw_svector_ostream stream(bytes);
-  WriteBitcodeToFile(module, stream);
-  take(output, reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(),
-       rows.data(), rows.size() * sizeof(Placement));
-  return units;
-}
-
-// Load unit `index`. Bodies that belong elsewhere are never read.
-extern "C" LLVMModuleRef hewLLVMLoadPartition(LLVMContextRef contextRef,
-                                              const uint8_t *data, size_t size,
-                                              const void *plan,
-                                              size_t planBytes,
-                                              unsigned index) {
-  auto &context = *reinterpret_cast<LLVMContext *>(contextRef);
-  auto parsed = getLazyBitcodeModule(
-      MemoryBufferRef(StringRef(reinterpret_cast<const char *>(data), size),
-                      "hew.unit"),
-      context);
-  if (!parsed) {
-    consumeError(parsed.takeError());
-    return nullptr;
-  }
-  std::unique_ptr<Module> module = std::move(*parsed);
-  const auto *row = static_cast<const Placement *>(plan);
-  if (planBytes != (module->size() + module->global_size()) * sizeof(Placement))
-    return nullptr;
-  for (Function &function : *module) {
-    const Placement place = *row++;
+  for (Function &function : module) {
     if (function.isDeclaration())
       continue;
-    if (!(place.kind == Copied ? place.units.has(index) : place.owner == index))
-      function.deleteBody();
+    const Placement &place = places.find(&function)->second;
+    share(function, place);
+    for (unsigned index = 0; index < units; ++index)
+      if (place.kind == Copied ? place.units.has(index) : place.owner == index)
+        functions[index].push_back(&function);
   }
-  const DataLayout &layout = module->getDataLayout();
-  SmallVector<GlobalVariable *, 16> dead;
-  SmallVector<GlobalVariable *, 16> large;
-  for (GlobalVariable &variable : module->globals()) {
-    const Placement place = *row++;
+  for (GlobalVariable &variable : module.globals()) {
     if (variable.isDeclaration())
       continue;
-    if (place.kind == Copied ? place.units.has(index)
-                             : place.owner == index && place.units.count())
-      continue;
-    if (variable.hasAppendingLinkage()) {
-      dead.push_back(&variable);
-      continue;
-    }
-    if (place.kind == Visible && place.units.has(index)) {
-      variable.setLinkage(GlobalValue::AvailableExternallyLinkage);
-      continue;
-    }
-    variable.setInitializer(nullptr);
-    variable.setLinkage(GlobalValue::ExternalLinkage);
-    if (variable.isConstant() &&
-        layout.getTypeAllocSize(variable.getValueType()) > VisibleConstantBytes)
-      large.push_back(&variable);
+    Placement &place = places.find(&variable)->second;
+    // A program's tables stay in the last unit, whatever reads them.
+    place.owner = place.units.has(tables) ? tables : place.units.first();
+    share(variable, place);
+    for (unsigned index = 0; index < units; ++index)
+      if (place.units.has(index) &&
+          (place.kind != Owned || place.owner == index))
+        variables[index].push_back(&variable);
   }
-  for (GlobalVariable *variable : dead)
-    variable->eraseFromParent();
-  if (Error error = module->materializeAll()) {
-    consumeError(std::move(error));
-    return nullptr;
+
+  for (unsigned index = 0; index < units; ++index) {
+    const auto unit = UnitBuilder(module, places, index)
+                          .build(module, functions[index], variables[index]);
+    take(output, units, reinterpret_cast<LLVMModuleRef>(unit.get()));
   }
-  // The size of another unit's table is no part of this one.
-  for (GlobalVariable *variable : large) {
-    auto *start = new GlobalVariable(*module, Type::getInt8Ty(context), true,
-                                     GlobalValue::ExternalLinkage, nullptr, "",
-                                     variable, variable->getThreadLocalMode(),
-                                     variable->getAddressSpace());
-    start->copyAttributesFrom(variable);
-    start->takeName(variable);
-    variable->replaceAllUsesWith(start);
-    variable->eraseFromParent();
-  }
-  // Nor is what only other units use.
-  for (Function &function : make_early_inc_range(*module))
-    if (function.isDeclaration() && function.use_empty())
-      function.eraseFromParent();
-  for (GlobalVariable &variable : make_early_inc_range(module->globals()))
-    if (variable.isDeclaration() && variable.use_empty())
-      variable.eraseFromParent();
-  return reinterpret_cast<LLVMModuleRef>(module.release());
+  return units;
 }

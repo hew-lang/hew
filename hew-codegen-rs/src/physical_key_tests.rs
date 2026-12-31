@@ -169,6 +169,7 @@ fn add_recipe_callback<'ctx>(
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
         replaceable: false,
+        authored_clone: value_emitter::has_authored_clone(physical),
     };
     let mut emitter =
         SelectedValueEmitter::new(&parent, &callbacks, function, capability, false).unwrap();
@@ -456,6 +457,7 @@ fn main() {
             ramps: BTreeMap::new(),
             value_callbacks: BTreeMap::new(),
             replaceable: false,
+            authored_clone: value_emitter::has_authored_clone(&physical),
         };
         emitter.declare_functions(false).unwrap();
         emitter.emit_managed_descriptors().unwrap();
@@ -657,6 +659,7 @@ fn key_descriptors_require_construction_and_complete_selected_plans() {
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
         replaceable: false,
+        authored_clone: value_emitter::has_authored_clone(&physical),
     };
     assert!(emitter
         .emit_selected_value_callbacks()
@@ -853,6 +856,7 @@ fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
         replaceable: false,
+        authored_clone: value_emitter::has_authored_clone(&physical),
     };
     assert!(emitter
         .emit_selected_value_callbacks()
@@ -899,6 +903,7 @@ fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
             ramps: BTreeMap::new(),
             value_callbacks: BTreeMap::new(),
             replaceable: false,
+            authored_clone: value_emitter::has_authored_clone(&malformed),
         };
         let refusal = emitter
             .emit_selected_value_callbacks()

@@ -330,6 +330,8 @@ struct ModuleEmitter<'ctx, 'm> {
     debug: Option<debug::DebugEmitter<'ctx>>,
     /// Whether patches replace the program's code while it runs.
     replaceable: bool,
+    /// [`value_emitter::has_authored_clone`] of `module`.
+    authored_clone: bool,
 }
 
 struct FunctionEmitter<'a, 'ctx> {
@@ -374,6 +376,8 @@ struct FunctionEmitter<'a, 'ctx> {
     /// A loop chunk runs outside its coroutine frame but charges managed
     /// storage to the same invocation, which the caller passes in.
     chunk_invocation: Option<PointerValue<'ctx>>,
+    /// [`value_emitter::has_authored_clone`] of `module`.
+    authored_clone: bool,
     task_scopes: BTreeMap<hew_mir::physical::TaskScopeId, PointerValue<'ctx>>,
     #[cfg(feature = "llvm")]
     debug: Option<(

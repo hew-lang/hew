@@ -1107,11 +1107,12 @@ impl<K: Hash + Eq + Clone> IntoIterator for HashSet<K> {
     }
 }
 
-/// A snapshot cursor over a string's Unicode scalars, tracking UTF-8 byte offsets.
+/// A snapshot cursor over a string's characters. Its positions are UTF-8 byte
+/// offsets.
 pub type StringIter {
-    text: string;
-    front: i64;
-    back: i64;
+    private text: string;
+    private front: i64;
+    private back: i64;
 }
 
 impl Iterator for StringIter {

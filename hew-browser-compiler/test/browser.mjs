@@ -239,6 +239,8 @@ async function checkEdits() {
         ["main.hew", "data.hew"],
         [source, sibling],
       );
+      if (String(compiled.used_files) !== (compiled.bytes ? "data.hew" : ""))
+        throw Error("Unexpected used files " + compiled.used_files);
       const checked = api.type_check(source, files);
       if (Boolean(compiled.bytes) !== (expr === "1" || expr === "2"))
         throw Error(

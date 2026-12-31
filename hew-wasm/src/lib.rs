@@ -1,7 +1,8 @@
 //! WASM bindings for Hew source analysis and verified sandbox compilation.
 //!
 //! This crate exposes the frontend analysis surfaces used by browser/editor
-//! integrations, plus verified SIR packages for the sandbox VM.
+//! integrations. The default `sandbox` feature adds verified SIR packages and
+//! host bridges for the sandbox VM. Disable it to embed just the editor.
 //!
 //! Available source-code analysis capabilities:
 //!
@@ -25,41 +26,79 @@
 //!
 //! Exports never return an empty string `""` to indicate "no result".
 
-pub mod sandbox;
-
 use std::fmt;
 
 use serde::{de::DeserializeOwned, Serialize};
-mod diagnostics;
+pub mod diagnostics;
 use diagnostics::{
     frontend_diagnostic_to_wasm, hir_diagnostic_to_wasm, parse_error_to_wasm, WasmDiagnostic,
     WasmSpan,
 };
-mod calendar;
-mod codec;
-mod crypto;
-mod encoding_values;
-mod glob_patterns;
-mod protobuf;
-mod regex_patterns;
-mod unicode;
-mod url;
-mod xml;
-pub use calendar::execute_calendar;
-pub use crypto::execute_crypto;
-pub use glob_patterns::{compile_sandbox_glob, SandboxGlob};
-pub use protobuf::{new_sandbox_protobuf, SandboxProtoMessage};
-pub use regex_patterns::{compile_sandbox_regex, SandboxRegex};
-pub use unicode::{
-    char_properties, char_to_lower, char_to_title, char_to_upper, string_to_lower, string_to_upper,
-    string_trim,
-};
-pub use url::execute_url;
-pub use xml::{parse_sandbox_xml, SandboxXmlNode};
 mod inputs;
-pub use codec::execute_codec;
 
 use wasm_bindgen::prelude::*;
+
+// The standalone package also exports VM bytecode and host bridges.
+#[cfg(feature = "sandbox")]
+mod calendar;
+#[cfg(feature = "sandbox")]
+mod codec;
+#[cfg(feature = "sandbox")]
+mod crypto;
+#[cfg(feature = "sandbox")]
+mod encoding_values;
+#[cfg(feature = "sandbox")]
+mod glob_patterns;
+#[cfg(feature = "sandbox")]
+mod protobuf;
+#[cfg(feature = "sandbox")]
+mod regex_patterns;
+#[cfg(feature = "sandbox")]
+pub mod sandbox;
+#[cfg(feature = "sandbox")]
+mod unicode;
+#[cfg(feature = "sandbox")]
+mod url;
+#[cfg(feature = "sandbox")]
+mod xml;
+#[cfg(feature = "sandbox")]
+pub use self::{
+    calendar::execute_calendar,
+    codec::execute_codec,
+    crypto::execute_crypto,
+    glob_patterns::{compile_sandbox_glob, SandboxGlob},
+    protobuf::{new_sandbox_protobuf, SandboxProtoMessage},
+    regex_patterns::{compile_sandbox_regex, SandboxRegex},
+    unicode::{
+        char_properties, char_to_lower, char_to_title, char_to_upper, string_to_lower,
+        string_to_upper, string_trim,
+    },
+    url::execute_url,
+    xml::{parse_sandbox_xml, SandboxXmlNode},
+};
+
+mod std_sources {
+    include!(concat!(env!("OUT_DIR"), "/std_sources.rs"));
+}
+
+/// The standard library as a document set.
+///
+/// Import resolution builds candidate paths relative to the buffer and reads
+/// them through this set before the filesystem, so the browser resolves the
+/// shipped sources it has no filesystem to read. Filesystem-backed hosts use
+/// their selected source roots directly, without mixing embedded modules into
+/// that standard library.
+///
+/// The working-directory spelling is the one recorded, because it is the
+/// candidate both shapes reach: the buffer's own import tries it after its
+/// relative form, and a standard-library module importing a sibling tries it
+/// after a form relative to that module's own directory. Recording both
+/// spellings would make every import ambiguous, since a candidate the
+/// filesystem cannot canonicalize stays the distinct path it was written as.
+#[must_use]
+pub fn embedded_standard_library() -> &'static [(&'static str, &'static str)] {
+    std_sources::STD_SOURCES
+}
 
 /// Render an expansion at a UTF-8 byte offset, or the complete expanded document
 /// when the offset is omitted, using the shared frontend.
@@ -76,7 +115,7 @@ pub fn expand_macro(source: &str, offset: Option<usize>) -> Result<String, JsVal
         no_typecheck: true,
         ..Default::default()
     };
-    sandbox::add_embedded_standard_library(&mut options);
+    options.embed_std(embedded_standard_library());
     let state = hew_compile::run_source_frontend(source, "playground.hew", &options);
     if let Some(failure) = state.stopped {
         return Err(JsValue::from_str(&failure.message));
@@ -642,7 +681,10 @@ fn parse_and_type_check_with_inputs(
         check_recovered_parse: true,
         ..Default::default()
     };
-    sandbox::add_embedded_standard_library(&mut options);
+    options.embed_std(embedded_standard_library());
+    // Only the library is shared. Admission checks the target and any
+    // virtual std overrides before reusing it across editor requests.
+    options.share_std();
     let mut state = hew_compile::run_source_frontend(source, "playground.hew", &options);
     let mut parse_result = state
         .parse_result
@@ -2308,6 +2350,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sandbox")]
     #[test]
     fn every_session_error_and_hir_kind_preserves_code_channel_phase_and_span_in_wasm_and_sandbox()
     {
@@ -2410,6 +2453,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sandbox")]
     #[test]
     fn playground_and_sandbox_report_the_same_specialization_limits() {
         let deep = format!("{}i64{}", "Vec<".repeat(65), ">".repeat(65));

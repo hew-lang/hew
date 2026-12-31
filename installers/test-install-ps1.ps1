@@ -463,6 +463,16 @@ finally {
     Remove-Item -LiteralPath $selectionRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+foreach ($case in @(
+    @("C:\a\bin;C:\tools", "C:\b\bin;C:\tools", "takes the replaced folder's place"),
+    @("C:\tools;C:\A\bin\;C:\b\bin;", "C:\tools;C:\b\bin;", "is named once when both were"),
+    @("C:\b\bin;C:\tools;C:\a\bin", "C:\b\bin;C:\tools", "stays first when it already was"),
+    @("C:\tools;C:\b\bin", "C:\tools;C:\b\bin", "stays where it is"),
+    @("C:\tools", "C:\tools;C:\b\bin", "goes last when the replaced folder isn't there")
+)) {
+    Assert-Equal $case[1] (Join-PathEntry -Path $case[0] -Entry "C:\b\bin" -Replaces "C:\a\bin") "a second install folder $($case[2])"
+}
+
 $environmentKeyPath = "Software\hew-installer-test-$([System.Guid]::NewGuid().ToString('N'))"
 $environmentKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($environmentKeyPath)
 try {

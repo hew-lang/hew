@@ -1,13 +1,14 @@
 //! In-memory source overlays and admitted file-content snapshots for frontend runs.
 
 use rustc_hash::FxHashSet as HashSet;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hew_parser::ast::Program;
 
 use crate::compile_time;
+use crate::observation::{Answer, Observation};
 
 /// Source text that overrides the filesystem for one frontend run.
 ///
@@ -27,6 +28,8 @@ pub struct SourceSet {
     pub(crate) prepared_expansions: Arc<hew_parser::macro_syntax::ExpansionMap>,
     pub(crate) filesystem: bool,
     reads: Arc<std::sync::Mutex<BTreeMap<PathBuf, Option<String>>>>,
+    /// What this run asked the file system besides the contents of `reads`.
+    observed: Arc<std::sync::Mutex<BTreeSet<Observation>>>,
     pub(crate) dependency_roots: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     /// Successful reads retained only within one explicit frontend admission.
     admitted: Option<Arc<std::sync::Mutex<BTreeMap<PathBuf, SourceContent>>>>,
@@ -43,6 +46,7 @@ impl Default for SourceSet {
             prepared_expansions: Arc::default(),
             filesystem: true,
             reads: Arc::default(),
+            observed: Arc::default(),
             dependency_roots: Arc::default(),
             admitted: None,
         }
@@ -87,8 +91,59 @@ impl SourceSet {
 
     #[must_use]
     pub fn is_file(&self, path: &Path) -> bool {
-        self.contains(path) || (self.filesystem && path.is_file())
+        self.contains(path)
+            || (self.filesystem && {
+                let is_file = path.is_file();
+                self.observe(path, Answer::File(is_file));
+                is_file
+            })
     }
+
+    pub(crate) fn observe(&self, path: &Path, answer: Answer) {
+        self.observed
+            .lock()
+            .expect("source observation table poisoned")
+            .insert(Observation {
+                path: path.to_path_buf(),
+                answer,
+            });
+    }
+
+    /// `path` on the file system with its links resolved.
+    pub(crate) fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        let resolved = path.canonicalize().ok();
+        self.observe(path, Answer::Resolved(resolved.clone()));
+        resolved
+    }
+
+    /// Everything this run asked the file system, with the answers it got.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a shared input table's mutex is poisoned.
+    #[must_use]
+    pub fn observations(&self) -> Vec<Observation> {
+        let mut observed = self
+            .observed
+            .lock()
+            .expect("source observation table poisoned")
+            .clone();
+        for (path, fingerprint) in &*self.reads.lock().expect("source input table poisoned") {
+            // Which module a source is part of also depends on its neighbours.
+            if let Some(directory) = path.parent() {
+                observed.insert(Observation {
+                    path: directory.to_path_buf(),
+                    answer: Answer::sources(directory),
+                });
+            }
+            observed.insert(Observation {
+                path: path.clone(),
+                answer: Answer::Contents(fingerprint.clone()),
+            });
+        }
+        observed.into_iter().collect()
+    }
+
     #[must_use]
     pub fn in_memory() -> Self {
         Self {
@@ -109,6 +164,7 @@ impl SourceSet {
             prepared_expansions: Arc::clone(&self.prepared_expansions),
             filesystem: self.filesystem,
             reads: Arc::default(),
+            observed: Arc::default(),
             dependency_roots: Arc::default(),
             admitted: Some(Arc::default()),
         }
@@ -116,10 +172,16 @@ impl SourceSet {
 
     pub(crate) fn input_identity(&self, path: &Path) -> PathBuf {
         if self.filesystem {
-            buffer_identity(path).unwrap_or_else(|| path.to_path_buf())
+            self.disk_identity(path)
+                .unwrap_or_else(|| path.to_path_buf())
         } else {
             compile_time::normalize(path)
         }
+    }
+
+    /// Resolve the existing prefix of an input, including missing directories.
+    pub(crate) fn disk_identity(&self, path: &Path) -> Option<PathBuf> {
+        identity_through(path, |ancestor| self.resolve(ancestor))
     }
 
     fn read_content(&self, path: &Path, text: bool) -> std::io::Result<SourceContent> {
@@ -249,6 +311,7 @@ impl SourceSet {
         self.standard = None;
         if self.admitted.take().is_some() {
             self.reads = Arc::default();
+            self.observed = Arc::default();
             self.dependency_roots = Arc::default();
         }
     }
@@ -549,9 +612,13 @@ pub fn source_fingerprint(content: &[u8]) -> String {
 }
 
 /// Resolve the existing prefix of an input, including missing directories.
-pub(crate) fn buffer_identity(path: &Path) -> Option<PathBuf> {
+fn buffer_identity(path: &Path) -> Option<PathBuf> {
+    identity_through(path, |ancestor| ancestor.canonicalize().ok())
+}
+
+fn identity_through(path: &Path, resolve: impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
     for ancestor in path.ancestors() {
-        if let Ok(canonical) = ancestor.canonicalize() {
+        if let Some(canonical) = resolve(ancestor) {
             return Some(compile_time::normalize(
                 &canonical.join(path.strip_prefix(ancestor).ok()?),
             ));
@@ -573,12 +640,11 @@ pub(crate) fn resolve_candidate(documents: &SourceSet, candidate: &Path) -> Opti
             .contains(candidate)
             .then(|| compile_time::normalize(candidate));
     }
-    match candidate.canonicalize() {
-        Ok(canonical) => Some(canonical),
-        Err(_) => documents
+    documents.resolve(candidate).or_else(|| {
+        documents
             .contains(candidate)
-            .then(|| candidate.to_path_buf()),
-    }
+            .then(|| candidate.to_path_buf())
+    })
 }
 
 /// Read a source file, preferring an open buffer over the file on disk.

@@ -269,6 +269,23 @@ fn main() {
     let identity = supervisor.actor.as_ref().expect("its own actor");
     assert_eq!(identity.actor_type.as_deref(), Some("Shop"));
     assert_eq!(actor(&recording, "Shop").id, identity.actor_id);
+    let mut spawned: Vec<_> = recording
+        .traces
+        .iter()
+        .flat_map(|batch| &batch.events)
+        .filter(|event| event.event_type == "spawn")
+        .map(|event| {
+            event
+                .subject
+                .as_ref()?
+                .actor
+                .as_ref()?
+                .actor_type
+                .as_deref()
+        })
+        .collect();
+    spawned.sort_unstable();
+    assert_eq!(spawned, [Some("Counter"), Some("Shop")]);
 }
 
 /// Meets every supervisor decision, link, monitor and kind of end once.
@@ -316,10 +333,13 @@ supervisor Group {
 supervisor Outer {
     child inner: Inner;
     child group: Group;
+    child last: Inner restart: temporary;
 }
 
 fn main() {
     let outer = spawn Outer;
+    let _ = outer.last.plain.fail();
+    restarted(outer.last);
     let _ = outer.group.first.fail();
     restarted(outer.group.first);
     outer.group.second.ping().expect("the group is back");
@@ -386,6 +406,11 @@ fn every_end_and_supervisor_decision_is_traced() {
         "supervisor_escalate Inner",
         "stop Inner",
         "supervisor_restart Outer",
+        // One that the outer supervisor leaves down.
+        "crash Plain",
+        "supervisor_max_restarts Inner",
+        "supervisor_escalate Inner",
+        "stop Inner",
         // The link and the monitor.
         "link_created Linked",
         "crash Plain",

@@ -199,17 +199,19 @@ impl Pass<'_> {
     }
 
     fn copies_silent_element(&mut self, terminator: &SemTerminator) -> bool {
-        let SemTerminator::RtCall {
+        copied_element(terminator).is_some_and(|element| self.silent.contains(&element.ty))
+    }
+}
+
+/// The owned copy that an indexed read makes of an element.
+pub(crate) fn copied_element(terminator: &SemTerminator) -> Option<&ValueDef> {
+    match terminator {
+        SemTerminator::RtCall {
             family,
             result: CallResult::Value(result),
             ..
-        } = terminator
-        else {
-            return false;
-        };
-        lending_family(*family).is_some()
-            && result.own == OwnKind::Owned
-            && self.silent.contains(&result.ty)
+        } if lending_family(*family).is_some() && result.own == OwnKind::Owned => Some(result),
+        _ => None,
     }
 }
 

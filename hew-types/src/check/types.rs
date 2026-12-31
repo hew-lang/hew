@@ -4073,7 +4073,7 @@ pub struct Checker {
     /// is not trusted: user packages may use the same path.
     pub(super) canonical_std_module_sources: HashSet<String>,
     /// Physical files the frontend read verbatim from the embedded std.
-    pub(super) embedded_std_files: HashSet<std::path::PathBuf>,
+    pub(super) shipped_std_files: HashSet<std::path::PathBuf>,
     /// Graph modules whose resolved source is the canonical std below the
     /// compilation's std roots; published to lowering as
     /// [`TypeCheckOutput::canonical_std_modules`].
@@ -5243,7 +5243,7 @@ impl Checker {
             extern_method_signatures: HashMap::default(),
             registration_origin_module: None,
             canonical_std_module_sources: HashSet::default(),
-            embedded_std_files: HashSet::default(),
+            shipped_std_files: HashSet::default(),
             canonical_std_graph_modules: HashSet::default(),
             current_module_is_canonical_std: false,
             module_source_paths: HashMap::default(),

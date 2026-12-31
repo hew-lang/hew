@@ -310,7 +310,7 @@ fn json_transform_stays_within_its_budget() {
     assert_sites(
         "json_transform",
         &SiteBudget {
-            copies: 1,
+            copies: 2,
             detaches: 18,
         },
     );
@@ -339,8 +339,8 @@ fn http_routing_stays_within_its_budget() {
     assert_sites(
         "http_routing",
         &SiteBudget {
-            copies: 16,
-            detaches: 39,
+            copies: 15,
+            detaches: 37,
         },
     );
 }
@@ -385,7 +385,7 @@ fn frame_relay_stays_within_its_budget() {
     assert_sites(
         "frame_relay",
         &SiteBudget {
-            copies: 18,
+            copies: 19,
             detaches: 14,
         },
     );

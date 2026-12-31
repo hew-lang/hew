@@ -221,7 +221,9 @@ pub(crate) fn comparable_std_roots(std_roots: &[PathBuf], documents: &SourceSet)
     }
     std_roots
         .iter()
-        .map(|root| compile_time::normalize(&root.canonicalize().unwrap_or_else(|_| root.clone())))
+        .map(|root| {
+            compile_time::normalize(&documents.resolve(root).unwrap_or_else(|| root.clone()))
+        })
         .collect()
 }
 
@@ -314,7 +316,9 @@ fn membership_of(
 /// The Hew sources directly in `dir`, on disk or open.
 pub(crate) fn source_files_in(dir: &Path, documents: &SourceSet) -> Vec<PathBuf> {
     let mut files = if documents.filesystem {
-        hew_types::module_registry::filesystem_dir_listing(dir)
+        let files = hew_types::module_registry::filesystem_dir_listing(dir);
+        documents.observe(dir, crate::observation::Answer::listed(&files));
+        files
     } else {
         Vec::new()
     };

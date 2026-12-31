@@ -20,6 +20,7 @@ mod manifest;
 mod missing_module;
 mod module_graph;
 mod module_loader;
+mod observation;
 mod pipeline;
 mod session;
 mod shared_std;
@@ -50,6 +51,7 @@ pub use module_loader::{
     importable_modules, importable_segments, module_membership, resolve_module_import,
     ImportResolutionContext, ResolvedImport,
 };
+pub use observation::Observation;
 pub use pipeline::{
     check_file, check_file_with_state, check_program, parse_source, run_document_frontend,
     run_file_frontend_to_expansion, run_file_frontend_to_typecheck, run_program_frontend,
@@ -68,4 +70,4 @@ pub use source_set::{source_fingerprint, SourceSet};
 
 pub use diagnostics::{display_path, portable_path};
 pub(crate) use module_loader::anchor_for;
-pub(crate) use source_set::{buffer_identity, read_source};
+pub(crate) use source_set::read_source;

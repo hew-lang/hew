@@ -72,7 +72,7 @@ function buildWasmCrate({ crate, outName, version, source }) {
     "--target", "web",
     "--scope", "hew-lang",
     "--mode", process.env.WASM_PACK_MODE ?? "normal",
-    ...(browser ? ["--no-opt", "--no-pack"] : []),
+    ...(browser ? ["--no-pack"] : []),
     `--${wasmProfile}`,
     "--out-dir", stagingDir,
     "--out-name", browser ? "hew_browser_compiler" : outName.replace(/-/g, "_"),

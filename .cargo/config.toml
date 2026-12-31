@@ -49,7 +49,8 @@ linker = "lld-link"
 #
 # WHY opt-in not forced: requiring a compiler wrapper would make every environment
 # with no sccache binary, or an unavailable cache server, fail before rustc runs.
-# CI intentionally leaves this local: a remote compiler cache must not gate a build.
+# CI's build jobs use it with a local directory, kept from main's last run, and
+# compile as usual when it is missing (.github/actions/setup-rust-build).
 #
 # Do NOT set build.target-dir here to a shared path: concurrent worktrees need
 # separate Cargo target directories to avoid Cargo lock contention and artifact
@@ -72,6 +73,8 @@ linker = "lld-link"
 # On Linux and Windows this variable is ignored by the Rust toolchain, so the
 # entry is safe on all platforms.
 [env]
+# Tests exercise the compiler, and leave nothing in the user's cache.
+HEW_CACHE = { value = "off", force = false }
 # Property tests draw the same cases in every run, so a failure is one of the
 # change that shows it. Set another seed to look at other cases.
 PROPTEST_RNG_SEED = { value = "4659", force = false }

@@ -334,11 +334,11 @@ fn exported_root_preserves_borrows_while_concrete_callees_infer_passing() {
     use hew_sir::{CallableInstance, SemParamPassing};
 
     let (hir, facts) = lower_hir(
-        r"
+        r#"
         fn keep<T>(value: T) -> T { value }
         pub fn published(value: string) -> string { keep(value) }
-        fn main() { println(keep(42)); }
-        ",
+        fn main() { println(keep(42)); println(published("given")); }
+        "#,
     );
     assert!(facts.errors.is_empty(), "{:?}", facts.errors);
     let published = declaration_of(&hir, "published");

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::lifetime::live_actors::ActorPin;
-use crate::lifetime::local_handles::HewLocalPidId;
+use crate::lifetime::local_handles::{pin_current_supervisor, HewLocalPidId, SupervisorPin};
 use crate::supervision::{
     Admission, ArmingId, Command, Declared, Event, FaultId, Forest, NodeId, Request, RoleIx, Ruling,
 };
@@ -127,6 +127,11 @@ impl Tree {
                 _ => {}
             }
         }
+        // Nothing that this event leads to has closed the supervisor yet.
+        let commands = commands
+            .into_iter()
+            .map(|command| (reporter(&command), command))
+            .collect();
         drop(forest);
         let orders = Orders {
             tree: Arc::clone(self),
@@ -267,11 +272,26 @@ unsafe extern "C" fn delay_elapsed(data: *mut c_void) {
     }
 }
 
+/// A command, with the supervisor it reports on.
+pub(super) type Order = (Option<SupervisorPin>, Command);
+
+/// The supervisor that `command` reports on. Its teardown waits for the pin,
+/// so another thread that ends it cannot finish before the report is made.
+fn reporter(command: &Command) -> Option<SupervisorPin> {
+    match command {
+        Command::Arm { node, .. }
+        | Command::Restarting { node, .. }
+        | Command::Exhausted { node, .. }
+        | Command::Escalated { node, .. } => pin_current_supervisor(token_of(node.0)),
+        _ => None,
+    }
+}
+
 /// What an event leaves to do once every supervision lock is released.
 #[must_use = "a report's commands are carried out after its locks are dropped"]
 pub(crate) struct Orders {
     tree: Arc<Tree>,
-    commands: Vec<Command>,
+    commands: Vec<Order>,
     /// Each actor whose admission closed stays until its end is requested.
     closed: Vec<ActorPin>,
 }
@@ -281,12 +301,13 @@ impl Orders {
     /// mailbox learns at once whether that cuts it, before it can run.
     pub(super) fn end_actor(&mut self, seat: &super::Seat, request: Request) {
         self.closed.extend(shut(actor_id(seat.token), request));
-        self.commands.push(Command::EndActor {
+        let end = Command::EndActor {
             node: seat.node(),
             role: seat.role,
             actor: actor_id(seat.token),
             request,
-        });
+        };
+        self.commands.push((None, end));
     }
 
     /// Carry out what `later` left to do after this.
@@ -387,7 +408,7 @@ pub(crate) fn delayed_returns() -> Vec<crate::exit_status::RoleLabel> {
         .iter()
         .flat_map(|tree| tree.read(|forest| forest.delayed_returns().collect::<Vec<_>>()))
         .filter_map(|(node, role)| {
-            let pin = crate::lifetime::local_handles::pin_current_supervisor(token_of(node.0))?;
+            let pin = pin_current_supervisor(token_of(node.0))?;
             super::lifecycle::label_of(pin.supervisor(), role)
         })
         .collect()

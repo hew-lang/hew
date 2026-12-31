@@ -4986,6 +4986,8 @@ mod tests {
         let registry_root = root.path().join("registry");
         let registry = registry::Registry::with_root(registry_root.clone());
         let registry_id = config::default_registry_identity();
+        let known_keys = crate::trust::known_keys(&registry_id).unwrap();
+        let registry_key = known_keys.as_ref().and_then(|keys| keys.first());
         let source_root = registry.source_root(&registry_id);
         let package_root = source_root.join("foo");
         let generation_a = package_root.join(".1.0.0.generation-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -5023,7 +5025,7 @@ mod tests {
                 name,
                 "1.0.0",
                 &archive.checksum,
-                None,
+                registry_key.map(String::as_str),
                 &archive.data,
             )
             .unwrap();

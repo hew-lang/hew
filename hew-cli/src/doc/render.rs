@@ -28,6 +28,57 @@ fn shift_level(level: HeadingLevel, offset: u8) -> HeadingLevel {
     }
 }
 
+fn shift_and_sanitize_event(event: Event<'_>, heading_offset: u8) -> Event<'_> {
+    match event {
+        Event::Start(Tag::Heading {
+            level,
+            id,
+            classes,
+            attrs,
+        }) => Event::Start(Tag::Heading {
+            level: shift_level(level, heading_offset),
+            id,
+            classes,
+            attrs,
+        }),
+        Event::End(TagEnd::Heading(level)) => {
+            Event::End(TagEnd::Heading(shift_level(level, heading_offset)))
+        }
+        Event::Start(Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Link {
+            link_type,
+            dest_url: if super::is_safe_doc_url(&dest_url) {
+                dest_url
+            } else {
+                "#".into()
+            },
+            title,
+            id,
+        }),
+        Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Image {
+            link_type,
+            dest_url: if super::is_safe_doc_url(&dest_url) {
+                dest_url
+            } else {
+                "".into()
+            },
+            title,
+            id,
+        }),
+        Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+        other => other,
+    }
+}
+
 /// Convert a Markdown doc comment to an HTML fragment.
 ///
 /// `heading_offset` is added to every heading level so that `# Examples`
@@ -51,29 +102,7 @@ fn markdown_to_html(md: &str, heading_offset: u8, references: &TypeIndex) -> Str
     let mut pending: Vec<Event<'_>> = Vec::new();
 
     for event in parser {
-        let event = match event {
-            // Shift heading start
-            Event::Start(Tag::Heading {
-                level,
-                id,
-                classes,
-                attrs,
-            }) => {
-                let new_level = shift_level(level, heading_offset);
-                Event::Start(Tag::Heading {
-                    level: new_level,
-                    id,
-                    classes,
-                    attrs,
-                })
-            }
-            // Shift heading end
-            Event::End(TagEnd::Heading(level)) => {
-                let new_level = shift_level(level, heading_offset);
-                Event::End(TagEnd::Heading(new_level))
-            }
-            other => other,
-        };
+        let event = shift_and_sanitize_event(event, heading_offset);
 
         match event {
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -2048,6 +2077,31 @@ trait Other {
         assert_eq!(
             first_param_type("fn qux(obj: Result) -> bool"),
             Some("Result")
+        );
+    }
+
+    #[test]
+    fn markdown_sanitizes_raw_html_and_unsafe_urls() {
+        let md = concat!(
+            "<script>alert(1)</script>\n\n",
+            "Inline <img src=x onerror=alert(1)> text.\n\n",
+            "[badjs](javascript:alert(1)) ",
+            "[baddata](data:text/html,<script>x</script>) ",
+            "[badvb](vbscript:msgbox(1)) ",
+            "[obfuscated](java\tscript:alert(1)) ",
+            "[safe](https://example.com) ",
+            "![badimg](javascript:alert(1))"
+        );
+        let html = markdown_to_html(md, 0, &TypeIndex::new());
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(!html.contains("<img src=x onerror"), "{html}");
+        assert!(!html.contains("javascript:"), "{html}");
+        assert!(!html.contains("data:text/html"), "{html}");
+        assert!(!html.contains("vbscript:"), "{html}");
+        assert!(html.contains("href=\"https://example.com\""), "{html}");
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "{html}"
         );
     }
 }

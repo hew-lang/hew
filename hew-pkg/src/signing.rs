@@ -6,7 +6,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use rand::RngExt as _;
 use sha2::{Digest, Sha256};
 
@@ -61,9 +61,9 @@ impl KeyPair {
     pub fn generate() -> Self {
         let mut secret = [0u8; 32];
         rand::rng().fill(&mut secret);
-        Self {
-            signing: SigningKey::from_bytes(&secret),
-        }
+        let signing = SigningKey::from_bytes(&secret);
+        zeroize_bytes(&mut secret);
+        Self { signing }
     }
 
     /// Load a keypair from raw 32-byte secret key material.
@@ -72,12 +72,12 @@ impl KeyPair {
     ///
     /// Returns [`SignError::InvalidKey`] if the bytes are not 32 bytes long.
     pub fn from_secret_bytes(bytes: &[u8]) -> Result<Self, SignError> {
-        let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+        let mut arr: [u8; 32] = bytes.try_into().map_err(|_| {
             SignError::InvalidKey(format!("expected 32 bytes, got {}", bytes.len()))
         })?;
-        Ok(Self {
-            signing: SigningKey::from_bytes(&arr),
-        })
+        let signing = SigningKey::from_bytes(&arr);
+        zeroize_bytes(&mut arr);
+        Ok(Self { signing })
     }
 
     /// Return the public key bytes (32 bytes).
@@ -151,8 +151,72 @@ pub fn verify(
     let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
     let vk = VerifyingKey::from_bytes(public_key_bytes)
         .map_err(|e| SignError::InvalidKey(format!("bad public key: {e}")))?;
-    vk.verify(message, &sig)
+    if vk.is_weak() {
+        return Err(SignError::InvalidKey("weak public key".to_string()));
+    }
+    vk.verify_strict(message, &sig)
         .map_err(|_| SignError::BadSignature)
+}
+
+/// Overwrite sensitive bytes in place so the compiler does not elide the wipe.
+pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, uniquely borrowed mutable reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Zeroize the backing buffer of a `String` and leave it empty.
+pub(crate) fn zeroize_string(text: &mut String) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    zeroize_bytes(&mut bytes);
+}
+
+/// Open a secret file without following symlinks, verifying it is a regular
+/// file. On Unix, when `strict_mode` is true, group- or world-accessible files
+/// are rejected; otherwise a warning is printed to stderr.
+pub(crate) fn read_secret_file(path: &Path, strict_mode: bool) -> std::io::Result<String> {
+    use std::io::Read as _;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("secret file `{}` is not a regular file", path.display()),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            if strict_mode {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                        path.display()
+                    ),
+                ));
+            }
+            eprintln!(
+                "warning: secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                path.display()
+            );
+        }
+    }
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    Ok(contents)
 }
 
 // ── Key storage ─────────────────────────────────────────────────────────────
@@ -177,8 +241,11 @@ pub fn save_keypair(dir: &Path, keypair: &KeyPair) -> Result<(), SignError> {
     std::fs::create_dir_all(dir)?;
 
     let secret_path = dir.join("id_ed25519");
-    let secret_b64 = base64::engine::general_purpose::STANDARD.encode(keypair.secret_key_bytes());
-    crate::atomic_fs::write_atomic(&secret_path, secret_b64.as_bytes(), 0o600)?;
+    let mut secret_b64 =
+        base64::engine::general_purpose::STANDARD.encode(keypair.secret_key_bytes());
+    let write_result = crate::atomic_fs::write_atomic(&secret_path, secret_b64.as_bytes(), 0o600);
+    zeroize_string(&mut secret_b64);
+    write_result?;
 
     let pub_path = dir.join("id_ed25519.pub");
     let public_key = keypair.public_key_base64();
@@ -200,11 +267,13 @@ pub fn load_keypair(dir: &Path) -> Result<KeyPair, SignError> {
     if !secret_path.exists() {
         return Err(SignError::NoKey);
     }
-    let b64 = std::fs::read_to_string(&secret_path)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64.trim())
-        .map_err(|e| SignError::InvalidKey(format!("bad base64: {e}")))?;
-    KeyPair::from_secret_bytes(&bytes)
+    let mut b64 = read_secret_file(&secret_path, true)?;
+    let decoded = base64::engine::general_purpose::STANDARD.decode(b64.trim());
+    zeroize_string(&mut b64);
+    let mut bytes = decoded.map_err(|e| SignError::InvalidKey(format!("bad base64: {e}")))?;
+    let pair = KeyPair::from_secret_bytes(&bytes);
+    zeroize_bytes(&mut bytes);
+    pair
 }
 
 // We need hex encoding for signatures. Inline a minimal implementation to
@@ -390,5 +459,37 @@ mod tests {
         let truncated = &sig[..20];
         let result = verify(b"msg", truncated, &kp.public_key_bytes());
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn verify_rejects_weak_public_key() {
+        // Canonical encoding of the Ed25519 identity point (order 1, weak key).
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let fake_sig = format!("ed25519:{}", "00".repeat(64));
+        let err = verify(b"msg", &fake_sig, &identity).unwrap_err();
+        assert!(matches!(err, SignError::InvalidKey(msg) if msg.contains("weak")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_keypair_rejects_symlink_and_permissive_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let kp = KeyPair::generate();
+        save_keypair(dir.path(), &kp).unwrap();
+
+        let secret_path = dir.path().join("id_ed25519");
+        std::fs::set_permissions(&secret_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = load_keypair(dir.path()).unwrap_err();
+        assert!(
+            matches!(err, SignError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+        );
+
+        let link_dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&secret_path, link_dir.path().join("id_ed25519")).unwrap();
+        let err = load_keypair(link_dir.path()).unwrap_err();
+        assert!(matches!(err, SignError::Io(_)));
     }
 }

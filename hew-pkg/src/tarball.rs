@@ -298,13 +298,20 @@ pub(crate) fn unpacked_tree_checksum(data: &[u8]) -> Result<String, TarballError
             found_manifest = true;
         }
         let mut contents = Vec::new();
-        entry.read_to_end(&mut contents)?;
-        total_bytes = total_bytes.saturating_add(contents.len() as u64);
-        if total_bytes > MAX_UNPACKED_TARBALL_BYTES {
-            return Err(TarballError::TooLarge {
-                size: total_bytes,
-                max: MAX_UNPACKED_TARBALL_BYTES,
-            });
+        let mut buffer = [0_u8; 8192];
+        loop {
+            let bytes_read = entry.read(&mut buffer)?;
+            if bytes_read == 0 {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(bytes_read as u64);
+            if total_bytes > MAX_UNPACKED_TARBALL_BYTES {
+                return Err(TarballError::TooLarge {
+                    size: total_bytes,
+                    max: MAX_UNPACKED_TARBALL_BYTES,
+                });
+            }
+            contents.extend_from_slice(&buffer[..bytes_read]);
         }
         files.insert(canonical_path, contents);
     }
@@ -792,5 +799,39 @@ mod tests {
     fn glob_match_literal() {
         assert!(glob_match("hew.toml", "hew.toml"));
         assert!(!glob_match("hew.toml", "other.toml"));
+    }
+
+    #[test]
+    fn unpacked_tree_checksum_rejects_oversized_archive_without_full_read() {
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+
+            let manifest = b"[package]\nname = \"bomb\"\nversion = \"0.1.0\"\n";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(manifest.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "hew.toml", &manifest[..])
+                .unwrap();
+
+            let oversized_len = MAX_UNPACKED_TARBALL_BYTES + 1024;
+            let mut bomb_header = tar::Header::new_gnu();
+            bomb_header.set_size(oversized_len);
+            bomb_header.set_mode(0o644);
+            bomb_header.set_cksum();
+            let zeros = std::io::repeat(0).take(oversized_len);
+            builder
+                .append_data(&mut bomb_header, "huge.bin", zeros)
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        let compressed = zstd::encode_all(std::io::Cursor::new(tar_bytes), 3).unwrap();
+        let err = unpacked_tree_checksum(&compressed).unwrap_err();
+        assert!(
+            matches!(err, TarballError::TooLarge { max, .. } if max == MAX_UNPACKED_TARBALL_BYTES),
+            "expected TooLarge, got {err:?}"
+        );
     }
 }

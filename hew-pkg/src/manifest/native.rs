@@ -140,8 +140,8 @@ impl NativeInputs {
             ("cxxflags", &self.cxxflags),
             ("asflags", &self.asflags),
         ] {
-            if flags.iter().any(|flag| flag.trim().is_empty()) {
-                return Err(format!("{table} {field} entries must not be empty"));
+            for flag in flags {
+                validate_driver_flag(table, field, flag)?;
             }
         }
         for name in &self.pkg_config {
@@ -201,6 +201,40 @@ impl<'a> LinkLib<'a> {
             Self::Name(entry)
         }
     }
+}
+
+fn validate_driver_flag(table: &str, field: &str, flag: &str) -> Result<(), String> {
+    if flag.trim().is_empty() {
+        return Err(format!("{table} {field} entries must not be empty"));
+    }
+    if flag.starts_with('@') {
+        return Err(format!(
+            "{table} {field} entry \"{flag}\" is a response-file flag and is not allowed"
+        ));
+    }
+    let disallowed_exact = [
+        "-B", "-specs", "-Xlinker", "-wrapper", "-plugin", "-Xclang", "-load", "-o",
+    ];
+    let disallowed_prefixes = [
+        "-B",
+        "-specs=",
+        "-Wl,",
+        "-Xlinker=",
+        "-fplugin=",
+        "-fplugin-arg-",
+        "-wrapper=",
+        "--specs=",
+    ];
+    if disallowed_exact.contains(&flag)
+        || disallowed_prefixes
+            .iter()
+            .any(|prefix| flag.starts_with(prefix))
+    {
+        return Err(format!(
+            "{table} {field} entry \"{flag}\" is not allowed in package native flags"
+        ));
+    }
+    Ok(())
 }
 
 fn validate_link_lib(table: &str, lib: &str) -> Result<(), String> {
@@ -513,6 +547,15 @@ mod tests {
                 "sources = [\"a.c\"]\n[linux]\nsources = [\"a.c\"]\n",
                 "[native.linux] sources lists \"a.c\" more than once",
             ),
+            ("cflags = [\"@evil.rsp\"]\n", "response-file flag"),
+            ("cflags = [\"-B/tmp/bin\"]\n", "not allowed"),
+            ("cflags = [\"-specs=/tmp/evil.spec\"]\n", "not allowed"),
+            ("cxxflags = [\"-Wl,--as-needed\"]\n", "not allowed"),
+            ("cflags = [\"-Xlinker\"]\n", "not allowed"),
+            ("asflags = [\"-fplugin=/tmp/evil.so\"]\n", "not allowed"),
+            ("cflags = [\"-wrapper\"]\n", "not allowed"),
+            ("cflags = [\"-Xclang\"]\n", "not allowed"),
+            ("cflags = [\"-o\"]\n", "not allowed"),
         ] {
             let error = parse(text).expect_err(text);
             assert!(error.contains(expected), "{text:?}: {error}");

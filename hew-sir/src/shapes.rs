@@ -1,11 +1,11 @@
 //! Tables of concrete shapes, found by position or by type.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
 
 use hew_types::ResolvedTy;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::{SemAggregateShape, SemVariantShape};
 
@@ -30,7 +30,7 @@ impl TypedShape for SemVariantShape {
 /// index, which any later change to the shapes drops.
 pub struct ShapeTable<S> {
     shapes: Vec<S>,
-    by_type: OnceLock<HashMap<ResolvedTy, usize>>,
+    by_type: OnceLock<FxHashMap<ResolvedTy, usize>>,
 }
 
 impl<S: TypedShape> ShapeTable<S> {
@@ -38,7 +38,7 @@ impl<S: TypedShape> ShapeTable<S> {
     #[must_use]
     pub fn for_type(&self, ty: &ResolvedTy) -> Option<&S> {
         let index = self.by_type.get_or_init(|| {
-            let mut index = HashMap::with_capacity(self.shapes.len());
+            let mut index = FxHashMap::with_capacity_and_hasher(self.shapes.len(), FxBuildHasher);
             for (position, shape) in self.shapes.iter().enumerate() {
                 index.entry(shape.ty().clone()).or_insert(position);
             }

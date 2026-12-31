@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn host_rejects_extreme_custom_cost() {
         let err = WorkLimit::Host
-            .hash("secret", &TEST_SALT, Some(101))
+            .hash("secret", &TEST_SALT, 101)
             .expect_err("t_cost above HOST_MAX_T_COST must be rejected");
         assert_eq!(err.kind, PasswordErrorKind::HashFailed);
         assert!(err.detail.contains("work limit"));
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn host_accepts_default_parameters() {
         let hashed = WorkLimit::Host
-            .hash("secret", &TEST_SALT, Some(1))
+            .hash("secret", &TEST_SALT, 1)
             .expect("default parameters must succeed");
         assert!(WorkLimit::Host
             .verify("secret", &hashed)

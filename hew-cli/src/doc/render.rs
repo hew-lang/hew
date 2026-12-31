@@ -2092,7 +2092,7 @@ trait Other {
             "[safe](https://example.com) ",
             "![badimg](javascript:alert(1))"
         );
-        let html = markdown_to_html(md, 0, &TypeIndex::new());
+        let html = markdown_to_html(md, 0, &TypeIndex::default());
         assert!(!html.contains("<script>"), "{html}");
         assert!(!html.contains("<img src=x onerror"), "{html}");
         assert!(!html.contains("javascript:"), "{html}");

@@ -2005,7 +2005,7 @@ fn check_profile(
                             .cloned()
                             .unwrap_or_else(IndirectCallCandidates::unknown);
                         implicit_releases.extend(output.owned_release_targets(
-                            &mut value_facts,
+                            &value_facts,
                             &ty,
                             &HashMap::default(),
                             &candidates,
@@ -2014,7 +2014,7 @@ fn check_profile(
                         iteration_calls(output, span, &ty, &substitutions, &caller_env)
                     {
                         implicit_releases.extend(output.owned_release_targets(
-                            &mut value_facts,
+                            &value_facts,
                             &calls.iterator,
                             &HashMap::default(),
                             &IndirectCallCandidates::unknown(),
@@ -2287,9 +2287,7 @@ fn check_profile(
                     .releases
                     .iter()
                     .filter(|effect| effect.owner == caller)
-                    .flat_map(|effect| {
-                        output.release_targets(&mut value_facts, effect, &substitutions)
-                    })
+                    .flat_map(|effect| output.release_targets(&value_facts, effect, &substitutions))
                     .map(|target| (target, caller_env.clone()))
                     .collect();
                 releases.extend(
@@ -2349,7 +2347,7 @@ fn check_profile(
                                             releases.extend(
                                                 output
                                                     .owned_release_targets(
-                                                        &mut value_facts,
+                                                        &value_facts,
                                                         &coercion.concrete_type,
                                                         &captures.types.iter().cloned().collect(),
                                                         &value,
@@ -2386,7 +2384,7 @@ fn check_profile(
                                                         })
                                                         .flat_map(|effect| {
                                                             output.release_targets(
-                                                                &mut value_facts,
+                                                                &value_facts,
                                                                 effect,
                                                                 &captures
                                                                     .types
@@ -2470,7 +2468,7 @@ fn check_profile(
                                                     releases.extend(
                                                         output
                                                             .owned_release_targets(
-                                                                &mut value_facts,
+                                                                &value_facts,
                                                                 &coercion.concrete_type,
                                                                 &HashMap::default(),
                                                                 &IndirectCallCandidates::unknown(),

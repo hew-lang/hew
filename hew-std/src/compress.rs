@@ -1034,9 +1034,10 @@ mod tests {
             offset: 0,
             len: 0,
         };
-        // SAFETY: empty_triple is a valid zero-length BytesTriple.
+        // SAFETY: empty_triple is a valid zero-length BytesTriple; format 0 is gzip.
         let triple_res = unsafe {
-            hew_gzip_decompress_hew(
+            hew_compress_decode(
+                0,
                 &raw const empty_triple,
                 i64::try_from(DEFAULT_MAX_OUTPUT_LEN).unwrap(),
             )

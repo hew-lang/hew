@@ -7,8 +7,8 @@
 //! sink. Closing the sink after `/quit` flushes the disconnect marker; reader
 //! completion reports the peer's terminal state, but `main` remains blocked on
 //! stdin until the user enters `/quit`. Runtime teardown then closes the
-//! actor-owned stream half. The distributed Node API is a separate roadmap
-//! surface; this example uses the stable local TCP API.
+//! actor-owned stream half. This example uses the local TCP API; see
+//! `examples/distributed` for cluster networking.
 
 import std.encoding.utf8;
 

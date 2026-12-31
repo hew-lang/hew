@@ -210,8 +210,10 @@ group.
   server serves at most 1024 clients at once and limits bodies to 10 MiB by
   default. It serves plain HTTP: put it behind a TLS terminator to serve the
   public internet.
-- **`std.net.tls` and the HTTP client** verify server certificates against the
-  Web PKI roots and the hostname.
+- **`std.net.tls`, `std.net.quic` and the HTTP client** verify server
+  certificates against the Web PKI roots and the hostname. Use
+  `quic.new_client_with_ca(ca_pem)` for private CAs or self-signed
+  development servers.
 - **The `hew eval` prompt** is a local development tool. Its worker runs prepared
   native code in the same trust domain as the user, and only the worker it
   started can connect to its control port.

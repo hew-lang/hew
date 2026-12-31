@@ -452,10 +452,10 @@ fn park(signal: &Arc<WaitSignal>) {
     // Counted after what the turn waits on was set up, and before the turn
     // stops counting as active: see `shutdown::can_progress`.
     crate::activation::STACKS_PARKED.fetch_add(1, std::sync::atomic::Ordering::Release);
-    crate::activation::note_waiting(locals.activations, true);
+    crate::activation::note_waiting(locals.hot.activations, true);
     crate::program_end::idle_edge();
     let parked = crate::fiber::park();
-    crate::activation::note_waiting(locals.activations, false);
+    crate::activation::note_waiting(locals.hot.activations, false);
     locals.restore();
     crate::turn_wait::mark_waiting(None);
     debug_assert!(parked, "a turn that may park parks");

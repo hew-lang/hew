@@ -98,6 +98,9 @@ pub(crate) struct InvocationContext {
     /// invocation: a producer, which its consumer resumes after that wake, or
     /// a wait in an ordinary function, whose parked stack nothing else resumes.
     pub(crate) resumed_by_operation: bool,
+    /// Whether this turn gave way in its cleanup, which its next resume goes
+    /// on with whatever was asked of the actor meanwhile.
+    pub(crate) yielded_in_cleanup: std::cell::Cell<bool>,
     /// The traversal that started this release and continues when it returns,
     /// or null. A release may leave its last owners there.
     pub(crate) release_queue: *mut crate::release_walker::HewReleaseCursor,
@@ -499,6 +502,7 @@ unsafe fn context_with_token(
         previous,
         rare: None,
         resumed_by_operation: false,
+        yielded_in_cleanup: std::cell::Cell::new(false),
         release_queue: std::ptr::null_mut(),
     }
 }
@@ -1347,7 +1351,8 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
     }
     crate::driver::safepoint_tick();
     crate::program_end::reach_safepoint();
-    crate::actor_native::poll_turn_stop();
+    // SAFETY: the caller runs this live invocation.
+    unsafe { crate::actor_native::poll_turn_stop(state) };
     // SAFETY: state retains the current lexical cancellation ancestry.
     if unsafe { hew_coro_state_is_cancelled(state) } != 0 {
         if crate::coro_root::current_context_is_process_root() {
@@ -1357,6 +1362,8 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
     }
     let runnable = crate::platform::executor::has_runnable_work();
     if runnable {
+        // SAFETY: as above.
+        unsafe { crate::actor_native::note_yield(state) };
         state.execution().waker.wake();
         return 1;
     }

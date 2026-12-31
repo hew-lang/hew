@@ -1224,7 +1224,8 @@ unsafe extern "C" fn poll(budget: u32, frame: usize, returns_to: usize) -> i32 {
 /// # Safety
 /// A non-null `state` is a live invocation.
 unsafe fn observe_cancellation(state: *mut HewCoroState) -> i32 {
-    crate::actor_native::poll_turn_stop();
+    // SAFETY: forwarded from the caller, which runs `state`.
+    unsafe { crate::actor_native::poll_turn_stop(state) };
     // SAFETY: forwarded from caller.
     let code = unsafe { cancellation(state) };
     if code != 0 && crate::coro_root::current_context_is_process_root() {

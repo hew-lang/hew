@@ -6750,8 +6750,10 @@ inside such a tree is observed at the next safepoint after it returns.
 The scheduler checks cancellation after each budget of 4000 structural polls;
 nested and recursive calls share the same budget. When other work is runnable,
 a spent budget also yields the current continuation. Deferred actions and their
-callees suppress structural polls and run to completion. Extern calls contain
-no polls, so a long extern call delays cancellation and scheduling until it
+callees suppress structural polls and run to completion. A resource `close` may
+yield at its polls, but the code it cleans up for doesn't observe a cancellation
+there: that code observes it at its own next safepoint or suspension, and
+finishes normally if it reaches none. Extern calls contain no polls, so a long extern call delays cancellation and scheduling until it
 returns. This is not preemption of an arbitrary instruction. The scope
 waits for cancelled children to drain before returning or running its attached
 failure handler. Nested lifetimes receive the cancellation; unrelated actors

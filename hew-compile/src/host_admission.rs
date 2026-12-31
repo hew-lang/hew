@@ -3021,7 +3021,7 @@ fn main() { launch(); }
 
     #[test]
     fn dynamic_trait_call_includes_checked_implementer() {
-        let source = "import std.io;\n\ntrait Reader {\n    fn[suspends] read(self) -> string;\n}\n\ntype Host {\n    n: i64;\n}\n\nimpl Host {\n    fn read(self) -> string {\n        io.read_line().expect(\"standard I/O\") ?? \"\"\n    }\n}\n\nfn inspect(value: dyn Reader) -> string {\n    value.read()\n}\n\nfn main() {\n    let erased: dyn Reader = Host { n: 1 };\n    println(inspect(erased));\n}\n";
+        let source = "import std.io;\n\ntrait Reader {\n    fn[suspends] read(self) -> string;\n}\n\ntype Host {\n    n: i64;\n}\n\nimpl Reader for Host {}\n\nimpl Host {\n    fn read(self) -> string {\n        io.read_line().expect(\"standard I/O\") ?? \"\"\n    }\n}\n\nfn inspect(value: dyn Reader) -> string {\n    value.read()\n}\n\nfn main() {\n    let erased: dyn Reader = Host { n: 1 };\n    println(inspect(erased));\n}\n";
         let failure = check_source(source, HostAdmission::ProcessEntry).unwrap_err();
         assert!(
             failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
@@ -3031,7 +3031,7 @@ fn main() { launch(); }
 
     #[test]
     fn static_trait_dispatch_includes_checked_implementer() {
-        let source = "import std.io;\n\ntrait Reader {\n    fn read(self) -> string;\n}\n\ntype Host {\n    n: i64;\n}\n\nimpl Host {\n    fn read(self) -> string {\n        io.read_line().expect(\"standard I/O\") ?? \"\"\n    }\n}\n\nfn inspect<T: Reader>(value: T) -> string {\n    value.read()\n}\n\nfn main() {\n    println(inspect(Host { n: 1 }));\n}\n";
+        let source = "import std.io;\n\ntrait Reader {\n    fn read(self) -> string;\n}\n\ntype Host {\n    n: i64;\n}\n\nimpl Reader for Host {}\n\nimpl Host {\n    fn read(self) -> string {\n        io.read_line().expect(\"standard I/O\") ?? \"\"\n    }\n}\n\nfn inspect<T: Reader>(value: T) -> string {\n    value.read()\n}\n\nfn main() {\n    println(inspect(Host { n: 1 }));\n}\n";
         let failure = check_source(source, HostAdmission::ProcessEntry).unwrap_err();
         assert!(
             failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
@@ -3041,7 +3041,7 @@ fn main() { launch(); }
 
     #[test]
     fn static_trait_dispatch_excludes_unused_implementer() {
-        let source = "import std.io;\n\ntrait Reader {\n    fn read(self) -> string;\n}\n\ntype Safe {\n    n: i64;\n}\n\nimpl Safe {\n    fn read(self) -> string {\n        \"safe\"\n    }\n}\n\ntype Host {\n    n: i64;\n}\n\nimpl Host {\n    fn read(self) -> string {\n        io.read_line().expect(\"standard I/O\") ?? \"\"\n    }\n}\n\nfn inspect<T: Reader>(value: T) -> string {\n    value.read()\n}\n\nfn main() {\n    println(inspect(Safe { n: 1 }));\n}\n";
+        let source = "import std.io;\n\ntrait Reader {\n    fn read(self) -> string;\n}\n\ntype Safe {\n    n: i64;\n}\n\nimpl Reader for Safe {}\n\nimpl Safe {\n    fn read(self) -> string {\n        \"safe\"\n    }\n}\n\ntype Host {\n    n: i64;\n}\n\nimpl Reader for Host {}\n\nimpl Host {\n    fn read(self) -> string {\n        io.read_line().expect(\"standard I/O\") ?? \"\"\n    }\n}\n\nfn inspect<T: Reader>(value: T) -> string {\n    value.read()\n}\n\nfn main() {\n    println(inspect(Safe { n: 1 }));\n}\n";
         check_source(source, HostAdmission::ProcessEntry).unwrap();
     }
 

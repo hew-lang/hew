@@ -2848,11 +2848,9 @@ call restricted to that trait's method, so it also reaches a trait method behind
 an inherent one. The value is the method's receiver and follows its mode: a
 `var self` method needs a `var` binding and a `consume self` method takes the
 value. A call through a generic trait bound or `dyn Trait` uses that
-trait's method identity. Structural trait satisfaction selects an inherent
-method first, then a unique compatible trait implementation; it must not choose
-between multiple witnesses by declaration order. Distinct traits retain their
-own method identities and vtable order even when their names or signatures
-match.
+trait's method identity. Distinct traits retain their own method identities and
+vtable order even when their names or signatures match, and one trait's impl
+never supplies a method of another.
 
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
@@ -3125,9 +3123,8 @@ trait DivBy<N> { fn div_by(self, n: N) -> Self; }
   `DivBy<N>` implementation matches the literal's integer or float kind, that
   width is selected, and multiple matching widths are refused as ambiguous.
 - **Nominal opt-in.** A type gains an operator only through an explicit
-  `impl Add for T` (and likewise for the others). A method named `add` with a
-  matching signature does not satisfy the trait structurally and never grants
-  `+`.
+  `impl Add for T` (and likewise for the others), as with every trait
+  (§3.8.2). A method named `add` never grants `+` on its own.
 - **Never suspends.** An arithmetic impl follows the hook rule above. It may
   allocate and may fault, as built-in `+` traps on overflow.
 - **Compound assignment.** `a += b` evaluates the place `a` once, and may
@@ -4411,25 +4408,48 @@ fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
 }
 ```
 
-Trait satisfaction is structural, with one exception: the arithmetic traits
-(§3.6) are satisfied only by an explicit `impl`. Otherwise a type satisfies a
-trait when it declares every method the trait declares, with the trait's
-signature and receiver (`self`, `var self` or `consume self`), whether those
-declarations come from an `impl Trait for T` block or from an inherent
-`impl T` block. A default is inherited only through `impl Trait for T`, so a
-type that declares only the required methods does not satisfy the trait. An
-actor's `receive fn` is a message handler, and the runtime supplies a built-in
-method such as `Vec.len`, so neither satisfies a trait method. A
-`dyn Trait` slot names the declaration that satisfies it,
-so an inherent method fills the slot exactly as an `impl Trait for T` method
-does. A trait with no required method of its own - a marker trait, or one
-whose methods all carry defaults - is not satisfied structurally and still
-needs an explicit `impl Trait for T` block.
+A type satisfies a trait only through an `impl Trait for T`. Methods that happen
+to match the trait's declarations satisfy nothing on their own, and using such a
+type where the trait is required is `E_TRAIT_BOUND`, or a type mismatch at a
+`dyn Trait`. Compiler predicates such as `Send` keep their own rules.
+
+The impl need not repeat what the type already has. A method the impl leaves out
+is, in this order:
+
+1. the type's own method of that name, declared in an `impl T` block;
+2. the trait's default body;
+3. an error, `E_TRAIT_IMPL_MISSING_METHOD`.
+
+```hew
+trait Labelled { fn label(self) -> string; }
+
+type Card { title: string; }
+
+impl Card {
+    fn label(self) -> string { self.title }
+}
+
+impl Labelled for Card {}
+
+fn show<T: Labelled>(item: T) { println(item.label()); }
+
+fn main() { show(Card { title: "Ace" }); } // Ace
+```
+
+An own method is used when it has the signature and receiver (`self`, `var self`
+or `consume self`) the trait declares, is visible where the impl is written, and
+is available for every type the impl covers. An own method that
+does not meet these leaves the trait's default in place; when the method is
+required, it is `E_TRAIT_IMPL_SIGNATURE`. The own method is then the impl's
+method everywhere: through a bound, through `dyn Trait` and through
+`Trait.method(value)`. A method of another trait's impl, a built-in method such
+as `Vec.len` and an actor's `receive fn` are not own methods. The `Eq`, `Ord`,
+`PartialOrd`, `Hash` and `Clone` impls always write their methods. Each
+supertrait needs an impl of its own.
 
 Trait arguments compose through inherited bounds. For `trait Child<U>:
 Parent<U>`, a `Child<i64>` bound provides `Parent<i64>`. Inherited method
-signatures use those arguments for structural satisfaction, generic calls
-and dynamic dispatch.
+signatures use those arguments in impls, generic calls and dynamic dispatch.
 
 A default method may use what its trait declares of an abstract type: the
 bounds on the trait's own parameters (`trait Holder<K: Clone>`), on an
@@ -4559,7 +4579,7 @@ impl Sequence for RangeIter {
 }
 ```
 
-Traits with associated types do not participate in structural trait satisfaction checks (the "E1 guard"). A type can only satisfy a trait with associated types through an explicit `impl` block that provides each required associated type. Equality bindings (`where T: Iterator<Item = i64>`) and projection bounds (`where T.Item: Display`) are supported.
+An impl provides each associated type the trait requires. Its methods may still come from the type's own (§3.8.2). Equality bindings (`where T: Iterator<Item = i64>`) and projection bounds (`where T.Item: Display`) are supported.
 
 #### 3.8.5 `Send` for Generic Types
 

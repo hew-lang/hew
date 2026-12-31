@@ -8,15 +8,11 @@ particular trait. If you pass a function where you meant its result, call
 it first. For example, with `import std.math;`, `println(math.pi())` prints
 the number returned by `math.pi`.
 
-A type that declares every method of a trait, with the same receivers and
-signatures, satisfies it without an `impl`. A trait's default methods are
-inherited only through an `impl`, so declaring just the required ones is not
-enough, and a trait with no required method always needs an `impl`. So does
-one whose method the type has only as a built-in, such as `Vec.len`.
-
-The help lists every method the type lacks and every method whose receiver
-differs from the trait's, then the `impl` to write. An `impl` does not use the
-methods of a plain `impl Type` block, so move the trait's methods into it.
+A type meets a trait only through an `impl Trait for Type`, even when it has
+methods of the right names. The impl uses the type's own methods for those it
+leaves out, so the help is often one line: `impl Trait for Type {}`. When the
+type and the trait are in the same file, `hew fix` writes it. Otherwise the help
+names the methods that the impl has to add.
 
 A record with a field declared as `Generator<Y, R>` cannot satisfy a
 `Send` bound. That written type is local-only. A generic field such as
@@ -60,9 +56,8 @@ fn main() {
 }
 ```
 
-A type that wrote a trait's required method in its own `impl` block has to
-move it to inherit the trait's defaults. Here `impl Console` became
-`impl Logger for Console`:
+A type that already has the trait's required methods needs only the line that
+declares the trait. Methods with a default come along:
 
 ```hew
 trait Logger {
@@ -72,9 +67,11 @@ trait Logger {
 
 type Console {}
 
-impl Logger for Console {
+impl Console {
     fn log(self, m: string) { println(m) }
 }
+
+impl Logger for Console {}
 
 fn use_it<L: Logger>(l: L) {
     l.log("x");

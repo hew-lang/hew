@@ -12,6 +12,8 @@ type Person {
     label: string;
 }
 
+impl Labeled for Person {}
+
 impl Person {
     fn label_size(self) -> i64 {
         self.label.len()
@@ -22,6 +24,8 @@ type Parcel {
     label: string;
     route: string;
 }
+
+impl Labeled for Parcel {}
 
 impl Parcel {
     fn label_size(self) -> i64 {

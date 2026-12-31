@@ -501,7 +501,7 @@ fn main() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_file_that_depends_on_a_name_without_writing_it_refuses_the_rename() {
+async fn an_own_method_is_renamed_with_the_trait_method_it_supplies() {
     let workspace = Workspace::new(&[
         (
             "source.hew",
@@ -516,46 +516,50 @@ async fn a_file_that_depends_on_a_name_without_writing_it_refuses_the_rename() {
         (
             "main.hew",
             "import app.source;\nimport app.item;\n\
+             impl source.Read for item.Item {}\n\
              fn main() { println(source.both(item.Item { v: 4 })); }\n",
         ),
     ]);
     for file in ["item.hew", "source.hew"] {
-        let message = workspace.refusal(file, "read(self)", "get").await;
-        assert!(message.contains("main.hew"), "{file}: {message}");
+        let changed = workspace.rename(file, "read(self)", "get").await.unwrap();
+        let names: Vec<_> = changed.iter().map(|(file, _)| file.as_str()).collect();
+        assert_eq!(names, ["item.hew", "source.hew"], "{file}: {changed:?}");
+        assert!(changed.iter().all(|(_, text)| !text.contains("read")));
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn independent_importers_report_the_first_structural_conflict_in_path_order() {
+async fn independent_importers_report_the_first_conflict_in_path_order() {
     let caller = "import app.source;\nimport app.item;\n\
+                  impl source.Read for item.Item {}\n\
                   pub fn total() -> i64 { source.require(item.Item { v: 4 }) }\n";
     let independent = "import app.item;\npub fn total() -> i64 { item.Item { v: 4 }.v }\n";
     let workspace = Workspace::new(&[
         (
             "source.hew",
-            "pub trait Read { fn read(self) -> i64; }\n\
+            "pub trait Read { fn read(self) -> i64 { 0 } }\n\
              pub fn require<T: Read>(t: T) -> i64 { t.read() }\n",
         ),
         (
             "item.hew",
             "pub type Item { v: i64; }\n\
-             impl Item { pub fn read(self) -> i64 { self.v } }\n",
+             impl Item { pub fn size(self) -> i64 { self.v } }\n",
         ),
         ("alpha.hew", independent),
         ("beta.hew", caller),
         ("gamma.hew", caller),
     ]);
-    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+    let message = workspace.refusal("item.hew", "size(self)", "read").await;
     assert!(message.contains("beta.hew"), "{message}");
 
     // A fresh request after a refusal must see the remaining conflict.
     std::fs::write(workspace.root.join("beta.hew"), independent).unwrap();
-    let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
+    let message = workspace.refusal("item.hew", "size(self)", "read").await;
     assert!(message.contains("gamma.hew"), "{message}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_method_can_be_required_through_a_peer_or_transitive_import() {
+async fn a_trait_is_found_through_a_peer_or_transitive_import() {
     let files = [
         (
             "item.hew",
@@ -572,24 +576,26 @@ async fn a_method_can_be_required_through_a_peer_or_transitive_import() {
              pub fn use_it<T: Read>(t: T) -> i64 { t.read() }\n",
         ),
     ];
-    for (file, affected, caller) in [
+    for (file, caller) in [
         (
             "factory/peer.hew",
-            "factory.hew",
-            "import app.source;\npub fn total() -> i64 { source.use_it(make()) }\n",
+            "import app.source;\nimport app.item;\nimpl source.Read for item.Item {}\n\
+             pub fn total() -> i64 { source.use_it(make()) }\n",
         ),
         (
             "main.hew",
-            "main.hew",
-            "import app.source;\nimport app.factory;\n\
+            "import app.source;\nimport app.factory;\nimport app.item;\n\
+             impl source.Read for item.Item {}\n\
              fn main() { println(source.use_it(factory.make())); }\n",
         ),
     ] {
         let mut project = files.to_vec();
         project.push((file, caller));
         let workspace = Workspace::new(&project);
-        let message = workspace.refusal("item.hew", "read(self)", "fetch").await;
-        assert!(message.contains(affected), "{message}");
+        let changed = workspace.rename("item.hew", "read(self)", "fetch").await;
+        let changed = changed.unwrap();
+        let names: Vec<_> = changed.iter().map(|(file, _)| file.as_str()).collect();
+        assert_eq!(names, ["item.hew", "source.hew"], "{changed:?}");
     }
 }
 
@@ -695,18 +701,58 @@ impl Steps {
     let main = "\
 import app.item;
 import std.string;
+impl string.ToString for item.Steps {}
 fn show<T: string.ToString>(value: T) -> i64 { 1 }
 fn main() { println(show(item.Steps { left: 2 })); }
 ";
     let workspace = Workspace::new(&[("item.hew", item), ("main.hew", main)]);
     let message = workspace.refusal("item.hew", "to_str(self)", "words").await;
-    assert!(message.contains("main.hew"), "{message}");
+    assert!(message.contains("string.hew"), "{message}");
     let text = workspace
         .rename("item.hew", "text(self)", "written")
         .await
         .unwrap();
     assert_eq!(text.len(), 1);
     assert_eq!(text[0].1.matches("written").count(), 2, "{text:?}");
+}
+
+/// An empty impl uses the type's own methods, also over a default, and no
+/// name in it shows that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_keeps_the_methods_that_an_empty_impl_uses() {
+    let card = "\
+pub type Card { n: i64; }
+impl Card {
+    pub fn label(self) -> string { \"card\" }
+    pub fn shout(self) -> string { \"own\" }
+    pub fn plain(self) -> string { \"plain\" }
+}
+";
+    let main = "\
+import app.card;
+trait Labelled {
+    fn label(self) -> string;
+    fn shout(self) -> string { \"default\" }
+    fn whisper(self) -> string { \"default\" }
+}
+impl Labelled for card.Card {}
+fn show<T: Labelled>(value: T) -> string { value.label() + value.shout() + value.whisper() }
+fn main() { println(show(card.Card { n: 1 })); }
+";
+    let workspace = Workspace::new(&[("card.hew", card), ("main.hew", main)]);
+    for name in ["label", "shout"] {
+        let changed = workspace.rename("card.hew", name, "words").await.unwrap();
+        let expected = [("card.hew", card), ("main.hew", main)]
+            .map(|(file, text)| (file.to_string(), text.replace(name, "words")));
+        assert_eq!(changed, expected);
+    }
+    let message = workspace.refusal("card.hew", "plain", "whisper").await;
+    assert!(
+        message.contains("main.hew") && message.contains("which method an impl uses"),
+        "{message}"
+    );
+    let edited = workspace.rename("card.hew", "plain", "simple").await;
+    assert_eq!(edited.unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

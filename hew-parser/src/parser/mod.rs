@@ -44,6 +44,7 @@ mod statements;
 mod types;
 mod wire;
 
+pub(crate) use expressions::is_decimal_with_exponent;
 pub use fragments::{
     parse_fragment, parse_generated, parse_generated_fragment, FragmentParseResult,
 };

@@ -32,8 +32,6 @@
 //! }
 //! ```
 
-import std.iter;
-
 import std.string;
 
 /// The value accepted by an argument. Strings name its help placeholder.
@@ -499,7 +497,7 @@ fn value_label(kind: ValueKind) -> Option<string> {
 }
 
 fn valid_name(name: string) -> bool {
-    !name.is_empty() && !name.starts_with("-") && iter.all(name.iter(), |ch: char| {
+    !name.is_empty() && !name.starts_with("-") && name.iter().all(|ch: char| {
         ch.is_ascii() && (ch.is_alphanumeric() || ch == '-' || ch == '_')
     })
 }

@@ -17,19 +17,12 @@ fn main() {
     let path = f"{os.temp_dir()}/stdlib-io-scanner-oracle-{os.pid()}.txt";
     let _ = fs.write(path, "red\n\nblue\n");
     match scanner.from_file(path) {
-        .Ok(sc0) => {
-            var sc = sc0;
-            let (sc1, first) = scanner.next_line(sc);
-            sc = sc1;
-            let (sc2, blank) = scanner.next_line(sc);
-            sc = sc2;
-            let (sc3, third) = scanner.next_line(sc);
-            sc = sc3;
-            let (_sc4, eof) = scanner.next_line(sc);
-            print_line("first=", first);
-            print_line("blank=", blank);
-            print_line("third=", third);
-            print_line("eof=", eof);
+        .Ok(opened) => {
+            var lines = opened;
+            print_line("first=", lines.next());
+            print_line("blank=", lines.next());
+            print_line("third=", lines.next());
+            print_line("eof=", lines.next());
         }
         .Err(e) => println("file_err=" + to_string(e)),
     }

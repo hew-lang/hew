@@ -869,6 +869,41 @@ impl Checker {
                 .retain(|(_, declaration, _)| methods.iter().any(|(_, kept)| kept == declaration));
         }
         // The type's own surface, its built-in methods included, comes first.
+        // Look for the method without the arguments: walking a closure here
+        // would settle its parameters before a blanket impl can type them.
+        let site = method_span.unwrap_or(span);
+        if !blanket.is_empty() {
+            let missing = self.own_method_is_missing(
+                receiver,
+                &receiver_ty,
+                required_trait,
+                method,
+                method_span,
+                explicit_type_args,
+                span,
+            );
+            if missing {
+                if let [(trait_id, declaration, impl_arguments)] = blanket.as_slice() {
+                    return self
+                        .call_trait_impl_method(
+                            (&resolved, &resolved),
+                            (*trait_id, *declaration, impl_arguments),
+                            method,
+                            explicit_type_args,
+                            args,
+                            span,
+                        )
+                        .unwrap_or(Ty::Error);
+                }
+                let methods: Vec<_> = blanket
+                    .iter()
+                    .map(|(trait_id, declaration, _)| (*trait_id, *declaration))
+                    .collect();
+                self.synthesize_call_arguments(args);
+                self.report_ambiguous_method(&resolved, method, &methods, span);
+                return Ty::Error;
+            }
+        }
         let errors = self.errors.len();
         let result = self.dispatch_own_method(
             receiver,
@@ -881,55 +916,88 @@ impl Checker {
             span,
             receiver_transfer_recorded,
         );
-        // A missing method is reported on its name.
-        let site = method_span.unwrap_or(span);
-        let missing = self.errors[errors..].iter().any(|error| {
-            error.kind == TypeErrorKind::UndefinedMethod
-                && (error.span == *site || error.span == *span)
-        });
-        if !missing {
+        if !blanket.is_empty() || !self.reports_missing_method(errors, site, span) {
             return result;
         }
-        if blanket.is_empty() {
-            if let Some((refusal, help)) = self.conditional_method_refusal(&resolved, method) {
-                self.errors.truncate(errors);
-                self.report_error_with_suggestions(
-                    TypeErrorKind::BoundsNotSatisfied,
-                    span,
-                    refusal,
-                    vec![help],
-                );
-            } else if !resolved.is_structural_impl_receiver() {
-                let help = self.unimported_trait_methods(&resolved, method);
-                if let Some(error) = self.errors.get_mut(errors) {
-                    for line in help {
-                        if !error.suggestions.contains(&line) {
-                            error.suggestions.push(line);
-                        }
+        if let Some((refusal, help)) = self.conditional_method_refusal(&resolved, method) {
+            self.errors.truncate(errors);
+            self.report_error_with_suggestions(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                refusal,
+                vec![help],
+            );
+        } else if !resolved.is_structural_impl_receiver() {
+            let help = self.unimported_trait_methods(&resolved, method);
+            if let Some(error) = self.errors.get_mut(errors) {
+                for line in help {
+                    if !error.suggestions.contains(&line) {
+                        error.suggestions.push(line);
                     }
                 }
             }
-            return result;
         }
-        self.errors.truncate(errors);
-        if let [(trait_id, declaration, impl_arguments)] = blanket.as_slice() {
-            return self
-                .call_trait_impl_method(
-                    (&resolved, &resolved),
-                    (*trait_id, *declaration, impl_arguments),
-                    method,
-                    explicit_type_args,
-                    args,
-                    span,
+        result
+    }
+
+    /// Whether the receiver's own surface lacks `method`.
+    #[allow(clippy::too_many_arguments, reason = "the call being dispatched")]
+    fn own_method_is_missing(
+        &mut self,
+        receiver: &Spanned<Expr>,
+        receiver_ty: &Ty,
+        required_trait: Option<crate::DefId>,
+        method: &str,
+        method_span: Option<&Span>,
+        explicit_type_args: Option<&[Spanned<TypeExpr>]>,
+        span: &Span,
+    ) -> bool {
+        use crate::check::dispatch_table::MethodSelection;
+        let settled = self.normalize_preserving_aliases(receiver_ty);
+        let site = method_span.unwrap_or(span);
+        let probe = |checker: &mut Self| {
+            let errors = checker.errors.len();
+            checker.dispatch_own_method(
+                receiver,
+                receiver_ty.clone(),
+                required_trait,
+                method,
+                method_span,
+                explicit_type_args,
+                &[],
+                span,
+                &mut false,
+            );
+            let missing = checker.reports_missing_method(errors, site, span);
+            checker.errors.truncate(errors);
+            missing
+        };
+        // Every method of these types is a declaration.
+        let declared_surface = matches!(settled, Ty::Generator { .. })
+            || matches!(
+                settled.head(),
+                Some(
+                    crate::TypeHead::Nominal(_)
+                        | crate::TypeHead::Builtin(BuiltinType::VecIter | BuiltinType::HashMapIter)
                 )
-                .unwrap_or(Ty::Error);
+            );
+        if declared_surface {
+            matches!(
+                self.select_method(&settled, method),
+                MethodSelection::Missing
+            ) && probe(self)
+        } else {
+            probe(&mut self.clone())
         }
-        let methods: Vec<_> = blanket
-            .iter()
-            .map(|(trait_id, declaration, _)| (*trait_id, *declaration))
-            .collect();
-        self.report_ambiguous_method(&resolved, method, &methods, span);
-        Ty::Error
+    }
+
+    /// Whether an error since `errors` says the called method is missing, on
+    /// its name or on the call.
+    fn reports_missing_method(&self, errors: usize, site: &Span, span: &Span) -> bool {
+        self.errors[errors..].iter().any(|error| {
+            error.kind == TypeErrorKind::UndefinedMethod
+                && (error.span == *site || error.span == *span)
+        })
     }
 
     /// The methods blanket impls give `receiver` under this name. A dot call

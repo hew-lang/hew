@@ -1,11 +1,7 @@
 import std.encoding.xml;
 
 fn parse_result(s: string) -> Result<xml.Node, string> {
-    if xml.is_wellformed(s) {
-        .Ok(xml.parse(s).expect("well-formed checked"))
-    } else {
-        .Err("not well-formed")
-    }
+    if s.starts_with("<") { .Ok(xml.parse(s).expect("well-formed XML")) } else { .Err("not XML") }
 }
 
 fn main() {

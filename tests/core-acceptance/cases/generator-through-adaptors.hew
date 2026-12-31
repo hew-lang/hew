@@ -3,7 +3,6 @@
 // stores, and the terminal drives its `next` through the where-clause bound.
 // Leaving a loop early closes the generator cooperatively — its `defer` runs
 // before the loop's continuation — and nothing it still held leaks.
-import std.iter;
 
 gen fn counter() -> i64 {
     yield 1;
@@ -23,31 +22,31 @@ gen fn traced(label: string) -> string {
 
 fn main() {
     // map + fold
-    println(iter.fold(iter.map(counter(), |x: i64| x * 2), 0, |acc: i64, x: i64| acc + x));
+    println(counter().map(|x: i64| x * 2).fold(0, |acc: i64, x: i64| acc + x));
 
     // filter + count
-    println(iter.count(iter.filter(counter(), |x: i64| x % 2 == 0)));
+    println(counter().filter(|x: i64| x % 2 == 0).count());
 
     // take + sum
-    println(iter.sum(iter.take(counter(), 3)));
+    println(counter().take(3).sum());
 
     // collect through map
-    let doubled = iter.collect(iter.map(counter(), |x: i64| x * 10));
+    let doubled = counter().map(|x: i64| x * 10).collect();
     println(doubled.len());
     println(doubled[3]);
 
     // a plain `for` over an adapter chain
-    for value in iter.filter(counter(), |x: i64| x > 2) {
+    for value in counter().filter(|x: i64| x > 2) {
         println(value);
     }
     // Early exit closes the generator the adapter owns, exactly once, and the
     // yields it never reached never run.
-    for value in iter.map(traced("run"), |s: string| s.to_upper()) {
+    for value in traced("run").map(|s: string| s.to_upper()) {
         println(value);
         break;
     }
     println("after-break");
 
     // Exhausting the same shape closes it too.
-    println(iter.count(iter.map(traced("full"), |s: string| s.to_upper())));
+    println(traced("full").map(|s: string| s.to_upper()).count());
 }

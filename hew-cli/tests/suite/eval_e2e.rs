@@ -2907,13 +2907,12 @@ fn repl_fragment_no_unused_lints_for_stdlib_chunk() {
     // so no "unused variable" noise should appear.
     let input = concat!(
         "import std.string;\n",
-        "import std.iter;\n",
         "fn stdlib_demo() -> string {\n",
         "    let s = f\"{42}\".pad_left(2, '0');\n",
         "    let opt = Option.Some(20).map(|v: i64| v + 22);\n",
         "    let v: Vec<string> = [\"a\", \"bb\"];\n",
-        "    let mapped = iter.map(v.into_iter(), |x: string| f\"{x.len()}\");\n",
-        "    let lens: Vec<string> = iter.collect(mapped);\n",
+        "    let mapped = v.into_iter().map(|x: string| f\"{x.len()}\");\n",
+        "    let lens: Vec<string> = mapped.collect();\n",
         "    f\"{s}:{opt ?? 0}:{lens[0]},{lens[1]}\"\n",
         "}\n",
         "stdlib_demo()\n",
@@ -2940,11 +2939,10 @@ fn repl_fragment_no_unused_lints_for_stdlib_chunk() {
 fn repl_fragment_veciter_string_overwrite_helper_is_defined() {
     require_codegen();
     let input = concat!(
-        "import std.iter;\n",
         "fn collect_strings() -> i64 {\n",
         "    let values: Vec<string> = [\"a\", \"bb\"];\n",
-        "    let mapped = iter.map(values.into_iter(), |x: string| x);\n",
-        "    let collected: Vec<string> = iter.collect(mapped);\n",
+        "    let mapped = values.into_iter().map(|x: string| x);\n",
+        "    let collected: Vec<string> = mapped.collect();\n",
         "    collected[0].len() + collected[1].len()\n",
         "}\n",
         "collect_strings()\n",

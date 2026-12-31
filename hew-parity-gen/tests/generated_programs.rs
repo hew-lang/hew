@@ -1,17 +1,20 @@
 use arbitrary::Unstructured;
-use hew_types::module_registry::ModuleRegistry;
-use hew_types::Checker;
+use hew_compile::{run_source_frontend, FrontendOptions};
 
 #[test]
-fn generated_iterator_adapters_have_their_trait_module() {
+fn a_generated_program_with_iterator_methods_checks() {
     let program = hew_parity_gen::generate(&mut Unstructured::new(&[0x60, 0x21, 0xfa]), None)
         .expect("generate iterator adapter regression");
-    let parsed = hew_parser::parse(&program.source);
-    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .to_path_buf();
-    let checked = Checker::new(ModuleRegistry::new(vec![root])).check_program(&parsed.program);
+    assert!(program.source.contains(".filter("), "{}", program.source);
+    let state = run_source_frontend(
+        &program.source,
+        "generated.hew",
+        &FrontendOptions::default(),
+    );
+    let checked = state
+        .typecheck_result
+        .as_ref()
+        .and_then(|result| result.tco.as_ref())
+        .expect("the program reaches the checker");
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
 }

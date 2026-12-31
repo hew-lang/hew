@@ -1,7 +1,5 @@
 // Iterating a record field leaves the source map usable.
 
-import std.iter;
-
 type MapBox {
     m: HashMap<i64, i64>;
 }
@@ -16,7 +14,7 @@ fn make_box() -> MapBox {
 
 pub fn main() -> i64 {
     let holder = make_box();
-    let count = iter.count(holder.m.into_iter());
+    let count = holder.m.into_iter().count();
     if holder.m.len() != 3 {
         return 99;
     }

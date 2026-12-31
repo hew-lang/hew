@@ -9,23 +9,23 @@ kind = "check"
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_MUST_CONSUME"
-line = 30
+line = 29
 column = 14
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_MUST_CONSUME"
-line = 69
+line = 68
 column = 14
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_MUST_CONSUME"
-line = 78
+line = 77
 column = 16
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_MUST_CONSUME"
-line = 80
+line = 79
 column = 16

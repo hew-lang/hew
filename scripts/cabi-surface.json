@@ -16715,10 +16715,10 @@
         "result": "fresh"
       },
       "signature": {
-        "native": "fn hew_regex_captures_flat( *const HewRegex, *const HewString, ) -> *mut HewVec",
-        "wasm32-wasip1": "fn hew_regex_captures_flat( *const HewRegex, *const HewString, ) -> *mut HewVec"
+        "native": "fn hew_regex_captures( *const HewRegex, *const HewString, ) -> *mut HewVec",
+        "wasm32-wasip1": "fn hew_regex_captures( *const HewRegex, *const HewString, ) -> *mut HewVec"
       },
-      "symbol": "hew_regex_captures_flat"
+      "symbol": "hew_regex_captures"
     },
     {
       "availability": [
@@ -16803,29 +16803,6 @@
         "wasm32-wasip1": "fn hew_regex_find_all( *const HewRegex, *const HewString, ) -> *mut HewVec"
       },
       "symbol": "hew_regex_find_all"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "deep",
-        "params": [
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "hew_vec_free",
-        "result": "fresh"
-      },
-      "signature": {
-        "native": "fn hew_regex_find_all_submatch_flat( *const HewRegex, *const HewString, ) -> *mut HewVec",
-        "wasm32-wasip1": "fn hew_regex_find_all_submatch_flat( *const HewRegex, *const HewString, ) -> *mut HewVec"
-      },
-      "symbol": "hew_regex_find_all_submatch_flat"
     },
     {
       "availability": [

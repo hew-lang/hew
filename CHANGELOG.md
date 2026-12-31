@@ -164,6 +164,12 @@
   old one.
 - A program could, very rarely, end with "program cannot finish" while an actor
   that had waited in an ordinary function was about to go on.
+- Traces record every `crash` and `stop` of an actor. They left out the crash of
+  an actor with a `#[on(stop)]` hook and most requested stops. A nested
+  supervisor that gives up records `supervisor_escalate` again.
+- `hew observe` keeps a crash with its role after a supervisor above it is
+  replaced, and shows a replacement that crashed in its `init` under the role it
+  was made for. Both were listed as actors of their own below the tree.
 
 ### Removed
 

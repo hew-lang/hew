@@ -1,3 +1,5 @@
 ### Changed
 
-- Tasks and root turns executed directly on a worker fiber now record their base return site once instead of performing a full DWARF stack walk on every new task turn, cutting total instruction count by ~20% on concurrent HTTP/task workloads while preserving the full frame walk for every nested or callback caller.
+- A task no longer unwinds its whole stack each time a worker takes it up. A
+  small HTTP service that answers each request in a task needs about a fifth
+  fewer instructions.

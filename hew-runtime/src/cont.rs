@@ -1335,8 +1335,12 @@ pub unsafe extern "C" fn hew_dispatch_state_cleanup_prepare_transfer(
 /// `release_walker`, `supervisor`) passes `None` so it keeps the full stack
 /// walk.
 ///
+/// Kept out of line so that every base caller shares one return address, the
+/// one its [`crate::turn_poll::TurnBaseSite`] remembers.
+///
 /// # Safety
 /// Same as [`hew_cont_resume`].
+#[inline(never)]
 pub(crate) unsafe fn resume_with_base(handle: *mut c_void, base: Option<&crate::fiber::TurnBase>) {
     if handle.is_null() {
         return;

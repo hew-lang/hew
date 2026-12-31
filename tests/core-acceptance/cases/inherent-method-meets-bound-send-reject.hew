@@ -1,4 +1,4 @@
-// A type meets a trait bound with a generic method of its own, so only the
+// An impl meets a trait bound with a generic method of the type's own, so only the
 // bound call reaches the method, and an `Rc` makes its generator not Send.
 trait Walk {
     fn walk(self) -> i64;
@@ -22,6 +22,8 @@ impl<T: Clone> Direct<T> {
     }
 }
 
+impl<T: Clone> Walk for Direct<T> {}
+
 type Forwarded<T> {
     x: T;
 }
@@ -36,6 +38,8 @@ impl<T: Clone> Forwarded<T> {
         2
     }
 }
+
+impl<T: Clone> Walk for Forwarded<T> {}
 
 // An impl that replaces the default is checked through the bound as well.
 type Declared<T> {

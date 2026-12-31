@@ -212,6 +212,58 @@ fn image_address<'ctx>(
     address.const_to_int(module.get_context().i64_type())
 }
 
+/// What the symbol table says about the program, from its physical MIR.
+/// Everything after LLVM construction reads this instead of the MIR.
+#[derive(Debug, Default)]
+pub(super) struct SymtabFacts {
+    /// See [`table_linkage`].
+    executable: bool,
+    /// Whether exported bodies need [`image_address`]'s private aliases.
+    local_aliases: bool,
+    /// The callables that source declares, with file and line where known.
+    callables: BTreeMap<CallableId, (String, u32, u32)>,
+}
+
+impl SymtabFacts {
+    pub(super) fn of(physical: &PhysicalModule) -> Self {
+        let debug = &physical.debug;
+        let file_ids = table_file_ids(debug);
+        let executable = table_linkage(physical) == Linkage::External;
+        let callables = debug
+            .names
+            .iter()
+            .filter(|(_, name)| !name.artificial)
+            .map(|(callable, name)| {
+                let (file_id, decl_line) = debug
+                    .functions
+                    .get(callable)
+                    .and_then(|attribution| {
+                        let file = debug.files.get(&attribution.file)?;
+                        Some((
+                            *file_ids.get(&attribution.file)?,
+                            file.line(attribution.decl),
+                        ))
+                    })
+                    .unwrap_or((NO_FILE, 0));
+                (*callable, (name.text.to_string(), file_id, decl_line))
+            })
+            .collect();
+        Self {
+            executable,
+            local_aliases: !executable && is_elf(&physical.target.triple),
+            callables,
+        }
+    }
+
+    fn linkage(&self) -> Linkage {
+        if self.executable {
+            Linkage::External
+        } else {
+            Linkage::Internal
+        }
+    }
+}
+
 /// One function's extent, from its own start to the next function's.
 pub(super) struct SymtabRow<'ctx> {
     pub(super) start: IntValue<'ctx>,
@@ -222,14 +274,12 @@ pub(super) struct SymtabRow<'ctx> {
 /// The extents of a captured layout. Its trailing marker bounds the last one.
 pub(super) fn layout_rows<'ctx>(
     module: &Module<'ctx>,
-    physical: &PhysicalModule,
+    facts: &SymtabFacts,
     defined: &[FunctionValue<'ctx>],
 ) -> Vec<SymtabRow<'ctx>> {
-    let local_aliases =
-        table_linkage(physical) == Linkage::Internal && is_elf(&physical.target.triple);
     let addresses: Vec<_> = defined
         .iter()
-        .map(|function| image_address(module, *function, local_aliases))
+        .map(|function| image_address(module, *function, facts.local_aliases))
         .collect();
     defined
         .iter()
@@ -245,50 +295,27 @@ pub(super) fn layout_rows<'ctx>(
 /// Emit `__hew_symtab`. Each row's bounds become PC-relative fixups.
 pub(super) fn emit_symtab<'ctx>(
     module: &Module<'ctx>,
-    physical: &PhysicalModule,
+    facts: &SymtabFacts,
     rows: &[SymtabRow<'ctx>],
 ) -> CodegenResult<()> {
     let ctx = module.get_context();
-    let file_ids = table_file_ids(&physical.debug);
-    let mut records = Vec::new();
-    for row in rows {
-        let named = row.callable.and_then(|callable| {
-            physical
-                .debug
-                .names
-                .get(&callable)
-                .filter(|name| !name.artificial)
-                .map(|name| (callable, name))
-        });
-        // Generated code with no source of its own still has an entry, with
-        // no name: the runtime tells it from runtime code when a turn parks,
-        // and reports and debuggers skip it.
-        let Some((callable, name)) = named else {
-            records.push(SymbolRecord {
-                name: "",
-                file_id: NO_FILE,
-                decl_line: 0,
-            });
-            continue;
-        };
-        let (file_id, decl_line) = physical
-            .debug
-            .functions
-            .get(&callable)
-            .and_then(|attribution| {
-                let file = physical.debug.files.get(&attribution.file)?;
-                Some((
-                    *file_ids.get(&attribution.file)?,
-                    file.line(attribution.decl),
-                ))
-            })
-            .unwrap_or((NO_FILE, 0));
-        records.push(SymbolRecord {
-            name: &name.text,
-            file_id,
-            decl_line,
-        });
-    }
+    let records: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            // Generated code with no source of its own still has an entry,
+            // with no name: the runtime tells it from runtime code when a turn
+            // parks, and reports and debuggers skip it.
+            let (name, file_id, decl_line) = row
+                .callable
+                .and_then(|callable| facts.callables.get(&callable))
+                .map_or(("", NO_FILE, 0), |(name, file, line)| (name, *file, *line));
+            SymbolRecord {
+                name,
+                file_id,
+                decl_line,
+            }
+        })
+        .collect();
     let (bytes, slots) = TableWriter::symtab(&records);
     let i32_type = ctx.i32_type();
     let i64_type = ctx.i64_type();
@@ -326,7 +353,7 @@ pub(super) fn emit_symtab<'ctx>(
     table.set_initializer(&i32_type.const_array(&words).as_basic_value_enum());
     table.set_constant(true);
     table.set_alignment(4);
-    table.set_linkage(table_linkage(physical));
+    table.set_linkage(facts.linkage());
     retain(module, table);
     Ok(())
 }

@@ -821,6 +821,9 @@ pub struct TypeCheckOutput {
     /// The callable whose parameter each argument label (`area(side: 2)`)
     /// names, with the parameter's declared name, keyed by the label's token.
     pub argument_labels: HashMap<SpanKey, (crate::DefId, String)>,
+    /// Each type's own method that an impl uses for a trait's method, with
+    /// that trait method. The impl doesn't write the method's name.
+    pub own_method_slots: HashSet<(crate::DefId, crate::DefId)>,
     /// The authored declaration a compiler-generated machine variant stands
     /// for, in its declaring file: the `state`, compound or `events` entry
     /// whose name it carries. The variant's own occurrence is generated.
@@ -957,8 +960,6 @@ pub struct TypeCheckOutput {
     /// diagnostic and no entry is inserted for that site.
     ///
     pub dyn_trait_coercions: HashMap<SpanKey, DynCoercion>,
-    /// Every structural trait satisfaction the checker admitted.
-    pub structural_witnesses: Vec<StructuralWitness>,
     /// The conversion chosen at each failure edge, keyed by the span of the
     /// `?` or `return error` expression.
     pub error_conversions: HashMap<SpanKey, ErrorConversion>,
@@ -1525,23 +1526,6 @@ pub struct DynCoercion {
     pub target: ResolvedTy,
     /// Resolved concrete `Self` type at the coercion site.
     pub concrete_type: Ty,
-}
-
-/// An inherent method that satisfies a trait method structurally: with
-/// `impl Widget { fn name(self) }` and no `impl Named for Widget`, `Widget`
-/// fills `Named.name` with its own `name`. Static and `dyn` dispatch reach
-/// the inherent declaration through this fact; a nominal impl of the trait
-/// takes precedence.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct StructuralWitness {
-    pub declaring_trait: crate::DefId,
-    pub self_type: crate::ReceiverInstance,
-    pub trait_args: Vec<ResolvedTy>,
-    /// The trait method declaration.
-    pub method: crate::DefId,
-    /// The method declaration that fills it: an inherent method, or another
-    /// trait's impl method with the same signature.
-    pub inherent: crate::DefId,
 }
 
 /// Checker-resolved metadata for a method call on a `dyn Trait` receiver.
@@ -4565,9 +4549,10 @@ pub struct Checker {
     /// into `TypeCheckOutput::dyn_trait_coercions` at the end of
     /// `check_program`.
     pub(super) dyn_trait_coercions: HashMap<SpanKey, DynCoercion>,
-    /// Structural satisfactions, published as
-    /// `TypeCheckOutput::structural_witnesses`.
-    pub(super) structural_witnesses: Vec<StructuralWitness>,
+    /// What registered impls leave out, until every signature is known.
+    pub(super) omitted_methods: Vec<super::registration::OmittedMethods>,
+    /// See [`TypeCheckOutput::own_method_slots`].
+    pub(super) own_method_slots: HashSet<(crate::DefId, crate::DefId)>,
     /// Layouts recorded by [`Checker::dyn_layout`], published through
     /// `TypeCheckOutput::trait_object_layouts`.
     pub(super) trait_object_layouts:
@@ -5445,7 +5430,8 @@ impl Checker {
             supervisor_child_slots: HashMap::new(),
             children_sites: HashMap::new(),
             dyn_trait_coercions: HashMap::new(),
-            structural_witnesses: Vec::new(),
+            omitted_methods: Vec::new(),
+            own_method_slots: HashSet::new(),
             trait_object_layouts: HashMap::new(),
             error_conversions: HashMap::new(),
             from_impls: Vec::new(),

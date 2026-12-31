@@ -23,7 +23,8 @@ Rust code allocates through `Box`, `Vec` or `alloc::alloc` with a `Layout`.
 
 Both runtime families and all three Rust forms end at the same
 `#[global_allocator]`, which is `ProfilingAllocator`
-(`hew-runtime/src/profiler/allocator.rs`). That is what makes `std.observe`'s
+(`hew-runtime/src/profiler/allocator.rs`). `hew-lib` sets it for native
+programs and `hew-runtime` for WASI. That is what makes `std.observe`'s
 heap counters complete by construction rather than by instrumentation.
 
 ## Why it is not a style preference

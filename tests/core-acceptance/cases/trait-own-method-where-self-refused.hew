@@ -1,4 +1,4 @@
-// An inherent method that fills a trait object's slot answers to the slot
+// A type's own method that fills a trait object's slot answers to the slot
 // trait's `where Self: Send`: a type that is not `Send` cannot become a
 // `dyn (Shout + Send)`, and a `dyn Shout` cannot call the method.
 trait Shout {
@@ -14,6 +14,8 @@ impl Holder {
         self.r.get()
     }
 }
+
+impl Shout for Holder {}
 
 fn main() {
     let d: dyn Shout = Holder { r: Rc.new(41) };

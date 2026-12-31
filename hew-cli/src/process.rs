@@ -616,6 +616,14 @@ impl WatchedRunner {
     /// Pass on the requests that arrived since the last call. Returns whether
     /// one asks the program to end. A request for a report is the program's
     /// alone.
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "only Unix passes requests on to the child, which can fail"
+        )
+    )]
     pub(crate) fn relay_requests(&self) -> Result<bool, String> {
         #[cfg(unix)]
         {

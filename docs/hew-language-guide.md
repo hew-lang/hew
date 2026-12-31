@@ -4294,7 +4294,29 @@ fn main() {
 } // Bob
 ```
 
-Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type. A type whose own `impl Type { ... }` declares the trait's methods with its signatures satisfies the bound too, but only `impl Trait for Type` states the intent, inherits default methods, and works for a trait with associated types, generic methods or no required method.
+Declare the impl as `impl Trait for Type`, bound the parameter `<T: Trait>`, and call the method on the param. Monomorphized per concrete type.
+
+A type meets a trait only through that impl. When the type already has the method, leave the body empty and the impl uses it:
+
+```hew
+trait Labelled {
+    fn label(self) -> string;
+}
+
+type Card { title: string; }
+
+impl Card {
+    fn label(self) -> string { self.title }
+}
+
+impl Labelled for Card {}
+
+fn show<T: Labelled>(item: T) { println(item.label()); }
+
+fn main() { show(Card { title: "Ace" }); } // Ace
+```
+
+Write a method in the impl when the type has none by that name or you want a different one there. The type's own method also wins over a trait's default body.
 
 ### Arithmetic traits (experimental)
 

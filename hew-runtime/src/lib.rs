@@ -448,13 +448,10 @@ pub mod profiler {
     pub fn shutdown() {}
 }
 
-// The native and WASI allocators delegate to System and record requested
-// storage. Unit tests and fuzz targets supply their own allocator.
-#[cfg(all(
-    not(test),
-    not(feature = "fuzzing"),
-    any(not(target_arch = "wasm32"), target_os = "wasi")
-))]
+// WASI programs link this crate's archive. Native programs link `hew-lib`'s,
+// which sets the same allocator there: the compiler and other host tools
+// depend on this crate too, and must not pay for the counters.
+#[cfg(all(target_os = "wasi", not(test)))]
 #[global_allocator]
 static GLOBAL: profiler::allocator::ProfilingAllocator = profiler::allocator::ProfilingAllocator;
 

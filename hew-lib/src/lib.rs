@@ -7,3 +7,8 @@
 
 extern crate hew_runtime;
 extern crate hew_std;
+
+// `std.observe` and the profiler report the storage this allocator counts.
+#[global_allocator]
+static GLOBAL: hew_runtime::profiler::allocator::ProfilingAllocator =
+    hew_runtime::profiler::allocator::ProfilingAllocator;

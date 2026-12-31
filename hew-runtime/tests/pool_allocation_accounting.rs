@@ -12,11 +12,16 @@ use hew_runtime::profiler::allocator::{
 };
 use libtest_mimic::{Arguments, Trial};
 
+/// The allocator that `hew-lib` sets for native programs.
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static GLOBAL: hew_runtime::profiler::allocator::ProfilingAllocator =
+    hew_runtime::profiler::allocator::ProfilingAllocator;
+
 fn main() {
     let mut args = Arguments::from_args();
     args.test_threads = Some(1);
-    // Only native, non-fuzz builds install Hew's process-wide allocator.
-    let trials = if cfg!(any(target_arch = "wasm32", feature = "fuzzing")) {
+    let trials = if cfg!(target_arch = "wasm32") {
         Vec::new()
     } else {
         vec![

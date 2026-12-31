@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-own-method-other-module"
+intent = "An empty impl uses the public methods of a type from another module, over that module's trait default too, through bounds, a trait call and `dyn`."
+source = "cases/trait-own-method-other-module.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "card 1\ncard 1 CARD 1\nCARD 1\nCARD 1\n"
+exit = 0

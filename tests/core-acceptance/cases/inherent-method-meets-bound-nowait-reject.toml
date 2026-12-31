@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_NOWAIT_SUSPENDS"
-line = 37
+line = 39
 column = 13

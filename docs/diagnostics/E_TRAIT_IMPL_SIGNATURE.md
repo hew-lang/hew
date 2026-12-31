@@ -8,6 +8,11 @@ and return the same type as the trait's declaration, with `Self` replaced by
 the implementing type. An implementation inherits default arguments from
 the trait. Write each default only on the trait declaration.
 
+The same error reports a required method that the impl leaves out when the
+type's own method of that name cannot stand in for it: its signature or receiver
+differs, it is private to another module, or it asks more of the type's
+parameters than the impl does. Write the method in the impl.
+
 ## Example
 
 ```hew,compile_fail

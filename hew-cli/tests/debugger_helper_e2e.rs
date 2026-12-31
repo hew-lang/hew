@@ -106,6 +106,32 @@ fn main() {
 }
 "#;
 
+const STEPS: &str = r#"actor Counter {
+    var total: i64 = 0;
+
+    receive fn add(amount: i64) -> i64 {
+        total += amount;
+        total
+    }
+}
+
+fn apply(f: fn(i64) -> i64, n: i64) -> i64 {
+    f(n)
+}
+
+fn main() {
+    let base = 100;
+    let counter = spawn Counter;
+    let moved = apply(|n: i64| -> i64 {
+        let sum = n + base;
+        sum
+    }, 5);
+    println(apply(|n: i64| n * 2, 5));
+    let first = counter.add(moved);
+    println(f"{first:?}");
+}
+"#;
+
 /// What a debugger prints for `commands`, run over `program` with its helper
 /// loaded.
 fn transcript(program: &str, debugger: Debugger, commands: &[&str]) -> String {
@@ -164,7 +190,11 @@ enum Debugger {
 }
 
 fn line_of(text: &str) -> usize {
-    1 + PROGRAM
+    line_in(PROGRAM, text)
+}
+
+fn line_in(program: &str, text: &str) -> usize {
+    1 + program
         .lines()
         .position(|line| line.contains(text))
         .unwrap_or_else(|| panic!("the program has no line with `{text}`"))
@@ -172,7 +202,7 @@ fn line_of(text: &str) -> usize {
 
 #[cfg(not(target_os = "macos"))]
 mod gdb {
-    use super::{line_of, transcript, Debugger, PROGRAM, WAITING};
+    use super::{line_in, line_of, transcript, Debugger, PROGRAM, STEPS, WAITING};
 
     fn gdb(commands: &[&str]) -> String {
         transcript(PROGRAM, Debugger::Gdb, commands)
@@ -249,6 +279,39 @@ mod gdb {
     }
 
     #[test]
+    fn a_step_out_of_a_handler_ends_on_the_next_hew_line() {
+        let stop = format!("break values.hew:{}", line_in(STEPS, "total += amount") + 1);
+        let transcript = transcript(STEPS, Debugger::Gdb, &[&stop, "run", "next", "next"]);
+        let landed = format!("{}\t    println", line_in(STEPS, "println(f"));
+        assert!(
+            transcript.contains("main.resume () at values.hew") && transcript.contains(&landed),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_step_goes_into_a_closure_and_back_out() {
+        let stop = format!("break values.hew:{}", line_in(STEPS, "f(n)"));
+        let transcript = transcript(
+            STEPS,
+            Debugger::Gdb,
+            &[&stop, "run", "step", "next", "next", "continue", "step"],
+        );
+        let shown: Vec<usize> = transcript
+            .lines()
+            .filter_map(|line| line.split_once('\t')?.0.parse().ok())
+            .collect();
+        let call = line_in(STEPS, "f(n)");
+        let body = line_in(STEPS, "let sum");
+        let short = line_in(STEPS, "n * 2");
+        assert_eq!(
+            shown,
+            [call, body, body + 1, call + 1, call, short],
+            "{transcript}"
+        );
+    }
+
+    #[test]
     fn a_waiting_actor_shows_its_wait_and_its_stack() {
         // The program ticks until both turns are parked.
         let until_parked = "python \
@@ -292,7 +355,7 @@ mod gdb {
 }
 
 mod lldb {
-    use super::{line_of, transcript, Debugger, PROGRAM, WAITING};
+    use super::{line_in, line_of, transcript, Debugger, PROGRAM, STEPS, WAITING};
 
     fn lldb(commands: &[&str]) -> String {
         transcript(PROGRAM, Debugger::Lldb, commands)
@@ -377,6 +440,56 @@ mod lldb {
         assert!(
             transcript.contains(&format!("Echo.split(by=0) at values.hew:{line}"))
                 && transcript.contains("(i64) by = 0"),
+            "{transcript}"
+        );
+    }
+
+    /// The line of each stop.
+    fn stops(transcript: &str) -> Vec<usize> {
+        transcript
+            .lines()
+            .filter(|line| line.trim_start().starts_with("frame #0: "))
+            .map(|line| {
+                let (_, place) = line
+                    .split_once(" at values.hew:")
+                    .unwrap_or_else(|| panic!("a stop outside Hew in:\n{transcript}"));
+                place
+                    .split(':')
+                    .next()
+                    .and_then(|line| line.parse().ok())
+                    .unwrap_or_else(|| panic!("no line in `{place}`"))
+            })
+            .collect()
+    }
+
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs lldb")]
+    #[test]
+    fn a_step_out_of_a_handler_ends_on_the_next_hew_line() {
+        let handler = line_in(STEPS, "total += amount") + 1;
+        let stop = format!("breakpoint set -f values.hew -l {handler}");
+        let transcript = transcript(STEPS, Debugger::Lldb, &[&stop, "run", "next", "next"]);
+        assert_eq!(
+            stops(&transcript),
+            [handler, handler + 1, line_in(STEPS, "println(f")],
+            "{transcript}"
+        );
+    }
+
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs lldb")]
+    #[test]
+    fn a_step_goes_into_a_closure_and_back_out() {
+        let call = line_in(STEPS, "f(n)");
+        let stop = format!("breakpoint set -f values.hew -l {call}");
+        let transcript = transcript(
+            STEPS,
+            Debugger::Lldb,
+            &[&stop, "run", "step", "next", "next", "continue", "step"],
+        );
+        let body = line_in(STEPS, "let sum");
+        let short = line_in(STEPS, "n * 2");
+        assert_eq!(
+            stops(&transcript),
+            [call, body, body + 1, call + 1, call, short],
             "{transcript}"
         );
     }

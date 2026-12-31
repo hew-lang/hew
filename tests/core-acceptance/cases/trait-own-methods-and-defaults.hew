@@ -1,5 +1,5 @@
-// An `impl` inherits a trait's defaults. A type that declares every method,
-// the defaulted one included, needs none.
+// An impl takes what it leaves out from the type's own methods first, then
+// from the trait's defaults.
 
 trait Shape {
     fn area(self) -> i64;
@@ -21,6 +21,8 @@ impl Shape for Square {
 type Slab {
     size: i64;
 }
+
+impl Shape for Slab {}
 
 impl Slab {
     fn area(self) -> i64 {

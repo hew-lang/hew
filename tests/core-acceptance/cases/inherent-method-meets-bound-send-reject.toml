@@ -13,10 +13,10 @@ column = 9
 
 [[case.expected.diagnostics]]
 code = "E_NOT_SEND"
-line = 32
+line = 34
 column = 9
 
 [[case.expected.diagnostics]]
 code = "E_NOT_SEND"
-line = 48
+line = 52
 column = 9

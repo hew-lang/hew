@@ -15,29 +15,41 @@ use crate::traits::MarkerTrait;
 use crate::{ResolvedTy, Ty, TypeFactService};
 
 impl Checker {
-    fn data_error(&self, ty: &ResolvedTy, tagged: bool) -> Option<NotData> {
+    /// What the data checks read. It copies the declaration tables, so one
+    /// value serves every type of a declaration.
+    pub(super) fn data_facts(&self) -> TypeFactService {
+        TypeFactService::new(self.type_fact_context(), BTreeMap::new())
+    }
+
+    fn data_error(
+        &self,
+        facts: &TypeFactService,
+        ty: &ResolvedTy,
+        tagged: bool,
+    ) -> Option<NotData> {
         let param = |param: crate::ParamHead, marker: MarkerTrait| {
             self.param_carries_marker(param.id, marker)
         };
-        TypeFactService::new(self.type_fact_context(), BTreeMap::new())
-            .data_error(ty, tagged, &param)
+        facts.data_error(ty, tagged, &param)
     }
 
     /// Whether the codecs can encode and decode the concrete `ty`.
     pub(super) fn is_serializable(&self, ty: &ResolvedTy) -> bool {
-        self.data_error(ty, false).is_none()
+        self.data_error(&self.data_facts(), ty, false).is_none()
     }
 
     pub(super) fn is_generatable(&self, ty: &ResolvedTy) -> bool {
-        TypeFactService::new(self.type_fact_context(), BTreeMap::new())
-            .property_error(ty)
-            .is_none()
+        self.data_facts().property_error(ty).is_none()
     }
 
     /// Why `ty` cannot cross to a remote actor: it is not data, or a record
     /// or enum it reaches has no `#[wire]` tags.
-    pub(super) fn remote_payload_error(&self, ty: &ResolvedTy) -> Option<NotData> {
-        self.data_error(ty, true)
+    pub(super) fn remote_payload_error(
+        &self,
+        facts: &TypeFactService,
+        ty: &ResolvedTy,
+    ) -> Option<NotData> {
+        self.data_error(facts, ty, true)
     }
 
     /// `ty: Serializable` in bound position.
@@ -56,7 +68,7 @@ impl Checker {
     pub(super) fn not_serializable_explanation(&self, ty: &Ty) -> Option<String> {
         let ty = self.normalize_for_use(&self.subst.resolve(ty).materialize_literal_defaults());
         let concrete = ResolvedTy::from_ty(&ty).ok()?;
-        self.data_error(&concrete, false)
+        self.data_error(&self.data_facts(), &concrete, false)
             .map(|error| Self::not_data_reason(&format!("`{}`", ty.user_facing()), &error))
     }
 
@@ -88,6 +100,7 @@ impl Checker {
         identity: &str,
         members: Vec<(String, Ty, hew_parser::ast::Span)>,
     ) {
+        let facts = self.data_facts();
         for (member, ty, span) in members {
             let ty = self.normalize_for_use(&ty);
             // A declaration fixes member identities; its concrete instantiation
@@ -99,7 +112,7 @@ impl Checker {
             let Ok(ty) = ResolvedTy::from_ty(&ty) else {
                 continue;
             };
-            if let Some(error) = self.data_error(&ty, false) {
+            if let Some(error) = self.data_error(&facts, &ty, false) {
                 self.report_error(
                     TypeErrorKind::BoundsNotSatisfied,
                     &span,

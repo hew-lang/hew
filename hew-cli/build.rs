@@ -17,6 +17,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../llvm-version.env");
     configure_linker_outputs();
     embed_error_pages();
+    identify_emitter();
     let build = std::thread::Builder::new()
         .name("hew-presentation-renderers".into())
         .stack_size(hew_compile::COMPILER_STACK_SIZE)
@@ -70,6 +71,56 @@ fn embed_error_pages() {
     table.push_str("]\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::write(out.join("error_pages.rs"), table).unwrap();
+}
+
+/// Digest the sources that decide which object an LLVM module becomes, for
+/// `--object-cache`: the emitter, the crates that define the tables it adds,
+/// and the pinned LLVM bindings.
+fn identify_emitter() {
+    use sha2::{Digest as _, Sha256};
+
+    let package = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let root = package.parent().unwrap();
+    let mut pending: Vec<PathBuf> = [
+        "Cargo.lock",
+        "hew-codegen-rs/Cargo.toml",
+        "hew-codegen-rs/build.rs",
+        "hew-codegen-rs/llvm_flags.rs",
+        "hew-codegen-rs/src",
+        "hew-debug-abi/src",
+        "hew-cabi/src",
+    ]
+    .iter()
+    .map(|input| root.join(input))
+    .collect();
+    let mut files = Vec::new();
+    while let Some(path) = pending.pop() {
+        println!("cargo:rerun-if-changed={}", path.display());
+        if path.is_dir() {
+            let entries = std::fs::read_dir(&path).expect("read emitter sources");
+            pending.extend(entries.map(|entry| entry.expect("emitter source").path()));
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let mut digest = Sha256::new();
+    for file in files {
+        let contents = std::fs::read(&file).expect("read emitter source");
+        digest.update(
+            file.strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .as_bytes(),
+        );
+        digest.update((contents.len() as u64).to_le_bytes());
+        digest.update(contents);
+    }
+    let identity = digest
+        .finalize()
+        .iter()
+        .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"));
+    println!("cargo:rustc-env=HEW_EMITTER_IDENTITY={identity}");
 }
 
 fn configure_linker_outputs() {

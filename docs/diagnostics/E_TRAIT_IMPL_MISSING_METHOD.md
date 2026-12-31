@@ -2,8 +2,9 @@
 
 An `impl Trait for Type` block leaves out a method the trait requires.
 
-Every method the trait declares without a default body must be implemented.
-The message lists the missing methods.
+Each method the trait declares without a default body must be in the impl or
+be one of the type's own methods, from an `impl Type` block. The message lists
+the methods that are in neither.
 
 ## Example
 
@@ -24,7 +25,7 @@ fn main() {}
 
 ## How to fix
 
-Implement each missing method.
+Implement each missing method, in this impl or as the type's own.
 
 ```hew
 trait Shape {

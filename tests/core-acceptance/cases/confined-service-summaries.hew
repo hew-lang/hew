@@ -50,6 +50,14 @@ impl InheritedService {
     }
 }
 
+impl ValueParent<i64> for InheritedService {}
+
+impl ValueChild<i64> for InheritedService {}
+
+impl MakerParent<i64> for InheritedService {}
+
+impl MakerChild<i64> for InheritedService {}
+
 type NominalService {
     offset: i64;
 }

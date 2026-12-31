@@ -1,7 +1,7 @@
 // Every way a type satisfies a trait fills a trait-object slot and serves a
 // bounded generic call alike: a nominal impl (over a same-named inherent
-// method), an inherited default, a generic impl, and a structural match
-// through a supertrait closure.
+// method), an inherited default, a generic impl, and an impl that takes the
+// type's own methods, through a supertrait closure.
 trait Named { fn name(self) -> string; }
 trait Greet { fn who(self) -> string; fn greet(self) -> string { f"hi {self.who()}" } }
 trait Base { fn base(self) -> string; }
@@ -70,6 +70,10 @@ impl Widget {
     fn tag(self) -> string { f"w{self.id}" }
     fn name(self) -> string { f"widget {self.id}" }
 }
+
+impl Named for Widget {}
+impl Base for Widget {}
+impl Tagged for Widget {}
 
 fn dyn_name(n: dyn Named) -> string { n.name() }
 fn gen_name<N: Named>(n: N) -> string { n.name() }

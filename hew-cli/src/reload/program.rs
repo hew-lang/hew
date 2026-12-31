@@ -246,12 +246,13 @@ impl Compiler {
         lowered: &Lowered,
         output: &Path,
         plan: &ReloadPlan,
-    ) -> Result<PathBuf, DiagChannel> {
+    ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
         let name = output
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("program");
-        let artefacts = crate::emit_module_for_target(
+        let store = crate::program_cache::store();
+        crate::emit_module_for_target(
             &lowered.physical,
             name,
             output.parent().unwrap_or_else(|| Path::new(".")),
@@ -263,20 +264,19 @@ impl Compiler {
             Some(&self.input),
             None,
             ExecutableOptions {
-                link_units: false,
+                link_units: true,
                 node_support: self.options.node_support.mask(),
                 reload: Some(plan),
                 objects: None,
-                units: None,
+                units: store
+                    .as_ref()
+                    .map(|store| (store, env!("HEW_EMITTER_IDENTITY"))),
             },
-        )?;
-        artefacts.native_obj_path.ok_or_else(|| {
-            failure::report_channel(&command_failure("the compiler produced no object"))
-        })
+        )
     }
 
     fn program(&self, lowered: &Lowered, output: &Path) -> Result<Native, DiagChannel> {
-        let object = self.emit(lowered, output, &ReloadPlan::default())?;
+        let artefacts = self.emit(lowered, output, &ReloadPlan::default())?;
         let native =
             crate::link_program_native(&lowered.inputs, &self.target, false, self.opt_level)?;
         let mut libraries = native.libraries(&[]);
@@ -288,7 +288,7 @@ impl Compiler {
             failure::report_channel(&Failure::new(Kind::File, "output path is not valid UTF-8"))
         })?;
         link::link_executable_with_hew_lib(
-            &[object],
+            &crate::native_objects(&artefacts)?,
             output,
             &self.target,
             &libraries,
@@ -316,9 +316,15 @@ impl Compiler {
         plan: &ReloadPlan,
         has_native_code: bool,
     ) -> Result<(), DiagChannel> {
-        let object = self.emit(lowered, output, plan)?;
-        link::link_reload_patch(&object, output, &self.target, has_native_code)
-            .map_err(|error| failure::report_channel(&error))
+        let artefacts = self.emit(lowered, output, plan)?;
+        let _phase = hew_types::timing::Phase::start("link");
+        link::link_reload_patch(
+            &crate::native_objects(&artefacts)?,
+            output,
+            &self.target,
+            has_native_code,
+        )
+        .map_err(|error| failure::report_channel(&error))
     }
 }
 

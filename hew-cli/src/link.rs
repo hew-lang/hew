@@ -1310,7 +1310,7 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
 /// Code from native packages stays in the program, which exports it.
 #[cfg(unix)]
 pub(crate) fn link_reload_patch(
-    object: &Path,
+    objects: &[PathBuf],
     output: &Path,
     target: &TargetSpec,
     has_native_code: bool,
@@ -1339,7 +1339,7 @@ pub(crate) fn link_reload_patch(
             cmd.arg("-Wl,-z,defs");
         }
     }
-    cmd.arg(object)
+    cmd.args(objects)
         .arg(&runtime)
         .args(target.native_link_plan().platform_libs)
         .arg("-o")

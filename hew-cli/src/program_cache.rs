@@ -153,7 +153,12 @@ impl<'a> Slot<'a> {
         let _phase = Phase::start("program cache");
         let entry = self.store.load(&self.key)?;
         let record = serde_json::from_slice::<Record<Built, String>>(entry.notes()).ok()?;
-        if !record.observations.iter().all(Observation::holds) {
+        let documents = &self.build.options.documents;
+        if !record
+            .observations
+            .iter()
+            .all(|observation| documents.holds(observation))
+        {
             return None;
         }
         write_program(program, entry.product()).ok()?;

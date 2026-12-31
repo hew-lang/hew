@@ -34,21 +34,27 @@ pub struct SourceSet {
     /// Successful reads retained only within one explicit frontend admission.
     admitted: Option<Arc<std::sync::Mutex<BTreeMap<PathBuf, SourceContent>>>>,
     shared: Option<SharedSources>,
-    /// Where the links of each path lead, asked once in a run.
+    /// Where the links of each path lead, asked once in a run or by the runs
+    /// that share sources.
     canonical: Option<Arc<std::sync::Mutex<CanonicalPaths>>>,
 }
 
 type CanonicalPaths = HashMap<PathBuf, Option<PathBuf>>;
 
-/// Files that several runs of one command read, each parsed once. A file whose
-/// text changed is another file.
+/// What several runs of one command share: the files they read, each parsed
+/// once, and what the command asked the file system. A file whose text changed
+/// is another file. A command that starts later asks again.
 #[derive(Debug, Clone, Default)]
-pub struct SharedSources(Arc<std::sync::Mutex<HashMap<PathBuf, Arc<crate::checked_std::StdFile>>>>);
+pub struct SharedSources {
+    files: Arc<std::sync::Mutex<HashMap<PathBuf, Arc<crate::checked_std::StdFile>>>>,
+    canonical: Arc<std::sync::Mutex<CanonicalPaths>>,
+    held: Arc<std::sync::Mutex<HashMap<Observation, bool>>>,
+}
 
 impl SharedSources {
     fn file(&self, path: &Path, source: &str) -> Arc<crate::checked_std::StdFile> {
         let mut files = self
-            .0
+            .files
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(file) = files.get(path) {
@@ -59,6 +65,21 @@ impl SharedSources {
         let file = Arc::new(crate::checked_std::StdFile::new(source.into()));
         files.insert(path.to_path_buf(), Arc::clone(&file));
         file
+    }
+
+    /// [`Observation::holds`], asked once in this command.
+    fn holds(&self, observation: &Observation) -> bool {
+        let held = || {
+            self.held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(&holds) = held().get(observation) {
+            return holds;
+        }
+        let holds = observation.holds();
+        held().insert(observation.clone(), holds);
+        holds
     }
 }
 
@@ -117,6 +138,15 @@ impl SourceSet {
         self.shared = Some(sources.clone());
     }
 
+    /// Whether the file system still gives this answer.
+    #[must_use]
+    pub fn holds(&self, observation: &Observation) -> bool {
+        match &self.shared {
+            Some(shared) => shared.holds(observation),
+            None => observation.holds(),
+        }
+    }
+
     /// The shared file at `path` that has this text, unless a document stands
     /// in for it.
     pub(crate) fn shared_file(
@@ -158,15 +188,20 @@ impl SourceSet {
         let Some(known) = &self.canonical else {
             return path.canonicalize().ok();
         };
-        let mut known = known
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(canonical) = known.get(path) {
+        let known = || {
+            known
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(canonical) = known().get(path) {
             return canonical.clone();
         }
         let canonical = path.canonicalize().ok();
-        known.insert(path.to_path_buf(), canonical.clone());
-        canonical
+        // Every run gives the answer that came first.
+        known()
+            .entry(path.to_path_buf())
+            .or_insert(canonical)
+            .clone()
     }
 
     /// `path` on the file system with its links resolved.
@@ -228,7 +263,12 @@ impl SourceSet {
             dependency_roots: Arc::default(),
             admitted: Some(Arc::default()),
             shared: self.shared.clone(),
-            canonical: Some(Arc::default()),
+            canonical: Some(
+                self.shared
+                    .as_ref()
+                    .map(|shared| Arc::clone(&shared.canonical))
+                    .unwrap_or_default(),
+            ),
         }
     }
 

@@ -1396,8 +1396,9 @@ fn installed_state(
 }
 
 /// The installed copy of each registry package that `lock` pins, by its
-/// identity, or `None` when one is absent or, under [`Integrity::Checksum`],
-/// differs from the checksum the lock records.
+/// identity, or `None` when one is absent, lacks a signature by its
+/// registry's known key or, under [`Integrity::Checksum`], differs from the checksum the
+/// lock records.
 fn installed_registry_packages(
     root: &Path,
     lock: &lockfile::LockFile,
@@ -1414,6 +1415,10 @@ fn installed_registry_packages(
             if integrity == Integrity::Checksum
                 && checksum::compute_dir_checksum(&path).ok() != entry.checksum
             {
+                return None;
+            }
+            let trusted = config::known_registry_keys(entry.registry.as_deref()?);
+            if registry::is_unproved(&path, trusted.as_deref()) {
                 return None;
             }
             let identity = (
@@ -1538,7 +1543,8 @@ fn fetch_locked_packages(
                     entry.name, entry.version
                 )
             })?;
-        if cached.is_some() {
+        let trusted = config::known_registry_keys(registry_id);
+        if cached.is_some_and(|pin| !registry::is_unproved(pin.path(), trusted.as_deref())) {
             continue;
         }
         let registry_selector = if registry_id == sources.default_registry() {
@@ -2492,9 +2498,15 @@ fn fetch_packages(
 
         validate_registry_identity(name, version)?;
         verify_supplied_package_signatures(&api_client, name, &resolved)?;
-        if let Some(verified) =
-            registry.verified_online_cache_entry(registry_id, name, version, &resolved.checksum)?
-        {
+        let trusted = config::known_registry_keys(registry_id);
+        let registry_key = trusted.as_ref().and_then(|keys| keys.first());
+        if let Some(verified) = registry.verified_online_cache_entry(
+            registry_id,
+            name,
+            version,
+            &resolved.checksum,
+            trusted.as_deref(),
+        )? {
             confirmed_registry.insert(
                 (registry_id.clone(), name.clone(), version.clone()),
                 VerifiedRegistryPackage {
@@ -2569,9 +2581,13 @@ fn fetch_packages(
                 }
             }
         }
-        if let Some(verified) =
-            registry.verified_online_cache_entry(registry_id, name, version, &resolved.checksum)?
-        {
+        if let Some(verified) = registry.verified_online_cache_entry(
+            registry_id,
+            name,
+            version,
+            &resolved.checksum,
+            trusted.as_deref(),
+        )? {
             confirmed_registry.insert(
                 (registry_id.clone(), name.clone(), version.clone()),
                 VerifiedRegistryPackage {
@@ -2600,6 +2616,7 @@ fn fetch_packages(
             name,
             version,
             &resolved.checksum,
+            registry_key.map(String::as_str),
             &tarball_data,
         )?;
         let pinned = staged.publish_pinned(&target).map_err(|error| {
@@ -2730,7 +2747,11 @@ pub(crate) fn verify_supplied_package_signatures(
     name: &str,
     entry: &resolver::ResolvedEntry,
 ) -> Result<(), String> {
+    let known_registry = api_client.known_registry_key().is_some();
     match (entry.sig.is_empty(), entry.key_fp.is_empty()) {
+        // The official registry checks publisher signatures that this Hew
+        // cannot read, and its counter-signature is required below.
+        (true, true) if known_registry => {}
         (true, true) => eprintln!("warning: package {name}@{} is unsigned", entry.version),
         (false, false) => {
             verify_package_signature(api_client, &entry.checksum, &entry.sig, &entry.key_fp)?;
@@ -2743,6 +2764,13 @@ pub(crate) fn verify_supplied_package_signatures(
         }
     }
     match (&entry.registry_sig, &entry.published_at) {
+        (None, None) if known_registry => {
+            return Err(format!(
+                "{name}@{} has no counter-signature from the official registry, so its \
+                 archive cannot be checked; choose a newer version",
+                entry.version
+            ))
+        }
         (None, None) => {}
         (Some(signature), Some(timestamp)) => verify_registry_signature(
             api_client,
@@ -2811,19 +2839,25 @@ pub(crate) fn verify_registry_message(
 ) -> Result<(), String> {
     use base64::Engine as _;
 
-    let key_resp = api_client
-        .get_registry_key()
-        .map_err(|e| format!("could not fetch registry key: {e}"))?;
-    if key_fingerprint.is_some_and(|fingerprint| fingerprint != key_resp.key_id) {
-        return Err("registry signing key fingerprint mismatch".to_string());
-    }
+    let (public_key, served_id) = if let Some(key) = api_client.known_registry_key() {
+        (key.to_string(), None)
+    } else {
+        let served = api_client
+            .get_registry_key()
+            .map_err(|e| format!("could not fetch registry key: {e}"))?;
+        (served.public_key, Some(served.key_id))
+    };
     let pub_bytes = base64::engine::general_purpose::STANDARD
-        .decode(&key_resp.public_key)
+        .decode(&public_key)
         .map_err(|e| format!("invalid registry public key encoding: {e}"))?;
 
     let pub_arr: [u8; 32] = pub_bytes
         .try_into()
         .map_err(|_| "registry public key is not 32 bytes".to_string())?;
+    let key_id = served_id.unwrap_or_else(|| signing::compute_fingerprint(&pub_arr));
+    if key_fingerprint.is_some_and(|fingerprint| fingerprint != key_id) {
+        return Err("registry signing key fingerprint mismatch".to_string());
+    }
 
     signing::verify(canonical.as_bytes(), registry_sig, &pub_arr)
         .map_err(|e| format!("registry signature invalid: {e}"))
@@ -4652,6 +4686,92 @@ mod tests {
     use super::*;
     use crate::publish::publish_local_package;
 
+    /// A version as the official registry records it: a publisher signature that
+    /// this Hew cannot read, and the registry's counter-signature.
+    fn countersigned(registry: &signing::KeyPair) -> resolver::ResolvedEntry {
+        let checksum = format!("sha256:{}", "1".repeat(64));
+        let message = format!("registry:v1:alice/router@1.0.0:{checksum}::2027-01-01T00:00:00Z");
+        resolver::ResolvedEntry {
+            registry_name: "alice/router".to_string(),
+            version: "1.0.0".to_string(),
+            checksum,
+            dl: None,
+            sig: String::new(),
+            key_fp: String::new(),
+            registry_sig: Some(registry.sign(message.as_bytes())),
+            published_at: Some("2027-01-01T00:00:00Z".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_known_registry_key_is_required_and_never_fetched() {
+        // Nothing listens here, so asking the registry for its key would fail.
+        let nowhere = "http://127.0.0.1:1/api/v1";
+        let registry = signing::KeyPair::generate();
+        let client = client::RegistryClient::with_url(nowhere)
+            .with_known_registry_key(registry.public_key_base64());
+        let check = |entry: &resolver::ResolvedEntry| {
+            verify_supplied_package_signatures(&client, "alice.router", entry)
+        };
+        let good = countersigned(&registry);
+        check(&good).unwrap();
+
+        let refused = |change: &dyn Fn(&mut resolver::ResolvedEntry), expected: &str| {
+            let mut entry = countersigned(&registry);
+            change(&mut entry);
+            let error = check(&entry).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        };
+        refused(
+            &|entry| {
+                entry.registry_sig = None;
+                entry.published_at = None;
+            },
+            "alice.router@1.0.0 has no counter-signature from the official registry",
+        );
+        refused(&|entry| entry.registry_sig = None, "incomplete registry");
+        let invalid = "registry signature invalid";
+        refused(
+            &|entry| entry.checksum = format!("sha256:{}", "2".repeat(64)),
+            invalid,
+        );
+        refused(&|entry| entry.version = "1.0.1".to_string(), invalid);
+        refused(
+            &|entry| entry.registry_name = "alice/other".to_string(),
+            invalid,
+        );
+        let other = signing::KeyPair::generate();
+        refused(
+            &|entry| entry.registry_sig = countersigned(&other).registry_sig,
+            invalid,
+        );
+        let fingerprint = registry.fingerprint();
+        let signature = registry.sign(b"m");
+        verify_registry_message(&client, "m", &signature, Some(&fingerprint)).unwrap();
+        assert!(
+            verify_registry_message(&client, "m", &signature, Some(&other.fingerprint())).is_err()
+        );
+
+        // Any other registry: an unsigned version is still only warned about.
+        let mut unsigned = good;
+        unsigned.registry_sig = None;
+        unsigned.published_at = None;
+        let private = client::RegistryClient::with_url(nowhere);
+        verify_supplied_package_signatures(&private, "alice.router", &unsigned).unwrap();
+    }
+
+    #[test]
+    fn the_official_registry_key_has_the_published_fingerprint() {
+        use base64::Engine as _;
+        let key = base64::engine::general_purpose::STANDARD
+            .decode(config::OFFICIAL_REGISTRY_KEY)
+            .unwrap();
+        assert_eq!(
+            signing::compute_fingerprint(&key),
+            "SHA256:NR2yrof9/ZWkCWyhDODRU8Yvm9Lob/0yYVTdCKzMHb8"
+        );
+    }
+
     #[test]
     fn fetch_progress_rejects_repeated_non_progress() {
         let failures = vec![resolver::UnresolvedDep {
@@ -5004,6 +5124,8 @@ mod tests {
         let registry_root = root.path().join("registry");
         let registry = registry::Registry::with_root(registry_root.clone());
         let registry_id = config::default_registry_identity();
+        let known_keys = config::known_registry_keys(&registry_id);
+        let registry_key = known_keys.as_ref().and_then(|keys| keys.first());
         let source_root = registry.source_root(&registry_id);
         let package_root = source_root.join("foo");
         let generation_a = package_root.join(".1.0.0.generation-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -5041,6 +5163,7 @@ mod tests {
                 name,
                 "1.0.0",
                 &archive.checksum,
+                registry_key.map(String::as_str),
                 &archive.data,
             )
             .unwrap();
@@ -5269,6 +5392,7 @@ mod tests {
             "foo",
             "1.0.0",
             &real.checksum,
+            None,
             &real.data,
         )
         .unwrap();
@@ -5371,6 +5495,7 @@ mod tests {
             "foo",
             "1.0.0",
             &real.checksum,
+            None,
             &real.data,
         )
         .unwrap();
@@ -5396,7 +5521,7 @@ mod tests {
         );
         assert!(
             registry
-                .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &real.checksum)
+                .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &real.checksum, None)
                 .unwrap()
                 .is_some(),
             "the retained archive must also survive, or the next online install redownloads"

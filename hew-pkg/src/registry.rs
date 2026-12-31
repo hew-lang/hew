@@ -28,10 +28,61 @@ struct CacheMetadata {
     version: String,
     registry: String,
     registry_checksum: String,
+    /// Fingerprint of the known registry key that counter-signed this version.
+    /// Absent for a registry whose key is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registry_key: Option<String>,
     tree_checksum: String,
 }
 
+impl CacheMetadata {
+    fn read(package_dir: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(package_dir.join(CACHE_METADATA_FILE)).ok()?;
+        toml::from_str(&text).ok()
+    }
+
+    /// Whether this came from a registry without a signature by a `trusted` key.
+    fn is_unproved(&self, trusted: Option<&[String]>) -> bool {
+        self.origin == CacheOrigin::Registry
+            && trusted.is_some_and(|trusted| {
+                !self
+                    .registry_key
+                    .as_ref()
+                    .is_some_and(|key| trusted.contains(key))
+            })
+    }
+}
+
+/// Whether the cache entry at `package_dir` came from a registry without a
+/// signature by one of the `trusted` keys, as when an earlier Hew cached it. It has
+/// to be fetched again.
+pub(crate) fn is_unproved(package_dir: &Path, trusted: Option<&[String]>) -> bool {
+    CacheMetadata::read(package_dir).is_some_and(|metadata| metadata.is_unproved(trusted))
+}
+
+/// Where the package installed at `root` came from. Refuses a package without
+/// the counter-signature that its registry's known key requires.
 pub(crate) fn source_provenance(
+    root: &Path,
+    manifest: &crate::manifest::HewManifest,
+) -> Result<Option<SourceProvenance>, String> {
+    let provenance = recorded_provenance(root, manifest)?;
+    if let Some(provenance) = &provenance {
+        let trusted = crate::config::known_registry_keys(&provenance.registry);
+        if is_unproved(root, trusted.as_deref()) {
+            return Err(format!(
+                "{}@{} was downloaded before Hew could check its registry's signature; run `hew pkg \
+                 install` online to download and check it again",
+                manifest.package.name, manifest.package.version
+            ));
+        }
+    }
+    Ok(provenance)
+}
+
+/// [`source_provenance`] without asking for a signature, for a package that is not
+/// about to be used.
+pub(crate) fn recorded_provenance(
     root: &Path,
     manifest: &crate::manifest::HewManifest,
 ) -> Result<Option<SourceProvenance>, String> {
@@ -183,6 +234,7 @@ impl Registry {
         name: &str,
         version: &str,
         registry_checksum: &str,
+        trusted: Option<&[String]>,
     ) -> Result<Option<VerifiedCacheEntry>, String> {
         let pin = match self.pin_package_dir_for_if_present(registry, name, version) {
             Ok(pin) => pin,
@@ -230,6 +282,7 @@ impl Registry {
             || metadata.version != version
             || metadata.registry != registry
             || metadata.registry_checksum != registry_checksum
+            || metadata.is_unproved(trusted)
         {
             return Ok(None);
         }
@@ -281,17 +334,19 @@ impl Registry {
         name: &str,
         version: &str,
         registry_checksum: &str,
+        registry_key: Option<&str>,
         archive: &[u8],
     ) -> Result<(), String> {
-        Self::write_source_metadata(
-            package_dir,
-            CacheOrigin::Registry,
-            registry,
-            name,
-            version,
-            registry_checksum,
-            archive,
-        )
+        let metadata = CacheMetadata {
+            origin: CacheOrigin::Registry,
+            name: name.to_string(),
+            version: version.to_string(),
+            registry: registry.to_string(),
+            registry_checksum: registry_checksum.to_string(),
+            registry_key: registry_key.map(ToString::to_string),
+            tree_checksum: String::new(),
+        };
+        Self::write_source_metadata(package_dir, metadata, archive)
     }
 
     pub(crate) fn write_local_metadata(
@@ -301,36 +356,34 @@ impl Registry {
         version: &str,
         archive: &[u8],
     ) -> Result<(), String> {
-        Self::write_source_metadata(
-            package_dir,
-            CacheOrigin::LocalPublication,
-            registry,
-            name,
-            version,
-            &crate::tarball::checksum_bytes(archive),
-            archive,
-        )
+        let metadata = CacheMetadata {
+            origin: CacheOrigin::LocalPublication,
+            name: name.to_string(),
+            version: version.to_string(),
+            registry: registry.to_string(),
+            registry_checksum: crate::tarball::checksum_bytes(archive),
+            registry_key: None,
+            tree_checksum: String::new(),
+        };
+        Self::write_source_metadata(package_dir, metadata, archive)
     }
 
     fn write_source_metadata(
         package_dir: &Path,
-        origin: CacheOrigin,
-        registry: &str,
-        name: &str,
-        version: &str,
-        registry_checksum: &str,
+        mut metadata: CacheMetadata,
         archive: &[u8],
     ) -> Result<(), String> {
+        let (name, version) = (&metadata.name, &metadata.version);
         let manifest = crate::manifest::parse_manifest(&package_dir.join("hew.toml"))
             .map_err(|error| format!("cannot validate unpacked {name}@{version}: {error}"))?;
-        if manifest.package.name != name || manifest.package.version != version {
+        if manifest.package.name != *name || manifest.package.version != *version {
             return Err(format!(
                 "unpacked package identity mismatch for {name}@{version}: manifest declares {}@{}",
                 manifest.package.name, manifest.package.version
             ));
         }
 
-        if crate::tarball::checksum_bytes(archive) != registry_checksum {
+        if crate::tarball::checksum_bytes(archive) != metadata.registry_checksum {
             return Err(format!(
                 "cached archive checksum changed before publication for {name}@{version}"
             ));
@@ -344,14 +397,8 @@ impl Registry {
                 "unpacked tree checksum mismatch for {name}@{version}"
             ));
         }
-        let metadata = CacheMetadata {
-            origin,
-            name: name.to_string(),
-            version: version.to_string(),
-            registry: registry.to_string(),
-            registry_checksum: registry_checksum.to_string(),
-            tree_checksum,
-        };
+        metadata.tree_checksum = tree_checksum;
+        let (name, version) = (&metadata.name, &metadata.version);
         let content = toml::to_string(&metadata)
             .map_err(|error| format!("cannot serialize cache metadata: {error}"))?;
         crate::atomic_fs::write_atomic(&package_dir.join(CACHE_ARCHIVE_FILE), archive, 0o644)
@@ -370,8 +417,7 @@ impl Registry {
     /// publications never acquire this authority, even with identical bytes.
     #[must_use]
     pub(crate) fn verified_tree_checksum(package_dir: &Path) -> Option<String> {
-        let text = std::fs::read_to_string(package_dir.join(CACHE_METADATA_FILE)).ok()?;
-        let metadata: CacheMetadata = toml::from_str(&text).ok()?;
+        let metadata = CacheMetadata::read(package_dir)?;
         (metadata.origin == CacheOrigin::Registry).then_some(metadata.tree_checksum)
     }
 
@@ -696,19 +742,79 @@ mod tests {
             "foo",
             "1.0.0",
             &archive.checksum,
+            None,
             &archive.data,
         )
         .unwrap();
         assert!(reg
-            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &archive.checksum)
+            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &archive.checksum, None)
             .unwrap()
             .is_some());
 
         std::fs::write(pkg_dir.join("foo.hew"), "pub fn value() -> i64 { 2 }\n").unwrap();
         assert!(reg
-            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &archive.checksum)
+            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", &archive.checksum, None)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn an_entry_counts_only_with_a_signature_by_a_known_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::with_root(dir.path().to_path_buf());
+        let registry = "https://registry.example/api/v1";
+        let package = reg.package_dir_for(registry, "foo", "1.0.0");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("hew.toml"),
+            "[package]\nname = \"foo\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        let archive = crate::tarball::pack(&package, &[], &[]).unwrap();
+        let known = ["SHA256:known".to_string()];
+        let counts = |key: Option<&str>, trusted: Option<&[String]>| {
+            Registry::write_cache_metadata(
+                &package,
+                registry,
+                "foo",
+                "1.0.0",
+                &archive.checksum,
+                key,
+                &archive.data,
+            )
+            .unwrap();
+            let entry = reg
+                .verified_online_cache_entry(registry, "foo", "1.0.0", &archive.checksum, trusted)
+                .unwrap();
+            assert_eq!(entry.is_none(), is_unproved(&package, trusted));
+            entry.is_some()
+        };
+        assert!(counts(None, None));
+        assert!(!counts(None, Some(&known)));
+        assert!(!counts(Some("SHA256:other"), Some(&known)));
+        assert!(counts(Some("SHA256:known"), Some(&known)));
+
+        Registry::write_local_metadata(&package, registry, "foo", "1.0.0", &archive.data).unwrap();
+        assert!(!is_unproved(&package, Some(&known)));
+
+        let official = crate::config::DEFAULT_REGISTRY_API;
+        let manifest = crate::manifest::parse_manifest(&package.join("hew.toml")).unwrap();
+        let key = crate::config::known_registry_keys(official)
+            .unwrap()
+            .remove(0);
+        for (key, accepted) in [(None, false), (Some(key.as_str()), true)] {
+            Registry::write_cache_metadata(
+                &package,
+                official,
+                "foo",
+                "1.0.0",
+                &archive.checksum,
+                key,
+                &archive.data,
+            )
+            .unwrap();
+            assert_eq!(source_provenance(&package, &manifest).is_ok(), accepted);
+        }
     }
 
     #[test]
@@ -729,7 +835,7 @@ mod tests {
         std::fs::remove_file(&lease).unwrap();
 
         assert!(reg
-            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", "sha256:unused")
+            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", "sha256:unused", None)
             .unwrap()
             .is_none());
         assert!(
@@ -740,7 +846,7 @@ mod tests {
 
         std::fs::create_dir(&lease).unwrap();
         assert!(reg
-            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", "sha256:unused")
+            .verified_online_cache_entry(&registry_id, "foo", "1.0.0", "sha256:unused", None)
             .unwrap()
             .is_none());
         assert!(
@@ -770,6 +876,7 @@ mod tests {
             "foo",
             "1.0.0",
             &archive.checksum,
+            None,
             &archive.data,
         )
         .unwrap();
@@ -785,7 +892,7 @@ mod tests {
             std::fs::copy(first_dir.join(file), second_dir.join(file)).unwrap();
         }
         assert!(reg
-            .verified_online_cache_entry(second, "foo", "1.0.0", &archive.checksum)
+            .verified_online_cache_entry(second, "foo", "1.0.0", &archive.checksum, None)
             .unwrap()
             .is_none());
     }

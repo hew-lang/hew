@@ -1052,6 +1052,12 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   `hew pkg install`. `hew pkg install` refuses a package that would land
   inside a path dependency, such as `a.b` beside `a = { path = "../a" }`;
   depend on one of the two by version, or rename one.
+- **Packages from the official registry** need a counter-signature by the
+  registry key that Hew carries, whichever server or mirror sent them. Only
+  `slepp/helloworld` 0.1.0 to 0.5.2 has none; use a newer version. Packages
+  that an earlier Hew cached are downloaded again. A build with `--offline`
+  refuses them, so run `hew pkg install` online once after the upgrade. Other
+  registries work as before.
 - **Diagnostic paths and codes.** Diagnostics, in text and JSON, name a file
   below the current directory relative to it; a source given as an absolute
   path keeps it. A module that `hew.toml` does not declare is

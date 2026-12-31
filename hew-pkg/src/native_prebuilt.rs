@@ -227,9 +227,14 @@ fn package_artifact(
         let (cache, namespace) = cache_location(&registry, &source_checksum, &identity)?;
         let name = &manifest.package.name;
         let version = &manifest.package.version;
-        if let Some(cached) =
-            cache.verified_online_cache_entry(&namespace, name, version, &locked.checksum)?
-        {
+        let trusted = crate::config::known_registry_keys(&registry);
+        if let Some(cached) = cache.verified_online_cache_entry(
+            &namespace,
+            name,
+            version,
+            &locked.checksum,
+            trusted.as_deref(),
+        )? {
             let path =
                 validate_descriptor(cached.pin.path(), manifest, &source_checksum, &identity)?;
             return Ok(Some(PrebuiltArtifact {
@@ -241,7 +246,7 @@ fn package_artifact(
         if cache
             .pin_package_dir_for_if_present(&namespace, name, version)
             .map_err(|error| format!("native artifact cache integrity check failed: {error}"))?
-            .is_some()
+            .is_some_and(|pin| !crate::registry::is_unproved(pin.path(), trusted.as_deref()))
         {
             return Err(
                 "native artifact cache integrity check failed against hew.lock".to_string(),
@@ -346,14 +351,22 @@ pub(crate) fn fetch(
     let name = &manifest.package.name;
     let version = &manifest.package.version;
     let slot = cache.package_slot_for(&namespace, name, version);
-    let cached = cache.verified_online_cache_entry(&namespace, name, version, &record.cksum)?;
+    let trusted = crate::config::known_registry_keys(client.registry_identity());
+    let registry_key = trusted.as_ref().and_then(|keys| keys.first());
+    let cached = cache.verified_online_cache_entry(
+        &namespace,
+        name,
+        version,
+        &record.cksum,
+        trusted.as_deref(),
+    )?;
     let pin = if let Some(cached) = cached {
         cached.pin
     } else {
         if cache
             .pin_package_dir_for_if_present(&namespace, name, version)
             .map_err(|error| format!("native artifact cache integrity check failed: {error}"))?
-            .is_some()
+            .is_some_and(|pin| !crate::registry::is_unproved(pin.path(), trusted.as_deref()))
         {
             return Err("native artifact cache integrity check failed".to_string());
         }
@@ -373,6 +386,7 @@ pub(crate) fn fetch(
             name,
             version,
             &record.cksum,
+            registry_key.map(String::as_str),
             &bytes,
         )?;
         staged
@@ -539,6 +553,7 @@ mod tests {
             "acme.provenance",
             "0.1.0",
             &published_checksum,
+            None,
             &published,
         )
         .unwrap();

@@ -221,6 +221,9 @@
 
 ### Security
 
+- `hew pkg` checks packages from the official registry against a registry key
+  that Hew carries. It downloads packages cached by an earlier version again,
+  so run `hew pkg install` online once before you build offline.
 - Markdown with many nested image wikilinks, `![[![[…]]]]`, no longer takes
   time that grows with the square of its length to render
   (`RUSTSEC-2026-0433`). Only the innermost one is now an image; the outer

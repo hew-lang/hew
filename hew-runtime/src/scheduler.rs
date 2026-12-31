@@ -5843,7 +5843,6 @@ mod tests {
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
-            state_drop_borrowed: AtomicBool::new(false),
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -7478,9 +7477,8 @@ mod tests {
         install_scheduler_for_test(worker_less_scheduler_for_test());
 
         // Register a top-level supervisor root on the runtime-owned list.
-        // SAFETY: hew_supervisor_new returns a valid owned supervisor pointer.
-        let sup = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
-        // SAFETY: sup is a valid pointer returned by hew_supervisor_new.
+        let sup = crate::supervisor::test_tree::unstarted();
+        // SAFETY: sup is a valid pointer.
         unsafe { crate::shutdown::hew_shutdown_register_supervisor(sup) };
         assert!(
             crate::shutdown::is_supervisor_registered_for_test(sup),
@@ -7513,8 +7511,7 @@ mod tests {
 
         install_scheduler_for_test(worker_less_scheduler_for_test());
 
-        // SAFETY: hew_supervisor_new returns a valid owned supervisor pointer.
-        let sup = unsafe { crate::supervisor::hew_supervisor_new(1, 3, 60) };
+        let sup = crate::supervisor::test_tree::unstarted();
         // SAFETY: sup is valid and remains registered until cleanup below.
         unsafe { crate::shutdown::hew_shutdown_register_supervisor(sup) };
 
@@ -8162,7 +8159,6 @@ mod tests {
             local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
             sys_dispatch: None,
             state_drop_consumed: AtomicBool::new(false),
-            state_drop_borrowed: AtomicBool::new(false),
             parked_ask_channel: AtomicPtr::new(std::ptr::null_mut()),
             checked_invocation: AtomicPtr::new(std::ptr::null_mut()),
             #[cfg(not(target_arch = "wasm32"))]

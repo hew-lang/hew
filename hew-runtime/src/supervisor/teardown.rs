@@ -53,8 +53,13 @@ thread_local! {
 /// `Gone` for a root (spec 5.10.1 and 5.10.3, rule 2).
 pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_native::EndCause) {
     // SAFETY: callers keep `sup` live; its links are immutable.
-    let (token, parent, index) =
-        unsafe { ((*sup).local_pid_id, (*sup).parent, (*sup).index_in_parent) };
+    let (token, parent, index) = unsafe {
+        (
+            (*sup).local_pid_id,
+            (*sup).parent(),
+            (*sup).index_in_parent(),
+        )
+    };
     let completion = crate::lifetime::local_handles::current_supervisor_completion(token);
     if let Some(completion) = &completion {
         completion.begin(cause);
@@ -166,7 +171,7 @@ pub(crate) fn mark_child_spec_spent(sup: *mut HewSupervisor, identity: u64) {
     let mut replay = None;
     {
         // SAFETY: callers keep `sup` live; the guard serializes this scoped
-        // spec mutation with restart publication and dynamic removal.
+        // spec mutation with restart publication.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
         let declined = role_book::Event::Ruled(role_book::Outcome::Declined);
         // SAFETY: callers keep `sup` live.
@@ -227,7 +232,7 @@ pub(super) unsafe fn return_supervisor_to_runtime_cleanup(sup: *mut HewSuperviso
     let control = unsafe { handles.as_ref() }
         .and_then(|handles| handles.supervisor_control_for_raw(token, sup));
     // SAFETY: the deferred owner still holds the live supervisor allocation.
-    if unsafe { (*sup).parent.is_null() } {
+    if unsafe { (*sup).parent().is_null() } {
         // Publish the handback before the root is back: a stop that takes the
         // restored root from the cleanup set and loses the claim must see it.
         if let Some(control) = control {
@@ -288,7 +293,7 @@ pub(crate) unsafe fn claim_nested_supervisor_for_detach(
     // claim makes this path the only authority allowed to detach/publish it.
     // On the cleanup fallback, the exact control proves access is closed and
     // fully drained while the parent roster retains allocation ownership.
-    unsafe { (*sup).parent = ptr::null_mut() };
+    unsafe { (*sup).set_parent(ptr::null_mut()) };
     #[cfg(test)]
     order_hooks::hit(order_hooks::Point::NestedDetached, sup as usize);
     // SAFETY: the claimed detached allocation remains live through stop or a
@@ -474,7 +479,7 @@ impl SupervisorTeardown {
     ) -> Self {
         request_supervisor_shutdown(sup);
         // SAFETY: the claim keeps `sup` live.
-        let self_actor = unsafe { (*sup).self_actor };
+        let self_actor = unsafe { (*sup).self_actor() };
         if !self_actor.is_null() {
             // SAFETY: the self actor lives as long as its supervisor.
             unsafe { actor::begin_end(self_actor, crate::actor_native::EndCause::Stop) };
@@ -562,7 +567,7 @@ impl SupervisorTeardown {
 
     fn self_actor_quiescent(&self) -> bool {
         // SAFETY: the claim keeps `sup` and its self actor live.
-        let self_actor = unsafe { (*self.sup).self_actor };
+        let self_actor = unsafe { (*self.sup).self_actor() };
         self_actor.is_null() || actor_is_supervisor_quiescent(self_actor)
     }
 
@@ -766,7 +771,7 @@ impl SupervisorTeardown {
             .enumerate()
         {
             if !pointer.is_null() {
-                // Legacy attached supervisors without a declaration go last.
+                // A supervisor attached without a declaration goes last.
                 let identity = spec.as_ref().map_or(0, |spec| spec.identity);
                 let stop_ns = spec.as_ref().map_or(-1, |spec| spec.stop_ns);
                 children.push((identity, TeardownChild::Supervisor { index, stop_ns }));
@@ -886,24 +891,23 @@ impl SupervisorTeardown {
         // self actor is no longer dispatching, and every child is released.
         let mut s = unsafe { Box::from_raw(self.sup) }; // ALLOCATOR-PAIRING: GlobalAlloc
         s.book.finish_sets();
-        if !s.self_actor.is_null() {
+        if !s.self_actor().is_null() {
             drop(s.actor_name.take());
             // SAFETY: self_actor was stopped and waited for; it is no longer
             // dispatching. Its state is this allocation, so it is detached
             // before the runtime frees the actor once its last holder lets go.
             unsafe {
-                (*s.self_actor).state = ptr::null_mut();
-                (*s.self_actor).state_size = 0;
-                actor::release_ended_actor(s.self_actor);
+                (*s.self_actor()).state = ptr::null_mut();
+                (*s.self_actor()).state_size = 0;
+                actor::release_ended_actor(s.self_actor());
             }
-            s.self_actor = ptr::null_mut();
+            s.set_self_actor(ptr::null_mut());
         }
 
         let (config_buf, config_drop_fn) = {
             let mut roster = s.roster.lock_or_recover();
             let config_buf = std::mem::replace(&mut roster.config_buf, ptr::null_mut());
             let config_drop_fn = roster.config_drop_fn.take();
-            roster.config_size = 0;
             (config_buf, config_drop_fn)
         };
 
@@ -927,8 +931,7 @@ impl SupervisorTeardown {
                 unsafe { drop_fn(config_buf) };
             }
             // SAFETY: config_buf was a sized-block allocation adopted from
-            // codegen via hew_supervisor_add_child_spec /
-            // hew_supervisor_set_child_init_fn. Inner owned fields were
+            // codegen. Inner owned fields were
             // released above; this free reclaims the config wrapper itself.
             unsafe { crate::mem::buf_free(config_buf) }; // ALLOCATOR-PAIRING: GlobalAlloc
         }
@@ -1203,553 +1206,4 @@ pub(crate) unsafe fn publish_teardown(
 ) {
     // SAFETY: forwarded from the caller.
     TeardownTask::publish(unsafe { SupervisorTeardown::new(sup, teardown) });
-}
-
-/// Restart a child from its spec, returning the new actor pointer.
-///
-/// # Safety
-///
-/// `sup` must be valid and `index` must be within `child_count` (for
-/// restarts) or equal to `child_count` (for initial spawns, where the
-/// caller is responsible for pushing the result onto the `children` vec).
-fn restart_snapshot_is_current(
-    sup: *mut HewSupervisor,
-    index: usize,
-    spec_identity: u64,
-    spec_revision: u64,
-    template: &Arc<ChildStateTemplate>,
-) -> bool {
-    // SAFETY: caller keeps the supervisor allocation live for this operation.
-    let roster = unsafe { &(*sup).roster }.lock_or_recover();
-    roster.child_specs.get(index).is_some_and(|spec| {
-        spec.identity == spec_identity
-            && spec.revision == spec_revision
-            && Arc::ptr_eq(&spec.state_template, template)
-    })
-}
-
-pub(super) fn fail_restart_snapshot(
-    sup: *mut HewSupervisor,
-    index: usize,
-    spec_identity: u64,
-    spec_revision: u64,
-    template: &Arc<ChildStateTemplate>,
-) {
-    // SAFETY: caller keeps the allocation live; roster mutation is serialized.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the caller keeps the owner live; cancellation freezes slots.
-    if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
-        return;
-    }
-    let child_specs = &mut roster.child_specs;
-    let Some(spec) = child_specs.get_mut(index) else {
-        return;
-    };
-    if spec.spent
-        || spec.identity != spec_identity
-        || spec.revision != spec_revision
-        || !Arc::ptr_eq(&spec.state_template, template)
-    {
-        return;
-    }
-    apply_restart_backoff(spec);
-    // SAFETY: the same roster guard protects child-slot mutation.
-    if let Some(slot) = roster.children.get_mut(index) {
-        *slot = ptr::null_mut();
-    }
-}
-
-pub(super) fn publish_restart_snapshot(
-    sup: *mut HewSupervisor,
-    index: usize,
-    spec_identity: u64,
-    spec_revision: u64,
-    template: &Arc<ChildStateTemplate>,
-    child: *mut HewActor,
-) -> bool {
-    // SAFETY: caller keeps the allocation live; roster mutation is serialized.
-    let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: shutdown publishes cancellation before capturing role targets.
-    if unsafe { (*sup).cancelled.load(Ordering::Acquire) } {
-        return false;
-    }
-    // SAFETY: caller keeps the allocation live through this guarded publish.
-    let sup_actor_id = supervisor_actor_id(sup);
-    // SAFETY: the roster guard above provides exclusive spec access.
-    let child_specs = &mut roster.child_specs;
-    let Some(spec) = child_specs.get_mut(index) else {
-        return false;
-    };
-    if spec.spent
-        || spec.identity != spec_identity
-        || spec.revision != spec_revision
-        || !Arc::ptr_eq(&spec.state_template, template)
-    {
-        return false;
-    }
-
-    // Complete registration while the exact-generation check and slot store
-    // are still indivisible. A state-drop setter may have published into the
-    // shared descriptor after this restart's initial snapshot; reload it here
-    // so no late actor can replace the back-filled predecessor with `None`.
-    if !child.is_null() {
-        if let Some(drop_fn) = template.allocation.state_drop.load() {
-            // SAFETY: `child` is the unpublished actor built from this exact
-            // spec generation and the descriptor matches its state layout.
-            unsafe { actor::hew_actor_set_state_drop(child, drop_fn) };
-        }
-        if let Some(clone_fn) = template.clone_fn {
-            // SAFETY: same exact-generation argument as the drop descriptor.
-            unsafe { actor::hew_actor_set_state_clone(child, clone_fn) };
-        }
-    }
-    // Adoption is the commit point: the roster takes the allocation from the
-    // runtime, which would otherwise free it after its terminal cleanup. A
-    // child that already ended or began retiring is not published.
-    // SAFETY: the caller keeps `child` live through this publish and has
-    // written its supervision edge.
-    if !child.is_null() && !crate::lifetime::live_actors::adopt_supervised_child(unsafe { &*child })
-    {
-        return false;
-    }
-    circuit_breaker_record_success(spec, sup_actor_id);
-    if !child.is_null() {
-        spec.backoff.published();
-    }
-    // SAFETY: the same roster guard protects child-slot mutation.
-    if let Some(slot) = roster.children.get_mut(index) {
-        *slot = child;
-    }
-    if child.is_null() {
-        return true;
-    }
-    let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
-    // SAFETY: the caller keeps `sup` and `child` live through this publish.
-    let effects = unsafe { publish_actor(&(*sup).book, slot, child) };
-    drop(roster);
-    apply_effects(sup, slot, effects);
-    true
-}
-
-unsafe fn discard_unpublished_restart(child: *mut HewActor, stop_ns: i64) {
-    if child.is_null() {
-        return;
-    }
-    // SAFETY: the child was freshly spawned but never published in a roster
-    // slot, so this thread is its only lifecycle owner; its stop is bounded by
-    // its declaration's `stop:` clause, and the runtime frees it once its end
-    // has run.
-    unsafe {
-        child_stop::stop_detached(child, stop_ns);
-        actor::release_after_end(child);
-    }
-}
-
-pub(crate) unsafe fn restart_child_from_spec(
-    sup: *mut HewSupervisor,
-    index: usize,
-) -> *mut HewActor {
-    // SAFETY: forwards the caller's liveness contract; no identity constraint
-    // is needed for construction and direct index-based administrative calls.
-    unsafe { restart_child_from_spec_expected(sup, index, None) }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear restart transaction keeps snapshot, spawn, registration, lifecycle, and exact-generation publish visibly ordered"
-)]
-pub(crate) unsafe fn restart_child_from_spec_expected(
-    sup: *mut HewSupervisor,
-    mut index: usize,
-    expected_identity: Option<u64>,
-) -> *mut HewActor {
-    // Snapshot every spec scalar and retain the immutable template generation
-    // under the roster lock. The Arc is the template lifetime lease: setters
-    // may publish a replacement generation and remove_child may extract/drop
-    // the spec immediately after this section, but neither can reclaim the
-    // bytes this restart will read. Clone/init callbacks deliberately run after
-    // the lock is released so unsafe out-of-tree callbacks may re-enter a
-    // supervisor API without self-deadlocking.
-    let (
-        spec_identity,
-        spec_revision,
-        template,
-        child_sys_dispatch,
-        opts,
-        state_drop_fn,
-        lifecycle_fn,
-        init_fn,
-        config,
-        stop_ns,
-    ) = {
-        // SAFETY: caller guarantees `sup` is live; the guard serializes roster access.
-        let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        let child_specs = &roster.child_specs;
-        if let Some(identity) = expected_identity {
-            let Some(current_index) = child_specs
-                .iter()
-                .position(|candidate| candidate.identity == identity)
-            else {
-                return ptr::null_mut();
-            };
-            index = current_index;
-        }
-        let Some(spec) = child_specs.get(index) else {
-            return ptr::null_mut();
-        };
-        // Native declarations are driven by the pending resumable transaction.
-        if spec.native_spawn.is_some() {
-            return ptr::null_mut();
-        }
-        let template = Arc::clone(&spec.state_template);
-        let opts = HewActorOpts {
-            init_state: template.allocation.state,
-            state_size: template.allocation.size,
-            dispatch: spec.dispatch,
-            mailbox_capacity: spec.mailbox_capacity,
-            overflow: spec.overflow,
-            coalesce_match_fn: spec.coalesce_match_fn,
-            coalesce_fallback: spec.coalesce_fallback,
-            budget: 0,
-            cycle_capable: spec.cycle_capable,
-            message_drop_fn: spec.message_drop_fn,
-        };
-        (
-            spec.identity,
-            spec.revision,
-            template,
-            spec.sys_dispatch,
-            opts,
-            spec.state_template.allocation.state_drop.load(),
-            spec.lifecycle_fn,
-            spec.init_fn,
-            spec.config,
-            spec.stop_ns,
-        )
-    };
-    run_restart_spec_snapshot_hook_for_test();
-
-    let state_clone_fn = template.clone_fn;
-    let borrows_shallow_template = init_fn.is_none()
-        && state_clone_fn.is_none()
-        && (template.borrows_typed_fields || (opts.state_size != 0 && !opts.init_state.is_null()));
-
-    // ── Init-closure restart model ────────────────────────────────────
-    //
-    // When the spec carries an `init_fn`, the thunk PRODUCES the child's state
-    // (initial spawn AND every restart) by re-running every init-arg
-    // expression against the supervisor's config. This REPLACES the byte-copy
-    // template / clone-fn template paths below: there is no captured template
-    // to clone, so each incarnation gets fresh, unaliased owned values rather
-    // than replaying an aliased byte-copy template.
-    //
-    // Ownership/drop contract (the memory-safety crux):
-    //  - The thunk returns a fresh, fully-owned state wrapper (`res.state`).
-    //  - On thunk OOM (`res.state == null`): fail closed exactly like the
-    //    clone-OOM path — apply backoff, leave the slot null, do NOT advance
-    //    the circuit breaker. The crash was already counted by `record_restart`.
-    //  - On success: ownership of `res.state` transfers to
-    //    `hew_actor_spawn_opts_adopt` (no second deep-copy). The new actor's
-    //    `state_drop_fn` (registered below) frees its owned fields on the NEXT
-    //    crash/teardown. The config buffer is only READ; it is freed once at
-    //    supervisor teardown.
-    //  - Adopt failure: `hew_actor_spawn_opts_adopt` `buf_free`s the wrapper
-    //    but cannot run `state_drop_fn`, so inner owned fields leak. This is
-    //    OOM-only and the restart still fails closed. Do NOT call
-    //    `state_drop_fn` here: its expected layout is only guaranteed once
-    //    adopt has initialized the actor, so a half-adopted wrapper could
-    //    double-free.
-    let new_child = if let Some(init_fn) = init_fn {
-        // SAFETY: `init_fn` is a codegen-emitted thunk matching the
-        // `HewChildInitFn` contract; `config` is either null or the
-        // supervisor-owned config buffer (alive for the supervisor's lifetime).
-        let res = unsafe { init_fn(config.cast_const()) };
-        if res.state.is_null() {
-            fail_restart_snapshot(sup, index, spec_identity, spec_revision, &template);
-            return ptr::null_mut();
-        }
-        // Build opts around the thunk-produced state and adopt it (no second
-        // copy). `init_state`/`state_size` come from the thunk result, NOT the
-        // spec template (which is null/0 on the thunk path).
-        let thunk_opts = HewActorOpts {
-            init_state: res.state,
-            state_size: res.size,
-            dispatch: opts.dispatch,
-            mailbox_capacity: opts.mailbox_capacity,
-            overflow: opts.overflow,
-            coalesce_match_fn: opts.coalesce_match_fn,
-            coalesce_fallback: opts.coalesce_fallback,
-            budget: 0,
-            cycle_capable: opts.cycle_capable,
-            message_drop_fn: opts.message_drop_fn,
-        };
-        // SAFETY: thunk_opts is valid; ownership of `res.state` transfers.
-        unsafe { actor::hew_actor_spawn_opts_adopt(&raw const thunk_opts, res.state) }
-    } else {
-        // ── Template paths (no init_fn) ─────────────────────────────────
-        //
-        // For stateless children and C ABI callers. The spawn shape depends on
-        // whether the actor has a registered deep-clone function.
-        //
-        // **state_clone_fn registered**: call the codegen-emitted clone fn to
-        // produce a fresh, independently-owned wrapper from the spec's template,
-        // then hand ownership to `hew_actor_spawn_opts_adopt`, so the spec and
-        // the actor never alias owned heap pointers.
-        //
-        // **Null-clone-return policy**: when `clone_fn` itself returns null
-        // (OOM), return early **without** `circuit_breaker_record_success`, or
-        // repeated null-clones would silently close the breaker and mask OOM.
-        // `record_restart` already counted the attempt, so max-restarts and
-        // escalation still fire on persistent failure.
-        //
-        // **state_clone_fn NOT registered**: byte-copy via
-        // `hew_actor_spawn_opts`.
-        if let Some(clone_fn) = state_clone_fn {
-            if opts.state_size == 0 || opts.init_state.is_null() {
-                // Zero-sized or null template: nothing to clone or adopt.
-                // SAFETY: opts is valid.
-                unsafe { actor::hew_actor_spawn_opts(&raw const opts) }
-            } else {
-                // SAFETY: spec.init_state is a sized-block wrapper of `state_size`
-                // bytes, replaced by the clone-aware template at registration
-                // time. clone_fn matches the HewStateCloneFn contract.
-                let cloned = unsafe { clone_fn(opts.init_state.cast_const()) };
-                if cloned.is_null() {
-                    // Clone OOM: apply backoff, leave slot null, do NOT advance
-                    // circuit-breaker success. The crash that triggered this
-                    // restart was already counted by `record_restart` at the
-                    // outer level.
-                    fail_restart_snapshot(sup, index, spec_identity, spec_revision, &template);
-                    return ptr::null_mut();
-                }
-                // SAFETY: opts is valid; ownership of `cloned` is transferred.
-                unsafe { actor::hew_actor_spawn_opts_adopt(&raw const opts, cloned) }
-            }
-        } else if state_drop_fn.is_some() && !template.borrows_typed_fields {
-            // No `state_clone_fn` registered, but `state_drop_fn` IS: the
-            // legacy byte-copy path below is only sound for BitCopy actor
-            // state (plain-old-data fields with no owned heap pointers). A
-            // registered `state_drop_fn` means the actor's state owns heap
-            // fields, so byte-copying the template would alias those owned
-            // pointers between the template and every spawned incarnation —
-            // a double-free on teardown. Codegen-emitted actors never reach
-            // this path: they carry an `init_fn` thunk that produces fresh
-            // owned values per incarnation. A C-ABI caller that registers
-            // `state_drop_fn` without `state_clone_fn` gets a refused restart
-            // here instead of a silent alias.
-            set_last_error(format!(
-                "hew_supervisor_set_child_state_drop: child {index} registered a state-drop \
-                 function without a matching state-clone function; restart refused rather than \
-                 byte-copying owned heap state"
-            ));
-            fail_restart_snapshot(sup, index, spec_identity, spec_revision, &template);
-            return ptr::null_mut();
-        } else {
-            // Either no typed drop exists (BitCopy), or the caller explicitly
-            // keeps all pointees alive under the borrowed-state contract.
-            // The lease pins wrapper bytes through spawn; external ownership
-            // pins pointees through every incarnation's deferred reclamation.
-            // Borrowed actors are marked before callbacks or publication below.
-            //
-            // SAFETY: opts is valid and the selected state contract admits a
-            // wrapper byte copy without transferring typed-field ownership.
-            unsafe { actor::hew_actor_spawn_opts(&raw const opts) }
-        }
-    };
-
-    if !new_child.is_null() {
-        // SAFETY: new_child was just spawned and is valid.
-        unsafe {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_possible_wrap,
-                reason = "child index fits in i32 for any reasonable child count"
-            )]
-            {
-                (*new_child).supervisor = sup.cast::<c_void>();
-                (*new_child).supervisor_child_index = index as i32;
-            }
-            if borrows_shallow_template {
-                // The legacy spawn copied only wrapper bytes from the
-                // persistent spec. Its embedded fields alias the original
-                // external owner, so this incarnation starts without typed-drop
-                // authority. Fresh init/clone branches deliberately retain
-                // the actor allocator's default owned provenance.
-                actor::mark_state_drop_borrowed(new_child);
-            }
-        }
-
-        // Register the child's SYSTEM entry point on every incarnation. It is
-        // carried in the spec, not set post-hoc by the program, so a restarted
-        // child receives `#[on(exit)]` / `#[on(down)]` signals exactly as its
-        // predecessor did.
-        // SAFETY: new_child was just spawned and is valid.
-        unsafe { actor::hew_actor_set_sys_dispatch(new_child, child_sys_dispatch) };
-
-        // Register the state-drop callback so restarted actors free their
-        // heap-allocated fields (e.g. Vec, String) on teardown.
-        if let Some(drop_fn) = state_drop_fn {
-            // SAFETY: new_child is valid; drop_fn is a codegen-emitted
-            // function with the correct signature.
-            unsafe { actor::hew_actor_set_state_drop(new_child, drop_fn) };
-        }
-
-        // Register the state-clone callback on the actor itself for symmetry
-        // and future direct-spawn restart consumers (the supervisor restart
-        // path reads the clone fn from the spec, not the actor, but storing
-        // it on the actor matches the state_drop_fn pattern).
-        if let Some(clone_fn) = state_clone_fn {
-            // SAFETY: new_child is valid; clone_fn is a codegen-emitted
-            // function with the correct signature.
-            unsafe { actor::hew_actor_set_state_clone(new_child, clone_fn) };
-        }
-
-        // Claim the lifecycle linearization point only while this exact spec
-        // and template generation still occupy the slot. A remove that wins
-        // first prevents the callback; a remove that starts after this check
-        // linearizes after lifecycle began. The actor remains unpublished, so
-        // a later identity mismatch simply tears it down below.
-        if !restart_snapshot_is_current(sup, index, spec_identity, spec_revision, &template) {
-            // SAFETY: the actor has not been stored in the supervisor roster.
-            unsafe { discard_unpublished_restart(new_child, stop_ns) };
-            return ptr::null_mut();
-        }
-
-        // Fire the actor's lifecycle wrapper (`init()` / `#[on(start)]`).
-        //
-        // The single supervised-lifecycle firing site: the initial spawn and
-        // every restart flow through here, so init/on_start run exactly once
-        // per incarnation.
-        //
-        // Fired BEFORE `store_child_slot`, the visibility edge that makes the
-        // child reachable via `sup.<name>`, so lifecycle completes before any
-        // external code can message it. The wrapper takes the actor's state
-        // lock; none is held here.
-        if let Some(lifecycle_fn) = lifecycle_fn {
-            // SAFETY: new_child was just spawned and is valid; lifecycle_fn is a
-            // codegen-emitted C-ABI wrapper matching the HewLifecycleFn contract.
-            unsafe { lifecycle_fn(new_child) };
-        }
-    }
-
-    // Publish and record circuit success only if both roster identity and the
-    // immutable template generation still match after lifecycle. This closes
-    // remove/swap and concurrent-setter races without holding the roster lock
-    // across arbitrary lifecycle code. For initial spawns the child vec has no
-    // slot yet; identity validation still succeeds and the caller pushes it.
-    if !new_child.is_null()
-        && !publish_restart_snapshot(
-            sup,
-            index,
-            spec_identity,
-            spec_revision,
-            &template,
-            new_child,
-        )
-    {
-        // SAFETY: publication failed, so no supervisor slot owns this actor.
-        unsafe { discard_unpublished_restart(new_child, stop_ns) };
-        return ptr::null_mut();
-    }
-    new_child
-}
-
-/// Restart a child supervisor from its stored init fn, returning the new
-/// supervisor pointer.
-///
-/// # Safety
-///
-/// `sup` must be valid and `index` must be within `child_supervisors`.
-pub(crate) unsafe fn restart_child_supervisor_from_spec(
-    sup: *mut HewSupervisor,
-    index: usize,
-) -> *mut HewSupervisor {
-    let (spawn, old_child, old_token, temporary) = {
-        // SAFETY: caller keeps `sup` live and the guard protects all three
-        // parallel nested-supervisor vectors.
-        let guard = unsafe { &(*sup).roster }.lock_or_recover();
-        // SAFETY: `sup` remains live for this scoped, lock-protected read.
-        let s = &*guard;
-        debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_tokens.len());
-        debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_specs.len());
-        let Some(spec) = s.child_supervisor_specs.get(index).and_then(Option::as_ref) else {
-            return ptr::null_mut();
-        };
-        if spec.spent {
-            return ptr::null_mut();
-        }
-        (
-            spec.spawn,
-            s.child_supervisors[index],
-            s.child_supervisor_tokens[index],
-            spec.restart_policy == RESTART_TEMPORARY,
-        )
-    };
-
-    let new_child = match spawn {
-        // SAFETY: the constructor was registered alongside this child.
-        SupervisorChildSpawn::Legacy(init) => unsafe { init() },
-        // Native constructors are driven by the pending group transaction.
-        SupervisorChildSpawn::Native { .. } => return ptr::null_mut(),
-    };
-    if new_child.is_null() {
-        return ptr::null_mut();
-    }
-
-    // SAFETY: `new_child` and `sup` are valid pointers.
-    unsafe {
-        adopt_nested_edge(new_child, sup, index, temporary);
-        roots::hew_shutdown_unregister_supervisor(new_child);
-    }
-    // SAFETY: `new_child` is the live allocation returned by `init_fn`.
-    let new_token = unsafe { (*new_child).local_pid_id };
-    {
-        // Publish pointer+token as one exact replacement. If another teardown
-        // already removed/replaced this entry while init ran, return the new
-        // allocation to top-level cleanup instead of corrupting its roster.
-        // SAFETY: caller keeps `sup` live through this publication attempt.
-        let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
-        // SAFETY: the guard serializes this scoped mutable roster access.
-        let s = &mut *guard;
-        // SAFETY: shutdown cancellation freezes this roster before snapshot.
-        if unsafe { (*sup).cancelled.load(Ordering::Acquire) }
-            || s.child_supervisors.get(index).copied() != Some(old_child)
-            || s.child_supervisor_tokens.get(index).copied() != Some(old_token)
-        {
-            // SAFETY: publication failed, so restore top-level ownership of
-            // the still-live, otherwise-unpublished allocation.
-            unsafe {
-                (*new_child).parent = ptr::null_mut();
-                roots::hew_shutdown_register_supervisor(new_child);
-            }
-            return ptr::null_mut();
-        }
-        // SAFETY: `new_child` is the live allocation returned by `init_fn`.
-        let effects = unsafe { s.publish_nested(&(*sup).book, index, new_child, new_token) };
-        if let Some(spec) = s.child_supervisor_specs[index].as_mut() {
-            spec.backoff.published();
-        }
-        debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_tokens.len());
-        debug_assert_eq!(s.child_supervisors.len(), s.child_supervisor_specs.len());
-        drop(guard);
-        apply_effects(
-            sup,
-            role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)),
-            effects,
-        );
-    }
-
-    // `old_token` and `new_token` are always distinct here: `local_pid_id` is
-    // minted fresh per `hew_supervisor_new` and never reset or reused, so a
-    // pointer comparison is the wrong identity check — an allocator (observed
-    // on Windows and macOS) can hand the freed `old_child` block straight
-    // back out to `new_child`, making `old_child == new_child` true for two
-    // genuinely different incarnations. The only real question here is
-    // whether there was a previous child to retire at all.
-    if !old_child.is_null() {
-        retain_nested_completion(sup, old_token);
-        stop_local_supervisor(old_token);
-    }
-
-    new_child
 }

@@ -55,6 +55,11 @@
 - A program that ends while a supervisor restarts a group can no longer hang
   when a child that the restart left behind, after failing to stop it, waits
   for one of the group's roles.
+- While a nested supervisor starts, a child whose restart budget is already
+  spent is reported as `Restarting`, as it is once the subtree runs, because
+  the parent can still bring it back. It was reported as `Dead`, for good.
+- A child that crashes while its supervisor is still starting no longer reads
+  parts of the supervisor that are being written.
 - A `spawn` into a supervisor's set that waits behind a group restart when the
   supervisor is stopped always answers `.Stopping`. It could answer `.Ok` with
   an actor that was already being stopped.
@@ -67,6 +72,11 @@
   0.15.0-rc1 a loop that built and released a short `Rc` chain each turn ran
   about three times slower. Long chains still release without using native
   stack for each cell, in the same order.
+
+### Removed
+
+- The runtime's circuit breakers and its hand-built supervisors, which no Hew
+  program could reach, and the three `supervisor_circuit_*` trace events.
 
 ### Security
 

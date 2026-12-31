@@ -248,6 +248,9 @@ interface FrameContext {
   copiedFor?: Activation;
   /// Constructs a replacement for a child whose supervisor already runs.
   restart?: boolean;
+  /// The supervisor whose nested role this context's body constructs, and the
+  /// latest supervisor the body made, which it returns.
+  nestedRole?: { owner: SupervisorInstance; made?: SupervisorInstance };
   /// The exact initial member whose evaluated keys this constructor saves.
   initialMember?: RoleState;
   pendingCancellation?: Fault;
@@ -535,6 +538,9 @@ interface SupervisorInstance {
   /// the crash of giving up.
   endReason?: "Stopped" | "Terminated" | "Crashed";
   supervisor?: { owner: SupervisorInstance; child: number };
+  /// The context that spawned it, which can be a nested role's body whose
+  /// supervisor is still to adopt it.
+  spawnedBy: FrameContext;
   closed: Array<() => void>;
   /// The parent's group restart this supervisor's stop belongs to.
   groupStop?: GroupStop;
@@ -558,9 +564,9 @@ interface RoleSlot {
 }
 
 /// How a role stands (spec 5.10.1): it holds a running incarnation, it is on
-/// its way back (restarting now, after a backoff delay or once its circuit
-/// closes), or it does not come back.
-type Ruling = "Live" | "Restarting" | "BackoffDelay" | "CircuitOpen" | "Gone";
+/// its way back (restarting now or after a backoff delay), or it does not
+/// come back.
+type Ruling = "Live" | "Restarting" | "BackoffDelay" | "Gone";
 
 /// Why an incarnation's end began: a graceful stop, or one of the cuts.
 type EndCause = "stop" | "terminate" | "bound" | "ownStop" | "stall";
@@ -603,7 +609,7 @@ type RoleEvent =
   | { kind: "settled"; debt: number }
   | {
       kind: "ruled";
-      outcome: "restart" | "BackoffDelay" | "CircuitOpen" | "declined";
+      outcome: "restart" | "BackoffDelay" | "declined";
     }
   | { kind: "requested"; cause: "stop" | "terminate"; budget: boolean }
   | { kind: "vacated"; target: VmValue }
@@ -8461,6 +8467,7 @@ class ExecutorV1 {
           ending: null,
           restarting: [],
           constructor: null,
+          spawnedBy: act.context,
           memberStarts: new Set(),
           startsUnderway: 0,
           pendingRestarts: [],
@@ -8480,6 +8487,12 @@ class ExecutorV1 {
           closed: [],
         };
         this.supervisors.set(owner.id, owner);
+        const nested = act.context.nestedRole;
+        if (nested) {
+          const argument = nested.made;
+          nested.made = owner;
+          if (argument) this.resumeConstruction(argument);
+        }
         this.trace.allocateId("supervisor", owner.id, act.context.id);
         this.trace.snapshot("supervisor.spawn", { supervisor_id: owner.id });
         this.running = false;
@@ -10284,7 +10297,9 @@ class ExecutorV1 {
   private resumeConstruction(owner: SupervisorInstance): void {
     if (owner.constructor || owner.restarting || !owner.alive) return;
     while (owner.alive && !owner.restarting) {
-      const pending = owner.pendingRestarts.shift();
+      const pending = this.awaitsAdoption(owner)
+        ? undefined
+        : owner.pendingRestarts.shift();
       if (pending) this.restartChild(owner, pending.child, pending.debts);
       else {
         const next = owner.pendingStarts.values().next();
@@ -10564,6 +10579,8 @@ class ExecutorV1 {
         if (stopped) this.settleSupervisorStop(owner);
       },
     );
+    if ("supervisor" in declaration.spec.role)
+      owner.constructor.nestedRole = { owner };
     if (declaration.spec.set_limit && !declaration.members.has(child))
       owner.constructor.initialMember = owner.book[child];
   }
@@ -10589,6 +10606,8 @@ class ExecutorV1 {
     } else if (value.kind === "supervisor")
       this.supervisorFor(value).supervisor = { owner, child };
     this.rule(owner, child, { kind: "installed", occupant: value });
+    if (value.kind === "supervisor")
+      this.resumeConstruction(this.supervisorFor(value));
   }
 
   /// The supervisor incarnation whose slot `role` names: the root it was
@@ -10657,13 +10676,25 @@ class ExecutorV1 {
   }
 
   /// Whether `owner`'s restart budget lets role `child` return now: a
-  /// backoff or a parent takes an exhausted budget over (matching native).
+  /// backoff or a parent, also one still to adopt it, takes an exhausted
+  /// budget over (matching native).
   private budgetAllows(owner: SupervisorInstance, child: number): boolean {
     const backoff = owner.book[child]!.declaration.backoff;
     if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
+    if (this.awaitsAdoption(owner)) return true;
     // A crash of a role a group restart has taken joins it uncharged.
     if (owner.joinRestart && owner.groupRoles?.has(child)) return true;
     return this.recentRestarts(owner).length < owner.maxRestarts;
+  }
+
+  /// Whether the body that made `owner` is still to return it to the parent
+  /// whose nested role it fills. Until then it rules on no crash, because it
+  /// would rule as a root (matching native).
+  private awaitsAdoption(owner: SupervisorInstance): boolean {
+    const nested = owner.spawnedBy.nestedRole;
+    return (
+      nested?.made === owner && nested.owner.constructor === owner.spawnedBy
+    );
   }
 
   /// The cause a request ends the occupant of `child` with: `stop: 0s` ends
@@ -10798,7 +10829,7 @@ class ExecutorV1 {
             ? requestRuling(state, event.cause)
             : "Gone";
           end = [state.occupant, this.endCause(owner, child, event.cause)];
-        } else if (own === "BackoffDelay" || own === "CircuitOpen") {
+        } else if (own === "BackoffDelay") {
           cancelRestart = settleAtDelay(event.cause);
         } else {
           state.held =
@@ -11598,7 +11629,7 @@ class ExecutorV1 {
       owner.joinRestart(child, debts);
       return;
     }
-    if (owner.restarting && !delayed) {
+    if ((owner.restarting || this.awaitsAdoption(owner)) && !delayed) {
       // A crash while a group restart still stops its siblings joins it; a
       // later one waits for it. A crash under a restart delay waits out its
       // delay first and is ruled on when it fires (matching native).
@@ -12031,7 +12062,7 @@ class ExecutorV1 {
 
   /// Whether a crash's restart is still settling for one of `owner`'s
   /// roles: a role holds a mark and returns now. One gone, or waiting out a
-  /// backoff delay or an open circuit, does not.
+  /// backoff delay, does not.
   private restartingRoles(owner: SupervisorInstance): boolean {
     return Object.values(owner.book).some(
       (state) =>

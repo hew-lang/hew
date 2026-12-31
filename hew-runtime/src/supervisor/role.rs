@@ -1,89 +1,10 @@
-//! Role-keyed send/ask, circuit breaker and restart-await entry points.
+//! Role-keyed requests and restart waits.
 #[allow(
     clippy::wildcard_imports,
     reason = "submodule split from a single large file; re-exports its parent scope"
 )]
 use super::*;
 use crate::lifetime::live_actors::ActorIncarnation;
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-fn fire_role_ask_submit_gap_hook() {
-    let hook = ROLE_ASK_SUBMIT_GAP_HOOK.lock_or_recover().clone();
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
-/// Test-only hook fired by the role-ask entry points AFTER `roster` is
-/// released and BEFORE the ID-pinned submission. Two regressions install it:
-/// the lock-order test probes `roster` from a helper thread and asserts
-/// it is FREE (the enqueue — including a Block-policy capacity wait — never
-/// runs under the slot lock), and the retirement-interleaving test frees the
-/// resolved incarnation here and asserts the submission fails closed instead
-/// of touching reclaimed storage.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) static ROLE_ASK_PINNED_SUBMIT_HOOK: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> =
-    Mutex::new(None);
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-fn fire_role_ask_pinned_submit_hook() {
-    let hook = ROLE_ASK_PINNED_SUBMIT_HOOK.lock_or_recover().clone();
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
-/// Name a [`ChildSlotReason`] discriminant for the role-ask refusal
-/// diagnostic. Fail-closed: an out-of-range discriminant (ABI drift) names
-/// itself as such rather than borrowing a real reason's name.
-#[cfg(not(target_arch = "wasm32"))]
-const fn child_slot_reason_name(reason: u8) -> &'static str {
-    match reason {
-        r if r == ChildSlotReason::Ok as u8 => "Ok",
-        r if r == ChildSlotReason::Restarting as u8 => "Restarting",
-        r if r == ChildSlotReason::BackoffDelay as u8 => "BackoffDelay",
-        r if r == ChildSlotReason::CircuitOpen as u8 => "CircuitOpen",
-        r if r == ChildSlotReason::BudgetExhausted as u8 => "BudgetExhausted",
-        r if r == ChildSlotReason::SupervisorShutdown as u8 => "SupervisorShutdown",
-        r if r == ChildSlotReason::UnknownSlot as u8 => "UnknownSlot",
-        _ => "(unrecognized ChildSlotReason discriminant)",
-    }
-}
-
-/// Whether a [`ChildSlotReason`] represents a transient restart state rather
-/// than a permanently dead slot.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) const fn child_slot_reason_is_restarting(reason: u8) -> bool {
-    reason == ChildSlotReason::Restarting as u8
-        || reason == ChildSlotReason::BackoffDelay as u8
-        || reason == ChildSlotReason::CircuitOpen as u8
-}
-
-/// Refuse an owner-scoped role ask closed, recording the classified slot
-/// state so a Dead slot is never conflated with a Transient one at the
-/// diagnostic surface (the tag semantics of the classified lookup ABIs —
-/// contrast the tag-unchecked handle extraction the retired token path
-/// performed, which collapsed every non-Live state into a token-0 send).
-#[cfg(not(target_arch = "wasm32"))]
-fn role_refuse(reason: u8, key: u32, record_ask_error: bool) -> i32 {
-    set_last_error(format!(
-        "stable-role ask refused: child slot {key} is {}",
-        child_slot_reason_name(reason)
-    ));
-    // Classify the refusal in the TLS ask-error slot: the suspending
-    // with-channel caller binds its Err kind from
-    // `hew_actor_ask_take_last_error`, and an unwritten slot misreports this
-    // genuine refusal as `AskError::NoError` (dogfood F1, mechanism 2).
-    if record_ask_error {
-        let error = if child_slot_reason_is_restarting(reason) {
-            crate::internal::types::AskError::ActorRestarting
-        } else {
-            crate::internal::types::AskError::ActorStopped
-        };
-        crate::actor::record_ask_error(error);
-    }
-    crate::internal::types::HewError::ErrActorStopped as i32
-}
 
 /// The ruling of a supervised role (spec 5.10.1): whether it holds a running
 /// incarnation, comes back, or is gone. Every answer about a role reads it.
@@ -135,7 +56,7 @@ pub(crate) unsafe fn supervisor_ending(sup: *mut HewSupervisor) -> bool {
             return true;
         }
         // SAFETY: as above; `parent` is immutable after registration.
-        current = unsafe { (*current).parent };
+        current = unsafe { (*current).parent() };
     }
     false
 }
@@ -159,8 +80,8 @@ pub(super) unsafe fn ruling_at(sup: *mut HewSupervisor, slot: Slot) -> (Ruling, 
         let (book, parent, index) = unsafe {
             (
                 &(*current).book,
-                (*current).parent,
-                (*current).index_in_parent,
+                (*current).parent(),
+                (*current).index_in_parent(),
             )
         };
         over = book.ending().or(over);
@@ -217,8 +138,6 @@ pub(super) unsafe fn actor_slot_lookup(
     if key as usize >= roster.child_count {
         return (Ruling::Gone(ChildSlotReason::UnknownSlot), ptr::null_mut());
     }
-    #[cfg(test)]
-    fire_role_ask_submit_gap_hook();
     let child = roster
         .children
         .get(key as usize)
@@ -307,25 +226,6 @@ fn occupant_is_crashing(view: &RoleView) -> bool {
         .is_some_and(|pin| pin.actor().external_trap.is_crash())
 }
 
-/// Resolve the CURRENT incarnation of a stable-role slot, with every refusal
-/// classified by the role's ruling (see [`role_ask_refuse`]).
-///
-/// This is phase one of the owner-scoped role ask. Phase two submits under a
-/// pin on the returned incarnation (`with_live_incarnation`), the same
-/// liveness protocol every send uses: the pin guarantees the allocation
-/// outlives the submission, and a retirement that lands between the phases
-/// fails CLOSED instead of touching reclaimed storage. A restart between the
-/// phases gives the replacement a different id, so phase two refuses closed
-/// rather than delivering to it.
-#[cfg(not(target_arch = "wasm32"))]
-fn role_resolve_current_child(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    key: u32,
-    record_ask_error: bool,
-) -> Result<ActorIncarnation, i32> {
-    role_slot(token, Slot::actor(key)).map_err(|reason| role_refuse(reason, key, record_ask_error))
-}
-
 /// Read one stable-role slot: its occupant, or the classified ruling it
 /// answers when the slot is vacant.
 fn role_slot(
@@ -333,8 +233,6 @@ fn role_slot(
     slot: Slot,
 ) -> Result<ActorIncarnation, u8> {
     let view = read_role(token, slot, None).map_err(|ruling| ruling.reason() as u8)?;
-    #[cfg(test)]
-    fire_role_ask_submit_gap_hook();
     live_occupant(&view).ok_or_else(|| {
         if view.ruling == Ruling::Live {
             ChildSlotReason::Restarting as u8
@@ -572,8 +470,8 @@ pub(crate) fn end_held(end: Option<(Occupant, crate::actor_native::EndCause)>) {
                     // supervisor's parent outlives it.
                     let parent = unsafe {
                         let sup = child.supervisor();
-                        (!(*sup).parent.is_null())
-                            .then(|| ((*(*sup).parent).local_pid_id, (*sup).index_in_parent))
+                        let parent = (*sup).parent().as_ref();
+                        parent.map(|parent| (parent.local_pid_id, (*sup).index_in_parent()))
                     };
                     if let Some((parent, Ok(slot))) =
                         parent.map(|(parent, index)| (parent, u32::try_from(index)))
@@ -654,6 +552,7 @@ pub(crate) unsafe fn record_end_request(
 
 /// Whether `sup`'s restart budget lets `spec` return now: a backoff or a
 /// parent takes an exhausted budget over, so only a root without one gives up.
+/// A supervisor that waits for its adoption already counts as having one.
 ///
 /// # Safety
 ///
@@ -663,10 +562,11 @@ unsafe fn budget_allows(
     roster: &SupervisorRoster,
     spec: &InternalChildSpec,
 ) -> bool {
-    // SAFETY: `parent` and the budget are immutable while `sup` is live.
+    // SAFETY: the caller keeps `sup` live; its budget is immutable. The
+    // parent is read last: an adoption names it before it lets go.
     let (has_parent, max_restarts, window_ns) = unsafe {
         (
-            !(*sup).parent.is_null(),
+            (*sup).awaits_adoption() || !(*sup).parent().is_null(),
             (*sup).max_restarts,
             (*sup).window_ns,
         )
@@ -804,7 +704,7 @@ pub(crate) unsafe fn publish_crash_ruling(
     let mut current = sup;
     loop {
         // SAFETY: each parent outlives its children; the links are immutable.
-        let (parent, hop) = unsafe { ((*current).parent, (*current).index_in_parent) };
+        let (parent, hop) = unsafe { ((*current).parent(), (*current).index_in_parent()) };
         let Ok(hop) = u32::try_from(hop) else { break };
         if parent.is_null() {
             break;
@@ -873,131 +773,6 @@ pub(crate) fn actor_role_export_metadata(
     Some((root, dispatch as usize))
 }
 
-/// The classified refusal for a resolution that succeeded but whose
-/// incarnation was retired before the pinned submission could begin. Fail-closed
-/// and named: the ask enqueued nothing.
-#[cfg(not(target_arch = "wasm32"))]
-fn role_ask_refuse_retired(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    key: u32,
-    retired: ActorIncarnation,
-) -> i32 {
-    set_last_error(format!(
-        "stable-role ask refused: child slot {key} incarnation retired during submission"
-    ));
-    // Nothing was admitted because the pin refused before enqueueing, so the
-    // role's ruling and the incarnation that retired classify the refusal.
-    let view = read_role(token, Slot::actor(key), None).map_or_else(
-        |ruling| (ruling, None),
-        |view| (view.ruling, live_occupant(&view)),
-    );
-    let error = if refusal_restarts(view, Some(retired)) {
-        crate::internal::types::AskError::ActorRestarting
-    } else {
-        crate::internal::types::AskError::ActorStopped
-    };
-    crate::actor::record_ask_error(error);
-    crate::internal::types::HewError::ErrActorStopped as i32
-}
-
-/// Submit an ask with a caller-owned reply channel through a fungible
-/// `(stable supervisor token, static slot)` role.
-///
-/// Two-phase owner-scoped submission, replacing the racy
-/// lookup-token-then-send shape (`hew_local_pid_supervisor_child_get` followed
-/// by `hew_local_pid_ask_with_channel`), whose unlocked gap let the restart
-/// machinery advance the slot between resolution and submission — the
-/// resolved identity went stale, or the ask was accepted by an incarnation
-/// the supervisor was about to retire, orphaning the reply with no diagnostic
-/// at the join site:
-///
-/// 1. [`role_resolve_current_child`]: resolve + classify under
-///    `roster`; only the exact incarnation's identity leaves the lock.
-/// 2. Pinned submission via `with_live_incarnation`: the pin
-///    keeps the allocation live for the complete enqueue (including a
-///    Block-policy capacity wait, which deliberately runs OUTSIDE
-///    `roster` — see the lock-order invariant on phase one). A
-///    retirement interposing between the phases fails closed with a named
-///    refusal; an ask accepted and then retired before dispatch resolves
-///    through the classified-null machinery (`hew_reply_channel_failure_kind`).
-///
-/// Returns `HewError::Ok` on submission; every refusal is classified in the
-/// error slot. The channel-reference discipline matches
-/// [`crate::actor::hew_actor_ask_with_channel`]: the caller's creator ref
-/// survives failure.
-///
-/// # Safety
-///
-/// `data` and `ch` must satisfy
-/// [`crate::actor::hew_actor_ask_with_channel`]'s contract.
-#[cfg(not(target_arch = "wasm32"))]
-pub unsafe extern "C" fn hew_supervisor_role_ask_with_channel(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    key: u32,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-    ch: *mut c_void,
-) -> i32 {
-    let child = match role_resolve_current_child(token, key, true) {
-        Ok(child) => child,
-        Err(code) => return code,
-    };
-    #[cfg(test)]
-    fire_role_ask_pinned_submit_hook();
-    crate::lifetime::live_actors::with_live_incarnation(child, |pin| {
-        // SAFETY: the send pin keeps `actor` live for the submission;
-        // `data`/`ch` follow this fn's contract. The pin refuses closed
-        // (returns None) once the resolved incarnation retired, so no
-        // wrong-actor enqueue can occur here.
-        unsafe { crate::actor::ask_with_channel_pinned(pin, msg_type, data, size, ch) }
-    })
-    .unwrap_or_else(|| role_ask_refuse_retired(token, key, child))
-}
-
-/// Blocking twin of [`hew_supervisor_role_ask_with_channel`] for callers with
-/// no parkable continuation (`main` / free functions): resolve the role under
-/// `roster` (classified refusals), then run the pinned blocking ask
-/// (`ask_incarnation`).
-///
-/// This replaces the raw lookup-then-ask pair the blocking fungible path
-/// emitted (`hew_supervisor_child_get` returning an UNPINNED `*mut HewActor`,
-/// then `hew_actor_ask` dereferencing it), whose gap let a restart free the
-/// incarnation between the lookup and the deref — a use-after-free, not a
-/// refusal. No pointer crosses the resolve/submit boundary here; a retirement
-/// interposing between the phases fails closed to a null reply with
-/// `AskError::ActorStopped`.
-///
-/// Return contract matches [`crate::actor::hew_actor_ask`]: the reply buffer
-/// (caller frees) or null with the ask error recorded for
-/// `hew_actor_ask_take_last_error`.
-///
-/// # Safety
-///
-/// `data` must point to at least `size` readable bytes, or be null when
-/// `size` is 0.
-#[cfg(not(target_arch = "wasm32"))]
-pub unsafe extern "C" fn hew_supervisor_role_ask(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    key: u32,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-) -> *mut c_void {
-    let Ok(child) = role_resolve_current_child(token, key, true) else {
-        // `role_resolve_current_child` already classified the refusal in TLS
-        // (`AskError::ActorRestarting` vs `AskError::ActorStopped`).
-        return ptr::null_mut();
-    };
-    #[cfg(test)]
-    fire_role_ask_pinned_submit_hook();
-    // SAFETY: the ask pins the resolved incarnation for the submission and
-    // blocks on the reply channel; `data`/`size` follow this fn's contract. A
-    // retired incarnation fails closed to a null reply with
-    // `AskError::ActorStopped`, never a wrong-actor delivery.
-    unsafe { crate::actor::ask_incarnation(child, msg_type, data, size) }
-}
-
 /// Look up a nested child supervisor by its compile-time-assigned slot index.
 ///
 /// Used for traversing supervision trees one dot segment at a time:
@@ -1021,8 +796,7 @@ pub unsafe extern "C" fn hew_supervisor_role_ask(
 ///
 /// # Safety
 ///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`] (or by a
-/// prior nested lookup). Behaviour is undefined if `sup` has been freed.
+/// `sup` must be a live supervisor.
 #[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_nested_get(
     sup: *mut HewSupervisor,
@@ -1058,96 +832,6 @@ unsafe fn nested_child(sup: *mut HewSupervisor, key: u32) -> *mut HewSupervisor 
         .unwrap_or(ptr::null_mut())
 }
 
-/// Return whether the supervisor is still running (1) or stopped (0).
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-pub unsafe extern "C" fn hew_supervisor_is_running(sup: *mut HewSupervisor) -> c_int {
-    cabi_guard!(sup.is_null(), 0);
-    // SAFETY: caller guarantees sup is valid for this atomic load.
-    unsafe { (*sup).running.load(Ordering::Acquire) }
-}
-
-/// Configure circuit breaker settings for a child.
-/// Changing the threshold or window starts a fresh decision history. The
-/// diagnostic crash statistics remain cumulative.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-/// `child_index` must be within the range of added children.
-pub unsafe extern "C" fn hew_supervisor_set_circuit_breaker(
-    sup: *mut HewSupervisor,
-    child_index: c_int,
-    max_crashes: u32,
-    window_secs: u32,
-    cooldown_secs: u32,
-) -> c_int {
-    if sup.is_null() || child_index < 0 {
-        return -1;
-    }
-
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "child_index is checked to be non-negative"
-    )]
-    let index = child_index as usize;
-
-    // SAFETY: caller keeps `sup` live through this metadata update.
-    let mut guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard serializes this scoped mutable roster access.
-    let s = &mut *guard;
-    if index >= s.child_count {
-        return -1;
-    }
-
-    let spec = &mut s.child_specs[index];
-    if spec.circuit_breaker.max_crashes != max_crashes
-        || spec.circuit_breaker.window_secs != window_secs
-    {
-        spec.circuit_breaker.crash_times.clear();
-    }
-    spec.circuit_breaker.max_crashes = max_crashes;
-    spec.circuit_breaker.window_secs = window_secs;
-    spec.circuit_breaker.cooldown_secs = cooldown_secs;
-
-    0
-}
-
-/// Get the current circuit breaker state for a child.
-///
-/// Returns 0 for CLOSED, 1 for OPEN, 2 for `HALF_OPEN`, -1 for error.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-/// `child_index` must be within the range of added children.
-pub unsafe extern "C" fn hew_supervisor_get_child_circuit_state(
-    sup: *mut HewSupervisor,
-    child_index: c_int,
-) -> c_int {
-    if sup.is_null() || child_index < 0 {
-        return -1;
-    }
-
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "child_index is checked to be non-negative"
-    )]
-    let index = child_index as usize;
-
-    // SAFETY: caller keeps `sup` live through this metadata read.
-    let guard = unsafe { &(*sup).roster }.lock_or_recover();
-    // SAFETY: the guard protects this scoped roster access.
-    let s = &*guard;
-    if index >= s.child_count {
-        return -1;
-    }
-
-    s.child_specs[index].circuit_breaker.state
-}
-
 // ---------------------------------------------------------------------------
 // Dynamic Supervision — Add/Remove Children at Runtime
 // ---------------------------------------------------------------------------
@@ -1170,29 +854,7 @@ impl std::fmt::Debug for HewNativeRestartWait {
     }
 }
 
-/// Register before the caller checks readiness, closing the gap between a
-/// restart publication and coroutine suspension.
-///
-/// # Safety
-/// `waker` obeys the retained native wake contract.
-#[must_use]
-pub unsafe extern "C" fn hew_supervisor_native_restart_wait_new(
-    owner: crate::lifetime::local_handles::HewLocalPidId,
-    slot: u32,
-    role_kind: c_int,
-    waker: *const crate::wake::HewWaker,
-) -> *mut HewNativeRestartWait {
-    // SAFETY: forwarded descriptor contract.
-    unsafe {
-        restart_wait(
-            owner,
-            Slot::new(slot, role_kind == ROLE_KIND_SUPERVISOR),
-            waker,
-        )
-    }
-}
-
-unsafe fn restart_wait(
+pub(super) unsafe fn restart_wait(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: Slot,
     waker: *const crate::wake::HewWaker,
@@ -1316,52 +978,6 @@ pub unsafe extern "C" fn hew_supervisor_native_restart_wait_free(wait: *mut HewN
     drop(unsafe { Box::from_raw(wait) });
 }
 
-// ── Restart observation (deterministic testing) ─────────────────────────────
-
-/// Block until the supervisor's restart epoch reaches at least `target`, or
-/// `timeout_ms` milliseconds elapse.
-///
-/// Returns the current epoch on success, or `0` on timeout. The epoch starts at
-/// 0 when the supervisor is constructed, counts completed restart cycles
-/// (including the cycle that exhausts the budget), and never resets.
-///
-/// Test-support only — reads the same `restart_epoch` counter/Condvar the
-/// contextless blocking `await_restart` path
-/// uses for restart completion. It is not part of the C ABI: no
-/// `#[no_mangle]`, no entry in `scripts/cabi-surface.json` or
-/// `scripts/runtime-export-classification.toml`. Callers are Rust test code in
-/// this workspace (`hew-runtime/tests/*.rs`, this module's own unit tests),
-/// never generated or native code.
-///
-/// # Safety
-///
-/// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[doc(hidden)]
-pub unsafe fn test_wait_for_restart(
-    sup: *mut HewSupervisor,
-    target: usize,
-    timeout_ms: u64,
-) -> usize {
-    let target = u64::try_from(target).unwrap_or(u64::MAX);
-    // SAFETY: the caller keeps the allocation live for the whole wait.
-    let (lock, cv) = unsafe { &(*sup).restart_epoch };
-    let timeout = std::time::Duration::from_millis(timeout_ms);
-    let deadline = std::time::Instant::now() + timeout;
-    let mut count = lock.lock_or_recover();
-    while *count < target {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            return 0;
-        }
-        let (guard, wait_result) = cv.wait_timeout_or_recover(count, remaining);
-        count = guard;
-        if wait_result.timed_out() && *count < target {
-            return 0;
-        }
-    }
-    usize::try_from(*count).unwrap_or(usize::MAX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1387,13 +1003,6 @@ mod tests {
     fn native_restart_wait_entry_points_fail_closed_on_null() {
         // SAFETY: guarded C-ABI entry points accept null safely.
         unsafe {
-            assert!(hew_supervisor_native_restart_wait_new(
-                crate::lifetime::local_handles::HewLocalPidId::INVALID,
-                0,
-                0,
-                ptr::null(),
-            )
-            .is_null());
             assert!(hew_actor_restart_wait_new(
                 crate::lifetime::local_handles::HewLocalPidId::INVALID,
                 ptr::null(),

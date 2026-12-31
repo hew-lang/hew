@@ -562,7 +562,7 @@ fn run_participant(participant: Participant) {
             )
         }
         Participant::Task(task) => (
-            run_on_its_own(|| crate::fiber::run_turn(move |_| task.poll())),
+            run_on_its_own(|| crate::fiber::run_turn(move |base| task.poll_at_base(base))),
             false,
         ),
         Participant::Parked { ticket, background } => {

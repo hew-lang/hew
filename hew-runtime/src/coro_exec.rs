@@ -235,6 +235,22 @@ pub fn settle_ready(a: &HewActor) -> ExecGuard {
 /// park/destroy discipline.
 #[must_use]
 pub unsafe fn resume_park(a: &HewActor) -> Option<ResumePoll> {
+    // SAFETY: forwarded from this function's contract; external callers do not
+    // prove they sit at the base of a fiber stack.
+    unsafe { resume_park_with(a, |handle| cont::hew_cont_resume(handle)) }
+}
+
+/// Internal variant of [`resume_park`] that lets the activation pass a
+/// base-aware resume function without coupling `coro_exec` to `fiber`.
+///
+/// # Safety
+/// Same as [`resume_park`]; `resume` must drive `handle` once and return when
+/// it suspends or completes.
+#[must_use]
+pub(crate) unsafe fn resume_park_with(
+    a: &HewActor,
+    resume: impl FnOnce(*mut c_void),
+) -> Option<ResumePoll> {
     let handle = a.suspended_cont.load(Ordering::Acquire);
     if handle.is_null() {
         return None;
@@ -267,7 +283,7 @@ pub unsafe fn resume_park(a: &HewActor) -> Option<ResumePoll> {
     // SAFETY: the tag is now `Resuming` (we hold the only resume permit), the
     // slot was non-null when we latched the tag, and the single-owner
     // discipline guarantees no concurrent destroy can run while `Resuming`.
-    unsafe { cont::hew_cont_resume(handle) };
+    resume(handle);
     // SAFETY: same live handle; poll reads the done state.
     let poll = unsafe { cont::hew_cont_poll(handle, ptr::null_mut()) };
     match poll {

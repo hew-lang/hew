@@ -1900,7 +1900,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
                 // Hew code runs on a pooled stack, the substrate a turn
                 // needs to park without returning through its callers.
                 parked.settle(crate::fiber::run_turn(move |base| match work {
-                    Work::Task(task) => task.poll(),
+                    Work::Task(task) => task.poll_at_base(base),
                     Work::Actor(actor) => activate_queued_actor(actor, Some(base)),
                 }));
                 parked.resume_next = !parked.turns.is_empty();

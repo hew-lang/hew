@@ -9,6 +9,14 @@ pub(crate) use state::ReadyState;
 pub(crate) trait ReadyWork: Send + Sync {
     fn poll(self: Arc<Self>);
 
+    /// Poll work directly at the base of a worker fiber stack (with no
+    /// generated or foreign frames beneath it). Types that run generated Hew
+    /// code override this to pass `Some(base)` to `TurnCode`; runtime-only
+    /// work items inherit `poll`.
+    fn poll_at_base(self: Arc<Self>, _base: &crate::fiber::TurnBase) {
+        self.poll();
+    }
+
     /// Whether the program's end waits for this work, so that the thread that
     /// joined the workers polls it when none of them did.
     #[cfg(not(target_arch = "wasm32"))]

@@ -6,11 +6,11 @@
 //! lock and returns [`Orders`]: the readers to wake and the commands to carry
 //! out once every lock is released.
 //!
-//! Lock order: roster, then role book, then tree, then mailbox, then timer
-//! registry. A reader that joins a role's stored facts with its ruling holds
+//! Lock order: roster, then role book, then tree, then local handles or
+//! mailbox, then timer registry. A reader that joins a role's stored facts with its ruling holds
 //! the book across both, as does a writer that changes both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -50,6 +50,24 @@ pub(crate) struct Tree {
     ending: AtomicBool,
     /// The restart delays on the process wheel. Taken before the state.
     delays: Mutex<HashMap<ArmingId, Armed>>,
+    /// What was decided and has yet to be reported, in that order. Filled
+    /// under the state's lock.
+    reports: Mutex<VecDeque<Report>>,
+    /// Held while reports are written, so that they appear in that order
+    /// whichever thread writes them. Taken before a roster; no writer waits
+    /// for a reader of stderr or of traces.
+    reporting: Mutex<()>,
+}
+
+/// A decision that traces and stderr tell of.
+#[derive(Debug)]
+pub(super) struct Report {
+    /// Its teardown waits for the pin, so another thread that ends it cannot
+    /// finish before the report is made.
+    pub(super) supervisor: SupervisorPin,
+    pub(super) decision: Command,
+    /// The trace the decision belongs to, which only its own thread knows.
+    pub(super) trace: Option<crate::tracing::HewTraceContext>,
 }
 
 /// A delay's entry on the process wheel.
@@ -128,10 +146,10 @@ impl Tree {
             }
         }
         // Nothing that this event leads to has closed the supervisor yet.
-        let commands = commands
-            .into_iter()
-            .map(|command| (reporter(&command), command))
-            .collect();
+        let mut reports = commands.iter().filter_map(report_of).peekable();
+        if reports.peek().is_some() {
+            self.reports.lock_or_recover().extend(reports);
+        }
         drop(forest);
         let orders = Orders {
             tree: Arc::clone(self),
@@ -144,6 +162,22 @@ impl Tree {
     /// Apply `event` and carry out what follows. No supervision lock is held.
     pub(crate) fn report(self: &Arc<Self>, event: Event) {
         self.apply(event).carry_out();
+    }
+
+    /// Write every report that is due. On return the caller's own are written,
+    /// by this thread or another. No supervision lock is held.
+    pub(super) fn write_reports(&self) {
+        let mut written = Vec::new();
+        let turn = self.reporting.lock_or_recover();
+        loop {
+            let next = self.reports.lock_or_recover().pop_front();
+            let Some(report) = next else { break };
+            super::executor::write(&report);
+            written.push(report);
+        }
+        // The last pin's release can run a teardown here, which reports too.
+        drop(turn);
+        drop(written);
     }
 
     /// Look at the state under its lock.
@@ -272,26 +306,27 @@ unsafe extern "C" fn delay_elapsed(data: *mut c_void) {
     }
 }
 
-/// A command, with the supervisor it reports on.
-pub(super) type Order = (Option<SupervisorPin>, Command);
-
-/// The supervisor that `command` reports on. Its teardown waits for the pin,
-/// so another thread that ends it cannot finish before the report is made.
-fn reporter(command: &Command) -> Option<SupervisorPin> {
-    match command {
-        Command::Arm { node, .. }
-        | Command::Restarting { node, .. }
-        | Command::Exhausted { node, .. }
-        | Command::Escalated { node, .. } => pin_current_supervisor(token_of(node.0)),
-        _ => None,
-    }
+/// The report `command` asks for.
+fn report_of(command: &Command) -> Option<Report> {
+    let (Command::Arm { node, .. }
+    | Command::Restarting { node, .. }
+    | Command::Exhausted { node, .. }
+    | Command::Escalated { node, .. }) = *command
+    else {
+        return None;
+    };
+    Some(Report {
+        supervisor: pin_current_supervisor(token_of(node.0))?,
+        decision: command.clone(),
+        trace: crate::tracing::supervisor_context(),
+    })
 }
 
 /// What an event leaves to do once every supervision lock is released.
 #[must_use = "a report's commands are carried out after its locks are dropped"]
 pub(crate) struct Orders {
     tree: Arc<Tree>,
-    commands: Vec<Order>,
+    commands: Vec<Command>,
     /// Each actor whose admission closed stays until its end is requested.
     closed: Vec<ActorPin>,
 }
@@ -301,13 +336,12 @@ impl Orders {
     /// mailbox learns at once whether that cuts it, before it can run.
     pub(super) fn end_actor(&mut self, seat: &super::Seat, request: Request) {
         self.closed.extend(shut(actor_id(seat.token), request));
-        let end = Command::EndActor {
+        self.commands.push(Command::EndActor {
             node: seat.node(),
             role: seat.role,
             actor: actor_id(seat.token),
             request,
-        };
-        self.commands.push((None, end));
+        });
     }
 
     /// Carry out what `later` left to do after this.
@@ -359,6 +393,14 @@ fn trees() -> Vec<Arc<Tree>> {
         .iter()
         .filter_map(Weak::upgrade)
         .collect()
+}
+
+/// Write what every supervisor has decided so far, for an ending of the process
+/// that doesn't wait for the threads that decided it.
+pub(crate) fn write_reports() {
+    for tree in trees() {
+        tree.write_reports();
+    }
 }
 
 /// A shutdown request or a termination signal arrived: constructions stop, and

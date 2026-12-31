@@ -906,9 +906,11 @@ WASM_PACK_MODE ?= normal
 wasm: ## Build: build the browser WebAssembly package
 	$(PYTHON) scripts/build-wasm.py hew-wasm --target web --release --mode $(WASM_PACK_MODE)
 
+# The browser compiler package ships the release runtime. Build one unless
+# HEW_NPM_RUNTIME names it.
 .PHONY: npm-packages
-npm-packages: ## Release: build, stage and execute the npm packages together
-	node "$(MAKEFILE_ROOT)/scripts/build-npm-packages.mjs"
+npm-packages: $(if $(HEW_NPM_RUNTIME),,wasm-runtime-release) ## Release: build, stage and execute the npm packages together
+	HEW_NPM_RUNTIME="$(or $(HEW_NPM_RUNTIME),$(abspath $(WASM_RELEASE_DIR))/hew_runtime.wasm)" node "$(MAKEFILE_ROOT)/scripts/build-npm-packages.mjs"
 	node "$(MAKEFILE_ROOT)/scripts/smoke-npm-packages.mjs"
 
 # Regenerate the typed WASM capability consumers.

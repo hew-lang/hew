@@ -3,33 +3,33 @@
 //! pushed, indexed, iterated and cloned out, and the collection releases every
 //! element exactly once.
 
-import std.encoding.json.{self, Value};
+import std.encoding.value.{self, Value};
 
-fn describe(value: Value) -> string {
-    match value.stringify() {
+fn describe(item: Value) -> string {
+    match item.stringify(.Json) {
         .Ok(text) => text,
         .Err(_) => "?",
     }
 }
 
 fn main() {
-    var values: Vec<json.Value> = Vec.new();
-    values.push(json.from_int(1));
-    values.push(json.from_string("two"));
-    values.push(json.from_bool(true));
+    var values: Vec<Value> = Vec.new();
+    values.push(value.from(1));
+    values.push(value.from("two"));
+    values.push(value.from(true));
     let first = values[0];
     println(f"pushed={values.len()} first={describe(first)}");
     var copied = values.clone();
-    copied.push(json.from_int(4));
+    copied.push(value.from(4));
     println(f"copy={copied.len()} source={values.len()}");
     var seen = "";
-    for value in values {
-        seen = seen + describe(value) + ";";
+    for item in values {
+        seen = seen + describe(item) + ";";
     }
     println(f"iterated={seen}");
-    var index: HashMap<string, json.Value> = HashMap.new();
-    index.insert("a", json.from_int(10));
-    index.insert("b", json.from_string("beta"));
+    var index: HashMap<string, Value> = HashMap.new();
+    index.insert("a", value.from(10));
+    index.insert("b", value.from("beta"));
     let looked_up = index["a"];
     println(f"map={index.len()} a={describe(looked_up)}");
     match index.remove("b") {

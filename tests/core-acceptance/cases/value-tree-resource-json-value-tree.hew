@@ -1,17 +1,17 @@
-import std.encoding.json;
+import std.encoding.value;
 
 fn main() -> i32 {
     for _ in 0 .. 50 {
-        var value = json.object();
-        match value.set("child", json.from_int(7)) {
+        var tree = value.object();
+        match tree.set("child", 7) {
             .Ok(_) => {}
             .Err(_) => {
                 return 1;
             }
         }
-        match value.get_field("child") {
+        match tree.get_field("child") {
             .Ok(.Some(child)) => {
-                match child.get_int() {
+                match child.get<i64>() {
                     .Ok(n) => {
                         println(f"{n}");
                     }
@@ -27,7 +27,7 @@ fn main() -> i32 {
                 return 1;
             }
         }
-        match json.parse("{") {
+        match value.parse("{", .Json) {
             .Ok(_) => {
                 return 1;
             }

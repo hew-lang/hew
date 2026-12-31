@@ -1,0 +1,28 @@
+// The implementation that `T` selects waits, so the call that selects it does.
+trait Make {
+    fn make(seed: i64) -> Self;
+}
+
+type Slow {
+    value: i64;
+}
+
+impl Make for Slow {
+    fn make(seed: i64) -> Slow {
+        sleep(1ms);
+        Slow { value: seed }
+    }
+}
+
+fn make<T: Make>(seed: i64) -> T {
+    T.make(seed)
+}
+
+#[nowait]
+fn direct() -> i64 {
+    make<Slow>(1).value
+}
+
+fn main() {
+    println(direct());
+}

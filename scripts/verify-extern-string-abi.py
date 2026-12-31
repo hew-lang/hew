@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RUST_CRATES = ("hew-std", "hew-runtime", "hew-cabi", "hew-lib")
 CARRIER = {"string": "HewString", "bytes": "BytesTriple"}
-ENCODING_PREFIXES = ("hew_json_", "hew_yaml_", "hew_toml_")
+ENCODING_PREFIX = "hew_data_"
 
 # Declarations codegen realizes through a managed-string adapter rather than a
 # direct call to the named symbol, with the adapter that owns the conversion.
@@ -168,7 +168,7 @@ def check_signatures(
             continue
         if symbol in ADAPTED:
             continue
-        encoding = symbol.startswith(ENCODING_PREFIXES)
+        encoding = symbol.startswith(ENCODING_PREFIX)
         physical = f"{symbol}_checked" if encoding else symbol
         if physical not in definitions and f"{symbol}_checked" in definitions:
             physical = f"{symbol}_checked"

@@ -271,8 +271,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     result,
                 )?;
             }
-            RuntimeCallFamily::Encoding { format, op } => {
-                let family = hew_types::RuntimeCallFamily::Encoding { format, op };
+            RuntimeCallFamily::Encoding(op) => {
+                let family = hew_types::RuntimeCallFamily::Encoding(op);
                 if let Some(failure) = failure {
                     self.emit_checked_encoding_call(family, arguments, result, failure)?;
                     return self.emit_result_edge(result, normal);

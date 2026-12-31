@@ -23,10 +23,8 @@ extern crate hew_runtime;
 // depends on native socket and TLS libraries.
 
 // encoding — wire codecs (wasm + native)
-pub mod json;
+pub mod data_value;
 mod managed_tree;
-pub mod toml;
-pub mod yaml;
 
 // pure-Rust / dependency-free modules (wasm + native)
 pub mod base64;

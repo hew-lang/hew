@@ -1,7 +1,7 @@
 //! Independent verification of physical structure: resources, structural glue, clone/destroy actions and aggregate/variant/tuple construction.
 
 use super::{
-    callable, capability, collection_type_arguments, encoding_format, param_carrier, partial,
+    callable, capability, collection_type_arguments, is_encoding_value, param_carrier, partial,
     sequence_element_type, suspend, verify_initialization, verify_operation_storage,
     verify_terminator, wire, BTreeSet, BuiltinType, CloneAction, CloneKind, DestroyAction, OwnKind,
     PhysicalAggregateGlue, PhysicalAggregateId, PhysicalError, PhysicalFunction, PhysicalLayout,
@@ -969,7 +969,7 @@ fn matches_clone_kind(kind: CloneKind, action: CloneAction) -> bool {
         (CloneKind::Bits, CloneAction::Bitwise)
             | (
                 CloneKind::DeepCopy,
-                CloneAction::Encoding(_) | CloneAction::User(_)
+                CloneAction::Encoding | CloneAction::User(_)
             )
             | (
                 CloneKind::Retain,
@@ -1013,9 +1013,7 @@ pub(crate) fn verify_clone_action(
                     && matches!(callee.params.as_slice(), [receiver] if
                         receiver.ty == *ty && receiver.passing == SemParamPassing::Borrow)
             }),
-            CloneAction::Encoding(format) => {
-                own == OwnKind::Owned && encoding_format(ty) == Some(format)
-            }
+            CloneAction::Encoding => own == OwnKind::Owned && is_encoding_value(ty),
             CloneAction::Callable => {
                 own == OwnKind::Owned
                     && matches!(ty.callable_body(),
@@ -1096,7 +1094,7 @@ pub(crate) fn verify_destroy_action(
                 .resources
                 .get(id.0 as usize)
                 .is_some_and(|resource| resource.ty == *ty),
-            DestroyAction::Encoding(format) => encoding_format(ty) == Some(format),
+            DestroyAction::Encoding => is_encoding_value(ty),
             DestroyAction::Callable => {
                 matches!(
                     ty.callable_body(),

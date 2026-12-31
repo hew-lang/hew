@@ -1,15 +1,14 @@
 //! Semantic encoding bodies independent of source wrapper admission.
 
 use hew_sir as sir;
-use hew_types::runtime_call::EncodingFormat;
 use hew_types::{
     ResolvedTy, RuntimeArgumentEffect, RuntimeCallFamily, TypeFactContext, TypeFactService,
 };
 use std::collections::BTreeMap;
 
-pub fn value(format: EncodingFormat) -> ResolvedTy {
+pub fn value() -> ResolvedTy {
     ResolvedTy::Named {
-        head: hew_types::TypeHead::Builtin(format.builtin()),
+        head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::DataValue),
         args: vec![],
         is_opaque: true,
     }
@@ -134,7 +133,7 @@ pub fn skeleton(params: Vec<ResolvedTy>, return_ty: ResolvedTy) -> sir::SemModul
     reason = "one fixture assembles the whole encoding call and its drop plan"
 )]
 pub fn operation(family: RuntimeCallFamily) -> sir::SemModule {
-    let owner = value(family.encoding_format().unwrap());
+    let owner = value();
     let defs = hew_types::DefTable::new();
     let contract = family.semantic_contract().unwrap();
     let params = contract
@@ -267,8 +266,8 @@ pub fn operation(family: RuntimeCallFamily) -> sir::SemModule {
     module
 }
 
-pub fn copy(format: EncodingFormat) -> sir::SemModule {
-    let ty = value(format);
+pub fn copy() -> sir::SemModule {
+    let ty = value();
     let mut module = skeleton(vec![ty.clone()], ty.clone());
     module.callables[0].signature.params[0].passing = sir::SemParamPassing::Borrow;
     let function = &mut module.functions[0];
@@ -293,8 +292,8 @@ pub fn copy(format: EncodingFormat) -> sir::SemModule {
     module
 }
 
-pub fn local_copy(format: EncodingFormat) -> sir::SemModule {
-    let ty = value(format);
+pub fn local_copy() -> sir::SemModule {
+    let ty = value();
     let mut module = skeleton(vec![ty.clone()], ty.clone());
     let function = &mut module.functions[0];
     function.places = vec![sir::PlaceDecl {

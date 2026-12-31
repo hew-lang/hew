@@ -1,0 +1,13 @@
+[[case]]
+id = "binder-static-call-waits-refused"
+intent = "Code that must not wait may not call `T.make(..)` through a bound when the type's implementation waits."
+source = "cases/binder-static-call-waits-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOWAIT_SUSPENDS"
+line = 22
+column = 1

@@ -182,7 +182,7 @@ pub enum ManagedProviderKind {
     Task,
     Stream,
     Sink,
-    Encoding(BuiltinType),
+    Encoding,
 }
 
 fn managed_actor_call_shape(
@@ -352,12 +352,10 @@ pub fn managed_storage_shape(
                             children: args.clone(),
                         }
                     }
-                    BuiltinType::JsonValue | BuiltinType::YamlValue | BuiltinType::TomlValue => {
-                        S::Provider {
-                            kind: ManagedProviderKind::Encoding(*builtin),
-                            children: Vec::new(),
-                        }
-                    }
+                    BuiltinType::DataValue => S::Provider {
+                        kind: ManagedProviderKind::Encoding,
+                        children: Vec::new(),
+                    },
                     _ => managed_structural_shape(module, ty)?,
                 }
             } else if matches!(

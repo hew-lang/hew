@@ -17,8 +17,8 @@ supervisors, periodic handlers, links, monitors, tasks, scopes, deadlines,
 select, generators and bounded in-memory pipes. Structural formatting follows the checked nested `Display`
 selections and can suspend or fail through those callbacks.
 
-Typed JSON, CBOR, YAML, TOML and MessagePack (plus untyped `json`/`yaml`/`toml`
-parsing/stringifying and `std.encoding.markdown`) use the native Rust codec
+Typed JSON, CBOR, YAML, TOML and MessagePack (plus `std.encoding.value` and
+`std.encoding.markdown`) use the native Rust codec
 engine through `@hew-lang/wasm`'s `executeCodec` export. The host supplies
 that initialized export as the VM's `codecBridge` option. Codec plans, exact
 integers, bytes and structured decode errors cross the bridge without a

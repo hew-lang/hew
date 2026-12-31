@@ -1843,10 +1843,7 @@ impl FunctionCostCtx<'_> {
                 format!("copy {ty_name} concatenation"),
                 false,
             ))),
-            RuntimeCallFamily::Encoding {
-                op: EncodingOp::Clone,
-                ..
-            } => Ok(Some((
+            RuntimeCallFamily::Encoding(EncodingOp::Clone) => Ok(Some((
                 CostAction::DeepCopy,
                 ty_name.clone(),
                 format!("deep copy {ty_name}"),
@@ -2240,7 +2237,7 @@ fn collect_resource_closes(
         | DestroyAction::ChildrenRelease
         | DestroyAction::WeakRelease
         | DestroyAction::StartKeysRelease
-        | DestroyAction::Encoding(_)
+        | DestroyAction::Encoding
         | DestroyAction::EndHandle
         | DestroyAction::TraitObject
         | DestroyAction::SharedTraitObject => {}
@@ -2280,7 +2277,7 @@ fn describe_clone(
             CostAction::StructuralCopy,
             format!("structural copy {name}"),
         ),
-        CloneAction::Encoding(_) => (CostAction::DeepCopy, format!("deep copy {name}")),
+        CloneAction::Encoding => (CostAction::DeepCopy, format!("deep copy {name}")),
         CloneAction::User(_) => (CostAction::UserClone, format!("clone {name}")),
         CloneAction::TraitObjectDetach => (CostAction::UserClone, format!("clone {name} payload")),
     };

@@ -5,6 +5,7 @@
 import std.encoding.cbor;
 
 import std.encoding.json;
+import std.encoding.value;
 
 import std.encoding.yaml;
 

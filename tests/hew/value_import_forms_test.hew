@@ -1,0 +1,53 @@
+//! Data values keep their identity through aliased and named imports, and
+//! inside collections and options.
+
+import std.encoding.value as cfg;
+
+import std.encoding.value;
+
+import std.encoding.value.{Kind, Value};
+
+fn is_table(item: Value) -> bool {
+    match item.type_of() {
+        Kind.Object => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn test_aliased_and_named_imports_share_one_identity() {
+    var table = cfg.object();
+    table.set("n", 3).expect("table");
+    var object = value.object();
+    object.set("n", 4).expect("object");
+    assert(is_table(table));
+    assert(object.get_field("n").expect("object").expect("present").get<i64>().expect("integer") == 4);
+    let values: Vec<Value> = [table, cfg.from("x")];
+    assert(values.len() == 2);
+    assert(is_table(values[0]));
+    assert(!is_table(values[1]));
+    let maybe: Option<Value> = .Some(table);
+    if let .Some(item) = maybe {
+        assert(item.stringify(.Toml).expect("table root") == "n = 3\n");
+    }
+}
+
+fn keep<T>(value: T) -> T {
+    value
+}
+
+#[test]
+fn test_values_pass_through_generics_and_maps_as_independent_copies() {
+    var table = cfg.object();
+    table.set("n", 1).expect("table");
+    let kept = keep(table);
+    table.set("n", 2).expect("table");
+    assert(kept.get_field("n").expect("table").expect("present").get<i64>().expect("integer") == 1);
+    var by_name: HashMap<string, Value> = HashMap.new();
+    by_name.insert("first", table);
+    table.set("n", 3).expect("table");
+    match by_name.get("first") {
+        .Some(stored) => assert(stored.get_field("n").expect("table").expect("present").get<i64>().expect("integer") == 2),
+        .None => panic("stored value is present"),
+    }
+}

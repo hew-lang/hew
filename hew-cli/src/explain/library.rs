@@ -15,7 +15,7 @@ const ALWAYS_IN_SCOPE: &str = "std.builtins";
 /// One module or public declaration.
 #[derive(Clone, Debug)]
 pub struct Entry {
-    /// The full dotted path, such as `std.encoding.json.Value.get`.
+    /// The full dotted path, such as `std.encoding.value.Value.get`.
     pub path: String,
     /// The dotted path of the module that declares it.
     pub module: String,
@@ -57,7 +57,7 @@ impl Entry {
     }
 
     /// Whether `query` names this entry: its full path, or the end of it at a
-    /// dot, so `Vec.push`, `json.parse` and `parse` all work.
+    /// dot, so `Vec.push`, `csv.parse` and `parse` all work.
     pub fn is_named(&self, query: &str) -> bool {
         self.path
             .strip_suffix(query)

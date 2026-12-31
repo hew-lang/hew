@@ -5,6 +5,7 @@
 // release unbalances the account the leak check reads at exit.
 
 import std.encoding.json;
+import std.encoding.value;
 import std.os;
 import std.path;
 import std.string;

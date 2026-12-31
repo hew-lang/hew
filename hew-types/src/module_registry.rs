@@ -1310,7 +1310,7 @@ impl ModuleRegistry {
     /// Searches all loaded modules' `handle_methods` for a match on
     /// `(handle_type, method)`.
     ///
-    /// Requires the fully-qualified handle declaration name (`json.Value`).
+    /// Requires the fully-qualified handle declaration name (`value.Value`).
     #[must_use]
     pub fn resolve_handle_method(&self, handle_type: &str, method: &str) -> Option<String> {
         self.resolve_handle_method_sig(handle_type, method)
@@ -1599,28 +1599,30 @@ mod tests {
     fn std_authority_is_the_given_roots_and_nothing_else() {
         use crate::BuiltinType;
         let copy = TestDir::new("module-registry-std-authority");
-        let json = copy.root.join("std/encoding/json/json.hew");
-        fs::create_dir_all(json.parent().expect("json has a parent")).expect("create std");
+        let source = copy.root.join("std/encoding/value/value.hew");
+        fs::create_dir_all(source.parent().expect("source has a parent")).expect("create std");
         fs::copy(
-            checkout_std_roots()[0].join("std/encoding/json/json.hew"),
-            &json,
+            checkout_std_roots()[0].join("std/encoding/value/value.hew"),
+            &source,
         )
         .expect("copy std source");
-        let value = crate::stdlib_loader::RegistryTy::named("json.Value", vec![]);
-        let builtin = crate::stdlib_loader::RegistryTy::builtin(BuiltinType::JsonValue, vec![]);
+        let value = crate::stdlib_loader::RegistryTy::named("value.Value", vec![]);
+        let builtin = crate::stdlib_loader::RegistryTy::builtin(BuiltinType::DataValue, vec![]);
 
         let mut given = ModuleRegistry::new(vec![copy.root.clone()]);
-        given.load("std.encoding.json").expect("load the given std");
+        given
+            .load("std.encoding.value")
+            .expect("load the given std");
         assert_eq!(
-            given.canonicalize_registry_signature_ty(&value, "std.encoding.json"),
+            given.canonicalize_registry_signature_ty(&value, "std.encoding.value"),
             builtin
         );
 
-        let checkout = checkout_std_roots()[0].join("std/encoding/json/json.hew");
+        let checkout = checkout_std_roots()[0].join("std/encoding/value/value.hew");
         let other = TestDir::new("module-registry-other-std-root");
         assert!(!is_canonical_stdlib_module_source(
             &checkout,
-            "std.encoding.json",
+            "std.encoding.value",
             std::slice::from_ref(&other.root)
         ));
     }
@@ -1954,22 +1956,22 @@ mod tests {
     }
 
     #[test]
-    fn load_json_module() {
+    fn load_value_module() {
         let mut reg = registry();
-        let info = reg.load("std.encoding.json").unwrap();
-        assert!(!info.functions.is_empty(), "json should have functions");
+        let info = reg.load("std.encoding.value").unwrap();
+        assert!(!info.functions.is_empty(), "value should have functions");
         assert!(
-            info.handle_types.contains(&"json.Value".to_string()),
-            "json should declare json.Value"
+            info.handle_types.contains(&"value.Value".to_string()),
+            "value should declare value.Value"
         );
     }
 
     #[test]
     fn load_caches_result() {
         let mut reg = registry();
-        reg.load("std.encoding.json").unwrap();
+        reg.load("std.encoding.value").unwrap();
         // Second call should return cached.
-        let info = reg.get("std.encoding.json");
+        let info = reg.get("std.encoding.value");
         assert!(info.is_some(), "should be cached after load");
     }
 
@@ -2036,10 +2038,10 @@ mod tests {
     #[test]
     fn handle_types_accumulated() {
         let mut reg = registry();
-        reg.load("std.encoding.json").unwrap();
+        reg.load("std.encoding.value").unwrap();
         assert!(
-            reg.is_handle_type("json.Value"),
-            "json.Value should be a handle type"
+            reg.is_handle_type("value.Value"),
+            "value.Value should be a handle type"
         );
         assert!(
             !reg.is_handle_type("server.Request"),
@@ -2048,7 +2050,10 @@ mod tests {
 
         // Load another module — types accumulate.
         reg.load("std.net.http.server").unwrap();
-        assert!(reg.is_handle_type("json.Value"), "json.Value still present");
+        assert!(
+            reg.is_handle_type("value.Value"),
+            "value.Value still present"
+        );
         assert!(
             reg.is_handle_type("server.Request"),
             "server.Request is a fieldless opaque resource with one release authority"
@@ -2058,10 +2063,10 @@ mod tests {
     #[test]
     fn drop_types_accumulated() {
         let mut reg = registry();
-        reg.load("std.encoding.toml").unwrap();
+        reg.load("std.encoding.value").unwrap();
         assert!(
-            !reg.is_drop_type("toml.Value"),
-            "toml.Value is an encoding value released through the shared \
+            !reg.is_drop_type("value.Value"),
+            "value.Value is an encoding value released through the shared \
              encoding operation vocabulary, not a registry drop type"
         );
         reg.load("std.net.http.server").unwrap();
@@ -2094,11 +2099,11 @@ mod tests {
     #[test]
     fn drop_funcs_accumulated() {
         let mut reg = registry();
-        reg.load("std.encoding.toml").unwrap();
+        reg.load("std.encoding.value").unwrap();
         assert_eq!(
-            reg.drop_func_for("toml.Value"),
+            reg.drop_func_for("value.Value"),
             None,
-            "toml.Value has no source disposer; its release is EncodingOp::Free"
+            "value.Value has no source disposer; its release is EncodingOp::Free"
         );
         reg.load("std.net.http.server").unwrap();
         assert_eq!(
@@ -2145,8 +2150,8 @@ mod tests {
         );
         let all = reg.all_drop_funcs();
         assert!(
-            all.iter().all(|(_, release)| release != "hew_toml_free"),
-            "no registry drop function may release a TOML value: {all:?}"
+            all.iter().all(|(_, release)| release != "hew_data_free"),
+            "no registry drop function may release a data value: {all:?}"
         );
         let expected = (
             "server.Server".to_string(),
@@ -2254,18 +2259,18 @@ mod tests {
     }
 
     #[test]
-    fn resolve_module_call_json_parse() {
+    fn resolve_module_call_value_parse() {
         let mut reg = registry();
-        reg.load("std.encoding.json").unwrap();
-        let c_sym = reg.resolve_module_call("std.encoding.json", "parse");
+        reg.load("std.encoding.value").unwrap();
+        let c_sym = reg.resolve_module_call("std.encoding.value", "parse");
         assert!(
             c_sym.is_some(),
-            "should resolve the exact json module owner"
+            "should resolve the exact value module owner"
         );
         assert_eq!(
-            reg.resolve_module_call("json", "parse"),
+            reg.resolve_module_call("value", "parse"),
             None,
-            "the json leaf must not recover the loaded module owner"
+            "the value leaf must not recover the loaded module owner"
         );
     }
 
@@ -2334,9 +2339,9 @@ mod tests {
     #[test]
     fn resolve_handle_method_json_value() {
         let mut reg = registry();
-        reg.load("std.encoding.json").unwrap();
-        // json.Value should have handle methods from its impl block.
-        let info = reg.get("std.encoding.json").unwrap();
+        reg.load("std.encoding.value").unwrap();
+        // value.Value should have handle methods from its impl block.
+        let info = reg.get("std.encoding.value").unwrap();
         if !info.handle_methods.is_empty() {
             let hm = &info.handle_methods[0];
             let c_sym = reg.resolve_handle_method(&hm.type_name, &hm.method_name);
@@ -2347,8 +2352,8 @@ mod tests {
     #[test]
     fn resolve_handle_method_rejects_short_handle_name() {
         let mut reg = registry();
-        reg.load("std.encoding.json").unwrap();
-        let info = reg.get("std.encoding.json").unwrap();
+        reg.load("std.encoding.value").unwrap();
+        let info = reg.get("std.encoding.value").unwrap();
         if let Some(hm) = info.handle_methods.first() {
             let short = crate::short_name(&hm.type_name);
             let c_sym = reg.resolve_handle_method(short, &hm.method_name);
@@ -2504,15 +2509,15 @@ mod tests {
     #[test]
     fn qualify_handle_type_requires_canonical_name() {
         let mut reg = registry();
-        reg.load("std.encoding.json").unwrap();
+        reg.load("std.encoding.value").unwrap();
         assert_eq!(
             reg.qualify_handle_type("Value"),
             None,
             "a bare leaf must not select a loaded handle declaration"
         );
         assert_eq!(
-            reg.qualify_handle_type("json.Value"),
-            Some("std.encoding.json.Value".to_string()),
+            reg.qualify_handle_type("value.Value"),
+            Some("std.encoding.value.Value".to_string()),
             "a unique legacy registry spelling projects to its source identity"
         );
         assert_eq!(
@@ -2525,11 +2530,11 @@ mod tests {
     #[test]
     fn all_handle_types_returns_loaded() {
         let mut reg = registry();
-        reg.load("std.encoding.json").unwrap();
+        reg.load("std.encoding.value").unwrap();
         let all = reg.all_handle_types();
         assert!(
-            all.contains(&"json.Value".to_string()),
-            "all_handle_types should include json.Value"
+            all.contains(&"value.Value".to_string()),
+            "all_handle_types should include value.Value"
         );
     }
 
@@ -2716,34 +2721,28 @@ mod tests {
         use crate::stdlib_loader::RegistryTy;
         use crate::BuiltinType;
         let mut registry = registry();
-        for (format, kind) in [
-            ("json", BuiltinType::JsonValue),
-            ("yaml", BuiltinType::YamlValue),
-            ("toml", BuiltinType::TomlValue),
-        ] {
-            let owner = format!("std.encoding.{format}");
-            let input = RegistryTy::option(RegistryTy::named(format!("{format}.Value"), vec![]));
-            assert_eq!(
-                registry.canonicalize_registry_signature_ty(&input, &owner),
-                input
-            );
-            registry.load(&owner).unwrap();
-            let expected = RegistryTy::option(RegistryTy::builtin(kind, vec![]));
-            assert_eq!(
-                registry.canonicalize_registry_signature_ty(&input, &owner),
-                expected
-            );
-            let bare = RegistryTy::named("Value", vec![]);
-            assert_eq!(
-                registry.canonicalize_registry_signature_ty(&bare, &owner),
-                bare
-            );
-            let foreign = RegistryTy::named("user.Value", vec![]);
-            assert_eq!(
-                registry.canonicalize_registry_signature_ty(&foreign, &owner),
-                foreign
-            );
-        }
+        let owner = "std.encoding.value";
+        let input = RegistryTy::option(RegistryTy::named("value.Value", vec![]));
+        assert_eq!(
+            registry.canonicalize_registry_signature_ty(&input, owner),
+            input
+        );
+        registry.load(owner).unwrap();
+        let expected = RegistryTy::option(RegistryTy::builtin(BuiltinType::DataValue, vec![]));
+        assert_eq!(
+            registry.canonicalize_registry_signature_ty(&input, owner),
+            expected
+        );
+        let bare = RegistryTy::named("Value", vec![]);
+        assert_eq!(
+            registry.canonicalize_registry_signature_ty(&bare, owner),
+            bare
+        );
+        let foreign = RegistryTy::named("user.Value", vec![]);
+        assert_eq!(
+            registry.canonicalize_registry_signature_ty(&foreign, owner),
+            foreign
+        );
     }
 
     /// `HEW_STD` selects the standard-library root: its parent is the one

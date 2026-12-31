@@ -592,340 +592,77 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exhaustive table intentionally keeps every value-tree ABI row visible"
-    )]
-    fn value_tree_parameter_effects_and_resource_identities_are_complete() {
-        let families = [
-            (
-                "std.encoding.json",
-                "std.encoding.json.Value",
-                &[
-                    (
-                        "hew_json_array_get",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_json_array_len", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_json_array_push",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Consume][..],
-                    ),
-                    (
-                        "hew_json_array_push_bool",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_json_array_push_float",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_json_array_push_int",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_json_array_push_null",
-                        &[ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_json_array_push_string",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_json_free", &[ExternParamOwnership::Consume][..]),
-                    ("hew_json_get_bool", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_json_get_field",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_json_get_float", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_json_get_int", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_json_get_string", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_json_int_status", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_json_object_keys", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_json_object_set",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Consume,
-                        ][..],
-                    ),
-                    (
-                        "hew_json_object_set_bool",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    (
-                        "hew_json_object_set_float",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    (
-                        "hew_json_object_set_int",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    (
-                        "hew_json_object_set_null",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_json_object_set_string",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    ("hew_json_stringify", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_json_type", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_json_unrepresentable_int_count",
-                        &[ExternParamOwnership::Borrow][..],
-                    ),
-                ][..],
-            ),
-            (
-                "std.encoding.toml",
-                "std.encoding.toml.Value",
-                &[
-                    (
-                        "hew_toml_array_get",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_toml_array_len", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_toml_array_push",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Consume][..],
-                    ),
-                    ("hew_toml_clone", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_toml_eq",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_toml_free", &[ExternParamOwnership::Consume][..]),
-                    ("hew_toml_get_bool", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_toml_get_datetime", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_toml_get_field",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_toml_get_float", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_toml_get_int", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_toml_get_string", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_toml_object_keys", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_toml_object_set",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Consume,
-                        ][..],
-                    ),
-                    ("hew_toml_stringify", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_toml_type", &[ExternParamOwnership::Borrow][..]),
-                ][..],
-            ),
-            (
-                "std.encoding.yaml",
-                "std.encoding.yaml.Value",
-                &[
-                    (
-                        "hew_yaml_array_get",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_yaml_array_len", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_yaml_array_push",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Consume][..],
-                    ),
-                    (
-                        "hew_yaml_array_push_bool",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_yaml_array_push_float",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_yaml_array_push_int",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_yaml_array_push_null",
-                        &[ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_yaml_array_push_string",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_yaml_free", &[ExternParamOwnership::Consume][..]),
-                    ("hew_yaml_get_bool", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_yaml_get_field",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    ("hew_yaml_get_float", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_yaml_get_int", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_yaml_get_string", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_yaml_int_status", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_yaml_object_keys", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_yaml_object_set",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Consume,
-                        ][..],
-                    ),
-                    (
-                        "hew_yaml_object_set_bool",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    (
-                        "hew_yaml_object_set_float",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    (
-                        "hew_yaml_object_set_int",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    (
-                        "hew_yaml_object_set_null",
-                        &[ExternParamOwnership::Borrow, ExternParamOwnership::Borrow][..],
-                    ),
-                    (
-                        "hew_yaml_object_set_string",
-                        &[
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                            ExternParamOwnership::Borrow,
-                        ][..],
-                    ),
-                    ("hew_yaml_stringify", &[ExternParamOwnership::Borrow][..]),
-                    ("hew_yaml_type", &[ExternParamOwnership::Borrow][..]),
-                    (
-                        "hew_yaml_unrepresentable_int_count",
-                        &[ExternParamOwnership::Borrow][..],
-                    ),
-                ][..],
-            ),
-        ];
-
-        for (module, nominal, rows) in families {
-            for (symbol, expected_params) in rows {
-                let contract = extern_ownership_contract(symbol)
-                    .contract()
-                    .unwrap_or_else(|| panic!("{symbol} must have a complete contract"));
-                assert_eq!(contract.params, *expected_params, "{symbol}");
-                assert!(
-                    contract.resource_param_types.is_empty(),
-                    "{symbol} takes managed values without resource identities"
-                );
-                for index in 0..expected_params.len() {
-                    assert!(!extern_resource_param_is_audited_borrow(
-                        symbol,
-                        index,
-                        Some(module),
-                        nominal,
-                    ));
-                }
+    fn data_value_parameter_effects_are_complete() {
+        use ExternParamOwnership::{Borrow, Consume};
+        for (symbol, expected) in [
+            ("hew_data_array_get", &[Borrow, Borrow][..]),
+            ("hew_data_array_len", &[Borrow]),
+            ("hew_data_array_push", &[Borrow, Consume]),
+            ("hew_data_eq", &[Borrow, Borrow]),
+            ("hew_data_free", &[Consume]),
+            ("hew_data_get_bool", &[Borrow]),
+            ("hew_data_get_field", &[Borrow, Borrow]),
+            ("hew_data_get_float", &[Borrow]),
+            ("hew_data_get_int", &[Borrow]),
+            ("hew_data_get_string", &[Borrow]),
+            ("hew_data_get_u64", &[Borrow]),
+            ("hew_data_int_status", &[Borrow]),
+            ("hew_data_object_keys", &[Borrow]),
+            ("hew_data_object_set", &[Borrow, Borrow, Consume]),
+            ("hew_data_stringify", &[Borrow, Borrow]),
+            ("hew_data_type", &[Borrow]),
+        ] {
+            let contract = extern_ownership_contract(symbol)
+                .contract()
+                .unwrap_or_else(|| panic!("{symbol} must have a complete contract"));
+            assert_eq!(contract.params, expected, "{symbol}");
+            assert!(
+                contract.resource_param_types.is_empty(),
+                "{symbol} takes managed values without resource identities"
+            );
+            for index in 0..expected.len() {
+                assert!(!extern_resource_param_is_audited_borrow(
+                    symbol,
+                    index,
+                    Some("std.encoding.value"),
+                    "std.encoding.value.Value",
+                ));
             }
         }
     }
 
     #[test]
-    fn value_tree_producers_transfer_one_deep_owner() {
-        for (prefix, release, retention, symbols) in [
-            (
-                "json",
-                "hew_json_free",
-                ExternResultRetention::Transferred,
-                &[
-                    "hew_json_array_get",
-                    "hew_json_array_new",
-                    "hew_json_from_bool",
-                    "hew_json_from_float",
-                    "hew_json_from_int",
-                    "hew_json_from_null",
-                    "hew_json_from_string",
-                    "hew_json_get_field",
-                    "hew_json_object_keys",
-                    "hew_json_object_new",
-                    "hew_json_parse",
-                ][..],
-            ),
-            (
-                "toml",
-                "hew_toml_free",
-                ExternResultRetention::Transferred,
-                &[
-                    "hew_toml_array_get",
-                    "hew_toml_array_new",
-                    "hew_toml_clone",
-                    "hew_toml_from_bool",
-                    "hew_toml_from_float",
-                    "hew_toml_from_int",
-                    "hew_toml_from_string",
-                    "hew_toml_get_field",
-                    "hew_toml_object_keys",
-                    "hew_toml_object_new",
-                    "hew_toml_parse",
-                ][..],
-            ),
-            (
-                "yaml",
-                "hew_yaml_free",
-                ExternResultRetention::Transferred,
-                &[
-                    "hew_yaml_array_get",
-                    "hew_yaml_array_new",
-                    "hew_yaml_from_bool",
-                    "hew_yaml_from_float",
-                    "hew_yaml_from_int",
-                    "hew_yaml_from_null",
-                    "hew_yaml_from_string",
-                    "hew_yaml_get_field",
-                    "hew_yaml_object_keys",
-                    "hew_yaml_object_new",
-                    "hew_yaml_parse",
-                ][..],
-            ),
+    fn data_value_producers_transfer_one_deep_owner() {
+        for symbol in [
+            "hew_data_array_get",
+            "hew_data_array_new",
+            "hew_data_clone",
+            "hew_data_from_bool",
+            "hew_data_from_float",
+            "hew_data_from_int",
+            "hew_data_from_null",
+            "hew_data_from_string",
+            "hew_data_from_u64",
+            "hew_data_get_field",
+            "hew_data_object_keys",
+            "hew_data_object_new",
+            "hew_data_parse",
         ] {
-            for symbol in symbols {
-                let contract = extern_ownership_contract(symbol)
-                    .contract()
-                    .unwrap_or_else(|| panic!("{prefix} producer {symbol} is unclassified"));
-                assert_eq!(contract.result, ExternResultOwnership::Fresh, "{symbol}");
-                assert_eq!(contract.release_symbol, release, "{symbol}");
-                assert_eq!(
-                    contract.discharge_depth,
-                    ReleaseDischargeDepth::Deep,
-                    "{symbol}"
-                );
-                assert_eq!(contract.result_retention, retention, "{symbol}");
-            }
+            let contract = extern_ownership_contract(symbol)
+                .contract()
+                .unwrap_or_else(|| panic!("{symbol} is unclassified"));
+            assert_eq!(contract.result, ExternResultOwnership::Fresh, "{symbol}");
+            assert_eq!(contract.release_symbol, "hew_data_free", "{symbol}");
+            assert_eq!(
+                contract.discharge_depth,
+                ReleaseDischargeDepth::Deep,
+                "{symbol}"
+            );
+            assert_eq!(
+                contract.result_retention,
+                ExternResultRetention::Transferred,
+                "{symbol}"
+            );
         }
     }
 }

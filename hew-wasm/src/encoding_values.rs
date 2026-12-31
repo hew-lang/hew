@@ -1,524 +1,250 @@
-//! Lossless native Encoding Value text operations for the sandbox bridge.
+//! Lossless text and storage operations on `std.encoding.value.Value` for the
+//! sandbox bridge.
 
-use hew_codec::managed_tree;
-use hew_codec::yaml_value as yaml;
+use std::collections::BTreeMap;
+
+use hew_codec::data_value::{self, DataArray, DataObject, DataStr, DataValue, TextFormat};
 use serde_json::{json, Value as Json};
 
-fn retained_capacity(value: &Json, len: usize) -> Result<usize, String> {
-    match value.as_str() {
-        None if value.is_null() => Ok(len),
-        Some(text) => text
-            .parse::<usize>()
-            .ok()
-            .filter(|capacity| *capacity >= len)
-            .ok_or_else(|| "invalid retained encoding capacity".into()),
-        _ => Err("invalid retained encoding capacity".into()),
-    }
+fn invalid() -> String {
+    "invalid data value bridge payload".to_owned()
 }
 
-fn retained_text(value: &Json, capacity: &Json) -> Result<String, String> {
-    let text = value.as_str().ok_or("encoding string is missing")?;
-    let mut result = String::new();
-    result
-        .try_reserve_exact(retained_capacity(capacity, text.len())?)
-        .map_err(|_| "encoding string capacity overflow")?;
-    result.push_str(text);
-    Ok(result)
-}
-
-fn retained_array<T>(values: Vec<T>, capacity: &Json) -> Result<Vec<T>, String> {
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(retained_capacity(capacity, values.len())?)
-        .map_err(|_| "encoding array capacity overflow")?;
-    result.extend(values);
-    Ok(result)
-}
-
-fn json_capacities(value: &Json) -> Json {
+/// Positional tags keep full-width integers, and floats apart from integers,
+/// while a value crosses the JavaScript bridge.
+fn to_bridge(value: &DataValue) -> Json {
     match value {
-        Json::String(text) => json!(text.capacity().to_string()),
-        Json::Array(values) => json!([
-            values.capacity().to_string(),
-            values.iter().map(json_capacities).collect::<Vec<_>>()
-        ]),
-        Json::Object(values) => json!(values
-            .iter()
-            .map(|(key, value)| json!([key.capacity().to_string(), json_capacities(value)]))
-            .collect::<Vec<_>>()),
-        _ => Json::Null,
-    }
-}
-
-fn json_response(value: Json) -> Result<Json, String> {
-    let bytes = managed_tree::json_payload_bytes(&value, false)
-        .ok_or("encoding payload capacity overflow")?;
-    let copy_bytes =
-        managed_tree::json_payload_bytes(&value, true).ok_or("encoding copy capacity overflow")?;
-    Ok(
-        json!({"managed": {"bytes": bytes.to_string(), "copy_bytes": copy_bytes.to_string(), "shared_copy": managed_tree::JSON_LAYOUT.shared_copy, "capacities": json_capacities(&value)}, "value": json_value_to_bridge(value)}),
-    )
-}
-
-fn yaml_capacities(value: &yaml::Value) -> Json {
-    use yaml::Value;
-    match value {
-        Value::String(text) => json!(text.capacity().to_string()),
-        Value::Sequence(values) => json!([
-            values.capacity().to_string(),
-            values.iter().map(yaml_capacities).collect::<Vec<_>>()
-        ]),
-        Value::Mapping(values) => json!([
-            values.capacity().to_string(),
-            values
-                .iter()
-                .map(|(key, value)| json!([yaml_capacities(key), yaml_capacities(value)]))
-                .collect::<Vec<_>>()
-        ]),
-        Value::Tagged(value) => yaml_capacities(&value.value),
-        _ => Json::Null,
-    }
-}
-
-fn yaml_response(value: yaml::Value) -> Result<Json, String> {
-    let bytes =
-        managed_tree::yaml_payload_bytes(&value).ok_or("encoding payload capacity overflow")?;
-    Ok(
-        json!({"managed": {"bytes": bytes.to_string(), "copy_bytes": bytes.to_string(), "shared_copy": managed_tree::YAML_LAYOUT.shared_copy, "capacities": yaml_capacities(&value)}, "value": yaml_value_to_bridge(value)}),
-    )
-}
-
-fn toml_capacities(value: &toml::Value) -> Json {
-    use toml::Value;
-    match value {
-        Value::String(text) => json!(text.capacity().to_string()),
-        Value::Array(values) => json!([
-            values.capacity().to_string(),
-            values.iter().map(toml_capacities).collect::<Vec<_>>()
-        ]),
-        Value::Table(values) => json!(values
-            .iter()
-            .map(|(key, value)| json!([key.capacity().to_string(), toml_capacities(value)]))
-            .collect::<Vec<_>>()),
-        _ => Json::Null,
-    }
-}
-
-fn toml_response(value: toml::Value) -> Result<Json, String> {
-    let bytes = managed_tree::toml_payload_bytes(&value, false)
-        .ok_or("encoding payload capacity overflow")?;
-    let copy_bytes =
-        managed_tree::toml_payload_bytes(&value, true).ok_or("encoding copy capacity overflow")?;
-    Ok(
-        json!({"managed": {"bytes": bytes.to_string(), "copy_bytes": copy_bytes.to_string(), "shared_copy": managed_tree::TOML_LAYOUT.shared_copy, "capacities": toml_capacities(&value)}, "value": toml_value_to_bridge(value)}),
-    )
-}
-
-// JSON Value uses the same serde_json policy as the native JSON runtime, rather
-// than the strict typed wire codec. Positional tags preserve full-width integers
-// and distinguish floating-point numbers while crossing the JavaScript bridge.
-fn json_value_to_bridge(value: Json) -> Json {
-    match value {
-        Json::Null => json!(["null"]),
-        Json::Bool(value) => json!(["bool", value]),
-        Json::Number(value) => json!([
-            if value.is_i64() || value.is_u64() {
-                "integer"
-            } else {
-                "float"
-            },
-            value.to_string()
-        ]),
-        Json::String(value) => json!(["string", value]),
-        Json::Array(values) => json!([
+        DataValue::Null => json!(["null"]),
+        DataValue::Bool(value) => json!(["bool", value]),
+        DataValue::Int(value) => json!(["integer", value.to_string()]),
+        DataValue::Uint(value) => json!(["integer", value.to_string()]),
+        DataValue::Float(value) => json!(["float", value.to_string()]),
+        DataValue::String(value) => json!(["string", value.as_str()]),
+        DataValue::Datetime(value) => json!(["datetime", value.as_str()]),
+        DataValue::Array(items) => json!([
             "array",
-            values
-                .into_iter()
-                .map(json_value_to_bridge)
-                .collect::<Vec<_>>()
+            items.as_slice().iter().map(to_bridge).collect::<Vec<_>>()
         ]),
-        Json::Object(values) => json!([
+        DataValue::Object(fields) => json!([
             "object",
-            values
-                .into_iter()
-                .map(|(key, value)| json!([key, json_value_to_bridge(value)]))
+            fields
+                .iter()
+                .map(|(key, value)| json!([key.as_str(), to_bridge(value)]))
                 .collect::<Vec<_>>()
         ]),
     }
 }
 
-fn json_value_from_bridge(value: &Json, capacities: &Json) -> Result<Json, String> {
-    let invalid = || "invalid JSON value bridge payload".to_owned();
-    let tag = value[0].as_str().ok_or_else(invalid)?;
-    let payload = &value[1];
-    Ok(match tag {
-        "null" => Json::Null,
-        "bool" => Json::Bool(payload.as_bool().ok_or_else(invalid)?),
-        "string" => Json::String(retained_text(payload, capacities)?),
-        "integer" => Json::Number(
-            serde_json::from_str(payload.as_str().ok_or_else(invalid)?)
-                .map_err(|error| error.to_string())?,
-        ),
-        "float" => {
-            let number: f64 = payload
-                .as_str()
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|error: std::num::ParseFloatError| error.to_string())?;
-            Json::Number(serde_json::Number::from_f64(number).ok_or_else(invalid)?)
+/// Only arrays keep spare capacity: `[capacity, [child, ...]]` for an array,
+/// `[child, ...]` for an object and null for a scalar. Null anywhere means
+/// that nothing below it has any.
+fn capacities(value: &DataValue) -> Json {
+    match value {
+        DataValue::Array(items) => json!([
+            items.logical_capacity().to_string(),
+            items.as_slice().iter().map(capacities).collect::<Vec<_>>()
+        ]),
+        DataValue::Object(fields) => {
+            json!(fields
+                .iter()
+                .map(|(_, value)| capacities(value))
+                .collect::<Vec<_>>())
         }
-        "array" => Json::Array(retained_array(
-            payload
+        _ => Json::Null,
+    }
+}
+
+fn retained_capacity(value: &Json, len: usize) -> Result<usize, String> {
+    if value.is_null() {
+        return Ok(len);
+    }
+    value
+        .as_str()
+        .and_then(|text| text.parse::<usize>().ok())
+        .filter(|capacity| *capacity >= len)
+        .ok_or_else(|| "invalid retained encoding capacity".into())
+}
+
+fn from_bridge(value: &Json, capacities: &Json) -> Result<DataValue, String> {
+    let payload = &value[1];
+    let text = || payload.as_str().ok_or_else(invalid);
+    Ok(match value[0].as_str().ok_or_else(invalid)? {
+        "null" => DataValue::Null,
+        "bool" => DataValue::Bool(payload.as_bool().ok_or_else(invalid)?),
+        "integer" => match text()?.parse::<i64>() {
+            Ok(value) => DataValue::Int(value),
+            Err(_) => DataValue::Uint(text()?.parse().map_err(|_| invalid())?),
+        },
+        "float" => DataValue::Float(text()?.parse().map_err(|_| invalid())?),
+        "string" => DataValue::String(DataStr::new(text()?)),
+        "datetime" => DataValue::Datetime(DataStr::new(text()?)),
+        "array" => {
+            let items = payload
                 .as_array()
                 .ok_or_else(invalid)?
                 .iter()
                 .enumerate()
-                .map(|(index, value)| json_value_from_bridge(value, &capacities[1][index]))
-                .collect::<Result<_, _>>()?,
-            &capacities[0],
-        )?),
-        "object" => Json::Object(
-            payload
+                .map(|(index, item)| from_bridge(item, &capacities[1][index]))
+                .collect::<Result<Vec<_>, _>>()?;
+            let capacity = retained_capacity(&capacities[0], items.len())?;
+            DataValue::Array(DataArray::from_vec(items, capacity))
+        }
+        "object" => {
+            let fields = payload
                 .as_array()
                 .ok_or_else(invalid)?
                 .iter()
                 .enumerate()
-                .map(|(index, pair)| {
+                .map(|(index, field)| {
+                    let key = field[0].as_str().ok_or_else(invalid)?;
                     Ok((
-                        retained_text(&pair[0], &capacities[index][0])?,
-                        json_value_from_bridge(&pair[1], &capacities[index][1])?,
+                        DataStr::new(key),
+                        from_bridge(&field[1], &capacities[index])?,
                     ))
                 })
-                .collect::<Result<_, String>>()?,
-        ),
+                .collect::<Result<BTreeMap<_, _>, String>>()?;
+            DataValue::Object(DataObject::from_map(fields))
+        }
         _ => return Err(invalid()),
     })
 }
 
+fn response(value: &DataValue) -> Result<Json, String> {
+    let bytes = value
+        .payload_bytes(false)
+        .ok_or("encoding payload capacity overflow")?;
+    Ok(json!({
+        "managed": {"bytes": bytes.to_string(), "capacities": capacities(value)},
+        "value": to_bridge(value),
+    }))
+}
+
+fn format(request: &Json) -> Result<TextFormat, String> {
+    match request["format"].as_str() {
+        Some("Json") => Ok(TextFormat::Json),
+        Some("Yaml") => Ok(TextFormat::Yaml),
+        Some("Toml") => Ok(TextFormat::Toml),
+        _ => Err("unknown encoding format".into()),
+    }
+}
+
 pub(crate) fn execute(request: &Json) -> Result<Json, String> {
-    let format = request["format"]
-        .as_str()
-        .ok_or("encoding format is missing")?;
+    let value = &request["value"];
     match request["operation"].as_str() {
         Some("parse") => {
             let text = request["text"]
                 .as_str()
                 .ok_or("encoding parse input is missing")?;
-            let parsed = match format {
-                "Json" => serde_json::from_str(text)
-                    .map_err(|error| error.to_string())
-                    .and_then(json_response),
-                "Yaml" => hew_codec::yaml_value::parse(text).and_then(yaml_response),
-                "Toml" => text
-                    .parse::<toml::Table>()
-                    .map_err(|error| error.to_string())
-                    .and_then(|table| toml_response(toml::Value::Table(table))),
-                _ => return Err("unknown encoding format".into()),
-            };
-            Ok(match parsed {
-                Ok(value) => value,
-                Err(error) => json!({"error": error}),
-            })
+            match data_value::parse(text, format(request)?) {
+                Ok(value) => response(&value),
+                Err(error) => Ok(json!({"error": error})),
+            }
         }
         Some("stringify") => {
-            if request["value"].is_null() {
-                return Ok(json!({"error": match format {
-                    "Json" => "json stringify failed: invalid value handle",
-                    "Yaml" => "yaml stringify failed: invalid value handle",
-                    "Toml" => "toml: cannot serialize an invalid value",
-                    _ => return Err("unknown encoding format".into()),
-                }}));
+            let format = format(request)?;
+            if value.is_null() {
+                return Ok(json!({"error": "invalid value handle"}));
             }
-            let value = &request["value"];
-            let encoded = match format {
-                "Json" => serde_json::to_string(&json_value_from_bridge(value, &Json::Null)?)
-                    .map_err(|error| format!("json stringify failed: {error}")),
-                "Yaml" => yaml::to_string(&yaml_value_from_bridge(value, &Json::Null)?)
-                    .map_err(|error| format!("yaml stringify failed: {error}")),
-                "Toml" => toml::to_string(&toml_value_from_bridge(value, &Json::Null)?)
-                    .map_err(|error| format!("toml: {error}")),
-                _ => return Err("unknown encoding format".into()),
-            };
-            Ok(match encoded {
+            let value = from_bridge(value, &Json::Null)?;
+            Ok(match data_value::to_string(&value, format) {
                 Ok(text) => json!({"text": text}),
                 Err(error) => json!({"error": error}),
             })
         }
-        Some("retain" | "clone" | "array_push" | "object_set") => mutate(request, format),
+        Some(operation @ ("retain" | "array_push" | "object_set")) => {
+            if value.is_null() {
+                return Ok(json!({"value": null}));
+            }
+            edit(request, operation)
+        }
         _ => Err("unknown encoding value operation".into()),
     }
 }
 
-/// Rehydrate the retained capacities authored by the previous native bridge
-/// response, then use the provider's real clone and mutation policies. The
-/// browser retains the returned tree identity; these temporary native values
-/// do not establish a second managed-storage authority.
-fn mutate(request: &Json, format: &str) -> Result<Json, String> {
-    let operation = request["operation"]
-        .as_str()
-        .ok_or("encoding operation is missing")?;
-    if request["value"].is_null() {
-        return Ok(json!({"value": null}));
+/// Rebuild the value with the capacities that the last answer gave it, then
+/// apply the runtime's own growth rules. Capacities left out make an exact
+/// copy, which is what cloning and extraction produce.
+fn edit(request: &Json, operation: &str) -> Result<Json, String> {
+    let mut value = from_bridge(&request["value"], &request["capacities"])?;
+    if !request["child"].is_null() {
+        let child = from_bridge(&request["child"], &request["child_capacities"])?;
+        match (&mut value, operation) {
+            (DataValue::Array(items), "array_push") => items.push_unbounded(child),
+            (DataValue::Object(fields), "object_set") => {
+                let key = request["key"]
+                    .as_str()
+                    .ok_or("encoding object key is missing")?;
+                fields.insert_unbounded(key, child);
+            }
+            _ => {}
+        }
     }
-    let capacities = &request["capacities"];
-    let child_capacities = &request["child_capacities"];
-    let key = || request["key"].as_str().ok_or("encoding map key is missing");
-    match format {
-        "Json" => {
-            let mut value = json_value_from_bridge(&request["value"], capacities)?;
-            if operation == "clone" {
-                value = value.clone();
-            }
-            if !request["child"].is_null() {
-                let child = json_value_from_bridge(&request["child"], child_capacities)?;
-                match (&mut value, operation) {
-                    (Json::Array(values), "array_push") => values.push(child),
-                    (Json::Object(values), "object_set") => {
-                        values.insert(key()?.to_owned(), child);
-                    }
-                    _ => {}
-                }
-            }
-            json_response(value)
-        }
-        "Yaml" => {
-            let mut value = yaml_value_from_bridge(&request["value"], capacities)?;
-            if operation == "clone" || request["detach"].as_bool() == Some(true) {
-                value = value.clone();
-            }
-            if !request["child"].is_null() {
-                let mut child = yaml_value_from_bridge(&request["child"], child_capacities)?;
-                if request["child_detach"].as_bool() == Some(true) {
-                    child = child.clone();
-                }
-                match (&mut value, operation) {
-                    (yaml::Value::Sequence(values), "array_push") => values.push(child),
-                    (yaml::Value::Mapping(values), "object_set") => {
-                        let key = yaml::Value::String(key()?.to_owned());
-                        let growth = hew_codec::managed_tree::yaml_mapping_growth(values, &key);
-                        hew_codec::managed_tree::yaml_mapping_insert(values, growth, key, child);
-                    }
-                    _ => {}
-                }
-            }
-            yaml_response(value)
-        }
-        "Toml" => {
-            let mut value = toml_value_from_bridge(&request["value"], capacities)?;
-            if operation == "clone" {
-                value = value.clone();
-            }
-            if !request["child"].is_null() {
-                let child = toml_value_from_bridge(&request["child"], child_capacities)?;
-                match (&mut value, operation) {
-                    (toml::Value::Array(values), "array_push") => values.push(child),
-                    (toml::Value::Table(values), "object_set") => {
-                        values.insert(key()?.to_owned(), child);
-                    }
-                    _ => {}
-                }
-            }
-            toml_response(value)
-        }
-        _ => Err("unknown encoding format".into()),
-    }
-}
-
-fn float_to_bridge(value: f64) -> Json {
-    json!(["float", value.to_string()])
-}
-
-fn bridge_float(value: &Json) -> Result<f64, String> {
-    value
-        .as_str()
-        .ok_or("encoding float is missing")?
-        .parse::<f64>()
-        .map_err(|error| error.to_string())
-}
-
-fn yaml_value_to_bridge(value: yaml::Value) -> Json {
-    use yaml::Value;
-    match value {
-        Value::Null => json!(["null"]),
-        Value::Bool(value) => json!(["bool", value]),
-        Value::Number(value) if value.is_f64() => float_to_bridge(value.as_f64().unwrap()),
-        Value::Number(value) => json!(["integer", value.to_string()]),
-        Value::String(value) => json!(["string", value]),
-        Value::Sequence(values) => json!([
-            "array",
-            values
-                .into_iter()
-                .map(yaml_value_to_bridge)
-                .collect::<Vec<_>>()
-        ]),
-        Value::Mapping(values) => json!([
-            "mapping",
-            values
-                .into_iter()
-                .map(|(key, value)| json!([yaml_value_to_bridge(key), yaml_value_to_bridge(value)]))
-                .collect::<Vec<_>>()
-        ]),
-        Value::Tagged(value) => json!([
-            "tagged",
-            value.tag.to_string(),
-            yaml_value_to_bridge(value.value)
-        ]),
-    }
-}
-
-fn yaml_value_from_bridge(value: &Json, capacities: &Json) -> Result<yaml::Value, String> {
-    use yaml::Value;
-    let invalid = || "invalid YAML value bridge payload".to_owned();
-    let payload = &value[1];
-    Ok(match value[0].as_str().ok_or_else(invalid)? {
-        "null" => Value::Null,
-        "bool" => Value::Bool(payload.as_bool().ok_or_else(invalid)?),
-        "string" => Value::String(retained_text(payload, capacities)?),
-        "integer" => {
-            let text = payload.as_str().ok_or_else(invalid)?;
-            Value::Number(
-                text.parse::<i64>()
-                    .map(yaml::Number::from)
-                    .or_else(|_| text.parse::<u64>().map(yaml::Number::from))
-                    .map_err(|error| error.to_string())?,
-            )
-        }
-        "float" => Value::Number(yaml::Number::from(bridge_float(payload)?)),
-        "array" => Value::Sequence(retained_array(
-            payload
-                .as_array()
-                .ok_or_else(invalid)?
-                .iter()
-                .enumerate()
-                .map(|(index, value)| yaml_value_from_bridge(value, &capacities[1][index]))
-                .collect::<Result<_, _>>()?,
-            &capacities[0],
-        )?),
-        "mapping" => {
-            let pairs = payload.as_array().ok_or_else(invalid)?;
-            let mut mapping =
-                yaml::Mapping::with_capacity(retained_capacity(&capacities[0], pairs.len())?);
-            for (index, pair) in pairs.iter().enumerate() {
-                mapping.insert(
-                    yaml_value_from_bridge(&pair[0], &capacities[1][index][0])?,
-                    yaml_value_from_bridge(&pair[1], &capacities[1][index][1])?,
-                );
-            }
-            Value::Mapping(mapping)
-        }
-        "tagged" => Value::Tagged(Box::new(yaml::TaggedValue {
-            tag: payload.as_str().ok_or_else(invalid)?.into(),
-            value: yaml_value_from_bridge(&value[2], capacities)?,
-        })),
-        _ => return Err(invalid()),
-    })
-}
-
-fn toml_value_to_bridge(value: toml::Value) -> Json {
-    use toml::Value;
-    match value {
-        Value::Boolean(value) => json!(["bool", value]),
-        Value::Integer(value) => json!(["integer", value.to_string()]),
-        Value::Float(value) => float_to_bridge(value),
-        Value::String(value) => json!(["string", value]),
-        Value::Datetime(value) => json!(["datetime", value.to_string()]),
-        Value::Array(values) => json!([
-            "array",
-            values
-                .into_iter()
-                .map(toml_value_to_bridge)
-                .collect::<Vec<_>>()
-        ]),
-        Value::Table(values) => json!([
-            "object",
-            values
-                .into_iter()
-                .map(|(key, value)| json!([key, toml_value_to_bridge(value)]))
-                .collect::<Vec<_>>()
-        ]),
-    }
-}
-
-fn toml_value_from_bridge(value: &Json, capacities: &Json) -> Result<toml::Value, String> {
-    use toml::Value;
-    let invalid = || "invalid TOML value bridge payload".to_owned();
-    let payload = &value[1];
-    Ok(match value[0].as_str().ok_or_else(invalid)? {
-        "bool" => Value::Boolean(payload.as_bool().ok_or_else(invalid)?),
-        "string" => Value::String(retained_text(payload, capacities)?),
-        "integer" => Value::Integer(
-            payload
-                .as_str()
-                .ok_or_else(invalid)?
-                .parse::<i64>()
-                .map_err(|error| error.to_string())?,
-        ),
-        "float" => Value::Float(bridge_float(payload)?),
-        "datetime" => Value::Datetime(
-            payload
-                .as_str()
-                .ok_or_else(invalid)?
-                .parse::<toml::value::Datetime>()
-                .map_err(|error| error.to_string())?,
-        ),
-        "array" => Value::Array(retained_array(
-            payload
-                .as_array()
-                .ok_or_else(invalid)?
-                .iter()
-                .enumerate()
-                .map(|(index, value)| toml_value_from_bridge(value, &capacities[1][index]))
-                .collect::<Result<_, _>>()?,
-            &capacities[0],
-        )?),
-        "object" => Value::Table(
-            payload
-                .as_array()
-                .ok_or_else(invalid)?
-                .iter()
-                .enumerate()
-                .map(|(index, pair)| {
-                    Ok((
-                        retained_text(&pair[0], &capacities[index][0])?,
-                        toml_value_from_bridge(&pair[1], &capacities[index][1])?,
-                    ))
-                })
-                .collect::<Result<_, String>>()?,
-        ),
-        _ => return Err(invalid()),
-    })
+    response(&value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse(format: &str, text: &str) -> Json {
+        execute(&json!({"format": format, "operation": "parse", "text": text})).unwrap()
+    }
+
+    fn stringify(format: &str, value: &Json) -> Json {
+        execute(&json!({"format": format, "operation": "stringify", "value": value})).unwrap()
+    }
+
     #[test]
-    fn retained_tree_bridge_preserves_capacity_and_native_clone_policy() {
-        for (format, text) in [
-            ("Json", "[1,2,3]"),
-            ("Yaml", "[1, 2, 3]"),
-            ("Toml", "items = [1, 2, 3]"),
-        ] {
-            let parsed =
-                execute(&json!({"format": format, "operation": "parse", "text": text})).unwrap();
-            let retained = execute(&json!({"format": format, "operation": "retain", "value": parsed["value"], "capacities": parsed["managed"]["capacities"]})).unwrap();
+    fn retained_capacities_survive_the_bridge_and_a_copy_drops_them() {
+        let parsed = parse("Yaml", "items: [1, 2, 3]");
+        let grown = execute(&json!({
+            "operation": "array_push",
+            "value": parsed["value"][1][0][1],
+            "child": ["integer", "4"],
+        }))
+        .unwrap();
+        assert_eq!(grown["managed"]["capacities"][0], "6");
+        let retained = execute(&json!({
+            "operation": "retain",
+            "value": grown["value"],
+            "capacities": grown["managed"]["capacities"],
+        }))
+        .unwrap();
+        assert_eq!(retained, grown);
+        let copied = execute(&json!({"operation": "retain", "value": grown["value"]})).unwrap();
+        assert_eq!(copied["managed"]["capacities"][0], "4");
+    }
+
+    #[test]
+    fn a_push_and_a_set_grow_as_the_runtime_does() {
+        let mut native = DataValue::Array(DataArray::empty());
+        let mut bridged = json!({"value": ["array", []], "managed": {"capacities": null}});
+        for item in 0..9_i64 {
+            let DataValue::Array(items) = &mut native else {
+                unreachable!()
+            };
+            items.push_unbounded(DataValue::Int(item));
+            bridged = execute(&json!({
+                "operation": "array_push",
+                "value": bridged["value"],
+                "capacities": bridged["managed"]["capacities"],
+                "child": ["integer", item.to_string()],
+            }))
+            .unwrap();
             assert_eq!(
-                retained["managed"]["bytes"], parsed["managed"]["bytes"],
-                "{format}"
+                bridged["managed"]["bytes"],
+                native.payload_bytes(false).unwrap().to_string()
             );
-            assert_eq!(
-                retained["managed"]["capacities"], parsed["managed"]["capacities"],
-                "{format}"
-            );
-            let cloned = execute(&json!({"format": format, "operation": "clone", "value": parsed["value"], "capacities": parsed["managed"]["capacities"]})).unwrap();
-            if format != "Yaml" {
-                assert_eq!(
-                    cloned["managed"]["bytes"], parsed["managed"]["copy_bytes"],
-                    "{format}"
-                );
-            }
         }
+        let set = execute(&json!({
+            "operation": "object_set",
+            "value": ["object", [["a", ["null"]]]],
+            "key": "list",
+            "child": bridged["value"],
+            "child_capacities": bridged["managed"]["capacities"],
+        }))
+        .unwrap();
+        assert_eq!(set["managed"]["capacities"][1][0], "16");
     }
 
     #[test]
@@ -530,119 +256,66 @@ mod tests {
             ("Json", big_integer.as_str()),
             ("Toml", "a = [1e400]"),
         ] {
-            let parsed = execute(&json!({"format": format, "operation": "parse", "text": text}));
-            let refused = parsed.as_ref().is_err_and(|error| !error.is_empty())
-                || parsed
-                    .as_ref()
-                    .is_ok_and(|reply| reply["error"].is_string());
-            assert!(refused, "{format} accepted {text}: {parsed:?}");
-        }
-        let tiny =
-            execute(&json!({"format": "Json", "operation": "parse", "text": "[1e-400]"})).unwrap();
-        assert!(tiny["error"].is_null(), "{tiny}");
-    }
-
-    #[test]
-    fn retained_array_mutation_matches_actual_native_growth() {
-        let mut native: Json = serde_json::from_str("[1,2,3]").unwrap();
-        let mut bridged =
-            execute(&json!({"format": "Json", "operation": "parse", "text": "[1,2,3]"})).unwrap();
-        for value in [4, 5] {
-            native.as_array_mut().unwrap().push(json!(value));
-            bridged = execute(&json!({"format": "Json", "operation": "array_push", "value": bridged["value"], "capacities": bridged["managed"]["capacities"], "child": ["integer", value.to_string()]})).unwrap();
-            assert_eq!(
-                bridged["managed"]["bytes"],
-                managed_tree::json_payload_bytes(&native, false)
-                    .unwrap()
-                    .to_string()
+            let parsed = parse(format, text);
+            assert!(
+                parsed["error"].is_string(),
+                "{format} accepted {text}: {parsed}"
             );
         }
+        assert!(parse("Json", "[1e-400]")["error"].is_null());
     }
 
     #[test]
-    fn retained_yaml_mapping_uses_the_native_growth_and_detach_policy() {
-        let mut native = yaml::Value::Mapping(yaml::Mapping::new());
-        let mut bridged =
-            execute(&json!({"format": "Yaml", "operation": "parse", "text": "{}"})).unwrap();
-        for key in ["a", "b", "c", "d", "e", "f", "g", "h", "a"] {
-            let mapping = native.as_mapping_mut().unwrap();
-            let native_key = yaml::Value::String(key.to_owned());
-            let growth = managed_tree::yaml_mapping_growth(mapping, &native_key);
-            managed_tree::yaml_mapping_insert(mapping, growth, native_key, yaml::Value::from(7));
-            bridged = execute(&json!({"format": "Yaml", "operation": "object_set", "value": bridged["value"], "capacities": bridged["managed"]["capacities"], "key": key, "child": ["integer", "7"]})).unwrap();
-            assert_eq!(
-                bridged["managed"]["bytes"],
-                managed_tree::yaml_payload_bytes(&native)
-                    .unwrap()
-                    .to_string(),
-                "insert {key}"
-            );
-        }
-        let retained = native;
-        let mut native = retained.clone();
-        let mapping = native.as_mapping_mut().unwrap();
-        let key = yaml::Value::String("detached".to_owned());
-        let growth = managed_tree::yaml_mapping_growth(mapping, &key);
-        managed_tree::yaml_mapping_insert(mapping, growth, key, yaml::Value::from(8));
-        let detached = execute(&json!({"format": "Yaml", "operation": "object_set", "detach": true, "value": bridged["value"], "capacities": bridged["managed"]["capacities"], "key": "detached", "child": ["integer", "8"]})).unwrap();
-        assert_eq!(
-            detached["managed"]["bytes"],
-            managed_tree::yaml_payload_bytes(&native)
-                .unwrap()
-                .to_string()
+    fn numbers_keep_their_kind_and_the_last_duplicate_wins() {
+        let parsed = parse(
+            "Json",
+            r#"{"n":0,"u":18446744073709551615,"n":-9223372036854775808,"f":1.0,"z":-0.0}"#,
         );
-        assert_eq!(
-            bridged["managed"]["bytes"],
-            managed_tree::yaml_payload_bytes(&retained)
-                .unwrap()
-                .to_string()
-        );
-    }
-
-    #[test]
-    fn json_value_bridge_retains_native_numbers_and_duplicate_policy() {
-        let parsed = execute(&json!({"format": "Json", "operation": "parse", "text":
-            r#"{"n":0,"u":18446744073709551615,"n":-9223372036854775808,"f":1.0,"z":-0.0}"#
-        }))
-        .unwrap();
         assert_eq!(
             parsed["value"],
             json!([
                 "object",
                 [
-                    ["f", ["float", "1.0"]],
+                    ["f", ["float", "1"]],
                     ["n", ["integer", "-9223372036854775808"]],
                     ["u", ["integer", "18446744073709551615"]],
-                    ["z", ["float", "-0.0"]]
+                    ["z", ["float", "-0"]]
                 ]
             ])
         );
-        let encoded =
-            execute(&json!({"format": "Json", "operation": "stringify", "value": parsed["value"]}))
-                .unwrap();
         assert_eq!(
-            encoded["text"],
+            stringify("Json", &parsed["value"])["text"],
             r#"{"f":1.0,"n":-9223372036854775808,"u":18446744073709551615,"z":-0.0}"#
         );
     }
 
     #[test]
-    fn json_value_bridge_preserves_parser_errors_and_invalid_handle_failure() {
-        let failed =
-            execute(&json!({"format": "Json", "operation": "parse", "text": "["})).unwrap();
+    fn a_document_moves_between_formats_unless_the_other_cannot_hold_it() {
+        let parsed = parse("Toml", "port = 8080\nsince = 2026-01-02\n");
         assert_eq!(
-            failed["error"],
+            parsed["value"][1][1],
+            json!(["since", ["datetime", "2026-01-02"]])
+        );
+        assert!(stringify("Json", &parsed["value"])["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("json: "));
+        let plain = parse("Yaml", "port: 8080\n");
+        assert_eq!(stringify("Toml", &plain["value"])["text"], "port = 8080\n");
+    }
+
+    #[test]
+    fn a_failure_is_told_apart_from_a_null_document() {
+        assert_eq!(
+            parse("Json", "[")["error"],
             "EOF while parsing a list at line 1 column 1"
         );
-        let failed =
-            execute(&json!({"format": "Json", "operation": "stringify", "value": null})).unwrap();
         assert_eq!(
-            failed["error"],
-            "json stringify failed: invalid value handle"
+            stringify("Json", &Json::Null)["error"],
+            "invalid value handle"
         );
-        let succeeded =
-            execute(&json!({"format": "Json", "operation": "parse", "text": "null"})).unwrap();
-        assert_eq!(succeeded["value"], json!(["null"]));
-        assert!(succeeded.get("error").is_none());
+        let null = parse("Json", "null");
+        assert_eq!(null["value"], json!(["null"]));
+        assert!(null.get("error").is_none());
     }
 }

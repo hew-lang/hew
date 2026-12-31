@@ -1,4 +1,4 @@
-import std.encoding.yaml;
+import std.encoding.value;
 
 fn consume_keys(consume keys: Vec<string>, later: i64) {
     println(keys.len());
@@ -6,10 +6,10 @@ fn consume_keys(consume keys: Vec<string>, later: i64) {
 }
 
 fn run(divisor: i64) {
-    let mapping = yaml.parse("{a: null, b: {c: 1}}").expect("mapping");
-    let sibling = mapping.mapping_keys().expect("independent keys");
+    let mapping = value.parse("{a: null, b: {c: 1}}", .Yaml).expect("mapping");
+    let sibling = mapping.keys().expect("independent keys");
     println(sibling.len());
-    consume_keys(mapping.mapping_keys().expect("argument keys"), 10 / divisor);
+    consume_keys(mapping.keys().expect("argument keys"), 10 / divisor);
 }
 
 fn main() {

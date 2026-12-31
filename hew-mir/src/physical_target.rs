@@ -8,7 +8,7 @@
 //! functions of those scalars and the semantic or C shapes in `hew-mir`.
 
 use super::{
-    collection_type_arguments, encoding_format, validate_array_allocation, BTreeMap, BTreeSet,
+    collection_type_arguments, is_encoding_value, validate_array_allocation, BTreeMap, BTreeSet,
     BuiltinType, PhysicalAggregateDescriptor, PhysicalError, PhysicalLayout, PhysicalRepr,
     PhysicalResourceDescriptor, PhysicalTarget, PhysicalTypeInventory, PhysicalVariantDescriptor,
     PhysicalVariantLayout, ResolvedTy,
@@ -580,7 +580,7 @@ pub fn primitive_layout(
         collection if collection_type_arguments(collection).is_some() => {
             Ok(scalars.pointer_layout())
         }
-        encoding if encoding_format(encoding).is_some() => Ok(scalars.pointer_layout()),
+        encoding if is_encoding_value(encoding) => Ok(scalars.pointer_layout()),
         ResolvedTy::Bytes => Ok(c_records::bytes_triple::RECORD.layout(scalars)?.layout),
         // Uninhabited outputs still need empty storage metadata in containers
         // such as Generator<Never, T> and Option<Never>. This does not create

@@ -2,13 +2,13 @@
 // another module. The bound is discharged through the impl's canonical
 // identity, the same one a direct call resolves; a local type on the same
 // generic function is the negative control.
-import std.encoding.json;
+import std.encoding.value;
 
 trait Tagged {
     fn tag(self) -> string;
 }
 
-impl Tagged for json.Value {
+impl Tagged for value.Value {
     fn tag(self) -> string {
         "json"
     }
@@ -29,7 +29,7 @@ fn tag_of<T: Tagged>(v: T) -> string {
 }
 
 fn main() {
-    let value = json.object();
+    let value = value.object();
     println(tag_of(value));
     let local = Local { n: 1 };
     println(tag_of(local));

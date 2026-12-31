@@ -704,15 +704,7 @@ fn value_clone_symbol(
     action: CloneAction,
 ) -> CodegenResult<String> {
     let mut symbol = match action {
-        CloneAction::Encoding(hew_mir::physical::EncodingFormat::Json) => {
-            "hew.val.clone.json".to_string()
-        }
-        CloneAction::Encoding(hew_mir::physical::EncodingFormat::Yaml) => {
-            "hew.val.clone.yaml".to_string()
-        }
-        CloneAction::Encoding(hew_mir::physical::EncodingFormat::Toml) => {
-            "hew.val.clone.toml".to_string()
-        }
+        CloneAction::Encoding => "hew.val.clone.data".to_string(),
         CloneAction::Callable => "hew.val.clone.callable".to_string(),
         CloneAction::TraitObjectRetain => "hew.val.clone.dyn.shared".to_string(),
         CloneAction::User(id) => format!("hew.val.clone.user.{}", id.0),
@@ -805,15 +797,7 @@ fn value_drop_symbol(
         DestroyAction::EndHandle => "hew.val.drop.handle".to_string(),
         DestroyAction::TraitObject => "hew.val.drop.dyn".to_string(),
         DestroyAction::SharedTraitObject => "hew.val.drop.dyn.shared".to_string(),
-        DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Json) => {
-            "hew.val.drop.json".to_string()
-        }
-        DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Yaml) => {
-            "hew.val.drop.yaml".to_string()
-        }
-        DestroyAction::Encoding(hew_mir::physical::EncodingFormat::Toml) => {
-            "hew.val.drop.toml".to_string()
-        }
+        DestroyAction::Encoding => "hew.val.drop.data".to_string(),
         DestroyAction::Callable => "hew.val.drop.callable".to_string(),
         DestroyAction::StringRelease => "hew.val.drop.string".to_string(),
         DestroyAction::BytesRelease => "hew.val.drop.bytes".to_string(),

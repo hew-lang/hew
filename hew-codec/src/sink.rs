@@ -476,7 +476,7 @@ impl<'t> Sink<'t> {
             Writer::Tree(s) => s.emit(Value::Int(value)),
         }
     }
-    /// Replay a dynamic value (`json.Value` and its peers) as events, so it
+    /// Replay a dynamic value (`value.Value`) as events, so it
     /// follows the same format rules as typed data.
     pub fn value(&mut self, value: &Value) {
         match value {

@@ -1,8 +1,8 @@
-import std.encoding.json;
+import std.encoding.value;
 
 actor Store {
-    var doc: json.Value;
-    receive fn load() -> json.Value {
+    var doc: value.Value;
+    receive fn load() -> value.Value {
         doc
     }
 }
@@ -14,7 +14,7 @@ actor ReplyClient {
         for i in 0..rounds {
             var mine = store.load().expect("load");
             let next = fork store.load();
-            mine.push(json.from_int(1)).expect("push");
+            mine.push(1).expect("push");
             total += mine.array_len().expect("len");
             let _ = await next;
         }
@@ -22,9 +22,9 @@ actor ReplyClient {
     }
 }
 
-fn edit_array(input: json.Value) -> i64 {
+fn edit_array(input: value.Value) -> i64 {
     var v = input;
-    v.push(json.from_int(1)).expect("push");
+    v.push(1).expect("push");
     v.array_len().expect("n")
 }
 
@@ -33,7 +33,7 @@ actor ForkArrayRacer {
     receive fn go(rounds: i64) -> i64 {
         var total: i64 = 0;
         for i in 0..rounds {
-            let doc = json.parse("[[1,2,3,4,5,6,7,8],\"a string longer than twenty-two bytes\"]").expect("p");
+            let doc = value.parse("[[1,2,3,4,5,6,7,8],\"a string longer than twenty-two bytes\"]", .Json).expect("p");
             let t1 = fork edit_array(doc);
             let t2 = fork edit_array(doc);
             total += await t1;
@@ -43,10 +43,10 @@ actor ForkArrayRacer {
     }
 }
 
-fn edit_object(input: json.Value) -> i64 {
+fn edit_object(input: value.Value) -> i64 {
     var v = input;
-    v.set("k", json.from_int(1)).expect("set");
-    v.keys().expect("k").array_len().expect("n")
+    v.set("k", 1).expect("set");
+    v.keys().expect("k").len()
 }
 
 #[max_heap(1073741824)]
@@ -54,7 +54,7 @@ actor ForkObjectRacer {
     receive fn go(rounds: i64) -> i64 {
         var total: i64 = 0;
         for i in 0..rounds {
-            let doc = json.parse("{\"a\":[1,2,3],\"k\":[4]}").expect("p");
+            let doc = value.parse("{\"a\":[1,2,3],\"k\":[4]}", .Json).expect("p");
             let t1 = fork edit_object(doc);
             let t2 = fork edit_object(doc);
             total += await t1;
@@ -65,7 +65,7 @@ actor ForkObjectRacer {
 }
 
 fn main() -> i64 {
-    let doc = json.parse("[[1],[2],[3],[4],[5],[6],[7],[8],[9],[10],[11],[12],[13],[14],[15],[16]]").expect("p");
+    let doc = value.parse("[[1],[2],[3],[4],[5],[6],[7],[8],[9],[10],[11],[12],[13],[14],[15],[16]]", .Json).expect("p");
     let store = spawn Store { doc: doc };
     let client = spawn ReplyClient;
     let r1 = client.go(store, 200).expect("reply race");

@@ -109,10 +109,10 @@ pub use hew_sir::{
     BlockId, CallableId, CallableSpecializationId, ClosureId, DeferId, DeferScopeId, FaultParkId,
     OffloadId, OwnKind, ResourceCarrier, ResourceRelease, SemParamPassing, TrapKind,
 };
+pub use hew_types::runtime_call::EncodingOp;
 use hew_types::runtime_call::{
     collection_type_arguments, shared_handle_payload, MapValueOp, SetValueOp,
 };
-pub use hew_types::runtime_call::{EncodingFormat, EncodingOp};
 use hew_types::{
     BuiltinType, CloneKind, EntryExitPlan, ResolvedTy, RuntimeArgumentEffect, RuntimeCallFamily,
     RuntimePhysicalForm, RuntimeResultEffect, TypeInstanceKey, ValueCapability, VecValueOp,

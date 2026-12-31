@@ -2046,6 +2046,194 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "hew_cwd() -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_data_array_get_checked",
+     "{\"native\": \"fn hew_data_array_get_checked( *const HewDataValue, i64, "
+     "*const HewValueLayout, *mut i32, ) -> *mut HewDataValue\", "
+     "\"wasm32-wasip1\": \"fn hew_data_array_get_checked( *const HewDataValue, "
+     "i64, *const HewValueLayout, *mut i32, ) -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_array_len",
+     "{\"native\": \"fn hew_data_array_len( *const HewDataValue) -> i64\", "
+     "\"wasm32-wasip1\": \"fn hew_data_array_len( *const HewDataValue) -> "
+     "i64\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_array_new_checked",
+     "{\"native\": \"fn hew_data_array_new_checked( *const HewValueLayout, "
+     "*mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": \"fn "
+     "hew_data_array_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
+     "HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_array_push_checked",
+     "{\"native\": \"fn hew_data_array_push_checked( *mut HewDataValue, *mut "
+     "HewDataValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
+     "hew_data_array_push_checked( *mut HewDataValue, *mut HewDataValue, *mut "
+     "i32, )\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_clone",
+     "{\"native\": \"fn hew_data_clone( *const HewDataValue) -> *mut "
+     "HewDataValue\", \"wasm32-wasip1\": \"fn hew_data_clone( *const "
+     "HewDataValue) -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_data_free"},
+    {"hew_data_clone_checked",
+     "{\"native\": \"fn hew_data_clone_checked( *const HewDataValue, *const "
+     "HewValueLayout, *mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": "
+     "\"fn hew_data_clone_checked( *const HewDataValue, *const HewValueLayout, "
+     "*mut i32, ) -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_eq",
+     "{\"native\": \"fn hew_data_eq( *const HewDataValue, *const HewDataValue) "
+     "-> i32\", \"wasm32-wasip1\": \"fn hew_data_eq( *const HewDataValue, "
+     "*const HewDataValue) -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_free",
+     "{\"native\": \"fn hew_data_free( *mut HewDataValue)\", "
+     "\"wasm32-wasip1\": \"fn hew_data_free( *mut HewDataValue)\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_free_managed",
+     "{\"native\": \"fn hew_data_free_managed( *mut HewDataValue)\", "
+     "\"wasm32-wasip1\": \"fn hew_data_free_managed( *mut HewDataValue)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_from_bool_checked",
+     "{\"native\": \"fn hew_data_from_bool_checked( i32, *const "
+     "HewValueLayout, *mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": "
+     "\"fn hew_data_from_bool_checked( i32, *const HewValueLayout, *mut i32, ) "
+     "-> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_from_float_checked",
+     "{\"native\": \"fn hew_data_from_float_checked( f64, *const "
+     "HewValueLayout, *mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": "
+     "\"fn hew_data_from_float_checked( f64, *const HewValueLayout, *mut i32, "
+     ") -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_from_int_checked",
+     "{\"native\": \"fn hew_data_from_int_checked( i64, *const HewValueLayout, "
+     "*mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": \"fn "
+     "hew_data_from_int_checked( i64, *const HewValueLayout, *mut i32, ) -> "
+     "*mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_from_null_checked",
+     "{\"native\": \"fn hew_data_from_null_checked( *const HewValueLayout, "
+     "*mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": \"fn "
+     "hew_data_from_null_checked( *const HewValueLayout, *mut i32, ) -> *mut "
+     "HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_from_string_checked",
+     "{\"native\": \"fn hew_data_from_string_checked( *const HewString, *const "
+     "HewValueLayout, *mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": "
+     "\"fn hew_data_from_string_checked( *const HewString, *const "
+     "HewValueLayout, *mut i32, ) -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_from_u64_checked",
+     "{\"native\": \"fn hew_data_from_u64_checked( u64, *const HewValueLayout, "
+     "*mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": \"fn "
+     "hew_data_from_u64_checked( u64, *const HewValueLayout, *mut i32, ) -> "
+     "*mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_get_bool",
+     "{\"native\": \"fn hew_data_get_bool( *const HewDataValue) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_data_get_bool( *const HewDataValue) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_get_field_checked",
+     "{\"native\": \"fn hew_data_get_field_checked( *const HewDataValue, "
+     "*const HewString, *const HewValueLayout, *mut i32, ) -> *mut "
+     "HewDataValue\", \"wasm32-wasip1\": \"fn hew_data_get_field_checked( "
+     "*const HewDataValue, *const HewString, *const HewValueLayout, *mut i32, "
+     ") -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_get_float",
+     "{\"native\": \"fn hew_data_get_float( *const HewDataValue) -> f64\", "
+     "\"wasm32-wasip1\": \"fn hew_data_get_float( *const HewDataValue) -> "
+     "f64\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_get_int",
+     "{\"native\": \"fn hew_data_get_int( *const HewDataValue) -> i64\", "
+     "\"wasm32-wasip1\": \"fn hew_data_get_int( *const HewDataValue) -> i64\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_get_string_checked",
+     "{\"native\": \"fn hew_data_get_string_checked( *const HewDataValue, "
+     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
+     "\"wasm32-wasip1\": \"fn hew_data_get_string_checked( *const "
+     "HewDataValue, *const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_get_u64",
+     "{\"native\": \"fn hew_data_get_u64( *const HewDataValue) -> u64\", "
+     "\"wasm32-wasip1\": \"fn hew_data_get_u64( *const HewDataValue) -> u64\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_int_status",
+     "{\"native\": \"fn hew_data_int_status( *const HewDataValue) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_data_int_status( *const HewDataValue) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_data_last_error_checked",
+     "{\"native\": \"fn hew_data_last_error_checked( *const HewValueLayout, "
+     "*mut i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
+     "hew_data_last_error_checked( *const HewValueLayout, *mut i32, ) -> *mut "
+     "HewString\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_object_keys_checked",
+     "{\"native\": \"fn hew_data_object_keys_checked( *const HewDataValue, "
+     "*const HewValueLayout, *mut i32, ) -> *mut HewDataValue\", "
+     "\"wasm32-wasip1\": \"fn hew_data_object_keys_checked( *const "
+     "HewDataValue, *const HewValueLayout, *mut i32, ) -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_object_new_checked",
+     "{\"native\": \"fn hew_data_object_new_checked( *const HewValueLayout, "
+     "*mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": \"fn "
+     "hew_data_object_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
+     "HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_object_set_checked",
+     "{\"native\": \"fn hew_data_object_set_checked( *mut HewDataValue, *const "
+     "HewString, *mut HewDataValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
+     "hew_data_object_set_checked( *mut HewDataValue, *const HewString, *mut "
+     "HewDataValue, *mut i32, )\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_parse_checked",
+     "{\"native\": \"fn hew_data_parse_checked( *const HewString, i32, *const "
+     "HewValueLayout, *mut i32, ) -> *mut HewDataValue\", \"wasm32-wasip1\": "
+     "\"fn hew_data_parse_checked( *const HewString, i32, *const "
+     "HewValueLayout, *mut i32, ) -> *mut HewDataValue\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_stringify_checked",
+     "{\"native\": \"fn hew_data_stringify_checked( *const HewDataValue, i32, "
+     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
+     "\"wasm32-wasip1\": \"fn hew_data_stringify_checked( *const HewDataValue, "
+     "i32, *const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_data_type",
+     "{\"native\": \"fn hew_data_type( *const HewDataValue) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_data_type( *const HewDataValue) -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_de_bool",
      "{\"native\": \"fn hew_de_bool( *mut c_void) -> i8\", \"wasm32-wasip1\": "
      "\"fn hew_de_bool( *mut c_void) -> i8\"}",
@@ -3681,42 +3869,42 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "native,wasm32-wasip1", "public-host", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_host_json_copy",
-     "{\"native\": \"fn hew_host_json_copy( *const HewJsonValue, *mut *mut "
-     "HewJsonValue, *mut *mut HewError, ) -> i32\", \"wasm32-wasip1\": \"fn "
-     "hew_host_json_copy( *const HewJsonValue, *mut *mut HewJsonValue, *mut "
+     "{\"native\": \"fn hew_host_json_copy( *const HewDataValue, *mut *mut "
+     "HewDataValue, *mut *mut HewError, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_host_json_copy( *const HewDataValue, *mut *mut HewDataValue, *mut "
      "*mut HewError, ) -> i32\"}",
      "native,wasm32-wasip1", "public-host-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_host_json_encode",
-     "{\"native\": \"fn hew_host_json_encode( *const HewJsonValue, *mut *mut "
+     "{\"native\": \"fn hew_host_json_encode( *const HewDataValue, *mut *mut "
      "HewText, *mut *mut HewError, ) -> i32\", \"wasm32-wasip1\": \"fn "
-     "hew_host_json_encode( *const HewJsonValue, *mut *mut HewText, *mut *mut "
+     "hew_host_json_encode( *const HewDataValue, *mut *mut HewText, *mut *mut "
      "HewError, ) -> i32\"}",
      "native,wasm32-wasip1", "public-host-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_host_json_get_text",
-     "{\"native\": \"fn hew_host_json_get_text( *const HewJsonValue, *const "
+     "{\"native\": \"fn hew_host_json_get_text( *const HewDataValue, *const "
      "u8, usize, *mut *mut HewText, *mut *mut HewError, ) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_host_json_get_text( *const HewJsonValue, "
+     "\"wasm32-wasip1\": \"fn hew_host_json_get_text( *const HewDataValue, "
      "*const u8, usize, *mut *mut HewText, *mut *mut HewError, ) -> i32\"}",
      "native,wasm32-wasip1", "public-host-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_host_json_parse",
      "{\"native\": \"fn hew_host_json_parse( *const u8, usize, *mut *mut "
-     "HewJsonValue, *mut *mut HewError, ) -> i32\", \"wasm32-wasip1\": \"fn "
-     "hew_host_json_parse( *const u8, usize, *mut *mut HewJsonValue, *mut *mut "
+     "HewDataValue, *mut *mut HewError, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_host_json_parse( *const u8, usize, *mut *mut HewDataValue, *mut *mut "
      "HewError, ) -> i32\"}",
      "native,wasm32-wasip1", "public-host-stdlib", "not-applicable",
      "length-or-count", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_host_json_release",
-     "{\"native\": \"fn hew_host_json_release( *mut HewJsonValue)\", "
-     "\"wasm32-wasip1\": \"fn hew_host_json_release( *mut HewJsonValue)\"}",
+     "{\"native\": \"fn hew_host_json_release( *mut HewDataValue)\", "
+     "\"wasm32-wasip1\": \"fn hew_host_json_release( *mut HewDataValue)\"}",
      "native,wasm32-wasip1", "public-host-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_host_json_set_text",
-     "{\"native\": \"fn hew_host_json_set_text( *mut HewJsonValue, *const u8, "
+     "{\"native\": \"fn hew_host_json_set_text( *mut HewDataValue, *const u8, "
      "usize, *const HewText, *mut *mut HewError, ) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_host_json_set_text( *mut HewJsonValue, "
+     "\"wasm32-wasip1\": \"fn hew_host_json_set_text( *mut HewDataValue, "
      "*const u8, usize, *const HewText, *mut *mut HewError, ) -> i32\"}",
      "native,wasm32-wasip1", "public-host-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
@@ -3962,186 +4150,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"wasm32-wasip1\": \"fn hew_io_write_err( *const HewString) -> i32\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_array_get_checked",
-     "{\"native\": \"fn hew_json_array_get_checked( *const HewJsonValue, i32, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewJsonValue\", "
-     "\"wasm32-wasip1\": \"fn hew_json_array_get_checked( *const HewJsonValue, "
-     "i32, *const HewValueLayout, *mut i32, ) -> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_array_len",
-     "{\"native\": \"fn hew_json_array_len( *const HewJsonValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_json_array_len( *const HewJsonValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_array_new_checked",
-     "{\"native\": \"fn hew_json_array_new_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": \"fn "
-     "hew_json_array_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_array_push_checked",
-     "{\"native\": \"fn hew_json_array_push_checked( *mut HewJsonValue, *mut "
-     "HewJsonValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
-     "hew_json_array_push_checked( *mut HewJsonValue, *mut HewJsonValue, *mut "
-     "i32, )\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_clone",
-     "{\"native\": \"fn hew_json_clone( *const HewJsonValue) -> *mut "
-     "HewJsonValue\", \"wasm32-wasip1\": \"fn hew_json_clone( *const "
-     "HewJsonValue) -> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_json_free"},
-    {"hew_json_clone_checked",
-     "{\"native\": \"fn hew_json_clone_checked( *const HewJsonValue, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": "
-     "\"fn hew_json_clone_checked( *const HewJsonValue, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_json_de_new",
      "{\"native\": \"fn hew_json_de_new( *const c_void) -> *mut c_void\", "
      "\"wasm32-wasip1\": \"fn hew_json_de_new( *const c_void) -> *mut "
      "c_void\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_eq",
-     "{\"native\": \"fn hew_json_eq( *const HewJsonValue, *const HewJsonValue) "
-     "-> i32\", \"wasm32-wasip1\": \"fn hew_json_eq( *const HewJsonValue, "
-     "*const HewJsonValue) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_free",
-     "{\"native\": \"fn hew_json_free( *mut HewJsonValue)\", "
-     "\"wasm32-wasip1\": \"fn hew_json_free( *mut HewJsonValue)\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_free_managed",
-     "{\"native\": \"fn hew_json_free_managed( *mut HewJsonValue)\", "
-     "\"wasm32-wasip1\": \"fn hew_json_free_managed( *mut HewJsonValue)\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_from_bool_checked",
-     "{\"native\": \"fn hew_json_from_bool_checked( i32, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": "
-     "\"fn hew_json_from_bool_checked( i32, *const HewValueLayout, *mut i32, ) "
-     "-> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_from_float_checked",
-     "{\"native\": \"fn hew_json_from_float_checked( f64, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": "
-     "\"fn hew_json_from_float_checked( f64, *const HewValueLayout, *mut i32, "
-     ") -> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_from_int_checked",
-     "{\"native\": \"fn hew_json_from_int_checked( i64, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": \"fn "
-     "hew_json_from_int_checked( i64, *const HewValueLayout, *mut i32, ) -> "
-     "*mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_from_null_checked",
-     "{\"native\": \"fn hew_json_from_null_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": \"fn "
-     "hew_json_from_null_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_from_string_checked",
-     "{\"native\": \"fn hew_json_from_string_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": "
-     "\"fn hew_json_from_string_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_from_u64_checked",
-     "{\"native\": \"fn hew_json_from_u64_checked( u64, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": \"fn "
-     "hew_json_from_u64_checked( u64, *const HewValueLayout, *mut i32, ) -> "
-     "*mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_get_bool",
-     "{\"native\": \"fn hew_json_get_bool( *const HewJsonValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_json_get_bool( *const HewJsonValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_get_field_checked",
-     "{\"native\": \"fn hew_json_get_field_checked( *const HewJsonValue, "
-     "*const HewString, *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewJsonValue\", \"wasm32-wasip1\": \"fn hew_json_get_field_checked( "
-     "*const HewJsonValue, *const HewString, *const HewValueLayout, *mut i32, "
-     ") -> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_get_float",
-     "{\"native\": \"fn hew_json_get_float( *const HewJsonValue) -> f64\", "
-     "\"wasm32-wasip1\": \"fn hew_json_get_float( *const HewJsonValue) -> "
-     "f64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_get_int",
-     "{\"native\": \"fn hew_json_get_int( *const HewJsonValue) -> i64\", "
-     "\"wasm32-wasip1\": \"fn hew_json_get_int( *const HewJsonValue) -> i64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_get_string_checked",
-     "{\"native\": \"fn hew_json_get_string_checked( *const HewJsonValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
-     "\"wasm32-wasip1\": \"fn hew_json_get_string_checked( *const "
-     "HewJsonValue, *const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_get_u64",
-     "{\"native\": \"fn hew_json_get_u64( *const HewJsonValue) -> u64\", "
-     "\"wasm32-wasip1\": \"fn hew_json_get_u64( *const HewJsonValue) -> u64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_int_status",
-     "{\"native\": \"fn hew_json_int_status( *const HewJsonValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_json_int_status( *const HewJsonValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_last_error_checked",
-     "{\"native\": \"fn hew_json_last_error_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
-     "hew_json_last_error_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_object_keys_checked",
-     "{\"native\": \"fn hew_json_object_keys_checked( *const HewJsonValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewJsonValue\", "
-     "\"wasm32-wasip1\": \"fn hew_json_object_keys_checked( *const "
-     "HewJsonValue, *const HewValueLayout, *mut i32, ) -> *mut HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_object_new_checked",
-     "{\"native\": \"fn hew_json_object_new_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": \"fn "
-     "hew_json_object_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewJsonValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_object_set_checked",
-     "{\"native\": \"fn hew_json_object_set_checked( *mut HewJsonValue, *const "
-     "HewString, *mut HewJsonValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
-     "hew_json_object_set_checked( *mut HewJsonValue, *const HewString, *mut "
-     "HewJsonValue, *mut i32, )\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_parse_checked",
-     "{\"native\": \"fn hew_json_parse_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewJsonValue\", \"wasm32-wasip1\": "
-     "\"fn hew_json_parse_checked( *const HewString, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewJsonValue\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_json_ser_bool",
@@ -4254,24 +4266,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"wasm32-wasip1\": \"fn hew_json_ser_variant_end( *mut c_void)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_stringify_checked",
-     "{\"native\": \"fn hew_json_stringify_checked( *const HewJsonValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
-     "\"wasm32-wasip1\": \"fn hew_json_stringify_checked( *const HewJsonValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_json_type",
-     "{\"native\": \"fn hew_json_type( *const HewJsonValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_json_type( *const HewJsonValue) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_json_unrepresentable_int_count",
-     "{\"native\": \"fn hew_json_unrepresentable_int_count( *const "
-     "HewJsonValue) -> i64\", \"wasm32-wasip1\": \"fn "
-     "hew_json_unrepresentable_int_count( *const HewJsonValue) -> i64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_jwt_decode_hew",
      "{\"native\": \"fn hew_jwt_decode_hew( *const HewString, *const "
      "HewString, i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
@@ -4459,6 +4453,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewManagedStorageVisitor, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_managed_visit_data",
+     "{\"native\": \"fn hew_managed_visit_data( *const core::ffi::c_void, "
+     "*const hew_cabi::managed::HewManagedStorageVisitor, ) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_managed_visit_data( *const "
+     "core::ffi::c_void, *const hew_cabi::managed::HewManagedStorageVisitor, ) "
+     "-> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_managed_visit_dynamic",
      "{\"native\": \"fn hew_managed_visit_dynamic( *const c_void, *const "
      "HewManagedStorageVisitor, ) -> i32\", \"wasm32-wasip1\": \"fn "
@@ -4478,14 +4480,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "*const HewManagedStorageVisitor, ) -> i32\", \"wasm32-wasip1\": \"fn "
      "hew_managed_visit_invocation( *mut HewCoroState, *const "
      "HewManagedStorageVisitor, ) -> i32\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_managed_visit_json",
-     "{\"native\": \"fn hew_managed_visit_json( *const core::ffi::c_void, "
-     "*const hew_cabi::managed::HewManagedStorageVisitor, ) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_managed_visit_json( *const "
-     "core::ffi::c_void, *const hew_cabi::managed::HewManagedStorageVisitor, ) "
-     "-> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_managed_visit_map",
@@ -4579,27 +4573,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "*const hew_cabi::managed::HewManagedStorageVisitor, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_managed_visit_toml",
-     "{\"native\": \"fn hew_managed_visit_toml( *const core::ffi::c_void, "
-     "*const hew_cabi::managed::HewManagedStorageVisitor, ) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_managed_visit_toml( *const "
-     "core::ffi::c_void, *const hew_cabi::managed::HewManagedStorageVisitor, ) "
-     "-> i32\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_managed_visit_vector",
      "{\"native\": \"fn hew_managed_visit_vector( *const c_void, *const "
      "HewManagedStorageVisitor, ) -> i32\", \"wasm32-wasip1\": \"fn "
      "hew_managed_visit_vector( *const c_void, *const "
      "HewManagedStorageVisitor, ) -> i32\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_managed_visit_yaml",
-     "{\"native\": \"fn hew_managed_visit_yaml( *const core::ffi::c_void, "
-     "*const hew_cabi::managed::HewManagedStorageVisitor, ) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_managed_visit_yaml( *const "
-     "core::ffi::c_void, *const hew_cabi::managed::HewManagedStorageVisitor, ) "
-     "-> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_markdown_to_html",
@@ -7123,176 +7101,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "BytesTriple, ) -> HewTlsWriteResult\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_toml_array_get_checked",
-     "{\"native\": \"fn hew_toml_array_get_checked( *const HewTomlValue, i32, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewTomlValue\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_array_get_checked( *const HewTomlValue, "
-     "i32, *const HewValueLayout, *mut i32, ) -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_array_len",
-     "{\"native\": \"fn hew_toml_array_len( *const HewTomlValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_array_len( *const HewTomlValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_toml_array_new_checked",
-     "{\"native\": \"fn hew_toml_array_new_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_toml_array_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_array_push_checked",
-     "{\"native\": \"fn hew_toml_array_push_checked( *mut HewTomlValue, *mut "
-     "HewTomlValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
-     "hew_toml_array_push_checked( *mut HewTomlValue, *mut HewTomlValue, *mut "
-     "i32, )\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_clone",
-     "{\"native\": \"fn hew_toml_clone( *const HewTomlValue) -> *mut "
-     "HewTomlValue\", \"wasm32-wasip1\": \"fn hew_toml_clone( *const "
-     "HewTomlValue) -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_toml_free"},
-    {"hew_toml_clone_checked",
-     "{\"native\": \"fn hew_toml_clone_checked( *const HewTomlValue, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_toml_clone_checked( *const HewTomlValue, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_eq",
-     "{\"native\": \"fn hew_toml_eq( *const HewTomlValue, *const HewTomlValue) "
-     "-> i32\", \"wasm32-wasip1\": \"fn hew_toml_eq( *const HewTomlValue, "
-     "*const HewTomlValue) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_toml_free",
-     "{\"native\": \"fn hew_toml_free( *mut HewTomlValue)\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_free( *mut HewTomlValue)\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_toml_free_managed",
-     "{\"native\": \"fn hew_toml_free_managed( *mut HewTomlValue)\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_free_managed( *mut HewTomlValue)\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_from_bool_checked",
-     "{\"native\": \"fn hew_toml_from_bool_checked( i32, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_toml_from_bool_checked( i32, *const HewValueLayout, *mut i32, ) "
-     "-> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_from_float_checked",
-     "{\"native\": \"fn hew_toml_from_float_checked( f64, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_toml_from_float_checked( f64, *const HewValueLayout, *mut i32, "
-     ") -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_from_int_checked",
-     "{\"native\": \"fn hew_toml_from_int_checked( i64, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_toml_from_int_checked( i64, *const HewValueLayout, *mut i32, ) -> "
-     "*mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_from_string_checked",
-     "{\"native\": \"fn hew_toml_from_string_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_toml_from_string_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_get_bool",
-     "{\"native\": \"fn hew_toml_get_bool( *const HewTomlValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_get_bool( *const HewTomlValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_toml_get_datetime_checked",
-     "{\"native\": \"fn hew_toml_get_datetime_checked( *const HewTomlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_get_datetime_checked( *const "
-     "HewTomlValue, *const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_get_field_checked",
-     "{\"native\": \"fn hew_toml_get_field_checked( *const HewTomlValue, "
-     "*const HewString, *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewTomlValue\", \"wasm32-wasip1\": \"fn hew_toml_get_field_checked( "
-     "*const HewTomlValue, *const HewString, *const HewValueLayout, *mut i32, "
-     ") -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_get_float",
-     "{\"native\": \"fn hew_toml_get_float( *const HewTomlValue) -> f64\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_get_float( *const HewTomlValue) -> "
-     "f64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_toml_get_int",
-     "{\"native\": \"fn hew_toml_get_int( *const HewTomlValue) -> i64\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_get_int( *const HewTomlValue) -> i64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_toml_get_string_checked",
-     "{\"native\": \"fn hew_toml_get_string_checked( *const HewTomlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_get_string_checked( *const "
-     "HewTomlValue, *const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_last_error_checked",
-     "{\"native\": \"fn hew_toml_last_error_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
-     "hew_toml_last_error_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_object_keys_checked",
-     "{\"native\": \"fn hew_toml_object_keys_checked( *const HewTomlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewTomlValue\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_object_keys_checked( *const "
-     "HewTomlValue, *const HewValueLayout, *mut i32, ) -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_object_new_checked",
-     "{\"native\": \"fn hew_toml_object_new_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_toml_object_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_object_set_checked",
-     "{\"native\": \"fn hew_toml_object_set_checked( *mut HewTomlValue, *const "
-     "HewString, *mut HewTomlValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
-     "hew_toml_object_set_checked( *mut HewTomlValue, *const HewString, *mut "
-     "HewTomlValue, *mut i32, )\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_parse_checked",
-     "{\"native\": \"fn hew_toml_parse_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewTomlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_toml_parse_checked( *const HewString, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewTomlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_stringify_checked",
-     "{\"native\": \"fn hew_toml_stringify_checked( *const HewTomlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_stringify_checked( *const HewTomlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_toml_type",
-     "{\"native\": \"fn hew_toml_type( *const HewTomlValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_toml_type( *const HewTomlValue) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_trace_live_execution",
      "{\"native\": \"fn hew_trace_live_execution( *const u8, usize) -> i32\", "
      "\"wasm32-wasip1\": \"fn hew_trace_live_execution( *const u8, usize) -> "
@@ -7938,200 +7746,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "hew_xnode_unregister_code( *const hew_cabi::code::HewCodeLeaseSlot)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_array_get_checked",
-     "{\"native\": \"fn hew_yaml_array_get_checked( *const HewYamlValue, i32, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewYamlValue\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_array_get_checked( *const HewYamlValue, "
-     "i32, *const HewValueLayout, *mut i32, ) -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_array_len",
-     "{\"native\": \"fn hew_yaml_array_len( *const HewYamlValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_array_len( *const HewYamlValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_array_new_checked",
-     "{\"native\": \"fn hew_yaml_array_new_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_array_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_array_push_checked",
-     "{\"native\": \"fn hew_yaml_array_push_checked( *mut HewYamlValue, *mut "
-     "HewYamlValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_array_push_checked( *mut HewYamlValue, *mut HewYamlValue, *mut "
-     "i32, )\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_clone",
-     "{\"native\": \"fn hew_yaml_clone( *const HewYamlValue) -> *mut "
-     "HewYamlValue\", \"wasm32-wasip1\": \"fn hew_yaml_clone( *const "
-     "HewYamlValue) -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_yaml_free"},
-    {"hew_yaml_clone_checked",
-     "{\"native\": \"fn hew_yaml_clone_checked( *const HewYamlValue, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_yaml_clone_checked( *const HewYamlValue, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_eq",
-     "{\"native\": \"fn hew_yaml_eq( *const HewYamlValue, *const HewYamlValue) "
-     "-> i32\", \"wasm32-wasip1\": \"fn hew_yaml_eq( *const HewYamlValue, "
-     "*const HewYamlValue) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_free",
-     "{\"native\": \"fn hew_yaml_free( *mut HewYamlValue)\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_free( *mut HewYamlValue)\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_free_managed",
-     "{\"native\": \"fn hew_yaml_free_managed( *mut HewYamlValue)\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_free_managed( *mut HewYamlValue)\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_from_bool_checked",
-     "{\"native\": \"fn hew_yaml_from_bool_checked( i32, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_yaml_from_bool_checked( i32, *const HewValueLayout, *mut i32, ) "
-     "-> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_from_float_checked",
-     "{\"native\": \"fn hew_yaml_from_float_checked( f64, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_yaml_from_float_checked( f64, *const HewValueLayout, *mut i32, "
-     ") -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_from_int_checked",
-     "{\"native\": \"fn hew_yaml_from_int_checked( i64, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_from_int_checked( i64, *const HewValueLayout, *mut i32, ) -> "
-     "*mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_from_null_checked",
-     "{\"native\": \"fn hew_yaml_from_null_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_from_null_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_from_string_checked",
-     "{\"native\": \"fn hew_yaml_from_string_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_yaml_from_string_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_from_u64_checked",
-     "{\"native\": \"fn hew_yaml_from_u64_checked( u64, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_from_u64_checked( u64, *const HewValueLayout, *mut i32, ) -> "
-     "*mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_get_bool",
-     "{\"native\": \"fn hew_yaml_get_bool( *const HewYamlValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_get_bool( *const HewYamlValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_get_field_checked",
-     "{\"native\": \"fn hew_yaml_get_field_checked( *const HewYamlValue, "
-     "*const HewString, *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewYamlValue\", \"wasm32-wasip1\": \"fn hew_yaml_get_field_checked( "
-     "*const HewYamlValue, *const HewString, *const HewValueLayout, *mut i32, "
-     ") -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_get_float",
-     "{\"native\": \"fn hew_yaml_get_float( *const HewYamlValue) -> f64\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_get_float( *const HewYamlValue) -> "
-     "f64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_get_int",
-     "{\"native\": \"fn hew_yaml_get_int( *const HewYamlValue) -> i64\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_get_int( *const HewYamlValue) -> i64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_get_string_checked",
-     "{\"native\": \"fn hew_yaml_get_string_checked( *const HewYamlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_get_string_checked( *const "
-     "HewYamlValue, *const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_get_u64",
-     "{\"native\": \"fn hew_yaml_get_u64( *const HewYamlValue) -> u64\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_get_u64( *const HewYamlValue) -> u64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_int_status",
-     "{\"native\": \"fn hew_yaml_int_status( *const HewYamlValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_int_status( *const HewYamlValue) -> "
-     "i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_last_error_checked",
-     "{\"native\": \"fn hew_yaml_last_error_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_last_error_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_object_keys_checked",
-     "{\"native\": \"fn hew_yaml_object_keys_checked( *const HewYamlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewYamlValue\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_object_keys_checked( *const "
-     "HewYamlValue, *const HewValueLayout, *mut i32, ) -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_object_new_checked",
-     "{\"native\": \"fn hew_yaml_object_new_checked( *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_object_new_checked( *const HewValueLayout, *mut i32, ) -> *mut "
-     "HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_object_set_checked",
-     "{\"native\": \"fn hew_yaml_object_set_checked( *mut HewYamlValue, *const "
-     "HewString, *mut HewYamlValue, *mut i32, )\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_object_set_checked( *mut HewYamlValue, *const HewString, *mut "
-     "HewYamlValue, *mut i32, )\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_parse_checked",
-     "{\"native\": \"fn hew_yaml_parse_checked( *const HewString, *const "
-     "HewValueLayout, *mut i32, ) -> *mut HewYamlValue\", \"wasm32-wasip1\": "
-     "\"fn hew_yaml_parse_checked( *const HewString, *const HewValueLayout, "
-     "*mut i32, ) -> *mut HewYamlValue\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_stringify_checked",
-     "{\"native\": \"fn hew_yaml_stringify_checked( *const HewYamlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_stringify_checked( *const HewYamlValue, "
-     "*const HewValueLayout, *mut i32, ) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_yaml_type",
-     "{\"native\": \"fn hew_yaml_type( *const HewYamlValue) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_yaml_type( *const HewYamlValue) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_yaml_unrepresentable_int_count",
-     "{\"native\": \"fn hew_yaml_unrepresentable_int_count( *const "
-     "HewYamlValue) -> i64\", \"wasm32-wasip1\": \"fn "
-     "hew_yaml_unrepresentable_int_count( *const HewYamlValue) -> i64\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
 };
 
 static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[] = {

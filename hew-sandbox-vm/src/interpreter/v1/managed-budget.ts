@@ -300,14 +300,10 @@ export class ManagedLayouts {
       case "actor_call":
         return value;
       case "provider":
-        if (
-          row.provider === "json" ||
-          row.provider === "yaml" ||
-          row.provider === "toml"
-        ) {
+        if (row.provider === "data") {
           if (value.kind !== "encoding")
             throw new Error("managed encoding has no tree");
-          return cloneEncoding(value, true);
+          return cloneEncoding(value);
         }
         if (row.provider === "task" || row.provider === "sink") return value;
         throw new HeapExceeded();

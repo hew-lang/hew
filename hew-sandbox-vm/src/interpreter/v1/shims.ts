@@ -13,7 +13,7 @@ import {
   executeConstantTimeEq,
   executeHash,
 } from "./crypto.js";
-import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
+import { executeEncoding } from "./encoding-values.js";
 import { HeapExceeded, type ManagedBudget } from "./managed-budget.js";
 import { releaseForeign, resizeForeign } from "./foreign-charge.js";
 import { UrlHandleTable } from "./url.js";
@@ -204,7 +204,7 @@ export interface ShimHost extends WasmBridgeOptions {
   urls?: UrlHandleTable;
   messages: WasmOwners<ProtoMessage>;
   xml: import("./xml.js").XmlHandles;
-  encodingError?(format: EncodingFormat, message?: string): string;
+  encodingError?(message?: string): string;
   pipes?: Pipes;
   semaphores?: import("./semaphores.js").Semaphores;
   demonitor?(refId: bigint): void;
@@ -503,16 +503,8 @@ export function resolveRuntime(
     case "Service":
       return refused(`${entry.family}::${entry.detail}`);
     case "Encoding": {
-      const { format, op } = entry.detail;
-      if (
-        op === "GetDatetime"
-          ? format !== "Toml"
-          : format === "Toml" &&
-            ["GetU64", "IntStatus", "FromU64", "FromNull"].includes(op)
-      )
-        return refused(`Encoding::${format}`);
-      const shim: RuntimeShim = (host, args) =>
-        executeEncoding(host, format, op, args);
+      const op = entry.detail;
+      const shim: RuntimeShim = (host, args) => executeEncoding(host, op, args);
       // Actor heap accounting uses the native codec to measure retained trees.
       return op === "Parse" ||
         op === "Stringify" ||

@@ -1,6 +1,7 @@
 //! Parse an order, reprice it and serialize an invoice: once through typed
-//! `json.decode`/`json.encode`, once through the dynamic `json.Value` tree.
+//! `json.decode`/`json.encode`, once through the dynamic `value.Value` tree.
 import std.encoding.json;
+import std.encoding.value;
 
 import "probe.hew";
 
@@ -44,32 +45,32 @@ fn typed_invoice(body: string) -> string {
     json.encode(Invoice { order: order.id, bill_to: order.customer, lines: lines, total_cents: total })
 }
 
-fn field(value: json.Value, key: string) -> json.Value {
+fn field(value: value.Value, key: string) -> value.Value {
     value.get_field(key).expect("an object").expect("a present field")
 }
 
 fn dynamic_invoice(body: string) -> string {
-    let order = json.parse(body).expect("order parses");
+    let order = value.parse(body, .Json).expect("order parses");
     let source = field(order, "lines");
-    var lines = json.array();
+    var lines = value.array();
     var total = 0;
     for i in 0..source.array_len().expect("an array") {
         let line = source.array_get(i).expect("an array").expect("a present line");
-        let quantity = field(line, "quantity").get_int().expect("an integer");
-        let cents = discounted(quantity, field(line, "cents").get_int().expect("an integer"));
+        let quantity = field(line, "quantity").get<i64>().expect("an integer");
+        let cents = discounted(quantity, field(line, "cents").get<i64>().expect("an integer"));
         total += quantity * cents;
-        var priced = json.object();
+        var priced = value.object();
         priced.set("sku", field(line, "sku")).expect("an object");
-        priced.set("quantity", json.from_int(quantity)).expect("an object");
-        priced.set("cents", json.from_int(cents)).expect("an object");
+        priced.set("quantity", quantity).expect("an object");
+        priced.set("cents", cents).expect("an object");
         lines.push(priced).expect("an array");
     }
-    var invoice = json.object();
+    var invoice = value.object();
     invoice.set("order", field(order, "id")).expect("an object");
     invoice.set("bill_to", field(order, "customer")).expect("an object");
     invoice.set("lines", lines).expect("an object");
-    invoice.set("total_cents", json.from_int(total)).expect("an object");
-    invoice.stringify().expect("invoice serializes")
+    invoice.set("total_cents", total).expect("an object");
+    invoice.stringify(.Json).expect("invoice serializes")
 }
 
 actor Driver {

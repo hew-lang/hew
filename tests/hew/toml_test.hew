@@ -1,23 +1,24 @@
 //! Behavioural tests for std.encoding.toml.
 
 import std.encoding.toml;
+import std.encoding.value;
 import std.math;
 
-fn field(value: toml.Value, key: string) -> toml.Value {
-    value.get_field(key).expect("get_field succeeds").expect("field is present")
+fn field(table: value.Value, key: string) -> value.Value {
+    table.get_field(key).expect("get_field succeeds").expect("field is present")
 }
 
 // ── parse ─────────────────────────────────────────────────────────────
 #[test]
 fn test_parse_valid_returns_a_table() {
-    let doc = toml.parse("[package]\nname = \"hew\"\nversion = 1").expect("valid TOML");
-    assert(doc.type_of() == Kind.Table);
-    assert(field(field(doc, "package"), "name").get_string().expect("string") == "hew");
+    let doc = value.parse("[package]\nname = \"hew\"\nversion = 1", .Toml).expect("valid TOML");
+    assert(doc.type_of() == Kind.Object);
+    assert(field(field(doc, "package"), "name").get<string>().expect("string") == "hew");
 }
 
 #[test]
 fn test_parse_invalid_returns_err_with_detail() {
-    match toml.parse("[[not valid toml") {
+    match value.parse("[[not valid toml", .Toml) {
         .Ok(_) => panic("expected Err, got Ok"),
         .Err(ParseError.Invalid(message)) => assert(!message.is_empty()),
         .Err(_) => panic("unexpected ParseError variant"),
@@ -26,7 +27,7 @@ fn test_parse_invalid_returns_err_with_detail() {
 
 #[test]
 fn test_parse_duplicate_key_returns_err() {
-    match toml.parse("a = 1\na = 2") {
+    match value.parse("a = 1\na = 2", .Toml) {
         .Ok(_) => panic("expected Err for duplicate TOML key"),
         .Err(ParseError.Invalid(_)) => {}
         .Err(_) => panic("unexpected ParseError variant"),
@@ -35,9 +36,9 @@ fn test_parse_duplicate_key_returns_err() {
 
 #[test]
 fn test_parse_empty_string_is_an_empty_table() {
-    let doc = toml.parse("").expect("empty TOML is a document");
-    assert(doc.type_of() == Kind.Table);
-    assert(doc.keys().expect("table").array_len().expect("array") == 0);
+    let doc = value.parse("", .Toml).expect("empty TOML is a document");
+    assert(doc.type_of() == Kind.Object);
+    assert(doc.keys().expect("table").len() == 0);
 }
 
 #[test]
@@ -49,84 +50,43 @@ fn test_parse_error_display_prints_the_carried_detail() {
 // ── get_field: absence versus wrong kind ──────────────────────────────
 #[test]
 fn test_get_field_missing_key_is_none() {
-    let doc = toml.parse("a = 1").expect("valid TOML");
+    let doc = value.parse("a = 1", .Toml).expect("valid TOML");
     match doc.get_field("missing") {
         .Ok(.None) => {}
         _ => panic("a missing key must be Ok(None)"),
     }
     match doc.get_field("a") {
-        .Ok(.Some(value)) => assert(value.get_int().expect("integer") == 1),
+        .Ok(.Some(value)) => assert(value.get<i64>().expect("integer") == 1),
         _ => panic("a present key must be Some"),
     }
 }
 
-#[test]
-fn test_get_field_on_a_non_table_is_wrong_kind() {
-    match toml.from_int(3).get_field("a") {
-        .Err(AccessError.WrongKind(Kind.Table, Kind.Integer)) => {}
-        _ => panic("get_field on an integer must be WrongKind(Table, Integer)"),
-    }
-    match toml.array().get_field("a") {
-        .Err(AccessError.WrongKind(Kind.Table, Kind.Array)) => {}
-        _ => panic("get_field on an array must be WrongKind(Table, Array)"),
-    }
-}
-
-// ── scalar getters ────────────────────────────────────────────────────
-#[test]
-fn test_scalar_getters_return_values_for_their_own_kind() {
-    assert(toml.from_int(99).get_int().expect("integer") == 99);
-    assert(toml.from_float(1.5).get_float().expect("float") == 1.5);
-    assert(toml.from_string("hew").get_string().expect("string") == "hew");
-    assert(toml.from_bool(true).get_bool().expect("bool"));
-    assert(!toml.from_bool(false).get_bool().expect("bool"));
-}
-
-#[test]
-fn test_scalar_getters_reject_other_kinds_instead_of_defaulting() {
-    match toml.from_bool(false).get_int() {
-        .Err(AccessError.WrongKind(Kind.Integer, Kind.Bool)) => {}
-        _ => panic("a bool is not an integer"),
-    }
-    match toml.from_int(0).get_string() {
-        .Err(AccessError.WrongKind(Kind.String, Kind.Integer)) => {}
-        _ => panic("an integer is not a string"),
-    }
-    match toml.from_int(1).get_float() {
-        .Err(AccessError.WrongKind(Kind.Float, Kind.Integer)) => {}
-        _ => panic("an integer is not coerced to a float"),
-    }
-    match toml.from_string("true").get_bool() {
-        .Err(AccessError.WrongKind(Kind.Bool, Kind.String)) => {}
-        _ => panic("a string is not a bool"),
-    }
-}
-
+// ── kinds ─────────────────────────────────────────────────────────────
 #[test]
 fn test_parsed_kinds_are_reported() {
-    let doc = toml.parse("b = true\ni = 1\nf = 0.5\ns = \"x\"\na = [1]\n[t]\n").expect("valid TOML");
+    let doc = value.parse("b = true\ni = 1\nf = 0.5\ns = \"x\"\na = [1]\n[t]\n", .Toml).expect("valid TOML");
     assert(field(doc, "b").type_of() == Kind.Bool);
     assert(field(doc, "i").type_of() == Kind.Integer);
     assert(field(doc, "f").type_of() == Kind.Float);
     assert(field(doc, "s").type_of() == Kind.String);
     assert(field(doc, "a").type_of() == Kind.Array);
-    assert(field(doc, "t").type_of() == Kind.Table);
+    assert(field(doc, "t").type_of() == Kind.Object);
 }
 
 #[test]
 fn test_float_accepts_infinity() {
-    let doc = toml.parse("x = inf\n").expect("TOML admits inf");
-    let x = field(doc, "x").get_float().expect("float");
+    let doc = value.parse("x = inf\n", .Toml).expect("TOML admits inf");
+    let x = field(doc, "x").get<f64>().expect("float");
     assert(x > 1.0e308);
-    var out = toml.table();
-    out.set("x", toml.from_float(x)).expect("table");
-    assert(out.stringify().expect("table root") == "x = inf\n");
+    var out = value.object();
+    out.set("x", x).expect("table");
+    assert(out.stringify(.Toml).expect("table root") == "x = inf\n");
 }
 
 // ── datetime ──────────────────────────────────────────────────────────
 #[test]
 fn test_datetime_reads_back_its_lexical_form() {
-    let doc = toml.parse("at = 1979-05-27T07:32:00Z\nday = 1979-05-27\nclock = 07:32:00\n").expect("valid TOML");
+    let doc = value.parse("at = 1979-05-27T07:32:00Z\nday = 1979-05-27\nclock = 07:32:00\n", .Toml).expect("valid TOML");
     let at = field(doc, "at");
     assert(at.type_of() == Kind.Datetime);
     assert(at.get_datetime().expect("datetime") == "1979-05-27T07:32:00Z");
@@ -136,8 +96,8 @@ fn test_datetime_reads_back_its_lexical_form() {
 
 #[test]
 fn test_datetime_is_not_a_string_and_a_string_is_not_a_datetime() {
-    let doc = toml.parse("at = 1979-05-27T07:32:00Z\ntext = \"1979-05-27T07:32:00Z\"\n").expect("valid TOML");
-    match field(doc, "at").get_string() {
+    let doc = value.parse("at = 1979-05-27T07:32:00Z\ntext = \"1979-05-27T07:32:00Z\"\n", .Toml).expect("valid TOML");
+    match field(doc, "at").get<string>() {
         .Err(AccessError.WrongKind(Kind.String, Kind.Datetime)) => {}
         _ => panic("a datetime must not read as a string"),
     }
@@ -150,125 +110,52 @@ fn test_datetime_is_not_a_string_and_a_string_is_not_a_datetime() {
 // ── arrays ────────────────────────────────────────────────────────────
 #[test]
 fn test_parse_array_of_integers() {
-    let a = field(toml.parse("a = [1, 2, 3]").expect("valid TOML"), "a");
+    let a = field(value.parse("a = [1, 2, 3]", .Toml).expect("valid TOML"), "a");
     assert(a.array_len().expect("array") == 3);
-    assert(a.array_get(2).expect("array").expect("present").get_int().expect("integer") == 3);
-}
-
-#[test]
-fn test_array_absence_and_index_validation() {
-    var values = toml.array();
-    values.push(toml.from_int(1)).expect("push succeeds");
-    match values.array_get(1) {
-        .Ok(.None) => {}
-        _ => panic("missing index"),
-    }
-    match values.array_get(-1) {
-        .Err(AccessError.InvalidIndex(index)) => assert(index == -1),
-        _ => panic("negative index must fail"),
-    }
-    match values.array_get(4294967296) {
-        .Err(AccessError.InvalidIndex(index)) => assert(index == 4294967296),
-        _ => panic("index must not wrap to zero"),
-    }
-    match toml.table().array_get(0) {
-        .Err(AccessError.WrongKind(Kind.Array, Kind.Table)) => {}
-        _ => panic("wrong container is not an absent element"),
-    }
-    match toml.table().array_len() {
-        .Err(AccessError.WrongKind(Kind.Array, Kind.Table)) => {}
-        _ => panic("a table has no array length"),
-    }
+    assert(a.array_get(2).expect("array").expect("present").get<i64>().expect("integer") == 3);
 }
 
 #[test]
 fn test_array_of_tables_walk() {
-    let items = field(toml.parse("[[items]]\nk = 1\n[[items]]\nk = 2").expect("valid TOML"), "items");
+    let items = field(value.parse("[[items]]\nk = 1\n[[items]]\nk = 2", .Toml).expect("valid TOML"), "items");
     assert(items.array_len().expect("array") == 2);
     let second = items.array_get(1).expect("array").expect("present");
-    assert(field(second, "k").get_int().expect("integer") == 2);
+    assert(field(second, "k").get<i64>().expect("integer") == 2);
 }
 
 #[test]
 fn test_nested_table_dotted_key() {
-    let doc = toml.parse("[outer]\nx = 1\n[outer.inner]\ny = 2").expect("valid TOML");
-    assert(field(field(field(doc, "outer"), "inner"), "y").get_int().expect("integer") == 2);
+    let doc = value.parse("[outer]\nx = 1\n[outer.inner]\ny = 2", .Toml).expect("valid TOML");
+    assert(field(field(field(doc, "outer"), "inner"), "y").get<i64>().expect("integer") == 2);
 }
 
 // ── keys ──────────────────────────────────────────────────────────────
 #[test]
 fn test_keys_lists_table_keys_in_sorted_order() {
-    let doc = toml.parse("b = 1\n[a]\nx = 2\n").expect("valid TOML");
+    let doc = value.parse("b = 1\n[a]\nx = 2\n", .Toml).expect("valid TOML");
     let keys = doc.keys().expect("table");
-    assert(keys.array_len().expect("array") == 2);
-    assert(keys.array_get(0).expect("array").expect("present").get_string().expect("string") == "a");
-    assert(keys.array_get(1).expect("array").expect("present").get_string().expect("string") == "b");
-    match toml.array().keys() {
-        .Err(AccessError.WrongKind(Kind.Table, Kind.Array)) => {}
+    assert(keys.len() == 2);
+    assert(keys[0] == "a");
+    assert(keys[1] == "b");
+    match value.array().keys() {
+        .Err(AccessError.WrongKind(Kind.Object, Kind.Array)) => {}
         _ => panic("an array has no keys"),
     }
-}
-
-// ── value semantics ───────────────────────────────────────────────────
-#[test]
-fn test_copy_mutation_and_extraction_survive_parent_scope() {
-    let selected = {
-        var original = toml.table();
-        var child = toml.array();
-        child.push(toml.from_int(7)).expect("push succeeds");
-        original.set("items", child).expect("set succeeds");
-        child.push(toml.from_int(8)).expect("push succeeds");
-        var edited = original;
-        edited.set("items", toml.from_string("changed")).expect("set succeeds");
-        assert(field(edited, "items").get_string().expect("string") == "changed");
-        assert(child.array_len().expect("array") == 2);
-        field(original, "items")
-    };
-    assert(selected.array_len().expect("array") == 1);
-    assert(selected.array_get(0).expect("array").expect("present").get_int().expect("integer") == 7);
-}
-
-#[test]
-fn test_failed_mutation_preserves_receiver_and_child() {
-    var receiver = toml.from_string("original");
-    var child = toml.array();
-    child.push(toml.from_int(9)).expect("push succeeds");
-    match receiver.set("x", child) {
-        .Err(AccessError.WrongKind(Kind.Table, Kind.String)) => {}
-        _ => panic("set must reject a scalar receiver"),
-    }
-    match receiver.push(child) {
-        .Err(AccessError.WrongKind(Kind.Array, Kind.String)) => {}
-        _ => panic("push must reject a scalar receiver"),
-    }
-    assert(receiver.get_string().expect("string") == "original");
-    assert(child.array_len().expect("array") == 1);
-    assert(child.array_get(0).expect("array").expect("present").get_int().expect("integer") == 9);
-}
-
-#[test]
-fn test_equality_compares_contents() {
-    let parsed = toml.parse("n = 1\n").expect("valid TOML");
-    var built = toml.table();
-    built.set("n", toml.from_int(1)).expect("table");
-    assert(parsed == built);
-    built.set("n", toml.from_float(1.0)).expect("table");
-    assert(parsed != built);
 }
 
 // ── stringify ─────────────────────────────────────────────────────────
 #[test]
 fn test_stringify_preserves_a_populated_table() {
-    var tbl = toml.table();
-    tbl.set("n", toml.from_int(42)).expect("table");
-    assert(tbl.stringify().expect("table root") == "n = 42\n");
+    var tbl = value.object();
+    tbl.set("n", 42).expect("table");
+    assert(tbl.stringify(.Toml).expect("table root") == "n = 42\n");
 }
 
 #[test]
 fn test_stringify_of_an_empty_table_is_a_valid_empty_document() {
     // The same zero-length text a rejected root would produce, but this one
     // is real: an empty table is a well-formed, empty TOML document.
-    match toml.table().stringify() {
+    match value.object().stringify(.Toml) {
         .Ok(text) => assert(text.is_empty()),
         .Err(reason) => panic(f"an empty table is a valid TOML document: {reason}"),
     }
@@ -276,18 +163,18 @@ fn test_stringify_of_an_empty_table_is_a_valid_empty_document() {
 
 #[test]
 fn test_stringify_rejects_roots_toml_cannot_represent() {
-    match toml.from_int(1).stringify() {
+    match value.from(1).stringify(.Toml) {
         .Ok(text) => panic(f"a bare integer root must be rejected, got {text.len()} bytes"),
         .Err(EncodeError.Invalid(reason)) => assert(!reason.is_empty()),
         .Err(_) => panic("unexpected EncodeError variant"),
     }
-    match toml.from_float(1.5).stringify() {
+    match value.from(1.5).stringify(.Toml) {
         .Ok(_) => panic("a bare float root must be rejected"),
         .Err(_) => {}
     }
-    var arr = toml.array();
-    arr.push(toml.from_int(1)).expect("array");
-    match arr.stringify() {
+    var arr = value.array();
+    arr.push(1).expect("array");
+    match arr.stringify(.Toml) {
         .Ok(_) => panic("a bare array root must be rejected"),
         .Err(_) => {}
     }
@@ -295,11 +182,11 @@ fn test_stringify_rejects_roots_toml_cannot_represent() {
 
 #[test]
 fn test_stringify_failure_does_not_leak_into_the_next_call() {
-    match toml.from_float(1.5).stringify() {
+    match value.from(1.5).stringify(.Toml) {
         .Ok(_) => panic("expected a bare float root to be rejected"),
         .Err(_) => {}
     }
-    match toml.table().stringify() {
+    match value.object().stringify(.Toml) {
         .Ok(text) => assert(text.is_empty()),
         .Err(reason) => panic(f"a later valid call must not inherit the earlier failure: {reason}"),
     }
@@ -307,16 +194,16 @@ fn test_stringify_failure_does_not_leak_into_the_next_call() {
 
 #[test]
 fn test_nested_build_stringify_reparse() {
-    var inner = toml.table();
-    inner.set("v", toml.from_int(9)).expect("table");
-    var tags = toml.array();
-    tags.push(toml.from_string("fast")).expect("array");
-    var outer = toml.table();
+    var inner = value.object();
+    inner.set("v", 9).expect("table");
+    var tags = value.array();
+    tags.push("fast").expect("array");
+    var outer = value.object();
     outer.set("inner", inner).expect("table");
     outer.set("tags", tags).expect("table");
-    let reparsed = toml.parse(outer.stringify().expect("table root")).expect("round trip parses");
+    let reparsed = value.parse(outer.stringify(.Toml).expect("table root"), .Toml).expect("round trip parses");
     assert(reparsed == outer);
-    assert(field(field(reparsed, "inner"), "v").get_int().expect("integer") == 9);
+    assert(field(field(reparsed, "inner"), "v").get<i64>().expect("integer") == 9);
 }
 
 // ── module example ────────────────────────────────────────────────────
@@ -327,18 +214,18 @@ type Service {
 }
 
 fn read_service(text: string) -> Service {
-    let doc = toml.parse(text).expect("service.toml must parse");
+    let doc = value.parse(text, .Toml).expect("service.toml must parse");
     let server = match doc.get_field("server").expect("document is a table") {
         .Some(table) => table,
         .None => panic("missing [server]"),
     };
-    let name = server.get_field("name").expect("server is a table").expect("server.name is required").get_string().expect("server.name is a string");
+    let name = server.get_field("name").expect("server is a table").expect("server.name is required").get<string>().expect("server.name is a string");
     let port = match server.get_field("port").expect("server is a table") {
-        .Some(value) => value.get_int().expect("server.port is an integer"),
+        .Some(value) => value.get<i64>().expect("server.port is an integer"),
         .None => 8080,
     };
     let debug = match server.get_field("debug").expect("server is a table") {
-        .Some(value) => value.get_bool().expect("server.debug is a boolean"),
+        .Some(value) => value.get<bool>().expect("server.debug is a boolean"),
         .None => false,
     };
     Service { name: name, port: port, debug: debug }
@@ -353,11 +240,11 @@ fn test_readme_service_example() {
     let defaults = read_service("[server]\nname = \"api\"\ndebug = true\n");
     assert(defaults.port == 8080);
     assert(defaults.debug);
-    var doc = toml.table();
-    var server = toml.table();
-    server.set("name", toml.from_string("api")).expect("table");
+    var doc = value.object();
+    var server = value.object();
+    server.set("name", "api").expect("table");
     doc.set("server", server).expect("table");
-    assert(doc.stringify().expect("table root") == "[server]\nname = \"api\"\n");
+    assert(doc.stringify(.Toml).expect("table root") == "[server]\nname = \"api\"\n");
 }
 
 // ── typed #[wire] codec parity ────────────────────────────────────────

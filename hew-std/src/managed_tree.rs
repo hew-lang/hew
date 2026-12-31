@@ -1,8 +1,7 @@
-//! Canonical payload facts for the encoding providers' indivisible value trees.
+//! Heap accounting for a data value, whose whole tree is one allocation unit.
 //!
-//! Node widths describe the format's typed value, not serde's Rust layout.
-//! JSON/TOML copies own independent trees; YAML shares a whole immutable tree.
-//! No public operation shares a subtree independently of its root.
+//! A copy owns an independent tree, and no public operation shares a subtree
+//! independently of its root.
 
 use core::ffi::c_void;
 use hew_cabi::managed::{
@@ -26,32 +25,6 @@ pub(crate) fn replacement(
         .prepare_backing_replacement(retired, bytes.ok_or(HEAP_EXCEEDED)?)
         .map(Some)
         .map_err(|_| HEAP_EXCEEDED)
-}
-
-/// Allocate replacement capacity before changing the live array. Elements move
-/// only after quota admission, and a refused growth leaves the original intact.
-pub(crate) fn array_growth<T>(values: &Vec<T>) -> Result<Option<Vec<T>>, i32> {
-    if values.len() < values.capacity() {
-        return Ok(None);
-    }
-    let capacity = values
-        .capacity()
-        .checked_mul(2)
-        .ok_or(HEAP_EXCEEDED)?
-        .max(4);
-    let mut replacement = Vec::new();
-    replacement
-        .try_reserve_exact(capacity)
-        .map_err(|_| HEAP_EXCEEDED)?;
-    Ok(Some(replacement))
-}
-
-pub(crate) fn push<T>(values: &mut Vec<T>, growth: Option<Vec<T>>, child: T) {
-    if let Some(mut replacement) = growth {
-        replacement.append(values);
-        *values = replacement;
-    }
-    values.push(child);
 }
 
 /// Adopt a private constructor result before exposing its owned Hew value.
@@ -104,14 +77,13 @@ pub(crate) unsafe fn publish<T: Copy>(
 pub(crate) unsafe fn tree(
     visitor: *const HewManagedStorageVisitor,
     identity: *const c_void,
-    shared_copy: bool,
     payload: impl FnOnce(bool) -> Payload,
 ) -> i32 {
     // SAFETY: the caller supplies a valid visitor or null.
     let Some(visitor) = (unsafe { visitor.as_ref() }) else {
         return UNDESCRIBED;
     };
-    let copy = visitor.kind == HewManagedWalkKind::ClonePlan && !shared_copy;
+    let copy = visitor.kind == HewManagedWalkKind::ClonePlan;
     let bytes = match payload(copy) {
         Ok(bytes) => bytes,
         Err(status) => return status,
@@ -177,12 +149,12 @@ pub(crate) mod tests {
         };
         let visitor = capture.visitor(HewManagedWalkKind::Retain);
         // SAFETY: the visitor borrows capture; this test tree has no children.
-        let status = unsafe { tree(&raw const visitor, core::ptr::null(), false, |_| Ok(12)) };
+        let status = unsafe { tree(&raw const visitor, core::ptr::null(), |_| Ok(12)) };
         assert_eq!(status, HEAP_EXCEEDED);
         capture.status = SKIP_DESCENDANTS;
         let visitor = capture.visitor(HewManagedWalkKind::Release);
         // SAFETY: the visitor and context are live for this call.
-        let status = unsafe { tree(&raw const visitor, core::ptr::null(), false, |_| Ok(12)) };
+        let status = unsafe { tree(&raw const visitor, core::ptr::null(), |_| Ok(12)) };
         assert_eq!(status, 0);
     }
 }

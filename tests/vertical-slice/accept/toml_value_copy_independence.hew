@@ -1,21 +1,21 @@
 // TOML values are independent owners: a copy, an extracted child and an
 // inserted child each survive mutation or release of the others, on normal,
 // early-return and actor task-scope exits.
-import std.encoding.toml;
+import std.encoding.value;
 
 fn early_exit(flag: bool) {
-    var value = toml.table();
-    value.set("n", toml.from_int(11)).expect("table");
+    var value = value.object();
+    value.set("n", 11).expect("table");
     let child = value.get_field("n").expect("table").expect("present");
     if flag {
         return;
     }
-    println(child.get_int().expect("integer"));
+    println(child.get<i64>().expect("integer"));
 }
 
 fn cancel_exit() {
-    var value = toml.table();
-    value.set("n", toml.from_int(13)).expect("table");
+    var value = value.object();
+    value.set("n", 13).expect("table");
     let _child = value.get_field("n").expect("table").expect("present");
     var i: i64 = 0;
     while i < 2 {
@@ -35,36 +35,36 @@ actor TomlCancelDriver {
 fn main() {
     // An extracted element outlives its parent.
     let element = {
-        var value = toml.array();
-        value.push(toml.from_int(8)).expect("array");
-        value.push(toml.from_int(10)).expect("array");
+        var value = value.array();
+        value.push(8).expect("array");
+        value.push(10).expect("array");
         value.array_get(0).expect("array").expect("present")
     };
-    println(element.get_int().expect("integer"));
+    println(element.get<i64>().expect("integer"));
 
     // A copy mutates without touching its source, and a child pushed into
     // both stays independent of later edits to the original child.
-    var child = toml.array();
-    child.push(toml.from_int(1)).expect("array");
-    var source = toml.table();
+    var child = value.array();
+    child.push(1).expect("array");
+    var source = value.object();
     source.set("items", child).expect("table");
     var copy = source;
-    child.push(toml.from_int(2)).expect("array");
-    copy.set("items", toml.from_string("changed")).expect("table");
+    child.push(2).expect("array");
+    copy.set("items", "changed").expect("table");
     let items = source.get_field("items").expect("table").expect("present");
     println(items.array_len().expect("array"));
     println(child.array_len().expect("array"));
 
     // A parse failure returns no value; a parsed child outlives its root.
-    match toml.parse("=") {
+    match value.parse("=", .Toml) {
         .Ok(_) => panic("malformed TOML unexpectedly parsed"),
         .Err(_) => {}
     }
-    let parsed_child = match toml.parse("n = 14") {
+    let parsed_child = match value.parse("n = 14", .Toml) {
         .Ok(parsed) => parsed.get_field("n").expect("table").expect("present"),
         .Err(_) => panic("valid TOML did not parse"),
     };
-    println(parsed_child.get_int().expect("integer"));
+    println(parsed_child.get<i64>().expect("integer"));
     early_exit(true);
     let driver = spawn TomlCancelDriver;
     driver.drive().expect("drive completes");

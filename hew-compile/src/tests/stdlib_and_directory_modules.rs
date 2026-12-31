@@ -588,7 +588,7 @@ fn an_import_of_a_folder_names_the_modules_in_it() {
         (
             "std.encoding",
             "`std.encoding` is a folder of modules (`base64`, `binary`, `cbor`, `compress`, \
-             `csv`, `hex` and 9 more); import one of them, such as `std.encoding.base64`",
+             `csv`, `hex` and 10 more); import one of them, such as `std.encoding.base64`",
         ),
         (
             "api",

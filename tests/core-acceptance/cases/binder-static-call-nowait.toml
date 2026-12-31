@@ -1,0 +1,10 @@
+[[case]]
+id = "binder-static-call-nowait"
+intent = "Code that must not wait may call `T.make(..)` through a bound when the type's implementation does not wait."
+source = "cases/binder-static-call-nowait.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "made 1\nmade 2\nmade 3\nbuilt 4\n"
+exit = 0

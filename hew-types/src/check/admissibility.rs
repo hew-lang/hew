@@ -2839,7 +2839,7 @@ mod tests {
         );
     }
 
-    /// Module-qualified type names (e.g. `json.Value`) are retained even though
+    /// Module-qualified type names (e.g. `value.Value`) are retained even though
     /// they are not present in `type_defs` — they live in the module registry.
     #[test]
     fn validate_method_call_receiver_kinds_retains_builtin_handle_type_entries() {
@@ -2853,11 +2853,11 @@ mod tests {
         checker.method_call_receiver_kinds.insert(
             handle_key.clone(),
             MethodCallReceiverKind::NamedTypeInstance {
-                head: crate::TypeHead::Builtin(BuiltinType::JsonValue),
+                head: crate::TypeHead::Builtin(BuiltinType::DataValue),
             },
         );
 
-        let mut type_defs = crate::LayeredMap::new(); // empty — json.Value is not a user type
+        let mut type_defs = crate::LayeredMap::new(); // empty — value.Value is not a user type
                                                       // Populate expr_types for the span so that validate_method_call_output_contract
                                                       // (span-based pruner) does not wipe the entry before the name-based validator runs.
         let mut expr_types = HashMap::from_iter([(handle_key.clone(), Ty::I64)]);

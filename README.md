@@ -166,25 +166,25 @@ To use modules beyond the builtins, add an `import` statement at the top of your
 
 ```hew
 import std.fs;
-import std.encoding.json;
+import std.encoding.value;
 
 fn main() {
     let data = fs.read("config.json") handle error {
         println(f"cannot read config: {error}");
         return;
     };
-    let obj = json.parse(data) handle error {
+    let obj = value.parse(data, .Json) handle error {
         println(f"invalid config: {error}");
         return;
     };
-    match obj.stringify() {
+    match obj.stringify(.Json) {
         .Ok(text) => println(text),
         .Err(error) => println(f"cannot encode config: {error}"),
     }
 }
 ```
 
-`json.Value` has no `Display` impl, so print it through `stringify()` rather
+`value.Value` has no `Display` impl, so print it through `stringify()` rather
 than passing the value straight to `println`.
 
 See [`std/README.md`](std/README.md) for the canonical index of shipped stdlib modules.

@@ -2196,239 +2196,215 @@ fn lower_canonical_encoding_fixture(
 
 #[test]
 fn encoding_actor_protocols_keep_the_same_owned_types_as_their_bodies() {
-    for format in ["json", "yaml", "toml"] {
-        let source = format!(
-            "import std.encoding.{format}.{{Value}};\n\
-             actor Echo {{\n\
-                 receive fn one(value: Value) -> Value {{ value }}\n\
-                 receive fn nested(values: Vec<Option<Value>>) -> Vec<Option<Value>> {{ values }}\n\
-             }}"
-        );
-        let lowered =
-            lower_canonical_encoding_fixture(format, &source, "#[opaque] pub type Value {}");
-        let actor = lowered
-            .module
-            .items
+    let source = "import std.encoding.value.{Value};\n\
+             actor Echo {\n\
+                 receive fn one(value: Value) -> Value { value }\n\
+                 receive fn nested(values: Vec<Option<Value>>) -> Vec<Option<Value>> { values }\n\
+             }";
+    let lowered = lower_canonical_encoding_fixture("value", source, "#[opaque] pub type Value {}");
+    let actor = lowered
+        .module
+        .items
+        .iter()
+        .find_map(|item| match item {
+            HirItem::Actor(actor) => Some(actor),
+            _ => None,
+        })
+        .unwrap();
+    for handler in &actor.receive_handlers {
+        let protocol = actor
+            .protocol_descriptor
+            .handlers
             .iter()
-            .find_map(|item| match item {
-                HirItem::Actor(actor) => Some(actor),
-                _ => None,
-            })
+            .find(|protocol| protocol.declaration == handler.declaration)
             .unwrap();
-        for handler in &actor.receive_handlers {
-            let protocol = actor
-                .protocol_descriptor
-                .handlers
+        assert_eq!(
+            protocol.param_tys,
+            handler
+                .params
                 .iter()
-                .find(|protocol| protocol.declaration == handler.declaration)
-                .unwrap();
-            assert_eq!(
-                protocol.param_tys,
-                handler
-                    .params
-                    .iter()
-                    .map(|param| param.ty.clone())
-                    .collect::<Vec<_>>()
-            );
-            assert_eq!(protocol.return_ty, handler.return_ty);
-        }
+                .map(|param| param.ty.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(protocol.return_ty, handler.return_ty);
     }
 }
 
 #[test]
 fn selected_encoding_import_keeps_checked_identity_through_payload_extraction() {
-    for (format, builtin) in [
-        ("json", BuiltinType::JsonValue),
-        ("yaml", BuiltinType::YamlValue),
-        ("toml", BuiltinType::TomlValue),
-    ] {
-        let source = format!(
-            r#"
-                import std.encoding.{format}.{{self, Value}};
-                fn required_field(obj: Value, key: string) -> Result<Value, string> {{
-                    match obj.get_field(key) {{
-                        .Ok(.Some(value)) => .Ok(value),
-                        .Ok(.None) => .Err("missing field"),
-                        .Err(error) => .Err(error),
-                    }}
-                }}
-                fn result_probe(obj: Value) -> Value fails string {{
-                    let child = required_field(obj, "field")?;
-                    child
-                }}
-                fn option_probe(value: Option<Value>) -> Option<Value> {{
-                    let child = value?;
-                    .Some(child)
-                }}
-                fn result_expect_probe(consume value: Result<Value, string>) -> Value {{
-                    let child = value.expect("the payload decoded");
-                    child
-                }}
-                fn option_expect_probe(consume value: Option<Value>) -> Value {{
-                    let child = value.expect("the payload is present");
-                    child
-                }}
-                fn field_probe(value: Value) -> Value {{
-                    let child = value.get_field("key").expect("a").expect("b");
-                    child
-                }}
-            "#
-        );
-        let lowered = lower_canonical_encoding_fixture(
-            format,
-            &source,
-            r"
-                #[opaque] pub type Value {}
-                impl Value {
-                    pub fn get_field(self, key: string) -> Result<Option<Value>, string> {
-                        .Ok(.Some(self))
-                    }
+    let builtin = BuiltinType::DataValue;
+    let source = r#"
+            import std.encoding.value.{self, Value};
+            fn required_field(obj: Value, key: string) -> Result<Value, string> {
+                match obj.get_field(key) {
+                    .Ok(.Some(value)) => .Ok(value),
+                    .Ok(.None) => .Err("missing field"),
+                    .Err(error) => .Err(error),
                 }
-            ",
-        );
-        let expected = ResolvedTy::Named {
-            args: Vec::new(),
-            head: hew_types::TypeHead::Builtin(builtin),
-            is_opaque: true,
-        };
-        let required = function_named(&lowered, "required_field");
-        assert_eq!(required.params[0].ty, expected);
-        // `?` desugars to a match whose payload binding keeps the
-        // selected encoding identity.
-        for name in ["result_probe", "option_probe"] {
-            let expression = first_let_value(function_named(&lowered, name));
-            let HirExprKind::Match { arms, .. } = &expression.kind else {
-                panic!("payload extraction must lower to a match: {expression:#?}")
-            };
-            assert_eq!(expression.ty, expected);
-            assert_eq!(arms[0].bindings[0].ty, expected);
-            assert_eq!(arms[0].body.ty, expected);
-        }
-        // The std Option/Result methods are calls whose result keeps it.
-        for name in ["result_expect_probe", "option_expect_probe", "field_probe"] {
-            let expression = first_let_value(function_named(&lowered, name));
-            let HirExprKind::Call { args, .. } = &expression.kind else {
-                panic!("payload extraction must lower to a method call: {expression:#?}")
-            };
-            assert_eq!(expression.ty, expected);
-            if name == "field_probe" {
-                let option = ResolvedTy::named_builtin(BuiltinType::Option, vec![expected.clone()]);
-                assert_eq!(args[0].ty, option);
             }
+            fn result_probe(obj: Value) -> Value fails string {
+                let child = required_field(obj, "field")?;
+                child
+            }
+            fn option_probe(value: Option<Value>) -> Option<Value> {
+                let child = value?;
+                .Some(child)
+            }
+            fn result_expect_probe(consume value: Result<Value, string>) -> Value {
+                let child = value.expect("the payload decoded");
+                child
+            }
+            fn option_expect_probe(consume value: Option<Value>) -> Value {
+                let child = value.expect("the payload is present");
+                child
+            }
+            fn field_probe(value: Value) -> Value {
+                let child = value.get_field("key").expect("a").expect("b");
+                child
+            }
+        "#;
+    let lowered = lower_canonical_encoding_fixture(
+        "value",
+        source,
+        r"
+            #[opaque] pub type Value {}
+            impl Value {
+                pub fn get_field(self, key: string) -> Result<Option<Value>, string> {
+                    .Ok(.Some(self))
+                }
+            }
+        ",
+    );
+    let expected = ResolvedTy::Named {
+        args: Vec::new(),
+        head: hew_types::TypeHead::Builtin(builtin),
+        is_opaque: true,
+    };
+    let required = function_named(&lowered, "required_field");
+    assert_eq!(required.params[0].ty, expected);
+    // `?` desugars to a match whose payload binding keeps the
+    // selected encoding identity.
+    for name in ["result_probe", "option_probe"] {
+        let expression = first_let_value(function_named(&lowered, name));
+        let HirExprKind::Match { arms, .. } = &expression.kind else {
+            panic!("payload extraction must lower to a match: {expression:#?}")
+        };
+        assert_eq!(expression.ty, expected);
+        assert_eq!(arms[0].bindings[0].ty, expected);
+        assert_eq!(arms[0].body.ty, expected);
+    }
+    // The std Option/Result methods are calls whose result keeps it.
+    for name in ["result_expect_probe", "option_expect_probe", "field_probe"] {
+        let expression = first_let_value(function_named(&lowered, name));
+        let HirExprKind::Call { args, .. } = &expression.kind else {
+            panic!("payload extraction must lower to a method call: {expression:#?}")
+        };
+        assert_eq!(expression.ty, expected);
+        if name == "field_probe" {
+            let option = ResolvedTy::named_builtin(BuiltinType::Option, vec![expected.clone()]);
+            assert_eq!(args[0].ty, option);
         }
     }
 }
 
 #[test]
 fn imported_encoding_mutators_keep_the_checked_writeback_contract() {
-    for (format, builtin) in [
-        ("json", BuiltinType::JsonValue),
-        ("yaml", BuiltinType::YamlValue),
-        ("toml", BuiltinType::TomlValue),
-    ] {
-        let source = format!(
-            r#"
-                import std.encoding.{format}.{{self, Value}};
-                fn push_probe(var value: Value, child: Value) -> Result<(), string> {{ value.push(child) }}
-                fn set_probe(var value: Value, child: Value) -> Result<(), string> {{ value.set("key", child) }}
-                fn read_probe(value: Value) -> i64 {{ value.count() }}
-            "#
-        );
-        let lowered = lower_canonical_encoding_fixture(
-            format,
-            &source,
-            r"
-                #[opaque] pub type Value {}
-                pub trait ValueMethods {
-                    fn push(var self, child: Value) -> Result<(), string>;
-                    fn set(var self, key: string, child: Value) -> Result<(), string>;
-                    fn count(self) -> i64;
-                }
-                impl ValueMethods for Value {
-                    fn push(var self, child: Value) -> Result<(), string> { self = child; .Ok(()) }
-                    fn set(var self, key: string, child: Value) -> Result<(), string> { self = child; .Ok(()) }
-                    fn count(self) -> i64 { 0 }
-                }
-            ",
-        );
-        let expected = ResolvedTy::Named {
-            args: vec![],
-            head: hew_types::TypeHead::Builtin(builtin),
-            is_opaque: true,
+    let builtin = BuiltinType::DataValue;
+    let source = r#"
+            import std.encoding.value.{self, Value};
+            fn push_probe(var value: Value, child: Value) -> Result<(), string> { value.push(child) }
+            fn set_probe(var value: Value, child: Value) -> Result<(), string> { value.set("key", child) }
+            fn read_probe(value: Value) -> i64 { value.count() }
+        "#;
+    let lowered = lower_canonical_encoding_fixture(
+        "value",
+        source,
+        r"
+            #[opaque] pub type Value {}
+            pub trait ValueMethods {
+                fn push(var self, child: Value) -> Result<(), string>;
+                fn set(var self, key: string, child: Value) -> Result<(), string>;
+                fn count(self) -> i64;
+            }
+            impl ValueMethods for Value {
+                fn push(var self, child: Value) -> Result<(), string> { self = child; .Ok(()) }
+                fn set(var self, key: string, child: Value) -> Result<(), string> { self = child; .Ok(()) }
+                fn count(self) -> i64 { 0 }
+            }
+        ",
+    );
+    let expected = ResolvedTy::Named {
+        args: vec![],
+        head: hew_types::TypeHead::Builtin(builtin),
+        is_opaque: true,
+    };
+    for (name, arity) in [("push_probe", 1), ("set_probe", 2)] {
+        let call = function_named(&lowered, name).body.tail.as_ref().unwrap();
+        let HirExprKind::VarSelfMethodCall {
+            receiver,
+            receiver_ty,
+            call_target: CallTarget::ImplMethod(declaration),
+            args,
+            ret_ty,
+            ..
+        } = &call.kind
+        else {
+            panic!("{name} must retain receiver writeback: {call:#?}")
         };
-        for (name, arity) in [("push_probe", 1), ("set_probe", 2)] {
-            let call = function_named(&lowered, name).body.tail.as_ref().unwrap();
-            let HirExprKind::VarSelfMethodCall {
-                receiver,
-                receiver_ty,
-                call_target: CallTarget::ImplMethod(declaration),
-                args,
-                ret_ty,
-                ..
-            } = &call.kind
-            else {
-                panic!("{format} {name} must retain receiver writeback: {call:#?}")
-            };
-            assert_eq!(receiver.intent, IntentKind::Consume);
-            assert_eq!(receiver.ty, expected);
-            assert_eq!(*receiver_ty, expected);
-            assert_eq!(args.len(), arity);
-            let callee = lowered
-                .module
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    HirItem::Function(function) if &function.declaration == declaration => {
-                        Some(function)
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            assert_eq!(callee.var_self_receiver, Some(callee.params[0].id));
-            assert_eq!(
-                callee.return_ty,
-                ResolvedTy::Tuple(vec![ret_ty.clone(), expected.clone()])
-            );
-        }
-        assert!(matches!(
-            function_named(&lowered, "read_probe")
-                .body
-                .tail
-                .as_ref()
-                .unwrap()
-                .kind,
-            HirExprKind::Call { .. }
-        ));
-        assert!(crate::verify_hir(&lowered.module).is_empty());
+        assert_eq!(receiver.intent, IntentKind::Consume);
+        assert_eq!(receiver.ty, expected);
+        assert_eq!(*receiver_ty, expected);
+        assert_eq!(args.len(), arity);
+        let callee = lowered
+            .module
+            .items
+            .iter()
+            .find_map(|item| match item {
+                HirItem::Function(function) if &function.declaration == declaration => {
+                    Some(function)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(callee.var_self_receiver, Some(callee.params[0].id));
+        assert_eq!(
+            callee.return_ty,
+            ResolvedTy::Tuple(vec![ret_ty.clone(), expected.clone()])
+        );
     }
+    assert!(matches!(
+        function_named(&lowered, "read_probe")
+            .body
+            .tail
+            .as_ref()
+            .unwrap()
+            .kind,
+        HirExprKind::Call { .. }
+    ));
+    assert!(crate::verify_hir(&lowered.module).is_empty());
 }
 
 #[test]
 fn encoding_spelling_and_opacity_cannot_replace_checked_declaration_authority() {
     let ctx_output = TypeCheckOutput::default();
     let mut ctx = LowerCtx::new(&ctx_output, TargetArch::host());
-    for builtin in [
-        BuiltinType::JsonValue,
-        BuiltinType::YamlValue,
-        BuiltinType::TomlValue,
-    ] {
-        let name = builtin.canonical_name();
-        ctx.type_declarations.insert(
-            hew_types::NominalId::for_test(name),
-            hew_types::value_class::DeclaredType {
-                is_opaque: true,
-                ..Default::default()
-            },
-        );
-        ctx.canonical_std_source_type_identities
-            .insert(name.to_string());
-        let opaque = ResolvedTy::Named {
-            head: hew_types::TypeHead::Builtin(builtin),
-            args: vec![],
+    let builtin = BuiltinType::DataValue;
+    let name = builtin.canonical_name();
+    ctx.type_declarations.insert(
+        hew_types::NominalId::for_test(name),
+        hew_types::value_class::DeclaredType {
             is_opaque: true,
-        };
-        assert_eq!(ctx.restore_type_declaration_facts(opaque.clone()), opaque);
-    }
+            ..Default::default()
+        },
+    );
+    ctx.canonical_std_source_type_identities
+        .insert(name.to_string());
+    let opaque = ResolvedTy::Named {
+        head: hew_types::TypeHead::Builtin(builtin),
+        args: vec![],
+        is_opaque: true,
+    };
+    assert_eq!(ctx.restore_type_declaration_facts(opaque.clone()), opaque);
 }
 
 #[test]

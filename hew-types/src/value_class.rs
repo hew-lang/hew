@@ -1097,7 +1097,7 @@ fn classify_uncached(
             | BuiltinType::CrashNotification => {
                 unreachable!("builtin with classifies_by_declaration() must route above")
             }
-            BuiltinType::JsonValue | BuiltinType::YamlValue | BuiltinType::TomlValue => {
+            BuiltinType::DataValue => {
                 (ValueClass::CowValue, CloneKind::DeepCopy)
             }
             BuiltinType::Rc | BuiltinType::Weak => affine_retain,

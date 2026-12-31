@@ -8,5 +8,5 @@ engines = ["threads", "wasi", "vm"]
 workers = [2]
 
 [case.expected]
-stdout = "arr_str_recv 40\narr_str_recv limit\nedit_own 1\nedit_own limit\nobj_edit_child 1\nobj_edit_child limit\nobj_recv 1\nobj_recv limit\nobj_set 40\nobj_set limit\nsnap 63\nsnap limit\ncross_push 41 40\ncross_push limit\ndrop_parent 41\ndrop_parent limit\nreplace_twice 4\nreplace_twice limit\ndag limit\n"
+stdout = "arr_str_recv 40\narr_str_recv limit\nedit_own 1\nedit_own limit\nobj_edit_child 1\nobj_edit_child limit\nobj_recv 1\nobj_recv limit\nobj_set 1\nobj_set limit\nsnap 63\nsnap limit\ncross_push 41 40\ncross_push limit\ndrop_parent 41\ndrop_parent limit\nreplace_twice 1\nreplace_twice limit\ndag limit\n"
 exit = 1

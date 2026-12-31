@@ -1,7 +1,7 @@
 // A locally declared trait implemented for a type owned by another module.
-// The impl target is written through the module binding (`json.Value`), so the
+// The impl target is written through the module binding (`value.Value`), so the
 // implementation must register under that type's identity and dispatch.
-import std.encoding.json;
+import std.encoding.value;
 
 trait Tagged {
     fn tag(self) -> string;
@@ -12,7 +12,7 @@ trait Tagged {
 
 // `describe` is deliberately left to the trait default: a default must
 // materialize for a foreign target the same way it does for a local one.
-impl Tagged for json.Value {
+impl Tagged for value.Value {
     fn tag(self) -> string {
         "json"
     }
@@ -29,7 +29,7 @@ impl Tagged for Local {
 }
 
 fn main() {
-    let value = json.object();
+    let value = value.object();
     println(value.tag());
     println(value.describe());
     let local = Local { n: 1 };

@@ -489,7 +489,11 @@ impl Checker {
         }
         let key = site.authored_span()?;
         match self.method_call_rewrites.get(key)? {
-            MethodCallRewrite::StaticTraitDispatch { trait_args, .. } => Some(trait_args),
+            MethodCallRewrite::StaticTraitDispatch { trait_args, .. }
+            | MethodCallRewrite::BinderStaticCall(super::types::BinderTraitCall {
+                trait_args,
+                ..
+            }) => Some(trait_args),
             _ => None,
         }
     }
@@ -1352,7 +1356,14 @@ impl Checker {
                 _ => (None, "send".to_string()),
             };
             let receiver = match expr {
-                Expr::MethodCall { receiver, .. } => self.callee_value_type(receiver),
+                // `T.make()` has no receiver value: the instantiation of `T`
+                // selects its implementation.
+                Expr::MethodCall { receiver, .. } => match self.method_call_rewrites.get(&key) {
+                    Some(MethodCallRewrite::BinderStaticCall(call)) => {
+                        Some(Ty::param(call.self_param))
+                    }
+                    _ => self.callee_value_type(receiver),
+                },
                 Expr::Index { object, .. } => self.callee_value_type(object),
                 _ => None,
             };

@@ -337,14 +337,7 @@ impl<'m> Walker<'m> {
                             P::Task => ManagedProvider::Task,
                             P::Stream => ManagedProvider::Stream,
                             P::Sink => ManagedProvider::Sink,
-                            P::Encoding(hew_types::BuiltinType::JsonValue) => ManagedProvider::Json,
-                            P::Encoding(hew_types::BuiltinType::YamlValue) => ManagedProvider::Yaml,
-                            P::Encoding(hew_types::BuiltinType::TomlValue) => ManagedProvider::Toml,
-                            P::Encoding(other) => {
-                                return Err(EmitError::new(format!(
-                                    "unexpected encoding provider {other:?}"
-                                )))
-                            }
+                            P::Encoding => ManagedProvider::Data,
                         },
                         children: children(&payloads)?,
                     },

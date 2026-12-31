@@ -4054,6 +4054,40 @@ mod tests {
         crate::exit_status::reset_process_exit_status();
     }
 
+    /// A C host frees an actor that something monitors.
+    #[test]
+    fn a_monitor_hears_the_end_of_an_actor_that_its_host_frees() {
+        let _guard = crate::runtime_test_guard();
+        // SAFETY: this test exclusively owns both message-free actors.
+        unsafe {
+            let actor = crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+            (*actor).native = Some(crate::actor_native::NativeActor::default());
+            let watcher =
+                crate::actor::hew_actor_spawn(std::ptr::null_mut(), 0, Some(noop_dispatch));
+            // Keep the DOWN in the mailbox instead of dispatching it.
+            (*watcher)
+                .actor_state
+                .store(HewActorState::Runnable as i32, Ordering::Release);
+            let mut id = 0;
+            assert_eq!(hew_actor_monitor(watcher, actor, &raw mut id), 0);
+            assert_eq!(crate::actor::hew_actor_free(actor), 0);
+            let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
+            let down = mailbox::hew_mailbox_try_recv_sys(mailbox);
+            assert!(!down.is_null(), "the end reaches the monitor");
+            let notice = &*(*down).data.cast::<HewDownMessage>();
+            assert_eq!(
+                (notice.monitor_id, notice.reason_kind),
+                (id, DownReason::Stopped as u32)
+            );
+            mailbox::hew_msg_node_free(down);
+            assert!(!has_monitor_ref_in_any_index(id));
+            (*watcher)
+                .actor_state
+                .store(HewActorState::Idle as i32, Ordering::Release);
+            assert_eq!(crate::actor::hew_actor_free(watcher), 0);
+        }
+    }
+
     #[test]
     fn wave4a_native_actor_monitor_null_out_fails_closed() {
         // SAFETY: explicit null `out_monitor_id` must return an error without dereferencing.

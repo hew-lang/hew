@@ -11,6 +11,7 @@ use crate::supervisor::{current_actor_role, RoleOccupant};
 
 const PEER: u16 = 44;
 const REFERENCE: u64 = 9;
+const HOUR_NS: i64 = 3_600_000_000_000;
 
 /// What overtakes the answer to another node's request.
 #[derive(Clone, Copy, PartialEq)]
@@ -53,8 +54,15 @@ fn request_frame(kind: u64, target: Location, grant_id: u64) -> ControlFrame {
 }
 
 /// The other node hears of the crash, whatever overtakes the answer.
-fn hears_of_the_crash(request: u64, notice: u64, overtaken: Overtaken) {
-    const HOUR_NS: i64 = 3_600_000_000_000;
+fn hears_of_the_crash(request: u64, overtaken: Overtaken) {
+    let (notice, result) = if request == CTRL_MONITOR_REQ {
+        (
+            CTRL_MONITOR_DOWN,
+            crate::envelope::CTRL_MONITOR_SETUP_RESULT,
+        )
+    } else {
+        (CTRL_LINK_DOWN, crate::envelope::CTRL_LINK_SETUP_RESULT)
+    };
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
     let _hooks = order::Reset::install();
@@ -121,9 +129,13 @@ fn hears_of_the_crash(request: u64, notice: u64, overtaken: Overtaken) {
         order::release(Point::RemoteObserved);
         reader.join().unwrap();
 
-        while rig.sent(notice).is_empty() {
+        // The notice is queued before the result of the request.
+        while rig.sent(result).is_empty() {
             std::thread::yield_now();
         }
+        let setup = crate::envelope::decode_setup_result_payload(&rig.sent(result)[0].payload)
+            .expect("the result decodes");
+        assert_eq!(setup.status, crate::envelope::SETUP_STATUS_ACCEPTED);
         let down = crate::envelope::decode_monitor_down_payload(&rig.sent(notice)[0].payload)
             .expect("the notice decodes");
         assert_eq!((down.ref_id, down.target), (REFERENCE, target));
@@ -139,20 +151,20 @@ fn hears_of_the_crash(request: u64, notice: u64, overtaken: Overtaken) {
 
 #[test]
 fn a_remote_monitor_hears_of_a_crash_whose_restart_overtakes_the_answer() {
-    hears_of_the_crash(CTRL_MONITOR_REQ, CTRL_MONITOR_DOWN, Overtaken::ByTheRestart);
+    hears_of_the_crash(CTRL_MONITOR_REQ, Overtaken::ByTheRestart);
 }
 
 #[test]
 fn a_remote_link_hears_of_a_crash_whose_restart_overtakes_the_answer() {
-    hears_of_the_crash(CTRL_LINK_REQ, CTRL_LINK_DOWN, Overtaken::ByTheRestart);
+    hears_of_the_crash(CTRL_LINK_REQ, Overtaken::ByTheRestart);
 }
 
 #[test]
 fn a_remote_monitor_hears_of_a_crash_that_overtakes_the_answer() {
-    hears_of_the_crash(CTRL_MONITOR_REQ, CTRL_MONITOR_DOWN, Overtaken::ByTheCrash);
+    hears_of_the_crash(CTRL_MONITOR_REQ, Overtaken::ByTheCrash);
 }
 
 #[test]
 fn a_remote_link_hears_of_a_crash_that_overtakes_the_answer() {
-    hears_of_the_crash(CTRL_LINK_REQ, CTRL_LINK_DOWN, Overtaken::ByTheCrash);
+    hears_of_the_crash(CTRL_LINK_REQ, Overtaken::ByTheCrash);
 }

@@ -1016,8 +1016,6 @@ fn take_by_actor_id_retires_exact_direct_identity() {
         None
     );
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
-    // SAFETY: the actor is retired and has no pins.
-    unsafe { scrub_actor_relationships_after_pin_drain(actor) };
     // SAFETY: actor is wake-proof, untracked, unpinned, and test-owned.
     unsafe { finalize_quiescent_actor_cleanup(actor, finalize_state) };
 }

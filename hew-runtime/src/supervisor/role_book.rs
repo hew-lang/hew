@@ -6,6 +6,7 @@
 //! the tree, and an install or an end changes both under it, so no reader
 //! sees one without the other.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::actor_native::NativeWaitTarget;
@@ -165,10 +166,9 @@ impl Slot {
 #[derive(Default, Debug)]
 pub(crate) struct Roles {
     actors: Vec<RoleState>,
-    /// Published set members indexed by actor slot. The book outlives start
-    /// admission, so a sibling can still observe membership during teardown.
-    membership: Vec<Option<usize>>,
     nested: Vec<RoleState>,
+    /// The slot of each role.
+    slots: BTreeMap<RoleIx, Slot>,
     /// The declared roles of the supervisor this one replaces, until its own
     /// are declared.
     replaced: Option<Box<Roles>>,
@@ -210,12 +210,8 @@ impl Roles {
         token: HewLocalPidId,
         ended: TerminalMonitorReason,
     ) {
-        let Some(state) = self
-            .actors
-            .iter_mut()
-            .chain(&mut self.nested)
-            .find(|state| state.role == role)
-        else {
+        let slot = self.slots.get(&role).copied();
+        let Some(state) = slot.and_then(|slot| self.get_mut(slot)) else {
             return;
         };
         if state
@@ -226,15 +222,6 @@ impl Roles {
             state.left = state.occupant.take().and_then(|held| held.target());
             state.ended = Some(ended);
         }
-    }
-
-    /// Publish an installed member. Restarting its role keeps its place until
-    /// the role is gone.
-    pub(super) fn publish_member(&mut self, index: usize, set: usize) {
-        if index >= self.membership.len() {
-            self.membership.resize(index + 1, None);
-        }
-        self.membership[index] = Some(set);
     }
 }
 
@@ -263,21 +250,9 @@ impl RoleBook {
         self.roles.lock_or_recover()
     }
 
-    /// The members of `set` that run or come back.
-    pub(super) fn member_count(&self, set: usize) -> i64 {
-        let roles = self.lock();
-        let members = roles
-            .membership
-            .iter()
-            .zip(&roles.actors)
-            .filter(|(member, _)| **member == Some(set));
-        self.tree.read(|forest| {
-            members
-                .filter(|(_, state)| {
-                    forest.own_ruling(self.node, state.role) != supervision::Ruling::Gone
-                })
-                .fold(0, |count, _| count + 1)
-        })
+    /// The slot of `role`, until another member uses it.
+    pub(super) fn slot_of(&self, role: RoleIx) -> Option<Slot> {
+        self.lock().slots.get(&role).copied()
     }
 
     /// Declare one more role and return its index. A role of a supervisor that
@@ -296,9 +271,11 @@ impl RoleBook {
             state.left = before.left.take();
             state.ended = before.ended.take();
         }
-        let list = roles.list_mut(nested);
-        list.push(state);
-        u32::try_from(list.len() - 1).unwrap_or(u32::MAX)
+        let role = state.role;
+        roles.list_mut(nested).push(state);
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        roles.slots.insert(role, Slot::new(index, nested));
+        index
     }
 
     /// Let the roles of `made`, the supervisor made for the nested role `slot`,
@@ -341,10 +318,11 @@ impl RoleBook {
     /// observation, never the replacement's role, completion or control.
     pub(super) fn replace_member(&self, index: usize, state: RoleState) {
         let mut roles = self.lock();
-        if let Some(member) = roles.membership.get_mut(index) {
-            *member = None;
-        }
+        let role = state.role;
         let old = std::mem::replace(&mut roles.actors[index], state);
+        if let Some(slot) = roles.slots.remove(&old.role) {
+            roles.slots.insert(role, slot);
+        }
         self.tree.retire(self.node, old.role);
         drop(roles);
         if let Some(token) = old.member.filter(|token| *token != HewLocalPidId::INVALID) {

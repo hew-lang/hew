@@ -6,6 +6,7 @@
 use super::*;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::supervision::{Event, RoleIx};
+use std::collections::BTreeMap;
 
 /// [`HewNativeChildSpec::role_kind`] for a declared actor child.
 pub const ROLE_KIND_ACTOR: c_int = 0;
@@ -174,12 +175,13 @@ fn register_native_child(
     Some(index)
 }
 
-/// One position in the restart strategy. A set keeps each published actor
-/// slot in start order, even when other declarations start between members.
+/// One position in the restart strategy.
 pub(super) struct NativeDeclaration {
     pub(super) spec: HewNativeChildSpec,
     _name: Option<std::ffi::CString>,
-    pub(super) slots: Vec<usize>,
+    /// The slot of each role by its identity, which is the order they started
+    /// in, even when other declarations start between members.
+    pub(super) slots: BTreeMap<u64, usize>,
     pub(super) reserved: i64,
     next_member: u64,
     // Retired slots can be reused within this declaration.
@@ -187,22 +189,14 @@ pub(super) struct NativeDeclaration {
 }
 
 impl SupervisorRoster {
-    /// A set occupies its declaration's rank even when members were
-    /// admitted later. Teardown consumes the reverse of this same order.
+    /// The identities in start order. A set occupies its declaration's rank
+    /// even when members were admitted later. Teardown consumes the reverse of
+    /// this same order.
     pub(super) fn native_startup_order(&self) -> Vec<u64> {
         let mut order = self.declarations.iter().collect::<Vec<_>>();
         order.sort_unstable_by_key(|entry| entry.spec.startup_rank);
-        let mut identities = Vec::new();
-        for entry in order {
-            for &index in &entry.slots {
-                if entry.spec.role_kind == ROLE_KIND_SUPERVISOR {
-                    identities.push(self.nested[index].spec.identity);
-                } else {
-                    identities.push(self.child_specs[index].identity);
-                }
-            }
-        }
-        identities
+        let identities = order.into_iter().flat_map(|entry| entry.slots.keys());
+        identities.copied().collect()
     }
 
     /// Remove a spent member from the live roster and release its replay
@@ -211,7 +205,7 @@ impl SupervisorRoster {
         let spec = &mut self.child_specs[slot];
         let declaration = &mut self.declarations[spec.member?];
         spec.native_spawn.take()?;
-        declaration.slots.retain(|&index| index != slot);
+        declaration.slots.remove(&spec.identity);
         declaration.vacant.push(slot);
         spec.release_name();
         spec.dispatch = None;
@@ -233,7 +227,8 @@ impl SupervisorRoster {
         let ordinal = entry.next_member;
         let slot = register_native_child(book, self, &descriptor, Some((declaration, ordinal)))?;
         self.declarations[declaration].next_member += 1;
-        self.declarations[declaration].slots.push(slot);
+        let identity = self.last_identity;
+        self.declarations[declaration].slots.insert(identity, slot);
         Some(slot)
     }
 }
@@ -259,14 +254,14 @@ pub(super) fn register_native_roster(
                 ..*child
             },
             _name: name,
-            slots: Vec::new(),
+            slots: BTreeMap::new(),
             reserved: 0,
             next_member: 0,
             vacant: Vec::new(),
         };
         if child.role_kind != ROLE_KIND_SET {
             let index = register_native_child(book, roster, child, None)?;
-            entry.slots.push(index);
+            entry.slots.insert(roster.last_identity, index);
             plan[position].push(index);
             projection[position] = Some(u32::try_from(index).ok()?);
         }
@@ -316,22 +311,16 @@ pub(super) fn install(
 pub(super) fn spend(sup: &HewSupervisor, role: RoleIx) {
     let replay = {
         let mut roster = sup.roster.lock_or_recover();
-        if let Some(index) = roster
-            .child_specs
-            .iter()
-            .position(|spec| spec.identity == role.0)
-        {
-            roster.child_specs[index].spent = true;
-            roster.retire_member(index)
-        } else {
-            if let Some(nested) = roster
-                .nested
-                .iter_mut()
-                .find(|nested| nested.spec.identity == role.0)
-            {
-                nested.spec.spent = true;
+        match sup.book.slot_of(role) {
+            Some(slot) if slot.nested => {
+                roster.nested[slot.index as usize].spec.spent = true;
+                None
             }
-            None
+            Some(slot) => {
+                roster.child_specs[slot.index as usize].spent = true;
+                roster.retire_member(slot.index as usize)
+            }
+            None => None,
         }
     };
     drop(replay);
@@ -377,16 +366,9 @@ pub(super) fn declare_roles(sup: &HewSupervisor) {
             .iter()
             .enumerate()
             .flat_map(|(declaration, entry)| {
-                let nested = entry.spec.role_kind == ROLE_KIND_SUPERVISOR;
-                let roster = &roster;
-                entry.slots.iter().map(move |&slot| {
-                    let identity = if nested {
-                        roster.nested[slot].spec.identity
-                    } else {
-                        roster.child_specs[slot].identity
-                    };
-                    (RoleIx(identity), entry.spec.declared(declaration))
-                })
+                let declared = entry.spec.declared(declaration);
+                let roles = entry.slots.keys();
+                roles.map(move |identity| (RoleIx(*identity), declared.clone()))
             })
             .collect()
     };

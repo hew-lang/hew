@@ -106,7 +106,8 @@ pub struct Session {
 struct EditorNames {
     /// The open documents, by the URI of the real path.
     open: HashMap<Uri, Uri>,
-    /// Each root's real path and the editor's.
+    /// Each root's real path, as its URI spells it, and the editor's. A URI
+    /// drops the `\\?\` that Windows puts before a real path.
     roots: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -158,15 +159,16 @@ impl Session {
         documents: Vec<(Uri, DocumentState)>,
     ) -> Self {
         let mut session = Self::new(PathBuf::new(), pkg_paths);
+        session.roots = roots
+            .iter()
+            .map(|root| workspace::normalize_workspace_path(root))
+            .collect();
         session.editor.roots = roots
             .into_iter()
-            .map(|root| (workspace::normalize_workspace_path(&root), root))
-            .collect();
-        session.roots = session
-            .editor
-            .roots
-            .iter()
-            .map(|(real, _)| real.clone())
+            .filter_map(|root| {
+                let real = source_file_key(&Uri::from_checked_file_path(&root)?);
+                Some((real.to_checked_file_path()?.into_owned(), root))
+            })
             .collect();
         for (uri, document) in documents {
             let key = source_file_key(&uri);

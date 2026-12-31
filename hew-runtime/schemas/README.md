@@ -98,7 +98,7 @@ withdrawal to the authenticated connection publication that admitted the ask.
 
 ### Request metadata and trace identifiers
 
-Version 15 carries metadata at key 9 and the sender's trace context at key 10.
+Version 16 carries metadata at key 9 and the sender's trace context at key 10.
 Each metadata entry contains the declaration fingerprint, the wire schema
 fingerprint and the CBOR encoding of one value. Send entries in strictly
 increasing declaration order. The receiver accepts up to 256 entries and

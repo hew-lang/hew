@@ -2,8 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- `std.crypto.sign` has an `Algorithm` that a program can choose while it runs,
+  such as from configuration: `MlDsa65Ed25519`, the default, or `Ed25519`.
+
 ### Changed (breaking)
 
+- `std.crypto.sign` signs with ML-DSA-65 and Ed25519 together (RFC 10073) by
+  default, and such a signature is valid only when both parts are. Its key and
+  verification functions have changed. See
+  [BREAKING.md](BREAKING.md).
+- Cluster nodes and authorities sign with ML-DSA-65 and Ed25519 together. The
+  node protocol is version 16, and every node needs a new key and enrolment.
+  See [BREAKING.md](BREAKING.md).
 - The first Ctrl-C or SIGTERM now ends `main` in a program with actors. In
   0.14.0 it closed listeners and refused new calls from `main`, but `main`
   itself ran on: a `sleep`, a loop or an `io.read_line()` kept the program

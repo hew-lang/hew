@@ -13,10 +13,9 @@ fn main() -> i64 {
         return 1;
     }
     Node.start(configured_at("tcp://127.0.0.1:0")).expect("identity node starts");
-    // A node exports its 32-byte Ed25519 signing key as
-    // lowercase hex.
+    // A node exports its 1984-byte public key as lowercase hex.
     let key = Node.identity_key();
-    if key.len() != 64 {
+    if key.len() != 3968 {
         return 3;
     }
     // Each call hands back a fresh owned string with the same contents, so the

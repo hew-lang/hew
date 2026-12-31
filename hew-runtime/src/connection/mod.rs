@@ -36,6 +36,7 @@ use std::thread::{self, JoinHandle};
 use crate::cluster::HewCluster;
 use crate::lifetime::poison_safe::PoisonSafe;
 use crate::node_identity::NodeId;
+use crate::node_signer::PublicKey;
 use crate::peer_binding::{LiveClaim, PeerAuthSnapshot, PeerCredential};
 use crate::routing::HewRoutingTable;
 use crate::transport::HewTransport;
@@ -107,7 +108,9 @@ pub const CONN_STATE_DRAINING: i32 = 2;
 /// Connection is closed.
 pub const CONN_STATE_CLOSED: i32 = 3;
 
-const MAX_HANDSHAKE_BYTES: usize = 8192;
+/// A signer, its proof and the largest enrolment, with room for the framing.
+const MAX_HANDSHAKE_BYTES: usize = 16 * 1024;
+const HANDSHAKE_CONTEXT: &[u8] = b"hew-node-admission-v2";
 const HEW_FEATURE_SUPPORTS_GOSSIP: u32 = 1 << 1;
 // Bit 2 (HEW_FEATURE_SUPPORTS_REMOTE_SPAWN) is reserved; not advertised until a
 // bootstrap-based remote-spawn path is implemented.
@@ -160,35 +163,44 @@ struct HewHandshake {
     feature_flags: u32,
     node_id: NodeId,
     session_incarnation: u32,
-    signer: [u8; 32],
+    /// The key as the peer sent it: `authenticate` returns it checked.
+    signer: Vec<u8>,
     proof: Vec<u8>,
     enrollment: Vec<u8>,
 }
 
 impl HewHandshake {
-    /// Sign the canonical public record and this connection's TLS exporter.
-    /// The signature field is empty when computing the signed transcript.
+    /// This connection's TLS exporter and the canonical public record, whose
+    /// proof is empty while it is signed or checked.
     fn signing_input(&self, exporter: &[u8; 32]) -> Vec<u8> {
         let mut unsigned = self.clone();
         unsigned.proof.clear();
-        let mut message = b"hew-node-admission-v1\0".to_vec();
-        message.extend_from_slice(exporter);
+        let mut message = exporter.to_vec();
         message.extend_from_slice(&unsigned.serialize());
         message
     }
 
-    fn sign(&mut self, signer: &crate::node_signer::NodeSigner, exporter: &[u8; 32]) {
-        self.signer = signer.public();
-        self.proof = signer.sign(&self.signing_input(exporter)).to_vec();
+    fn sign(
+        &mut self,
+        signer: &crate::node_signer::NodeSigner,
+        exporter: &[u8; 32],
+    ) -> std::io::Result<()> {
+        self.signer = signer.public().as_bytes().to_vec();
+        self.proof = signer.sign(HANDSHAKE_CONTEXT, &self.signing_input(exporter))?;
+        Ok(())
     }
 
-    fn authenticates(&self, exporter: &[u8; 32]) -> bool {
-        self.node_id == NodeId::from_signer(&self.signer)
-            && crate::node_signer::NodeSigner::verify(
-                &self.signer,
+    /// The peer's key, once its identity follows from the key and the key
+    /// signed this record on this connection.
+    fn authenticate(&self, exporter: &[u8; 32]) -> Option<PublicKey> {
+        let key = PublicKey::try_from(self.signer.as_slice()).ok()?;
+        (self.node_id == NodeId::from_signer(&key)
+            && key.verify(
+                HANDSHAKE_CONTEXT,
                 &self.signing_input(exporter),
                 &self.proof,
-            )
+            ))
+        .then_some(key)
     }
 
     fn serialize(&self) -> Vec<u8> {
@@ -198,39 +210,54 @@ impl HewHandshake {
             feature_flags: self.feature_flags,
             node: self.node_id.to_bytes().to_vec(),
             incarnation: self.session_incarnation,
-            signer: self.signer.to_vec(),
+            signer: self.signer.clone(),
             proof: self.proof.clone(),
             enrollment: self.enrollment.clone(),
         }
         .encode(hew_codec::Format::Cbor)
     }
 
-    fn deserialize(buf: &[u8]) -> Option<Self> {
+    fn deserialize(buf: &[u8]) -> Result<Self, HandshakeRefusal> {
+        use HandshakeRefusal::Malformed;
         if buf.len() > MAX_HANDSHAKE_BYTES {
-            return None;
+            return Err(Malformed);
         }
         let wire =
             crate::node_protocol_generated::NodeHandshake::decode(hew_codec::Format::Cbor, buf)
-                .ok()?;
-        let node: [u8; 16] = wire.node.try_into().ok()?;
+                .map_err(|_| Malformed)?;
+        // Name the version before judging fields another version may size
+        // differently.
+        if wire.protocol_version != u16::from(crate::envelope::WIRE_VERSION) {
+            return Err(HandshakeRefusal::Version(wire.protocol_version));
+        }
+        let node: [u8; 16] = wire.node.try_into().map_err(|_| Malformed)?;
         if node == [0; 16]
             || wire.incarnation == 0
-            || wire.proof.len() != ed25519_dalek::SIGNATURE_LENGTH
+            || wire.signer.len() != hew_signature::PUBLIC_KEY_LEN
+            || wire.proof.len() != hew_signature::SIGNATURE_LEN
             || wire.enrollment.len() > crate::cluster_admission::MAX_ENROLLMENT_BYTES
         {
-            return None;
+            return Err(Malformed);
         }
-        Some(Self {
+        Ok(Self {
             protocol_version: wire.protocol_version,
             schema_hash: wire.schema_hash,
             feature_flags: wire.feature_flags,
             node_id: NodeId::from_bytes(node),
             session_incarnation: wire.incarnation,
-            signer: wire.signer.try_into().ok()?,
+            signer: wire.signer,
             proof: wire.proof,
             enrollment: wire.enrollment,
         })
     }
+}
+
+/// Why a peer's handshake record was refused before authentication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandshakeRefusal {
+    Malformed,
+    /// The peer speaks this protocol version instead.
+    Version(u16),
 }
 
 /// Per-connection actor state.
@@ -825,10 +852,10 @@ mod admission_proof_tests {
         let signer = NodeSigner::ephemeral().unwrap();
         let mut record = local_handshake(signer.node_id(), 1);
         record.enrollment = vec![1, 2, 3];
-        record.sign(&signer, &[11; 32]);
-        assert!(record.authenticates(&[11; 32]));
-        assert!(!record.authenticates(&[12; 32]));
-        let alterations: [fn(&mut super::HewHandshake); 7] = [
+        record.sign(&signer, &[11; 32]).unwrap();
+        assert_eq!(record.authenticate(&[11; 32]), Some(signer.public()));
+        assert!(record.authenticate(&[12; 32]).is_none());
+        let alterations: [fn(&mut super::HewHandshake); 9] = [
             |r| r.feature_flags ^= 1,
             |r| r.schema_hash ^= 1,
             |r| r.protocol_version ^= 1,
@@ -836,13 +863,17 @@ mod admission_proof_tests {
             |r| r.enrollment.push(0),
             |r| r.proof.clear(),
             |r| r.signer[0] ^= 1,
+            |r| r.proof[0] ^= 1,
+            |r| *r.proof.last_mut().unwrap() ^= 1,
         ];
         for alter in alterations {
             let mut altered = record.clone();
             alter(&mut altered);
-            assert!(!altered.authenticates(&[11; 32]));
+            assert!(altered.authenticate(&[11; 32]).is_none());
         }
-        record.sign(&NodeSigner::ephemeral().unwrap(), &[11; 32]);
-        assert!(!record.authenticates(&[11; 32]));
+        record
+            .sign(&NodeSigner::ephemeral().unwrap(), &[11; 32])
+            .unwrap();
+        assert!(record.authenticate(&[11; 32]).is_none());
     }
 }

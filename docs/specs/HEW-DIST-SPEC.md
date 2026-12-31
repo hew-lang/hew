@@ -39,11 +39,12 @@ A `NodeId` is an immutable 128-bit identity derived from the node's stable
 authenticated public credential. It is not configured independently and is not
 derived from an operating-system process identifier, address, or route slot.
 
-A node has its own Ed25519 signing key. All node transports derive its identifier
-from the same public key, independent of the TLS certificate and workload name.
+A node has its own signing key, which signs with ML-DSA-65 and Ed25519
+together (§2.5). All node transports derive its identifier from the same public
+key, independent of the TLS certificate and workload name.
 
 ```text
-NodeId = SHA-256("hew-node-id-ed25519-v1\0" || public_signing_key[32])[0..16]
+NodeId = SHA-256("hew-node-id-mldsa65-ed25519-v1\0" || public_signing_key[1984])[0..16]
 ```
 
 The text representation is exactly 32 lowercase hexadecimal digits. Parsers MAY
@@ -102,6 +103,29 @@ imported actor value `A` comes from `Node.lookup<A>` through a publication
 that admits the caller (§7), or from an authenticated export offer (§7.1);
 either carries the authority needed for calls and observations.
 
+### 2.5 Node signatures
+
+Nodes and cluster authorities sign with `id-MLDSA65-Ed25519-SHA512`
+([RFC 10073](https://www.rfc-editor.org/rfc/rfc10073)), which signs one message
+with both ML-DSA-65 and Ed25519. A verifier MUST accept a signature only when
+both parts are valid. Both parts sign the name of the combination, so neither
+part can be removed, replaced or presented as a signature of its own.
+
+| Value      | Bytes | Layout                                 |
+| ---------- | ----- | -------------------------------------- |
+| Public key | 1984  | ML-DSA-65 key (1952), Ed25519 key (32) |
+| Signature  | 3373  | ML-DSA-65 (3309), Ed25519 (64)         |
+
+The RFC's context string separates the uses of a key:
+
+| Context                     | Signed message                                               |
+| --------------------------- | ------------------------------------------------------------ |
+| `hew-node-admission-v2`     | the connection's TLS exporter and the handshake record (§4) |
+| `hew-cluster-enrollment-v3` | the canonical cluster member record                          |
+
+There is one algorithm and no negotiation. A peer that uses another one has
+another protocol version and is refused.
+
 ### Identity files
 
 By default a node loads or creates its signing key at `NodeConfig.key`.
@@ -119,7 +143,9 @@ Native node identities are created exclusively and published only after their co
 contents are validated and synced. Concurrent creators adopt the same validated winner;
 loading never replaces or truncates an existing identity. Loads reject symbolic links,
 Windows reparse points, non-regular files, unsafe ownership and non-private permissions
-or ACLs. Public and private key material must agree. Private mesh keys share zeroizing
+or ACLs. The stored private key must match the digest of its public key. Files from
+before protocol version 16 hold an Ed25519 key alone; loading one fails and names the
+replacement steps. Private mesh keys share zeroizing
 storage and are omitted from diagnostic formatting.
 
 The node transports are Unix sockets (`unix`), TCP (`tcp`) and QUIC mesh (`quic-mesh`). All
@@ -201,7 +227,7 @@ seeds = ["tcp://127.0.0.1:9001"]
 ```
 
 Use `hew node identity --key node.key` to load or create a persistent
-Ed25519 signing key and print the 32-byte public key in hexadecimal.
+signing key and print the 1984-byte public key in hexadecimal.
 This operation leaves the session journal untouched. Paste the printed
 credential into `hew node admit --credential` to obtain its cluster enrolment,
 or pass the key file itself with `hew node admit --key node.key` when the
@@ -282,7 +308,7 @@ at most 4 from one IPv4 address or IPv6 /64; it closes a further connection
 from that source at accept. Local sockets share one source allowance. A quic-mesh node completes at most 64 inbound
 handshakes at once, each within 5 seconds, and refuses further attempts.
 
-## 4. Protocol-version 15 handshake
+## 4. Protocol-version 16 handshake
 
 An admitted
 carrier may introduce another enrolled node's identity and session as a hint.
@@ -311,25 +337,28 @@ only from their exact authenticated origin session and publication. Delayed
 outbound name intents read the canonical local map as each frame is written. Relay carriage preserves the selected channel's frame capacity and actor
 request semantics.
 
-The peers exchange a CBOR `NodeHandshake` record of at most 8 KiB after TLS.
-The signer is 32 bytes and the enrolment is at most 4 KiB. The
+The peers exchange a CBOR `NodeHandshake` record of at most 16 KiB after TLS.
+The signer is 1984 bytes and the enrolment is at most 10 KiB. The
 generated schema in `node_controls.hew` fixes the tags and widths of the version,
 schema hash, feature flags, `NodeId`, incarnation, signer, enrolment and proof.
-The 64-byte Ed25519 proof signs the concatenation of the domain
-`hew-node-admission-v1\0`, the 32-byte [TLS exporter](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5) for this connection
+The 3373-byte proof signs, under the context `hew-node-admission-v2` (§2.5),
+the concatenation of the 32-byte [TLS exporter](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5) for this connection
 (label `EXPORTER-Hew-node-admission-v1`, empty context), and the canonical
-record with its proof field set to empty bytes. A proof from another
-connection cannot be reused, including after TLS key rotation.
+record with its proof field set to empty bytes. On a direct connection the
+dialling node sends its record first and the accepting node answers, because a
+record can be larger than a socket's buffers. The accepting node also answers
+a record whose version it refuses. A proof from another connection cannot be
+reused, including after TLS key rotation.
 
 The receiver MUST reject:
 
 - oversized, malformed, duplicate, unknown, missing or trailing fields;
-- protocol version other than `15`;
+- protocol version other than `16`, which is checked before the fields whose size depends on it;
 - an all-zero `NodeId`;
 - session incarnation `0`;
 - schema incompatibility;
 - a `NodeId` that differs from the authenticated credential derivation;
-- an invalid proof, a mismatched or forged native enrolment, or an unauthorized
+- a proof with either part invalid, a mismatched or forged native enrolment, or an unauthorized
   workload identity;
 - a lower-session replay;
 - an equal-session attempt to revive a member that left.
@@ -426,7 +455,7 @@ are optional (service sessions, terminal fault, wait probes, lookup).
 Transport framing carries CBOR wire frames defined by
 `hew-runtime/schemas/envelope.cddl` together with
 `hew-runtime/schemas/node-controls.generated.cddl`. The wire schema version
-is `15`. A trapped reply can carry a version 2 failure diagnostic. Its
+is `16`. A trapped reply can carry a version 2 failure diagnostic. Its
 `stage` is `0` before the handler, `1` in the handler, `2` after the handler
 or `nil` outside delivery. The stage survives omission of diagnostic detail.
 

@@ -1515,7 +1515,7 @@ pub struct NodeCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum NodeSubcommand {
-    /// Load or create an owner-only node signing key and print its Ed25519 public key.
+    /// Load or create an owner-only node signing key and print its public key.
     Identity(NodeIdentityArgs),
     /// Load or create a private cluster authority and print its public key.
     Authority(NodeAuthorityArgs),
@@ -1546,7 +1546,7 @@ pub struct NodeAdmissionArgs {
     /// Existing private cluster authority file.
     #[arg(long)]
     pub authority: PathBuf,
-    /// Public Ed25519 signing key printed by `hew node identity`.
+    /// Public signing key printed by `hew node identity`.
     #[arg(long)]
     pub credential: Option<String>,
     /// The node's private identity file, created when absent. Use instead of

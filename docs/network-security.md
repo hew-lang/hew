@@ -112,7 +112,7 @@ A Unix socket, loopback address or gateway never grants additional trust.
 
 | Asset                 | Protection                                                                                                                                                                                                                |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node identity         | An Ed25519 node signer. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity.                                                                                                      |
+| Node identity         | A node signer that uses ML-DSA-65 and Ed25519 together. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity.                                                                      |
 | Cluster membership    | The runtime verifies a signed native enrolment or an authorized X.509-SVID, then verifies the node signer on the current TLS session.                                                                                     |
 | Traffic between nodes | Unix sockets, TCP and QUIC mesh use mutual TLS 1.3 with X25519MLKEM768. Direct and relayed node connections require hybrid key establishment and bind the handshake record (identity, session, enrolment) to the channel. |
 | Actor state           | A remote call needs a compatible grant from `Node.lookup<A>(name)` or `peer.export(actor)`. Only the public wire operations are available. A `Location` alone grants no access.                                           |
@@ -127,7 +127,7 @@ A Unix socket, loopback address or gateway never grants additional trust.
   - At most 16 connections authenticate at once, and at most 4 from one IPv4
     address or IPv6 /64. Local sockets share one source allowance.
   - A quic-mesh handshake has 5 seconds, and at most 64 run at once.
-  - A handshake record is at most 8 KiB, and an application frame is at most 16 MiB.
+  - A handshake record is at most 16 KiB, and an application frame is at most 16 MiB.
 - **Limit publication visibility.** Use `.Local` for this process, `.Cluster`
   for every admitted member, or `.Filter(predicate)` to check the caller at
   lookup. A denied lookup returns `LookupError.NotFound` even if its contract
@@ -168,11 +168,33 @@ A Unix socket, loopback address or gateway never grants additional trust.
 - **Discovery.** Seeds and `Node.connect` take addresses. DNS answers are
   trusted to find a peer, but not to authenticate it.
 
-## Post-quantum key establishment
+## Post-quantum protection
 
-Node connections combine X25519 and ML-KEM-768 to protect traffic captured
-today against future decryption. Node identity proofs, cluster enrolment and
-TLS certificate authentication still use classical public-key cryptography.
+**Traffic between nodes.** Connections combine X25519 and ML-KEM-768 to protect
+traffic captured today against future decryption.
+
+**Node identity and enrolment.** Every signature a node or a cluster authority
+makes has an ML-DSA-65 part and an Ed25519 part, combined as RFC 10073
+specifies. Peers check both, so a forger has to break both algorithms. There is
+no setting to use one alone. The keys and enrolments of releases before 0.15.0
+are refused, and [BREAKING.md](../BREAKING.md) has the steps to replace them.
+
+**Your own signatures.** `std.crypto.sign` uses the same combination unless a
+program asks for Ed25519 alone, for systems that expect it. The verifier names
+the algorithm it accepts. Take that from your configuration, never from the
+message.
+
+**Certificates from other authorities.** SPIFFE identities and the certificates
+that HTTPS and other TLS servers present use the algorithms their issuers
+chose, which today are classical. With SPIFFE admission, membership is
+therefore as strong as the workload certificate, while the node's own proof
+still uses both algorithms.
+
+**Packages.** `hew pkg` signs packages with Ed25519.
+
+**Implementations.** ML-DSA-65 comes from AWS-LC on native targets. On
+`wasm32-wasi`, where only `std.crypto.sign` uses it, it comes from the
+RustCrypto `ml-dsa` crate, which has not had an independent audit.
 
 Native raw TLS, HTTPS, secure WebSocket, QUIC and encrypted SMTP prefer
 X25519MLKEM768 and can use classical key establishment with older peers. This

@@ -903,7 +903,7 @@ label = "std.crypto.sign operations"
 prose_label = "`std.crypto.sign.*`"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "Implemented in pure Rust (`ed25519-dalek` + `getrandom`) across native and `wasm32-wasip1`"
+runtime_status = "ML-DSA-65 and Ed25519 (RFC 10073). ML-DSA comes from AWS-LC on native targets and from pure Rust (`ml-dsa`) on `wasm32-wasip1`"
 categories = ["stdlib", "crypto"]
 
 [[feature]]

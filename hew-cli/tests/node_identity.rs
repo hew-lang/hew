@@ -22,7 +22,7 @@ fn identity_is_stable_and_does_not_create_session_state() {
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(bytes, std::fs::read(&key).expect("unchanged key"));
     let signer = hew_runtime::node_signer::NodeSigner::load_or_create(&key).expect("node identity");
-    let expected = hew_runtime::peer_binding::hex_lower(&signer.public());
+    let expected = hew_runtime::peer_binding::hex_lower(signer.public().as_bytes());
     assert_eq!(first.stdout, format!("{expected}\n").as_bytes());
     let report = Command::new(env!("CARGO_BIN_EXE_hew"))
         .args(["node", "identity", "--format", "json", "--key"])
@@ -79,7 +79,10 @@ fn authority_enrols_the_same_signer_by_public_key_or_key_file() {
         .output()
         .expect("authority");
     assert!(first.status.success(), "{first:?}");
-    assert_eq!(first.stdout.len(), 65);
+    assert_eq!(
+        first.stdout.len(),
+        2 * hew_runtime::node_signer::PUBLIC_KEY_LEN + 1
+    );
     let key = directory.path().join("node.key");
     let bundle = directory.path().join("node.enrollment");
     let local = Command::new(env!("CARGO_BIN_EXE_hew"))
@@ -101,7 +104,7 @@ fn authority_enrols_the_same_signer_by_public_key_or_key_file() {
     assert!(identity.status.success(), "{identity:?}");
     let credential = String::from_utf8(identity.stdout).expect("public key");
     assert_eq!(
-        hew_runtime::peer_binding::hex_lower(loaded.signer()),
+        hew_runtime::peer_binding::hex_lower(loaded.signer().as_bytes()),
         credential.trim()
     );
     let remote_bundle = directory.path().join("remote.enrollment");
@@ -114,10 +117,11 @@ fn authority_enrols_the_same_signer_by_public_key_or_key_file() {
         .expect("enrol public key");
     assert!(remote.status.success(), "{remote:?}");
     assert!(remote.stdout.is_empty());
-    assert_eq!(
-        std::fs::read(bundle).unwrap(),
-        std::fs::read(remote_bundle).unwrap()
-    );
+    let remote_loaded = hew_runtime::cluster_admission::Admission::load(&remote_bundle).unwrap();
+    assert_eq!(remote_loaded.signer(), loaded.signer());
+    loaded
+        .verify_peer(remote_loaded.bundle(), loaded.signer())
+        .expect("both enrolments admit the node");
     let regional = directory.path().join("eu.enrollment");
     let result = Command::new(env!("CARGO_BIN_EXE_hew"))
         .args(["node", "admit", "--authority"])
@@ -147,7 +151,13 @@ fn admission_refuses_malformed_keys_without_creating_files() {
     let directory = tempfile::tempdir().expect("enrolment directory");
     let authority = directory.path().join("authority.key");
     let output = directory.path().join("enrollment");
-    for key in ["+1".repeat(32), "ab".repeat(31), "00".repeat(33)] {
+    let digits = 2 * hew_runtime::node_signer::PUBLIC_KEY_LEN;
+    for (key, reason) in [
+        ("+1".repeat(digits / 2), "3968 hexadecimal digits"),
+        ("ab".repeat(digits / 2 - 1), "1984"),
+        ("00".repeat(digits / 2 + 1), "1984"),
+        ("ab".repeat(32), "holds only Ed25519"),
+    ] {
         let result = Command::new(env!("CARGO_BIN_EXE_hew"))
             .args(["node", "admit", "--authority"])
             .arg(&authority)
@@ -156,7 +166,8 @@ fn admission_refuses_malformed_keys_without_creating_files() {
             .output()
             .expect("admit");
         assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("64 hexadecimal digits"));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
     }
     assert_eq!(
         std::fs::read_dir(directory.path())

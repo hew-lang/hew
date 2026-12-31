@@ -206,7 +206,7 @@ Every shipped module under `std/` should appear here.
 | [`encrypt`](crypto/encrypt/encrypt.hew)    | `std.crypto.encrypt`  | Symmetric encryption and decryption                     |
 | [`jwt`](crypto/jwt/jwt.hew)                | `std.crypto.jwt`      | JSON Web Token encoding and validation                  |
 | [`password`](crypto/password/password.hew) | `std.crypto.password` | Password hashing and verification                       |
-| [`sign`](crypto/sign/sign.hew)             | `std.crypto.sign`     | Ed25519 seeds, PKCS#8 keys, signing and verifying       |
+| [`sign`](crypto/sign/sign.hew)             | `std.crypto.sign`     | Signatures: ML-DSA-65 with Ed25519, or Ed25519          |
 
 ### Networking
 

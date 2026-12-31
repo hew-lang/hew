@@ -266,12 +266,13 @@ fn session(slot: u16) -> NodeSessionIdentity {
 
 /// Handshake round trip: an accepted record re-serializes to a fixed point.
 pub(crate) fn check_handshake(bytes: &[u8]) {
-    let Some(handshake) = HewHandshake::deserialize(bytes) else {
+    let Ok(handshake) = HewHandshake::deserialize(bytes) else {
         return;
     };
     let encoded = handshake.serialize();
-    let again = HewHandshake::deserialize(&encoded)
-        .unwrap_or_else(|| panic!("re-encoded handshake is refused: {handshake:?}"));
+    let again = HewHandshake::deserialize(&encoded).unwrap_or_else(|error| {
+        panic!("re-encoded handshake is refused ({error:?}): {handshake:?}")
+    });
     assert_eq!(again, handshake, "re-encoded handshake decodes differently");
     assert_eq!(
         again.serialize(),
@@ -281,7 +282,9 @@ pub(crate) fn check_handshake(bytes: &[u8]) {
 }
 
 pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
-    let local = super::handshake::local_handshake(test_node_identity(2), 1);
+    let mut local = super::handshake::local_handshake(test_node_identity(2), 1);
+    local.signer = vec![0x42; hew_signature::PUBLIC_KEY_LEN];
+    local.proof = vec![0x33; hew_signature::SIGNATURE_LEN];
     let mut enrolled = local.clone();
     enrolled.enrollment = vec![0xa3, 0x01, 0x40, 0x02, 0x40, 0x03, 0x40];
     vec![local.serialize(), enrolled.serialize()]

@@ -51,7 +51,13 @@ fn identity(args: &crate::args::NodeIdentityArgs) -> std::io::Result<String> {
 fn admit(args: &crate::args::NodeAdmissionArgs) -> std::io::Result<()> {
     let credential = match (&args.credential, &args.key) {
         (Some(hex), _) => parse_credential(hex)?,
-        (None, Some(key)) => NodeSigner::load_or_create(key)?.public(),
+        (None, Some(key)) => {
+            hew_runtime::cluster_admission::check_authority(
+                &args.authority,
+                args.region.as_deref(),
+            )?;
+            NodeSigner::load_or_create(key)?.public()
+        }
         (None, None) => unreachable!("clap requires --credential or --key"),
     };
     let bytes = hew_runtime::cluster_admission::issue_with_region(

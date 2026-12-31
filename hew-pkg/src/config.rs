@@ -128,10 +128,14 @@ impl WireNames {
     }
 }
 
-/// Whether `api` leads to the host of the official registry, however its URL is
-/// spelled.
+/// Whether `api` leads to the host of the official registry or its mirror,
+/// however its URL is spelled.
 pub(crate) fn is_official(api: &str) -> bool {
-    host(api).is_some_and(|api| host(DEFAULT_REGISTRY_API) == Some(api))
+    host(api).is_some_and(|api| {
+        [DEFAULT_REGISTRY_API, DEFAULT_FALLBACK_API]
+            .into_iter()
+            .any(|official| host(official) == Some(api.clone()))
+    })
 }
 
 fn host(api: &str) -> Option<String> {
@@ -144,6 +148,9 @@ pub const DEFAULT_REGISTRY_API: &str = "https://registry.hewpkg.com/api/v1";
 
 /// Default package CDN URL.
 pub const DEFAULT_REGISTRY_CDN: &str = "https://cdn.hewpkg.com";
+
+/// Default fallback registry API URL.
+pub const DEFAULT_FALLBACK_API: &str = "https://mirror.hewpkg.com/api/v1";
 
 /// The default public registry index URL.
 pub const DEFAULT_REGISTRY_INDEX: &str = "https://github.com/hew-lang/registry-index";
@@ -244,11 +251,13 @@ pub struct RegistryEndpoints {
     pub api: String,
     /// Base URL for the package CDN (e.g. `https://cdn.hewpkg.com`).
     pub cdn: Option<String>,
+    /// Optional fallback API URL for read operations when the primary is down.
+    pub fallback_api: Option<String>,
 }
 
 /// Return the registry endpoints: `HEW_REGISTRY` overrides the compiled-in
-/// default API URL when set. The built-in CDN belongs only to the official
-/// registry.
+/// default API URL when set. Built-in CDN and mirror endpoints belong only to
+/// the official primary; custom sources require an explicit fallback.
 #[must_use]
 pub fn discover_registry() -> RegistryEndpoints {
     let api = std::env::var("HEW_REGISTRY").unwrap_or_else(|_| DEFAULT_REGISTRY_API.to_string());
@@ -256,6 +265,7 @@ pub fn discover_registry() -> RegistryEndpoints {
     RegistryEndpoints {
         api,
         cdn: official.then(|| DEFAULT_REGISTRY_CDN.to_string()),
+        fallback_api: official.then(|| DEFAULT_FALLBACK_API.to_string()),
     }
 }
 
@@ -518,6 +528,7 @@ fallback-api = "https://mirror.example.com/api/v1"
     fn the_official_registry_is_known_by_its_host() {
         for api in [
             DEFAULT_REGISTRY_API,
+            "https://mirror.hewpkg.com/api/v1",
             "http://registry.hewpkg.com/api/v1/",
             "https://REGISTRY.hewpkg.com.:443/api/v1",
             "https://name@registry.hewpkg.com/api//v1",
@@ -526,7 +537,6 @@ fallback-api = "https://mirror.example.com/api/v1"
         }
         for api in [
             "https://hewpkg.com/api/v1",
-            "https://mirror.hewpkg.com/api/v1",
             "https://registry.hewpkg.com.example/api/v1",
             "https://registry.example/registry.hewpkg.com",
             "registry.hewpkg.com",

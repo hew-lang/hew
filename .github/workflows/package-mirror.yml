@@ -1,0 +1,77 @@
+name: Package mirror
+
+# Hew installs packages from mirror.hewpkg.com when the registry does not
+# answer, so nobody notices a mirror that has stopped until they need it.
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  package-mirror:
+    name: Mirror is current
+    if: github.repository == 'hew-lang/hew'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      REGISTRY: https://registry.hewpkg.com
+      MIRROR: https://mirror.hewpkg.com
+    steps:
+      - name: Compare the mirror with the registry
+        run: |
+          set -euo pipefail
+          get() { curl --fail --silent --show-error --max-time 60 --retry 5 --retry-all-errors "$1"; }
+          problem() { echo "::error::$1"; failed=1; }
+          failed=0
+
+          # GitHub's runners have no IPv6, so only its DNS record is checked here.
+          [[ -n "$(dig +short AAAA "${MIRROR#https://}")" ]] || problem "The mirror has no IPv6 address"
+
+          synced="$(get "${MIRROR}/status.json" | jq --exit-status --raw-output .synced_at)"
+          echo "last copy: ${synced}"
+          if (($(date +%s) - $(date --date "${synced}" +%s) > 3600)); then
+            problem "The mirror's last copy is from ${synced}"
+          fi
+          if ! cmp <(get "${REGISTRY}/api/v1/registry-key" | jq --sort-keys .) \
+            <(get "${MIRROR}/api/v1/registry-key" | jq --sort-keys .); then
+            problem "The mirror serves other registry keys than the registry"
+          fi
+
+          pages=1
+          for ((page = 1; page <= pages; page++)); do
+            get "${REGISTRY}/api/v1/search?q=&page=${page}&per_page=100" >search.json
+            pages="$(jq .total_pages search.json)"
+            jq --raw-output '.results[].name' search.json >>names
+          done
+          [[ -s names ]] || problem "The registry's search lists no packages"
+
+          # Versions from the last hour may still be on their way.
+          recent="$(date --utc --date '1 hour ago' +%FT%TZ)"
+          while read -r name; do
+            get "${REGISTRY}/api/v1/packages/${name}" | jq --raw-output --arg recent "${recent}" \
+              '.versions[] | select((.published_at // "") < $recent) | [.vers, .cksum, .yanked // false] | @tsv' |
+              sort >expected
+            [[ -s expected ]] || continue
+            if ! get "${MIRROR}/api/v1/packages/${name}" >record.json; then
+              problem "The mirror has no ${name}"
+              continue
+            fi
+            jq --raw-output '.versions[] | [.vers, .cksum, .yanked // false] | @tsv' record.json | sort >mirrored
+            missing="$(comm -23 expected mirrored | cut -f 1 | paste --serial --delimiters ' ')"
+            [[ -z "${missing}" ]] || problem "The mirror has no current copy of ${name} ${missing}"
+
+            read -r version checksum url < <(jq --raw-output '.versions[-1] | "\(.vers) \(.cksum) \(.dl)"' record.json)
+            get "${url}" >archive || true
+            if [[ "${url}" != "${MIRROR}/"* ||
+              "$(sha256sum archive | cut -d ' ' -f 1)" != "${checksum#sha256:}" ]]; then
+              problem "The mirror's archive of ${name} ${version} is missing or wrong"
+            fi
+          done <names
+          echo "compared $(wc -l <names) packages"
+          exit "${failed}"

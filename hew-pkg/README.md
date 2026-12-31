@@ -222,8 +222,11 @@ Online installs through a custom `HEW_REGISTRY` currently fail because the
 resolver retains the official default source identity; configure and select a
 named registry for custom installs.
 
-Hew has no mirror of its own. To use one, for the official registry or for a
-custom default API, configure it with its own name encoding:
+When the official registry doesn't answer, Hew reads from its mirror,
+`mirror.hewpkg.com`. Hew checks what comes from the mirror as it checks the
+registry. For search and prebuilt native libraries, which the mirror doesn't have,
+Hew searches its own cache and builds from source. A custom default API uses a
+mirror only if you configure one, with its own name encoding:
 
 ```toml
 [registry]

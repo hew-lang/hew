@@ -312,7 +312,7 @@ impl RegistryClient {
     }
     /// Create a client for the official Hew registry using compiled-in defaults.
     ///
-    /// Loads `~/.hew/config.toml` for a `fallback-api`, which has no default.
+    /// Loads `~/.hew/config.toml` to check for a `fallback-api` override.
     #[must_use]
     pub fn new() -> Self {
         let cfg = config::load_config()
@@ -325,7 +325,12 @@ impl RegistryClient {
     pub fn new_with_config(cfg: &config::PkgConfig) -> Self {
         let endpoints = config::discover_registry();
 
-        let fallback_api = cfg.registry.as_ref().and_then(|r| r.fallback_api.clone());
+        // Config fallback-api overrides the compiled-in default.
+        let fallback_api = cfg
+            .registry
+            .as_ref()
+            .and_then(|r| r.fallback_api.clone())
+            .or(endpoints.fallback_api);
 
         let mut client = Self::with_url(endpoints.api);
         if let Some(mode) = cfg
@@ -1396,7 +1401,14 @@ mod tests {
             client.cdn_url.as_deref(),
             Some(config::DEFAULT_REGISTRY_CDN)
         );
-        assert!(client.fallback_urls.is_empty());
+        assert_eq!(
+            client
+                .fallback_urls
+                .iter()
+                .map(|endpoint| endpoint.api_url.as_str())
+                .collect::<Vec<_>>(),
+            [config::DEFAULT_FALLBACK_API]
+        );
         assert!(client.token.is_none());
     }
 

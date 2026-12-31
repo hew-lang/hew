@@ -366,8 +366,12 @@ unsafe fn supervisor_type_name(name: *const std::ffi::c_char) -> Option<String> 
 
 /// The cancellation token of the code polling an initial construction: its
 /// published invocation's, or else its execution context's. A child body that
-/// waits on its own stack observes the caller's cancellation through it.
+/// waits on its own stack observes the caller's cancellation through it. A
+/// deferred region runs on when its function is cancelled, so it has none.
 pub(super) fn caller_token() -> *mut crate::cancel_token::HewCancellationToken {
+    if crate::turn_poll::suppressed() {
+        return ptr::null_mut();
+    }
     let invocation = crate::turn_poll::published_invocation();
     if !invocation.is_null() {
         // SAFETY: the published invocation is live while its code polls.

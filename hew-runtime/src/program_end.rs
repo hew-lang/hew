@@ -118,8 +118,9 @@ enum Stage {
     Running,
     /// A deadline arrived and its cut is under way.
     Cutting,
-    /// What remained was cut, or reported as a stall. `main` may still be
-    /// unwinding.
+    /// What remained was cut, or a stall cancelled what waited. `main` may
+    /// still be unwinding. After a stall, a deadline still cuts what the
+    /// cleanup goes on to start.
     Ended,
     /// Actors are stopping: a deadline no longer bounds anything.
     Stopping,
@@ -162,6 +163,8 @@ struct State {
     /// A due deadline cut the program's work: what it left, an armed restart
     /// included, is the stop order's to end.
     cut: bool,
+    /// The stage the cut under way interrupted. It resumes if nothing was cut.
+    cut_from: Stage,
     /// Sticky observers that reached a suspension after expiry on a native
     /// worker. The cut publishes cancellation before releasing their readiness.
     #[cfg(not(target_arch = "wasm32"))]
@@ -185,8 +188,20 @@ impl State {
             deadline_timer: None,
             stall_reported: false,
             cut: false,
+            cut_from: Stage::Running,
             #[cfg(not(target_arch = "wasm32"))]
             cut_observers: Vec::new(),
+        }
+    }
+}
+
+impl State {
+    /// Whether a deadline that arrives has work it may cut.
+    fn deadline_applies(&self) -> bool {
+        match self.stage {
+            Stage::Running => true,
+            Stage::Ended => !self.cut,
+            Stage::Cutting | Stage::Stopping | Stage::Closed => false,
         }
     }
 }
@@ -624,9 +639,21 @@ pub(crate) fn note_main_takes_part() {
 }
 
 /// Whether the running code is a `main` whose new work Close still admits,
-/// until a deadline cuts it.
+/// until a deadline cuts it: one that takes part, or the cleanup of any. The
+/// end of `main` runs its cleanup, so what that starts belongs to the end,
+/// also when the end is a wait for input that a signal released.
 pub(crate) fn main_finishes_its_work() -> bool {
-    MAIN_TAKES_PART.load(Ordering::SeqCst) && is_main_work() && lock().stage == Stage::Running
+    if !is_main_work() {
+        return false;
+    }
+    let state = lock();
+    match state.stage {
+        Stage::Running if MAIN_TAKES_PART.load(Ordering::SeqCst) => true,
+        Stage::Running | Stage::Ended => {
+            !state.cut && matches!(state.main, MainTask::Live(main) if !main.cancels_running_code())
+        }
+        _ => false,
+    }
 }
 
 /// Close refused new work of the running code. When that is a `main` the
@@ -641,7 +668,7 @@ pub(crate) fn refusal_ends_main() -> bool {
         let state = lock();
         if state.admission == Admission::Open
             || state.stage != Stage::Running
-            || !matches!(state.main, MainTask::Live(_))
+            || !matches!(state.main, MainTask::Live(main) if main.cancels_running_code())
         {
             return false;
         }
@@ -905,6 +932,12 @@ impl MainRoot {
         changed();
     }
 
+    /// Whether a cancellation of `main` reaches the code running on this
+    /// thread. It passes cleanup by, which runs to its end.
+    fn cancels_running_code(self) -> bool {
+        crate::turn_poll::cancelled_through(self.token)
+    }
+
     /// Whether it waits for something, rather than for its turn to run.
     fn is_waiting(self) -> bool {
         self.wait().is_some()
@@ -1042,7 +1075,7 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
             state.deadline = Some(deadline);
         }
         let replaced = moved
-            .filter(|_| state.stage == Stage::Running)
+            .filter(|_| state.deadline_applies())
             .and_then(|deadline| {
                 PROGRAM.due_at_ns.store(deadline.at_ns, Ordering::SeqCst);
                 let replaced = state.deadline_timer.take();
@@ -1244,8 +1277,9 @@ fn claim_cut() -> bool {
     let due = state
         .deadline
         .is_some_and(|deadline| now_ns() >= deadline.at_ns);
-    let claimed = due && state.stage == Stage::Running;
+    let claimed = due && state.deadline_applies();
     if claimed {
+        state.cut_from = state.stage;
         state.stage = Stage::Cutting;
         PROGRAM.due_at_ns.store(NO_DEADLINE, Ordering::SeqCst);
     }
@@ -1277,7 +1311,7 @@ pub(crate) fn cut_before_observing(
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut state = lock();
-            if state.stage == Stage::Cutting || (state.stage == Stage::Running && deadline_due()) {
+            if state.stage == Stage::Cutting || (state.deadline_applies() && deadline_due()) {
                 state
                     .cut_observers
                     .push(std::sync::Arc::downgrade(operation));
@@ -1297,7 +1331,7 @@ pub(crate) fn run_cut() {
     {
         let mut state = lock();
         debug_assert_eq!(state.stage, Stage::Cutting);
-        state.stage = if ended { Stage::Ended } else { Stage::Running };
+        state.stage = if ended { Stage::Ended } else { state.cut_from };
         state.cut = ended;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1426,12 +1460,14 @@ fn recover_if_main_stuck() {
     if crate::driver::active() || PROGRAM.main_wait.load(Ordering::SeqCst).is_multiple_of(2) {
         return;
     }
-    // While a Close is under way it decides nothing: its end raises an edge.
+    // While a Close or a cut is under way it decides nothing: its end raises
+    // an edge.
     let waiting = || {
         let state = lock();
         match state.main {
             MainTask::Live(main)
-                if state.stage == Stage::Running && state.admission != Admission::Notifying =>
+                if matches!(state.stage, Stage::Running | Stage::Ended)
+                    && state.admission != Admission::Notifying =>
             {
                 main.wait()
             }
@@ -1439,8 +1475,12 @@ fn recover_if_main_stuck() {
         }
     };
     let stuck = || stuck_while(waiting);
-    if stuck() {
-        let _ = recover_stall(stuck);
+    while stuck() {
+        if recover_stall(stuck) == Recovery::Stuck {
+            // `main` still waits after its cancellation and no rung is left
+            // to move it, so it can never return.
+            exit_stalled();
+        }
     }
 }
 
@@ -1536,11 +1576,13 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
     if !stdin_released() {
         write_stall_report();
     }
+    // Taken before `main` runs its cleanup: what that starts has not stalled.
+    let stalled = stalled_turns();
     end_running_stage();
     if main {
         cancel_main();
     }
-    if cancel_stalled_turns() | main || cut_waiting_hooks() || leave_waiting_cleanups() {
+    if cancel_turns(stalled) | main || cut_waiting_hooks() || leave_waiting_cleanups() {
         return Recovery::Changed;
     }
     Recovery::Stuck
@@ -1563,7 +1605,7 @@ fn main_waits_while_running() -> bool {
     state.stage == Stage::Running && matches!(state.main, MainTask::Live(main) if main.is_waiting())
 }
 
-/// A stall ends what was running: a later deadline has nothing to cut.
+/// A stall ends what was running.
 fn end_running_stage() {
     {
         let mut state = lock();
@@ -1603,20 +1645,31 @@ fn write_stall_report() {
 /// keeping its actor: the turn unwinds, the messages queued behind it are
 /// discarded and the actor serves later ones and stops in order with its
 /// hooks. Returns whether one was newly cancelled. The caller holds [`STALL`].
-fn cancel_stalled_turns() -> bool {
+fn cancel_turns(turns: Vec<crate::lifetime::live_actors::ActorIncarnation>) -> bool {
     let mut cancelled = false;
-    for live in crate::lifetime::live_actors::snapshot_live_incarnations() {
+    for live in turns {
         let Some(pin) = crate::lifetime::live_actors::pin_incarnation(live) else {
             continue;
         };
-        if pin.actor().is_background() || !suspended_turn_holds_work(pin.actor()) {
-            continue;
-        }
         // SAFETY: the identity pin retains this exact allocation for the
         // request.
         cancelled |= unsafe { crate::actor::request_turn_cancel(pin.as_ptr()) };
     }
     cancelled
+}
+
+/// The actors whose turn waits on what cannot arrive.
+fn stalled_turns() -> Vec<crate::lifetime::live_actors::ActorIncarnation> {
+    let mut stalled = crate::lifetime::live_actors::snapshot_live_incarnations();
+    stalled.retain(|live| {
+        crate::lifetime::live_actors::pin_incarnation(*live).is_some_and(|pin| {
+            let actor = pin.actor();
+            !actor.is_background()
+                && crate::actor::handler_turn_is_parked(actor)
+                && suspended_turn_holds_work(actor)
+        })
+    });
+    stalled
 }
 
 /// Rung 2: every graceful end still under way waits on what cannot arrive, a

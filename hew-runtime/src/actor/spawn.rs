@@ -435,15 +435,8 @@ pub unsafe extern "C" fn hew_actor_spawn(
         return ptr::null_mut();
     }
 
-    // SAFETY: hew_mailbox_new returns a valid pointer or null on OOM.
+    // SAFETY: this function hands the mailbox to the new actor.
     let mailbox = unsafe { mailbox::hew_mailbox_new() };
-    if mailbox.is_null() {
-        if !actor_state.is_null() {
-            // SAFETY: `actor_state` was allocated above by `deep_copy_state`.
-            unsafe { crate::mem::buf_free(actor_state) };
-        }
-        return ptr::null_mut();
-    }
     // SAFETY: mailbox pointer is valid.
     unsafe {
         mailbox::hew_mailbox_set_coalesce_config(mailbox, None, HewOverflowPolicy::DropOld);
@@ -497,19 +490,12 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
     let mailbox = if opts.mailbox_capacity > 0 {
         let capacity = usize::try_from(opts.mailbox_capacity).unwrap_or(usize::MAX);
         let policy = parse_overflow_policy(opts.overflow);
-        // SAFETY: Returns a valid pointer or null on OOM.
+        // SAFETY: this function hands the mailbox to the new actor.
         unsafe { mailbox::hew_mailbox_new_with_policy(capacity, policy) }
     } else {
-        // SAFETY: Returns a valid pointer or null on OOM.
+        // SAFETY: this function hands the mailbox to the new actor.
         unsafe { mailbox::hew_mailbox_new() }
     };
-    if mailbox.is_null() {
-        if !actor_state.is_null() {
-            // SAFETY: `actor_state` was allocated above by `deep_copy_state`.
-            unsafe { crate::mem::buf_free(actor_state) };
-        }
-        return ptr::null_mut();
-    }
     let coalesce_fallback = parse_overflow_policy(opts.coalesce_fallback);
     // SAFETY: mailbox pointer is valid.
     unsafe {
@@ -605,19 +591,12 @@ pub unsafe extern "C" fn hew_actor_spawn_opts_adopt(
     let mailbox = if opts.mailbox_capacity > 0 {
         let capacity = usize::try_from(opts.mailbox_capacity).unwrap_or(usize::MAX);
         let policy = parse_overflow_policy(opts.overflow);
-        // SAFETY: Returns a valid pointer or null on OOM.
+        // SAFETY: this function hands the mailbox to the new actor.
         unsafe { mailbox::hew_mailbox_new_with_policy(capacity, policy) }
     } else {
-        // SAFETY: Returns a valid pointer or null on OOM.
+        // SAFETY: this function hands the mailbox to the new actor.
         unsafe { mailbox::hew_mailbox_new() }
     };
-    if mailbox.is_null() {
-        if !cloned_state.is_null() {
-            // SAFETY: matches this function's documented null-return ownership contract.
-            unsafe { crate::mem::buf_free(cloned_state) };
-        }
-        return ptr::null_mut();
-    }
     let coalesce_fallback = parse_overflow_policy(opts.coalesce_fallback);
     // SAFETY: mailbox pointer is valid.
     unsafe {
@@ -744,7 +723,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         }
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
     }
-    // SAFETY: constructors return an owned native mailbox or null on OOM.
+    // SAFETY: this function hands the mailbox to the new actor.
     let mailbox = unsafe {
         if capacity > 0 {
             mailbox::hew_mailbox_new_with_policy(
@@ -755,21 +734,6 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             mailbox::hew_mailbox_new()
         }
     };
-    if mailbox.is_null() {
-        // SAFETY: mailbox allocation failed; release caller-owned state and fail closed.
-        unsafe {
-            release_rejected_native_state(
-                state,
-                size,
-                state_drop,
-                state_release,
-                rejected_state_release,
-                fault,
-                crate::internal::types::HewError::ErrOom as i32,
-            );
-        }
-        return crate::lifetime::local_handles::HewLocalPidId::INVALID;
-    }
     // SAFETY: this actor has not been published yet.
     unsafe { (*mailbox).set_waiters(u32::try_from(waiters).expect("validated waiter bound")) };
     // Configure coalescing before the actor is published: no sender can reach
@@ -926,7 +890,7 @@ pub unsafe extern "C" fn hew_actor_publish_native(
     let mut registration = native.construction.lock();
     // SAFETY: construction retains its context and the actor retains its mailbox.
     let cancelled = unsafe {
-        crate::coro_state::hew_coro_state_is_cancelled(construction) != 0
+        crate::coro_state::cancel_requested(construction)
             || mailbox::mailbox_is_closed(actor.mailbox.cast())
     };
     if cancelled {
@@ -1598,15 +1562,8 @@ pub unsafe extern "C" fn hew_actor_spawn_bounded(
         return ptr::null_mut();
     }
 
-    // SAFETY: Returns a valid pointer or null on OOM.
+    // SAFETY: this function hands the mailbox to the new actor.
     let mailbox = unsafe { mailbox::hew_mailbox_new_bounded(capacity) };
-    if mailbox.is_null() {
-        if !actor_state.is_null() {
-            // SAFETY: `actor_state` was allocated above by `deep_copy_state`.
-            unsafe { crate::mem::buf_free(actor_state) };
-        }
-        return ptr::null_mut();
-    }
     // SAFETY: mailbox pointer is valid.
     unsafe {
         mailbox::hew_mailbox_set_coalesce_config(mailbox, None, HewOverflowPolicy::DropOld);

@@ -434,7 +434,14 @@ impl Drop for MpscPostSwapPreLinkHookGuard {
 }
 
 #[cfg(test)]
-fn run_mpsc_post_swap_pre_link_hook(queue: &MpscQueue, node: *mut HewMsgNode) {
+fn run_mpsc_post_swap_pre_link_hook<const GAP: usize>(
+    queue: &MpscQueue<GAP>,
+    node: *mut HewMsgNode,
+) {
+    // The consumer links the stub back in, which is not a message.
+    if node == queue.stub_ptr() {
+        return;
+    }
     // SAFETY: enqueue owns `node` exclusively until it publishes the
     // predecessor link, and the hook only reads the initialized channel field.
     let reply_channel = unsafe { (*node).reply_channel };
@@ -447,12 +454,9 @@ fn run_mpsc_post_swap_pre_link_hook(queue: &MpscQueue, node: *mut HewMsgNode) {
         entered.wait();
         release.wait();
     }
-    // A consumer re-pushing the queue's stub is not the producer under test.
-    let producer_node = node != queue.stub_ptr();
     let sys_rendezvous = MPSC_SYS_POST_SWAP_PRE_LINK_HOOK.access(|hook| {
         hook.as_ref().and_then(|(target, entered, release)| {
-            (producer_node && *target == ptr::from_ref(queue).addr())
-                .then(|| (entered.clone(), release.clone()))
+            (*target == ptr::from_ref(queue).addr()).then(|| (entered.clone(), release.clone()))
         })
     });
     if let Some((entered, release)) = sys_rendezvous {
@@ -569,7 +573,7 @@ pub struct HewMsgNode {
     pub data_size: usize,
     /// Optional reply channel for the ask pattern (unused by mailbox).
     pub reply_channel: *mut c_void,
-    /// Owned payload envelope; null only on queue stubs and detached nodes.
+    /// Owned payload envelope; null only on detached nodes.
     pub envelope: *mut HewMsgEnvelope,
     /// Trace context captured when the message was enqueued.
     pub trace_context: HewTraceContext,
@@ -1206,67 +1210,26 @@ unsafe fn refuse_raw_node(node: *mut HewMsgNode) {
 
 // ── Lock-free MPSC queue ────────────────────────────────────────────────
 
-/// `msg_type` stamped on the MPSC stable stub.
-///
-/// This value is ARBITRARY and carries no invariant. The whole `i32` space is
-/// live and user-reachable, so no number here could be a sentinel: the public
-/// mailbox contract leaves `msg_type` an unrestricted `i32` that
-/// [`hew_mailbox_send`] forwards verbatim, [`msg_node_alloc`] copies the
-/// caller's value unchanged, and protocol tags are the low 32 bits of a
-/// `SipHash` reinterpreted bit-for-bit as `i32` — a hash ending in
-/// `0x8000_0000` yields exactly `i32::MIN`. A C-ABI caller can enqueue a real
-/// message stamped with this constant today, and that is fine.
-///
-/// The stub is told apart from a real message by POINTER IDENTITY
-/// ([`MpscQueue::stub_ptr`]) alone. No code anywhere reads a stub's
-/// `msg_type`, and correctness must never come to depend on it.
-const MPSC_STUB_MSG_TYPE: i32 = i32::MIN;
-
-/// Allocate the stable stub node for an intrusive MPSC queue.
-///
-/// The stub is a permanently-live placeholder that exists only to simplify the
-/// empty/non-empty transitions of the Vyukov algorithm. It is never returned to
-/// a consumer, so it carries no payload: null data and [`MPSC_STUB_MSG_TYPE`].
-fn alloc_stub_node() -> *mut HewMsgNode {
-    // SAFETY: malloc(sizeof HewMsgNode) — POD-like struct, no drop glue.
-    let node = mailbox_malloc(std::mem::size_of::<HewMsgNode>()).cast::<HewMsgNode>();
-    if node.is_null() {
-        return ptr::null_mut();
-    }
-    // SAFETY: `node` is non-null, properly aligned, and we own it exclusively.
-    unsafe {
-        ptr::write(&raw mut (*node).next, AtomicPtr::new(ptr::null_mut()));
-        (*node).msg_type = MPSC_STUB_MSG_TYPE;
-        (*node).data = ptr::null_mut();
-        (*node).data_size = 0;
-        (*node).reply_channel = ptr::null_mut();
-        (*node).obligated = false;
-        // The stub never carries an envelope.
-        (*node).envelope = ptr::null_mut();
-        (*node).trace_context = HewTraceContext::default();
-        // Explicit zero-init for the mailbox-envelope ABI fields.
-        // See msg_node_alloc for the rationale; same invariant applies here.
-        (*node).payload_class = 0;
-        (*node).caller = crate::actor_caller::HewCallerStamp::default();
-        (*node).cancel_token_handle = 0;
-    }
-    node
-}
-
 /// Lock-free MPSC queue using a stable-stub Vyukov-style algorithm.
 ///
 /// Multiple producers enqueue via an atomic swap on `head`. A single
-/// consumer dequeues from `tail`. A heap-allocated stub node remains live for
-/// the queue's full lifetime so producers never race a freed former stub.
-struct MpscQueue {
-    /// Producer-contended swap target isolated on its own cache line so
-    /// producer pushes do not false-share with the consumer's `tail`/`stub`.
-    head: crate::util::CachePadded<AtomicPtr<HewMsgNode>>,
+/// consumer dequeues from `tail`. The stub is part of the queue, so it stays
+/// live for as long as any producer or consumer can reach the queue.
+///
+/// `GAP` bytes separate the end producers write from the end the consumer
+/// writes. The type has no cache line alignment of its own, which would round
+/// up the size of every mailbox.
+#[repr(C)]
+struct MpscQueue<const GAP: usize> {
+    head: AtomicPtr<HewMsgNode>,
+    /// The link of a node that is never a message. A producer writes it right
+    /// after `head`, so the two share a cache line.
+    stub: AtomicPtr<HewMsgNode>,
+    _gap: [u8; GAP],
     tail: UnsafeCell<*mut HewMsgNode>,
-    stub: *mut HewMsgNode,
 }
 
-impl std::fmt::Debug for MpscQueue {
+impl<const GAP: usize> std::fmt::Debug for MpscQueue<GAP> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // SAFETY: Debug output only snapshots the consumer tail pointer; the
         // queue itself remains responsible for single-consumer access.
@@ -1274,17 +1237,17 @@ impl std::fmt::Debug for MpscQueue {
         f.debug_struct("MpscQueue")
             .field("head", &self.head.load(Ordering::Relaxed))
             .field("tail", &tail)
-            .field("stub", &self.stub)
-            .finish()
+            .field("stub", &self.stub_ptr())
+            .finish_non_exhaustive()
     }
 }
 
 // SAFETY: Producers only touch the atomic `head` plus their own node's `next`.
 // The single consumer owns `tail` through the queue's API contract.
-unsafe impl Sync for MpscQueue {}
+unsafe impl<const GAP: usize> Sync for MpscQueue<GAP> {}
 // SAFETY: The queue may move between threads; ownership invariants are the same
 // as for `Sync`.
-unsafe impl Send for MpscQueue {}
+unsafe impl<const GAP: usize> Send for MpscQueue<GAP> {}
 
 #[derive(Debug, PartialEq, Eq)]
 enum TryDequeueResult {
@@ -1293,22 +1256,35 @@ enum TryDequeueResult {
     Inconsistent,
 }
 
-impl MpscQueue {
-    fn new() -> Option<Self> {
-        let stub = alloc_stub_node();
-        if stub.is_null() {
-            return None;
+impl<const GAP: usize> MpscQueue<GAP> {
+    /// A queue that has no address yet. [`Self::bind`] must run at its final
+    /// address before any other use.
+    fn unbound() -> Self {
+        Self {
+            head: AtomicPtr::new(ptr::null_mut()),
+            stub: AtomicPtr::new(ptr::null_mut()),
+            _gap: [0; GAP],
+            tail: UnsafeCell::new(ptr::null_mut()),
         }
-        Some(Self {
-            head: crate::util::CachePadded(AtomicPtr::new(stub)),
-            tail: UnsafeCell::new(stub),
-            stub,
-        })
     }
 
+    /// Make the queue empty: both ends name its own stub.
+    ///
+    /// # Safety
+    ///
+    /// No other thread may use the queue yet, and it must not move afterwards.
+    unsafe fn bind(&self) {
+        let stub = self.stub_ptr();
+        self.head.store(stub, Ordering::Relaxed);
+        // SAFETY: the caller has exclusive access.
+        unsafe { *self.tail.get() = stub };
+    }
+
+    /// The stub as a node pointer. Only its `next` exists: the queue links
+    /// through it and never hands it to a consumer.
     #[inline]
     fn stub_ptr(&self) -> *mut HewMsgNode {
-        self.stub
+        (&raw const self.stub).cast_mut().cast()
     }
 
     /// Build the [`TryDequeueResult::Node`] handed back to the single consumer.
@@ -1499,12 +1475,12 @@ impl MpscQueue {
         }
     }
 
-    /// Drain and free all remaining nodes (including the stable stub).
+    /// Drain and free all remaining nodes.
     ///
     /// # Safety
     ///
     /// No concurrent access may occur. All nodes must have been allocated
-    /// by `msg_node_alloc` (or `alloc_stub_node`).
+    /// by `msg_node_alloc`.
     unsafe fn drain_and_free(&self) {
         loop {
             // SAFETY: caller guarantees exclusive teardown access, so dequeue
@@ -1519,10 +1495,6 @@ impl MpscQueue {
             // SAFETY: dequeue transferred exclusive ownership of `node`.
             unsafe { hew_msg_node_free(node) };
         }
-        // Free the stable stub last: the one node not inside an envelope.
-        // SAFETY: the stub was allocated by `mailbox_malloc` at queue creation
-        // and is still exclusively owned during teardown.
-        unsafe { crate::mem::buf_free(self.stub_ptr().cast()) };
     }
 }
 
@@ -1754,6 +1726,14 @@ impl Drop for CapacityRegistration {
     }
 }
 
+/// Keeps the consumer's end of the user queue off the cache line that producers
+/// write: 128 bytes on aarch64, where lines are fetched in pairs.
+const USER_QUEUE_GAP: usize = if cfg!(target_arch = "aarch64") {
+    128
+} else {
+    64
+} - 2 * std::mem::size_of::<usize>();
+
 /// Dual-queue actor mailbox.
 ///
 /// Uses a lock-free MPSC queue for the fast path (unbounded, `DropNew`,
@@ -1765,9 +1745,10 @@ pub struct HewMailbox {
     /// submission from main. User messages sent by any producer consume it.
     first_turn: AtomicU8,
     /// Lock-free user message queue (used when `!needs_slow_path`).
-    user_fast: MpscQueue,
-    /// Lock-free system message queue.
-    sys_queue: MpscQueue,
+    user_fast: MpscQueue<USER_QUEUE_GAP>,
+    /// Lock-free system message queue. Its messages are rare, so its two ends
+    /// may share a cache line.
+    sys_queue: MpscQueue<0>,
     /// Mutex-protected user queue for Block/DropOld/Coalesce policies.
     slow_path: InlineMutex<SlowPathQueue>,
     /// Queued user messages plus bounded fast-path slots reserved by in-flight
@@ -2348,7 +2329,7 @@ fn release_capacity(mb: &HewMailbox) {
 /// Returned pointer must be freed with [`hew_mailbox_free`].
 #[must_use]
 pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
-    new_mailbox(-1, HewOverflowPolicy::DropNew)
+    new_mailbox(0, HewOverflowPolicy::DropNew)
 }
 
 /// Create a bounded mailbox with the given capacity.
@@ -2358,7 +2339,10 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
 /// Returned pointer must be freed with [`hew_mailbox_free`].
 #[must_use]
 pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailbox {
-    new_mailbox(i64::from(capacity), HewOverflowPolicy::DropNew)
+    new_mailbox(
+        u32::try_from(capacity).unwrap_or(0),
+        HewOverflowPolicy::DropNew,
+    )
 }
 
 /// Create a bounded mailbox with the given capacity and overflow policy.
@@ -2373,38 +2357,22 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
     capacity: usize,
     policy: OverflowPolicy,
 ) -> *mut HewMailbox {
-    let cap = if capacity == 0 {
-        -1
-    } else {
-        i64::try_from(capacity).unwrap_or(i64::MAX)
-    };
-    new_mailbox(cap, policy)
+    new_mailbox(u32::try_from(capacity).unwrap_or(u32::MAX), policy)
 }
 
-fn new_mailbox(cap: i64, policy: OverflowPolicy) -> *mut HewMailbox {
-    let Ok(initial) = u32::try_from(cap.max(0)) else {
-        return ptr::null_mut();
-    };
-    let Some(user_fast) = MpscQueue::new() else {
-        return ptr::null_mut();
-    };
-    let Some(sys_queue) = MpscQueue::new() else {
-        // SAFETY: user_fast was just successfully created and has no enqueued nodes yet.
-        unsafe { user_fast.drain_and_free() };
-        return ptr::null_mut();
-    };
-
-    Arc::into_raw(Arc::new_cyclic(|weak| HewMailbox {
+/// A `capacity` of zero makes an unbounded mailbox.
+fn new_mailbox(capacity: u32, policy: OverflowPolicy) -> *mut HewMailbox {
+    let mailbox = Arc::new_cyclic(|weak| HewMailbox {
         first_turn: AtomicU8::new(FIRST_TURN_UNSENT),
-        user_fast,
-        sys_queue,
+        user_fast: MpscQueue::unbound(),
+        sys_queue: MpscQueue::unbound(),
         slow_path: InlineMutex::new(SlowPathQueue {
             user_queue: VecDeque::new(),
             reserved: Vec::new(),
         }),
         count: AtomicI64::new(0),
         sys_count: AtomicUsize::new(0),
-        limits: AtomicU64::new((u64::from(initial) << 32) | u64::from(initial)),
+        limits: AtomicU64::new((u64::from(capacity) << 32) | u64::from(capacity)),
         weak: weak.clone(),
         receiver: std::sync::OnceLock::new(),
         readiness: crate::wake::ReadinessRegistrations::default(),
@@ -2427,9 +2395,14 @@ fn new_mailbox(cap: i64, policy: OverflowPolicy) -> *mut HewMailbox {
         high_water_mark: AtomicI64::new(0),
         losses: std::array::from_fn(|_| AtomicU64::new(0)),
         owner_type: AtomicUsize::new(0),
-        use_slow_path: cap > 0 && needs_slow_path(policy),
-    }))
-    .cast_mut()
+        use_slow_path: capacity > 0 && needs_slow_path(policy),
+    });
+    // SAFETY: the mailbox has its final address and nothing else knows it yet.
+    unsafe {
+        mailbox.user_fast.bind();
+        mailbox.sys_queue.bind();
+    }
+    Arc::into_raw(mailbox).cast_mut()
 }
 
 /// Configure coalescing behaviour for a mailbox constructed with
@@ -4524,7 +4497,7 @@ pub(crate) fn sys_lane_signals_retired() -> usize {
     SYS_LANE_SIGNALS_RETIRED.load(Ordering::Acquire)
 }
 
-/// Retire the undispatched system queue, then release the queue's sentinel.
+/// Retire the undispatched system queue.
 ///
 /// The scheduler is the only legitimate consumer of the system queue. Once a
 /// mailbox is being destroyed there is no consumer left, so anything queued is
@@ -4565,10 +4538,6 @@ unsafe fn retire_pending_sys_lane(mailbox: &HewMailbox) -> usize {
     if retired > 0 {
         SYS_LANE_SIGNALS_RETIRED.fetch_add(retired, Ordering::AcqRel);
     }
-    // Release the queue's stable stub sentinel (the drain above left the queue
-    // empty, so this frees the sentinel and nothing else).
-    // SAFETY: exclusive teardown ownership, as above.
-    unsafe { mailbox.sys_queue.drain_and_free() };
     retired
 }
 
@@ -4599,11 +4568,11 @@ pub unsafe extern "C" fn hew_mailbox_free(mb: *mut HewMailbox) {
         }
     }
 
-    // Drain lock-free user queue (stable stub + any remaining nodes).
+    // Drain the lock-free user queue.
     // SAFETY: No concurrent access — mailbox is exclusively owned.
     unsafe { mailbox.user_fast.drain_and_free() };
 
-    // Retire the system queue (stable stub + any remaining nodes): accounted
+    // Retire the system queue: accounted
     // and named, never a silent discard.
     // SAFETY: No concurrent access — mailbox is exclusively owned.
     let _ = unsafe { retire_pending_sys_lane(&mailbox) };
@@ -6730,7 +6699,9 @@ mod tests {
         const TOTAL: usize = PRODUCERS * PER_PRODUCER;
 
         for _round in 0..ROUNDS {
-            let q = Arc::new(MpscQueue::new().expect("queue allocation should succeed"));
+            let q = Arc::new(MpscQueue::<USER_QUEUE_GAP>::unbound());
+            // SAFETY: no other thread has the queue, which the Arc keeps in place.
+            unsafe { q.bind() };
             let start = Arc::new(Barrier::new(PRODUCERS + 1));
             let mut handles = Vec::new();
 
@@ -6793,72 +6764,10 @@ mod tests {
                 "consumer must observe every published node"
             );
 
-            let q = Arc::try_unwrap(q).expect("queue still shared after producers joined");
-            // SAFETY: queue is exclusively owned and should contain only the stub.
+            assert_eq!(Arc::strong_count(&q), 1, "producers joined");
+            // SAFETY: this thread is the only one left that has the queue.
             unsafe { q.drain_and_free() };
         }
-    }
-
-    /// The MPSC stable stub is disambiguated from a real message by POINTER
-    /// IDENTITY, never by its `msg_type`. `MPSC_STUB_MSG_TYPE` is an arbitrary
-    /// stamp with no reserved status: the whole `i32` space is live and
-    /// user-reachable, so a real message may legitimately carry exactly that
-    /// value. This pins the property that actually holds — a message stamped
-    /// identically to the stub still round-trips as an ordinary node and is
-    /// never mistaken for the stub, and the stub is never handed out.
-    #[test]
-    fn stub_stamp_value_is_not_reserved_against_real_messages() {
-        let q = MpscQueue::new().expect("queue allocation should succeed");
-        let stub = q.stub_ptr();
-        // SAFETY: the stub stays live for the queue's lifetime and this thread
-        // exclusively owns `q`.
-        let stamp = unsafe { (*stub).msg_type };
-
-        for _round in 0..3 {
-            // A real message carrying the stub's own stamp: legal on the public
-            // ABI, and the queue must treat it as any other message.
-            // SAFETY: null payload + zero size is a valid message.
-            let node = unsafe {
-                msg_node_alloc(
-                    stamp,
-                    ptr::null(),
-                    0,
-                    ptr::null_mut(),
-                    crate::actor_caller::local_sender(),
-                    None,
-                )
-            };
-            assert!(!node.is_null(), "message allocation must succeed");
-            assert_ne!(node, stub, "a real node is never the stub allocation");
-            // SAFETY: freshly allocated and exclusively owned until publish.
-            unsafe { q.enqueue(node) };
-
-            // SAFETY: this thread is the sole consumer.
-            let received = unsafe { q.try_dequeue() };
-            assert_eq!(
-                received,
-                TryDequeueResult::Node(node),
-                "a message stamped like the stub must still be delivered"
-            );
-            assert_ne!(
-                received,
-                TryDequeueResult::Node(stub),
-                "disambiguation is by pointer identity, so the stub is not returned"
-            );
-            // SAFETY: the queue handed ownership of `node` to the consumer.
-            unsafe { hew_msg_node_free(node) };
-
-            // SAFETY: this thread is the sole consumer.
-            let drained = unsafe { q.try_dequeue() };
-            assert_eq!(
-                drained,
-                TryDequeueResult::Empty,
-                "queue must read empty once the message is consumed"
-            );
-        }
-
-        // SAFETY: the queue is exclusively owned and holds only the stub.
-        unsafe { q.drain_and_free() };
     }
 
     /// Release-visible counterpart of the `debug_assert!` in
@@ -6872,7 +6781,9 @@ mod tests {
         // bursts exercise the linked-successor path. Repeated rounds start the
         // second and third burst from a tail that IS the re-injected stub.
         for burst in [1usize, 2, 5] {
-            let q = MpscQueue::new().expect("queue allocation should succeed");
+            let q = MpscQueue::<0>::unbound();
+            // SAFETY: this thread owns the queue, which stays in place.
+            unsafe { q.bind() };
             let stub = q.stub_ptr();
             for _round in 0..3 {
                 for seq in 0..burst {

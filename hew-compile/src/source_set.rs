@@ -1,6 +1,6 @@
 //! In-memory source overlays and admitted file-content snapshots for frontend runs.
 
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +33,33 @@ pub struct SourceSet {
     pub(crate) dependency_roots: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     /// Successful reads retained only within one explicit frontend admission.
     admitted: Option<Arc<std::sync::Mutex<BTreeMap<PathBuf, SourceContent>>>>,
+    shared: Option<SharedSources>,
+    /// Where the links of each path lead, asked once in a run.
+    canonical: Option<Arc<std::sync::Mutex<CanonicalPaths>>>,
+}
+
+type CanonicalPaths = HashMap<PathBuf, Option<PathBuf>>;
+
+/// Files that several runs of one command read, each parsed once. A file whose
+/// text changed is another file.
+#[derive(Debug, Clone, Default)]
+pub struct SharedSources(Arc<std::sync::Mutex<HashMap<PathBuf, Arc<crate::checked_std::StdFile>>>>);
+
+impl SharedSources {
+    fn file(&self, path: &Path, source: &str) -> Arc<crate::checked_std::StdFile> {
+        let mut files = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(file) = files.get(path) {
+            if file.source.as_ref() == source {
+                return Arc::clone(file);
+            }
+        }
+        let file = Arc::new(crate::checked_std::StdFile::new(source.into()));
+        files.insert(path.to_path_buf(), Arc::clone(&file));
+        file
+    }
 }
 
 impl Default for SourceSet {
@@ -49,6 +76,8 @@ impl Default for SourceSet {
             observed: Arc::default(),
             dependency_roots: Arc::default(),
             admitted: None,
+            shared: None,
+            canonical: None,
         }
     }
 }
@@ -83,6 +112,22 @@ impl SourceContent {
 }
 
 impl SourceSet {
+    /// Read and parse files on disk through `sources`, which other runs use too.
+    pub fn share(&mut self, sources: &SharedSources) {
+        self.shared = Some(sources.clone());
+    }
+
+    /// The shared file at `path` that has this text, unless a document stands
+    /// in for it.
+    pub(crate) fn shared_file(
+        &self,
+        path: &Path,
+        source: &str,
+    ) -> Option<Arc<crate::checked_std::StdFile>> {
+        let shared = self.shared.as_ref()?;
+        (self.filesystem && self.content(path).is_none()).then(|| shared.file(path, source))
+    }
+
     /// Whether missing documents are read from the host filesystem.
     #[must_use]
     pub fn uses_filesystem(&self) -> bool {
@@ -109,9 +154,24 @@ impl SourceSet {
             });
     }
 
+    pub(crate) fn canonical(&self, path: &Path) -> Option<PathBuf> {
+        let Some(known) = &self.canonical else {
+            return path.canonicalize().ok();
+        };
+        let mut known = known
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(canonical) = known.get(path) {
+            return canonical.clone();
+        }
+        let canonical = path.canonicalize().ok();
+        known.insert(path.to_path_buf(), canonical.clone());
+        canonical
+    }
+
     /// `path` on the file system with its links resolved.
     pub(crate) fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        let resolved = path.canonicalize().ok();
+        let resolved = self.canonical(path);
         self.observe(path, Answer::Resolved(resolved.clone()));
         resolved
     }
@@ -167,6 +227,8 @@ impl SourceSet {
             observed: Arc::default(),
             dependency_roots: Arc::default(),
             admitted: Some(Arc::default()),
+            shared: self.shared.clone(),
+            canonical: Some(Arc::default()),
         }
     }
 
@@ -181,7 +243,9 @@ impl SourceSet {
 
     /// Resolve the existing prefix of an input, including missing directories.
     pub(crate) fn disk_identity(&self, path: &Path) -> Option<PathBuf> {
-        identity_through(path, |ancestor| self.resolve(ancestor))
+        let identity = identity_through(path, |path| self.canonical(path));
+        self.observe(path, Answer::Identity(identity.clone()));
+        identity
     }
 
     fn read_content(&self, path: &Path, text: bool) -> std::io::Result<SourceContent> {
@@ -203,6 +267,7 @@ impl SourceSet {
             .expect("source input table poisoned")
             .insert(identity.clone(), None);
         let standard = self.std_file(&identity);
+        let mut shared = None;
         let content = if let Some(file) = standard {
             SourceContent::Text(Arc::clone(&file.source))
         } else if let Some(content) = self.content(path) {
@@ -211,7 +276,13 @@ impl SourceSet {
             let bytes = std::fs::read(path)?;
             if text {
                 match String::from_utf8(bytes) {
-                    Ok(source) => SourceContent::Text(source.into()),
+                    Ok(source) => {
+                        shared = self.shared_file(&identity, &source);
+                        SourceContent::Text(shared.as_ref().map_or_else(
+                            || Arc::from(source.as_str()),
+                            |file| Arc::clone(&file.source),
+                        ))
+                    }
                     Err(error) => SourceContent::Bytes(error.into_bytes().into()),
                 }
             } else {
@@ -224,8 +295,9 @@ impl SourceSet {
             ));
         };
         let digest = || source_fingerprint(content.bytes());
-        let fingerprint =
-            standard.map_or_else(digest, |file| file.fingerprint.get_or_init(digest).clone());
+        let fingerprint = standard
+            .or(shared.as_deref())
+            .map_or_else(digest, |file| file.fingerprint.get_or_init(digest).clone());
         self.reads
             .lock()
             .expect("source input table poisoned")
@@ -309,6 +381,7 @@ impl SourceSet {
     /// Mutating an admitted clone begins a new provider, preserving the old run.
     fn leave_admission(&mut self) {
         self.standard = None;
+        self.canonical = None;
         if self.admitted.take().is_some() {
             self.reads = Arc::default();
             self.observed = Arc::default();
@@ -580,7 +653,9 @@ impl SourceSet {
             };
             return lookup(&path).or_else(|| lookup(path.strip_prefix("/").ok()?));
         }
-        if let Some(source) = buffer_identity(path).and_then(|path| self.sources.get(&path)) {
+        if let Some(source) = identity_through(path, |path| self.canonical(path))
+            .and_then(|path| self.sources.get(&path))
+        {
             return Some(source);
         }
         std::env::current_dir()
@@ -612,13 +687,13 @@ pub fn source_fingerprint(content: &[u8]) -> String {
 }
 
 /// Resolve the existing prefix of an input, including missing directories.
-fn buffer_identity(path: &Path) -> Option<PathBuf> {
-    identity_through(path, |ancestor| ancestor.canonicalize().ok())
+pub(crate) fn buffer_identity(path: &Path) -> Option<PathBuf> {
+    identity_through(path, |path| path.canonicalize().ok())
 }
 
-fn identity_through(path: &Path, resolve: impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
+fn identity_through(path: &Path, canonical: impl Fn(&Path) -> Option<PathBuf>) -> Option<PathBuf> {
     for ancestor in path.ancestors() {
-        if let Some(canonical) = resolve(ancestor) {
+        if let Some(canonical) = canonical(ancestor) {
             return Some(compile_time::normalize(
                 &canonical.join(path.strip_prefix(ancestor).ok()?),
             ));

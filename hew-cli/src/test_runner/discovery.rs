@@ -174,6 +174,7 @@ pub fn discover_tests_in_file(path: &str) -> Result<DiscoveredTestFile, Discover
 #[derive(Default)]
 pub(super) struct Discovery {
     peers: HashMap<PathBuf, Vec<TestCase>>,
+    pub(super) sources: hew_compile::SharedSources,
 }
 
 impl Discovery {
@@ -208,6 +209,7 @@ impl Discovery {
             });
         }
         options.no_typecheck = true;
+        options.documents.share(&self.sources);
         let state = hew_compile::run_document_frontend(path, &options);
         let (mut program, parse_errors) = match state.stopped {
             None => (state.program, Vec::new()),

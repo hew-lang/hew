@@ -537,7 +537,8 @@ pub fn virtual_std_anchor_for(file: &std::path::Path, roots: &[PathBuf]) -> Opti
     })
 }
 
-fn std_anchor(
+/// [`std_anchor_for`] with the caller's way to resolve a folder's links.
+pub fn std_anchor(
     file: &std::path::Path,
     roots: &[PathBuf],
     resolve: impl Fn(PathBuf) -> PathBuf,

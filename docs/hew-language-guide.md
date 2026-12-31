@@ -82,14 +82,16 @@ at a workspace root, for all members. Use `hew clean path/to/package --dry-run`
 to preview which files Hew would remove. `hew doctor` checks
 that the machine has what building and debugging need.
 
-Hew keeps the programs that `hew run` and `hew build` finish, so running or
-building an unchanged program again starts at once and prints the same
-warnings. A change to a source, a package, an option, the environment, the
-compiler, the runtime or the linker builds it again. Hew also keeps the machine
-code of a large program in parts, and after an edit makes only the parts that
-changed again. Hew always builds
-WebAssembly modules, programs with `[native]` code, and programs built with
-`-g`, `--link-lib` or `--emit-llvm`.
+Hew keeps the programs that `hew run`, `hew build` and `hew test` make, so
+running, building or testing an unchanged program again starts at once and
+prints the same warnings. A change to a source, a package, an option, the
+environment, the compiler, the runtime or the linker builds it again. After an
+edit, `hew test` compiles only the test files that use what changed, and still
+runs every test. Hew also keeps the machine code of a large program in parts,
+and after an edit makes only the parts that changed again. Hew always builds
+WebAssembly modules, programs with `[native]` code, programs built with `-g`,
+`--link-lib` or `--emit-llvm`, and tests run with `--coverage`, `--doc` or
+`--engine vm`.
 
 Both are in `~/.cache/hew` (`$XDG_CACHE_HOME/hew` if that is set),
 `~/Library/Caches/hew` on macOS, or `%LOCALAPPDATA%\hew` on Windows, and Hew

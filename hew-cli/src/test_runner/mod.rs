@@ -424,6 +424,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
         runner::TestRunOptions {
             include_ignored,
             compile_paths: compile_paths.as_ref(),
+            sources: Some(&discovery.sources),
             engine: args.engine,
             vm_runner: vm_runner.as_deref(),
             step_budget: args.step_budget,

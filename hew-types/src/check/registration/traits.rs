@@ -585,6 +585,18 @@ impl Checker {
             report_missing: enforce,
         });
         let implemented_trait = self.impl_trait_ref_in_scope(id);
+        if enforce && id.trait_bound.is_none() {
+            for alias in &id.type_aliases {
+                self.report_error(
+                    TypeErrorKind::UndefinedType,
+                    &alias.span,
+                    format!(
+                        "`{}` is an associated type, and this impl implements no trait. Declare the type outside the impl",
+                        alias.name
+                    ),
+                );
+            }
+        }
         // Populate AssociatedTypeSchemas on every enter (not gated on
         // `enforce`) so projection collapse can find bindings during
         // call-site monomorphization even when this scope was entered by
@@ -667,6 +679,19 @@ impl Checker {
             return;
         };
         let trait_display = self.defs.display(trait_id).to_string();
+        for alias in &id.type_aliases {
+            let written = alias.name.name.as_str();
+            if associated_types.iter().any(|assoc| assoc.name == written) {
+                continue;
+            }
+            let declared = associated_types.iter().map(|assoc| assoc.name.as_str());
+            self.report_error_with_suggestions(
+                TypeErrorKind::UndefinedType,
+                &alias.span,
+                format!("trait `{trait_display}` has no associated type `{written}`"),
+                crate::error::find_similar(written, declared),
+            );
+        }
         let missing: Vec<_> = associated_types
             .iter()
             .filter(|assoc| {

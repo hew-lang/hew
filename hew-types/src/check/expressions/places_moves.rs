@@ -920,16 +920,19 @@ impl Checker {
         binding: crate::env::TypeBindingId,
         span: &Span,
     ) {
-        let Some(field) = self.crash_hook_consumed_fields.get(&binding) else {
-            return;
-        };
+        if let Some(field) = self.crash_hook_consumed_fields.get(&binding).cloned() {
+            self.report_crash_hook_read(&field, span);
+        }
+    }
+
+    fn report_crash_hook_read(&mut self, field: &str, span: &Span) {
         let (consumer, consumed_at) = self.actor_consumed_state[field].clone();
         let mut error = TypeError::new(
             TypeErrorKind::UseAfterConsume,
             span.clone(),
             format!(
-                "`#[on(crash)]` hook reads actor state `{field}`, which `{consumer}` consumes; \
-                 a crash before `{consumer}` stores its replacement leaves `{field}` empty"
+                "`#[on(crash)]` hook reads actor state `{field}`, which `{consumer}` consumes, \
+                 and a crash before `{consumer}` stores its replacement leaves `{field}` empty"
             ),
         )
         .with_note(consumed_at, format!("`{consumer}` consumes `{field}` here"))

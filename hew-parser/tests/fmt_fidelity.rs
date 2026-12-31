@@ -1239,3 +1239,40 @@ fn a_comment_inside_a_parenthesized_block_value_stays_inside() {
 fn a_comment_after_a_leading_dot_stays_after_it() {
     assert_faithful("const i: c = ||./**/y;\n");
 }
+
+#[test]
+fn a_record_base_between_fields_keeps_every_comment_in_place() {
+    for source in [
+        "fn f() { let p = P { a: 1, // one\n ..v, b: 2 }; }\n",
+        "fn f() { let p = P { a: 1, ..v, // rest\n b: 2 }; }\n",
+        "fn f() { let p = P { a: 1, ..v, // rest\n }; }\n",
+        "fn f() { let p = P { a: 1, ..v, b: 2 // two\n }; }\n",
+        "fn f() { let p = P { a: 1, /*1*/ b /*2*/, ..v /*3*/, c: 3, /*4*/ d /*5*/, }; }\n",
+        "fn f() { g(P { a: 1, ..(v), b: h(1, 2) /*c*/ }, x // d\n ); }\n",
+        "const i: c = n { d, ..v, e//\n//\n, d, c }; //\n",
+        "const i: c = n { d, ..v//\n//#\n, d, //\n//#\n c };\n",
+        "machine M { events { go; } state A { n: i64; m: i64; } state B { n: i64; m: i64; } on go: A => B { n: 1, ..state, /*c*/ m: 2 } }\n",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn a_field_spelled_like_an_exponent_stays_apart_from_an_integer() {
+    for source in [
+        "const a: i64 = 82\t.e7;\n",
+        "const a: i64 = 82 .E1.e2;\n",
+        "const a: i64 = 82 .e7();\n",
+        "const a: i64 = 82 /* c */ .e7;\n",
+        "const a: i64 = 82 .e + 5;\n",
+        "const a: i64 = 0x1 .e7;\n",
+        "const a: i64 = t.0 .e7;\n",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn a_trailing_comma_in_type_arguments_adds_no_list_item() {
+    assert_faithful("const a: i64 = g(b + c<t,>() //x\n - d);\n");
+}

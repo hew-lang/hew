@@ -510,6 +510,7 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::F64
                 | ResolvedTy::String
                 | ResolvedTy::Bytes
+                | ResolvedTy::Unit
                 | ResolvedTy::Named { .. }
                 | ResolvedTy::Tuple(_)
                 | ResolvedTy::Array(_, _)
@@ -538,6 +539,7 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::F64
                 | ResolvedTy::String
                 | ResolvedTy::Bytes
+                | ResolvedTy::Unit
                 | ResolvedTy::Named { .. }
                 | ResolvedTy::Tuple(_)
                 | ResolvedTy::Array(_, _)
@@ -578,7 +580,7 @@ fn vec_index_unsupported_note(rendered: &str, is_range_slice: bool) -> String {
             "Vec<{rendered}> range-slice (xs[a..b]) is unsupported. \
              Supported element types for Vec range-slicing are: \
              bool, char, i8, u8, i16, u16, i32, u32, i64, u64, isize, \
-             usize, f32, f64, string, bytes, tuples, shared trait objects, user-defined types, and \
+             usize, f32, f64, string, bytes, (), tuples, shared trait objects, user-defined types, and \
              type-parameter elements."
         )
     } else {
@@ -586,7 +588,7 @@ fn vec_index_unsupported_note(rendered: &str, is_range_slice: bool) -> String {
             "Vec<{rendered}> scalar index (xs[i]) is unsupported. \
              Supported element types for Vec scalar indexing are: \
              bool, char, i8, u8, i16, u16, i32, u32, i64, u64, isize, \
-             usize, f32, f64, string, bytes, tuples, shared trait objects, type-parameter elements, \
+             usize, f32, f64, string, bytes, (), tuples, shared trait objects, type-parameter elements, \
              and user-defined types (records, enums, \
              Duplex, etc.)."
         )

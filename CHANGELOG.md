@@ -38,6 +38,9 @@
   delay or an earlier stop used to hide it, and a `transient` nested supervisor
   restarts after a `terminate`. See
   [BREAKING.md](BREAKING.md#behaviour-changes).
+- A private actor method that can fail with a state field moved out is refused
+  when its caller could carry on and read the empty field. See
+  [BREAKING.md](BREAKING.md#source-changes).
 
 ### Added
 
@@ -224,6 +227,34 @@
   into Hew is still running, whatever the C function was built with. If its
   code had no unwind tables, as in a Rust library with `panic = "abort"` on
   macOS, another task could run in the middle of the C function.
+- An HTTP server answers 413 as soon as the program reads the body of a request
+  whose `Content-Length` is over the limit, without waiting for the body. It
+  answers 400, not 500, when a client ends its body early or sends a malformed
+  one.
+- An `impl` that names an associated type its trait does not declare, such as
+  `type Output` in `impl Add for Point`, gets an ordinary error. The compiler
+  reported an internal error before.
+- An actor handler that takes a state field and then returns or panics on
+  every path no longer has to put the field back at an end it never reaches.
+  Each `return` is still checked.
+- `Vec<()>` can be indexed and sliced directly, as it already could be in
+  generic code.
+- An `#[on(crash)]` hook that assigns a state field the failed turn left empty
+  no longer closes a value that never existed.
+- An actor can call one of its own generic methods while a state field the
+  method does not use is moved out. The compiler stopped with an internal
+  error.
+- In the browser playground, replacing or clearing a character held in a
+  collection no longer stops the program with an internal error when another
+  copy of that character is in use. A bounds fault now names an index beyond
+  2^53 exactly.
+- `hew fmt` formats a file with a `///` comment inside the attribute of a macro
+  call. It refused the file, because the comment swallowed the rest of the
+  attribute.
+- `hew fmt` keeps a list on several lines when an item has type arguments, as
+  in `make<A, B>(x)`. It joined the list onto one line.
+- `hew fmt` formats a record whose `..base` has a comment beside it or fields
+  after it, and `82 .e7`, a field named like an exponent. It refused these files.
 
 ### Removed
 

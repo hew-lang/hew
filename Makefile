@@ -1069,32 +1069,35 @@ wasm-host-browser-test: wasm-host-cases ## Test: run every wasi acceptance case 
 			--cases $(WASM_HOST_CASES_DIR)/cases.json --browser $$browser; \
 	done
 
-PLAYGROUND_CHECK_TESTS := \
-	v05_wasm_coverage \
-	sandbox_actor_package \
-	sandbox_embedded_std \
-	sandbox_spread_profile \
-	sandbox_project
+# The tests of the browser compiler package need Node and the built VM. The
+# generic nextest runs leave its integration tests out and these targets own
+# them. CI builds the programs once with `browser-tests-archive` and points
+# BROWSER_TESTS_ARCHIVE at the result.
+BROWSER_TESTS_ARCHIVE ?=
+BROWSER_TESTS_FROM = $(if $(BROWSER_TESTS_ARCHIVE),--archive-file "$(BROWSER_TESTS_ARCHIVE)" --extract-to "$(CURDIR)" --extract-overwrite --workspace-remap "$(CURDIR)",-p hew-wasm $(HOST_BUILD_ARGS))
+RUN_BROWSER_TESTS = $(TEST_RUN_ENV) cargo nextest run --profile browser $(BROWSER_TESTS_FROM) --no-fail-fast --no-tests fail
+.PHONY: browser-tests-archive
+browser-tests-archive:
+	$(TEST_RUN_ENV) cargo nextest archive --profile browser -p hew-wasm $(HOST_BUILD_ARGS) --archive-file "$(BROWSER_TESTS_ARCHIVE)"
 
-# Native Hew <-> sandbox VM parity harness. The browser compiler package is
-# excluded from generic nextest runs and owned here with Node provisioned.
-# The local browser package supplies the same codec bridge used by the VM.
+# Tests that need no native Hew.
+PLAYGROUND_TESTS := kind(lib) | binary(v05_wasm_coverage) | binary(sandbox_actor_package) \
+	| binary(sandbox_embedded_std) | binary(sandbox_spread_profile) | binary(sandbox_project)
+
+# Native Hew <-> sandbox VM parity harness. The local browser package supplies
+# the same codec bridge used by the VM.
 SANDBOX_PARITY_SKIP_PLAYGROUND ?= 0
-SANDBOX_PARITY_ARGS ?= $(if $(filter 1,$(SANDBOX_PARITY_SKIP_PLAYGROUND)),$(addprefix --test ,$(filter-out $(PLAYGROUND_CHECK_TESTS),$(basename $(notdir $(wildcard hew-wasm/tests/*.rs))))),)
-SANDBOX_PARITY_FILTER ?=
-SANDBOX_PARITY_RUNNER ?= cargo test -p hew-wasm $(HOST_BUILD_ARGS)
+SANDBOX_PARITY_TESTS = $(if $(filter 1,$(SANDBOX_PARITY_SKIP_PLAYGROUND)),not ($(PLAYGROUND_TESTS)),all())
+SANDBOX_PARITY_ARGS ?=
 sandbox-parity: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Test: native `hew run` against sandbox VM parity harness
 	npm --prefix hew-sandbox-vm run build
-	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) $(SANDBOX_PARITY_ARGS) $(SANDBOX_PARITY_FILTER)
-ifeq ($(strip $(SANDBOX_PARITY_SKIP_PLAYGROUND)),1)
-	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) --doc
-endif
+	$(RUN_BROWSER_TESTS) --filterset '$(SANDBOX_PARITY_TESTS)' $(SANDBOX_PARITY_ARGS)
 
 # Browser analysis and source-to-VM execution need Node and the built VM, but
 # not LLVM. Native comparisons run with the complete package in sandbox-parity.
 playground-check: playground-manifest-check sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Build: test and build the playground package
 	npm --prefix hew-sandbox-vm run build
-	$(TEST_RUN_ENV) cargo test -p hew-wasm $(HOST_BUILD_ARGS) --lib $(addprefix --test ,$(PLAYGROUND_CHECK_TESTS))
+	$(RUN_BROWSER_TESTS) --filterset '$(PLAYGROUND_TESTS)'
 	node --test hew-wasm/tests/project_wasm.mjs
 
 # Run the curated examples through the actual WASI runner. Fail if the

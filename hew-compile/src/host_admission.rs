@@ -608,10 +608,26 @@ fn callee_env(
         .get(span)
         .into_iter()
         .flatten()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| instance_type(output, ty, &substitutions))
         .collect();
     bind_type_context(output, &CallableNode::Declaration(callee), &args, &mut env);
     env
+}
+
+/// `ty` in one instance of the generic body that names it. An associated type
+/// such as `I.Item`, or the binder the checker keeps for it, settles only once
+/// the instance supplies `I`.
+fn instance_type(
+    output: &TypeCheckOutput,
+    ty: &Ty,
+    substitutions: &HashMap<hew_types::ParamHead, Ty>,
+) -> Ty {
+    let facts = &output.type_fact_context;
+    facts.project_types(
+        &facts
+            .project_types(ty)
+            .substitute_type_params_parallel(substitutions),
+    )
 }
 
 fn bind_type_context(
@@ -812,7 +828,7 @@ fn iteration_calls(
         let trait_args = call
             .trait_args
             .iter()
-            .map(|arg| arg.substitute_type_params_parallel(substitutions))
+            .map(|arg| instance_type(output, arg, substitutions))
             .collect::<Vec<_>>();
         match call.target {
             CallTarget::ImplMethod(method) => {
@@ -848,9 +864,7 @@ fn iteration_calls(
             .zip(args.iter().cloned())
             .collect();
         calls.push((method, args));
-        signature
-            .return_type
-            .substitute_type_params_parallel(&bindings)
+        instance_type(output, &signature.return_type, &bindings)
     } else {
         iterable.clone()
     };
@@ -895,7 +909,11 @@ fn actual_type(output: &TypeCheckOutput, value: &ResolvedValue) -> Option<Ty> {
         ),
         _ => return None,
     };
-    Some(ty.substitute_type_params_parallel(&captures.types.iter().cloned().collect()))
+    Some(instance_type(
+        output,
+        ty,
+        &captures.types.iter().cloned().collect(),
+    ))
 }
 
 fn trait_method_arguments(
@@ -915,14 +933,14 @@ fn trait_method_arguments(
             hew_types::MethodCallRewrite::BinderStaticCall(call) => call.trait_args.as_slice(),
             _ => &[],
         })
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| instance_type(output, ty, &substitutions))
         .collect();
     let method_args = output
         .call_type_args
         .get(site)
         .into_iter()
         .flatten()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| instance_type(output, ty, &substitutions))
         .collect();
     (trait_args, method_args)
 }
@@ -974,7 +992,7 @@ fn selected_dynamic_call(
     let trait_args: Vec<_> = slot
         .trait_args
         .iter()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| instance_type(output, ty, &substitutions))
         .collect();
     let receiver = ResolvedTy::from_ty(&actual_type(output, receiver)?).ok()?;
     selected_trait_call(
@@ -1938,7 +1956,7 @@ fn check_profile(
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
                     }
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = instance_type(output, ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2000,7 +2018,7 @@ fn check_profile(
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
                     }
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = instance_type(output, ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2083,7 +2101,7 @@ fn check_profile(
                     }
                 }
                 for (span, ty, capability) in value_demands {
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = instance_type(output, &ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2554,9 +2572,7 @@ fn check_profile(
                                             .get(&call.span)
                                             .into_iter()
                                             .flatten()
-                                            .map(|ty| {
-                                                ty.substitute_type_params_parallel(&substitutions)
-                                            })
+                                            .map(|ty| instance_type(output, ty, &substitutions))
                                             .collect(),
                                         closure_env(
                                             output,
@@ -2604,7 +2620,7 @@ fn check_profile(
                         .get(&call.span)
                         .into_iter()
                         .flatten()
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| instance_type(output, ty, &substitutions))
                         .collect();
                     let next_args = if confined && output.defs.kind(next) == DeclarationKind::Actor
                     {
@@ -2614,7 +2630,7 @@ fn check_profile(
                             .and_then(Ty::actor_handle_identity)
                             .map_or(next_args, |(_, args)| {
                                 args.iter()
-                                    .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                                    .map(|ty| instance_type(output, ty, &substitutions))
                                     .collect()
                             })
                     } else if confined
@@ -2659,7 +2675,7 @@ fn check_profile(
                     let concrete = receiver_param
                         .and_then(|parameter| substitutions.get(parameter))
                         .or_else(|| output.suspension_effects.receivers.get(&call.span))
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| instance_type(output, ty, &substitutions))
                         .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
                         .filter(|ty| !ty.to_ty().has_type_parameters());
                     let receivers = concrete.map_or_else(
@@ -2938,7 +2954,7 @@ import std.process as child;
 
 #[test]
 fn launch() {
-    let _ = child.start_with_options(
+    let _ = child.start(
         child.command("unused", []),
         child.inherited_options(),
     );
@@ -3323,15 +3339,15 @@ fn main() {
 
     #[test]
     fn imported_iterator_combinators_preserve_callback_origin() {
-        let source = "import std.iter;\nfn main() { var v: Vec<string> = Vec.new(); v.push(\"a\"); let result = iter.collect(iter.map(v.into_iter(), |s: string| s + \"!\")); assert(result.len() == 1); }";
+        let source = "fn main() { var v: Vec<string> = Vec.new(); v.push(\"a\"); let result = v.into_iter().map(|s: string| s + \"!\").collect(); assert(result.len() == 1); }";
         check_source(source, HostAdmission::ProcessEntry).unwrap();
     }
 
     #[test]
     fn imported_numeric_folds_preserve_concrete_iterator_arguments() {
         check_source(
-            "import std.iter; fn main() { let values = [1.0, 2.0].into_iter(); \
-             println(iter.sum(values)); }",
+            "fn main() { let values = [1.0, 2.0].into_iter(); \
+             println(values.sum()); }",
             HostAdmission::ProcessEntry,
         )
         .expect("a numeric fold must select the concrete iterator implementation");
@@ -3339,7 +3355,7 @@ fn main() {
 
     #[test]
     fn collected_iterator_reaches_its_callback_host_operation() {
-        let source = "import std.process;\nimport std.iter;\nfn main() { var v: Vec<i64> = Vec.new(); v.push(1); let result = iter.collect(iter.map(v.into_iter(), |n: i64| { let _ = process.start(process.command(\"true\", Vec.new())); n })); assert(result.len() == 1); }";
+        let source = "import std.process;\nfn main() { var v: Vec<i64> = Vec.new(); v.push(1); let result = v.into_iter().map(|n: i64| { let _ = process.start(process.command(\"true\", Vec.new())); n }).collect(); assert(result.len() == 1); }";
         let failure = check_source(source, HostAdmission::ProcessEntry).unwrap_err();
         assert!(
             failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
@@ -3352,8 +3368,31 @@ fn main() {
     }
 
     #[test]
+    fn adapter_chain_keeps_every_callback_known() {
+        // Each adapter names the one before it as its item source, so only
+        // the whole instance settles the receiver of an inner `next`.
+        let chain = |callback: &str| {
+            format!(
+                "import std.process;\n\
+                 fn main() {{ let found = [1, 2].iter().map(|n: i64| {{ {callback} n }})\
+                 .filter(|n: i64| n > 1).take(1).any(|n: i64| n == 2); assert(found); }}"
+            )
+        };
+        check_source(&chain(""), HostAdmission::ProcessEntry).unwrap();
+        let failure = check_source(
+            &chain("let _ = process.start(process.command(\"true\", Vec.new()));"),
+            HostAdmission::ProcessEntry,
+        )
+        .unwrap_err();
+        assert!(
+            failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
+            "{failure}"
+        );
+    }
+
+    #[test]
     fn for_loop_over_an_adapter_reaches_its_callback_host_operation() {
-        let source = "import std.process;\nimport std.iter;\nfn main() { var v: Vec<i64> = Vec.new(); v.push(1); for n in iter.map(v.into_iter(), |n: i64| { let _ = process.start(process.command(\"true\", Vec.new())); n }) { println(n); } }";
+        let source = "import std.process;\nfn main() { var v: Vec<i64> = Vec.new(); v.push(1); for n in v.into_iter().map(|n: i64| { let _ = process.start(process.command(\"true\", Vec.new())); n }) { println(n); } }";
         let failure = check_source(source, HostAdmission::ProcessEntry).unwrap_err();
         assert!(
             failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
@@ -3363,7 +3402,7 @@ fn main() {
 
     #[test]
     fn uncollected_iterator_does_not_invoke_its_callback() {
-        let source = "import std.process;\nimport std.iter;\nfn main() { var v: Vec<i64> = Vec.new(); v.push(1); let unused = iter.map(v.into_iter(), |n: i64| { let _ = process.start(process.command(\"true\", Vec.new())); n }); println(\"safe\"); }";
+        let source = "import std.process;\nfn main() { var v: Vec<i64> = Vec.new(); v.push(1); let unused = v.into_iter().map(|n: i64| { let _ = process.start(process.command(\"true\", Vec.new())); n }); println(\"safe\"); }";
         check_source(source, HostAdmission::ProcessEntry).unwrap();
     }
 

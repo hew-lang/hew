@@ -51,6 +51,7 @@ export interface RunOptions extends WasiOptions {
 export interface RunResult {
   status: "exited" | "trapped" | "budget" | "cancelled";
   exitCode: number | null;
+  /** Includes "StackOverflow (215)" on exit 1 if the engine exhausted its stack. */
   error?: string;
   /** The working directory's files after the run, when files were given. */
   files: Record<string, Uint8Array> | null;
@@ -77,6 +78,8 @@ export function runInWorker(
 export function createWasi(options?: WasiOptions & { deadline?: number }): {
   imports: WebAssembly.ModuleImports;
   bind(memory: WebAssembly.Memory): void;
+  /** Write a host diagnostic against the same output budget as the guest. */
+  writeStderr(message: string): void;
   readonly replayable: boolean;
   files(): Record<string, Uint8Array> | null;
 };

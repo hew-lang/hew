@@ -175,6 +175,14 @@ const isGuestTrap = (error) =>
     typeof error === "object" &&
     error.name === "InternalError");
 
+// Only translate engine exhaustion. Output sinks can throw the same error.
+const isStackOverflow = (error) =>
+  (error instanceof RangeError &&
+    /^Maximum call stack size exceeded\.?$/i.test(error.message)) ||
+  (error?.name === "InternalError" && error.message === "too much recursion") ||
+  (error instanceof WebAssembly.RuntimeError &&
+    error.message === "call stack exhausted");
+
 // A guest holds its thread until it returns, so runs sharing a thread take turns:
 // a run that overlapped another would spend its time budget waiting for it.
 let lastTurn = Promise.resolve();
@@ -243,9 +251,18 @@ async function execute(options, runtimeModule, programModule) {
   const replayable = wasi.replayable;
   const files = () => wasi.files();
   let inGuest = false;
+  let failure;
   const runGuest = (fn) => {
     inGuest = true;
-    fn();
+    try {
+      fn();
+    } catch (error) {
+      if (error === sinkError || !isStackOverflow(error)) throw error;
+      // The engine already unwound the guest. Never re-enter it.
+      failure = "StackOverflow (215)";
+      wasi.writeStderr(`hew: failure: ${failure}\n`);
+      throw new Exit(1);
+    }
     inGuest = false;
   };
   try {
@@ -266,6 +283,7 @@ async function execute(options, runtimeModule, programModule) {
       return {
         status: "exited",
         exitCode: error.code,
+        ...(failure && { error: failure }),
         files: files(),
         replayable,
       };

@@ -1,5 +1,3 @@
-import std.iter;
-
 pub type Claim {
     item: string;
     run_id: string;
@@ -9,7 +7,7 @@ fn probe() -> i64 {
     let claim = Claim { item: "row-item".to_upper(), run_id: "row-run".to_upper() };
     var runs = Vec.new();
     runs.push("ROW-RUN");
-    let hit = iter.any(runs.into_iter(), |terminal: string| terminal == claim.run_id);
+    let hit = runs.into_iter().any(|terminal: string| terminal == claim.run_id);
     var out = Vec.new();
     out.push(claim.item);
     var score: i64 = 0;
@@ -21,7 +19,7 @@ fn probe() -> i64 {
 
 fn run_loop(frames: i64) -> i64 {
     var total: i64 = 0;
-    for i in 0 .. frames {
+    for i in 0..frames {
         total = total + probe() + i;
     }
     total

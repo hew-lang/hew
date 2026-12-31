@@ -710,7 +710,6 @@ const NATIVE_IO_ROUTES = {
   TcpWrite: refused("NativeIo::TcpWrite", true),
   TcpAccept: refused("NativeIo::TcpAccept", true),
   TcpConnect: refused("NativeIo::TcpConnect", true),
-  TcpConnectTimeout: refused("NativeIo::TcpConnectTimeout", true),
   TlsConnect: refused("NativeIo::TlsConnect", true),
   TlsRead: refused("NativeIo::TlsRead", true),
   TlsWrite: refused("NativeIo::TlsWrite", true),
@@ -732,11 +731,7 @@ const NATIVE_IO_ROUTES = {
   QuicSend: refused("NativeIo::QuicSend", true),
   QuicRecv: refused("NativeIo::QuicRecv", true),
   SmtpConnect: refused("NativeIo::SmtpConnect", true),
-  SmtpConnectTls: refused("NativeIo::SmtpConnectTls", true),
   SmtpSend: refused("NativeIo::SmtpSend", true),
-  SmtpSendHtml: refused("NativeIo::SmtpSendHtml", true),
-  SmtpSendOnce: refused("NativeIo::SmtpSendOnce", true),
-  SmtpSendHtmlOnce: refused("NativeIo::SmtpSendHtmlOnce", true),
   DirectoryOpenReadFile: "DirectoryOpenReadFile",
   DirectoryOpenWriteFile: "DirectoryOpenWriteFile",
   FileOpenRead: "FileOpenRead",
@@ -2327,11 +2322,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_regex_capture_name_one: bridged("regexBridge", (_host, args) =>
     regexCapture(regexHandle(args)?.captureNamed(text(args, 1), text(args, 2))),
   ),
-  hew_regex_captures_flat: bridged("regexBridge", (_host, args) =>
+  hew_regex_captures: bridged("regexBridge", (_host, args) =>
     stringVector(regexHandle(args)?.captures(text(args, 1)) ?? []),
-  ),
-  hew_regex_find_all_submatch_flat: bridged("regexBridge", (_host, args) =>
-    stringVector(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
   ),
   hew_regex_capture_width: bridged("regexBridge", (_host, args) =>
     int(BigInt(regexHandle(args)?.captureWidth() ?? 0)),

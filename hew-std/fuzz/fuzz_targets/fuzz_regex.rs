@@ -3,13 +3,13 @@
 //! Input: `pattern NUL text NUL replacement`; the text is cut to its first
 //! 16 bytes. Properties: compiling any
 //! pattern never panics and stays within the engine's size limits; every
-//! query never panics; and the queries agree: a match yields a full capture
-//! row, and `find_all` is empty exactly when nothing matches.
+//! query never panics; and the queries agree: every match yields a full
+//! capture row, and `find_all` is empty exactly when nothing matches.
 #![no_main]
 
 use hew_cabi::vec::{hew_vec_free, hew_vec_len, HewVec};
 use hew_std::regex::{
-    hew_regex_capture, hew_regex_capture_width, hew_regex_captures_flat, hew_regex_find,
+    hew_regex_capture, hew_regex_capture_width, hew_regex_captures, hew_regex_find,
     hew_regex_find_all, hew_regex_free, hew_regex_is_match, hew_regex_new, hew_regex_replace,
 };
 use libfuzzer_sys::fuzz_target;
@@ -52,13 +52,12 @@ fuzz_target!(|data: &[u8]| {
         }
         let matched = hew_regex_is_match(re, subject.ptr());
         let width = hew_regex_capture_width(re);
-        let row = count(hew_regex_captures_flat(re, subject.ptr()));
-        assert_eq!(
-            row,
-            if matched { width } else { 0 },
-            "capture row disagrees with is_match"
-        );
         let all = count(hew_regex_find_all(re, subject.ptr()));
+        assert_eq!(
+            count(hew_regex_captures(re, subject.ptr())),
+            all * width,
+            "captures disagrees with find_all"
+        );
         assert_eq!(all > 0, matched, "find_all disagrees with is_match");
         drop(take(hew_regex_find(re, subject.ptr())));
         drop(take(hew_regex_capture(re, subject.ptr(), width - 1)));

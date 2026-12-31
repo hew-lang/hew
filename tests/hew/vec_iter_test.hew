@@ -2,15 +2,13 @@
 //! cursor keeps independent positions, so iteration can outlive the source
 //! and later writes leave the snapshot intact.
 
-import std.iter;
-
 #[test]
 fn test_iter_count() {
     var v: Vec<i64> = Vec.new();
     v.push(10);
     v.push(20);
     v.push(30);
-    assert(iter.count(v.iter()) == 3);
+    assert(v.iter().count() == 3);
 }
 
 #[test]
@@ -20,7 +18,7 @@ fn test_iter_fold_sums_elements() {
     v.push(2);
     v.push(3);
     v.push(4);
-    let total = iter.fold(v.iter(), 0, |acc: i64, x: i64| acc + x);
+    let total = v.iter().fold(0, |acc: i64, x: i64| acc + x);
     assert(total == 10);
 }
 
@@ -30,8 +28,8 @@ fn test_iter_map_then_fold() {
     v.push(1);
     v.push(2);
     v.push(3);
-    let doubled = iter.map(v.iter(), |x: i64| x * 2);
-    let total = iter.fold(doubled, 0, |acc: i64, x: i64| acc + x);
+    let doubled = v.iter().map(|x: i64| x * 2);
+    let total = doubled.fold(0, |acc: i64, x: i64| acc + x);
     assert(total == 12);
 }
 
@@ -54,10 +52,10 @@ fn test_iter_leaves_source_live() {
     v.push(7);
     v.push(8);
     // Iterating by reference must not consume the source.
-    assert(iter.count(v.iter()) == 2);
+    assert(v.iter().count() == 2);
     assert(v.len() == 2);
     // A second independent iteration still sees every element.
-    let total = iter.fold(v.iter(), 0, |acc: i64, x: i64| acc + x);
+    let total = v.iter().fold(0, |acc: i64, x: i64| acc + x);
     assert(total == 15);
 }
 
@@ -83,7 +81,7 @@ fn test_iter_adapter_chain_preserves_order_and_source() {
         values.push(value);
     }
     let filtered = values.iter().map(|value: i64| value * 2).filter(|value: i64| value % 3 == 0);
-    let result = iter.collect(filtered);
+    let result = filtered.collect();
     var expected: Vec<i64> = [];
     for value in 0..65 {
         if value % 3 == 0 {

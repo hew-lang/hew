@@ -801,24 +801,55 @@ fn compile_native_binary_with_paths(
 ) -> Result<Vec<Vec<hew_codec::property::Shape>>, DiagChannel> {
     let target = target::TargetSpec::from_requested(options.target.as_deref())
         .map_err(|error| failure::report_channel(&Failure::new(Kind::Usage, error)))?;
-    let (pipeline, inputs, sources) = lower_file_to_physical_for_target(input, &target, options)?;
     let opt_level = options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O2);
-    let native = link_program_native(&inputs, &target, false, opt_level)?;
-    let emit_dir = bin_path.parent().unwrap_or_else(|| Path::new("."));
+    let hew_lib = paths.map(|paths| paths.hew_lib.as_path());
+    let intermediates = intermediate_dir(bin_path)?;
+    let request = program_cache::Build {
+        input,
+        output: bin_path,
+        target: &target,
+        opt_level,
+        options,
+        hew_lib,
+    };
+    let built = reuse_or_build(Some(request), bin_path, &intermediates, || {
+        build_host_program(&request, &intermediates)
+    })?;
+    Ok(built.properties)
+}
+
+fn build_host_program(
+    build: &program_cache::Build<'_>,
+    intermediates: &Intermediates,
+) -> Result<BuiltProgram, DiagChannel> {
+    let program_cache::Build {
+        input,
+        output: bin_path,
+        target,
+        opt_level,
+        options,
+        hew_lib,
+    } = *build;
+    let (pipeline, inputs, sources) = lower_file_to_physical_for_target(input, target, options)?;
+    let native = link_program_native(&inputs, target, false, opt_level)?;
     let module_name = bin_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("module");
+    let store = program_cache::store();
     let artefacts = emit_module(
         &pipeline,
         module_name,
-        emit_dir,
+        intermediates.path(),
         true,
         opt_level,
         false,
         Some(sources.root()),
         ExecutableOptions {
             link_units: true,
+            units: store
+                .as_ref()
+                .map(|store| (store, env!("HEW_EMITTER_IDENTITY"))),
             ..Default::default()
         },
     )?;
@@ -826,15 +857,16 @@ fn compile_native_binary_with_paths(
     link_native_objects_with_hew_lib_and_extra(
         &objects,
         bin_path,
-        paths.map(|paths| paths.hew_lib.as_path()),
+        hew_lib,
         &native.libraries(&[]),
     )?;
-    Ok(pipeline
+    let properties = pipeline
         .module()
         .test_entries
         .iter()
         .map(|entry| entry.properties.clone())
-        .collect())
+        .collect();
+    Ok(BuiltProgram::new(&native, inputs, &sources, properties))
 }
 
 /// Build the `[native]` code of every package `inputs` owns, reporting a
@@ -1137,25 +1169,15 @@ fn compile_build_binary_with_hew_lib(
 ) -> Result<Vec<PathBuf>, DiagChannel> {
     let _total = hew_types::timing::Phase::start("total");
     let intermediates = intermediate_dir(output_path)?;
-    let slot = (!debug && !emit_llvm && extra_libs.is_empty() && hew_lib.is_none())
-        .then(|| {
-            program_cache::Slot::of(program_cache::Build {
-                input,
-                output: output_path,
-                target,
-                opt_level,
-                options,
-            })
-        })
-        .flatten();
-    if let Some(slot) = &slot {
-        let program = intermediates.path().join("program");
-        if let Some(prerequisites) = slot.load(&program) {
-            publish_artefact(&program, output_path)?;
-            return Ok(prerequisites);
-        }
-    }
-    let (built, printed) = hew_compile::command::record_err(|| {
+    let request = (!debug && !emit_llvm && extra_libs.is_empty()).then_some(program_cache::Build {
+        input,
+        output: output_path,
+        target,
+        opt_level,
+        options,
+        hew_lib,
+    });
+    let built = reuse_or_build(request, output_path, &intermediates, || {
         build_program(
             input,
             output_path,
@@ -1168,22 +1190,66 @@ fn compile_build_binary_with_hew_lib(
             hew_lib,
             &intermediates,
         )
-    });
-    let built = built?;
-    if let (Some(slot), Some(observations)) = (slot, built.observations) {
-        if !diagnostic_json::has_json_diagnostics() {
-            slot.keep(observations, &built.prerequisites, printed);
-        }
-    }
+    })?;
     Ok(built.prerequisites)
 }
 
+/// Put the kept program of `build` at `output`, or run `work`, which makes it
+/// there, and keep it.
+fn reuse_or_build(
+    build: Option<program_cache::Build<'_>>,
+    output: &Path,
+    intermediates: &Intermediates,
+    work: impl FnOnce() -> Result<BuiltProgram, DiagChannel>,
+) -> Result<program_cache::Built, DiagChannel> {
+    let slot = build.and_then(program_cache::Slot::of);
+    if let Some(slot) = &slot {
+        let program = intermediates.path().join("program");
+        if let Some(built) = slot.load(&program) {
+            publish_artefact(&program, output)?;
+            return Ok(built);
+        }
+    }
+    let (made, printed) = hew_compile::command::record_err(work);
+    let BuiltProgram {
+        built,
+        observations,
+    } = made?;
+    if let (Some(slot), Some(observations)) = (slot, observations) {
+        if !diagnostic_json::has_json_diagnostics() {
+            slot.keep(observations, &built, &printed);
+        }
+    }
+    Ok(built)
+}
+
 struct BuiltProgram {
-    /// Every file the build read.
-    prerequisites: Vec<PathBuf>,
+    built: program_cache::Built,
     /// What the build asked the file system, unless other tools than the
     /// linker read files of the program too.
     observations: Option<Vec<hew_compile::Observation>>,
+}
+
+impl BuiltProgram {
+    fn new(
+        native: &native_link::NativeLink,
+        inputs: native_link::ProgramInputs,
+        sources: &hew_compile::SourceSnapshot,
+        properties: Vec<Vec<hew_codec::property::Shape>>,
+    ) -> Self {
+        let only_hew = inputs.native_packages().next().is_none();
+        Self {
+            built: program_cache::Built {
+                prerequisites: depfile::prerequisites(&inputs, &native.dependencies),
+                properties,
+            },
+            observations: only_hew.then(|| {
+                let mut observations = sources.observations();
+                observations.extend(inputs.observations);
+                observations
+            }),
+        }
+    }
 }
 
 #[allow(
@@ -1211,11 +1277,15 @@ fn build_program(
         .file_stem()
         .and_then(|name| name.to_str())
         .unwrap_or("module");
+    let store = program_cache::store();
     let emission = ExecutableOptions {
         link_units: true,
         node_support: options.node_support.mask(),
         reload: None,
         objects: None,
+        units: store
+            .as_ref()
+            .map(|store| (store, env!("HEW_EMITTER_IDENTITY"))),
     };
     let artefacts = emit_module_for_target(
         &physical,
@@ -1234,7 +1304,10 @@ fn build_program(
     if target.is_wasm() {
         link_wasm_module_for_target(&artefacts, output_path, target, options.link.runtime)?;
         return Ok(BuiltProgram {
-            prerequisites: depfile::prerequisites(&inputs, &[]),
+            built: program_cache::Built {
+                prerequisites: depfile::prerequisites(&inputs, &[]),
+                ..Default::default()
+            },
             observations: None,
         });
     }
@@ -1249,15 +1322,7 @@ fn build_program(
         hew_lib,
         &options.link,
     )?;
-    let only_hew = inputs.native_packages().next().is_none();
-    Ok(BuiltProgram {
-        prerequisites: depfile::prerequisites(&inputs, &native.dependencies),
-        observations: only_hew.then(|| {
-            let mut observations = sources.observations();
-            observations.extend(inputs.observations);
-            observations
-        }),
-    })
+    Ok(BuiltProgram::new(&native, inputs, &sources, Vec::new()))
 }
 
 /// A directory of its own beside `output` for the intermediate files of one

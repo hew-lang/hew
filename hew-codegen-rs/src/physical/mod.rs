@@ -348,6 +348,7 @@ struct FunctionEmitter<'a, 'ctx> {
     active_fault: PointerValue<'ctx>,
     active_status: PointerValue<'ctx>,
     fault_site: std::cell::Cell<Option<u32>>,
+    body_sites: std::cell::OnceCell<control::BodySites<'ctx>>,
     fault_parks: BTreeMap<hew_mir::physical::FaultParkId, (PointerValue<'ctx>, PointerValue<'ctx>)>,
     functions: &'a BTreeMap<CallableId, FunctionValue<'ctx>>,
     value_callbacks: &'a key::CallbackTable<'ctx>,
@@ -360,6 +361,8 @@ struct FunctionEmitter<'a, 'ctx> {
     /// The one actor call slot an ordinary function's asks share; one ask
     /// waits at a time.
     stack_call_slot: std::cell::Cell<Option<PointerValue<'ctx>>>,
+    /// The one probe record this body's map and set operations share.
+    probe_slot: std::cell::Cell<Option<PointerValue<'ctx>>>,
     /// In an ordinary function, each task scope's published state and the
     /// invocation it replaced, kept while the scope is open.
     stack_scopes: std::cell::RefCell<

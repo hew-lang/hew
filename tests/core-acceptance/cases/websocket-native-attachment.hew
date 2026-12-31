@@ -22,7 +22,7 @@ fn peer(url: string) {
         .Ok(value) => value,
         .Err(_) => panic("connect failed"),
     };
-    client.send_text("héllo\0world").expect("send");
+    client.send(.Text("héllo\0world")).expect("send");
     match client.recv() {
         .Ok(.Some(websocket.Message.Text(reply))) => assert(reply == "still writable"),
         _ => panic("expected a text reply"),
@@ -40,7 +40,7 @@ fn main() {
         let _client = fork peer(f"ws://127.0.0.1:{listener.port()}");
         let server = listener.accept().expect("accept connection");
         server.attach(receiver);
-        server.send_text("still writable").expect("writable after attach");
+        server.send(.Text("still writable")).expect("writable after attach");
         var finished = false;
         for attempt in 0..5000 {
             let state = match receiver.result() {

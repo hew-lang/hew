@@ -198,7 +198,7 @@ fn lower_physical_with_inventory(
         })
         .collect::<Result<Vec<_>, PhysicalError>>()?;
 
-    let managed_types = inventory
+    let raw_managed: Vec<_> = inventory
         .types()
         .enumerate()
         .map(|(index, ty)| {
@@ -208,20 +208,34 @@ fn lower_physical_with_inventory(
             let shape = hew_sir::managed_storage_shape(module, ty).map_err(|error| {
                 PhysicalError::new(format!("managed storage shape for {ty:?}: {error:?}"))
             })?;
-            Ok((
-                ty.clone(),
-                super::PhysicalManagedType {
-                    id: super::PhysicalManagedId(
-                        u32::try_from(index)
-                            .map_err(|_| PhysicalError::new("too many physical managed types"))?,
-                    ),
-                    slot_bytes: slot.bytes,
-                    shape,
-                    recipe: physical_value_recipe(module, &ids, ty)?,
-                },
-            ))
+            let id = super::PhysicalManagedId(
+                u32::try_from(index)
+                    .map_err(|_| PhysicalError::new("too many physical managed types"))?,
+            );
+            let recipe = physical_value_recipe(module, &ids, ty)?;
+            Ok((ty.clone(), id, slot.bytes, shape, recipe))
         })
         .collect::<Result<_, PhysicalError>>()?;
+    let shapes_by_ty: BTreeMap<_, _> = raw_managed
+        .iter()
+        .map(|(ty, _, _, shape, _)| (ty.clone(), shape.clone()))
+        .collect();
+    let managed_types: BTreeMap<_, _> = raw_managed
+        .into_iter()
+        .map(|(ty, id, slot_bytes, shape, recipe)| {
+            let has_managed_children = shape.has_managed_children(&|child| shapes_by_ty.get(child));
+            (
+                ty,
+                super::PhysicalManagedType {
+                    id,
+                    slot_bytes,
+                    shape,
+                    has_managed_children,
+                    recipe,
+                },
+            )
+        })
+        .collect();
 
     let mut debug = PhysicalDebug {
         files: BTreeMap::new(),

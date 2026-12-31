@@ -1,10 +1,10 @@
 //! Status: runnable (v0.5 std.text.regex captures surface)
-//! Description: Regex capture groups — capture / capture_named / find_all / find_all_submatch.
+//! Description: Regex capture groups — capture / find_all / captures.
 //!
 //! Compiles a date pattern with named groups, then pulls submatches out of an
 //! input string three ways: a single indexed/named capture from the first
 //! match, the flat list of whole matches via `find_all`, and the full row-major
-//! submatch table via `find_all_submatch`. `Option` results are matched, never
+//! submatch table via `captures`. `Option` results are matched, never
 //! unwrapped, and the compiled `Pattern` is released early with `close()`.
 
 import std.text.regex;
@@ -17,7 +17,7 @@ fn main() {
         .Some(year) => println(f"first year: {year}"),
         .None => println("no date found"),
     }
-    match re.capture_named(text, "month") {
+    match re.capture(text, "month") {
         .Some(month) => println(f"first month: {month}"),
         .None => println("no month group"),
     }
@@ -26,7 +26,7 @@ fn main() {
     println(f"matches: {wholes.len()}");
 
     // Every match's submatches as a row-major table (group 0 = whole match).
-    let rows = re.find_all_submatch(text);
+    let rows = re.captures(text);
     println(f"rows={rows.len()} groups_per_row={rows.width()}");
     for i in 0..rows.len() {
         let whole = match rows.whole(i) {

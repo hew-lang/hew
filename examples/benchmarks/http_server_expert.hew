@@ -12,13 +12,13 @@ fn serve_forever(server: http.Server) {
         let path = req.path();
         match path {
             "/" => {
-                req.respond_text(200, "Hello from Hew!").expect("respond_text succeeds");
+                req.respond(200, "Hello from Hew!").expect("send response");
             }
             "/health" => {
-                req.respond_text(200, "OK").expect("respond_text succeeds");
+                req.respond(200, "OK").expect("send response");
             }
             _ => {
-                req.respond_text(404, "Not Found").expect("respond_text succeeds");
+                req.respond(404, "Not Found").expect("send response");
             }
         }
     }

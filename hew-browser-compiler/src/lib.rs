@@ -18,6 +18,8 @@ mod web;
 pub struct CompileResult {
     pub diagnostics: Vec<Diagnostic>,
     pub bytes: Option<Vec<u8>>,
+    /// The project files that a compiled program imports, without its entry.
+    pub used_files: Vec<String>,
 }
 
 fn refusal(
@@ -110,12 +112,13 @@ impl Compiler {
         contents: Vec<String>,
     ) -> CompileResult {
         let mut diagnostics = Vec::new();
+        let mut used_files = Vec::new();
         let bytes = match self.documents(entry, paths, contents) {
             Err(message) => {
                 diagnostics.push(refusal(entry, None, "frontend", message, None));
                 None
             }
-            Ok((main, opts)) => self.emit(entry, &main, &opts, &mut diagnostics),
+            Ok((main, opts)) => self.emit(entry, &main, &opts, &mut diagnostics, &mut used_files),
         };
         // Expose the caller's paths, not the virtual directory used for imports.
         for diagnostic in &mut diagnostics {
@@ -130,7 +133,11 @@ impl Compiler {
                 }
             }
         }
-        CompileResult { bytes, diagnostics }
+        CompileResult {
+            bytes,
+            diagnostics,
+            used_files,
+        }
     }
 
     fn documents(
@@ -171,6 +178,7 @@ impl Compiler {
         main: &str,
         opts: &FrontendOptions,
         diagnostics: &mut Vec<Diagnostic>,
+        used_files: &mut Vec<String>,
     ) -> Option<Vec<u8>> {
         let state = hew_compile::run_document_frontend(main, opts);
         diagnostics.extend(
@@ -209,8 +217,33 @@ impl Compiler {
                 return None;
             }
         };
+        if output.semantics().module.entry_callable.is_none() {
+            diagnostics.push(Diagnostic {
+                channel: "user",
+                kind: "E_NO_MAIN".into(),
+                suggestions: vec!["add `fn main() { ... }`".into()],
+                ..refusal(
+                    entry,
+                    Some(sources.root().0),
+                    "codegen",
+                    format!("{entry} has no `fn main`, so it cannot be run as a program"),
+                    None,
+                )
+            });
+            return None;
+        }
         match self.generate(entry, sources, types, output) {
-            Ok(bytes) => Some(bytes),
+            Ok(bytes) => {
+                // The map also names std, and lists a file once for each alias.
+                let used: std::collections::BTreeSet<&str> = sources
+                    .modules()
+                    .values()
+                    .filter_map(|(_, name)| name.strip_prefix("/project/"))
+                    .filter(|name| *name != entry)
+                    .collect();
+                used_files.extend(used.into_iter().map(str::to_owned));
+                Some(bytes)
+            }
             Err(error) => {
                 let path = error.file.as_deref().unwrap_or(entry);
                 let source = if path == entry {

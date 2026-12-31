@@ -172,6 +172,10 @@ impl<'a> GlobalValue<'a> {
     pub fn set_initializer(self, v: &dyn BasicValue<'a>) {
         self.0.ctx.ir.borrow_mut().nodes[self.0.id].args = vec![v.as_value_ref()]
     }
+    pub fn get_initializer(self) -> Option<BasicValueEnum<'a>> {
+        let id = *self.0.ctx.ir.borrow().nodes[self.0.id].args.first()?;
+        Some(Handle::new(self.0.ctx, id).value())
+    }
     pub fn set_constant(self, _: bool) {} // All data lives in linear memory.
     pub fn set_linkage(self, l: Linkage) {
         match &mut self.0.ctx.ir.borrow_mut().nodes[self.0.id].op {

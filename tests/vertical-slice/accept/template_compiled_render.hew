@@ -2,19 +2,19 @@ import std.text.template;
 
 fn main() {
     var ctx = template.new_ctx();
-    ctx.set_str("name", "Ada");
+    ctx.set("name", "Ada");
     let t = match template.parse("hello {{.name}}") {
         .Ok(template) => template,
         .Err(_) => panic("valid template failed to parse"),
     };
-    println(template.render_template(t, ctx).expect("template renders"));
+    println(t.render(ctx).expect("template renders"));
     var ctx_try = template.new_ctx();
-    ctx_try.set_bool("ok", true);
+    ctx_try.set("ok", true);
     let t_try = match template.parse("{{if .ok}}free-ok{{end}}") {
         .Ok(template) => template,
         .Err(_) => panic("valid template failed to parse"),
     };
-    match template.render_template(t_try, ctx_try) {
+    match t_try.render(ctx_try) {
         .Ok(s) => println(s),
         .Err(_) => println("free-error"),
     }

@@ -24,7 +24,6 @@
 //! thin safe wrappers, so the public `hew_cabi::sink` API is unchanged.
 
 use hew_cabi::string::{string_from_str, HewString};
-use std::cell::RefCell;
 
 pub(crate) struct LastStreamError {
     /// A failed offload crossed the point where side effects became possible.
@@ -48,15 +47,11 @@ impl LastStreamError {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.message.is_none() && self.errno == 0 && self.kind == IO_ERROR_KIND_UNCLASSIFIED
+        !self.offload_started
+            && self.message.is_none()
+            && self.errno == 0
+            && self.kind == IO_ERROR_KIND_UNCLASSIFIED
     }
-}
-
-thread_local! {
-    static LAST_STREAM_ERROR: RefCell<LastStreamError> = const { RefCell::new(LastStreamError::empty()) };
-    /// Bytes of the item a timed-out write committed to the OS before its
-    /// deadline, or 0.
-    static LAST_WRITE_COMMITTED: RefCell<i64> = const { RefCell::new(0) };
 }
 
 // ── Canonical error-kind tags ─────────────────────────────────────────────────
@@ -238,8 +233,8 @@ pub extern "C" fn hew_errno_message(errno: i32) -> *mut HewString {
 /// Store an error message for the current thread. Retrievable via
 /// [`hew_stream_last_error`]. The associated errno and error-kind are cleared.
 pub fn set_last_error(msg: String) {
-    LAST_STREAM_ERROR.with(|slot| {
-        *slot.borrow_mut() = LastStreamError {
+    crate::turn_poll::with_rare_mut(|rare| {
+        rare.stream_error = LastStreamError {
             offload_started: false,
             message: Some(msg),
             errno: 0,
@@ -254,8 +249,8 @@ pub fn set_last_error(msg: String) {
 /// The canonical error-kind is reset to unclassified: callers on this path do
 /// not have a Rust `io::Error` in scope, so the consumer maps the raw errno.
 pub fn set_last_error_with_errno(msg: String, errno: i32) {
-    LAST_STREAM_ERROR.with(|slot| {
-        *slot.borrow_mut() = LastStreamError {
+    crate::turn_poll::with_rare_mut(|rare| {
+        rare.stream_error = LastStreamError {
             offload_started: false,
             message: Some(msg),
             errno,
@@ -278,8 +273,8 @@ pub fn set_last_error_with_errno_and_kind(msg: String, errno: i32, kind: i32) {
 }
 
 pub(crate) fn restore_operation_error(msg: String, errno: i32, kind: i32, offload_started: bool) {
-    LAST_STREAM_ERROR.with(|slot| {
-        *slot.borrow_mut() = LastStreamError {
+    crate::turn_poll::with_rare_mut(|rare| {
+        rare.stream_error = LastStreamError {
             offload_started,
             message: Some(msg),
             errno,
@@ -292,26 +287,29 @@ pub(crate) fn restore_operation_error(msg: String, errno: i32, kind: i32, offloa
 /// alongside the error before the next operation replaces its metadata.
 #[no_mangle]
 pub extern "C" fn hew_stream_last_offload_started() -> bool {
-    LAST_STREAM_ERROR.with(|slot| std::mem::take(&mut slot.borrow_mut().offload_started))
+    crate::turn_poll::with_rare_mut_if_present(|rare| {
+        std::mem::take(&mut rare.stream_error.offload_started)
+    })
+    .unwrap_or(false)
 }
 
 /// Whether the current thread has a stream/sink error, even with an empty
 /// message and no OS errno. This Boolean probe does not consume any metadata.
 #[no_mangle]
 pub extern "C" fn hew_stream_has_error() -> bool {
-    LAST_STREAM_ERROR.with(|slot| slot.borrow().message.is_some())
+    crate::turn_poll::with_rare(|rare| rare.stream_error.message.is_some()).unwrap_or(false)
 }
 
 /// Take and clear the last error, if any. Also clears the associated errno and
 /// error-kind.
 #[must_use]
 pub fn take_last_error() -> Option<String> {
-    LAST_STREAM_ERROR.with(|slot| {
-        let mut state = slot.borrow_mut();
-        state.errno = 0;
-        state.kind = IO_ERROR_KIND_UNCLASSIFIED;
-        state.message.take()
+    crate::turn_poll::with_rare_mut_if_present(|rare| {
+        rare.stream_error.errno = 0;
+        rare.stream_error.kind = IO_ERROR_KIND_UNCLASSIFIED;
+        rare.stream_error.message.take()
     })
+    .flatten()
 }
 
 /// Atomically take and clear both the canonical error-kind tag and OS errno.
@@ -321,12 +319,12 @@ pub fn take_last_error() -> Option<String> {
 /// stored message intact for [`take_last_error`].
 #[must_use]
 pub fn take_last_error_kind_and_errno() -> (i32, i32) {
-    LAST_STREAM_ERROR.with(|slot| {
-        let mut state = slot.borrow_mut();
-        let kind = std::mem::replace(&mut state.kind, IO_ERROR_KIND_UNCLASSIFIED);
-        let errno = std::mem::replace(&mut state.errno, 0);
+    crate::turn_poll::with_rare_mut_if_present(|rare| {
+        let kind = std::mem::replace(&mut rare.stream_error.kind, IO_ERROR_KIND_UNCLASSIFIED);
+        let errno = std::mem::replace(&mut rare.stream_error.errno, 0);
         (kind, errno)
     })
+    .unwrap_or((IO_ERROR_KIND_UNCLASSIFIED, 0))
 }
 
 /// Take and clear the last errno, if any. Returns 0 when none was set.
@@ -348,8 +346,10 @@ pub fn take_last_errno() -> i32 {
 /// clears the tag as errno metadata.
 #[must_use]
 pub fn take_last_error_kind() -> i32 {
-    LAST_STREAM_ERROR
-        .with(|slot| std::mem::replace(&mut slot.borrow_mut().kind, IO_ERROR_KIND_UNCLASSIFIED))
+    crate::turn_poll::with_rare_mut_if_present(|rare| {
+        std::mem::replace(&mut rare.stream_error.kind, IO_ERROR_KIND_UNCLASSIFIED)
+    })
+    .unwrap_or(IO_ERROR_KIND_UNCLASSIFIED)
 }
 
 /// Reconstruct an owned `String` from a borrowed byte range. A null pointer or
@@ -446,30 +446,45 @@ pub extern "C" fn hew_stream_last_error_kind() -> i32 {
 
 /// Record how much of an item a timed-out write committed.
 pub fn set_last_write_committed(committed: i64) {
-    LAST_WRITE_COMMITTED.with(|c| *c.borrow_mut() = committed);
+    if committed == 0 {
+        crate::turn_poll::with_rare_mut_if_present(|rare| rare.write_committed = 0);
+    } else {
+        crate::turn_poll::with_rare_mut(|rare| rare.write_committed = committed);
+    }
 }
 
 /// Bytes of the item the last timed-out socket write committed to the OS
 /// before its deadline, or 0. Clears the count after reading.
 #[no_mangle]
 pub extern "C" fn hew_stream_last_write_committed() -> i64 {
-    LAST_WRITE_COMMITTED.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    crate::turn_poll::with_rare_mut_if_present(|rare| std::mem::take(&mut rare.write_committed))
+        .unwrap_or(0)
 }
 
-/// Take this thread's last stream error and committed byte count, for a turn
-/// about to park.
-pub(crate) fn take_for_park() -> (LastStreamError, i64) {
-    (
-        LAST_STREAM_ERROR
-            .with(|error| std::mem::replace(&mut *error.borrow_mut(), LastStreamError::empty())),
-        LAST_WRITE_COMMITTED.with(|committed| std::mem::take(&mut *committed.borrow_mut())),
-    )
+/// Isolate this thread's stream error state around a synchronous inline offload.
+pub(crate) fn take_for_offload() -> (LastStreamError, i64) {
+    crate::turn_poll::with_rare_mut_if_present(|rare| {
+        (
+            std::mem::replace(&mut rare.stream_error, LastStreamError::empty()),
+            std::mem::take(&mut rare.write_committed),
+        )
+    })
+    .unwrap_or_else(|| (LastStreamError::empty(), 0))
 }
 
-/// Give a resumed turn back the stream error state it parked with.
-pub(crate) fn restore_after_park((error, committed): (LastStreamError, i64)) {
-    LAST_STREAM_ERROR.with(|slot| *slot.borrow_mut() = error);
-    LAST_WRITE_COMMITTED.with(|slot| *slot.borrow_mut() = committed);
+/// Restore the stream error state isolated by [`take_for_offload`].
+pub(crate) fn restore_after_offload((error, committed): (LastStreamError, i64)) {
+    if error.is_empty() && committed == 0 {
+        crate::turn_poll::with_rare_mut_if_present(|rare| {
+            rare.stream_error = LastStreamError::empty();
+            rare.write_committed = 0;
+        });
+    } else {
+        crate::turn_poll::with_rare_mut(|rare| {
+            rare.stream_error = error;
+            rare.write_committed = committed;
+        });
+    }
 }
 
 #[cfg(test)]

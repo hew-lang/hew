@@ -145,6 +145,65 @@ fn an_unchanged_program_is_reused_and_shows_its_warnings() {
 }
 
 #[test]
+fn tests_are_compiled_when_something_they_use_changed() {
+    let project = Project::new();
+    project.write(
+        "package/greeting_test.hew",
+        "import greeting;\n\n#[test]\nfn greets() {\n    \
+         assert(greeting.text() == \"hello\");\n}\n\n#[test]\nfn is_short() {\n    \
+         assert(greeting.text().len() < 9);\n}\n",
+    );
+    project.write(
+        "package/shapes_test.hew",
+        "import shapes;\n\n#[test]\nfn adding_a_side_adds_one(more: i8) {\n    \
+         assert(shapes.sides() + (more as i64) - (more as i64) == 3);\n}\n",
+    );
+    // Whether the tests passed, what each did, and how many programs were
+    // compiled.
+    let test = |cache: &Path, args: &[&str]| {
+        let args = [&["test", "--format", "junit", "."], args].concat();
+        let output = project.hew(cache, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let compiled = stderr.matches("measure: LLVM construction").count();
+        let report = String::from_utf8_lossy(&output.stdout);
+        let mut results = Vec::new();
+        for case in report.split("<testcase ").skip(1) {
+            let name = case.split("name=\"").nth(1).unwrap();
+            let name = name.split('"').next().unwrap().to_owned();
+            results.push((name, !case.contains("<failure")));
+        }
+        assert!(!results.is_empty(), "{}", describe_output(&output));
+        results.sort_unstable();
+        (output.status.success(), results, compiled)
+    };
+    let kept = project.path("cache");
+    let same_as_fresh = |args: &[&str], programs: usize| {
+        let (passed, results, compiled) = test(&kept, args);
+        assert_eq!(compiled, programs, "{args:?}: {results:?}");
+        let fresh = test(Path::new("off"), args);
+        assert_eq!((passed, &results), (fresh.0, &fresh.1), "{args:?}");
+        (passed, results.len())
+    };
+
+    assert_eq!(same_as_fresh(&[], 2), (true, 3));
+    assert_eq!(same_as_fresh(&[], 0), (true, 3));
+    // Another selection is another program.
+    assert_eq!(same_as_fresh(&["--filter", "is_short"], 1), (true, 1));
+    assert_eq!(same_as_fresh(&["--filter", "greets"], 1), (true, 1));
+    assert_eq!(same_as_fresh(&["--filter", "greets"], 0), (true, 1));
+
+    project.write(
+        "package/greeting.hew",
+        "pub fn text() -> string { \"goodbye\" }\n",
+    );
+    assert_eq!(same_as_fresh(&[], 1), (false, 3));
+    // A failure is not remembered: the kept program runs again.
+    assert_eq!(same_as_fresh(&[], 0), (false, 3));
+    project.write("package/shapes/shapes.hew", "pub fn sides() -> i64 { 4 }\n");
+    assert_eq!(same_as_fresh(&[], 1), (false, 3));
+}
+
+#[test]
 fn a_changed_source_is_compiled() {
     let project = Project::new();
     let seen = project.assert_rebuilt_after("a module's text", |project| {
@@ -294,7 +353,7 @@ fn a_changed_toolchain_is_compiled() {
 fn a_damaged_entry_is_compiled_again() {
     let project = Project::new();
     let entry = || {
-        let mut entries = std::fs::read_dir(project.path("cache/programs"))
+        let mut entries = std::fs::read_dir(project.path("cache/builds"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect::<Vec<_>>();
@@ -334,9 +393,9 @@ fn clean_shows_and_removes_the_kept_programs() {
     let cache = project.path("cache");
     let shown = project.hew(&cache, &["clean", "--cache", "--dry-run"]);
     assert!(shown.status.success(), "{}", describe_output(&shown));
-    let programs = cache.join("programs");
+    let programs = cache.join("builds");
     assert!(
-        String::from_utf8_lossy(&shown.stdout).contains("programs"),
+        String::from_utf8_lossy(&shown.stdout).contains("builds"),
         "{}",
         describe_output(&shown)
     );

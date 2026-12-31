@@ -30,11 +30,11 @@
 //!         }
 //!         let reply = match reader.parse() {
 //!             .Ok(.Some(req)) => match req.path() {
-//!                 "/hello" => codec.response_text(200, "hi from hew"),
-//!                 _ => codec.response_text(404, "nope"),
+//!                 "/hello" => codec.build_response(200, "hi from hew"),
+//!                 _ => codec.build_response(404, "nope"),
 //!             }
-//!             .Ok(.None) => codec.response_text(400, "incomplete request"),
-//!             .Err(error) => codec.response_text(error.status(), "rejected"),
+//!             .Ok(.None) => codec.build_response(400, "incomplete request"),
+//!             .Err(error) => codec.build_response(error.status(), "rejected"),
 //!         }.expect("valid response fields");
 //!         conn.send(reply.to_bytes()) handle error {
 //!             println(f"response send failed: {error}");
@@ -45,6 +45,8 @@
 //!     }
 //! }
 //! ```
+
+import std.net.mime;
 
 import std.encoding.utf8;
 
@@ -202,16 +204,6 @@ pub fn parse_request(raw: string) -> Option<Request> fails RequestError {
 }
 
 // ── Response building ─────────────────────────────────────────────────
-/// Build a UTF-8 plain-text HTTP/1.1 response. `Content-Length` counts the encoded bytes.
-pub fn response_text(status: i64, body: string) -> string fails BuildError {
-    build_response(status, "text/plain; charset=utf-8", body)?
-}
-
-/// Build a JSON HTTP/1.1 response (`Content-Type: application/json`).
-pub fn response_json(status: i64, json: string) -> string fails BuildError {
-    build_response(status, "application/json", json)?
-}
-
 /// Build a full HTTP/1.1 response: the status line, `Content-Type` (omitted
 /// when empty), `Content-Length` (derived from `body`), `Connection: close`,
 /// the blank line, then the body. The status text is a small well-known
@@ -225,10 +217,11 @@ pub fn response_json(status: i64, json: string) -> string fails BuildError {
 /// FAILS CLOSED on header smuggling (F4): a `content_type` carrying a `\r`/`\n`
 /// or other control character would inject extra headers into the response, so
 /// such a value returns a checked error before response bytes are emitted.
-pub fn build_response(status: i64, content_type: string, body: string) -> string fails BuildError {
+pub fn build_response(status: i64, body: string, content_type: mime.ContentType = .Text) -> string fails BuildError {
     if status < 100 || status > 599 {
         return error BuildError.InvalidStatus(status);
     }
+    let content_type = f"{content_type}";
     if !is_field_text(content_type) {
         return error BuildError.InvalidField("content_type contains a control character");
     }

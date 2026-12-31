@@ -12,7 +12,7 @@ actor Gate {
 
 fn paused_peer(url: string, gate: Gate) {
     let conn = websocket.connect(url, websocket.options()).expect("connect");
-    conn.send_text("paused").expect("announce paused reader");
+    conn.send(.Text("paused")).expect("announce paused reader");
     while !gate.is_released().expect("gate") {
         sleep(1ms);
     }
@@ -23,9 +23,9 @@ fn send_loop(conn: websocket.Conn) {
     let payload = "x".repeat(16384);
     for index in 0..10000 {
         if index % 2 == 0 {
-            conn.send_text(payload).expect("send text before cancellation");
+            conn.send(.Text(payload)).expect("send text before cancellation");
         } else {
-            conn.send_binary(payload.to_bytes()).expect("send binary before cancellation");
+            conn.send(.Binary(payload.to_bytes())).expect("send binary before cancellation");
         }
     }
     panic("paused peer unexpectedly accepted every message");

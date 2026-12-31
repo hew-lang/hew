@@ -145,15 +145,10 @@ impl ActorParseErrors {
 }
 
 // ── Per-thread fallback (non-actor callers) ─────────────────────────────────
-
-thread_local! {
-    /// Per-error-kind slot for callers outside any Hew actor context.
-    ///
-    /// Keyed by [`ErrorSlotKind`] so that non-actor callers cannot alias each
-    /// other's errors across error types, matching the per-actor-slot invariant.
-    static THREAD_PARSE_ERROR: std::cell::RefCell<HashMap<ErrorSlotKind, ErrorSlotValue>> =
-        std::cell::RefCell::new(HashMap::new());
-}
+//
+// Non-actor parse errors live in `TurnRare::parse_errors` so a turn
+// that parks moves them with a single pointer swap alongside the rest of its
+// rare state.
 
 // An offloaded call may set or clear a named slot. Neither action may
 // affect the pool worker or other slots on the caller. An absent key means
@@ -230,10 +225,16 @@ fn store(kind: ErrorSlotKind, value: Option<ErrorSlotValue>) {
         }
         let actor = crate::actor::current_actor_silent();
         if actor.is_null() {
-            THREAD_PARSE_ERROR.with_borrow_mut(|slots| match value {
-                Some(value) => slots.insert(kind, value),
-                None => slots.remove(&kind),
-            });
+            match value {
+                Some(value) => {
+                    crate::turn_poll::with_rare_mut(|rare| rare.parse_errors.insert(kind, value));
+                }
+                None => {
+                    crate::turn_poll::with_rare_mut_if_present(|rare| {
+                        rare.parse_errors.remove(&kind)
+                    });
+                }
+            }
         } else {
             // SAFETY: the installed context keeps the actor live for this dispatch.
             let slots = unsafe { &(*actor).parse_errors };
@@ -253,7 +254,7 @@ fn read<T>(kind: ErrorSlotKind, project: impl FnOnce(&ErrorSlotValue) -> T) -> O
         }
         let actor = crate::actor::current_actor_silent();
         if actor.is_null() {
-            THREAD_PARSE_ERROR.with_borrow(|slots| slots.get(&kind).map(project))
+            crate::turn_poll::with_rare(|rare| rare.parse_errors.get(&kind).map(project)).flatten()
         } else {
             // SAFETY: the installed context keeps the actor live for this dispatch.
             unsafe { &*actor }.parse_errors.read(kind, project)
@@ -277,16 +278,6 @@ pub fn get_errno(kind: ErrorSlotKind) -> i64 {
 #[must_use]
 pub fn get_metadata(kind: ErrorSlotKind) -> ErrorMetadata {
     read(kind, |value| value.metadata).unwrap_or_default()
-}
-
-/// Take this thread's parse errors, for a turn about to park.
-pub(crate) fn take_for_park() -> HashMap<ErrorSlotKind, ErrorSlotValue> {
-    THREAD_PARSE_ERROR.with(|slots| std::mem::take(&mut *slots.borrow_mut()))
-}
-
-/// Give a resumed turn back the parse errors it parked with.
-pub(crate) fn restore_after_park(errors: HashMap<ErrorSlotKind, ErrorSlotValue>) {
-    THREAD_PARSE_ERROR.with(|slots| *slots.borrow_mut() = errors);
 }
 
 #[cfg(test)]

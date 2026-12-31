@@ -250,7 +250,9 @@ pub(crate) fn anchor_for(
 ) -> Result<hew_types::module_registry::ModuleAnchor, FrontendFailure> {
     use hew_types::module_registry::ModuleAnchor;
     let standard = if documents.filesystem {
-        hew_types::module_registry::std_anchor_for(file, std_roots)
+        hew_types::module_registry::std_anchor(file, std_roots, |dir| {
+            documents.canonical(&dir).unwrap_or(dir)
+        })
     } else {
         hew_types::module_registry::virtual_std_anchor_for(file, std_roots)
     };
@@ -1365,10 +1367,10 @@ fn build_resolved_import_internal(
 
     let (mut import_items, source) = parse_import(canonical, ctx.documents, diagnostics)?;
     let file = ctx.documents.std_file(canonical);
-    let is_std_regex =
-        canonical_direct_stdlib_module_for_source(canonical, ctx.std_roots, ctx.documents)
-            .is_some_and(|id| id == ModulePath::new(["std", "text", "regex"]));
-    if !is_std_regex && source.contains("re\"") {
+    if source.contains("re\"")
+        && canonical_direct_stdlib_module_for_source(canonical, ctx.std_roots, ctx.documents)
+            .is_none_or(|id| id != ModulePath::new(["std", "text", "regex"]))
+    {
         crate::module_graph::inject_implicit_imports(Arc::make_mut(&mut import_items), &source);
     }
     let mut edges = Vec::new();
@@ -1465,6 +1467,9 @@ fn parse_import(
     })?;
 
     let (items, errors) = if let Some(file) = documents.std_file(canonical) {
+        let parsed = file.parse();
+        (Arc::clone(&parsed.items), parsed.errors.clone())
+    } else if let Some(file) = documents.shared_file(canonical, &source) {
         let parsed = file.parse();
         (Arc::clone(&parsed.items), parsed.errors.clone())
     } else {

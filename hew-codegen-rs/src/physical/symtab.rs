@@ -34,6 +34,20 @@ pub(super) fn tag_callable(function: FunctionValue<'_>, callable: CallableId) {
     );
 }
 
+/// Tag each body of a unit with its place in the returned list instead, so
+/// that the unit does not follow the numbers of other callables.
+pub(super) fn take_tags(module: &Module<'_>) -> Vec<CallableId> {
+    let mut tags = Vec::new();
+    for function in module.get_functions() {
+        if let Some(callable) = tagged_callable(function) {
+            let place = u32::try_from(tags.len()).expect("function count fits u32");
+            tag_callable(function, CallableId(place));
+            tags.push(callable);
+        }
+    }
+    tags
+}
+
 /// The callable a defined function realizes, when a Hew body tags it. A tag
 /// is only ever written by [`tag_callable`], so a malformed one is a codegen
 /// defect.

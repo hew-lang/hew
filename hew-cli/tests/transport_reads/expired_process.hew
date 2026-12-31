@@ -14,7 +14,7 @@ actor Launcher {
             _ => panic("expired argv launch"),
         }
         let command = process.command("sh", ["-c", "echo configured > marker"]);
-        match process.start_with_options(command, process.inherited_options()) {
+        match process.start(command, process.inherited_options()) {
             .Err(process.ProcessError.TimedOut(_)) => {}
             _ => panic("expired configured launch"),
         }

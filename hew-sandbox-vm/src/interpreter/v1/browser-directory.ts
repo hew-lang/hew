@@ -54,11 +54,9 @@ export const DIRECTORY_OPERATIONS = {
     access: "write",
     fromRoot: true,
   },
-  hew_path_exists: { action: "exists", access: "read", fromRoot: true },
   hew_file_exists: { action: "exists", access: "read", fromRoot: true },
   hew_fs_is_dir: { action: "isDirectory", access: "read", fromRoot: true },
-  hew_path_is_file: { action: "isFile", access: "read", fromRoot: true },
-  hew_path_is_dir: { action: "isDirectory", access: "read", fromRoot: true },
+  hew_fs_is_file: { action: "isFile", access: "read", fromRoot: true },
   hew_glob: {
     action: "glob",
     access: "read",

@@ -1,0 +1,11 @@
+[[case]]
+id = "stream-iterator-methods"
+intent = "A `Stream` has the methods of every iterator: `map`, `filter` and `take` read it item by item as they arrive, and ending early closes it."
+source = "cases/stream-iterator-methods.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "A\nC\n"
+exit = 0

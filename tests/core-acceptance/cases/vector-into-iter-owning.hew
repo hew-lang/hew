@@ -2,7 +2,6 @@
 // step moves the element out of the vector the cursor owns, so the body is the
 // element's owner and a completed drain leaves the vector empty. An early
 // `break` releases the elements the drain never reached, exactly once each.
-import std.iter;
 
 #[resource]
 type Token {
@@ -69,17 +68,17 @@ fn main() -> i64 {
         }
     };
     println("mixed");
-    for token in iter.rev(make("e").into_iter()) {
+    for token in make("e").into_iter().rev() {
         token.close();
         break;
     }
     println("reverse stopped");
-    for token in iter.rev(iter.filter(make("f").into_iter(), |token: Token| token.id < 3)) {
+    for token in make("f").into_iter().filter(|token: Token| token.id < 3).rev() {
         token.close();
         break;
     }
     println("filtered stopped");
-    let ids = iter.collect(iter.rev(iter.map(make("g").into_iter(), |token: Token| token.id)));
+    let ids = make("g").into_iter().map(|token: Token| token.id).rev().collect();
     assert(ids == [3, 2, 1]);
     {
         var ordered: Vec<Token> = [];

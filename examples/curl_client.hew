@@ -100,7 +100,7 @@ fn main() {
     // Connect
     let addr = f"{host}:{port}";
     println(f"  Connecting to {addr}...");
-    let conn = match net.connect_timeout(addr, 5s) {
+    let conn = match net.connect(addr, timeout: 5s) {
         .Ok(conn) => conn,
         .Err(_) => panic("network setup failed"),
     };

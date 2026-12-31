@@ -1849,13 +1849,7 @@ pub(super) mod tests {
             "signature help should label captures(input: string) -> CaptureMatches, got: {sig:?}",
         );
         let completions = surface_completions(&doc, source, "one.captures");
-        for expected in [
-            "captures",
-            "capture",
-            "find_all",
-            "find_all_submatch",
-            "find",
-        ] {
+        for expected in ["captures", "capture", "find_all", "find"] {
             assert!(
                 completions.contains(&expected.to_string()),
                 "completion on regex.Pattern should include `{expected}`, got: {completions:?}",
@@ -1939,16 +1933,17 @@ pub(super) mod tests {
     fn coverage_text_template_surface() {
         let source = "import std.text.template;\n\
                       fn probe(ctx: template.Ctx) {\n\
-                      \x20   let out = template.render(\"hi\", ctx);\n\
+                      \x20   let hello = template.parse(\"hi\").expect(\"valid\");\n\
+                      \x20   let out = hello.render(ctx);\n\
                       }\n";
         let doc = analyze_repo_rooted("lsp_cov_template", source);
 
         assert_eq!(hard_type_diagnostic(&doc), None);
-        let sig = surface_sighelp(&doc, source, "template.render");
+        let sig = surface_sighelp(&doc, source, "hello.render");
         assert!(
             sig.iter()
                 .any(|s| s.contains("render(") && s.contains("TemplateError")),
-            "signature help should label template.render's TemplateError failure, got: {sig:?}",
+            "signature help should label Template.render's TemplateError failure, got: {sig:?}",
         );
         assert!(
             surface_inlays(&doc)
@@ -2087,13 +2082,9 @@ pub(super) mod tests {
     fn coverage_scanner_surface() {
         let source = "import std.io.scanner;\n\
                       fn probe() {\n\
-                      \x20   var sc = scanner.from_string(\"one two\");\n\
-                      \x20   sc = scanner.with_split(sc, SplitMode.SplitWords);\n\
-                      \x20   sc = scanner.scan(sc);\n\
-                      \x20   let ok = scanner.has_next(sc);\n\
-                      \x20   let token = scanner.text(sc);\n\
-                      \x20   let words = scanner.words(\"one two\");\n\
-                      \x20   let mode = scanner.SplitMode.SplitWords;\n\
+                      \x20   let words = scanner.from_string(\"one two\", .Words);\n\
+                      \x20   let count = words.count();\n\
+                      \x20   let split = scanner.Split.Words;\n\
                       }\n";
         let doc = analyze_repo_rooted("lsp_cov_scanner", source);
 
@@ -2102,41 +2093,33 @@ pub(super) mod tests {
             surface_hover(&doc, source, "scanner.from_string").contains("Scanner"),
             "hover over scanner.from_string should report Scanner",
         );
-        let sig = surface_sighelp(&doc, source, "scanner.with_split");
+        let sig = surface_sighelp(&doc, source, "scanner.from_string");
         assert!(
             sig.iter()
-                .any(|s| s.contains("with_split(") && s.contains("Scanner")),
-            "signature help should label with_split(...) -> Scanner, got: {sig:?}",
+                .any(|s| s.contains("from_string(") && s.contains("Scanner")),
+            "signature help should label from_string(...) -> Scanner, got: {sig:?}",
         );
         let completions = surface_completions(&doc, source, "scanner.from_string");
-        for expected in [
-            "from_string",
-            "scan",
-            "has_next",
-            "text",
-            "words",
-            "SplitMode",
-        ] {
+        for expected in ["from_string", "from_stdin", "from_file", "Split"] {
             assert!(
                 completions.contains(&expected.to_string()),
                 "completion on std::io::scanner should include `{expected}`, got: {completions:?}",
             );
         }
         assert!(
-            !completions.contains(&"SplitWords".to_string()),
+            !completions.contains(&"Words".to_string()),
             "enum variants require their type before the variant name"
         );
-        let variant_offset =
-            source.find("scanner.SplitMode.SplitWords").unwrap() + "scanner.SplitMode.".len();
+        let variant_offset = source.find("scanner.Split.Words").unwrap() + "scanner.Split.".len();
         let variants = hew_analysis::completions::complete(
             &doc.source,
             &doc.parse_result,
             doc.type_output.as_ref(),
             variant_offset,
         );
-        assert!(variants.iter().any(|item| item.label == "SplitWords"));
+        assert!(variants.iter().any(|item| item.label == "Words"));
         let inlays = surface_inlays(&doc);
-        for expected in ["bool", "string", "Vec<string>"] {
+        for expected in ["Scanner", "i64", "Split"] {
             assert!(
                 inlays.iter().any(|l| l.contains(expected)),
                 "scanner inlays should include {expected}, got: {inlays:?}",

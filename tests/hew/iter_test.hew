@@ -9,8 +9,6 @@
 //! clamping, short-circuit, prefix-match predicates) through the generic
 //! adapters instead of a type-specific function name.
 
-import std.iter;
-
 type Claim {
     run_id: string;
     amount: i64;
@@ -27,7 +25,7 @@ fn test_map_str_transforms_each_element() {
     var v: Vec<string> = Vec.new();
     v.push("hello");
     v.push("world");
-    let result = iter.collect(iter.map(v.into_iter(), |s: string| s + "!"));
+    let result = v.into_iter().map(|s: string| s + "!").collect();
     assert(result.len() == 2);
     assert(result[0] == "hello!");
     assert(result[1] == "world!");
@@ -36,7 +34,7 @@ fn test_map_str_transforms_each_element() {
 #[test]
 fn test_map_empty_vec_yields_empty() {
     let v: Vec<string> = Vec.new();
-    let result = iter.collect(iter.map(v.into_iter(), |s: string| s + "!"));
+    let result = v.into_iter().map(|s: string| s + "!").collect();
     assert(result.len() == 0);
 }
 
@@ -45,7 +43,7 @@ fn test_map_f64_doubles_elements() {
     var v: Vec<f64> = Vec.new();
     v.push(1.0);
     v.push(2.5);
-    let result = iter.collect(iter.map(v.into_iter(), |x: f64| x * 2.0));
+    let result = v.into_iter().map(|x: f64| x * 2.0).collect();
     assert(result.len() == 2);
     assert(result[0] == 2.0);
     assert(result[1] == 5.0);
@@ -58,7 +56,7 @@ fn test_filter_str_keeps_matching_elements() {
     v.push("foo");
     v.push("bar");
     v.push("baz");
-    let result = iter.collect(iter.filter(v.into_iter(), |s: string| s.starts_with("b")));
+    let result = v.into_iter().filter(|s: string| s.starts_with("b")).collect();
     assert(result.len() == 2);
     assert(result[0] == "bar");
     assert(result[1] == "baz");
@@ -69,7 +67,7 @@ fn test_filter_none_match_yields_empty() {
     var v: Vec<string> = Vec.new();
     v.push("foo");
     v.push("qux");
-    let result = iter.collect(iter.filter(v.into_iter(), |s: string| s.starts_with("z")));
+    let result = v.into_iter().filter(|s: string| s.starts_with("z")).collect();
     assert(result.len() == 0);
 }
 
@@ -79,7 +77,7 @@ fn test_filter_f64_keeps_positives() {
     v.push(-1.0);
     v.push(2.5);
     v.push(3.0);
-    let result = iter.collect(iter.filter(v.into_iter(), |x: f64| x > 0.0));
+    let result = v.into_iter().filter(|x: f64| x > 0.0).collect();
     assert(result.len() == 2);
     assert(result[0] == 2.5);
     assert(result[1] == 3.0);
@@ -92,14 +90,14 @@ fn test_fold_str_concatenates() {
     v.push("a");
     v.push("b");
     v.push("c");
-    let result = iter.fold(v.into_iter(), "", |acc: string, s: string| acc + s);
+    let result = v.into_iter().fold("", |acc: string, s: string| acc + s);
     assert(result == "abc");
 }
 
 #[test]
 fn test_fold_empty_vec_returns_init() {
     let v: Vec<string> = Vec.new();
-    let result = iter.fold(v.into_iter(), "init", |acc: string, s: string| acc + s);
+    let result = v.into_iter().fold("init", |acc: string, s: string| acc + s);
     assert(result == "init");
 }
 
@@ -109,7 +107,7 @@ fn test_fold_f64_sums_elements() {
     v.push(1.0);
     v.push(2.0);
     v.push(3.0);
-    let result = iter.fold(v.into_iter(), 0.0, |acc: f64, x: f64| acc + x);
+    let result = v.into_iter().fold(0.0, |acc: f64, x: f64| acc + x);
     assert(result == 6.0);
 }
 
@@ -119,7 +117,7 @@ fn test_any_str_true_when_one_matches() {
     var v: Vec<string> = Vec.new();
     v.push("foo");
     v.push("bar");
-    assert(iter.any(v.into_iter(), |s: string| s == "bar"));
+    assert(v.into_iter().any(|s: string| s == "bar"));
 }
 
 #[test]
@@ -127,13 +125,13 @@ fn test_any_false_when_none_match() {
     var v: Vec<string> = Vec.new();
     v.push("foo");
     v.push("bar");
-    assert(!iter.any(v.into_iter(), |s: string| s == "baz"));
+    assert(!v.into_iter().any(|s: string| s == "baz"));
 }
 
 #[test]
 fn test_any_false_on_empty() {
     let v: Vec<string> = Vec.new();
-    assert(!iter.any(v.into_iter(), |s: string| s == "x"));
+    assert(!v.into_iter().any(|s: string| s == "x"));
 }
 
 #[test]
@@ -142,7 +140,7 @@ fn test_any_f64_true_when_one_matches() {
     v.push(1.0);
     v.push(2.0);
     v.push(3.0);
-    assert(iter.any(v.into_iter(), |x: f64| x > 2.5));
+    assert(v.into_iter().any(|x: f64| x > 2.5));
 }
 
 #[test]
@@ -150,7 +148,7 @@ fn test_all_str_true_when_all_match() {
     var v: Vec<string> = Vec.new();
     v.push("foo");
     v.push("fob");
-    assert(iter.all(v.into_iter(), |s: string| s.starts_with("fo")));
+    assert(v.into_iter().all(|s: string| s.starts_with("fo")));
 }
 
 #[test]
@@ -158,13 +156,13 @@ fn test_all_false_when_one_fails() {
     var v: Vec<string> = Vec.new();
     v.push("foo");
     v.push("bar");
-    assert(!iter.all(v.into_iter(), |s: string| s.starts_with("fo")));
+    assert(!v.into_iter().all(|s: string| s.starts_with("fo")));
 }
 
 #[test]
 fn test_all_true_on_empty() {
     let v: Vec<string> = Vec.new();
-    assert(iter.all(v.into_iter(), |s: string| s == "x"));
+    assert(v.into_iter().all(|s: string| s == "x"));
 }
 
 #[test]
@@ -172,7 +170,7 @@ fn test_all_f64_false_when_one_fails() {
     var v: Vec<f64> = Vec.new();
     v.push(1.0);
     v.push(-1.0);
-    assert(!iter.all(v.into_iter(), |x: f64| x > 0.0));
+    assert(!v.into_iter().all(|x: f64| x > 0.0));
 }
 
 // ── Generic numeric sum ──────────────────────────────────────────────────────────
@@ -182,13 +180,13 @@ fn test_sum_f64_three_elements() {
     v.push(1.0);
     v.push(2.5);
     v.push(3.0);
-    assert(iter.sum(v.into_iter()) == 6.5);
+    assert(v.into_iter().sum() == 6.5);
 }
 
 #[test]
 fn test_sum_f64_empty_vec_returns_zero() {
     let v: Vec<f64> = Vec.new();
-    assert(iter.sum(v.into_iter()) == 0.0);
+    assert(v.into_iter().sum() == 0.0);
 }
 
 // ── take ───────────────────────────────────────────────────────────────────
@@ -198,7 +196,7 @@ fn test_take_fewer_than_length() {
     v.push("a");
     v.push("b");
     v.push("c");
-    let result = iter.collect(iter.take(v.into_iter(), 2));
+    let result = v.into_iter().take(2).collect();
     assert(result.len() == 2);
     assert(result[0] == "a");
     assert(result[1] == "b");
@@ -209,7 +207,7 @@ fn test_take_more_than_length_clamps() {
     var v: Vec<string> = Vec.new();
     v.push("x");
     v.push("y");
-    let result = iter.collect(iter.take(v.into_iter(), 99));
+    let result = v.into_iter().take(99).collect();
     assert(result.len() == 2);
 }
 
@@ -217,7 +215,7 @@ fn test_take_more_than_length_clamps() {
 fn test_take_zero_returns_empty() {
     var v: Vec<string> = Vec.new();
     v.push("x");
-    let result = iter.collect(iter.take(v.into_iter(), 0));
+    let result = v.into_iter().take(0).collect();
     assert(result.len() == 0);
 }
 
@@ -226,7 +224,7 @@ fn test_take_negative_n_returns_empty() {
     var v: Vec<string> = Vec.new();
     v.push("a");
     v.push("b");
-    let result = iter.collect(iter.take(v.into_iter(), -5));
+    let result = v.into_iter().take(-5).collect();
     assert(result.len() == 0);
 }
 
@@ -236,7 +234,7 @@ fn test_take_f64_fewer_than_length() {
     v.push(1.0);
     v.push(2.0);
     v.push(3.0);
-    let result = iter.collect(iter.take(v.into_iter(), 2));
+    let result = v.into_iter().take(2).collect();
     assert(result.len() == 2);
     assert(result[0] == 1.0);
     assert(result[1] == 2.0);
@@ -249,7 +247,7 @@ fn test_skip_drops_first_n() {
     v.push("a");
     v.push("b");
     v.push("c");
-    let result = iter.collect(iter.skip(v.into_iter(), 1));
+    let result = v.into_iter().skip(1).collect();
     assert(result.len() == 2);
     assert(result[0] == "b");
     assert(result[1] == "c");
@@ -260,7 +258,7 @@ fn test_skip_more_than_length_returns_empty() {
     var v: Vec<string> = Vec.new();
     v.push("a");
     v.push("b");
-    let result = iter.collect(iter.skip(v.into_iter(), 10));
+    let result = v.into_iter().skip(10).collect();
     assert(result.len() == 0);
 }
 
@@ -269,7 +267,7 @@ fn test_skip_zero_returns_all() {
     var v: Vec<string> = Vec.new();
     v.push("p");
     v.push("q");
-    let result = iter.collect(iter.skip(v.into_iter(), 0));
+    let result = v.into_iter().skip(0).collect();
     assert(result.len() == 2);
 }
 
@@ -284,7 +282,7 @@ fn test_skip_negative_n_returns_all() {
     var v: Vec<string> = Vec.new();
     v.push("a");
     v.push("b");
-    let result = iter.collect(iter.skip(v.into_iter(), -5));
+    let result = v.into_iter().skip(-5).collect();
     assert(result.len() == 2);
     assert(result[0] == "a");
 }
@@ -295,7 +293,7 @@ fn test_skip_f64_drops_first_n() {
     v.push(1.0);
     v.push(2.0);
     v.push(3.0);
-    let result = iter.collect(iter.skip(v.into_iter(), 1));
+    let result = v.into_iter().skip(1).collect();
     assert(result.len() == 2);
     assert(result[0] == 2.0);
     assert(result[1] == 3.0);
@@ -312,7 +310,7 @@ fn test_count_of_filter_prefix_match() {
     v.push("foo");
     v.push("bar");
     v.push("baz");
-    let matched = iter.count(iter.filter(v.into_iter(), |s: string| s.starts_with("b")));
+    let matched = v.into_iter().filter(|s: string| s.starts_with("b")).count();
     assert(matched == 2);
 }
 
@@ -321,7 +319,7 @@ fn test_count_of_filter_none_match_is_zero() {
     var v: Vec<string> = Vec.new();
     v.push("foo");
     v.push("qux");
-    let matched = iter.count(iter.filter(v.into_iter(), |s: string| s.starts_with("z")));
+    let matched = v.into_iter().filter(|s: string| s.starts_with("z")).count();
     assert(matched == 0);
 }
 
@@ -331,7 +329,7 @@ fn test_count_of_filter_f64_positives() {
     v.push(1.0);
     v.push(-1.0);
     v.push(2.5);
-    let matched = iter.count(iter.filter(v.into_iter(), |x: f64| x > 0.0));
+    let matched = v.into_iter().filter(|x: f64| x > 0.0).count();
     assert(matched == 2);
 }
 
@@ -342,13 +340,13 @@ fn test_product_three_elements() {
     v.push(2);
     v.push(3);
     v.push(4);
-    assert(iter.product(v.into_iter()) == 24);
+    assert(v.into_iter().product() == 24);
 }
 
 #[test]
 fn test_product_empty_vec_returns_one() {
     let v: Vec<i64> = Vec.new();
-    assert(iter.product(v.into_iter()) == 1);
+    assert(v.into_iter().product() == 1);
 }
 
 #[test]
@@ -357,13 +355,13 @@ fn test_product_f64_three_elements() {
     v.push(2.0);
     v.push(0.5);
     v.push(4.0);
-    assert(iter.product(v.into_iter()) == 4.0);
+    assert(v.into_iter().product() == 4.0);
 }
 
 #[test]
 fn test_product_f64_empty_vec_returns_one() {
     let v: Vec<f64> = Vec.new();
-    assert(iter.product(v.into_iter()) == 1.0);
+    assert(v.into_iter().product() == 1.0);
 }
 
 // ── VecIter fluent surface ────────────────────────────────────────────────
@@ -373,7 +371,7 @@ fn test_vec_iter_map_method_delegates_to_iter() {
     values.push(1);
     values.push(2);
     values.push(3);
-    let result = iter.collect(values.into_iter().map(|x: i64| x * 2));
+    let result = values.into_iter().map(|x: i64| x * 2).collect();
     assert(result.len() == 3);
     assert(result[0] == 2);
     assert(result[2] == 6);
@@ -394,7 +392,7 @@ fn test_vec_iter_filter_method_keeps_exact_matching_values() {
     values.push(4);
     values.push(5);
     let filtered = values.into_iter().filter(|value: i64| value % 2 == 0);
-    let result = iter.collect(filtered);
+    let result = filtered.collect();
     assert(result.len() == 2);
     assert(result[0] == 2);
     assert(result[1] == 4);
@@ -455,7 +453,7 @@ fn test_vec_iter_enumerate_method_keeps_indices_and_values() {
     var values: Vec<i64> = Vec.new();
     values.push(7);
     values.push(9);
-    let indexed = iter.collect(values.into_iter().enumerate());
+    let indexed = values.into_iter().enumerate().collect();
     assert(indexed.len() == 2);
     assert(indexed[0].0 == 0);
     assert(indexed[0].1 == 7);
@@ -469,7 +467,7 @@ fn test_vec_iter_take_method_clamps_to_exact_prefix() {
     values.push(5);
     values.push(6);
     values.push(7);
-    let prefix = iter.collect(values.into_iter().take(2));
+    let prefix = values.into_iter().take(2).collect();
     assert(prefix.len() == 2);
     assert(prefix[0] == 5);
     assert(prefix[1] == 6);
@@ -481,7 +479,7 @@ fn test_vec_iter_skip_method_keeps_exact_suffix() {
     values.push(5);
     values.push(6);
     values.push(7);
-    let suffix = iter.collect(values.into_iter().skip(2));
+    let suffix = values.into_iter().skip(2).collect();
     assert(suffix.len() == 1);
     assert(suffix[0] == 7);
 }
@@ -507,8 +505,8 @@ fn test_filter_map_collect_two_deep_chain_preserves_values() {
     values.push(3);
     values.push(4);
     let filtered = values.into_iter().filter(|value: i64| value % 2 == 0);
-    let mapped = iter.map(filtered, |value: i64| value * 10);
-    let result = iter.collect(mapped);
+    let mapped = filtered.map(|value: i64| value * 10);
+    let result = mapped.collect();
     assert(result.len() == 2);
     assert(result[0] == 20);
     assert(result[1] == 40);
@@ -537,7 +535,7 @@ fn test_let_bound_into_iter_method_chain_executes() {
 //
 // `test_filter_map_collect_two_deep_chain_preserves_values` above predates
 // adapter method surfaces: `Filter<I, A>` had no methods of its own, so the
-// chain had to drop back to `iter.map(filtered, f)` after the first `.filter`.
+// chain had to drop back to `filtered.map(f)` after the first `.filter`.
 // These cases exercise the fluent spelling all the way through, with a
 // negative control (an element the filter must drop) so the assertions
 // cannot pass from a no-op filter.
@@ -589,7 +587,7 @@ fn without_terminal_claims(ledger: ClaimsLedger) -> Vec<Claim> {
     let terminal_runs = ledger.terminal_runs;
     let claims = ledger.claims.into_iter();
     let active = claims.filter(|claim: Claim| !terminal_runs.contains(claim.run_id));
-    iter.collect(active)
+    active.collect()
 }
 
 #[test]
@@ -622,7 +620,7 @@ fn test_range_becomes_an_iterator() {
     assert(total((0..5).into_iter()) == 10);
     assert(total((0..=9).rev().step_by(3).into_iter()) == 18);
     assert(total((5..0).into_iter()) == 0);
-    let doubled = iter.collect(iter.map((1..4).into_iter(), |value: i64| value * 2));
+    let doubled = (1..4).into_iter().map(|value: i64| value * 2).collect();
     assert(doubled == [2, 4, 6]);
     var seen: Vec<u8> = [];
     let last: Range<u8> = 253..=255;

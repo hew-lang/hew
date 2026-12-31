@@ -43,12 +43,12 @@ fn serve(consume listener: net.Listener, requests: i64) {
         }
         let reply = match reader.parse() {
             .Ok(.Some(req)) => match req.path() {
-                "/hello" => codec.response_text(200, "hi from hew"),
-                "/health" => codec.response_json(200, "{\"status\":\"ok\"}"),
-                _ => codec.response_text(404, "not found"),
+                "/hello" => codec.build_response(200, "hi from hew"),
+                "/health" => codec.build_response(200, "{\"status\":\"ok\"}", .Json),
+                _ => codec.build_response(404, "not found"),
             }
-            .Ok(.None) => codec.response_text(400, "incomplete request"),
-            .Err(error) => codec.response_text(error.status(), "rejected"),
+            .Ok(.None) => codec.build_response(400, "incomplete request"),
+            .Err(error) => codec.build_response(error.status(), "rejected"),
         }.expect("valid response fields");
         let _ = conn.send(reply.to_bytes());
         conn.close();
@@ -61,7 +61,7 @@ fn fetch(addr: string, host: string, path: string) {
         .Ok(conn) => conn,
         .Err(_) => panic(f"network setup failed"),
     };
-    let _ = conn.send(codec.build_get(host, path).expect("valid request fields").to_bytes());
+    let _ = conn.send(codec.build_request("GET", host, path).expect("valid request fields").to_bytes());
     var reader = codec.response_reader();
     var done = false;
     while !done {

@@ -11,28 +11,22 @@ use crate::execution_context::{current_context, set_current_context, HewExecutio
 use crate::fault::HewFault;
 use crate::wake::blocking::Readiness;
 use crate::wake::HewWaker;
-use std::cell::Cell;
 use std::ffi::c_void;
 
 mod poll;
 pub(crate) use poll::poll_root;
 
-thread_local! {
-    /// The context of the root task this thread is driving, or null.
-    static ROOT_CONTEXT: Cell<*mut HewExecutionContext> = const { Cell::new(std::ptr::null_mut()) };
-}
-
 /// Whether the running code is a process root task's own body, which this
 /// thread resumes directly: no scheduler worker is needed to wake it.
 pub(crate) fn current_context_is_process_root() -> bool {
     let context = current_context();
-    !context.is_null() && ROOT_CONTEXT.with(Cell::get) == context
+    !context.is_null() && crate::turn_poll::current_root_context() == context
 }
 
 /// Whether the running code is a process root's own body, or what that body
 /// drives on its thread in a context of its own, such as a generator.
 pub(crate) fn runs_in_process_root_body() -> bool {
-    let root = ROOT_CONTEXT.with(Cell::get);
+    let root = crate::turn_poll::current_root_context();
     let mut current = current_context();
     while !root.is_null() && !current.is_null() {
         if current == root {
@@ -49,7 +43,7 @@ pub(crate) fn runs_in_process_root_body() -> bool {
 /// turn: the root's body, a task, or what either one drives in a context of
 /// its own, such as a generator. The caller has ruled out accepted work.
 pub(crate) fn current_work_is_process_roots() -> bool {
-    let root = ROOT_CONTEXT.with(Cell::get);
+    let root = crate::turn_poll::current_root_context();
     let mut current = current_context();
     while !current.is_null() {
         // SAFETY: the installed context, and each one it replaced, is live
@@ -68,9 +62,9 @@ pub(crate) fn current_work_is_process_roots() -> bool {
 pub(crate) fn as_process_root_for_test<R>(body: impl FnOnce() -> R) -> R {
     let mut context = HewExecutionContext::default();
     let previous = set_current_context(&raw mut context);
-    let enclosing_root = ROOT_CONTEXT.with(|root| root.replace(&raw mut context));
+    let enclosing_root = crate::turn_poll::replace_root_context(&raw mut context);
     let result = body();
-    ROOT_CONTEXT.with(|root| root.set(enclosing_root));
+    let _ = crate::turn_poll::replace_root_context(enclosing_root);
     let _ = set_current_context(previous);
     result
 }
@@ -130,7 +124,7 @@ impl RootExecution {
         }
         impl Drop for RestoreContext {
             fn drop(&mut self) {
-                ROOT_CONTEXT.with(|root| root.set(self.enclosing_root));
+                let _ = crate::turn_poll::replace_root_context(self.enclosing_root);
                 let _installed = set_current_context(self.previous);
             }
         }
@@ -138,7 +132,7 @@ impl RootExecution {
         self.context.prev_context = previous;
         let context = &raw mut self.context;
         let _previous = set_current_context(context);
-        let enclosing_root = ROOT_CONTEXT.with(|root| root.replace(context));
+        let enclosing_root = crate::turn_poll::replace_root_context(context);
         let restore = RestoreContext {
             previous,
             enclosing_root,
@@ -648,14 +642,4 @@ mod tests {
         assert_eq!(current_context(), &raw mut second);
         let _ = set_current_context(previous);
     }
-}
-
-/// Take the root this thread drives, for a turn about to park.
-pub(crate) fn take_root_for_park() -> *mut HewExecutionContext {
-    ROOT_CONTEXT.with(|root| root.replace(std::ptr::null_mut()))
-}
-
-/// Give a resumed turn back the root it parked with.
-pub(crate) fn restore_root_after_park(root: *mut HewExecutionContext) {
-    ROOT_CONTEXT.with(|slot| slot.set(root));
 }

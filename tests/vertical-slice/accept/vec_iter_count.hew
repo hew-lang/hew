@@ -1,14 +1,12 @@
 // Counting a cursor leaves the source vector usable. The two values share
 // their backing and the cursor advances independently.
 
-import std.iter;
-
 pub fn main() -> i64 {
     var v: Vec<i64> = Vec.new();
     v.push(10);
     v.push(20);
     v.push(30);
-    let n = iter.count(v.iter());
+    let n = v.iter().count();
     if v.len() != 3 {
         return 99;
     }

@@ -1061,7 +1061,7 @@ fn configured_limits_fail_before_binding() {
         let server = unsafe { hew_http_server_new_with_limits(addr.as_ptr(), cap, timeout, age) };
         assert!(server.is_null());
         assert_eq!(hew_http_last_listen_errno(), -1);
-        assert!(http_last_error_text().contains("http.listen_with"));
+        assert!(http_last_error_text().contains("http.listen"));
     }
 }
 

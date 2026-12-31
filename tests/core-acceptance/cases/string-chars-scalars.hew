@@ -1,38 +1,36 @@
-import std.iter;
-
-// `iter.collect(string.iter())` yields the Unicode scalars of a string as an owned
+// `string.iter().collect()` yields the Unicode scalars of a string as an owned
 // `Vec<char>`: ASCII, multi-byte scalars, an embedded NUL and the empty string.
 fn scalars(text: string) -> i64 {
     var total = 0;
-    for c in iter.collect(text.iter()) {
+    for c in text.iter().collect() {
         total = total + (c as i64);
     }
     return total;
 }
 
 fn main() {
-    let ascii = iter.collect("abc".iter());
+    let ascii = "abc".iter().collect();
     assert(ascii.len() == 3);
     assert(ascii[0] == 'a');
     assert(ascii[2] == 'c');
 
     // Each scalar is one element regardless of its UTF-8 width.
-    let mixed = iter.collect("Aé中🙂".iter());
+    let mixed = "Aé中🙂".iter().collect();
     assert(mixed.len() == 4);
     assert(mixed[0] == 'A');
     assert(mixed[3] == '🙂');
     assert((mixed[3] as i64) == 128578);
 
     // A NUL is an ordinary scalar, not a terminator.
-    let nul = iter.collect("a\0b".iter());
+    let nul = "a\0b".iter().collect();
     assert(nul.len() == 3);
     assert(nul[1] == '\0');
     assert(nul[2] == 'b');
-    assert(iter.collect("".iter()).len() == 0);
+    assert("".iter().collect().len() == 0);
 
     // The source string is untouched and the result is the caller's.
     let source = "hold".to_upper();
-    let held = iter.collect(source.iter());
+    let held = source.iter().collect();
     assert(held.len() == 4);
     assert(source == "HOLD");
     assert(scalars("abc") == 294);

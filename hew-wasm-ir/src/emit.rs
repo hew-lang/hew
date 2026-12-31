@@ -884,6 +884,57 @@ mod tests {
     }
 
     #[test]
+    fn checked_byte_sum_truncates_the_value_and_preserves_the_flag() {
+        let ctx = Context::create();
+        let m = ctx.create_module("checked");
+        let main = m.add_function("_start", ctx.void_type().fn_type(&[], false), None);
+        let b = ctx.create_builder();
+        b.position_at_end(ctx.append_basic_block(main, "entry"));
+        let byte = ctx.i8_type();
+        let word = ctx.i64_type();
+        let add = Intrinsic::find("llvm.uadd.with.overflow")
+            .unwrap()
+            .get_declaration(&m, &[byte.into()])
+            .unwrap();
+        let pair = b
+            .build_call(
+                add,
+                &[
+                    byte.const_all_ones().into(),
+                    byte.const_int(2, false).into(),
+                ],
+                "",
+            )
+            .unwrap()
+            .basic()
+            .unwrap();
+        let sum = b.build_extract_value(pair, 0, "").unwrap().into_int_value();
+        let flag = b.build_extract_value(pair, 1, "").unwrap().into_int_value();
+        let equal = b
+            .build_int_compare(IntPredicate::EQ, sum, byte.const_int(1, false), "")
+            .unwrap();
+        let boolean = b.build_int_z_extend(equal, byte, "").unwrap();
+        let signed = b.build_int_s_extend(flag, byte, "").unwrap();
+        let low = b
+            .build_int_truncate(word.const_int(256, false), byte, "")
+            .unwrap();
+        // Widen again so a stray high bit is observable even after the store.
+        for (name, value) in [
+            ("sum", sum),
+            ("equal", boolean),
+            ("mask", signed),
+            ("low", low),
+        ] {
+            let data = m.add_global(word, None, name);
+            data.set_initializer(&word.const_zero());
+            let wide = b.build_int_z_extend(value, word, "").unwrap();
+            b.build_store(data.as_pointer_value(), wide).unwrap();
+        }
+        b.build_return(None).unwrap();
+        check_memory(&m, &[1, 1, 255, 0]);
+    }
+
+    #[test]
     fn signed_c_arguments_keep_their_narrow_bit_patterns() {
         let ctx = Context::create();
         let module = ctx.create_module("narrow");

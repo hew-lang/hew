@@ -21,7 +21,6 @@ impl Connection {
 
 extern "C" {
     fn hew_tcp_connect(addr: string) -> Connection;
-    fn hew_tcp_connect_timeout(host: string, port: i32, timeout_ms: i32) -> Connection;
     fn hew_tcp_close(consume conn: Connection) -> i32;
 }
 "#;
@@ -210,7 +209,7 @@ fn tcp_like_owned_results_join_one_qualified_lifecycle() {
     assert_eq!(candidate.release_symbol, "hew_tcp_close");
     assert_eq!(
         candidate.producer_symbols,
-        ["hew_tcp_connect", "hew_tcp_connect_timeout"]
+        ["hew_tcp_connect"]
             .into_iter()
             .map(str::to_string)
             .collect()

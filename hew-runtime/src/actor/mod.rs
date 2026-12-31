@@ -5,6 +5,7 @@
 //! module and its submodules.
 
 use crate::lifetime::live_actors;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
 use std::ptr;
@@ -469,16 +470,6 @@ pub(crate) use native_test_hooks::{
 
 // ── Thread-local local ask error ────────────────────────────────────────
 
-thread_local! {
-    /// Error discriminant for the most recent `hew_actor_ask` /
-    /// `hew_actor_ask_timeout` / `ask_incarnation` call on this thread.
-    ///
-    /// Set to an [`AskError`] value on every NULL return; reset to
-    /// `AskError::None` on every non-NULL return and after being read via
-    /// `hew_actor_ask_take_last_error`.
-    static LAST_ACTOR_ASK_ERROR: Cell<i32> = const { Cell::new(AskError::None as i32) };
-}
-
 /// Write `err` to the local-ask error slot and return `null`.
 #[inline]
 #[cfg(not(target_arch = "wasm32"))]
@@ -505,14 +496,14 @@ fn actor_ask_null(err: AskError) -> *mut c_void {
     )
 )]
 pub(crate) fn record_ask_error(err: AskError) {
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(err as i32));
+    crate::turn_poll::set_ask_error(err as i32);
 }
 
 /// Clear the local-ask error slot (called on successful ask return).
 #[inline]
 #[cfg(not(target_arch = "wasm32"))]
 fn actor_ask_clear() {
-    LAST_ACTOR_ASK_ERROR.with(|c| c.set(AskError::None as i32));
+    crate::turn_poll::set_ask_error(AskError::None as i32);
 }
 
 /// Read and clear the last local ask error for the current thread.
@@ -520,11 +511,7 @@ fn actor_ask_clear() {
 /// Intended to be called by `hew_node.rs` when bridging a local delegation
 /// error into the node error slot, without exposing the slot directly.
 pub(crate) fn actor_ask_take_last_error_raw() -> i32 {
-    LAST_ACTOR_ASK_ERROR.with(|c| {
-        let v = c.get();
-        c.set(AskError::None as i32);
-        v
-    })
+    crate::turn_poll::take_ask_error()
 }
 
 /// Map a send-side [`HewError`] code to its [`AskError`] discriminant.
@@ -1524,13 +1511,3 @@ mod wasm_tests;
 // Neither Miri nor TSan can follow Loom's stack switching.
 #[cfg(all(test, not(miri), not(hew_tsan), not(target_arch = "wasm32")))]
 mod external_trap_loom;
-
-/// Take this thread's last ask error, for a turn about to park.
-pub(crate) fn take_ask_error_for_park() -> i32 {
-    LAST_ACTOR_ASK_ERROR.with(|error| error.replace(AskError::None as i32))
-}
-
-/// Give a resumed turn back the last ask error it parked with.
-pub(crate) fn restore_ask_error_after_park(error: i32) {
-    LAST_ACTOR_ASK_ERROR.with(|slot| slot.set(error));
-}

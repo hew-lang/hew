@@ -90,32 +90,32 @@ fn check_f3_framing() {
 fn check_f4_crlf() {
     // A path carrying an embedded CRLF would inject a header / split the request
     // line — the client builder rejects it (checked error, request never sent).
-    let injected_path = codec.build_request("GET", "h", "/x\r\nEvil: 1", "", "");
+    let injected_path = codec.build_request("GET", "h", "/x\r\nEvil: 1");
     assert(injected_path.is_err());
 
     // A host carrying an embedded CRLF is likewise rejected.
-    let injected_host = codec.build_request("GET", "h\r\nEvil: 1", "/x", "", "");
+    let injected_host = codec.build_request("GET", "h\r\nEvil: 1", "/x");
     assert(injected_host.is_err());
 
     // A method carrying a control character is rejected.
-    let injected_method = codec.build_request("GE\nT", "h", "/x", "", "");
+    let injected_method = codec.build_request("GE\nT", "h", "/x");
     assert(injected_method.is_err());
 
     // A bare-LF in a content type is rejected.
-    let injected_ct = codec.build_request("POST", "h", "/x", "data", "text/plain\nEvil: 1");
+    let injected_ct = codec.build_request("POST", "h", "/x", "data", .Other("text/plain\nEvil: 1"));
     assert(injected_ct.is_err());
 
     // A clean request still builds and carries no injected header.
-    let clean = codec.build_get("h", "/x").expect("valid request");
+    let clean = codec.build_request("GET", "h", "/x").expect("valid request");
     assert(!(clean).is_empty());
     assert((clean).contains("GET /x HTTP/1.1"));
 
     // The server response builder rejects a CRLF-bearing content type.
-    let injected_resp = codec.build_response(200, "text/plain\r\nEvil: 1", "ok");
+    let injected_resp = codec.build_response(200, "ok", .Other("text/plain\r\nEvil: 1"));
     assert(injected_resp.is_err());
 
     // A clean response still builds.
-    let clean_resp = codec.response_text(200, "ok").expect("valid response");
+    let clean_resp = codec.build_response(200, "ok").expect("valid response");
     assert(!(clean_resp).is_empty());
 }
 

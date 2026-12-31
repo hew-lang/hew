@@ -137,6 +137,12 @@ fn compile_reports_fixes_and_locates_an_unresolved_import() {
     );
     assert!(!lint.fixes.is_empty());
 
+    let tests_only = compiler.compile("#[test] fn adds() { assert(1 + 1 == 2); }");
+    assert!(tests_only.bytes.is_none());
+    assert!(tests_only
+        .diagnostics
+        .iter()
+        .any(|d| d.kind == "E_NO_MAIN" && d.channel == "user"));
     let source = r#"extern "C" { fn unlinked() -> i64; }
 fn main() { unsafe { println(unlinked()); } }"#;
     let rejected = compiler.compile(source);
@@ -150,6 +156,41 @@ fn main() { unsafe { println(unlinked()); } }"#;
     assert!(error.message.contains("unlinked"), "{}", error.message);
     assert_eq!(error.start_offset, source.rfind("unlinked").unwrap());
     assert_eq!(error.source_module.as_deref(), Some("playground.hew"));
+}
+
+#[test]
+#[ignore = "needs the runtime built by make browser-compiler-test"]
+fn a_project_reports_the_files_it_imports() {
+    let runtime = fs::read(std::env::var("HEW_TEST_RUNTIME").unwrap()).unwrap();
+    let compiler = Compiler::new(&runtime).unwrap();
+    let compile = |entry: &str| {
+        let files = [
+            ("main.hew", entry),
+            ("user/hew.toml", "[package]\nname = \"user\"\n"),
+            (
+                "user/nav.hew",
+                "import user.steps; pub fn go() -> string { steps.go() }",
+            ),
+            ("user/steps.hew", "pub fn go() -> string { \"MOVE\" }"),
+            ("user/spare.hew", "this file is not imported"),
+        ];
+        compiler.compile_project(
+            "main.hew",
+            files.iter().map(|(path, _)| (*path).into()).collect(),
+            files.iter().map(|(_, text)| (*text).into()).collect(),
+        )
+    };
+    let built =
+        compile("import std.io; import user.nav as route; fn main() { println(route.go()); }");
+    assert!(
+        built.bytes.is_some(),
+        "{}",
+        serde_json::to_string(&built.diagnostics).unwrap()
+    );
+    assert_eq!(built.used_files, ["user/nav.hew", "user/steps.hew"]);
+    assert!(compile("import user.nav; fn main() { println(missing); }")
+        .used_files
+        .is_empty());
 }
 
 #[test]

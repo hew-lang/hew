@@ -45,7 +45,7 @@ pub actor Engine: Stock {
 
         // Publish the effect and its original answer in one replacement.
         // Do not tell the caller a failed commit definitely did nothing.
-        fs.write_atomic("../inventory.json", json.encode(inventory).to_bytes()).expect("commit inventory");
+        fs.write_atomic("../inventory.json", json.encode(inventory)).expect("commit inventory");
         if order == 27 {
             println(f"COMMITTED {role} {order}");
             os.wait_for_shutdown();

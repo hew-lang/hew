@@ -438,8 +438,8 @@ impl Checker {
             ("std.net.tls", None, "connect") => {
                 self.check_port_arg(args, 1, "tls.connect");
             }
-            ("std.net.smtp", None, "connect" | "connect_tls" | "send" | "send_html") => {
-                self.check_port_arg(args, 1, &format!("smtp.{fn_name}"));
+            ("std.net.smtp", None, "connect") => {
+                self.check_port_arg(args, 1, "smtp.connect");
             }
             ("std.random", None, "randint") => {
                 self.check_random_range(args, "random.randint");
@@ -464,7 +464,7 @@ impl Checker {
             }
             _ => {
                 // Trait-dispatched receiver methods whose declaring owner may
-                // be the trait (`MessageMethods`, `RequestMethods`) or impl.
+                // be the trait (`MessageMethods`) or impl.
                 self.check_receiver_stdlib_method(
                     module_path.as_str(),
                     owner_name.as_deref(),
@@ -510,14 +510,9 @@ impl Checker {
         }
 
         let is_http_request = module_path == "std.net.http.server"
-            && (matches!(owner_name, Some("Request" | "RequestMethods"))
+            && (owner_name == Some("Request")
                 || receiver_key == Some("std.net.http.server.Request"));
-        if is_http_request
-            && matches!(
-                fn_name,
-                "respond" | "respond_text" | "respond_json" | "respond_stream"
-            )
-        {
+        if is_http_request && matches!(fn_name, "respond" | "respond_stream") {
             if let Some(arg) = arg_by_pos_or_name(args, 0, "status") {
                 if let Some(status) = self.eval_const_int(arg) {
                     if !(100..=599).contains(&status) {

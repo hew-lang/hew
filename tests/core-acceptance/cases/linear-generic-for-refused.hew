@@ -2,7 +2,6 @@
 // instantiation: one left by `break`, and a user iterator whose end proves
 // nothing about what it holds. A library body's refusal is reported at the
 // program's call.
-import std.iter;
 
 #[linear]
 type Txn {
@@ -75,7 +74,7 @@ fn drain<I>(consume it: I) -> i64 where I: Iterator<Item = i64> {
 fn main() {
     first(Txn { id: 1 });
     println(f"{drain(Cursor { held: Txn { id: 2 }, left: 2 })}");
-    println(f"{iter.any(keep(Txn { id: 3 }), |x: i64| x == 1)}");
+    println(f"{keep(Txn { id: 3 }).any(|x: i64| x == 1)}");
     let v = [Txn { id: 4 }];
-    println(f"{iter.count(v.into_iter())}");
+    println(f"{v.into_iter().count()}");
 }

@@ -376,7 +376,7 @@ fn main() {
             ),
             (
                 "std.process",
-                "process.start_group(process.command(\"true\", Vec.new()), process.inherited_options())",
+                "process.start(process.command(\"true\", Vec.new()), group: true)",
                 "Process execution operations",
             ),
             (
@@ -568,7 +568,7 @@ fn main() {
     fn wasm_rejects_quic_module_call() {
         let source = concat!(
             "import std.net.quic;\n",
-            "fn main() { quic.new_client(); }\n",
+            "fn main() { quic.new_insecure_client(); }\n",
         );
         let output = check_wasm_with_registry(source);
         assert!(
@@ -645,7 +645,7 @@ fn main() {
             "    let _ = ws.connect(\"ws://127.0.0.1:9001/\", ws.options());\n",
             "    let _connect = ws.connect;\n",
             "}\n",
-            "fn use_conn(conn: ws.Conn) { let _ = conn.send_text(\"payload\"); }\n",
+            "fn use_conn(conn: ws.Conn) { let _ = conn.send(.Text(\"payload\")); }\n",
             "fn use_server(server: ws.Server) { server.port(); }\n",
         );
         let output = check_wasm_with_registry(source);
@@ -686,7 +686,7 @@ fn main() {
     fn wasm_rejects_websocket_handle_methods() {
         let source = concat!(
             "import std.net.websocket;\n",
-            "fn use_conn(conn: websocket.Conn) { let _ = conn.send_text(\"payload\"); }\n",
+            "fn use_conn(conn: websocket.Conn) { let _ = conn.send(.Text(\"payload\")); }\n",
             "fn use_server(server: websocket.Server) { server.port(); }\n",
         );
         let output = check_wasm_with_registry(source);
@@ -952,7 +952,7 @@ fn main() {
     fn native_quic_no_platform_error() {
         let source = concat!(
             "import std.net.quic;\n",
-            "fn main() { quic.new_client(); }\n",
+            "fn main() { quic.new_insecure_client(); }\n",
         );
         let result = hew_parser::parse(source);
         assert!(

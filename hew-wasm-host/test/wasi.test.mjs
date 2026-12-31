@@ -643,14 +643,25 @@ test('dynamic linker rejects malloc() === 0, zero-initializes static memory, and
   assert.equal(ok.exitCode, 0);
   assert.equal(ok.replayable, true);
 
-  // Guest unreachable and stack overflow trap cleanly, while a caller stdout RangeError propagates.
+  // Only stack exhaustion becomes a Hew failure. Other traps stay traps.
   const trapProgram = buildSideModule({ id, startBody: [0, 0x00, 0x0b] });
   const trapped = await run({ runtime: dirtyRuntime, program: trapProgram });
   assert.equal(trapped.status, 'trapped');
 
   const recurseProgram = buildSideModule({ id, startBody: [0, 0x10, 0, 0x0b] });
-  const overflowed = await run({ runtime: dirtyRuntime, program: recurseProgram });
-  assert.equal(overflowed.status, 'trapped');
+  const recursion = { runtime: dirtyRuntime, program: recurseProgram };
+  const stderr = [];
+  const overflowed = await run({ ...recursion, stderr: (bytes) => stderr.push(bytes) });
+  assert.equal(overflowed.status, 'exited');
+  assert.equal(overflowed.exitCode, 1);
+  assert.equal(overflowed.error, 'StackOverflow (215)');
+  assert.equal(Buffer.concat(stderr).toString(), 'hew: failure: StackOverflow (215)\n');
+  const limited = await run({ ...recursion, maxOutputBytes: 1 });
+  assert.equal(limited.status, 'budget');
+  assert.equal(limited.error, 'output budget exceeded');
+  const sinkError = new RangeError('Maximum call stack size exceeded');
+  const fail = () => { throw sinkError; };
+  await assert.rejects(run({ ...recursion, stderr: fail }), (err) => err === sinkError);
 
   const sayProgram = buildSideModule({
     id,
@@ -661,11 +672,9 @@ test('dynamic linker rejects malloc() === 0, zero-initializes static memory, and
     run({
       runtime: dirtyRuntime,
       program: sayProgram,
-      stdout: () => {
-        throw new RangeError('caller sink failure');
-      },
+      stdout: fail,
     }),
-    /caller sink failure/,
+    (err) => err === sinkError,
   );
 
   // Live run marks replayable: false on RunResult.

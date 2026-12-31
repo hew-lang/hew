@@ -152,7 +152,7 @@ fn main() {
                 .Err(net.NetError.TimedOut(_)) => {}
                 _ => panic("an expired connect must time out"),
             }
-            let connection = net.connect_timeout(address, 1s).expect("timed connect");
+            let connection = net.connect(address, timeout: 1s).expect("timed connect");
             match listener.accept(timeout: 0ns) {
                 .Err(net.NetError.TimedOut(_)) => {}
                 _ => panic("an expired accept must leave the connection queued"),
@@ -203,15 +203,15 @@ fn main() {
 #[test]
 fn network_timeouts_require_explicit_duration_units() {
     let calls = [
-        "net.connect_timeout(\"127.0.0.1:9\", TIME)",
+        "net.connect(\"127.0.0.1:9\", timeout: TIME)",
         "conn.set_read_timeout(TIME)",
         "conn.set_write_timeout(TIME)",
         "dns.resolve(\"localhost\", timeout: TIME)",
         "dns.lookup_host(\"localhost\", timeout: TIME)",
         "client.get(\"https://example.com\", timeout: TIME)",
         "server.set_request_timeout(TIME)",
-        "stream.recv_timeout(TIME)",
-        "stream.send_timeout(b\"data\", TIME)",
+        "stream.recv(timeout: TIME)",
+        "stream.send(b\"data\", timeout: TIME)",
     ];
     // Keep one call per line so an error on another API cannot satisfy this one.
     let imports = "import std.net; import std.net.dns; import std.net.http.server as http; import std.net.http.client; import std.net.quic;";

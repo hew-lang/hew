@@ -152,6 +152,8 @@ mod machine_event_send_e2e;
 mod machine_transition_watch_e2e;
 #[path = "suite/main_entry_exit.rs"]
 mod main_entry_exit;
+#[path = "suite/map_probe_cleanup_e2e.rs"]
+mod map_probe_cleanup_e2e;
 #[path = "suite/module_membership_e2e.rs"]
 mod module_membership_e2e;
 #[path = "suite/module_type_identity_e2e.rs"]
@@ -234,6 +236,8 @@ mod pkg_publish_fail_closed_e2e;
 mod pkg_resolver_e2e;
 #[path = "suite/pkg_update_e2e.rs"]
 mod pkg_update_e2e;
+#[path = "suite/plain_messages_e2e.rs"]
+mod plain_messages_e2e;
 #[path = "suite/primitive_direct_fmt_parity_e2e.rs"]
 mod primitive_direct_fmt_parity_e2e;
 #[path = "suite/program_cache_e2e.rs"]

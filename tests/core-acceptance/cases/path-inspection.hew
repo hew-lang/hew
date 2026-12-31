@@ -1,10 +1,12 @@
+import std.fs;
+
 import std.path;
 
 fn main() {
     let filename = "resource-capture-call.bin";
-    assert(path.exists(filename) && path.is_file(filename));
-    assert(!path.is_dir(filename) && path.is_dir("."));
-    assert(!path.exists("absent.bin") && !path.is_file("absent.bin"));
+    assert(fs.exists(filename) && fs.is_file(filename));
+    assert(!fs.is_dir(filename) && fs.is_dir("."));
+    assert(!fs.exists("absent.bin") && !fs.is_file("absent.bin"));
     assert(path.absolute(filename).ends_with(filename));
     let matches = path.glob("resource-capture-*.bin").expect("read matching files");
     assert(matches.len() == 2);

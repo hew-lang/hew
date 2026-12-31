@@ -3,7 +3,6 @@
 // the collected vector is released once. This was a fail-closed refusal while
 // a generator instance could not be monomorphized over its `()` return; it is
 // ordinary owning iteration now.
-import std.iter;
 
 gen fn counter(n: i64) -> i64 {
     var i: i64 = 0;
@@ -15,6 +14,6 @@ gen fn counter(n: i64) -> i64 {
 
 fn main() {
     let g = counter(3);
-    let doubled = iter.collect(iter.map(g, |x: i64| x * 2));
+    let doubled = g.map(|x: i64| x * 2).collect();
     println(doubled.len());
 }

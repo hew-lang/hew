@@ -254,6 +254,8 @@ pub struct TestRunOptions<'a> {
     pub coverage: Option<&'a super::coverage::Coverage>,
     pub include_ignored: bool,
     pub compile_paths: Option<&'a TestCompilePaths>,
+    /// Sources that finding the tests has parsed.
+    pub sources: Option<&'a hew_compile::SharedSources>,
     pub engine: crate::args::TestEngine,
     pub vm_runner: Option<&'a Path>,
     pub step_budget: u64,
@@ -672,12 +674,16 @@ fn compile_test(
     let binary_path = compile_paths
         .target
         .executable_path(emit_dir.path(), binary_name);
+    let mut documents = test
+        .doc
+        .as_ref()
+        .map(|doc| doc.documents.clone())
+        .unwrap_or_default();
+    if let Some(sources) = options.sources {
+        documents.share(sources);
+    }
     let compile_options = crate::compile::CompileOptions {
-        documents: test
-            .doc
-            .as_ref()
-            .map(|doc| doc.documents.clone())
-            .unwrap_or_default(),
+        documents,
         project_dir: test.doc.as_ref().map(|doc| doc.project_dir.clone()),
         opt_level: Some(options.opt_level),
         coverage_map: options
@@ -1521,6 +1527,7 @@ mod tests {
             &tests,
             TestRunOptions {
                 coverage: None,
+                sources: None,
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
@@ -1549,6 +1556,7 @@ mod tests {
             &discovered.tests,
             TestRunOptions {
                 coverage: None,
+                sources: None,
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,
@@ -1587,6 +1595,7 @@ mod tests {
         let executable = |opt_level| {
             let options = TestRunOptions {
                 coverage: None,
+                sources: None,
                 cases: 100,
                 opt_level,
                 include_ignored: false,
@@ -2044,6 +2053,7 @@ fn held_open() {
             &tests,
             TestRunOptions {
                 coverage: None,
+                sources: None,
                 cases: 100,
                 opt_level: hew_codegen_rs::OptLevel::O0,
                 include_ignored: false,

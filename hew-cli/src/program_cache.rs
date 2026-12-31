@@ -7,35 +7,27 @@
 //! build got: the contents of each file it read, the files it looked for
 //! without finding them, and the sources in each folder it listed.
 //!
-//! An entry is one file that carries its own checksum and appears complete or
-//! not at all, so builds can share the cache, and a damaged entry only means a
-//! build. Nothing here fails a build: a cache that cannot be used is not used.
+//! The same [`Store`] keeps the parts of a large program's machine code, for a
+//! build after an edit.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-
-use hew_compile::Observation;
-use hew_types::timing::Phase;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 use crate::compile::CompileOptions;
 use crate::link::{self, LinkOptions};
 use crate::target::TargetSpec;
+use hew_codegen_rs::store::Store;
+use hew_compile::Observation;
+use hew_types::timing::Phase;
+use serde::{Deserialize, Serialize};
 
 /// The cache's folder, or `off`.
 pub(crate) const VARIABLE: &str = "HEW_CACHE";
 
-/// The entries used least recently go when there are more bytes than this.
-const LIMIT: u64 = 1 << 30;
-
 /// Changes with the layout of an entry and with the parts of a key.
-const FORMAT: &str = "hew program 1";
-
-const CHECKSUM: usize = 32;
+const FORMAT: &str = "hew program 2";
 
 /// Variables other than Hew's own that a C driver, a linker or a system SDK
 /// reads.
@@ -74,7 +66,7 @@ const UNCACHED: &[&str] = &[
     "HEW_SANITIZE_THREAD",
 ];
 
-/// The folder of the finished programs, unless the cache is off or this user
+/// The folder of the kept build products, unless the cache is off or this user
 /// has no folder for caches.
 pub(crate) fn directory() -> Option<PathBuf> {
     let cache = match std::env::var_os(VARIABLE).filter(|value| !value.is_empty()) {
@@ -82,7 +74,13 @@ pub(crate) fn directory() -> Option<PathBuf> {
         Some(value) => std::path::absolute(value).ok()?,
         None => user_cache()?.join("hew"),
     };
-    Some(cache.join("programs"))
+    Some(cache.join("builds"))
+}
+
+/// Where this build may keep what it makes.
+pub(crate) fn store() -> Option<Store> {
+    let covered = UNCACHED.iter().all(|name| std::env::var_os(name).is_none());
+    directory().filter(|_| covered).map(Store::new)
 }
 
 fn user_cache() -> Option<PathBuf> {
@@ -108,23 +106,34 @@ pub(crate) struct Build<'a> {
     pub target: &'a TargetSpec,
     pub opt_level: hew_codegen_rs::OptLevel,
     pub options: &'a CompileOptions,
+    /// The runtime to link, when the caller found it.
+    pub hew_lib: Option<&'a Path>,
+}
+
+/// What a build gives besides the program.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Built {
+    /// Every file the build read.
+    pub prerequisites: Vec<PathBuf>,
+    /// The values each test takes, in the order of the program's tests.
+    pub properties: Vec<Vec<hew_codec::property::Shape>>,
 }
 
 /// The place in the cache of the program that `build` makes.
 #[derive(Debug)]
 pub(crate) struct Slot<'a> {
     build: Build<'a>,
-    directory: PathBuf,
+    store: Store,
     key: String,
 }
 
 /// What an entry holds besides the program.
 #[derive(Debug, Serialize, Deserialize)]
-struct Record {
+struct Record<B, T> {
     observations: Vec<Observation>,
-    prerequisites: Vec<PathBuf>,
+    built: B,
     /// What the build printed: the program's warnings.
-    printed: String,
+    printed: T,
 }
 
 impl<'a> Slot<'a> {
@@ -132,91 +141,45 @@ impl<'a> Slot<'a> {
     /// key covers.
     pub(crate) fn of(build: Build<'a>) -> Option<Self> {
         Some(Self {
-            directory: directory()?,
+            store: store()?,
             key: key(&build)?,
             build,
         })
     }
 
-    fn path(&self) -> PathBuf {
-        self.directory.join(&self.key)
-    }
-
     /// Write the kept program to `program`, print what its build printed and
-    /// return the files it was built from.
-    pub(crate) fn load(&self, program: &Path) -> Option<Vec<PathBuf>> {
+    /// return what else it gave.
+    pub(crate) fn load(&self, program: &Path) -> Option<Built> {
         let _phase = Phase::start("program cache");
-        let path = self.path();
-        let bytes = std::fs::read(&path).ok()?;
-        let Some((record, contents)) = open(&bytes) else {
-            let _ = std::fs::remove_file(&path);
-            return None;
-        };
+        let entry = self.store.load(&self.key)?;
+        let record = serde_json::from_slice::<Record<Built, String>>(entry.notes()).ok()?;
         if !record.observations.iter().all(Observation::holds) {
             return None;
         }
-        write_program(program, contents).ok()?;
-        if let Ok(entry) = OpenOptions::new().write(true).open(&path) {
-            let _ = entry.set_modified(SystemTime::now());
-        }
+        write_program(program, entry.product()).ok()?;
         hew_compile::err!("{}", record.printed);
-        Some(record.prerequisites)
+        Some(record.built)
     }
 
     /// Keep the program that this build made.
-    pub(crate) fn keep(
-        &self,
-        observations: Vec<Observation>,
-        prerequisites: &[PathBuf],
-        printed: String,
-    ) {
+    pub(crate) fn keep(&self, observations: Vec<Observation>, built: &Built, printed: &str) {
         let _phase = Phase::start("program cache");
         // A tool that was replaced during the build may have made some of it.
         if key(&self.build).as_ref() != Some(&self.key) {
             return;
         }
-        let record = Record {
+        let record = serde_json::to_vec(&Record {
             observations,
-            prerequisites: prerequisites.to_vec(),
+            built,
             printed,
-        };
-        let _ = self.write(&record);
-    }
-
-    fn write(&self, record: &Record) -> std::io::Result<()> {
-        let record = serde_json::to_vec(record)?;
-        let program = std::fs::read(self.build.output)?;
-        let length = (record.len() as u64).to_le_bytes();
-        let mut hash = Sha256::new();
-        for part in [&length[..], &record, &program] {
-            hash.update(part);
+        });
+        if let Ok((record, program)) = record
+            .map_err(Into::into)
+            .and_then(|record| std::fs::read(self.build.output).map(|program| (record, program)))
+        {
+            self.store.keep(&self.key, &record, &program);
         }
-        create_private(&self.directory)?;
-        let mut entry = tempfile::Builder::new()
-            .prefix("new-")
-            .tempfile_in(&self.directory)?;
-        for part in [&hash.finalize()[..], &length, &record, &program] {
-            entry.write_all(part)?;
-        }
-        entry.persist(self.path())?;
-        // Reading the folder takes longer than writing an entry, and only a
-        // new key makes the cache larger.
-        if self.key.starts_with('0') {
-            prune(&self.directory, LIMIT)?;
-        }
-        Ok(())
     }
-}
-
-fn open(entry: &[u8]) -> Option<(Record, &[u8])> {
-    let (checksum, rest) = entry.split_at_checked(CHECKSUM)?;
-    if Sha256::digest(rest)[..] != *checksum {
-        return None;
-    }
-    let (length, rest) = rest.split_first_chunk::<8>()?;
-    let (record, program) =
-        rest.split_at_checked(usize::try_from(u64::from_le_bytes(*length)).ok()?)?;
-    Some((serde_json::from_slice(record).ok()?, program))
 }
 
 fn write_program(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -230,43 +193,6 @@ fn write_program(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     options.open(path)?.write_all(contents)
 }
 
-/// Programs run from here, so nobody else may write to it.
-fn create_private(directory: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
-    builder.create(directory)
-}
-
-/// Remove the entries used least recently until a quarter of `limit` is free.
-fn prune(directory: &Path, limit: u64) -> std::io::Result<()> {
-    let mut entries = Vec::new();
-    let mut total = 0;
-    for entry in std::fs::read_dir(directory)?.flatten() {
-        if let Ok(meta) = entry.metadata() {
-            total += meta.len();
-            entries.push((meta.modified()?, meta.len(), entry.path()));
-        }
-    }
-    if total <= limit {
-        return Ok(());
-    }
-    entries.sort_unstable();
-    for (_, bytes, path) in entries {
-        if total <= limit / 4 * 3 {
-            break;
-        }
-        if std::fs::remove_file(path).is_ok() {
-            total -= bytes;
-        }
-    }
-    Ok(())
-}
-
 fn key(build: &Build<'_>) -> Option<String> {
     let Build {
         input,
@@ -274,6 +200,7 @@ fn key(build: &Build<'_>) -> Option<String> {
         target,
         opt_level,
         options,
+        hew_lib,
     } = *build;
     // Every option is named, so a new one has to be placed here.
     let CompileOptions {
@@ -306,11 +233,7 @@ fn key(build: &Build<'_>) -> Option<String> {
         && documents.is_empty()
         && handler_order.is_empty()
         && coverage_map.is_none()
-        && module_search_paths.is_none()
-        && entry_selection.is_none()
-        && test_entry_selections.is_empty()
-        && !target.is_wasm()
-        && UNCACHED.iter().all(|name| std::env::var_os(name).is_none());
+        && !target.is_wasm();
     if !plain {
         return None;
     }
@@ -319,11 +242,8 @@ fn key(build: &Build<'_>) -> Option<String> {
         .map(|lint| lint_levels.level(*lint))
         .collect::<Vec<_>>();
 
-    let mut hash = Sha256::new();
-    let mut add = |part: &[u8]| {
-        hash.update((part.len() as u64).to_le_bytes());
-        hash.update(part);
-    };
+    let mut parts = Vec::new();
+    let mut add = |part: &[u8]| parts.push(part.to_vec());
     add(FORMAT.as_bytes());
     add(env!("HEW_EMITTER_IDENTITY").as_bytes());
     for path in [std::env::current_dir().ok()?.as_path(), input] {
@@ -334,7 +254,8 @@ fn key(build: &Build<'_>) -> Option<String> {
     let asked = format!(
         "{target:?} {opt_level:?} {no_typecheck} {werror} {pkg_path:?} {project_dir:?} \
          {import_dirs:?} {host_admission:?} {repl_fragment} {lints:?} {runtime:?} {temporary} \
-         {rpath:?} {relocatable} {node_support:?} {:?}",
+         {rpath:?} {relocatable} {node_support:?} {module_search_paths:?} {entry_selection:?} \
+         {test_entry_selections:?} {:?}",
         hew_compile::source_path_policy(),
     );
     add(asked.as_bytes());
@@ -344,14 +265,11 @@ fn key(build: &Build<'_>) -> Option<String> {
         add(value.as_encoded_bytes());
     }
     add(&identity(&std::env::current_exe().ok()?));
-    for file in link::toolchain_files(target) {
+    let found = hew_lib.map(Path::to_path_buf);
+    for file in link::toolchain_files(target).into_iter().chain(found) {
         add(&identity(&file));
     }
-    let key = hash.finalize();
-    Some(
-        key.iter()
-            .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}")),
-    )
+    Some(hew_codegen_rs::store::key(parts.iter().map(Vec::as_slice)))
 }
 
 fn environment() -> Vec<(OsString, OsString)> {
@@ -398,39 +316,4 @@ fn identity(path: &Path) -> Vec<u8> {
         }
     }
     identity
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_programs_used_least_recently_go_first() {
-        let directory = tempfile::tempdir().unwrap();
-        let used = |name: &str, age: u64| {
-            let path = directory.path().join(name);
-            std::fs::write(&path, [0; 100]).unwrap();
-            let at = SystemTime::now() - std::time::Duration::from_secs(age);
-            File::options()
-                .write(true)
-                .open(path)
-                .and_then(|file| file.set_modified(at))
-                .unwrap();
-        };
-        for (name, age) in [("a", 10), ("b", 40), ("c", 20), ("d", 30)] {
-            used(name, age);
-        }
-        let left = || {
-            let mut names = std::fs::read_dir(directory.path())
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .collect::<Vec<_>>();
-            names.sort_unstable();
-            names
-        };
-        prune(directory.path(), 400).unwrap();
-        assert_eq!(left(), ["a", "b", "c", "d"]);
-        prune(directory.path(), 300).unwrap();
-        assert_eq!(left(), ["a", "c"]);
-    }
 }

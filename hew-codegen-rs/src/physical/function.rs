@@ -299,6 +299,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             active_fault,
             active_status,
             fault_site: std::cell::Cell::new(None),
+            body_sites: std::cell::OnceCell::new(),
             fault_parks,
             functions: &module.functions,
             value_callbacks: &module.value_callbacks,
@@ -306,6 +307,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             frame,
             stack_wait: std::cell::Cell::new(None),
             stack_call_slot: std::cell::Cell::new(None),
+            probe_slot: std::cell::Cell::new(None),
             stack_scopes: std::cell::RefCell::new(BTreeMap::new()),
             fault_drains: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
@@ -1076,12 +1078,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let len = u32::try_from(bytes.len())
             .map_err(|_| CodegenError::FailClosed("literal exceeds the u32 runtime ABI".into()))?;
         let data = self.ctx.const_string(bytes, false);
-        let global = self
-            .llvm
-            .add_global(data.get_type(), None, "physical.literal");
+        let name = content_name("physical.literal", bytes);
+        let global = super::control::shared_constant(self.llvm, &name, data.into());
         global.set_linkage(Linkage::Private);
-        global.set_initializer(&data);
-        global.set_constant(true);
         Ok((
             global.as_pointer_value(),
             self.ctx.i32_type().const_int(u64::from(len), false),
@@ -1158,13 +1157,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             fields.push(word.const_array(&table).into());
         }
         let value = self.ctx.const_struct(&fields, false);
-        let global = self
-            .llvm
-            .add_global(value.get_type(), None, "physical.string");
+        let name = content_name("physical.string", text.as_bytes());
+        let global = super::control::shared_constant(self.llvm, &name, value.into());
         global.set_linkage(Linkage::Private);
         global.set_unnamed_addr(true);
-        global.set_initializer(&value);
-        global.set_constant(true);
         global.set_alignment(u32::try_from(word_bytes).unwrap_or(8));
         global.as_pointer_value()
     }
@@ -1668,4 +1664,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         };
         emitter.change_locals(self.ctx, function_debug, change, insertion);
     }
+}
+
+/// A name that follows from what the constant holds. A number would follow
+/// from every constant before it, and change with any of them.
+fn content_name(kind: &str, contents: &[u8]) -> String {
+    use sha2::Digest as _;
+    let hash = sha2::Sha256::digest(contents);
+    let hash = u64::from_le_bytes(hash[..8].try_into().expect("a hash has 32 bytes"));
+    format!("{kind}.{hash:016x}")
 }

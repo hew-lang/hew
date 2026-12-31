@@ -732,7 +732,7 @@ fn denied(error: fs.IoError) {
 }
 
 fn main() {
-    assert(!path.exists("input") && !path.is_file("input") && !path.is_dir("."));
+    assert(!fs.exists("input") && !fs.is_file("input") && !fs.is_dir("."));
     if let .Ok(matches) = path.glob("inp*") {
         assert(matches.len() == 0);
         matches.close();
@@ -899,7 +899,7 @@ fn main() {
         .Err(fs.CommitError.NotCommitted(fs.IoError.TimedOut(_))) => {}
         _ => panic("a refused replacement did not start"),
     }
-    match fs.write_atomic("state", "next\0receipt".to_bytes()) {
+    match fs.write_atomic("state", "next\0receipt") {
         .Err(fs.CommitError.NotCommitted(_)) => println("unchanged"),
         .Err(fs.CommitError.Uncertain(_)) => println("durability unknown"),
         .Err(_) => panic("unexpected commit error"),
@@ -2193,8 +2193,8 @@ fn main() {
 
     // std.encoding.xml (parse, inspect, serialize, well-formedness)
     let doc = xml.parse("<root id=\"7\"><item>ok</item></root>").expect("xml parse");
-    println(xml.get_attribute(doc, "id") + "|" + xml.to_string(doc));
-    println(xml.is_wellformed("<unclosed"));
+    println(doc.get_attribute("id") + "|" + doc.to_string());
+    println(xml.parse("<unclosed").is_ok());
     doc.close();
 }
 "##,

@@ -24,6 +24,9 @@ pub(crate) enum Answer {
     File(bool),
     /// The path with its links resolved, or none if nothing is there.
     Resolved(Option<PathBuf>),
+    /// The path with the links of its existing part resolved. The rest may
+    /// come to exist without changing this.
+    Identity(Option<PathBuf>),
     /// The fingerprint of the names of the Hew sources in a folder.
     Sources(String),
 }
@@ -93,6 +96,9 @@ impl Observation {
                 Answer::Contents(_) => Answer::contents(&self.path),
                 Answer::File(_) => Answer::file(&self.path),
                 Answer::Resolved(_) => Answer::resolved(&self.path),
+                Answer::Identity(_) => {
+                    Answer::Identity(crate::source_set::disk_identity(&self.path))
+                }
                 Answer::Sources(_) => Answer::sources(&self.path),
             }
     }

@@ -206,21 +206,33 @@ fn layout_hashmap_staged_callbacks_preserve_contents_across_abandonment() {
         let mut map = hew_hashmap_new_with_layout(&raw const key_layout, &raw const value_layout);
         for key in 0_i64..40 {
             let value = key * 7;
-            let abandoned = hew_hashmap_probe_begin(map, (&raw const key).cast(), 1);
+            let mut abandoned = HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_begin(
+                &raw mut abandoned,
+                map,
+                (&raw const key).cast(),
+                1
+            ));
             assert_eq!(
-                hew_hashmap_probe_step(abandoned),
+                hew_hashmap_probe_step(&raw mut abandoned),
                 HewMapProbeStatus::NeedHash as i32
             );
-            hew_hashmap_probe_submit_hash(abandoned, 0);
+            hew_hashmap_probe_submit_hash(&raw mut abandoned, 0);
             // Abandon at hash completion, including while a resize is staged.
-            hew_hashmap_probe_free(abandoned);
+            hew_hashmap_probe_free(&raw mut abandoned);
             assert_eq!(hew_hashmap_len_layout(map), key);
 
-            let probe = hew_hashmap_probe_begin(map, (&raw const key).cast(), 1);
-            finish(probe);
+            let mut probe = HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_begin(
+                &raw mut probe,
+                map,
+                (&raw const key).cast(),
+                1
+            ));
+            finish(&raw mut probe);
             let mut release = std::ptr::null_mut();
             assert!(hew_hashmap_probe_insert_take(
-                probe,
+                &raw mut probe,
                 &raw mut map,
                 (&raw const value).cast(),
                 &raw mut release
@@ -228,19 +240,34 @@ fn layout_hashmap_staged_callbacks_preserve_contents_across_abandonment() {
             hew_runtime::release_walker::hew_release_sync(release);
         }
         for key in 0_i64..40 {
-            let probe = hew_hashmap_probe_begin(map, (&raw const key).cast(), 0);
-            finish(probe);
+            let mut probe = HewLayoutMapProbe::empty();
+            assert!(hew_hashmap_probe_begin(
+                &raw mut probe,
+                map,
+                (&raw const key).cast(),
+                0
+            ));
+            finish(&raw mut probe);
             let mut value = -1_i64;
-            assert!(hew_hashmap_probe_get_clone(probe, (&raw mut value).cast()));
+            assert!(hew_hashmap_probe_get_clone(
+                &raw mut probe,
+                (&raw mut value).cast()
+            ));
             assert_eq!(value, key * 7);
         }
         let key = 5_i64;
-        let probe = hew_hashmap_probe_begin(map, (&raw const key).cast(), 0);
-        finish(probe);
+        let mut probe = HewLayoutMapProbe::empty();
+        assert!(hew_hashmap_probe_begin(
+            &raw mut probe,
+            map,
+            (&raw const key).cast(),
+            0
+        ));
+        finish(&raw mut probe);
         let mut value = -1_i64;
         let mut release = std::ptr::null_mut();
         assert!(hew_hashmap_probe_remove_take(
-            probe,
+            &raw mut probe,
             &raw mut map,
             (&raw mut value).cast(),
             &raw mut release

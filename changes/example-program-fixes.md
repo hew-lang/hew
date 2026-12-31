@@ -1,17 +1,17 @@
 ### Added
 
-- `process.start_group` starts a child in its own process group. Stopping or
+- `process.start(command, group: true)` starts a child in its own process group. Stopping or
   releasing the child, or the child exiting, ends every process in the group.
   Windows refuses it.
 - `hew env --link-args` prints the runtime library and system libraries that a C
   program links with an object from `hew build --emit-obj`.
 - A range becomes an iterator with `into_iter()`, so `(0..n).into_iter()` can be
-  passed to `work.map` or the `std.iter` functions.
+  passed to `work.map` or used as any iterator.
 
 ### Changed (breaking)
 
-- The C function `hew_process_start_with_options` takes one more argument, which
-  starts the child in its own process group.
+- The C function `hew_process_start` takes the options, environment and process
+  group that `hew_process_start_with_options` took, and replaces it.
 
 ### Fixed
 

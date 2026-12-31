@@ -40,7 +40,6 @@ ENCODING_PREFIXES = ("hew_json_", "hew_yaml_", "hew_toml_")
 ADAPTED = {
     "hew_tcp_listen": "hew_checked_tcp_listen",
     "hew_tcp_connect": "hew_async_tcp_connect",
-    "hew_tcp_connect_timeout": "hew_async_tcp_connect_timeout",
     "hew_stdin_read_line": "hew_async_stdin_read_line / hew_async_io_take_bytes",
     "hew_string_pad_left": "hew_string_pad_checked",
     "hew_string_pad_right": "hew_string_pad_checked",

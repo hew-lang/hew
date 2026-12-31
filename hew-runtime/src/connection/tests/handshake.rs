@@ -73,13 +73,18 @@ fn a_peer_on_another_protocol_version_is_named() {
     );
 }
 
-/// The largest enrolment still fits a record, and a real one leaves room.
+/// No configuration outgrows the limit. The enrolment is the only field that
+/// varies in length, and a node refuses to start with one above its own limit.
 #[test]
 fn the_largest_record_fits_the_handshake_limit() {
     let mut record = signed_handshake();
+    record.schema_hash = u32::MAX;
+    record.feature_flags = u32::MAX;
+    record.session_incarnation = u32::MAX;
     record.enrollment = vec![0; crate::cluster_admission::MAX_ENROLLMENT_BYTES];
     let encoded = record.serialize();
-    assert!(encoded.len() <= MAX_HANDSHAKE_BYTES, "{}", encoded.len());
+    assert_eq!(encoded.len(), 15_648);
+    assert!(encoded.len() <= MAX_HANDSHAKE_BYTES);
     assert_eq!(HewHandshake::deserialize(&encoded), Ok(record));
 }
 
@@ -117,6 +122,26 @@ fn records_larger_than_the_socket_buffers_are_exchanged() {
             });
         }
     });
+}
+
+/// A peer that hangs up is reported as such, not with an earlier failure.
+#[cfg(unix)]
+#[test]
+fn a_peer_that_closes_without_answering_is_reported() {
+    let (dialler, acceptor) = std::os::unix::net::UnixStream::pair().unwrap();
+    acceptor.shutdown(std::net::Shutdown::Write).unwrap();
+    let (transport, conn) = crate::transport::unix_transport_with(dialler);
+    let channel = ChannelProtection::test_transport();
+    crate::set_last_error("an earlier failure");
+    // SAFETY: this test owns the transport and its only socket.
+    unsafe {
+        let origin = crate::peer_binding::ConnectionOrigin::Dialled;
+        let local = local_handshake(test_node_identity(1), 1);
+        assert!(handshake_exchange(&channel, transport, conn, &local, origin).is_none());
+        crate::hew_node::free_transport(transport);
+    }
+    let error = take_hew_last_error().unwrap();
+    assert!(error.contains("the peer closed it"), "{error}");
 }
 
 #[test]

@@ -61,7 +61,7 @@ fn main() -> i64 {
     if original.listen != ["tcp://127.0.0.1:0", "unix:///run/hew/test.sock"] || original.key != path.join(directory, "node.key") || original.cluster != path.join(directory, "node.enrollment") || original.seeds != ["tcp://127.0.0.1:1"] {
         return 2;
     }
-    if path.exists(original.key) {
+    if fs.exists(original.key) {
         return 4;
     }
     os.set_env("HEW_LISTEN", "unix:///run/hew/test.sock").expect("single URI");

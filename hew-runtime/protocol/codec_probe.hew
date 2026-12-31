@@ -112,12 +112,12 @@ fn check_admission() {
     check_enrollment(msgpack.decode<ClusterEnrollment>(fs.read_bytes("rust-enrollment.msgpack").expect("read")).expect("decode"));
     check_handshake(cbor.decode<NodeHandshake>(fs.read_bytes("rust-handshake.cbor").expect("read")).expect("decode"));
     check_handshake(msgpack.decode<NodeHandshake>(fs.read_bytes("rust-handshake.msgpack").expect("read")).expect("decode"));
-    fs.write_bytes("hew-member.cbor", cbor.encode(member())).expect("write");
-    fs.write_bytes("hew-member.msgpack", msgpack.encode(member())).expect("write");
-    fs.write_bytes("hew-enrollment.cbor", cbor.encode(enrollment())).expect("write");
-    fs.write_bytes("hew-enrollment.msgpack", msgpack.encode(enrollment())).expect("write");
-    fs.write_bytes("hew-handshake.cbor", cbor.encode(handshake())).expect("write");
-    fs.write_bytes("hew-handshake.msgpack", msgpack.encode(handshake())).expect("write");
+    fs.write("hew-member.cbor", cbor.encode(member())).expect("write");
+    fs.write("hew-member.msgpack", msgpack.encode(member())).expect("write");
+    fs.write("hew-enrollment.cbor", cbor.encode(enrollment())).expect("write");
+    fs.write("hew-enrollment.msgpack", msgpack.encode(enrollment())).expect("write");
+    fs.write("hew-handshake.cbor", cbor.encode(handshake())).expect("write");
+    fs.write("hew-handshake.msgpack", msgpack.encode(handshake())).expect("write");
 }
 
 fn relay_open() -> RelayOpen {
@@ -152,31 +152,31 @@ fn check_relay() {
     check_relay_chunk(msgpack.decode<RelayChunk>(fs.read_bytes("rust-relay-chunk.msgpack").expect("read")).expect("decode"));
     check_relay_close(cbor.decode<RelayClose>(fs.read_bytes("rust-relay-close.cbor").expect("read")).expect("decode"));
     check_relay_close(msgpack.decode<RelayClose>(fs.read_bytes("rust-relay-close.msgpack").expect("read")).expect("decode"));
-    fs.write_bytes("hew-relay-open.cbor", cbor.encode(relay_open())).expect("write");
-    fs.write_bytes("hew-relay-open.msgpack", msgpack.encode(relay_open())).expect("write");
-    fs.write_bytes("hew-relay-chunk.cbor", cbor.encode(relay_chunk())).expect("write");
-    fs.write_bytes("hew-relay-chunk.msgpack", msgpack.encode(relay_chunk())).expect("write");
-    fs.write_bytes("hew-relay-close.cbor", cbor.encode(relay_close())).expect("write");
-    fs.write_bytes("hew-relay-close.msgpack", msgpack.encode(relay_close())).expect("write");
+    fs.write("hew-relay-open.cbor", cbor.encode(relay_open())).expect("write");
+    fs.write("hew-relay-open.msgpack", msgpack.encode(relay_open())).expect("write");
+    fs.write("hew-relay-chunk.cbor", cbor.encode(relay_chunk())).expect("write");
+    fs.write("hew-relay-chunk.msgpack", msgpack.encode(relay_chunk())).expect("write");
+    fs.write("hew-relay-close.cbor", cbor.encode(relay_close())).expect("write");
+    fs.write("hew-relay-close.msgpack", msgpack.encode(relay_close())).expect("write");
 }
 
 fn check_lookup() {
     let regional_member_cbor = cbor.decode<RegionalClusterMember>(fs.read_bytes("rust-regional-member.cbor").expect("read")).expect("decode");
-    fs.write_bytes("hew-regional-member.cbor", cbor.encode(regional_member_cbor)).expect("write");
+    fs.write("hew-regional-member.cbor", cbor.encode(regional_member_cbor)).expect("write");
     let regional_member_msgpack = msgpack.decode<RegionalClusterMember>(fs.read_bytes("rust-regional-member.msgpack").expect("read")).expect("decode");
-    fs.write_bytes("hew-regional-member.msgpack", msgpack.encode(regional_member_msgpack)).expect("write");
+    fs.write("hew-regional-member.msgpack", msgpack.encode(regional_member_msgpack)).expect("write");
     let lookup_request_cbor = cbor.decode<LookupRequest>(fs.read_bytes("rust-lookup-request.cbor").expect("read")).expect("decode");
-    fs.write_bytes("hew-lookup-request.cbor", cbor.encode(lookup_request_cbor)).expect("write");
+    fs.write("hew-lookup-request.cbor", cbor.encode(lookup_request_cbor)).expect("write");
     let lookup_request_msgpack = msgpack.decode<LookupRequest>(fs.read_bytes("rust-lookup-request.msgpack").expect("read")).expect("decode");
-    fs.write_bytes("hew-lookup-request.msgpack", msgpack.encode(lookup_request_msgpack)).expect("write");
+    fs.write("hew-lookup-request.msgpack", msgpack.encode(lookup_request_msgpack)).expect("write");
     let lookup_result_cbor = cbor.decode<LookupResult>(fs.read_bytes("rust-lookup-result.cbor").expect("read")).expect("decode");
-    fs.write_bytes("hew-lookup-result.cbor", cbor.encode(lookup_result_cbor)).expect("write");
+    fs.write("hew-lookup-result.cbor", cbor.encode(lookup_result_cbor)).expect("write");
     let lookup_result_msgpack = msgpack.decode<LookupResult>(fs.read_bytes("rust-lookup-result.msgpack").expect("read")).expect("decode");
-    fs.write_bytes("hew-lookup-result.msgpack", msgpack.encode(lookup_result_msgpack)).expect("write");
+    fs.write("hew-lookup-result.msgpack", msgpack.encode(lookup_result_msgpack)).expect("write");
     let lookup_release_cbor = cbor.decode<LookupRelease>(fs.read_bytes("rust-lookup-release.cbor").expect("read")).expect("decode");
-    fs.write_bytes("hew-lookup-release.cbor", cbor.encode(lookup_release_cbor)).expect("write");
+    fs.write("hew-lookup-release.cbor", cbor.encode(lookup_release_cbor)).expect("write");
     let lookup_release_msgpack = msgpack.decode<LookupRelease>(fs.read_bytes("rust-lookup-release.msgpack").expect("read")).expect("decode");
-    fs.write_bytes("hew-lookup-release.msgpack", msgpack.encode(lookup_release_msgpack)).expect("write");
+    fs.write("hew-lookup-release.msgpack", msgpack.encode(lookup_release_msgpack)).expect("write");
 }
 
 fn main() -> i64 {
@@ -187,21 +187,21 @@ fn main() -> i64 {
     check_registry(msgpack.decode<RegistryGossip>(fs.read_bytes("rust-registry.msgpack").expect("read")).expect("decode"));
     check_swim(cbor.decode<SwimControl>(fs.read_bytes("rust-swim.cbor").expect("read")).expect("decode"));
     check_swim(msgpack.decode<SwimControl>(fs.read_bytes("rust-swim.msgpack").expect("read")).expect("decode"));
-    fs.write_bytes("hew-registry.cbor", cbor.encode(registry())).expect("write");
-    fs.write_bytes("hew-registry.msgpack", msgpack.encode(registry())).expect("write");
-    fs.write_bytes("hew-swim.cbor", cbor.encode(swim())).expect("write");
-    fs.write_bytes("hew-swim.msgpack", msgpack.encode(swim())).expect("write");
+    fs.write("hew-registry.cbor", cbor.encode(registry())).expect("write");
+    fs.write("hew-registry.msgpack", msgpack.encode(registry())).expect("write");
+    fs.write("hew-swim.cbor", cbor.encode(swim())).expect("write");
+    fs.write("hew-swim.msgpack", msgpack.encode(swim())).expect("write");
     check_offer(cbor.decode<ServiceOffer>(fs.read_bytes("rust-offer.cbor").expect("read")).expect("decode"));
     check_offer(msgpack.decode<ServiceOffer>(fs.read_bytes("rust-offer.msgpack").expect("read")).expect("decode"));
     check_down(cbor.decode<MonitorDown>(fs.read_bytes("rust-down.cbor").expect("read")).expect("decode"));
     check_down(msgpack.decode<MonitorDown>(fs.read_bytes("rust-down.msgpack").expect("read")).expect("decode"));
     check_down_with_fault(cbor.decode<MonitorDownWithFault>(fs.read_bytes("rust-down-with-fault.cbor").expect("read")).expect("decode"));
     check_down_with_fault(msgpack.decode<MonitorDownWithFault>(fs.read_bytes("rust-down-with-fault.msgpack").expect("read")).expect("decode"));
-    fs.write_bytes("hew-offer.cbor", cbor.encode(offer())).expect("write");
-    fs.write_bytes("hew-offer.msgpack", msgpack.encode(offer())).expect("write");
-    fs.write_bytes("hew-down.cbor", cbor.encode(down())).expect("write");
-    fs.write_bytes("hew-down.msgpack", msgpack.encode(down())).expect("write");
-    fs.write_bytes("hew-down-with-fault.cbor", cbor.encode(down_with_fault())).expect("write");
-    fs.write_bytes("hew-down-with-fault.msgpack", msgpack.encode(down_with_fault())).expect("write");
+    fs.write("hew-offer.cbor", cbor.encode(offer())).expect("write");
+    fs.write("hew-offer.msgpack", msgpack.encode(offer())).expect("write");
+    fs.write("hew-down.cbor", cbor.encode(down())).expect("write");
+    fs.write("hew-down.msgpack", msgpack.encode(down())).expect("write");
+    fs.write("hew-down-with-fault.cbor", cbor.encode(down_with_fault())).expect("write");
+    fs.write("hew-down-with-fault.msgpack", msgpack.encode(down_with_fault())).expect("write");
     0
 }

@@ -360,20 +360,12 @@ id = "smtp"
 generate = "refuse"
 generate_endpoints = [
   "hew_smtp_connect",
-  "hew_smtp_connect_tls",
   "hew_smtp_send",
-  "hew_smtp_send_html",
-  "hew_smtp_send_once",
-  "hew_smtp_send_html_once",
 ]
 deterministic = "refuse"
 deterministic_endpoints = [
   "hew_smtp_connect",
-  "hew_smtp_connect_tls",
   "hew_smtp_send",
-  "hew_smtp_send_html",
-  "hew_smtp_send_once",
-  "hew_smtp_send_html_once",
 ]
 enum_variant = "Smtp"
 label = "std.net.smtp operations"
@@ -444,7 +436,7 @@ deterministic_endpoints = [
 ]
 enum_variant = "HttpServer"
 label = "HTTP server operations"
-prose_label = "`http.listen`, `http.listen_with`, `http.Server.*`, `http.Request.*`"
+prose_label = "`http.listen`, `http.Server.*`, `http.Request.*`"
 reason = "the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation"
 checker = "reject"
 runtime = "native-only"
@@ -471,7 +463,6 @@ generate = "refuse"
 generate_functions = [
   "std.net.listen",
   "std.net.connect",
-  "std.net.connect_timeout",
   "std.net.Listener.accept",
   "std.net.Listener.incoming",
   "std.net.Connection.recv",
@@ -483,7 +474,6 @@ generate_endpoints = [
   "hew_tcp_accept",
   "hew_tcp_incoming",
   "hew_tcp_connect",
-  "hew_tcp_connect_timeout",
   "hew_tcp_read",
   "hew_tcp_read_stream",
   "hew_tcp_write",
@@ -493,7 +483,6 @@ deterministic = "refuse"
 deterministic_functions = [
   "std.net.listen",
   "std.net.connect",
-  "std.net.connect_timeout",
   "std.net.Listener.accept",
   "std.net.Listener.incoming",
   "std.net.Connection.recv",
@@ -505,7 +494,6 @@ deterministic_endpoints = [
   "hew_tcp_accept",
   "hew_tcp_incoming",
   "hew_tcp_connect",
-  "hew_tcp_connect_timeout",
   "hew_tcp_read",
   "hew_tcp_read_stream",
   "hew_tcp_write",
@@ -513,7 +501,7 @@ deterministic_endpoints = [
 ]
 enum_variant = "TcpNetworking"
 label = "TCP networking operations"
-prose_label = "`net.listen`, `net.connect`, `net.connect_timeout`, `net.broadcast_except`, `net.Listener.*`, `net.Connection.*`"
+prose_label = "`net.listen`, `net.connect`, `net.broadcast_except`, `net.Listener.*`, `net.Connection.*`"
 reason = "hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
@@ -523,7 +511,6 @@ native_only_receivers = ["std.net.Listener", "std.net.Connection"]
 native_only_functions = [
   "std.net.listen",
   "std.net.connect",
-  "std.net.connect_timeout",
   "std.net.broadcast_except",
 ]
 
@@ -543,10 +530,7 @@ generate_functions = [
   "std.process.run",
   "std.process.run_argv",
   "std.process.start",
-  "std.process.start_with_options",
-  "std.process.start_group",
   "std.process.Command.output",
-  "std.process.Command.output_with_options",
   "std.process.Child.wait",
   "std.process.Child.try_wait",
   "std.process.Child.terminate",
@@ -555,7 +539,6 @@ generate_functions = [
 generate_endpoints = [
   "hew_process_start_shell",
   "hew_process_start",
-  "hew_process_start_with_options",
   "hew_process_exit_stream",
   "hew_process_poll",
   "hew_process_signal",
@@ -565,10 +548,7 @@ deterministic_functions = [
   "std.process.run",
   "std.process.run_argv",
   "std.process.start",
-  "std.process.start_with_options",
-  "std.process.start_group",
   "std.process.Command.output",
-  "std.process.Command.output_with_options",
   "std.process.Child.wait",
   "std.process.Child.try_wait",
   "std.process.Child.terminate",
@@ -577,14 +557,13 @@ deterministic_functions = [
 deterministic_endpoints = [
   "hew_process_start_shell",
   "hew_process_start",
-  "hew_process_start_with_options",
   "hew_process_exit_stream",
   "hew_process_poll",
   "hew_process_signal",
 ]
 enum_variant = "ProcessExecution"
 label = "Process execution operations"
-prose_label = "`process.run`, `process.run_argv`, `process.start`, `process.start_with_options`, `process.start_group`, `Command.output`, `Command.output_with_options`, `process.Child.*`"
+prose_label = "`process.run`, `process.run_argv`, `process.start`, `Command.output`, `process.Child.*`"
 reason = "hew_process_start_shell / hew_process_start require the native OS process model; the process runtime module is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
@@ -595,10 +574,7 @@ native_only_functions = [
   "std.process.run",
   "std.process.run_argv",
   "std.process.start",
-  "std.process.start_with_options",
-  "std.process.start_group",
   "std.process.Command.output",
-  "std.process.Command.output_with_options",
 ]
 
 [[feature]]
@@ -631,7 +607,7 @@ id = "quic"
 generate = "refuse"
 generate_endpoints = [
   "hew_quic_new_client",
-  "hew_quic_new_client_with_ca",
+  "hew_quic_new_insecure_client",
   "hew_quic_new_server",
   "hew_quic_new_server_with_tls",
   "hew_quic_endpoint_connect",
@@ -644,7 +620,7 @@ generate_endpoints = [
 deterministic = "refuse"
 deterministic_endpoints = [
   "hew_quic_new_client",
-  "hew_quic_new_client_with_ca",
+  "hew_quic_new_insecure_client",
   "hew_quic_new_server",
   "hew_quic_new_server_with_tls",
   "hew_quic_endpoint_connect",
@@ -945,5 +921,5 @@ runtime = "host-dependent"
 runtime_status = "Lexical path operations use the target separator. Path metadata and glob expansion require a preopened directory on WASI or a supplied OPFS read root in the browser. Browser glob matching uses the Wasm compiler module."
 categories = ["stdlib", "filesystem"]
 generate = "refuse"
-generate_functions = ["std.path.glob", "std.path.is_file", "std.path.is_dir"]
-generate_endpoints = ["hew_glob", "hew_path_is_file", "hew_path_is_dir"]
+generate_functions = ["std.path.glob"]
+generate_endpoints = ["hew_glob"]

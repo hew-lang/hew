@@ -1645,6 +1645,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             status: self.status,
             failure: self.fail,
             allocations: Some(self.allocations),
+            shared_probe: None,
         };
         let outputs = std::iter::once(collection)
             .chain(value)

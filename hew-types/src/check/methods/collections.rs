@@ -1721,12 +1721,12 @@ impl Checker {
                 let iter_help = match method {
                     "enumerate" | "rev" | "count" | "collect" | "sum" | "product" => {
                         vec![format!(
-                            "`{method}` is in `std.iter`; import `std.iter` and call `iter.{method}(vec.iter())`"
+                            "`{method}` is a method of iterators; call `vec.iter().{method}()`"
                         )]
                     }
                     "take" | "skip" | "any" | "all" | "find" => {
                         vec![format!(
-                            "`{method}` is in `std.iter`; import `std.iter` and call `iter.{method}(vec.iter(), ...)`"
+                            "`{method}` is a method of iterators; call `vec.iter().{method}(...)`"
                         )]
                     }
                     _ => Vec::new(),

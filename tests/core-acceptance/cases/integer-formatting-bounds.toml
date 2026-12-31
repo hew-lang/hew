@@ -1,0 +1,11 @@
+[[case]]
+id = "integer-formatting-bounds"
+intent = "Integer f-string interpolation formats every signed and unsigned width accurately at zero, single-digit, multi-digit, MIN, and MAX bounds."
+source = "cases/integer-formatting-bounds.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi"]
+
+[case.expected]
+stdout = "integer formatting bounds passed\n"
+exit = 0

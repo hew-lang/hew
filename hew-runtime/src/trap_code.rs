@@ -50,36 +50,44 @@ pub(crate) unsafe fn write_stderr(msg: &[u8]) {
 
 const DECIMAL: &[u8; 10] = b"0123456789";
 
-fn decimal_digit_u64(value: u64) -> u8 {
-    match value {
-        0 => b'0',
-        1 => b'1',
-        2 => b'2',
-        3 => b'3',
-        4 => b'4',
-        5 => b'5',
-        6 => b'6',
-        7 => b'7',
-        8 => b'8',
-        9 => b'9',
-        _ => unreachable!("decimal digit remainder is always below 10"),
+const DIGIT_PAIRS: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "remainder is strictly below 100 and fits in usize and u8"
+)]
+fn write_decimal_u64(mut value: u64, buf: &mut [u8; 20]) -> usize {
+    let mut cursor = buf.len();
+    while value >= 100 {
+        let pair = ((value % 100) as usize) * 2;
+        value /= 100;
+        cursor -= 2;
+        buf[cursor] = DIGIT_PAIRS[pair];
+        buf[cursor + 1] = DIGIT_PAIRS[pair + 1];
     }
+    if value >= 10 {
+        let pair = (value as usize) * 2;
+        cursor -= 2;
+        buf[cursor] = DIGIT_PAIRS[pair];
+        buf[cursor + 1] = DIGIT_PAIRS[pair + 1];
+    } else {
+        cursor -= 1;
+        buf[cursor] = b'0' + (value as u8);
+    }
+    cursor
 }
 
 /// Format `value` as base-10 ASCII into `buf`, returning the written byte slice.
 ///
 /// No allocation, no locking, pure arithmetic into caller-owned storage.
 /// `buf` must be at least 20 bytes to hold `u64::MAX`.
-pub(crate) fn fmt_decimal_u64(mut value: u64, buf: &mut [u8; 20]) -> &[u8] {
-    let mut cursor = buf.len();
-    loop {
-        cursor -= 1;
-        buf[cursor] = decimal_digit_u64(value % 10);
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
+pub(crate) fn fmt_decimal_u64(value: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let cursor = write_decimal_u64(value, buf);
     &buf[cursor..]
 }
 
@@ -105,17 +113,7 @@ pub(crate) fn fmt_decimal_usize(mut value: usize, buf: &mut [u8; 20]) -> &[u8] {
 /// No allocation, no locking, pure arithmetic into caller-owned storage.
 /// `buf` must be at least 20 bytes to hold `i64::MIN`.
 pub(crate) fn fmt_decimal_i64(value: i64, buf: &mut [u8; 20]) -> &[u8] {
-    let unsigned = value.unsigned_abs();
-    let mut cursor = buf.len();
-    let mut remaining = unsigned;
-    loop {
-        cursor -= 1;
-        buf[cursor] = decimal_digit_u64(remaining % 10);
-        remaining /= 10;
-        if remaining == 0 {
-            break;
-        }
-    }
+    let mut cursor = write_decimal_u64(value.unsigned_abs(), buf);
     if value < 0 {
         cursor -= 1;
         buf[cursor] = b'-';

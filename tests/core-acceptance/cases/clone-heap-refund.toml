@@ -4,7 +4,7 @@ intent = "Copies made and refused two hundred times over give back every byte th
 source = "cases/clone-heap-refund.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

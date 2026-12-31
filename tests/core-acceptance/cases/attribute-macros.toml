@@ -1,6 +1,6 @@
 [[case]]
 id = "attribute-macros"
-intent = "Imported attributes stack in reading order, preserve caller names and tests, forward generic functions and receiver methods through hygienic helpers, and retain return and failure targets in native and VM execution."
+intent = "Imported attributes stack in reading order, preserve caller names and tests, forward generic functions and receiver methods through hygienic helpers, and retain return and failure targets in native and WASI execution."
 source = "cases/attribute-macros.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

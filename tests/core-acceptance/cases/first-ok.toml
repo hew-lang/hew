@@ -4,7 +4,7 @@ intent = "Empty input returns no errors. Rendezvous orders the failures and star
 source = "cases/first-ok.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

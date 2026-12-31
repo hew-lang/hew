@@ -4,7 +4,7 @@ intent = "Parse IPv6 endpoints, refuse oversized ports and construct connection 
 source = "cases/network-settings-without-sockets.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "::1 9000\ninvalid port\nsettings ready\n"

@@ -4,7 +4,7 @@ intent = "A vector stores, replaces, removes and iterates elements that hold a c
 source = "cases/vec-elements-hold-functions.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "17\nadd 3 13\n19\nadd 7\nadd 2\n14\nskip\n2\ndouble 42\n"

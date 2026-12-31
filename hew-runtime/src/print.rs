@@ -91,7 +91,6 @@ impl std::fmt::Write for FloatText {
 /// nearest with ties to even on the exact binary value, trailing zeros and a
 /// trailing point dropped, and exponent form when the rounded exponent is
 /// below -4 or at least 6. Every NaN is `nan`, whatever its sign or payload.
-/// The sandbox VM's `renderF64` implements the same rule.
 pub(crate) fn render_f64(value: f64) -> FloatText {
     use std::fmt::Write as _;
     let mut text = FloatText::new();

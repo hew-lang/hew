@@ -10,8 +10,8 @@ to the same declaration.
 
 The generator produces the following files and tables.
 
-- `hew-types/src/wasm_capabilities_generated.rs` supplies the checker and
-  sandbox with capability identifiers and rejection rules.
+- `hew-types/src/wasm_capabilities_generated.rs` supplies the checker
+  with capability identifiers and rejection rules.
 - `examples/playground/wasm-capabilities.json` supplies WASI exclusions
   to `scripts/gen-playground-manifest.py`.
 - `docs/wasm-capability-matrix.md` shows the feature policy and the

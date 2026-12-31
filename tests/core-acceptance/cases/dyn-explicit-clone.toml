@@ -4,7 +4,7 @@ intent = "An explicit clone of a trait object runs the payload's Clone once, at 
 source = "cases/dyn-explicit-clone.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

@@ -4,7 +4,7 @@ intent = "A bounds fault names an index of any size exactly."
 source = "cases/far-index-faults.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """vector index 9223372036854775807 out of bounds for length 2

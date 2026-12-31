@@ -4,7 +4,7 @@ intent = "A Vec copy, its own clone included, runs each element's authored Clone
 source = "cases/clone-authored-vec-detach.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

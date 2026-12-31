@@ -4,7 +4,7 @@ intent = "An impl whose associated type projects its own parameter, directly, in
 source = "cases/trait-default-unsettled-binding.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "n7\n1\nn8\n2\n2\n"

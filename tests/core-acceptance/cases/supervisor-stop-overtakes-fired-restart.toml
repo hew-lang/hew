@@ -4,7 +4,7 @@ intent = "A stop of a transient role whose restart delay has passed, while its r
 source = "cases/supervisor-stop-overtakes-fired-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = ""
 
 [case.expected]

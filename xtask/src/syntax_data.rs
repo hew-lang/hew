@@ -5,6 +5,8 @@
 //! The remaining sections have no table elsewhere and are declared here.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 
 use hew_lexer::{Token, DURATION_UNITS, KEYWORDS, OPERATORS, STRING_PREFIXES};
 use hew_parser::contextual::{ContextualPosition, CONTEXTUAL_WORDS};
@@ -24,11 +26,32 @@ pub fn run(args: &[String]) -> crate::Result<()> {
     let path = crate::workspace_root()?.join("docs/syntax-data.json");
     let generated = generate()?;
     if mode == "--write" {
-        crate::write_json_if_changed(&path, &generated)?;
-    } else if crate::read_json(&path)? != generated {
+        write_json_if_changed(&path, &generated)?;
+    } else if read_json(&path)? != generated {
         return Err("docs/syntax-data.json is stale; run make syntax-data".to_string());
     }
     Ok(())
+}
+
+fn read_json(path: &Path) -> crate::Result<Value> {
+    let contents =
+        fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    serde_json::from_str(&contents).map_err(|err| format!("parse {}: {err}", path.display()))
+}
+
+fn write_json_if_changed(path: &Path, value: &Value) -> crate::Result<bool> {
+    let next = format!(
+        "{}\n",
+        serde_json::to_string_pretty(value)
+            .map_err(|err| format!("serialize {}: {err}", path.display()))?
+    );
+    match fs::read_to_string(path) {
+        Ok(current) if current == next => Ok(false),
+        Ok(_) | Err(_) => {
+            fs::write(path, next).map_err(|err| format!("write {}: {err}", path.display()))?;
+            Ok(true)
+        }
+    }
 }
 
 fn names<I: IntoIterator<Item = &'static str>>(words: I) -> Value {

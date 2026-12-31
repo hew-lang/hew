@@ -3,7 +3,7 @@ id = "actor-interceptor-cleanup-fault"
 intent = "A refused request whose resource close fails traps the actor and preserves the actual cleanup fault."
 source = "cases/actor-interceptor-cleanup-fault.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 30
 
 workers = [1]

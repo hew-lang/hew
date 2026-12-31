@@ -8,7 +8,6 @@
     "expected_path": "basics/hello_world.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -21,7 +20,6 @@
     "expected_path": "basics/fibonacci.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -34,7 +32,6 @@
     "expected_path": "basics/float_arithmetic.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -47,7 +44,6 @@
     "expected_path": "basics/float_division.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -60,7 +56,6 @@
     "expected_path": "basics/float_nonfinite_compare.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -73,7 +68,6 @@
     "expected_path": "basics/higher_order_functions.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -86,7 +80,6 @@
     "expected_path": "basics/if_let_value.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -99,7 +92,6 @@
     "expected_path": "basics/mixed_numeric.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -112,7 +104,6 @@
     "expected_path": "basics/stmt_control_flow.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -125,7 +116,6 @@
     "expected_path": "basics/stmt_if.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -138,7 +128,6 @@
     "expected_path": "basics/stmt_if_let.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -151,7 +140,6 @@
     "expected_path": "basics/stmt_match.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -164,7 +152,6 @@
     "expected_path": "basics/string_interpolation.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -177,7 +164,6 @@
     "expected_path": "basics/clone_value.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -190,7 +176,6 @@
     "expected_path": "basics/display_scalars.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -203,7 +188,6 @@
     "expected_path": "concurrency/actor_pipeline.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -216,7 +200,6 @@
     "expected_path": "concurrency/async_await.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -229,7 +212,6 @@
     "expected_path": "concurrency/counter_actor.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -242,7 +224,6 @@
     "expected_path": "concurrency/supervisor.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -255,7 +236,6 @@
     "expected_path": "language/arithmetic_operators.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -268,7 +248,6 @@
     "expected_path": "language/array_indexing.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -281,7 +260,6 @@
     "expected_path": "language/string_slicing.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -294,7 +272,6 @@
     "expected_path": "language/while_loop.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -307,7 +284,6 @@
     "expected_path": "language/wildcard_match.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -320,7 +296,6 @@
     "expected_path": "language/match_guard.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -333,7 +308,6 @@
     "expected_path": "language/compound_assign.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -346,7 +320,6 @@
     "expected_path": "language/f64_nonfinite_render.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -359,7 +332,6 @@
     "expected_path": "language/f64_finite_render.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -372,7 +344,6 @@
     "expected_path": "machines/traffic_light.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -385,7 +356,6 @@
     "expected_path": "types/collections.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -398,7 +368,6 @@
     "expected_path": "types/pattern_matching.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -411,7 +380,6 @@
     "expected_path": "types/record_types.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -424,7 +392,6 @@
     "expected_path": "types/field_shorthand.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -437,7 +404,6 @@
     "expected_path": "types/wire_types.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -450,7 +416,6 @@
     "expected_path": "types/structural_bounds.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -463,7 +428,6 @@
     "expected_path": "types/record_equality.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -476,7 +440,6 @@
     "expected_path": "types/tuple_values.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -489,7 +452,6 @@
     "expected_path": "types/generic_aggregate_eq.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -502,7 +464,6 @@
     "expected_path": "types/option_result_methods.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -515,7 +476,6 @@
     "expected_path": "types/vec_operations.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -528,7 +488,6 @@
     "expected_path": "types/vec_f64_nonfinite_contains.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -541,7 +500,6 @@
     "expected_path": "types/vec_inclusive_slice.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -554,7 +512,6 @@
     "expected_path": "types/record_clone.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -562,12 +519,11 @@
     "id": "types/fn_field_call",
     "category": "types",
     "name": "Fn-Field Call",
-    "description": "A record field of function type is callable via `(rec.f)(args)`,",
+    "description": "A record field of function type is callable via `(rec.f)(args)`",
     "source_path": "types/fn_field_call.hew",
     "expected_path": "types/fn_field_call.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   },
@@ -580,7 +536,6 @@
     "expected_path": "types/method_clone.expected",
     "capabilities": {
       "browser": "analysis-only",
-      "sandbox": "runnable",
       "wasi": "runnable"
     }
   }

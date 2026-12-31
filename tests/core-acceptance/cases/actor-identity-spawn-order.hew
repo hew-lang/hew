@@ -1,5 +1,5 @@
-// An actor's identity is its place in the program's spawn order, natively and
-// in the sandbox: nothing the runtime frees or reuses shows in it. Supervisors,
+// An actor's identity is its place in the program's spawn order on
+// every target: nothing the runtime frees or reuses shows in it. Supervisors,
 // set members, replacements and refused spawns each take their own number.
 
 actor Server {

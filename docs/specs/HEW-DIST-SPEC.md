@@ -909,7 +909,7 @@ later calls return `ActorError.Dead`, submissions are rejected with their
 request, and `stopped` completes at once. The issuer's actor, its export
 record and other grants for it are unchanged.
 
-Service acquisition and remote service calls are native-only; sandbox targets
+Service acquisition and remote service calls are native-only; WebAssembly targets
 report the distributed-platform refusal at source.
 
 ## 8. Messaging and asks

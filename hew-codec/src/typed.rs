@@ -35,8 +35,7 @@ fn invalid(reason: impl Into<String>) -> DecodeError {
     }
 }
 
-/// Refuse a container past the depth limit before reading its contents. The VM
-/// passes `null` for a container that is itself past it.
+/// Refuse a container past the depth limit before reading its contents.
 fn shallow(sink: &Sink<'_>) -> Result<(), DecodeError> {
     sink.refusal().map_or(Ok(()), |reason| Err(invalid(reason)))
 }
@@ -465,8 +464,8 @@ pub fn encode(shape: &Shape, format: Format, value: &Bridge) -> Result<Vec<u8>, 
 }
 
 /// An ordered decoded prefix. A `decode_error` marker occupies the first
-/// failing value; the VM can execute earlier selected collection callbacks
-/// before reporting `error`, exactly as the native walk does.
+/// failing value; the caller runs the collection callbacks selected before it
+/// and then reports `error`.
 #[derive(Debug)]
 pub struct Decoded {
     pub value: Bridge,

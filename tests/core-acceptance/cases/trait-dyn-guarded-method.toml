@@ -4,7 +4,7 @@ intent = "A value coerces to dyn whatever its type lacks for the trait's guarded
 source = "cases/trait-dyn-guarded-method.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "plain 1 9\nshown 2 9\nown 9\nS4!\nS4!\nOWN O5\nOWN O5\nS6!\nS7!S7!\nS7!\nkey 5\n9\n"

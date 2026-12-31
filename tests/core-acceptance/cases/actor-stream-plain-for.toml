@@ -4,7 +4,7 @@ intent = "`for x in pid.stream()` waits per item with no marker on the loop: it 
 source = "cases/actor-stream-plain-for.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo,seed=0"
 
 [case.expected]

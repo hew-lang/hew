@@ -223,8 +223,7 @@ lists the 15 acceptance cases that reach the limit.
 Import the default initializer and named editor functions from
 `@hew-lang/browser-compiler` in place of `@hew-lang/wasm`. The editor uses the
 same inputs, UTF-8 byte offsets and JSON results, including optional input
-files for `analyze`, `type_check` and `semantic_tokens`. Pages that use the
-sandbox bytecode VM and its host bridges still need `@hew-lang/wasm`.
+files for `analyze`, `type_check` and `semantic_tokens`.
 
 A worker does not use the page's import map. Without a bundler, copy
 `hew_browser_compiler.js`, `hew_browser_compiler_bg.wasm` and
@@ -276,8 +275,7 @@ self.onmessage = async ({ data: { source, offset } }) => {
 Wait for `{ ready: true }` before enabling Run. The optional `warm_up()`
 compiles an empty `main` to prepare the implicit standard library and the
 code generator. It discards the module without running it. Editor calls
-reuse their own checked library because they check 64-bit sandbox programs
-and the compiler targets 32-bit WASI.
+and compilation share the checked library.
 
 Post `{ source }` to run or `{ source, offset }` for a hover. Decode the
 output chunks with a streaming `TextDecoder`. The runtime module can be
@@ -358,7 +356,7 @@ host's larger worker stack. Only an expected stack trap with matching Node
 output and exit status is accepted.
 
 `make fuzz-parity` runs the same compiler bundle in Node as the `browser`
-engine, alongside native O0 and O2, Wasmtime and the sandbox VM. Set
+engine, alongside native O0 and O2 and Wasmtime. Set
 `FUZZ_PARITY_SEEDS=0..100` to compare 100 generated programs.
 
 For the full [browser parity comparison](../docs/browser-compiler-parity.md),

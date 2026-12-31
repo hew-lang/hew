@@ -319,7 +319,7 @@ pub enum AskError {
 
 /// The public `ActorError` variant a runtime ask failure folds to.
 ///
-/// Codegen and the sandbox select the variant's tag by this role from the std
+/// Codegen selects the variant's tag by this role from the std
 /// declaration, so reordering `ActorError` cannot change which variant a
 /// failure reports. `Rejected` and `Failed` carry payloads and are built at the
 /// call site, never from a runtime status.

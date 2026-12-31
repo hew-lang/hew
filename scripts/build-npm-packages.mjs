@@ -4,7 +4,6 @@
  *
  * Packages produced:
  *   target/npm/@hew-lang/wasm          ← hew-wasm crate (wasm-pack --target web)
- *   target/npm/@hew-lang/sandbox-vm    ← hew-sandbox-vm (tsc)
  *   target/npm/@hew-lang/browser-compiler ← hew-browser-compiler (wasm-pack --target web)
  *   target/npm/@hew-lang/wasm-host     ← hew-wasm-host (plain ESM)
  *
@@ -112,76 +111,6 @@ function buildWasmCrate({ crate, outName, version, source }) {
 }
 
 /**
- * Build hew-sandbox-vm via tsc and stage the dist output.
- */
-function buildSandboxVm({ version, source }) {
-  const vmDir = join(REPO_ROOT, "hew-sandbox-vm");
-  const distDir = join(vmDir, "dist");
-  const stagingDir = join(STAGING_ROOT, "sandbox-vm");
-
-  console.log(`\n==> Building hew-sandbox-vm (tsc) → @hew-lang/sandbox-vm`);
-
-  // Install deps if not present (idempotent).
-  run("npm", ["ci", "--prefix", vmDir]);
-
-  // Build TypeScript and run post-build validation via the package's own build
-  // script (tsc + validate-sandbox-vm.mjs). Using `npm run build` ensures the
-  // full build pipeline runs, including any future pre/post hooks.
-  run("npm", ["run", "build", "--prefix", vmDir]);
-
-  // Stage: copy dist output + a fresh package.json.
-  rmSync(stagingDir, { recursive: true, force: true });
-  mkdirSync(stagingDir, { recursive: true });
-
-  cpSync(distDir, join(stagingDir, "dist"), { recursive: true });
-  cpSync(join(vmDir, "cli"), join(stagingDir, "cli"), { recursive: true });
-
-  // Copy README if present.
-  const readmeSrc = join(vmDir, "README.md");
-  try {
-    cpSync(readmeSrc, join(stagingDir, "README.md"));
-  } catch {
-    // No README — that is fine.
-  }
-
-  // Build a clean package.json for the published package.
-  const srcPkg = JSON.parse(readFileSync(join(vmDir, "package.json"), "utf8"));
-  const publishPkg = {
-    name: "@hew-lang/sandbox-vm",
-    version,
-    hewSource: source,
-    description: srcPkg.description ?? "Deterministic TypeScript interpreter for the Hew educational sandbox",
-    type: "module",
-    main: "./dist/interpreter/index.js",
-    types: "./dist/interpreter/index.d.ts",
-    exports: {
-      ".": {
-        import: "./dist/interpreter/index.js",
-        types: "./dist/interpreter/index.d.ts",
-      },
-
-    },
-    files: ["dist/", "cli/"],
-    dependencies: { "@hew-lang/wasm": version },
-    keywords: srcPkg.keywords ?? ["hew", "sandbox", "interpreter", "wasm"],
-    license: "MIT OR Apache-2.0",
-    repository: {
-      type: "git",
-      url: "git+https://github.com/hew-lang/hew.git",
-      directory: "hew-sandbox-vm",
-    },
-    publishConfig: { access: "public" },
-  };
-  writeFileSync(
-    join(stagingDir, "package.json"),
-    JSON.stringify(publishPkg, null, 2) + "\n"
-  );
-
-  console.log(`  ✓ staged @hew-lang/sandbox-vm@${version}`);
-  return stagingDir;
-}
-
-/**
  * Validate hew-wasm-host and stage its plain-ESM runtime and CLI entry points.
  */
 function buildWasmHost({ version, source }) {
@@ -256,7 +185,6 @@ async function main() {
 
   stageNotices(buildWasmCrate({ crate: "hew-wasm", outName: "wasm", version, source }));
   stageNotices(buildWasmCrate({ crate: "hew-browser-compiler", outName: "browser-compiler", version, source }));
-  stageNotices(buildSandboxVm({ version, source }));
   stageNotices(buildWasmHost({ version, source }));
   if (JSON.stringify(sourceIdentity()) !== JSON.stringify(source)) {
     throw new Error("Source checkout changed while building npm packages.");
@@ -265,7 +193,6 @@ async function main() {
   console.log(`\nAll packages staged under ${STAGING_ROOT}`);
   console.log(`  @hew-lang/wasm@${version}`);
   console.log(`  @hew-lang/browser-compiler@${version}`);
-  console.log(`  @hew-lang/sandbox-vm@${version}`);
   console.log(`  @hew-lang/wasm-host@${version}`);
   console.log(`\nTo verify: npm pack --dry-run  in each staged directory.`);
 }

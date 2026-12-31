@@ -1324,7 +1324,9 @@ function:
   1 MiB linear-memory stack, where every checked frame occupies at least 16
   bytes so that recursion always reaches the limit. `hew run` lets the engine
   use up to 48 MiB of native stack, so the module's own check fails first.
-- **Sandbox VM.** A call more than 20,000 frames below its task's root fails.
+- **Web page.** The WASI check applies, but the browser's own stack can run out
+  first. The host then stops the program with the same report and exit 1,
+  without running its cleanup.
 
 Code in foreign functions is not checked. Exhausting the stack inside an
 `extern` call remains a hardware fault (§5.7).
@@ -5280,9 +5282,7 @@ release the handle. Only after both have returned may the caller observe
 resource. A deadline cannot force a foreign function to return.
 
 WASI preview1 uses the synchronous `#[offload]` path for linked functions.
-It checks expiry before entry and cannot interrupt a running call. The
-browser VM runs registered synchronous operations under the same rules
-and refuses the `blocking-on` capability for other endpoints before execution.
+It checks expiry before entry and cannot interrupt a running call.
 
 #### 3.9.2 C-Compatible Struct Layout
 
@@ -8497,7 +8497,7 @@ the incarnation that last failed in the same role, when there was one. An
 actor that ends because a linked actor crashed has a last line that names the
 linked actor, `hew:   while handling the crash of linked actor Peer#1`. Native
 runs add the source location to the failure line when the build carries it,
-and the worker thread to the actor line; the sandbox has neither. Everything
+and the worker thread to the actor line. Everything
 else in these lines is the same on every engine. The actor named is the one
 whose incarnation the fault ends:
 
@@ -8946,18 +8946,17 @@ continues waiting.
 **Timers and ready turns.** Every engine follows two rules. A timer that is
 due fires before the next ready turn runs, so an actor that keeps itself busy
 never starves a sleeper. Where time is virtual, as under the deterministic
-driver and in the sandbox, it moves on to the next timer only when no
+driver, it moves on to the next timer only when no
 foreground turn is ready, so ready `#[background]` turns (§5.9.1) do not hold
 it; apart from that, only the tick for a spent scheduling budget (§9.0)
 advances it. A foreground actor that never
 stops being ready therefore holds a virtual clock: the program ends when the
-step budget is spent, with the held-open report and exit 1, on the driver and
-in the sandbox alike. On a real clock the same program runs its timers and
+step budget is spent, with the held-open report and exit 1. On a real clock the same program runs its timers and
 finishes.
 
 Virtual time moves both clocks. Under the deterministic driver, which `hew
-test` uses unless a test is marked `#[real_time]` (§12.6), and in the
-sandbox, `instant.now()` and `timestamp.now()` advance together, so code that
+test` uses unless a test is marked `#[real_time]` (§12.6),
+`instant.now()` and `timestamp.now()` advance together, so code that
 schedules by the calendar, such as a cron-style job, runs under a virtual
 clock exactly as code that schedules by `instant` does.
 
@@ -8970,7 +8969,7 @@ test` never requests it.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after
-the prefix. Native and sandbox execution print the same lines. A count reads
+the prefix. Native and WebAssembly execution print the same lines. A count reads
 `1 actor` or `N actors`, `0 actors` included.
 
 A duration that was requested prints as the Hew literal that spells it, in the
@@ -8980,7 +8979,7 @@ unit it reaches, rounded down (`42s`, `58m`).
 
 The **held-open report** says what keeps a program running. It is printed for
 SIGQUIT, SIGINFO and Ctrl-Break, for a `hew test` or `hew run --timeout` that
-runs out of time, and when the sandbox or the deterministic driver spends its
+runs out of time, and when the deterministic driver spends its
 step budget, which then ends the program with status 1:
 
 ```text
@@ -9377,8 +9376,8 @@ the cancelled turn and exits 1. `exit(0)` leaves now and runs nothing.
 
 This section is the one statement of how an actor ends, what its supervised
 role answers while it ends, and what each observer sees. §5.3, §5.6, §5.7.1
-and §5.9 refer to it. Native threads, the deterministic driver, WASI and the
-sandbox follow it alike.
+and §5.9 refer to it. Native threads, the deterministic driver and WASI
+follow it alike.
 
 #### 5.10.1 States of an incarnation
 
@@ -10095,19 +10094,18 @@ the following named intermediate representations:
 source → lexer → parser → type checker → typed HIR
                                          ↓
                                     ownership SIR
+                                         ↓
+                                    physical MIR
                                      ↙         ↘
-                          sandbox backend    physical MIR
-                                                 ↓
-                                                LLVM
-                                                 ↓
-                                         object + runtime
-                                                 ↓
-                                            executable
+                                  LLVM     browser code generator
+                                    ↓           ↓
+                          object + runtime   WASM module + runtime module
+                                    ↓           ↓
+                               executable    web page
 ```
 
-The sandbox consumes the same verified semantics before native layout. This
-is the shared compiler architecture, not a statement that sandbox execution
-parity is complete.
+Both code generators consume the same verified physical MIR and link against
+the same runtime.
 
 **What each stage guarantees:**
 
@@ -10155,17 +10153,14 @@ stages.
 
 The authoritative WASM capability matrix lives in
 [`docs/wasm-capability-matrix.md`](../wasm-capability-matrix.md). The
-specification tracks three target tiers:
+specification tracks two target tiers:
 
 - **Tier 1** (`wasm32-unknown-unknown` via `wasm-bindgen`, crate `hew-wasm`):
-  editor analysis and verified SIR package compilation. The same shared
-  frontend checks source for native and sandbox execution.
-- **sandbox-vm** (`hew-sandbox-vm` TypeScript worker): admits and executes
-  verified SIR packages using deterministic scheduling and virtual time.
-  Its loader reports native-only capabilities and missing implementations
-  before executing the package.
+  editor analysis. The same shared frontend checks source for native and
+  WebAssembly execution.
 - **Tier 2** (`wasm32-wasip1`): WASI execution runtime with a
   single-threaded cooperative actor scheduler. Actor failures use §5.7.
+  Programs that a web page compiles use this tier.
 
 The Tier 2 checker admits supported operations and rejects those requiring
 native services. An admitted operation may require a host grant. For
@@ -10290,7 +10285,7 @@ and timer operations use this mechanism without a public yield keyword.
 Compute-only loops and recursive calls share a 4000-poll scheduling budget
 (§4.5). A spent budget yields only when another continuation or actor is runnable.
 This physical scheduling does not change a function's written suspension effect.
-The deterministic native driver and sandbox advance virtual time by one tick
+The deterministic driver advances virtual time by one tick
 per spent budget, allowing deadlines to interrupt compute-only work.
 On x86_64 and aarch64 Linux, macOS and FreeBSD, each turn runs on a pooled
 stack of its own. A turn that waits in an ordinary function, at a sleep, an
@@ -10873,8 +10868,8 @@ not make them recommended alternatives.
 | ------------------------- | ------------- | ----------------------- |
 | `i8`, `i16`, `i32`, `i64` | 1/2/4/8 bytes | Signed integers (fixed-width) |
 | `u8`, `u16`, `u32`, `u64` | 1/2/4/8 bytes | Unsigned integers (fixed-width) |
-| `isize`                   | 4/8 bytes     | Pointer-width signed integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
-| `usize`                   | 4/8 bytes     | Pointer-width unsigned integer: 64-bit on 64-bit native targets and in the sandbox, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
+| `isize`                   | 4/8 bytes     | Pointer-width signed integer: 64-bit on 64-bit native targets, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
+| `usize`                   | 4/8 bytes     | Pointer-width unsigned integer: 64-bit on 64-bit native targets, 32-bit on `wasm32-wasi`. Distinct from any fixed-width integer type. |
 | `f32`, `f64`              | 4/8 bytes     | IEEE 754 floating point |
 | `bool`                    | 1 byte        | Boolean (true/false)    |
 | `char`                    | 4 bytes       | Unicode scalar value    |
@@ -11888,8 +11883,8 @@ Output files must be `.hew` source, parse successfully and start with
 `// @generated by hew generate (<step>) from <inputs>; do not edit`. The driver
 formats them before publication. The formatter preserves marked files. The LSP
 analyses them normally and reports their provenance and stale stamps; it runs
-generation only for an explicit editor command. Browser and VM compilation
-accept supplied generated source without executing generators.
+generation only for an explicit editor command. Browser compilation
+accepts supplied generated source without executing generators.
 
 ### 12.11 Evaluation order
 

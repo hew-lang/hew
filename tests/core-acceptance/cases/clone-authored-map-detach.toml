@@ -4,7 +4,7 @@ intent = "A HashMap copy, its own clone included, runs each value's authored Clo
 source = "cases/clone-authored-map-detach.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

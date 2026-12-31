@@ -4,7 +4,7 @@ intent = "A shutdown request ends a main that keeps calling its actors, quietly.
 source = "cases/program-end-refused-call-ends-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "1\n2\n3\nmain cleaned up\ncounter stopped at 3, upload finished: true\n"

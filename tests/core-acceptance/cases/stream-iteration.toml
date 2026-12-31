@@ -4,7 +4,7 @@ intent = "Each receiver borrows through the walk, survives repeated receives and
 source = "cases/stream-iteration.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

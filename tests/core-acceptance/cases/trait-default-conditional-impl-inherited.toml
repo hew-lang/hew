@@ -4,7 +4,7 @@ intent = "An unbounded generic impl whose receiver is `Display` only conditional
 source = "cases/trait-default-conditional-impl-inherited.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "x\n2\n[W(4)]\nW(5)\n1\n<8>\n"

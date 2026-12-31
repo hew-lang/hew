@@ -4,7 +4,7 @@ intent = "Only the target crash is reported when a bounded sender mutates and dr
 source = "cases/actor-owned-budget-crashed-ask.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [1, 2]
 
 [case.expected]

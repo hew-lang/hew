@@ -1,0 +1,11 @@
+[[case]]
+id = "record-shorthand-destructure-let"
+intent = "A let destructures a record with field shorthand."
+source = "cases/record-shorthand-destructure-let.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "x: 21\ny: 34\n"
+exit = 0

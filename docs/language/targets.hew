@@ -1,10 +1,10 @@
 //! # Target capabilities
 //!
 //! The documentation header identifies the Hew release whose capability rules
-//! apply. Hew has three distinct WebAssembly contexts: browser analysis through
-//! `@hew-lang/wasm`, deterministic browser execution in the sandbox VM, and
-//! WASI execution built with `--target=wasm32-wasi`. Browser analysis does not
-//! by itself establish that a program can execute in either runtime.
+//! apply. Hew programs run natively, or as WebAssembly built with
+//! `--target=wasm32-wasi`. A web page compiles to the same WebAssembly target
+//! with `@hew-lang/browser-compiler` and runs the result with
+//! `@hew-lang/wasm-host`, so the WASI rules below apply there too.
 //!
 //! ## WASI support in this release
 //!
@@ -42,8 +42,5 @@
 //! Use native builds for operating-system networking, subprocesses, ambient
 //! filesystem access or distributed actors.
 //! Use WASI for portable computation and cooperative concurrency when the host
-//! can provide the required standard input or explicit directory resources.
-//! Use the browser analysis package for editor and compiler services. Use the
-//! sandbox VM only for programs whose declared operations are implemented by
-//! that VM; its deterministic scheduler is a separate execution contract from
-//! WASI and native execution.
+//! can provide the required standard input or explicit directory resources, and
+//! in web pages. `@hew-lang/wasm` provides editor services alone.

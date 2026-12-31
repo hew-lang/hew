@@ -41,7 +41,7 @@ class ReleaseInventory(unittest.TestCase):
             )
         for name in [
             f"hew-lang-{name}-{VERSION}.tgz"
-            for name in ("wasm", "sandbox-vm", "wasm-host", "browser-compiler")
+            for name in ("wasm", "wasm-host", "browser-compiler")
         ]:
             (self.directory / name).write_bytes(name.encode())
         (self.directory / f"hew-v{VERSION}-reference-docs.tar.gz").write_bytes(
@@ -135,7 +135,6 @@ class ReleaseInventory(unittest.TestCase):
             f"hew-v{VERSION}-linux-x86_64.tar.gz",
             f"hew-v{VERSION}-linux-aarch64.tar.gz",
             f"hew-lang-wasm-{VERSION}.tgz",
-            f"hew-lang-sandbox-vm-{VERSION}.tgz",
             f"hew-lang-wasm-host-{VERSION}.tgz",
             f"hew-lang-browser-compiler-{VERSION}.tgz",
         ]:

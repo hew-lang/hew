@@ -235,9 +235,7 @@ class Registry(BaseHTTPRequestHandler):
 
     def do_GET(self):
         name = (
-            "sandbox-vm"
-            if "sandbox-vm" in self.path
-            else "wasm-host"
+            "wasm-host"
             if "wasm-host" in self.path
             else "browser-compiler"
             if "browser-compiler" in self.path
@@ -296,7 +294,7 @@ class NpmDelivery(unittest.TestCase):
         (self.root / "global.npmrc").touch()
         self.packages = {
             name: package(name)
-            for name in ("wasm", "sandbox-vm", "wasm-host", "browser-compiler")
+            for name in ("wasm", "wasm-host", "browser-compiler")
         }
         for name, data in self.packages.items():
             (self.root / f"packages/hew-lang-{name}-{VERSION}.tgz").write_bytes(data)

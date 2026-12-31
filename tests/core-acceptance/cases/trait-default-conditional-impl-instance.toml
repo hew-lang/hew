@@ -4,7 +4,7 @@ intent = "An unbounded generic impl inherits defaults that render `self`, `self`
 source = "cases/trait-default-conditional-impl-instance.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "<W(3)>\n<Q(4)>\nW(5)\n<W(6)>\nW(Q(q))\n"

@@ -4,7 +4,7 @@ intent = "A stop that waited below a supervisor gone for good does not reach a l
 source = "cases/supervisor-stop-ends-with-a-role-that-is-gone.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

@@ -1,0 +1,11 @@
+[[case]]
+id = "struct-pattern-match"
+intent = "A match binds a record's fields."
+source = "cases/struct-pattern-match.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "7\n"
+exit = 0

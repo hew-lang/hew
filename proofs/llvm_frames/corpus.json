@@ -26,7 +26,7 @@
   },
   {
     "id": "deferred-owned",
-    "source": "examples/sandbox-graduation/deferred_locals.hew",
+    "source": "tests/core-acceptance/cases/local_deferred_values.hew",
     "purpose": "owned local values, deferred initialization and actor fields"
   },
   {

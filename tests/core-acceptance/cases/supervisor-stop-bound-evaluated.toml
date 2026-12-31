@@ -4,7 +4,7 @@ intent = "Each stop bound is evaluated once in declaration order after the delay
 source = "cases/supervisor-stop-bound-evaluated.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "evaluate policy\nevaluate override\nevaluate summed\nevaluate passed\nBOUNDS summed flushed\nbounds stopped\nevaluate member\nevaluate count\nmember flushed\nmember flushed\ncrew stopped\n"

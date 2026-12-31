@@ -196,7 +196,7 @@ actor MutationOrder {
 
 // Tight max_heap: holds one ~1,600-byte string; copying `self.big[1..]` would
 // add another ~1,600 bytes and exceed the 2,400-byte budget, while borrowed
-// slice tests succeed repeatedly on both native and sandbox VM.
+// slice tests succeed repeatedly on both native and WASI.
 #[max_heap(2400)]
 actor TightHeap {
     var big: string;

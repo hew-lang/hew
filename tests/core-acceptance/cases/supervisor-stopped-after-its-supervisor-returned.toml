@@ -4,7 +4,7 @@ intent = "stopped on a role answers with its last end after the supervisor above
 source = "cases/supervisor-stopped-after-its-supervisor-returned.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

@@ -48,7 +48,7 @@ guides = [
   { module = "language::metaprogramming", label = "Compile-time code", summary = "Use macros, compile-time inputs, and generated sources." },
   { module = "language::testing", label = "Tests and benchmarks", summary = "Find, filter, and run tests, examples, and benchmarks." },
   { module = "language::wire", label = "Wire data", summary = "Design stable schemas for services and remote actors." },
-  { module = "language::targets", label = "Target capabilities", summary = "Choose host, browser, sandbox, or WASI execution." },
+  { module = "language::targets", label = "Target capabilities", summary = "Choose native, WASI, or browser execution." },
 ]
 
 [[nav_links]]

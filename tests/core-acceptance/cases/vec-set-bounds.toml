@@ -1,0 +1,11 @@
+[[case]]
+id = "vec-set-bounds"
+intent = "A store inside a vector replaces the element, and a store past the end faults after its cleanup releases the vector."
+source = "cases/vec-set-bounds.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "x y\nreleased 2 strings\nz\nreleased 2 strings\n"
+exit = 1

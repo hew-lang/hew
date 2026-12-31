@@ -1,6 +1,5 @@
 //! @name Fn-Field Call
-//! @description A record field of function type is callable via `(rec.f)(args)`,
-//! routing through `call.indirect` in the sandbox VM.
+//! @description A record field of function type is callable via `(rec.f)(args)`
 
 type Transformer {
     apply: fn(i64) -> i64;

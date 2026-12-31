@@ -69,18 +69,15 @@ jobs:
       - uses: ./.github/actions/setup-llvm
       - uses: ./.github/actions/setup-rust-build
         with:
-          targets: wasm32-wasip1,wasm32-unknown-unknown
+          targets: wasm32-wasip1
           cache-shared-key: llvm-frame-proofs
       - uses: ./.github/actions/setup-lean
-      - uses: ./.github/actions/setup-wasm-pack
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: hew-sandbox-vm/package-lock.json
       - name: Check actual emitted LLVM and rejection witnesses
         run: make prove-llvm-frames
-      - name: Run the linear cleanup rules on native and the sandbox VM
+      - name: Run the linear cleanup rules as programs
         if: ${{ !cancelled() }}
         run: make prove-linear-conformance
       - name: Execute compiled Hew vector bounds on both word widths

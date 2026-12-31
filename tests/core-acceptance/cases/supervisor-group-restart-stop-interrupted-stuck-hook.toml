@@ -4,7 +4,7 @@ intent = "A stop held behind a group restart whose taken sibling's stop hook wai
 source = "cases/supervisor-group-restart-stop-interrupted-stuck-hook.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

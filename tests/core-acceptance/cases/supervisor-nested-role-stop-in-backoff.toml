@@ -4,7 +4,7 @@ intent = "A stop of a transient nested supervisor role during its restart delay 
 source = "cases/supervisor-nested-role-stop-in-backoff.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

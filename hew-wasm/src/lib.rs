@@ -1,8 +1,7 @@
-//! WASM bindings for Hew source analysis and verified sandbox compilation.
+//! WASM bindings for Hew source analysis.
 //!
 //! This crate exposes the frontend analysis surfaces used by browser/editor
-//! integrations. The default `sandbox` feature adds verified SIR packages and
-//! host bridges for the sandbox VM. Disable it to embed just the editor.
+//! integrations. `hew-browser-compiler` compiles programs in the browser.
 //!
 //! Available source-code analysis capabilities:
 //!
@@ -37,45 +36,6 @@ use diagnostics::{
 mod inputs;
 
 use wasm_bindgen::prelude::*;
-
-// The standalone package also exports VM bytecode and host bridges.
-#[cfg(feature = "sandbox")]
-mod calendar;
-#[cfg(feature = "sandbox")]
-mod codec;
-#[cfg(feature = "sandbox")]
-mod crypto;
-#[cfg(feature = "sandbox")]
-mod encoding_values;
-#[cfg(feature = "sandbox")]
-mod glob_patterns;
-#[cfg(feature = "sandbox")]
-mod protobuf;
-#[cfg(feature = "sandbox")]
-mod regex_patterns;
-#[cfg(feature = "sandbox")]
-pub mod sandbox;
-#[cfg(feature = "sandbox")]
-mod unicode;
-#[cfg(feature = "sandbox")]
-mod url;
-#[cfg(feature = "sandbox")]
-mod xml;
-#[cfg(feature = "sandbox")]
-pub use self::{
-    calendar::execute_calendar,
-    codec::execute_codec,
-    crypto::execute_crypto,
-    glob_patterns::{compile_sandbox_glob, SandboxGlob},
-    protobuf::{new_sandbox_protobuf, SandboxProtoMessage},
-    regex_patterns::{compile_sandbox_regex, SandboxRegex},
-    unicode::{
-        char_properties, char_to_lower, char_to_title, char_to_upper, string_to_lower,
-        string_to_upper, string_trim,
-    },
-    url::execute_url,
-    xml::{parse_sandbox_xml, SandboxXmlNode},
-};
 
 mod std_sources {
     include!(concat!(env!("OUT_DIR"), "/std_sources.rs"));
@@ -646,8 +606,7 @@ struct AnalyzedSource {
 }
 
 /// Run the shared semantic boundary and render errors.
-/// Root selection matches native compilation; bytecode execution is a separate
-/// consumer and does not replace semantic verification.
+/// Root selection matches native compilation.
 fn collect_semantic_diagnostics(
     session: &hew_compile::Session,
     sources: &hew_compile::SourceSnapshot,
@@ -942,25 +901,6 @@ fn curated_playground_manifest_smoke() {
     );
 
     let valid_wasi = ["runnable", "unsupported"];
-    // Sandbox bytecode export has no implicit default: every manifest entry
-    // must declare one of these tiers, and future tiers should be added here
-    // before use so tests fail closed as coverage changes.
-    let valid_sandbox = ["runnable", "simulated", "unsupported_native_only"];
-
-    let validate_sandbox_capability = |id: &str, sandbox_cap: &str| -> Result<(), String> {
-        if valid_sandbox.contains(&sandbox_cap) {
-            Ok(())
-        } else {
-            Err(format!(
-                "manifest entry {id}: capabilities.sandbox must be one of {valid_sandbox:?}, got {sandbox_cap:?}"
-            ))
-        }
-    };
-
-    assert!(
-        validate_sandbox_capability("negative-fixture", "analysis-only").is_err(),
-        "sandbox capability schema must reject hew-wasm's analysis-only tier"
-    );
 
     for entry in entries {
         let id = entry
@@ -980,8 +920,7 @@ fn curated_playground_manifest_smoke() {
             .unwrap_or_else(|| panic!("manifest entry {id} missing capabilities.browser"));
         assert_eq!(
             browser_cap, "analysis-only",
-            "manifest entry {id}: capabilities.browser must be 'analysis-only' \
-             (hew-wasm is Tier 1 analysis-only; no in-browser execution exists)"
+            "manifest entry {id}: capabilities.browser must be 'analysis-only'"
         );
         let wasi_cap = caps
             .get("wasi")
@@ -991,11 +930,6 @@ fn curated_playground_manifest_smoke() {
             valid_wasi.contains(&wasi_cap),
             "manifest entry {id}: capabilities.wasi must be one of {valid_wasi:?}, got {wasi_cap:?}"
         );
-        let sandbox_cap = caps
-            .get("sandbox")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_else(|| panic!("manifest entry {id} missing capabilities.sandbox"));
-        validate_sandbox_capability(id, sandbox_cap).unwrap_or_else(|err| panic!("{err}"));
 
         let source_path_rel = entry
             .get("source_path")
@@ -2348,166 +2282,5 @@ mod tests {
                 .map_err(|error| error.to_string()),
             "the browser must run the build check set and reach the same semantics as native"
         );
-    }
-
-    #[cfg(feature = "sandbox")]
-    #[test]
-    fn every_session_error_and_hir_kind_preserves_code_channel_phase_and_span_in_wasm_and_sandbox()
-    {
-        use hew_compile::{session_error_to_frontend, SessionError, SourceSnapshot};
-        use hew_hir::{HirDiagnostic, HirDiagnosticKind};
-        use hew_sir::{
-            FunctionSourceOrigin, SirDiagnostic, SirDiagnosticKind, SirLoweringError,
-            SirOwnershipError, SirRefusalDetail, SirRefusalNote, SirSourceRefusal, SourceSite,
-        };
-
-        let source = "fn main() {\n    let x = 1;\n}\n";
-        let sources = SourceSnapshot::root_only(source, "playground.hew");
-        let root_site = SourceSite {
-            span: 16..26,
-            source: FunctionSourceOrigin::RootUnit,
-        };
-        let step = SirRefusalNote {
-            span: 16..21,
-            message: "value moved here".into(),
-        };
-
-        let mut errors: Vec<SessionError> = HirDiagnosticKind::all_sample_variants()
-            .into_iter()
-            .map(|kind| SessionError::Hir(vec![HirDiagnostic::new(kind, 16..26, "hir probe")]))
-            .collect();
-        errors.push(SessionError::Ownership(vec![SirDiagnostic {
-            function: "main".into(),
-            callable: None,
-            kind: SirDiagnosticKind::UnconsumedLinear {
-                binding: Some("token".into()),
-                within: None,
-                temporary: None,
-                span: 16..26,
-                source_origin: FunctionSourceOrigin::RootUnit,
-            },
-        }]));
-        for &kind in SirOwnershipError::ALL {
-            errors.push(SessionError::Refusals(vec![SirSourceRefusal {
-                help: Vec::new(),
-                kind,
-                message: format!("refusal for {}", kind.code()),
-                source: FunctionSourceOrigin::RootUnit,
-                span: Some(16..26),
-                step: Some(step.clone()),
-            }]));
-            errors.push(SessionError::Lowering {
-                callable: None,
-                error: SirLoweringError::Ownership {
-                    kind,
-                    message: format!("lowering ownership {}", kind.code()),
-                    span: Some(16..26),
-                    detail: SirRefusalDetail::step(16..21, "value moved here".into()),
-                },
-                site: Some(root_site.clone()),
-            });
-        }
-        errors.push(SessionError::Lowering {
-            callable: None,
-            error: SirLoweringError::Limit("specialization cap exceeded".into()),
-            site: Some(root_site.clone()),
-        });
-        errors.push(SessionError::Lowering {
-            callable: None,
-            error: SirLoweringError::Internal("internal invariant".into()),
-            site: Some(root_site),
-        });
-        errors.push(SessionError::Semantic(vec![SirDiagnostic {
-            function: "main".into(),
-            callable: None,
-            kind: SirDiagnosticKind::DuplicateFunctionName("main".into()),
-        }]));
-        errors.push(SessionError::Selection("no root".into()));
-
-        for error in errors {
-            let frontend = session_error_to_frontend(error, &sources);
-            assert_eq!(frontend.len(), 1);
-            let expected_code = frontend[0].code().to_string();
-            let expected_channel = frontend[0].channel().as_json_str();
-            let expected_phase = match frontend[0].source_stage() {
-                "hew-parser" => "parse",
-                "hew-types" => "typecheck",
-                "hew-hir" => "hir",
-                "hew-sir" => "sir",
-                "hew-compile" => "frontend",
-                other => panic!("unexpected source stage {other}"),
-            };
-            let expected_span = frontend[0].span().unwrap_or(0..0);
-
-            let sb = sandbox::frontend_diagnostic(&frontend[0]);
-            let pg = frontend_diagnostic_to_wasm(frontend.into_iter().next().unwrap());
-
-            assert_eq!(pg.kind, expected_code);
-            assert_eq!(sb.kind, expected_code);
-            assert_eq!(pg.channel, expected_channel);
-            assert_eq!(sb.channel, expected_channel);
-            assert_eq!(pg.phase, expected_phase);
-            assert_eq!(sb.phase, expected_phase);
-            assert_eq!(pg.start_offset..pg.end_offset, expected_span);
-            assert_eq!(sb.start_offset..sb.end_offset, expected_span);
-        }
-    }
-
-    #[cfg(feature = "sandbox")]
-    #[test]
-    fn playground_and_sandbox_report_the_same_specialization_limits() {
-        let deep = format!("{}i64{}", "Vec<".repeat(65), ">".repeat(65));
-        let deep_local = format!(
-            "fn f() -> i64 {{\n    let v: {deep} = [];\n    v.len()\n}}\nfn main() {{ println(f()); }}\n"
-        );
-        let cases = [
-            (
-                "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\nfn main() { println(f(1, 3)); }\n",
-                "typecheck",
-            ),
-            (
-                "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n",
-                "typecheck",
-            ),
-            (deep_local.as_str(), "sir"),
-        ];
-
-        for (source, expected_phase) in cases {
-            let analysis_json = ok(analyze(source));
-            let sandbox_out =
-                sandbox::compile_to_sandbox_bytecode(source, None).expect("sandbox compile");
-            assert!(sandbox_out.bytecode.is_none());
-
-            let parsed: serde_json::Value = serde_json::from_str(&analysis_json).unwrap();
-            let pg_diag = parsed["diagnostics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|d| d["kind"] == "E_LIMIT_SPECIALIZATION")
-                .unwrap_or_else(|| panic!("missing E_LIMIT_SPECIALIZATION in analyze(): {parsed}"));
-            let sb_diag = sandbox_out
-                .diagnostics
-                .iter()
-                .find(|d| d.kind == "E_LIMIT_SPECIALIZATION")
-                .unwrap_or_else(|| {
-                    panic!(
-                        "missing E_LIMIT_SPECIALIZATION in sandbox: {:?}",
-                        sandbox_out.diagnostics
-                    )
-                });
-
-            assert_eq!(pg_diag["channel"], "limitation");
-            assert_eq!(sb_diag.channel, "limitation");
-            assert_eq!(pg_diag["message"], sb_diag.message);
-            assert_eq!(pg_diag["phase"], expected_phase);
-            assert_eq!(sb_diag.phase, expected_phase);
-            let pg_start = usize::try_from(pg_diag["start_offset"].as_u64().unwrap()).unwrap();
-            let pg_end = usize::try_from(pg_diag["end_offset"].as_u64().unwrap()).unwrap();
-            assert!(
-                pg_end > pg_start,
-                "E_LIMIT_SPECIALIZATION must carry a non-empty span"
-            );
-            assert_eq!(pg_start..pg_end, sb_diag.start_offset..sb_diag.end_offset);
-        }
     }
 }

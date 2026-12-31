@@ -38,7 +38,7 @@ impl DiagnosticSource {
         }
     }
 
-    /// Canonical stage identifier for WASM playground and sandbox `phase` fields.
+    /// Canonical stage identifier for the editor package's `phase` field.
     #[must_use]
     pub const fn as_wasm_phase(self) -> &'static str {
         match self {
@@ -1000,9 +1000,9 @@ pub const FRONTEND_DIAGNOSTIC_DOCS: &[DiagnosticCodeDoc] = &[
 /// Single authority converting any [`crate::SessionError`] into surface-ready
 /// [`FrontendDiagnostic`] records carrying exact code, channel, stage, and span.
 ///
-/// Every consumer (CLI text, CLI `--format=json`, LSP, WASM playground, WASM
-/// sandbox, and live frontend) calls this conversion rather than maintaining
-/// its own `SessionError` classification or `E_SIR_VERIFY` fallback.
+/// Every consumer (CLI text, CLI `--format=json`, LSP, browser editor and
+/// live frontend) calls this conversion rather than maintaining its own
+/// `SessionError` classification or `E_SIR_VERIFY` fallback.
 #[must_use]
 pub fn session_error_to_frontend(
     error: crate::SessionError,

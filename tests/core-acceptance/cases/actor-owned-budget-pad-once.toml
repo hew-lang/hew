@@ -3,7 +3,7 @@ id = "actor-owned-budget-pad-once"
 intent = "A 64 KiB bounded actor pads a string to 60000 scalars in one write, as repeat does, and traps alone on a result past its budget, on every engine."
 source = "cases/actor-owned-budget-pad-once.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 workers = [1, 4, 8]
 timeout_seconds = 60
 

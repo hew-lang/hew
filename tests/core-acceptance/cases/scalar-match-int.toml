@@ -1,0 +1,11 @@
+[[case]]
+id = "scalar-match-int"
+intent = "A match on an integer takes the literal arm or the wildcard."
+source = "cases/scalar-match-int.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "one\nmany\n"
+exit = 0

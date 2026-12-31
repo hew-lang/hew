@@ -4,7 +4,7 @@ intent = "A stop of a wired supervisor while the prerequisite's init is suspende
 source = "cases/supervisor-wired-stop-during-reconstruction.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "reconstructed before the stop\n"

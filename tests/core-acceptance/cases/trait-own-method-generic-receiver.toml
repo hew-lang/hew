@@ -4,7 +4,7 @@ intent = "A method of a generic type, whose type parameters are the impl's and n
 source = "cases/trait-own-method-generic-receiver.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "7\n8\n9\n"

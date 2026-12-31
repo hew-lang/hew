@@ -4,7 +4,7 @@ intent = "A replacement's fault in init after a requested stop is a crash of its
 source = "cases/supervisor-init-fault-after-a-stop.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 
 [case.expected]
 stdout = """

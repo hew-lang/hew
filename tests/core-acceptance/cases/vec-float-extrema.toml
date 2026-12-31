@@ -4,7 +4,7 @@ intent = "vec.min and vec.max over floats follow IEEE 754-2019 minimumNumber and
 source = "cases/vec-float-extrema.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """1 3

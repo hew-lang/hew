@@ -1,0 +1,11 @@
+[[case]]
+id = "nested-tuple-destructure-let"
+intent = "A let destructures a nested tuple."
+source = "cases/nested-tuple-destructure-let.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "total: 10\n"
+exit = 0

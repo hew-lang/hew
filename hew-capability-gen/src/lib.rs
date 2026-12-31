@@ -684,7 +684,7 @@ pub(crate) const NATIVE_ONLY_WASM_RECEIVERS: &[(&str, WasmUnsupportedFeature)] =
         out.push_str(
             "];
 
-/// Generated canonical native-only module identities for sandbox and checker consumers.
+/// Generated canonical native-only module identities for checker consumers.
 pub const NATIVE_ONLY_WASM_MODULES: &[&str] = &[
 ",
         );

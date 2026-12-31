@@ -4,7 +4,7 @@ intent = "An associated type is a member of an enum, a record, an alias or a tup
 source = "cases/projection-members.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "g3\ng4\nkx2\n3 items\n(p, 5)\ntrue\nHeld { item: h, from: 6 }\ntrue\nfalse\nGot(x)\ntrue\nStock { items: [g7, g7], named: {a: g7}, last: Some(g7) }\n"

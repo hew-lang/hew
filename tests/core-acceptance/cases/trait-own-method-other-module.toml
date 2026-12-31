@@ -4,7 +4,7 @@ intent = "An empty impl uses the public methods of a type from another module, o
 source = "cases/trait-own-method-other-module.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "card 1\ncard 1 CARD 1\nCARD 1\nCARD 1\n"

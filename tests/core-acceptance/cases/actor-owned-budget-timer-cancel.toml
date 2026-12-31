@@ -3,7 +3,7 @@ id = "actor-owned-budget-timer-cancel"
 intent = "A bounded actor with a 16 KiB budget arms and cancels 4000 one-shot timers carrying strings of alternating length, re-arms a stored Option<Timer> 4000 times, and lets 500 fire, charging and refunding each pending message exactly once."
 source = "cases/actor-owned-budget-timer-cancel.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 timeout_seconds = 60
 
 [case.env]

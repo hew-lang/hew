@@ -4,7 +4,7 @@ intent = "A generator that yields inside nested matches, if-let and while-let wi
 source = "cases/generator-yield-nested-operands.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 [case.expected]
 stdout = "1\n2\n2\n2\n9\n1\n9\n5\n3\n4\n5\n12\n"
 exit = 0

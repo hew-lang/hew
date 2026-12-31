@@ -4,7 +4,7 @@ intent = "A control expression whose type is () yields that value where one is n
 source = "cases/unit-branch-value.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """6

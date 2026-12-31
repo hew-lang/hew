@@ -4,7 +4,7 @@ intent = "A stop answers Stopping to a member start that a replacement's init wa
 source = "cases/supervisor-restart-init-self-start-stopped.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4, 8]
 
 [case.expected]

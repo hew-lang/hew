@@ -1,0 +1,11 @@
+[[case]]
+id = "virtual-sleep"
+intent = "A sleep suspends main and resumes it in order."
+source = "cases/virtual-sleep.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "before\nafter\n"
+exit = 0

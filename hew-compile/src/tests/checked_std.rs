@@ -327,15 +327,10 @@ fn shared_std_respects_target_and_edited_sources() {
     let native = Arc::new(CheckedStd::build(&options.std_key()));
     let mut fresh = options.clone();
     options.use_std(|_| Arc::clone(&native));
+    assert!(check(&options, "wide.hew").hir.is_some());
     options.target = SessionTarget::browser();
     assert_ne!(&options.std_key(), native.key());
-    assert!(check(&options, "wide.hew").hir.is_some());
     fresh.target = options.target.clone();
-    let browser_key = fresh.std_key();
-    compare(&fresh, &[("wide.hew", true), ("small.hew", true)]);
-    options.target = SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasi");
-    fresh.target = options.target.clone();
-    assert_ne!(fresh.std_key(), browser_key);
     assert_eq!(check(&options, "wide.hew"), check(&fresh, "wide.hew"));
     compare(&fresh, &[("wide.hew", false), ("small.hew", true)]);
     options.target = SessionTarget::native();
@@ -597,11 +592,7 @@ fn every_standard_library_body_is_checked_on_each_target() {
         writeln!(program, "import {owner} as library_{index};").unwrap();
     }
     program.push_str("fn main() {}");
-    for target in [
-        SessionTarget::native(),
-        SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasi"),
-        SessionTarget::browser(),
-    ] {
+    for target in [SessionTarget::native(), SessionTarget::browser()] {
         let mut options = base.clone();
         options.target = target.clone();
         let state = crate::run_source_frontend(&program, "all_std.hew", &options);
@@ -624,7 +615,7 @@ fn every_standard_library_body_is_checked_on_each_target() {
             );
             limited.insert(error.source_module.as_deref().unwrap());
         }
-        let expected = if target.is_wasm_target() || target.sandbox {
+        let expected = if target.is_wasm_target() {
             BTreeSet::from(["std.net.service", "std.work"])
         } else {
             BTreeSet::new()

@@ -4,7 +4,7 @@ intent = "A deadline cut names each cancelled turn's handler and what it waits o
 source = "cases/program-end-cut-names-waits.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "Actors that answer once and stop leave no per-actor residue on the liv
 source = "cases/actor-reclaim-finished.hew"
 suites = ["acceptance"]
 timeout_seconds = 120
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

@@ -4,7 +4,7 @@ intent = "A handle block refills a state field that a failed method may have emp
 source = "cases/actor-state-refilled-after-failed-method.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """take 1

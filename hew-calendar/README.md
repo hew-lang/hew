@@ -1,6 +1,6 @@
 # Hew calendar engine
 
-Native and sandbox runtimes use the Rust `time` crate for UTC calendar
+The runtime uses the Rust `time` crate for UTC calendar
 conversion. Its extended proleptic Gregorian calendar covers years −999999
 through +999999. Hew timestamps keep their full signed Unix seconds and
 nanosecond fraction outside this calendar. Converting them to civil fields

@@ -1,0 +1,11 @@
+[[case]]
+id = "fluent-method-chains"
+intent = "Option, Result and iterator methods from std chain without an import."
+source = "cases/fluent-method-chains.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "3\n60\nsecond\nmissing\n3\nbad!\n"
+exit = 0

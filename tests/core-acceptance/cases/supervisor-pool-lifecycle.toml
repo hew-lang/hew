@@ -4,7 +4,7 @@ intent = "The evaluated maximum bounds live membership. One failed member replay
 source = "cases/supervisor-pool-lifecycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "pool-member\n4\nfull\n4\n4\n4\n4\n1\n3\n11\n4\n4\n4\nstopped\n0\n"

@@ -4,7 +4,7 @@ intent = "Releasing a chain of Rc cells takes no stack for each cell, through li
 source = "cases/rc-long-chain.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 120
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

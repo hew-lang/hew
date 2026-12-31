@@ -4,7 +4,7 @@ intent = "An immediate interceptor submission and a parked completion carry thei
 source = "cases/actor-metadata-mailbox.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 deterministic = "schedule=fifo"
 

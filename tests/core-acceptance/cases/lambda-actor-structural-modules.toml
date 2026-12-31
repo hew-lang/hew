@@ -4,7 +4,7 @@ intent = "Tuple and array impls in three modules of one package inherit one trai
 source = "fixtures/lambda-actor-structural-modules/main.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "12\n2003\n102\n304\n"

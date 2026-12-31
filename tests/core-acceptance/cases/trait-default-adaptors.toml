@@ -4,7 +4,7 @@ intent = "Trait defaults work on impls whose associated types project the impl's
 source = "cases/trait-default-adaptors.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "n7\n1\nn8\nn5\nn4\nn3\nn2\n6\ntrue\n9\n3\n4\n13\n"

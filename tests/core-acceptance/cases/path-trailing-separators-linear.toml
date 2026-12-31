@@ -4,9 +4,8 @@ intent = "`basename`, `dirname`, `extension` and `stem` give the same components
 source = "cases/path-trailing-separators-linear.hew"
 suites = ["acceptance"]
 timeout_seconds = 300
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 # Scan paths of tens of thousands of separators and dots.
-vm_step_budget = 1_000_000_000
 
 [case.expected]
 stdout = "name.tar.gz\ntrue\ngz\nname.tar\nb\n50000\nleaf\n99999\n\n/\nlib\n/usr\n\n\n.gitignore\n"

@@ -4,7 +4,7 @@ intent = "A wired sibling sees a live member during serial teardown, and the ret
 source = "cases/supervisor-children-length-during-stop.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

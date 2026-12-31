@@ -20,7 +20,6 @@ pub struct DerivedBuiltinEnum {
     pub name: &'static str,
     pub canonical_name: String,
     pub variants: Vec<DerivedBuiltinVariant>,
-    pub suppress_from_sandbox_emit: bool,
 }
 
 /// One variant in declaration order with its payload, spelled as the
@@ -36,7 +35,6 @@ struct BuiltinEnumAbi {
     name: &'static str,
     variant_count: usize,
     order_fingerprint: u64,
-    suppress_from_sandbox_emit: bool,
 }
 
 const BUILTIN_ENUM_ABI: &[BuiltinEnumAbi] = &[
@@ -45,49 +43,42 @@ const BUILTIN_ENUM_ABI: &[BuiltinEnumAbi] = &[
         name: "NodeError",
         variant_count: 8,
         order_fingerprint: 0xedcb_9d78_8c09_6090,
-        suppress_from_sandbox_emit: true,
     },
     BuiltinEnumAbi {
         module: "std.builtins",
         name: "LookupError",
         variant_count: 8,
         order_fingerprint: 0xa2af_e02b_4a23_6e65,
-        suppress_from_sandbox_emit: true,
     },
     BuiltinEnumAbi {
         module: "std.builtins",
         name: "PublishError",
         variant_count: 2,
         order_fingerprint: 0x0a88_2588_c1fb_5b9f,
-        suppress_from_sandbox_emit: true,
     },
     BuiltinEnumAbi {
         module: "std.builtins",
         name: "SendError",
         variant_count: 15,
         order_fingerprint: 0x328c_5970_cde2_04f3,
-        suppress_from_sandbox_emit: false,
     },
     BuiltinEnumAbi {
         module: "std.builtins",
         name: "LinkError",
         variant_count: 1,
         order_fingerprint: 0xc3cb_f26b_7368_2d2e,
-        suppress_from_sandbox_emit: true,
     },
     BuiltinEnumAbi {
         module: "std.failure",
         name: "CrashAction",
         variant_count: 3,
         order_fingerprint: 0xce24_b136_af5b_7fd7,
-        suppress_from_sandbox_emit: true,
     },
     BuiltinEnumAbi {
         module: "std.failure",
         name: "CrashKind",
         variant_count: 7,
         order_fingerprint: 0xe5e3_7c6a_4886_ff84,
-        suppress_from_sandbox_emit: true,
     },
 ];
 
@@ -171,7 +162,6 @@ pub fn derive_builtin_enums(
                 name: abi.name,
                 canonical_name: format!("{owner}.{}", abi.name),
                 variants: variants.clone(),
-                suppress_from_sandbox_emit: abi.suppress_from_sandbox_emit,
             })
         })
         .collect()

@@ -4,7 +4,7 @@ intent = "An ask 10,000 calls deep in main or an actor handler suspends and resu
 source = "cases/stackful-deep-park.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4]
 
 [case.expected]

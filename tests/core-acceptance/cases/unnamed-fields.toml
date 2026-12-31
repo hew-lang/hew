@@ -4,7 +4,7 @@ intent = "The fields of `type Span(i64, i64);` are read, written, matched and re
 source = "cases/unnamed-fields.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "4 5 20\nfrom zero\nshort, from 3\nbackwards\nearly\n7 to 9\n2\n12\nSpan(10, 11) true 1\ntext\nnothing\n163four5 6 four\nOuter(Span(1, 6), (3, four), Some(5))\n2\n5\n6\n11\n20\n1 7\n10\nclose 2\nclose 1\n"

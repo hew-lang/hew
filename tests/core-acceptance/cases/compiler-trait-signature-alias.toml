@@ -4,7 +4,7 @@ intent = "An impl may spell a compiler trait signature through a type alias, dec
 source = "cases/compiler-trait-signature-alias.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "false\ntrue\nP11\n1\n"

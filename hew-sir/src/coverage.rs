@@ -1,4 +1,4 @@
-//! Counter identity and source attribution shared by native and VM emission.
+//! Counter identity and source attribution.
 
 use std::collections::{BTreeMap, BTreeSet};
 

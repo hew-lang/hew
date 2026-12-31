@@ -1,8 +1,9 @@
 # Compile Hew in a browser
 
 **Experimental.** The interface can change in any release. The compiler
-does few optimizations: in four benchmarks, programs took 1.2 to 2.1 times as
-long as the module LLVM makes at `--opt-level 2`. Sockets, HTTP, processes, distributed nodes and C code are
+does a few optimizations, including keeping comparisons on the WebAssembly
+stack for branches. For compute-heavy loops, LLVM at `--opt-level 2` is
+still faster. Sockets, HTTP, processes, distributed nodes and C code are
 refused with a diagnostic.
 
 ## Run a program in a page
@@ -102,6 +103,17 @@ import HewWorker from "@hew-lang/wasm-host/worker?worker";
 Pass `{ module_or_path: compilerUrl }` to `init`, fetch `runtimeUrl`, and start
 the worker with `new HewWorker()`. The worker is an ES module, so set
 `worker: { format: "es" }` in the Vite configuration.
+
+## Deep recursion
+
+A browser sets the native stack size and a page cannot
+raise it. If the engine runs out of stack before Hew's own check fires,
+`@hew-lang/wasm-host` writes `hew: failure: StackOverflow (215)` to stderr
+and returns exit code 1. The guest stack is already gone, so deferred cleanup
+and supervisor recovery cannot run. The Node runner `hew-wasm-run` gives the
+same module a larger stack.
+[`browser-stack-limited.txt`](https://github.com/hew-lang/hew/blob/main/hew-wasm-host/test/browser-stack-limited.txt)
+lists the 15 acceptance cases that reach the limit.
 
 ## One worker for the editor and compiler
 

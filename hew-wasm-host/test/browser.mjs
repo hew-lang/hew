@@ -143,12 +143,12 @@ const limitedButPassed = [];
 for (const [index, r] of results.entries()) {
   const want = cases[index];
   const exit = r.status === 'exited' ? r.exitCode : r.status;
-  const matched = exit === want.exit && r.stdout === want.stdout;
+  const matched = !r.error && exit === want.exit && r.stdout === want.stdout;
   if (stackLimited.has(r.id.split(' ')[0])) {
     if (matched) limitedButPassed.push(r.id);
-    else if (r.status !== 'trapped' || !/call stack|recursion/i.test(r.error)) {
+    else if (exit !== 1 || r.error !== 'StackOverflow (215)' || !r.stderr.endsWith('hew: failure: StackOverflow (215)\n')) {
       failed++;
-      console.log(`${r.id}: expected a stack-exhaustion trap, got ${exit} (${r.error ?? ''})`);
+      console.log(`${r.id}: expected a StackOverflow report and exit 1, got ${exit} (${r.error ?? ''})`);
     }
     continue;
   }

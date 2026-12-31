@@ -15,7 +15,23 @@ fn walk(limit: i64) -> i64 {
     total
 }
 
+fn observe(n: i64) -> i64 {
+    println(n);
+    n
+}
+
 fn main() {
+    // Short-circuiting must protect the final subscript. The prints expose
+    // operand order and the snapshot must survive the write through values.
+    var values: Vec<i64> = [3, 5, 7];
+    let snapshot = values;
+    values[1] = 11;
+    for i in 0..4 {
+        if i < values.len() && observe(snapshot[i]) < observe(values[i]) {
+            println(i);
+        }
+    }
+
     println(walk(30));
     println(walk(1000));
 }

@@ -74,10 +74,13 @@ What a program sees:
   runs queued on that worker. `maxOutputBytes` limits
   stdout plus stderr.
 
-Browsers give wasm about 1 MB of native stack, so very deep recursion traps
-with the engine's stack-exhaustion error before the runtime's own
-`StackOverflow` check fires. `test/browser-stack-limited.txt` lists the
-acceptance cases this affects.
+A worker can exhaust its native stack before Hew's own stack check fires.
+In that case the host writes `hew: failure: StackOverflow (215)` to stderr
+and returns `{ status: "exited", exitCode: 1, error: "StackOverflow (215)", … }`.
+The `error` field distinguishes this from a program that exits with code 1.
+The engine has already unwound the guest, so the host cannot run deferred
+cleanup or restart a supervised actor. The diagnostic counts toward
+`maxOutputBytes`. See `test/browser-stack-limited.txt` for affected cases.
 
 ## Testing
 

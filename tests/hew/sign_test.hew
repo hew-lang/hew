@@ -1,5 +1,8 @@
-//! Behavioural tests for std::crypto::sign: RFC 8032 vectors, the three key
-//! constructors and verification.
+//! Behavioural tests for std.crypto.sign: both algorithms, choosing between
+//! them at run time, and refusing keys and signatures of the other one. The
+//! RFC 10073 vectors are checked in hew-signature.
+
+import std.crypto.hash;
 
 import std.crypto.sign;
 
@@ -22,106 +25,176 @@ fn rfc_signature() -> bytes {
     h("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")
 }
 
-#[test]
-fn test_rfc8032_vector_from_seed() {
-    let key = sign.from_seed(rfc_seed()).expect("seed");
-    assert(key.public_key() == rfc_public());
-    assert(key.expanded().len() == 64);
-    let signature = key.sign(h("72"));
-    assert(signature == rfc_signature());
-    assert(sign.verify(h("72"), signature, rfc_public()));
+fn filled(length: i64, value: u8) -> bytes {
+    var out = bytes.new();
+    for _ in 0..length {
+        out.push(value);
+    }
+    out
+}
+
+fn ed25519_key(secret: bytes) -> sign.SigningKey {
+    sign.from_secret(secret, .Ed25519).expect("Ed25519 secret")
+}
+
+fn ed25519_public(encoded: bytes) -> sign.PublicKey {
+    sign.public_key(encoded, .Ed25519).expect("Ed25519 public key")
 }
 
 #[test]
-fn test_seed_and_its_expanded_form_sign_identically() {
-    let from_seed = sign.from_seed(rfc_seed()).expect("seed");
-    let from_expanded = sign.from_expanded(from_seed.expanded()).expect("expanded");
-    assert(from_expanded.public_key() == from_seed.public_key());
-    let message = "same key, same signature".to_bytes();
-    assert(from_expanded.sign(message) == from_seed.sign(message));
+fn test_the_default_signs_with_both_algorithms() {
+    let key = sign.generate();
+    assert(f"{key.algorithm()}" == "ml-dsa-65+ed25519");
+    let message = "hew".to_bytes();
+    let signature = key.sign(message);
+    assert(signature.len() == 3373);
+    let sender = sign.public_key(key.public_key().to_bytes()).expect("public key");
+    assert(sender.verify(message, signature));
+    assert(!sender.verify("hex".to_bytes(), signature));
+    assert(!sign.generate().public_key().verify(message, signature));
+    // Signing is randomized, and every signature is valid.
+    let again = key.sign(message);
+    assert(again != signature);
+    assert(sender.verify(message, again));
 }
 
 #[test]
-fn test_lengths_and_clamping_are_checked() {
-    match sign.from_seed(h("00112233")) {
-        .Err(sign.KeyError.InvalidLength(n)) => assert(n == 4),
-        _ => panic("a 4-byte seed is InvalidLength(4)"),
+fn test_both_parts_are_required() {
+    let key = sign.generate();
+    let public = key.public_key();
+    let message = "hew".to_bytes();
+    let signature = key.sign(message);
+    let mldsa = signature[0..3309];
+    let ed = signature[3309..3373];
+    var without_ed = mldsa;
+    without_ed.append(filled(64, 0));
+    var without_mldsa = filled(3309, 0);
+    without_mldsa.append(ed);
+    for forged in [without_ed, without_mldsa, mldsa, ed, signature[0..3372], bytes.new()] {
+        assert(!public.verify(message, forged));
     }
-    var seed31 = bytes.new();
-    for _ in 0..31 {
-        seed31.push(1);
+    // The Ed25519 part alone is not an Ed25519 signature of the message.
+    let ed_half = ed25519_public(public.to_bytes()[1952..1984]);
+    assert(!ed_half.verify(message, ed));
+}
+
+#[test]
+fn test_the_algorithm_is_chosen_at_run_time() {
+    let message = "configured".to_bytes();
+    for (name, public, signature) in [("ml-dsa-65+ed25519", 1984, 3373), ("ed25519", 32, 64)] {
+        let algorithm = sign.Algorithm.from_name(name).expect("algorithm");
+        assert(f"{algorithm}" == name);
+        let key = sign.generate(algorithm);
+        assert(f"{key.algorithm()}" == name);
+        assert(f"{key.public_key().algorithm()}" == name);
+        let encoded = key.public_key().to_bytes();
+        assert(encoded.len() == public);
+        let signed = key.sign(message);
+        assert(signed.len() == signature);
+        assert(sign.public_key(encoded, algorithm).expect("public key").verify(message, signed));
+        let loaded = sign.from_secret(key.secret(), algorithm).expect("secret");
+        assert(loaded.public_key().to_bytes() == encoded);
     }
-    match sign.from_seed(seed31) {
-        .Err(error) => assert(f"{error}" == "InvalidLength(31)"),
-        .Ok(_) => panic("a 31-byte seed is refused"),
+    assert(sign.Algorithm.from_name("rsa").is_none());
+}
+
+#[test]
+fn test_a_verifier_accepts_only_its_own_algorithm() {
+    let message = "hew".to_bytes();
+    let hybrid = sign.generate();
+    let plain = sign.generate(.Ed25519);
+    assert(!hybrid.public_key().verify(message, plain.sign(message)));
+    assert(!plain.public_key().verify(message, hybrid.sign(message)));
+    match sign.public_key(plain.public_key().to_bytes()) {
+        .Err(sign.KeyError.WrongAlgorithm(.Ed25519)) => {}
+        _ => panic("an Ed25519 public key is refused by default"),
     }
-    let good = sign.from_seed(rfc_seed()).expect("seed").expanded();
-    var unclamped = bytes.new();
-    unclamped.push(good[0] | 1);
-    unclamped.append(good[1..64]);
-    match sign.from_expanded(unclamped) {
+    match sign.public_key(hybrid.public_key().to_bytes(), .Ed25519) {
+        .Err(sign.KeyError.WrongAlgorithm(.MlDsa65Ed25519)) => {}
+        _ => panic("a combined public key is not an Ed25519 key"),
+    }
+    match sign.from_secret(plain.secret()) {
+        .Err(error) => assert(f"{error}" == "WrongAlgorithm: this is an ed25519 key"),
+        .Ok(_) => panic("an Ed25519 seed is refused by default"),
+    }
+}
+
+#[test]
+fn test_malformed_keys_are_refused() {
+    match sign.public_key(filled(1983, 1)) {
+        .Err(sign.KeyError.InvalidLength(n)) => assert(n == 1983),
+        _ => panic("1983 bytes is InvalidLength(1983)"),
+    }
+    match sign.from_secret(filled(65, 1)) {
+        .Err(error) => assert(f"{error}" == "InvalidLength(65)"),
+        .Ok(_) => panic("65 bytes is refused"),
+    }
+    match sign.public_key(filled(1984, 0)) {
+        .Err(sign.KeyError.InvalidEncoding) => {}
+        _ => panic("a key with a weak Ed25519 part is InvalidEncoding"),
+    }
+    match sign.public_key(filled(32, 0), .Ed25519) {
+        .Err(sign.KeyError.InvalidEncoding) => {}
+        _ => panic("a weak Ed25519 key is InvalidEncoding"),
+    }
+    match sign.from_secret(filled(31, 1), .Ed25519) {
+        .Err(sign.KeyError.InvalidLength(n)) => assert(n == 31),
+        _ => panic("a 31-byte seed is InvalidLength(31)"),
+    }
+}
+
+#[test]
+fn test_ed25519_matches_rfc8032() {
+    let key = ed25519_key(rfc_seed());
+    assert(key.public_key().to_bytes() == rfc_public());
+    assert(key.secret() == rfc_seed());
+    assert(key.sign(h("72")) == rfc_signature());
+    let sender = ed25519_public(rfc_public());
+    assert(sender.verify(h("72"), rfc_signature()));
+    assert(!sender.verify(h("73"), rfc_signature()));
+    assert(!sender.verify(h("72"), rfc_signature()[0..63]));
+    assert(!sender.verify(h("72"), filled(64, 0)));
+}
+
+#[test]
+fn test_expanded_ed25519_keys() {
+    // SHA-512 of the RFC 8032 TEST 2 seed with the scalar clamped.
+    let digest = hash.digest(rfc_seed(), .Sha512);
+    var expanded = bytes.new();
+    expanded.push(digest[0] & 248);
+    expanded.append(digest[1..31]);
+    expanded.push((digest[31] & 127) | 64);
+    expanded.append(digest[32..64]);
+    let key = ed25519_key(expanded);
+    assert(key.secret() == expanded);
+    assert(key.public_key().to_bytes() == rfc_public());
+    assert(key.sign(h("72")) == rfc_signature());
+    var unclamped = expanded;
+    unclamped[0] = unclamped[0] | 1;
+    match sign.from_secret(unclamped, .Ed25519) {
         .Err(sign.KeyError.NotClamped) => {}
         _ => panic("a scalar with a low bit set is NotClamped"),
     }
-    match sign.from_expanded(good[0..63]) {
-        .Err(sign.KeyError.InvalidLength(n)) => assert(n == 63),
-        _ => panic("63 bytes is InvalidLength(63)"),
-    }
-}
-
-#[test]
-fn test_seed_followed_by_its_public_key_is_refused() {
     // The 64-byte private key Go and libsodium store: seed, then public key.
     // This seed is also a clamped scalar, so only the seed check refuses it.
-    var seed = bytes.new();
-    for _ in 0..32 {
-        seed.push(64);
-    }
+    let seed = filled(32, 64);
     var stored = seed;
-    stored.append(sign.from_seed(seed).expect("seed").public_key());
-    match sign.from_expanded(stored) {
+    stored.append(ed25519_key(seed).public_key().to_bytes());
+    match sign.from_secret(stored, .Ed25519) {
         .Err(sign.KeyError.SeedAndPublic) => {}
         _ => panic("seed and public key is SeedAndPublic"),
     }
-    let loaded = sign.from_seed(stored[0..32]).expect("the seed half");
-    assert(loaded.public_key() == stored[32..64]);
 }
 
 #[test]
-fn test_pkcs8_documents() {
-    // RFC 8410 §10.3: the PKCS#8 v1 encoding of the RFC 8032 TEST 1 seed.
+fn test_pkcs8_documents_name_their_algorithm() {
+    // RFC 8410 §10.3, PKCS#8 v1.
     let document = h("302e020100300506032b657004220420d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842");
     let key = sign.from_pkcs8(document).expect("pkcs8 v1");
-    let again = sign.from_seed(h("d4ee72dbf913584ad5b6d8f1f769f8ad3afe7c28cbf1d4fbe097a88f44755842")).expect("seed");
-    assert(key.public_key() == again.public_key());
+    assert(f"{key.algorithm()}" == "ed25519");
+    assert(key.secret() == document[16..48]);
     match sign.from_pkcs8("not a document".to_bytes()) {
         .Err(sign.KeyError.InvalidEncoding) => {}
         _ => panic("garbage is InvalidEncoding"),
     }
-}
-
-#[test]
-fn test_generated_seed_round_trips() {
-    let seed = sign.generate_seed();
-    assert(seed.len() == 32);
-    let key = sign.from_seed(seed).expect("fresh seed");
-    let message = "hew end-to-end sign roundtrip".to_bytes();
-    let signature = key.sign(message);
-    assert(signature.len() == 64);
-    assert(sign.verify(message, signature, key.public_key()));
-    assert(!sign.verify("hew end-to-end sign roundtriX".to_bytes(), signature, key.public_key()));
-    let other = sign.from_seed(sign.generate_seed()).expect("fresh seed");
-    assert(!sign.verify(message, signature, other.public_key()));
-}
-
-#[test]
-fn test_verify_rejects_malformed_input() {
-    let message = h("72");
-    assert(!sign.verify(message, rfc_signature()[0..63], rfc_public()));
-    assert(!sign.verify(message, rfc_signature(), rfc_public()[0..31]));
-    var zero = bytes.new();
-    for _ in 0..64 {
-        zero.push(0);
-    }
-    assert(!sign.verify(message, zero, rfc_public()));
 }

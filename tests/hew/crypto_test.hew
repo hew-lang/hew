@@ -8,25 +8,25 @@ fn message() -> bytes {
 
 #[test]
 fn test_sha256_returns_32_byte_digest() {
-    let digest = hash.sha256(message());
+    let digest = hash.digest(message());
     assert(digest.len() == 32);
 }
 
 #[test]
 fn test_sha384_returns_48_byte_digest() {
-    let digest = hash.sha384(message());
+    let digest = hash.digest(message(), .Sha384);
     assert(digest.len() == 48);
 }
 
 #[test]
 fn test_sha512_returns_64_byte_digest() {
-    let digest = hash.sha512(message());
+    let digest = hash.digest(message(), .Sha512);
     assert(digest.len() == 64);
 }
 
 #[test]
 fn test_hmac_sha256_returns_32_byte_tag() {
-    let tag = hash.hmac_sha256("key".to_bytes(), message());
+    let tag = hash.hmac("key".to_bytes(), message());
     assert(tag.len() == 32);
 }
 

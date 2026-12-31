@@ -85,8 +85,8 @@ cloneable elements. Iterator adapters consume the iterator they wrap.
 
 | Task                                            | Call                                                                                      | Module                                    |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------- |
-| Hash a file                                     | `hash.sha256(fs.read_bytes(path)?)`                                                       | `std.crypto.hash`, `std.fs`               |
-| Authenticate a message                          | `hash.hmac_sha256(key, data)`                                                             | `std.crypto.hash`                         |
+| Hash a file                                     | `hash.digest(fs.read_bytes(path)?)`                                                       | `std.crypto.hash`, `std.fs`               |
+| Authenticate a message                          | `hash.hmac(key, data)`                                                                    | `std.crypto.hash`                         |
 | Compare a secret, token or MAC                  | `hash.constant_time_eq(a, b)`                                                             | `std.crypto.hash`                         |
 | Generate secret bytes                           | `hash.random_bytes(n)`                                                                    | `std.crypto.hash`                         |
 | Test an address for loopback or a private range | `ipnet.is_loopback(addr)`, `ipnet.is_private(addr)`                                       | `std.net.ipnet`                           |
@@ -107,7 +107,7 @@ import std.encoding.hex;
 import std.fs;
 
 fn digest(path: string) -> string fails fs.IoError {
-    hex.encode(hash.sha256(fs.read_bytes(path)?))
+    hex.encode(hash.digest(fs.read_bytes(path)?))
 }
 
 fn main() {
@@ -183,20 +183,20 @@ Every shipped module under `std/` should appear here.
 
 ### Encoding and wire formats
 
-| Module                                       | Import                  | Use for                                   |
-| -------------------------------------------- | ----------------------- | ----------------------------------------- |
-| [`base64`](encoding/base64/base64.hew)       | `std.encoding.base64`   | Base64 encoding and decoding              |
-| [`binary`](encoding/binary/binary.hew)       | `std.encoding.binary`   | Checked fixed-width integers and binary32 |
-| [`compress`](encoding/compress/compress.hew) | `std.encoding.compress` | Compression and decompression             |
-| [`csv`](encoding/csv/csv.hew)                | `std.encoding.csv`      | CSV parsing                               |
-| [`hex`](encoding/hex/hex.hew)                | `std.encoding.hex`      | Hexadecimal encoding and decoding         |
-| [`json`](encoding/json/json.hew)             | `std.encoding.json`     | JSON parsing and manipulation             |
-| [`markdown`](encoding/markdown/markdown.hew) | `std.encoding.markdown` | Markdown to HTML conversion               |
-| [`msgpack`](encoding/msgpack/msgpack.hew)    | `std.encoding.msgpack`  | MessagePack serialization                 |
-| [`protobuf`](encoding/protobuf/protobuf.hew) | `std.encoding.protobuf` | Protocol Buffers message construction     |
-| [`toml`](encoding/toml/toml.hew)             | `std.encoding.toml`     | TOML parsing and generation               |
-| [`xml`](encoding/xml/xml.hew)                | `std.encoding.xml`      | XML parsing and manipulation              |
-| [`yaml`](encoding/yaml/yaml.hew)             | `std.encoding.yaml`     | YAML parsing and generation               |
+| Module                                       | Import                  | Use for                                 |
+| -------------------------------------------- | ----------------------- | --------------------------------------- |
+| [`base64`](encoding/base64/base64.hew)       | `std.encoding.base64`   | Base64 encoding and decoding            |
+| [`binary`](encoding/binary/binary.hew)       | `std.encoding.binary`   | Checked fixed-width integers and floats |
+| [`compress`](encoding/compress/compress.hew) | `std.encoding.compress` | Compression and decompression           |
+| [`csv`](encoding/csv/csv.hew)                | `std.encoding.csv`      | CSV parsing                             |
+| [`hex`](encoding/hex/hex.hew)                | `std.encoding.hex`      | Hexadecimal encoding and decoding       |
+| [`json`](encoding/json/json.hew)             | `std.encoding.json`     | JSON parsing and manipulation           |
+| [`markdown`](encoding/markdown/markdown.hew) | `std.encoding.markdown` | Markdown to HTML conversion             |
+| [`msgpack`](encoding/msgpack/msgpack.hew)    | `std.encoding.msgpack`  | MessagePack serialization               |
+| [`protobuf`](encoding/protobuf/protobuf.hew) | `std.encoding.protobuf` | Protocol Buffers message construction   |
+| [`toml`](encoding/toml/toml.hew)             | `std.encoding.toml`     | TOML parsing and generation             |
+| [`xml`](encoding/xml/xml.hew)                | `std.encoding.xml`      | XML parsing and manipulation            |
+| [`yaml`](encoding/yaml/yaml.hew)             | `std.encoding.yaml`     | YAML parsing and generation             |
 
 ### Crypto
 
@@ -206,7 +206,7 @@ Every shipped module under `std/` should appear here.
 | [`encrypt`](crypto/encrypt/encrypt.hew)    | `std.crypto.encrypt`  | Symmetric encryption and decryption                     |
 | [`jwt`](crypto/jwt/jwt.hew)                | `std.crypto.jwt`      | JSON Web Token encoding and validation                  |
 | [`password`](crypto/password/password.hew) | `std.crypto.password` | Password hashing and verification                       |
-| [`sign`](crypto/sign/sign.hew)             | `std.crypto.sign`     | Ed25519 seeds, PKCS#8 keys, signing and verifying       |
+| [`sign`](crypto/sign/sign.hew)             | `std.crypto.sign`     | Signatures: ML-DSA-65 with Ed25519, or Ed25519          |
 
 ### Networking
 

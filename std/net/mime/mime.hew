@@ -12,7 +12,7 @@
 //!     let ct = mime.from_path("index.html");
 //!     println(ct);  // "text/html"
 //!
-//!     if mime.is_text(ct) {
+//!     if mime.kind(ct) == .Text {
 //!         println("text file");
 //!     }
 //! }
@@ -176,24 +176,29 @@ pub fn from_ext(ext: string) -> string {
     }
 }
 
-/// Test whether a MIME type is a text type (e.g. `text/*`).
-pub fn is_text(mime_type: string) -> bool {
-    mime_type.starts_with("text/")
+/// The top-level type of a MIME type.
+pub enum Kind {
+    Text;
+    Image;
+    Audio;
+    Video;
+    /// Any other type, such as `application/json`.
+    Other;
 }
 
-/// Test whether a MIME type is an image type (e.g. `image/*`).
-pub fn is_image(mime_type: string) -> bool {
-    mime_type.starts_with("image/")
-}
-
-/// Test whether a MIME type is an audio type (e.g. `audio/*`).
-pub fn is_audio(mime_type: string) -> bool {
-    mime_type.starts_with("audio/")
-}
-
-/// Test whether a MIME type is a video type (e.g. `video/*`).
-pub fn is_video(mime_type: string) -> bool {
-    mime_type.starts_with("video/")
+/// The kind of a MIME type, read from the part before its `/`.
+pub fn kind(mime_type: string) -> Kind {
+    if mime_type.starts_with("text/") {
+        .Text
+    } else if mime_type.starts_with("image/") {
+        .Image
+    } else if mime_type.starts_with("audio/") {
+        .Audio
+    } else if mime_type.starts_with("video/") {
+        .Video
+    } else {
+        .Other
+    }
 }
 
 /// Extract the file extension from a path, returning the substring after the last dot.

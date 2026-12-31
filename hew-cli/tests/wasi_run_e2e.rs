@@ -2153,29 +2153,29 @@ type Packet {
 fn main() {
     // std.encoding.compress (gzip, deflate, zlib + cap check)
     let raw = "Hew pure-Rust codecs on WASI".to_bytes();
-    let gz = compress.gzip_compress(raw).expect("gzip compress");
-    let gz_out = compress.gzip_decompress(gz, 1024).expect("gzip decompress");
-    let def = compress.deflate_compress(raw).expect("deflate compress");
-    let def_out = compress.deflate_decompress(def, 1024).expect("deflate decompress");
-    let zl = compress.zlib_compress(raw).expect("zlib compress");
-    let zl_out = compress.zlib_decompress(zl, 1024).expect("zlib decompress");
+    let gz = compress.compress(raw, .Gzip).expect("gzip compress");
+    let gz_out = compress.decompress(gz, .Gzip, 1024).expect("gzip decompress");
+    let def = compress.compress(raw, .Deflate).expect("deflate compress");
+    let def_out = compress.decompress(def, .Deflate, 1024).expect("deflate decompress");
+    let zl = compress.compress(raw, .Zlib).expect("zlib compress");
+    let zl_out = compress.decompress(zl, .Zlib, 1024).expect("zlib decompress");
     println(gz_out.len() == raw.len() && def_out.len() == raw.len() && zl_out.len() == raw.len());
-    println(compress.gzip_decompress(gz, 4).is_err());
+    println(compress.decompress(gz, .Gzip, 4).is_err());
     // Every gzip member under one limit; bytes after the data are refused.
     var members = gz;
     members.append(gz);
-    println(compress.gzip_decompress(members, 1024).expect("two members").len() == 2 * raw.len());
-    println(compress.gzip_decompress(members, raw.len() + 1).is_err());
+    println(compress.decompress(members, .Gzip, 1024).expect("two members").len() == 2 * raw.len());
+    println(compress.decompress(members, .Gzip, raw.len() + 1).is_err());
     var padded = members;
     padded.append(b"\x00\x00\x00\x00");
-    println(compress.gzip_decompress(padded, 1024).expect("zero padding").len() == 2 * raw.len());
+    println(compress.decompress(padded, .Gzip, 1024).expect("zero padding").len() == 2 * raw.len());
     var trailing = zl;
     trailing.append(b"junk");
-    println(compress.zlib_decompress(trailing, 1024).is_err());
+    println(compress.decompress(trailing, .Zlib, 1024).is_err());
 
     // std.encoding.markdown (raw + sanitized XSS stripping)
-    println(markdown.to_html("# Hi **WASI**").trim());
-    println(markdown.to_html_safe("[ok](https://example.test) [bad](javascript:alert(1))").trim());
+    println(markdown.to_html("# Hi **WASI**", .Trusted).trim());
+    println(markdown.to_html("[ok](https://example.test) [bad](javascript:alert(1))").trim());
 
     // std.encoding.msgpack (JSON bridge + typed wire encode/decode)
     let packed = msgpack.from_json("{\"n\":7}").expect("msgpack from_json");

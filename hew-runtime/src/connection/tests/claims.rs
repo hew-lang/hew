@@ -97,7 +97,7 @@ fn claim_reserve_publish_retire_exact_owner_lifecycle() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr is live until free below.
     let mgr = unsafe { &*mgr_ptr };
-    let cred = Some(PeerCredential::Signer([7u8; 32]));
+    let cred = Some(PeerCredential::Signer(crate::node_signer::test_public(7)));
 
     match reserve_claim(mgr, 42, cred.as_ref(), 100, 1) {
         ClaimReservation::Reserved { superseded, .. } => assert!(superseded.is_none()),
@@ -227,8 +227,12 @@ fn claim_reserve_rejects_different_credential_over_published() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr live until free.
     let mgr = unsafe { &*mgr_ptr };
-    let cred_a = Some(PeerCredential::Signer([0xAA; 32]));
-    let cred_b = Some(PeerCredential::Signer([0xBB; 32]));
+    let cred_a = Some(PeerCredential::Signer(crate::node_signer::test_public(
+        0xAA,
+    )));
+    let cred_b = Some(PeerCredential::Signer(crate::node_signer::test_public(
+        0xBB,
+    )));
 
     // A owns 42, Published.
     assert!(matches!(
@@ -261,7 +265,9 @@ fn claim_reserve_supersedes_same_credential_and_abort_restores_it() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr live until free.
     let mgr = unsafe { &*mgr_ptr };
-    let cred = Some(PeerCredential::Signer([0xCC; 32]));
+    let cred = Some(PeerCredential::Signer(crate::node_signer::test_public(
+        0xCC,
+    )));
 
     assert!(matches!(
         reserve_claim(mgr, 42, cred.as_ref(), 100, 1),
@@ -342,7 +348,9 @@ fn claim_publish_aborts_when_superseded_in_reserve_window() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr live until free.
     let mgr = unsafe { &*mgr_ptr };
-    let cred = Some(PeerCredential::Signer([0xDD; 32]));
+    let cred = Some(PeerCredential::Signer(crate::node_signer::test_public(
+        0xDD,
+    )));
 
     // A reserves + publishes.
     assert!(matches!(
@@ -458,7 +466,7 @@ fn claim_concurrent_reserve_publish_yields_exactly_one_owner() {
             let mgr = unsafe { &*(mgr_addr as *mut HewConnMgr) };
             let conn_id = 1000 + c_int::from(i);
             let token = 1000 + u64::from(i);
-            let cred = Some(PeerCredential::Signer([i; 32]));
+            let cred = Some(PeerCredential::Signer(crate::node_signer::test_public(i)));
             match reserve_claim(mgr, 42, cred.as_ref(), conn_id, token) {
                 ClaimReservation::Reserved { .. } => {
                     if publish_claim(mgr, 42, conn_id, token) {

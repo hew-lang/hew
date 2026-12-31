@@ -115,8 +115,7 @@ Additional Wasm host bridges supply exact native-parity engines for standard
 library modules:
 
 - `cryptoBridge` (`executeCrypto`) backs deterministic `std.crypto.hash`
-  operations (`sha256`, `sha384`, `sha512`, `hmac_sha256`,
-  `constant_time_eq`), `std.crypto.password.verify`, and
+  operations (`digest`, `hmac`, `constant_time_eq`), `std.crypto.password.verify`, and
   `std.crypto.jwt.encode` / `decode_insecure` (using the typed
   `jwt.Algorithm` enum and structured `JwtError` / `PasswordError` details).
 - `urlBridge` (`executeUrl`) backs `std.net.url` (surfacing structured
@@ -144,8 +143,7 @@ operations (such as `FileRead` families, `append`, or raw path handles) remain
 
 Operations requiring real host entropy (`crypto.getRandomValues`) or wall clock
 (`Date.now()`) — `std.crypto.hash.random_bytes`, `std.uuid.v4`, `std.uuid.v7`,
-`std.crypto.password.hash` / `hash_custom`, and clock-checked
-`std.crypto.jwt.decode` / `validate` — are refused under deterministic
+`std.crypto.password.hash`, and clock-checked `std.crypto.jwt.decode` — are refused under deterministic
 execution (`not_implemented`) and execute when the host opts in with
 `live: true` (alongside `cryptoBridge` for password and JWT operations).
 Live results are not replayable in deterministic playground runs.

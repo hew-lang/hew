@@ -987,7 +987,7 @@ test("XML requires a parser before dispatch and releases live nodes on interrupt
 test("Markdown needs the codec bridge before executing any instruction", async () => {
   const source = `
     import std.encoding.markdown;
-    fn main() { print(markdown.to_html_safe("a <i>word</i>")); }
+    fn main() { print(markdown.to_html("a <i>word</i>")); }
   `;
   const { bytecode } = JSON.parse(
     globalThis.__hewSandboxCompileToSandboxBytecode(
@@ -2422,10 +2422,10 @@ test("std.crypto.hash digests, hmac, and constant_time_eq run via Wasm bridge wh
     import std.crypto.hash;
     fn main() {
       let msg = "hew".to_bytes();
-      println(hash.sha256(msg).len());
-      println(hash.sha384(msg).len());
-      println(hash.sha512(msg).len());
-      println(hash.hmac_sha256("key".to_bytes(), msg).len());
+      println(hash.digest(msg).len());
+      println(hash.digest(msg, .Sha384).len());
+      println(hash.digest(msg, .Sha512).len());
+      println(hash.hmac("key".to_bytes(), msg).len());
       println(hash.constant_time_eq("abc".to_bytes(), "abc".to_bytes()));
       println(hash.constant_time_eq("abc".to_bytes(), "abd".to_bytes()));
       println(hash.constant_time_eq("abc".to_bytes(), "abcd".to_bytes()));

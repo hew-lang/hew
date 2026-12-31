@@ -39,7 +39,7 @@ fn main() -> i64 {
         return 4;
     }
     // The key-derived identity and its exported credential agree on presence.
-    if Node.identity_key().len() != 64 {
+    if Node.identity_key().len() != 3968 {
         return 5;
     }
     Node.shutdown();

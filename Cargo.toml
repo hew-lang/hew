@@ -5,6 +5,7 @@ members = [
   "hew-debug-abi",
   "hew-calendar",
   "hew-auth",
+  "hew-signature",
   "hew-expand",
   "hew-std",
   "hew-cli",
@@ -78,7 +79,7 @@ tempfile = "3"
 proptest = { version = "1", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
-base64 = "0.22"
+base64 = "0.23"
 rmp-serde = "1"
 stacker = "0.1"
 finl_unicode = "1"

@@ -21,7 +21,7 @@
 //! | Opening sockets, starting servers and querying DNS | Rejected |
 //! | Process execution, host name, process ID, signals and descriptor readiness | Rejected |
 //! | Distributed nodes and remote actors | Rejected |
-//! | Secure random bytes, AES-256-GCM encryption and Ed25519 signatures | Supported with host entropy |
+//! | Secure random bytes, AES-256-GCM encryption and signatures | Supported with host entropy |
 //!
 //! A WASI host chooses the guest's arguments, environment and filesystem
 //! grants. Changing an environment variable affects only the guest. Knowing a

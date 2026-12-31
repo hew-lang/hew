@@ -2,8 +2,6 @@
 
 import std.encoding.csv;
 
-import std.fs;
-
 // ── Happy-path parse ──────────────────────────────────────────────────
 #[test]
 fn test_parse_rows_count() {
@@ -74,20 +72,6 @@ fn test_parse_get_by_name_missing_column_returns_empty() {
     assert(tbl.get_by_name(0, "nonexistent") == "");
 }
 
-#[test]
-#[serial]
-fn test_parse_file_missing_path_returns_err() {
-    let path = "tests/hew/_csv_try_parse_missing.csv";
-    let _ = fs.delete(path);
-    match csv.parse_file(path) {
-        .Ok(_) => panic("expected missing CSV path to return Err"),
-        .Err(error) => match error {
-            .Io { path: failed_path, cause } => assert(failed_path == path && f"{cause}".contains("NotFound")),
-            _ => panic(f"expected an I/O failure, got {error}"),
-        }
-    }
-}
-
 // ── Quoted-field parsing ──────────────────────────────────────────────
 #[test]
 fn test_parse_quoted_field_with_comma_parses_as_one_field() {
@@ -113,7 +97,7 @@ fn test_parse_escaped_quote_in_quoted_field_decoded() {
 // ── Property round-trip (parse_no_headers → header naming) ───────────
 #[test]
 fn test_parse_no_headers_generates_synthetic_headers() {
-    var tbl = match csv.parse_no_headers("a,b\nc,d") {
+    var tbl = match csv.parse("a,b\nc,d", headers: false) {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
@@ -138,7 +122,7 @@ fn test_parse_empty_string_returns_zero_rows_and_cols() {
 
 #[test]
 fn test_parse_no_headers_empty_string_returns_zero_rows_and_cols() {
-    var tbl = match csv.parse_no_headers("") {
+    var tbl = match csv.parse("", headers: false) {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
@@ -164,7 +148,7 @@ fn test_parse_trailing_newline_yields_one_data_row() {
 #[test]
 fn test_parse_no_headers_three_rows_three_cols_data() {
     // Verify all nine cells of a 3×3 parse_no_headers parse are accessible.
-    let tbl = match csv.parse_no_headers("1,2,3\n4,5,6\n7,8,9") {
+    let tbl = match csv.parse("1,2,3\n4,5,6\n7,8,9", headers: false) {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
@@ -184,7 +168,7 @@ fn test_parse_every_cell_distinct_no_row_aliasing() {
     // contents. Assert ALL six cells of a 3×2 parse with pairwise-distinct
     // values so any cross-row aliasing shows up as a concrete mismatch,
     // not just a diagonal coincidence.
-    let tbl = match csv.parse_no_headers("r0a,r0b\nr1a,r1b\nr2a,r2b") {
+    let tbl = match csv.parse("r0a,r0b\nr1a,r1b\nr2a,r2b", headers: false) {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };
@@ -202,7 +186,7 @@ fn test_parse_every_cell_distinct_no_row_aliasing() {
 fn test_parse_no_headers_three_cols_get_by_name() {
     // parse_no_headers generates col0, col1, col2 synthetic headers;
     // get_by_name must resolve all three for each data row.
-    let tbl = match csv.parse_no_headers("a,b,c\nd,e,f") {
+    let tbl = match csv.parse("a,b,c\nd,e,f", headers: false) {
         .Ok(tbl) => tbl,
         .Err(reason) => panic(f"valid CSV failed to parse: {reason}"),
     };

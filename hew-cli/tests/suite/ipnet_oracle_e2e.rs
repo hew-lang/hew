@@ -115,7 +115,7 @@ const CIDR_CASES: &[(&str, &str)] = &[
     ("192.168.0.1/32", "192.168.0.2"),
     ("192.0.2.129/25", "192.0.2.254"),
     ("192.0.2.129/25", "192.0.2.0"),
-    // `ipnet` crate quirks: leading zeros in octets and prefixes
+    // Leading zeros: refused in octets, accepted in prefixes
     ("192.168.01.5/24", "192.168.1.99"),
     ("10.0.0.0/08", "10.9.9.9"),
     ("010.000.000.001/00", "1.2.3.4"),
@@ -148,7 +148,7 @@ const CIDR_CASES: &[(&str, &str)] = &[
         "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255/128",
         "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255",
     ),
-    // IPv6 CIDR `::` quirks vs non-CIDR
+    // `::` beside seven or eight written groups
     ("1:2:3:4:5:6:7::8/64", "1:2:3:4::1"),
     ("1:2:3:4::5:6:7:8/64", "1:2:3:4::1"),
     ("::1:2:3:4:5:6:7:8/64", "0:1:2:3::1"),

@@ -1813,6 +1813,18 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"wasm32-wasip1\": \"fn hew_code_root_release( *const HewCodeLease)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_compress_decode",
+     "{\"native\": \"fn hew_compress_decode( i32, *const BytesTriple, i64, ) "
+     "-> BytesTriple\", \"wasm32-wasip1\": \"fn hew_compress_decode( i32, "
+     "*const BytesTriple, i64, ) -> BytesTriple\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
+    {"hew_compress_encode",
+     "{\"native\": \"fn hew_compress_encode( i32, *const BytesTriple) -> "
+     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_compress_encode( i32, *const "
+     "BytesTriple) -> BytesTriple\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
     {"hew_compress_last_error_hew",
      "{\"native\": \"fn hew_compress_last_error_hew() -> *mut HewString\", "
      "\"wasm32-wasip1\": \"fn hew_compress_last_error_hew() -> *mut "
@@ -2230,18 +2242,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"wasm32-wasip1\": \"fn hew_debug_parked_stack( u64) -> *const u8\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_deflate_compress_hew",
-     "{\"native\": \"fn hew_deflate_compress_hew( *const BytesTriple) -> "
-     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_deflate_compress_hew( *const "
-     "BytesTriple) -> BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_deflate_decompress_hew",
-     "{\"native\": \"fn hew_deflate_decompress_hew( *const BytesTriple, i64, ) "
-     "-> BytesTriple\", \"wasm32-wasip1\": \"fn hew_deflate_decompress_hew( "
-     "*const BytesTriple, i64, ) -> BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
     {"hew_deque_free",
      "{\"native\": \"fn hew_deque_free( *mut HewDeque)\", \"wasm32-wasip1\": "
      "\"fn hew_deque_free( *mut HewDeque)\"}",
@@ -2511,71 +2511,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewVtable)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_ed25519_expanded_check",
-     "{\"native\": \"fn hew_ed25519_expanded_check( *const BytesTriple) -> "
-     "i32\", \"wasm32-wasip1\": \"fn hew_ed25519_expanded_check( *const "
-     "BytesTriple) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_ed25519_key_expanded",
-     "{\"native\": \"fn hew_ed25519_key_expanded( *const Ed25519Key) -> "
-     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_ed25519_key_expanded( *const "
-     "Ed25519Key) -> BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_ed25519_key_free",
-     "{\"native\": \"fn hew_ed25519_key_free( *mut Ed25519Key)\", "
-     "\"wasm32-wasip1\": \"fn hew_ed25519_key_free( *mut Ed25519Key)\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_ed25519_key_from_expanded",
-     "{\"native\": \"fn hew_ed25519_key_from_expanded( *const BytesTriple, ) "
-     "-> *mut Ed25519Key\", \"wasm32-wasip1\": \"fn "
-     "hew_ed25519_key_from_expanded( *const BytesTriple, ) -> *mut "
-     "Ed25519Key\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH,
-     "hew_ed25519_key_free"},
-    {"hew_ed25519_key_from_pkcs8",
-     "{\"native\": \"fn hew_ed25519_key_from_pkcs8( *const BytesTriple, ) -> "
-     "*mut Ed25519Key\", \"wasm32-wasip1\": \"fn hew_ed25519_key_from_pkcs8( "
-     "*const BytesTriple, ) -> *mut Ed25519Key\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH,
-     "hew_ed25519_key_free"},
-    {"hew_ed25519_key_from_seed",
-     "{\"native\": \"fn hew_ed25519_key_from_seed( *const BytesTriple) -> *mut "
-     "Ed25519Key\", \"wasm32-wasip1\": \"fn hew_ed25519_key_from_seed( *const "
-     "BytesTriple) -> *mut Ed25519Key\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH,
-     "hew_ed25519_key_free"},
-    {"hew_ed25519_key_is_valid",
-     "{\"native\": \"fn hew_ed25519_key_is_valid( *const Ed25519Key) -> "
-     "bool\", \"wasm32-wasip1\": \"fn hew_ed25519_key_is_valid( *const "
-     "Ed25519Key) -> bool\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_ed25519_key_public",
-     "{\"native\": \"fn hew_ed25519_key_public( *const Ed25519Key) -> "
-     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_ed25519_key_public( *const "
-     "Ed25519Key) -> BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_ed25519_key_sign",
-     "{\"native\": \"fn hew_ed25519_key_sign( *const Ed25519Key, *const "
-     "BytesTriple, ) -> BytesTriple\", \"wasm32-wasip1\": \"fn "
-     "hew_ed25519_key_sign( *const Ed25519Key, *const BytesTriple, ) -> "
-     "BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_ed25519_verify_hew",
-     "{\"native\": \"fn hew_ed25519_verify_hew( *const BytesTriple, *const "
-     "BytesTriple, *const BytesTriple, ) -> i32\", \"wasm32-wasip1\": \"fn "
-     "hew_ed25519_verify_hew( *const BytesTriple, *const BytesTriple, *const "
-     "BytesTriple, ) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_encrypt_last_open_error_code",
      "{\"native\": \"fn hew_encrypt_last_open_error_code() -> i32\", "
      "\"wasm32-wasip1\": \"fn hew_encrypt_last_open_error_code() -> i32\"}",
@@ -3158,16 +3093,16 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
     {"hew_guest_step", "{\"wasm32-wasip1\": \"fn hew_guest_step() -> bool\"}",
      "wasm32-wasip1", "non-declarable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_gzip_compress_hew",
-     "{\"native\": \"fn hew_gzip_compress_hew( *const BytesTriple) -> "
-     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_gzip_compress_hew( *const "
+    {"hew_hash_digest",
+     "{\"native\": \"fn hew_hash_digest( i32, *const BytesTriple) -> "
+     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_hash_digest( i32, *const "
      "BytesTriple) -> BytesTriple\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_gzip_decompress_hew",
-     "{\"native\": \"fn hew_gzip_decompress_hew( *const BytesTriple, i64, ) -> "
-     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_gzip_decompress_hew( *const "
-     "BytesTriple, i64, ) -> BytesTriple\"}",
+    {"hew_hash_hmac",
+     "{\"native\": \"fn hew_hash_hmac( i32, *const BytesTriple, *const "
+     "BytesTriple, ) -> BytesTriple\", \"wasm32-wasip1\": \"fn hew_hash_hmac( "
+     "i32, *const BytesTriple, *const BytesTriple, ) -> BytesTriple\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
     {"hew_hashmap_clear_checked",
@@ -3695,13 +3630,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "HewLayoutHashSet, *const HewValueLayout, *mut i32, ) -> *mut HewVec\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_hmac_sha256_hew",
-     "{\"native\": \"fn hew_hmac_sha256_hew( *const BytesTriple, *const "
-     "BytesTriple, ) -> BytesTriple\", \"wasm32-wasip1\": \"fn "
-     "hew_hmac_sha256_hew( *const BytesTriple, *const BytesTriple, ) -> "
-     "BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
     {"hew_home_dir",
      "{\"native\": \"fn hew_home_dir() -> *mut HewString\", \"wasm32-wasip1\": "
      "\"fn hew_home_dir() -> *mut HewString\"}",
@@ -4407,19 +4335,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "\"fn hew_jwt_last_error_code() -> i32\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_jwt_validate",
-     "{\"native\": \"fn hew_jwt_validate( *const HewString, *const HewString, "
-     "i32, ) -> i32\", \"wasm32-wasip1\": \"fn hew_jwt_validate( *const "
-     "HewString, *const HewString, i32, ) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_jwt_validate_with_policy",
-     "{\"native\": \"fn hew_jwt_validate_with_policy( *const HewString, *const "
-     "HewString, i32, *const HewString, *const HewString, ) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_jwt_validate_with_policy( *const HewString, "
-     "*const HewString, i32, *const HewString, *const HewString, ) -> i32\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_link_probe_terminal_state",
      "{\"native\": \"fn hew_link_probe_terminal_state( i64) -> i64\", "
      "\"wasm32-wasip1\": \"fn hew_link_probe_terminal_state( i64) -> i64\"}",
@@ -5059,15 +4974,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "native,wasm32-wasip1", "stable", "nul-terminated",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_password_hash",
-     "{\"native\": \"fn hew_password_hash( *const HewString) -> *mut "
+     "{\"native\": \"fn hew_password_hash( *const HewString, i32, ) -> *mut "
      "HewString\", \"wasm32-wasip1\": \"fn hew_password_hash( *const "
-     "HewString) -> *mut HewString\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
-    {"hew_password_hash_custom",
-     "{\"native\": \"fn hew_password_hash_custom( *const HewString, i32, ) -> "
-     "*mut HewString\", \"wasm32-wasip1\": \"fn hew_password_hash_custom( "
-     "*const HewString, i32, ) -> *mut HewString\"}",
+     "HewString, i32, ) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_password_last_error",
@@ -6117,24 +6026,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "{\"native\": \"fn hew_service_export_close( *mut c_void)\"}", "native",
      "non-declarable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_sha256_hew",
-     "{\"native\": \"fn hew_sha256_hew( *const BytesTriple) -> BytesTriple\", "
-     "\"wasm32-wasip1\": \"fn hew_sha256_hew( *const BytesTriple) -> "
-     "BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_sha384_hew",
-     "{\"native\": \"fn hew_sha384_hew( *const BytesTriple) -> BytesTriple\", "
-     "\"wasm32-wasip1\": \"fn hew_sha384_hew( *const BytesTriple) -> "
-     "BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_sha512_hew",
-     "{\"native\": \"fn hew_sha512_hew( *const BytesTriple) -> BytesTriple\", "
-     "\"wasm32-wasip1\": \"fn hew_sha512_hew( *const BytesTriple) -> "
-     "BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
     {"hew_shutdown_request",
      "{\"native\": \"fn hew_shutdown_request( i64, i64, bool)\", "
      "\"wasm32-wasip1\": \"fn hew_shutdown_request( i64, i64, bool)\"}",
@@ -6147,6 +6038,77 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
     {"hew_shutdown_wait", "{\"native\": \"fn hew_shutdown_wait() -> c_int\"}",
      "native", "non-declarable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_sign_key_algorithm",
+     "{\"native\": \"fn hew_sign_key_algorithm( *const SignKey) -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_sign_key_algorithm( *const SignKey) -> "
+     "i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_sign_key_free",
+     "{\"native\": \"fn hew_sign_key_free( *mut SignKey)\", \"wasm32-wasip1\": "
+     "\"fn hew_sign_key_free( *mut SignKey)\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_sign_key_from_pkcs8",
+     "{\"native\": \"fn hew_sign_key_from_pkcs8( *const BytesTriple) -> *mut "
+     "SignKey\", \"wasm32-wasip1\": \"fn hew_sign_key_from_pkcs8( *const "
+     "BytesTriple) -> *mut SignKey\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_sign_key_free"},
+    {"hew_sign_key_from_secret",
+     "{\"native\": \"fn hew_sign_key_from_secret( i32, *const BytesTriple, ) "
+     "-> *mut SignKey\", \"wasm32-wasip1\": \"fn hew_sign_key_from_secret( "
+     "i32, *const BytesTriple, ) -> *mut SignKey\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_sign_key_free"},
+    {"hew_sign_key_generate",
+     "{\"native\": \"fn hew_sign_key_generate( i32) -> *mut SignKey\", "
+     "\"wasm32-wasip1\": \"fn hew_sign_key_generate( i32) -> *mut SignKey\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_sign_key_free"},
+    {"hew_sign_key_is_valid",
+     "{\"native\": \"fn hew_sign_key_is_valid( *const SignKey) -> bool\", "
+     "\"wasm32-wasip1\": \"fn hew_sign_key_is_valid( *const SignKey) -> "
+     "bool\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_sign_key_public",
+     "{\"native\": \"fn hew_sign_key_public( *const SignKey) -> BytesTriple\", "
+     "\"wasm32-wasip1\": \"fn hew_sign_key_public( *const SignKey) -> "
+     "BytesTriple\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
+    {"hew_sign_key_secret",
+     "{\"native\": \"fn hew_sign_key_secret( *const SignKey) -> BytesTriple\", "
+     "\"wasm32-wasip1\": \"fn hew_sign_key_secret( *const SignKey) -> "
+     "BytesTriple\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
+    {"hew_sign_key_sign",
+     "{\"native\": \"fn hew_sign_key_sign( *const SignKey, *const BytesTriple, "
+     ") -> BytesTriple\", \"wasm32-wasip1\": \"fn hew_sign_key_sign( *const "
+     "SignKey, *const BytesTriple, ) -> BytesTriple\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
+    {"hew_sign_public_check",
+     "{\"native\": \"fn hew_sign_public_check( i32, *const BytesTriple) -> "
+     "i32\", \"wasm32-wasip1\": \"fn hew_sign_public_check( i32, *const "
+     "BytesTriple) -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_sign_secret_check",
+     "{\"native\": \"fn hew_sign_secret_check( i32, *const BytesTriple) -> "
+     "i32\", \"wasm32-wasip1\": \"fn hew_sign_secret_check( i32, *const "
+     "BytesTriple) -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_sign_verify",
+     "{\"native\": \"fn hew_sign_verify( i32, *const BytesTriple, *const "
+     "BytesTriple, *const BytesTriple, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_sign_verify( i32, *const BytesTriple, *const BytesTriple, *const "
+     "BytesTriple, ) -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_sink_clone",
      "{\"native\": \"fn hew_sink_clone( *mut HewSink, *const HewValueLayout, ) "
      "-> *mut HewSink\", \"wasm32-wasip1\": \"fn hew_sink_clone( *mut HewSink, "
@@ -8227,18 +8189,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "hew_yaml_unrepresentable_int_count( *const HewYamlValue) -> i64\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
-    {"hew_zlib_compress_hew",
-     "{\"native\": \"fn hew_zlib_compress_hew( *const BytesTriple) -> "
-     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_zlib_compress_hew( *const "
-     "BytesTriple) -> BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
-    {"hew_zlib_decompress_hew",
-     "{\"native\": \"fn hew_zlib_decompress_hew( *const BytesTriple, i64, ) -> "
-     "BytesTriple\", \"wasm32-wasip1\": \"fn hew_zlib_decompress_hew( *const "
-     "BytesTriple, i64, ) -> BytesTriple\"}",
-     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_bytes_drop"},
 };
 
 static const struct hew_cabi_manifest_row hew_cabi_manifest_statics[] = {

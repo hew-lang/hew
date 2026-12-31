@@ -1,6 +1,6 @@
 //! Operator access to the same persistent credentials used by node admission.
 
-use hew_runtime::node_signer::NodeSigner;
+use hew_runtime::node_signer::{NodeSigner, PublicKey, PUBLIC_KEY_LEN};
 
 use crate::args::{NodeCommand, NodeSubcommand};
 
@@ -36,7 +36,7 @@ fn finish(command: &str, result: std::io::Result<String>) {
 
 fn identity(args: &crate::args::NodeIdentityArgs) -> std::io::Result<String> {
     let signer = NodeSigner::load_or_create(&args.key)?;
-    let credential = hew_runtime::peer_binding::hex_lower(&signer.public());
+    let credential = hew_runtime::peer_binding::hex_lower(signer.public().as_bytes());
     if args.format.is_json() {
         Ok(serde_json::json!({
             "credential": credential,
@@ -62,20 +62,32 @@ fn admit(args: &crate::args::NodeAdmissionArgs) -> std::io::Result<()> {
     hew_runtime::cluster_admission::write_bundle(&args.output, &bytes)
 }
 
-fn parse_credential(hex: &str) -> std::io::Result<[u8; 32]> {
-    let invalid = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "expected a node signing key of 64 hexadecimal digits",
-        )
+fn parse_credential(hex: &str) -> std::io::Result<PublicKey> {
+    let invalid = |reason: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, reason);
+    let expected = || {
+        invalid(format!(
+            "expected the {} hexadecimal digits that `hew node identity` prints",
+            2 * PUBLIC_KEY_LEN
+        ))
     };
-    let mut public = [0; 32];
-    if hex.len() != public.len() * 2 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(invalid());
+    if hex.len() == 64 {
+        return Err(invalid(
+            "this credential holds only Ed25519 and Hew now signs with ML-DSA-65 as well: \
+             run `hew node identity` from this release on the node"
+                .into(),
+        ));
     }
-    for (byte, pair) in public.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
-        let text = std::str::from_utf8(pair).map_err(|_| invalid())?;
-        *byte = u8::from_str_radix(text, 16).map_err(|_| invalid())?;
+    if !hex.len().is_multiple_of(2) {
+        return Err(expected());
     }
-    Ok(public)
+    let public = hex
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let digit = |byte: u8| char::from(byte).to_digit(16);
+            u8::try_from(digit(pair[0])? * 16 + digit(pair[1])?).ok()
+        })
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(expected)?;
+    PublicKey::try_from(public.as_slice()).map_err(|error| invalid(error.to_string()))
 }

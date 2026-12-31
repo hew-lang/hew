@@ -447,8 +447,8 @@ fn main() {
     var rng = random.Rng.new(42);
     let _r3 = rng.range(10, 5);
     let _r3_ok = rng.range(0, 10);
-    let _pw1 = password.hash_custom("secret", 0);
-    let _pw_ok = password.hash_custom("secret", 4);
+    let _pw1 = password.hash("secret", 0);
+    let _pw_ok = password.hash("secret", 4);
     let _sem_bad = semaphore.new(NEG_SEM);
     let _ = check_http;
     let _ = check_http_ok;

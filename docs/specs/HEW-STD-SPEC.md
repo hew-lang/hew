@@ -62,11 +62,11 @@ Commonly used functions:
 | `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
 | `std.net`          | `net.listen`, `net.connect`, `net.connect_timeout`, `net.parse_endpoint`; `Connection.recv/send/finish/split/close` (§4.5)                               |
 | `std.text.regex`   | `regex.new`, `regex.is_match`, `regex.find`, `regex.replace`                                                                                                |
-| `std.net.mime`     | `mime.from_path`, `mime.from_ext`, `mime.is_text`                                                                                                           |
+| `std.net.mime`     | `mime.from_path`, `mime.from_ext`, `mime.kind`                                                                                                              |
 | `std.process`      | `process.run`, `process.run_argv`, `process.command`, `process.start`                                                                                        |
 
 Predicate functions (`fs.exists`, `path.exists`, `regex.is_match`,
-`os.has_env`, `mime.is_text`) return `bool`.
+`os.has_env`) return `bool`.
 
 ## 2. Conventions
 
@@ -400,7 +400,7 @@ fn main() {
     let dq = deque.new();
 
     println(math.abs(-5));
-    println(fmt.to_hex(255));
+    println(fmt.to_base(255, .Hex));
     println(iter.sum(ints.into_iter()));
     assert(set.is_empty());
     println(io.read_all().expect("standard input"));

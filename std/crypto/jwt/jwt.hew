@@ -118,35 +118,50 @@ pub fn encode(payload: string, secret: string, algorithm: Algorithm) -> Result<s
     }
 }
 
+/// Who must have issued a token, and for whom.
+pub type Policy {
+    issuer: string;
+    /// Matches the token's audience, or one entry of its audience array.
+    audience: string;
+}
+
 /// Decode and verify a JWT, returning its payload as a JSON string.
 ///
 /// Returns `Err(JwtError)` when the token is malformed, expired, signed with a
 /// different key, lacks a valid `exp` claim, has an invalid `nbf` claim, or
 /// cannot be allocated. HMAC secrets must be at least 32, 48 or 64 bytes for
-/// HS256, HS384 or HS512 respectively. A token carrying an `aud` claim must be
-/// decoded with `decode_with_policy`. Time claims are checked without clock-skew
-/// leeway.
-pub fn decode(token: string, secret: string, algorithm: Algorithm) -> Result<string, JwtError> {
-    let algo = algo_to_i32(algorithm);
-    let payload = unsafe {
-        hew_jwt_decode_hew(token, secret, algo)
-    };
-    match last_error() {
-        .None => .Ok(payload),
-        .Some(err) => .Err(err),
-    }
-}
-
-/// Decode and verify a JWT for one issuer and audience.
+/// HS256, HS384 or HS512 respectively. Time claims are checked without
+/// clock-skew leeway.
 ///
-/// In addition to the checks performed by `decode`, this requires matching
-/// `iss` and `aud` claims. An audience array is accepted when it contains the
-/// expected audience. Use this at authentication boundaries where the expected
-/// token issuer and recipient are known.
-pub fn decode_with_policy(token: string, secret: string, algorithm: Algorithm, issuer: string, audience: string) -> Result<string, JwtError> {
+/// With a `policy`, the `iss` and `aud` claims must be present and match it.
+/// Give one at an authentication boundary, where the expected issuer and
+/// recipient are known. A token that carries `aud` is refused without one.
+///
+/// # Examples
+///
+/// ```
+/// import std.crypto.jwt;
+///
+/// fn main() {
+///     let claims = "{\"exp\":4102444800,\"iss\":\"login\",\"aud\":\"api\"}";
+///     let secret = "example only secret, never use in production";
+///     let token = jwt.encode(claims, secret, .Hs256).expect("valid claims");
+///     let policy = jwt.Policy { issuer: "login", audience: "api" };
+///     match jwt.decode(token, secret, .Hs256, .Some(policy)) {
+///         .Ok(payload) => println(payload),
+///         .Err(error) => println(f"{error}"),
+///     }
+/// }
+/// ```
+pub fn decode(token: string, secret: string, algorithm: Algorithm, policy: Option<Policy> = .None) -> Result<string, JwtError> {
     let algo = algo_to_i32(algorithm);
-    let payload = unsafe {
-        hew_jwt_decode_with_policy_hew(token, secret, algo, issuer, audience)
+    let payload = match policy {
+        .Some(expected) => unsafe {
+            hew_jwt_decode_with_policy_hew(token, secret, algo, expected.issuer, expected.audience)
+        }
+        .None => unsafe {
+            hew_jwt_decode_hew(token, secret, algo)
+        }
     };
     match last_error() {
         .None => .Ok(payload),
@@ -183,42 +198,6 @@ pub fn decode_insecure(token: string) -> string fails JwtError {
     }
 }
 
-/// Validate a JWT signature, required expiration and optional not-before claim.
-///
-/// Returns `true` if the token is valid, `false` otherwise.
-///
-/// # Examples
-///
-/// ```
-/// import std.crypto.jwt;
-///
-/// fn main() {
-///     let claims = "{\"sub\":\"1234\",\"exp\":4102444800}";
-///     let secret = "example only secret, never use in production";
-///     let token = jwt.encode(claims, secret, jwt.Algorithm.Hs256) handle error {
-///         println(f"operation failed: {error}");
-///         return;
-///     };
-///     if jwt.validate(token, secret, jwt.Algorithm.Hs256) {
-///         println("valid");
-///     }
-/// }
-/// ```
-pub fn validate(token: string, secret: string, algorithm: Algorithm) -> bool {
-    let algo = algo_to_i32(algorithm);
-    (unsafe {
-        hew_jwt_validate(token, secret, algo)
-    }) == 1
-}
-
-/// Validate a JWT for one issuer and audience without returning its claims.
-pub fn validate_with_policy(token: string, secret: string, algorithm: Algorithm, issuer: string, audience: string) -> bool {
-    let algo = algo_to_i32(algorithm);
-    (unsafe {
-        hew_jwt_validate_with_policy(token, secret, algo, issuer, audience)
-    }) == 1
-}
-
 // ── FFI bindings ──────────────────────────────────────────────────────
 extern "C" {
     fn hew_jwt_encode_hew(payload: string, secret: string, algorithm: i32) -> string;
@@ -227,6 +206,4 @@ extern "C" {
     fn hew_jwt_last_error_code() -> i32;
     fn hew_jwt_last_error() -> string;
     fn hew_jwt_decode_insecure(token: string) -> string;
-    fn hew_jwt_validate(token: string, secret: string, algorithm: i32) -> i32;
-    fn hew_jwt_validate_with_policy(token: string, secret: string, algorithm: i32, issuer: string, audience: string) -> i32;
 }

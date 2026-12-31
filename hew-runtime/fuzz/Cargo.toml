@@ -29,3 +29,10 @@ doc = false
 [[test]]
 name = "seeds"
 path = "tests/seeds.rs"
+
+# The seeds test verifies an enrolment signature for each byte it changes.
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2

@@ -14,27 +14,14 @@
 import std.log;
 
 fn main() {
-    log.setup(); // INFO threshold, TEXT format
-    var info_fields: Vec<string> = Vec.new();
-    info_fields.push(log.field_int("port", 8080));
-    info_fields.push(log.field("env", "prod"));
-    log.info_with("server started", info_fields);
+    log.info("server started", [log.field("port", 8080), log.field("env", "prod")]);
 
     // DEBUG is filtered at the default INFO threshold
-    var debug_fields: Vec<string> = Vec.new();
-    debug_fields.push(log.field("key", "user:42"));
-    log.debug_with("cache miss", debug_fields);
-    var warn_fields: Vec<string> = Vec.new();
-    warn_fields.push(log.field("usage", "90%"));
-    log.warn_with("high cpu", warn_fields);
-    var error_fields: Vec<string> = Vec.new();
-    error_fields.push(log.field_int("status", 500));
-    error_fields.push(log.field("path", "/api"));
-    log.error_with("request failed", error_fields);
+    log.debug("cache miss", [log.field("key", "user:42")]);
+    log.warn("high cpu", [log.field("usage", "90%")]);
+    log.error("request failed", [log.field("status", 500), log.field("path", "/api")]);
 
     // Raise level to TRACE so this appears
-    log.set_level(log.TRACE);
-    var trace_fields: Vec<string> = Vec.new();
-    trace_fields.push(log.field_float("elapsed_ms", 1.234));
-    log.trace_with("span end", trace_fields);
+    log.set_level(.Trace);
+    log.trace("span end", [log.field("elapsed_ms", 1.234)]);
 }

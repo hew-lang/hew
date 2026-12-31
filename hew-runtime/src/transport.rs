@@ -1288,6 +1288,20 @@ pub unsafe extern "C" fn hew_transport_tcp_new() -> *mut HewTransport {
     new_stream("tcp", &TCP_OPS)
 }
 
+/// A Unix transport holding one connected socket, for tests.
+#[cfg(all(test, unix))]
+pub(crate) fn unix_transport_with(
+    socket: std::os::unix::net::UnixStream,
+) -> (*mut HewTransport, c_int) {
+    // SAFETY: a new transport owns its private stream state.
+    unsafe {
+        let transport = hew_transport_unix_new();
+        let stream = &*(*transport).r#impl.cast::<StreamTransport>();
+        let socket = std::os::fd::OwnedFd::from(socket);
+        (transport, stream.slots.store_conn(socket.into()))
+    }
+}
+
 /// Create a native pathname Unix domain socket transport.
 ///
 /// # Safety

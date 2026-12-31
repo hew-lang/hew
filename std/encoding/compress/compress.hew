@@ -1,7 +1,7 @@
 //! Compression and decompression (gzip, deflate, zlib).
 //!
 //! Compress and decompress binary data using gzip, raw deflate, or
-//! zlib formats. Each helper takes `bytes` and fails with a
+//! zlib formats. Both functions take `bytes` and fail with a
 //! `CompressError` carrying the codec's reason.
 //! Decompression callers must pass an explicit `max_output_len` to fail
 //! closed on oversized payloads; a conservative starting point is
@@ -19,11 +19,11 @@
 //!     data.push(108);
 //!     data.push(108);
 //!     data.push(111);
-//!     let compressed = compress.gzip_compress(data) handle error {
+//!     let compressed = compress.compress(data, .Gzip) handle error {
 //!         println(f"operation failed: {error}");
 //!         return;
 //!     };
-//!     let decompressed = compress.gzip_decompress(compressed, 64 * 1024 * 1024) handle error {
+//!     let decompressed = compress.decompress(compressed, .Gzip, 64 * 1024 * 1024) handle error {
 //!         println(f"operation failed: {error}");
 //!         return;
 //!     };
@@ -91,88 +91,57 @@ fn last_error() -> Option<CompressError> {
     }
 }
 
-/// Gzip-compress `data` without panicking.
-///
-/// Returns `Err(CompressError)` on codec failure. Empty output alone does not
-/// indicate failure.
-pub fn gzip_compress(data: bytes) -> Result<bytes, CompressError> {
-    let out = unsafe {
-        hew_gzip_compress_hew(data)
-    };
+/// A DEFLATE container.
+pub enum Format {
+    /// A gzip file (RFC 1952), with a checksum and possibly several members.
+    Gzip;
+    /// A zlib stream (RFC 1950), with a checksum.
+    Zlib;
+    /// DEFLATE data alone (RFC 1951), with neither header nor checksum.
+    Deflate;
+}
+
+fn format_code(format: Format) -> i32 { // INTERNAL-ABI: matches `codec` in hew-std/src/compress.rs
+    match format {
+        .Gzip => 0,
+        .Zlib => 1,
+        .Deflate => 2,
+    }
+}
+
+fn result_of(out: bytes) -> Result<bytes, CompressError> {
     match last_error() {
         .Some(err) => .Err(err),
         .None => .Ok(out),
     }
 }
 
-/// Gzip-decompress `data` without panicking.
+/// Compress `data` as `format`.
 ///
-/// Every member of a multi-member file is returned in order, and
+/// Empty output alone does not indicate failure.
+pub fn compress(data: bytes, format: Format) -> Result<bytes, CompressError> {
+    result_of(unsafe {
+        hew_compress_encode(format_code(format), data)
+    })
+}
+
+/// Decompress `data`, which must be a whole `format` stream.
+///
+/// Returns `OutputLimitExceeded` rather than more than `max_output_len` bytes.
+/// Every member of a multi-member gzip file is returned in order, and
 /// `max_output_len` limits their sum. Zero bytes after the last member are
 /// padding and are ignored; any other bytes after a member must form another
 /// member, so zeros between members are refused as corrupt input.
-pub fn gzip_decompress(data: bytes, max_output_len: i64) -> Result<bytes, CompressError> {
-    let out = unsafe {
-        hew_gzip_decompress_hew(data, max_output_len)
-    };
-    match last_error() {
-        .Some(err) => .Err(err),
-        .None => .Ok(out),
-    }
-}
-
-/// Deflate-compress `data` (raw DEFLATE) without panicking.
-pub fn deflate_compress(data: bytes) -> Result<bytes, CompressError> {
-    let out = unsafe {
-        hew_deflate_compress_hew(data)
-    };
-    match last_error() {
-        .Some(err) => .Err(err),
-        .None => .Ok(out),
-    }
-}
-
-/// Deflate-decompress `data` (raw DEFLATE) without panicking.
-pub fn deflate_decompress(data: bytes, max_output_len: i64) -> Result<bytes, CompressError> {
-    let out = unsafe {
-        hew_deflate_decompress_hew(data, max_output_len)
-    };
-    match last_error() {
-        .Some(err) => .Err(err),
-        .None => .Ok(out),
-    }
-}
-
-/// Zlib-compress `data` without panicking.
-pub fn zlib_compress(data: bytes) -> Result<bytes, CompressError> {
-    let out = unsafe {
-        hew_zlib_compress_hew(data)
-    };
-    match last_error() {
-        .Some(err) => .Err(err),
-        .None => .Ok(out),
-    }
-}
-
-/// Zlib-decompress `data` without panicking.
-pub fn zlib_decompress(data: bytes, max_output_len: i64) -> Result<bytes, CompressError> {
-    let out = unsafe {
-        hew_zlib_decompress_hew(data, max_output_len)
-    };
-    match last_error() {
-        .Some(err) => .Err(err),
-        .None => .Ok(out),
-    }
+pub fn decompress(data: bytes, format: Format, max_output_len: i64) -> Result<bytes, CompressError> {
+    result_of(unsafe {
+        hew_compress_decode(format_code(format), data, max_output_len)
+    })
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────
 extern "C" {
-    fn hew_gzip_compress_hew(data: bytes) -> bytes;
-    fn hew_gzip_decompress_hew(data: bytes, max_output_len: i64) -> bytes;
-    fn hew_deflate_compress_hew(data: bytes) -> bytes;
-    fn hew_deflate_decompress_hew(data: bytes, max_output_len: i64) -> bytes;
-    fn hew_zlib_compress_hew(data: bytes) -> bytes;
-    fn hew_zlib_decompress_hew(data: bytes, max_output_len: i64) -> bytes;
+    fn hew_compress_encode(format: i32, data: bytes) -> bytes;
+    fn hew_compress_decode(format: i32, data: bytes, max_output_len: i64) -> bytes;
     fn hew_compress_last_error_hew() -> string;
     fn hew_compress_last_error_kind() -> i32;
     fn hew_compress_last_error_limit() -> i64;

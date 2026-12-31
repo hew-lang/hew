@@ -49,7 +49,7 @@ getrandom = "0.4"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = [
   "html",
 ] }
-rustyline = { version = "18", default-features = false, features = [
+rustyline = { version = "19", default-features = false, features = [
   "with-file-history",
 ] }
 tempfile.workspace = true

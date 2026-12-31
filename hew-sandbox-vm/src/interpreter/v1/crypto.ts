@@ -81,33 +81,26 @@ function invokeCrypto(
   );
 }
 
-function digestResult(
+const DIGESTS = ["sha256", "sha384", "sha512"];
+
+/** `prefix` is empty for a digest of one input and `hmac_` for a keyed one. */
+export function executeHash(
   bridge: CryptoBridge | undefined,
-  operation: "sha256" | "sha384" | "sha512" | "hmac_sha256",
-  encodedArgs: number[][],
+  prefix: "" | "hmac_",
+  args: VmValue[],
 ): VmValue {
-  const result = invokeCrypto(bridge, operation, encodedArgs);
+  const [algorithm, ...inputs] = args;
+  const digest =
+    algorithm?.kind === "i64" ? DIGESTS[Number(algorithm.value)] : undefined;
+  if (!digest) throw new Error("unknown hash algorithm");
+  const result = invokeCrypto(
+    bridge,
+    `${prefix}${digest}`,
+    inputs.map((_, index) => byteArrayArg(inputs, index)),
+  );
   if (!Array.isArray(result.bytes))
     throw new Error("crypto bridge omitted digest bytes");
   return bytesValue(result.bytes);
-}
-
-export function executeShaDigest(
-  bridge: CryptoBridge | undefined,
-  operation: "sha256" | "sha384" | "sha512",
-  args: VmValue[],
-): VmValue {
-  return digestResult(bridge, operation, [byteArrayArg(args, 0)]);
-}
-
-export function executeHmacSha256(
-  bridge: CryptoBridge | undefined,
-  args: VmValue[],
-): VmValue {
-  return digestResult(bridge, "hmac_sha256", [
-    byteArrayArg(args, 0),
-    byteArrayArg(args, 1),
-  ]);
 }
 
 export function executeConstantTimeEq(
@@ -179,9 +172,7 @@ export function authenticate(
     if (value.kind === "i64") return Number(value.value);
     throw new TypeError("expected text or an integer");
   });
-  const hashing =
-    operation === "hew_password_hash" ||
-    operation === "hew_password_hash_custom";
+  const hashing = operation === "hew_password_hash";
   let salt;
   if (hashing) {
     try {
@@ -197,10 +188,7 @@ export function authenticate(
     bridge,
     JSON.stringify({ operation, params, salt }),
   );
-  if (
-    operation.startsWith("hew_jwt_") &&
-    !operation.startsWith("hew_jwt_validate")
-  ) {
+  if (operation.startsWith("hew_jwt_")) {
     if (typeof code !== "number") throw new Error("missing JWT status");
     errors.jwtError = code;
     errors.jwtErrorDetail = typeof detail === "string" ? detail : "";

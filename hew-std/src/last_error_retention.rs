@@ -268,8 +268,8 @@ fn password_last_error_result_is_transferred() {
     let pw = ManagedString::new("password");
     let induce = || {
         // SAFETY: `pw` owns a live managed string for the call.
-        let handle = unsafe { crate::password::hew_password_hash_custom(pw.as_ptr(), -1) };
-        assert!(handle.is_null(), "negative cost must fail hash_custom");
+        let handle = unsafe { crate::password::hew_password_hash(pw.as_ptr(), -1) };
+        assert!(handle.is_null(), "a negative cost must fail");
     };
     assert_result_is_transferred(
         "hew_password_last_error",
@@ -337,9 +337,9 @@ fn assert_migrated_slots_survive_worker_migration() {
             // SAFETY: all managed strings and triples remain live for their calls.
             unsafe {
                 assert!(crate::xml::hew_xml_parse(bad_xml.as_ptr()).is_null());
-                let _ = crate::compress::hew_gzip_decompress_hew(std::ptr::null(), -5);
+                let _ = crate::compress::hew_compress_decode(0, std::ptr::null(), -5);
                 assert!(crate::url::hew_url_parse(bad_url.as_ptr()).is_null());
-                assert!(crate::password::hew_password_hash_custom(pw.as_ptr(), -1).is_null());
+                assert!(crate::password::hew_password_hash(pw.as_ptr(), -1).is_null());
                 let _ = crate::crypto::hew_random_bytes_hew(-1);
                 assert!(crate::encrypt::hew_encrypt_try_open_hew(
                     &raw const key_triple,
@@ -423,8 +423,8 @@ fn assert_migrated_slots_isolate_actors() {
         unsafe {
             assert!(crate::url::hew_url_parse(bad_url.as_ptr()).is_null());
             assert!(crate::xml::hew_xml_parse(bad_xml.as_ptr()).is_null());
-            assert!(crate::password::hew_password_hash_custom(pw.as_ptr(), -1).is_null());
-            let _ = crate::compress::hew_gzip_decompress_hew(std::ptr::null(), -3);
+            assert!(crate::password::hew_password_hash(pw.as_ptr(), -1).is_null());
+            let _ = crate::compress::hew_compress_decode(0, std::ptr::null(), -3);
             let _ = crate::crypto::hew_random_bytes_hew(-1);
             assert!(crate::encrypt::hew_encrypt_try_open_hew(
                 &raw const key_triple,

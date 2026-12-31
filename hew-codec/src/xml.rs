@@ -48,6 +48,21 @@ enum ParseXmlError {
     UnknownEntity(String),
 }
 
+/// What is wrong with the document. quick-xml's own message names only the
+/// kind of error and leaves the detail to its source.
+fn reader_detail(error: &quick_xml::Error) -> String {
+    use quick_xml::Error;
+    match error {
+        Error::Syntax(detail) => format!("syntax error: {detail}"),
+        Error::IllFormed(detail) => format!("ill-formed document: {detail}"),
+        Error::InvalidAttr(detail) => format!("error while parsing attribute: {detail}"),
+        Error::Io(detail) => format!("I/O error: {detail}"),
+        Error::Encoding(detail) => detail.to_string(),
+        Error::Escape(detail) => detail.to_string(),
+        Error::Namespace(detail) => detail.to_string(),
+    }
+}
+
 impl ParseXmlError {
     fn message(&self) -> String {
         match self {
@@ -280,7 +295,7 @@ fn parse_xml(xml: &str) -> Result<XmlNodeKind, ParseXmlError> {
                 break;
             }
             Ok(_) => {}
-            Err(err) => return Err(ParseXmlError::Reader(err.to_string())),
+            Err(err) => return Err(ParseXmlError::Reader(reader_detail(&err))),
         }
     }
 

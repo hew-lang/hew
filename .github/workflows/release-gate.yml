@@ -367,7 +367,7 @@ jobs:
         run: HEW_TEST_NO_BUILD=1 cargo nextest run --profile ci-focused -p hew-cli --test windows_pdb_e2e --run-ignored all
 
       - name: Upload test reports
-        if: always()
+        if: ${{ !cancelled() }}
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}

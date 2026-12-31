@@ -416,6 +416,27 @@ mod tests {
     }
 
     #[test]
+    fn a_change_in_place_counts_for_every_holder() {
+        let owner = ValueOwner::new(Some(64));
+        let old = storage(1, 0);
+        owner.acquire(&[old]).unwrap().commit();
+        let change = owner.prepare_in_place_change(old, 8).unwrap();
+        // A move inside the account takes the new hold before it ends the old.
+        let moved = owner.acquire(&[old]).unwrap();
+        change.commit(1);
+        assert_eq!(owner.live_bytes(), 8);
+        moved.commit();
+        owner.release(&[old]);
+        assert_eq!(owner.live_bytes(), 8);
+        // A holder that read the size before the change still takes it over.
+        owner.acquire(&[old]).unwrap().commit();
+        owner.release(&[old]);
+        assert_eq!(owner.live_bytes(), 8);
+        owner.release(&[old]);
+        assert_eq!(owner.live_bytes(), 0);
+    }
+
+    #[test]
     fn backing_merge_keeps_surviving_aliases_charged() {
         let owner = ValueOwner::new(Some(80));
         let receiver = storage(1, 16);

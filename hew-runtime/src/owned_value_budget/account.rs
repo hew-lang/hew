@@ -22,6 +22,25 @@ pub struct ManagedStorage {
 pub(super) struct Retention {
     pub(super) bytes: u64,
     pub(super) references: u64,
+    /// The container changes this size without moving, on any worker. A holder
+    /// may then read a size from before or after a change, so the size kept
+    /// here counts for all of them.
+    pub(super) in_place: bool,
+}
+
+impl Retention {
+    pub(super) const fn new(bytes: u64, references: u64) -> Self {
+        Self {
+            bytes,
+            references,
+            in_place: false,
+        }
+    }
+
+    /// Whether a holder that reports `bytes` means this storage.
+    pub(super) const fn holds(&self, bytes: u64) -> bool {
+        self.in_place || self.bytes == bytes
+    }
 }
 
 #[derive(Debug, Default)]
@@ -215,13 +234,9 @@ impl ValueOwner {
         }
         ledger.storage.remove(&source.identity);
         for replacement in replacements {
-            ledger.storage.insert(
-                replacement.identity,
-                Retention {
-                    bytes: replacement.bytes,
-                    references: 1,
-                },
-            );
+            ledger
+                .storage
+                .insert(replacement.identity, Retention::new(replacement.bytes, 1));
         }
         Ok(())
     }
@@ -327,10 +342,7 @@ impl ValueOwner {
     pub fn release(&self, storage: &[ManagedStorage]) {
         match storage {
             [backing] if backing.identity != 0 => {
-                let release = Retention {
-                    bytes: backing.bytes,
-                    references: 1,
-                };
+                let release = Retention::new(backing.bytes, 1);
                 self.release_counts(std::iter::once((&backing.identity, &release)));
             }
             _ => self.release_counts(storage_counts(storage).iter()),
@@ -348,8 +360,8 @@ impl ValueOwner {
                 .storage
                 .get(identity)
                 .expect("unrelated managed storage release");
-            assert_eq!(
-                retained.bytes, release.bytes,
+            assert!(
+                retained.holds(release.bytes),
                 "managed backing capacity changed without reservation"
             );
             assert!(
@@ -361,8 +373,9 @@ impl ValueOwner {
             let retained = ledger.storage.get_mut(identity).unwrap();
             retained.references -= release.references;
             if retained.references == 0 {
+                let bytes = retained.bytes;
                 ledger.storage.remove(identity);
-                ledger.live -= release.bytes;
+                ledger.live -= bytes;
             }
         }
     }
@@ -478,7 +491,8 @@ impl ValueOwner {
                 .expect("unowned managed mutation");
             assert_eq!(held.bytes, interests.bytes);
             assert!(interests.references <= held.references);
-            if interests.references != held.references {
+            // A change in place replaces the size for every holder.
+            if !in_place && interests.references != held.references {
                 continue;
             }
             if retired
@@ -497,6 +511,9 @@ impl ValueOwner {
         self.check(&ledger, reserved)?;
         let retired = if in_place {
             shared.clear();
+            for identity in counts.keys() {
+                ledger.storage.get_mut(identity).unwrap().in_place = true;
+            }
             0
         } else {
             for storage in &shared {
@@ -564,10 +581,9 @@ fn storage_counts(storage: &[ManagedStorage]) -> HashMap<usize, Retention> {
             backing.identity, 0,
             "nonempty managed backing has no identity"
         );
-        let retained = pending.entry(backing.identity).or_insert(Retention {
-            bytes: backing.bytes,
-            references: 0,
-        });
+        let retained = pending
+            .entry(backing.identity)
+            .or_insert(Retention::new(backing.bytes, 0));
         assert_eq!(
             retained.bytes, backing.bytes,
             "inconsistent typed backing capacity"
@@ -585,8 +601,8 @@ fn additional_bytes(ledger: &Ledger, pending: &HashMap<usize, Retention>) -> Opt
         .iter()
         .try_fold(0_u64, |bytes, (identity, acquired)| {
             if let Some(retained) = ledger.storage.get(identity) {
-                assert_eq!(
-                    retained.bytes, acquired.bytes,
+                assert!(
+                    retained.holds(acquired.bytes),
                     "managed backing capacity changed without reservation"
                 );
                 Some(bytes)
@@ -617,10 +633,10 @@ fn retire_interests(ledger: &mut Ledger, storage: &[ManagedStorage]) -> u64 {
 
 fn insert_storage(ledger: &mut Ledger, pending: HashMap<usize, Retention>) {
     for (identity, acquired) in pending {
-        let retained = ledger.storage.entry(identity).or_insert(Retention {
-            bytes: acquired.bytes,
-            references: 0,
-        });
+        let retained = ledger
+            .storage
+            .entry(identity)
+            .or_insert(Retention::new(acquired.bytes, 0));
         retained.references = retained
             .references
             .checked_add(acquired.references)
@@ -664,7 +680,15 @@ impl BackingChange {
         self.settle(&mut ledger);
         if self.in_place {
             assert_eq!(identity, self.old[0].identity, "backing changed its place");
-            self.retired = retire_interests(&mut ledger, &self.old);
+            // A move inside the account can briefly hold it twice.
+            let held = ledger
+                .storage
+                .get_mut(&identity)
+                .expect("lost managed backing");
+            let before = std::mem::replace(&mut held.bytes, self.bytes);
+            ledger.live = ledger.live - before + self.bytes;
+            self.committed = true;
+            return;
         }
         let new = storage_counts(&[ManagedStorage {
             identity,
@@ -786,13 +810,7 @@ impl ResizePermit<'_> {
             assert!(
                 ledger
                     .storage
-                    .insert(
-                        identity,
-                        Retention {
-                            bytes: self.bytes,
-                            references: 1
-                        }
-                    )
+                    .insert(identity, Retention::new(self.bytes, 1))
                     .is_none(),
                 "resize collided with retained storage"
             );

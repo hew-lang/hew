@@ -628,7 +628,6 @@
   "hew-runtime::links_monitors_integration": 0.17,
   "hew-runtime::machine_emit": 0.04,
   "hew-runtime::mailbox_envelope_abi": 0.08,
-  "hew-runtime::managed_string_core": 0.09,
   "hew-runtime::map_callback_fault_protocol": 0.08,
   "hew-runtime::map_composite_value_protocol": 0.04,
   "hew-runtime::net_tcp_errno": 0.03,

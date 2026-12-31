@@ -117,7 +117,8 @@ impl Checker {
                 );
             }
             crate::check::dispatch_table::MethodSelection::Ambiguous(_)
-            | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_) => return None,
+            | crate::check::dispatch_table::MethodSelection::AmbiguousExtensions(_)
+            | crate::check::dispatch_table::MethodSelection::Hidden(_) => return None,
             crate::check::dispatch_table::MethodSelection::Missing => {}
         }
         // The signature fallback also sees the unscoped type definition.
@@ -377,7 +378,7 @@ impl Checker {
                     bindings.insert(owner, impl_arguments);
                 }
                 MethodSelection::Ambiguous(methods) => candidates.extend(methods),
-                MethodSelection::AmbiguousExtensions(_) => {
+                MethodSelection::AmbiguousExtensions(_) | MethodSelection::Hidden(_) => {
                     unreachable!("qualified trait selection")
                 }
                 MethodSelection::Missing => {}
@@ -385,10 +386,7 @@ impl Checker {
         }
         self.prefer_visible_traits(&mut candidates);
         match candidates.as_slice() {
-            // Only a call that no trait answers names the method it can't use.
-            [] => hidden.map_or(MethodSelection::Missing, |id| {
-                MethodSelection::Unique(MethodOwner::Inherent, id, None)
-            }),
+            [] => hidden.map_or(MethodSelection::Missing, MethodSelection::Hidden),
             [(owner, declaration)] => MethodSelection::Unique(
                 MethodOwner::Trait(*owner),
                 *declaration,
@@ -629,7 +627,8 @@ impl Checker {
                     None,
                 )
             }
-            crate::check::dispatch_table::MethodSelection::Missing => return None,
+            crate::check::dispatch_table::MethodSelection::Hidden(_)
+            | crate::check::dispatch_table::MethodSelection::Missing => return None,
         };
         if self.refuse_associated_dot_call(&sig, name, method, args, span) {
             return Some(Ty::Error);

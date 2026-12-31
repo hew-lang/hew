@@ -7,5 +7,5 @@ timeout_seconds = 20
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "6\n13\n3\nx\n78\n"
+stdout = "6\n13\n43\n43\n3\nx\n78\n"
 exit = 0

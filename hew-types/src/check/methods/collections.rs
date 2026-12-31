@@ -1769,6 +1769,7 @@ impl Checker {
                 || !matches!(
                     self.select_method(receiver, alias),
                     crate::check::dispatch_table::MethodSelection::Missing
+                        | crate::check::dispatch_table::MethodSelection::Hidden(_)
                 );
             if exists {
                 return vec![(*alias).to_string()];

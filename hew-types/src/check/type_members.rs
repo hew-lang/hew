@@ -343,7 +343,8 @@ impl Checker {
             self.report_ambiguous_extensions(member, ids, span);
             return Some(Ty::Error);
         }
-        let crate::check::dispatch_table::MethodSelection::Unique(_, declaration, _) = selection
+        let (super::dispatch_table::MethodSelection::Unique(_, declaration, _)
+        | super::dispatch_table::MethodSelection::Hidden(declaration)) = selection
         else {
             return self
                 .report_hidden_method(&receiver, member, span)
@@ -667,6 +668,24 @@ impl Checker {
         true
     }
 
+    /// A call of an associated function the caller may not see: a blanket impl
+    /// can still answer it.
+    fn check_hidden_associated_call(
+        &mut self,
+        head: &ResolvedDottedTypeHead,
+        method: &str,
+        hidden: crate::DefId,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Ty {
+        if let Some(result) = self.check_blanket_associated_call(head, method, args, span) {
+            return result;
+        }
+        self.synthesize_call_arguments(args);
+        self.check_declaration_visible(hidden, span);
+        Ty::Error
+    }
+
     fn dispatch_static_type_member(
         &mut self,
         head: &ResolvedDottedTypeHead,
@@ -697,6 +716,9 @@ impl Checker {
                 self.synthesize_call_arguments(args);
                 self.report_ambiguous_extensions(method, &ids, span);
                 return Some(Ty::Error);
+            }
+            crate::check::dispatch_table::MethodSelection::Hidden(id) => {
+                return Some(self.check_hidden_associated_call(head, method, id, args, span));
             }
             crate::check::dispatch_table::MethodSelection::Ambiguous(traits) => {
                 if let Some(result) =

@@ -26,6 +26,8 @@ pub enum MethodSelection {
     Ambiguous(Vec<(DefId, DefId)>),
     /// Equally specific inherent methods supplied by distinct packages.
     AmbiguousExtensions(Vec<DefId>),
+    /// Only an inherent method that the caller may not see has the name.
+    Hidden(DefId),
     Missing,
 }
 

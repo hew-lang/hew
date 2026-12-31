@@ -25,6 +25,16 @@ impl Walk for string {
     }
 }
 
+trait Back {
+    fn cursor_step_back(self) -> i64;
+}
+
+impl<T: Display> Back for T {
+    fn cursor_step_back(self) -> i64 {
+        43
+    }
+}
+
 fn step_all<T: Cursor>(value: T) -> i64 {
     value.cursor_step(10)
 }
@@ -36,6 +46,8 @@ fn walk<T: Walk>(value: T) -> i64 {
 fn main() {
     println("aé".cursor_step(4));
     println(step_all("abc"));
+    println("abc".cursor_step_back());
+    println(5.cursor_step_back());
     var characters = 0;
     for _c in "aé🙂".iter() {
         characters += 1;

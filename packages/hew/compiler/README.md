@@ -20,6 +20,10 @@ The program carries the compiler, the standard library and the runtime for
 compiled programs. It needs no Hew installation. Importing the package adds
 about 34 MB to it, 12 MB compressed.
 
+`hew add hew.compiler` installs it. On Linux the library comes ready-built. On
+macOS and FreeBSD the first build compiles it, which needs Rust and takes some
+minutes.
+
 [`examples/live_page.hew`](examples/live_page.hew) is a server that compiles
 what a visitor writes and lets the page run it:
 
@@ -72,11 +76,11 @@ the result runs with the same runtime. Use it only for source you trust: that
 
 Linux, 4 cores, `release-lib` build, the 45 programs of `examples/playground`:
 
-| | |
-| --- | ---: |
-| Compile, median | 38 ms |
-| Compile, slowest | 91 ms |
-| Start the compiler | 0.2 s |
+|                       |       |
+| --------------------- | ----: |
+| Compile, median       | 38 ms |
+| Compile, slowest      | 91 ms |
+| Start the compiler    | 0.2 s |
 | Memory of its process | 70 MB |
 
 ## Working on it

@@ -286,6 +286,52 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # macOS and Windows wait for sockets, timers and locks through code of their
+  # own. A quarter of the programs runs there each night, chosen by the run's
+  # number. Windows has no TSan, so there the pauses run alone.
+  races-native:
+    name: Races in compiled programs (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+          - name: Windows
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+      SANITIZER_RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-native-suites
+        with:
+          cache-shared-key: native-compiler
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
+        with:
+          toolchain: nightly-2026-12-28
+          # The build instruments std from a patched copy of its source.
+          components: rust-src
+
+      - name: Build
+        run: make SHELL=bash core-races-build xtask-tool
+
+      - name: Run compiled programs with random pauses
+        run: |
+          make SHELL=bash -o core-races-build -o xtask-tool core-races \
+            CORE_RACES_SEED=${{ github.run_number }} \
+            CORE_ACCEPTANCE_ARGS="--partition $((${{ github.run_number }} % 4))/4"
+
   lock-order:
     name: Lock order across all programs
     needs: races

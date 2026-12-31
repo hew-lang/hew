@@ -533,10 +533,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
     let instrumentation = Instrumentation::of_suite(&options.suite);
-    if instrumentation != Instrumentation::None && !cfg!(target_os = "linux") {
+    if !instrumentation.runs_on_host() {
         return Err(format!(
-            "environment failure: the {} suite requires Linux",
-            options.suite
+            "environment failure: the {} suite does not run on {}",
+            options.suite,
+            std::env::consts::OS
         ));
     }
 
@@ -566,7 +567,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             .transpose()?,
     };
     let locks = runner.locks();
-    if instrumentation == Instrumentation::Thread {
+    let records_locks = instrumentation == Instrumentation::Thread && cfg!(target_os = "linux");
+    if records_locks {
         fs::create_dir_all(&locks).map_err(|err| format!("create {}: {err}", locks.display()))?;
     }
     requests::install()?;
@@ -576,7 +578,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         drop(run_dir);
         requests::end_by(signal);
     }
-    let ordered = if instrumentation != Instrumentation::Thread {
+    let ordered = if !records_locks {
         Ok(())
     } else if options.lock_order.is_none() {
         lock_order::check(&root, &locks)
@@ -1642,7 +1644,7 @@ impl Runner<'_> {
             return false;
         };
         let mut plans = case.plans(self.options.seed, needs_host);
-        if self.instrumentation == Instrumentation::Thread {
+        if self.options.suite == RACES {
             // The driver runs a program on one thread, which cannot race.
             plans.retain(|plan| !matches!(plan, Plan::Row(row) if row.driver));
         }
@@ -1749,7 +1751,7 @@ impl Runner<'_> {
     fn timeout(&self, case: &Case) -> Duration {
         let own = case.timeout_seconds;
         Duration::from_secs(match self.options.timeout_seconds {
-            Some(limit) if self.instrumentation == Instrumentation::Thread => limit.max(own),
+            Some(limit) if self.options.suite == RACES => limit.max(own),
             limit => limit.unwrap_or(own),
         })
     }
@@ -2198,7 +2200,9 @@ impl Instrumentation {
     fn of_suite(suite: &str) -> Self {
         match suite {
             "safety" => Self::Address,
-            RACES => Self::Thread,
+            // Windows has no ThreadSanitizer. The pauses alone still show a
+            // program that hangs or answers wrongly.
+            RACES if !cfg!(windows) => Self::Thread,
             _ => Self::None,
         }
     }
@@ -2208,6 +2212,14 @@ impl Instrumentation {
             Self::None => "none",
             Self::Address => "address",
             Self::Thread => "thread",
+        }
+    }
+
+    fn runs_on_host(self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Address => cfg!(target_os = "linux"),
+            Self::Thread => cfg!(unix),
         }
     }
 

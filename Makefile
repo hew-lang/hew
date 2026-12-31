@@ -1666,11 +1666,13 @@ core-safety: core-safety-build ## Test: run native ownership cases with generate
 # where one access of a race can be generated code. That std pauses at random
 # before each lock and atomic write, as CORE_RACES_SEED picks, and records the
 # order of locks (tools/race-std/std.patch). The compiler is the ordinary
-# one, placed beside the archive so that it finds it.
+# one, placed beside the archive so that it finds it. Windows has no TSan: there
+# only the pauses remain. Only Linux records the locks.
 CORE_RACES_TARGET_DIR ?= $(CARGO_TARGET_ROOT)/core-races
 CORE_RACES_DIR = $(call _abspath,$(CORE_RACES_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug
 CORE_RACES_REPEAT ?= 1
 CORE_RACES_SEED ?= 1
+CORE_RACES_RUSTFLAGS = $(if $(filter Windows_NT,$(OS)),,-Zsanitizer=thread )-Cforce-frame-pointers=yes
 .PHONY: core-races core-races-build core-races-std
 # The copy is named for its toolchain and patch, so a change to either makes
 # another.
@@ -1684,18 +1686,17 @@ core-races-std:
 	mv "$$copy" "$(CORE_RACES_STD)"; }
 
 core-races-build: hew-native core-races-std
-	@test "$$(uname -s)" = Linux || { echo "core-races requires Linux" >&2; exit 1; }
 	__CARGO_TESTS_ONLY_SRC_ROOT="$(CORE_RACES_STD)/library" \
 	CARGO_TARGET_DIR="$(call _abspath,$(CORE_RACES_TARGET_DIR))" \
-	RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes" \
+	RUSTFLAGS="$(CORE_RACES_RUSTFLAGS)" \
 	cargo +$(RUST_NIGHTLY) build --locked --target $(SANITIZER_RUST_TARGET) \
 		-Zbuild-std=std,panic_unwind -Zbuild-std-features=backtrace,panic-unwind \
 		-p hew-lib --features hew-runtime/std-locks,hew-runtime/stall-dump
-	install -m 755 "$(DEBUG_HEW)" "$(CORE_RACES_DIR)/hew"
+	install -m 755 "$(DEBUG_HEW)" "$(CORE_RACES_DIR)/hew$(EXE_SUFFIX)"
 
 core-races: core-races-build $(XTASK_PREREQ) ## Test: compiled programs on worker threads under TSan, with random pauses
 	HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite races --opt-level 0 \
-		--hew-bin "$(CORE_RACES_DIR)/hew" --repeat $(CORE_RACES_REPEAT) --seed $(CORE_RACES_SEED) \
+		--hew-bin "$(CORE_RACES_DIR)/hew$(EXE_SUFFIX)" --repeat $(CORE_RACES_REPEAT) --seed $(CORE_RACES_SEED) \
 		--timeout-seconds 240 \
 		$(CORE_ACCEPTANCE_ARGS)
 

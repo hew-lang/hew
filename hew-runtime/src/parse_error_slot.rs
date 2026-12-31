@@ -146,7 +146,7 @@ impl ActorParseErrors {
 
 // ── Per-thread fallback (non-actor callers) ─────────────────────────────────
 //
-// Non-actor parse errors live in `TurnLocalsRare::parse_errors` so a turn
+// Non-actor parse errors live in `TurnRare::parse_errors` so a turn
 // that parks moves them with a single pointer swap alongside the rest of its
 // rare state.
 

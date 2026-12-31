@@ -1,5 +1,5 @@
 ### Changed
 
-- Parking and resuming an actor or task turn now swaps a single consolidated
-  thread-local struct and moves rare error and cleanup slots as one pointer,
-  cutting per-park overhead on busy actor workloads.
+- Actor request-reply and task-switching turns do less per-park bookkeeping,
+  reducing total instructions by 4.2% on the worker-pool benchmark and 2.0% on
+  the HTTP service benchmark.

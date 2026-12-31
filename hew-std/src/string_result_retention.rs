@@ -421,13 +421,7 @@ fn jwt_and_password_results_are_transferred() {
     assert_managed_transferred(
         "hew_password_hash",
         // SAFETY: password stays live through the measurement.
-        || unsafe { crate::password::hew_password_hash(password.as_ptr()) },
-        |text| assert!(text.starts_with("$argon2id$")),
-    );
-    assert_managed_transferred(
-        "hew_password_hash_custom",
-        // SAFETY: password stays live through the measurement; cost 1 is valid.
-        || unsafe { crate::password::hew_password_hash_custom(password.as_ptr(), 1) },
+        || unsafe { crate::password::hew_password_hash(password.as_ptr(), 1) },
         |text| assert!(text.starts_with("$argon2id$")),
     );
 }

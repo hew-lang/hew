@@ -63,7 +63,7 @@ import std.net.url;
 import std.encoding.xml;
 fn main() {
     println('é'.is_letter());
-    let digest = hash.sha256("abc".to_bytes());
+    let digest = hash.digest("abc".to_bytes());
     println(digest[0]);
     let parsed = url.parse("https://hew.example/path").expect("valid URL");
     println(parsed.host());

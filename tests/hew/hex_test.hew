@@ -35,7 +35,7 @@ fn test_encode_upper_known_value() {
     var data: bytes = bytes.new();
     data.push(222);
     data.push(173);
-    assert(hex.encode_upper(data) == "DEAD");
+    assert(hex.encode(data, .Upper) == "DEAD");
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn test_encode_upper_single_byte_0xff() {
     // byte 0xFF → "FF"
     var b: bytes = bytes.new();
     b.push(255);
-    assert(hex.encode_upper(b) == "FF");
+    assert(hex.encode(b, .Upper) == "FF");
 }
 
 // ── Case-insensitive decode ───────────────────────────────────────────
@@ -130,7 +130,7 @@ fn test_encode_upper_round_trip_via_decode() {
     data.push(173);
     data.push(190);
     data.push(239);
-    let upper_str = hex.encode_upper(data);
+    let upper_str = hex.encode(data, .Upper);
     assert(upper_str == "DEADBEEF");
     let decoded = must_decode(upper_str);
     assert_bytes_eq(decoded, data);

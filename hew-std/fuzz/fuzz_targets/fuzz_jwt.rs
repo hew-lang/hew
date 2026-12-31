@@ -1,14 +1,11 @@
 //! `std.crypto.jwt` tokens from an untrusted bearer.
 //!
-//! Input: an algorithm byte, then `token NUL secret`. Properties: decoding,
-//! validating and inspecting never panic; a token that decodes also
-//! validates and inspects to the same claims; and a payload that encodes
-//! inspects back to the same claims.
+//! Input: an algorithm byte, then `token NUL secret`. Properties: decoding
+//! and inspecting never panic; a token that decodes inspects to the same
+//! claims; and a payload that encodes inspects back to the same claims.
 #![no_main]
 
-use hew_std::jwt::{
-    hew_jwt_decode_hew, hew_jwt_decode_insecure, hew_jwt_encode_hew, hew_jwt_validate,
-};
+use hew_std::jwt::{hew_jwt_decode_hew, hew_jwt_decode_insecure, hew_jwt_encode_hew};
 use libfuzzer_sys::fuzz_target;
 
 mod support;
@@ -29,10 +26,8 @@ fuzz_target!(|data: &[u8]| {
     // SAFETY: inputs are live for each call; results are owned managed strings.
     unsafe {
         let decoded = take(hew_jwt_decode_hew(token.ptr(), secret.ptr(), algo));
-        let valid = hew_jwt_validate(token.ptr(), secret.ptr(), algo);
         let inspected = take(hew_jwt_decode_insecure(token.ptr()));
         if !decoded.is_empty() {
-            assert_eq!(valid, 1, "a token that decodes does not validate");
             assert_eq!(
                 claims(&decoded),
                 claims(&inspected),

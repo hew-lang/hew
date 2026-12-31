@@ -43,7 +43,7 @@ fn main() {
         .Err(.Range(reason)) => println("range failed: " + reason),
         .Err(_) => panic("unexpected DateTimeError variant"),
     }
-    println(markdown.to_html_safe("# title").trim());
+    println(markdown.to_html("# title").trim());
 
     // Repeated production and release inside a loop leaves the producer usable.
     var total = 0;

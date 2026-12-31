@@ -423,9 +423,9 @@ test('unicode, crypto.hash, and net.url execute through the Wasm bridges', async
     import std.crypto.hash;
     import std.net.url;
     fn main() {
-      let digest = hash.sha256("hew".to_bytes());
+      let digest = hash.digest("hew".to_bytes());
       println(digest.len());
-      let mac = hash.hmac_sha256("key".to_bytes(), "hew".to_bytes());
+      let mac = hash.hmac("key".to_bytes(), "hew".to_bytes());
       println(mac.len());
       println(hash.constant_time_eq(digest, digest));
       let u = url.parse("https://example.com:8443/v1?q=1#frag").expect("valid url");

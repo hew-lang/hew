@@ -33,7 +33,7 @@ fn exercise() {
     fs.delete(filename).expect("remove fixture");
     let dns_direct = dns.lookup_host("127.0.0.1").expect("numeric address");
     let dns_timed = dns.lookup_host("127.0.0.1", timeout: 1s).expect("timed numeric address");
-    let compressed_reason = match compress.gzip_decompress("not-a-gzip".to_bytes(), 1024) {
+    let compressed_reason = match compress.decompress("not-a-gzip".to_bytes(), .Gzip, 1024) {
         .Ok(_) => panic("invalid gzip admitted"),
         .Err(.CorruptInput(reason)) => reason,
         .Err(other) => panic(f"decompression failed with unexpected error: {other}"),

@@ -283,7 +283,7 @@ use an explicit Display implementation to choose the user-facing text.
 Each pair of braces holds one expression, optionally followed by `:?`.
 Anything else after the expression is an error, including width, alignment and
 precision specifiers such as `{x:<8}` or `{f:.2}`. Format the value first, for
-example with string `.pad_left` and `.pad_right`, or `fmt.to_hex` from `std.fmt`.
+example with string `.pad_left` and `.pad_right`, or `fmt.to_base` from `std.fmt`.
 
 ### Structural rendering with `:?`
 
@@ -6086,7 +6086,7 @@ paths before run time:
 - `invalid_stdlib_literal` warns when a fallible standard-library constructor or
   parser (such as `regex.new`, `url.parse`, `cron.parse`, `semver.parse`,
   `stream.pipe`, `metrics.counter`, `os.set_env`, `http.server.Request.respond`,
-  or `password.hash_custom`) receives a provably invalid constant argument.
+  or `password.hash`) receives a provably invalid constant argument.
 - `dead_error_handler` warns when `handle` or `?` operates on a `Result` whose
   error type is uninhabited (`Never` or an empty enum).
 

@@ -9,7 +9,7 @@ pub type Transform {
 }
 
 pub fn digest(data: bytes) -> string {
-    hex.encode(hash.sha256(data))
+    hex.encode(hash.digest(data))
 }
 
 pub fn transform(artifact: bytes) -> Transform {

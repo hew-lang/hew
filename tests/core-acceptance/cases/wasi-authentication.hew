@@ -7,15 +7,15 @@ fn check_token(algorithm: jwt.Algorithm) {
     let key = "Hew cross-target test data only. This fixture uses a long shared key.";
     let claims = "{\"aud\":\"inventory\",\"exp\":4102444800,\"iss\":\"test.example\",\"sub\":\"fixture\"}";
     let token = jwt.encode(claims, key, algorithm).expect("issue the test token");
-    assert(jwt.decode_with_policy(token, key, algorithm, "test.example", "inventory").expect("verify the test token") == claims);
-    assert(!jwt.validate_with_policy(token, key, algorithm, "test.example", "shipping"));
-    match jwt.decode_with_policy(token, key + " other", algorithm, "test.example", "inventory") {
+    assert(jwt.decode(token, key, algorithm, .Some(jwt.Policy { issuer: "test.example", audience: "inventory" })).expect("verify the test token") == claims);
+    assert(jwt.decode(token, key, algorithm, .Some(jwt.Policy { issuer: "test.example", audience: "shipping" })).is_err());
+    match jwt.decode(token, key + " other", algorithm, .Some(jwt.Policy { issuer: "test.example", audience: "inventory" })) {
         .Err(jwt.JwtError.SignatureInvalid(detail)) => assert(!detail.is_empty()),
         _ => panic("a different key must fail signature validation"),
     }
     assert(jwt.encode(claims, "short", algorithm).is_err());
     // Compare a digest of the complete wire representation across hosts.
-    println(hex.encode(hash.sha256(token.to_bytes())));
+    println(hex.encode(hash.digest(token.to_bytes())));
 }
 
 fn main() {
@@ -23,8 +23,8 @@ fn main() {
     check_token(jwt.Algorithm.Hs384);
     check_token(jwt.Algorithm.Hs512);
     let text = "Hew test input";
-    let first = password.hash_custom(text, 1).expect("produce a salted hash");
-    let second = password.hash_custom(text, 1).expect("use fresh entropy");
+    let first = password.hash(text, 1).expect("produce a salted hash");
+    let second = password.hash(text, 1).expect("use fresh entropy");
     assert(first != second);
     assert(password.verify(text, first).expect("matching input"));
     assert(!password.verify("another test input", second).expect("different input"));

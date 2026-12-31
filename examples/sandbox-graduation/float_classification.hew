@@ -1,5 +1,5 @@
 // f64 classification and bit methods read the IEEE representation, and
-// std.encoding.binary's f32 codecs refuse non-finite input through them.
+// std.encoding.binary's f32 fields carry every value through them.
 import std.encoding.binary;
 
 fn classify(x: f64) -> string {
@@ -20,12 +20,9 @@ fn main() {
     println((0.0 - 0.0).is_sign_negative());
     println((zero * -1.0).is_sign_negative());
     println((0.0 - inf).is_sign_negative());
-    let encoded = binary.put_f32_le(1.5).expect("finite f32");
-    println(binary.read_f32_le(encoded, 0).expect("read f32"));
-    let big = binary.put_f32_be(-0.25).expect("finite f32");
-    println(binary.read_f32_be(big, 0).expect("read f32"));
-    match binary.put_f32_le(inf) {
-        .Ok(_) => println("encoded infinity"),
-        .Err(e) => println(f"refused infinity: {e}"),
-    }
+    let encoded = binary.put(1.5 as f32, .Little);
+    println(binary.read<f32>(encoded, 0, .Little).expect("read f32"));
+    let big = binary.put(-0.25 as f32, .Big);
+    println(binary.read<f32>(big, 0, .Big).expect("read f32"));
+    println(binary.read<f32>(binary.put(inf as f32, .Little), 0, .Little).expect("read f32"));
 }

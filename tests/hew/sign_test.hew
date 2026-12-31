@@ -159,7 +159,7 @@ fn test_ed25519_matches_rfc8032() {
 #[test]
 fn test_expanded_ed25519_keys() {
     // SHA-512 of the RFC 8032 TEST 2 seed with the scalar clamped.
-    let digest = hash.sha512(rfc_seed());
+    let digest = hash.digest(rfc_seed(), .Sha512);
     var expanded = bytes.new();
     expanded.push(digest[0] & 248);
     expanded.append(digest[1..31]);

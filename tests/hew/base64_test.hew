@@ -83,7 +83,7 @@ fn test_encode_url_safe_differs_from_standard() {
     data.push(251); // 0xfb
     data.push(255); // 0xff
     let standard = base64.encode(data);
-    let url_safe = base64.encode_url(data);
+    let url_safe = base64.encode(data, .UrlSafe);
     // Round-trip: decode accepts both alphabets
     var decoded: bytes = bytes.new();
     decoded.push(251);
@@ -244,7 +244,7 @@ fn test_encode_url_safe_known_output() {
     var data: bytes = bytes.new();
     data.push(251); // 0xfb
     data.push(255); // 0xff
-    assert(base64.encode_url(data) == "-_8=");
+    assert(base64.encode(data, .UrlSafe) == "-_8=");
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn test_encode_url_safe_index_62_is_dash() {
     var data: bytes = bytes.new();
     data.push(251); // 0xfb
     data.push(255); // 0xff
-    let encoded = base64.encode_url(data);
+    let encoded = base64.encode(data, .UrlSafe);
     assert(encoded[0..1] == "-");
     assert(encoded == "-_8=");
 }

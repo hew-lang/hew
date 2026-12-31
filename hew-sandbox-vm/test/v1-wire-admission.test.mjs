@@ -428,14 +428,20 @@ test("missing unicode, crypto, and url bridges reject before output and supplied
     {
       op: "extern.call",
       extern: 0,
-      args: [{ value: 1, decision: "borrow" }],
-      result: { value: 2, own: "owned" },
+      args: [
+        { value: 1, decision: "borrow" },
+        { value: 2, decision: "borrow" },
+      ],
+      result: { value: 3, own: "owned" },
       result_shape: null,
       normal: { to: 2, args: [] },
       unwind: null,
     },
-    [{ op: "const.bytes", dst: 1, bytes: 0 }],
-    { bytes: [[]], externs: [{ id: 0, symbol: "hew_sha256_hew" }] },
+    [
+      { op: "const.int", dst: 1, value: "0", ty: "i32" },
+      { op: "const.bytes", dst: 2, bytes: 0 },
+    ],
+    { bytes: [[]], externs: [{ id: 0, symbol: "hew_hash_digest" }] },
   );
   assert.equal(
     (await assertBeforeOutput(cryptoPkg, "not_implemented")).final_state

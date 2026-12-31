@@ -1,7 +1,7 @@
 //! Cryptographic hashing and utilities.
 //!
 //! Provides SHA-2 hash functions (SHA-256, SHA-384, SHA-512),
-//! HMAC-SHA-256 message authentication, secure random byte generation,
+//! HMAC message authentication, secure random byte generation,
 //! and constant-time comparison.
 //!
 //! # Examples
@@ -11,8 +11,8 @@
 //! import std.encoding.hex;
 //!
 //! fn main() {
-//!     let hash = hash.sha256("A".to_bytes());
-//!     println(hex.encode(hash));
+//!     println(hex.encode(hash.digest("A".to_bytes())));
+//!     println(hex.encode(hash.digest("A".to_bytes(), .Sha512)));
 //! }
 //! ```
 //!
@@ -21,33 +21,37 @@
 //! expects from a `string` you already have, instead of hand-rolling a
 //! `bytes` buffer byte-by-byte with `bytes.new()` + `.push()`.
 
-/// Compute the SHA-256 hash of `data`, returning a 32-byte digest.
-pub fn sha256(data: bytes) -> bytes {
-    unsafe {
-        hew_sha256_hew(data)
+/// The SHA-2 function behind a digest or an HMAC.
+pub enum Algorithm {
+    /// 32-byte results.
+    Sha256;
+    /// 48-byte results.
+    Sha384;
+    /// 64-byte results.
+    Sha512;
+}
+
+fn algorithm_code(algorithm: Algorithm) -> i32 { // INTERNAL-ABI: matches `Algorithm::from_code` in hew-std/src/crypto.rs
+    match algorithm {
+        .Sha256 => 0,
+        .Sha384 => 1,
+        .Sha512 => 2,
     }
 }
 
-/// Compute the SHA-384 hash of `data`, returning a 48-byte digest.
-pub fn sha384(data: bytes) -> bytes {
+/// Hash `data` with a SHA-2 function.
+pub fn digest(data: bytes, algorithm: Algorithm = .Sha256) -> bytes {
     unsafe {
-        hew_sha384_hew(data)
+        hew_hash_digest(algorithm_code(algorithm), data)
     }
 }
 
-/// Compute the SHA-512 hash of `data`, returning a 64-byte digest.
-pub fn sha512(data: bytes) -> bytes {
-    unsafe {
-        hew_sha512_hew(data)
-    }
-}
-
-/// Compute HMAC-SHA-256 with the given `key` and `data`.
+/// Compute the HMAC of `data` under `key`, as long as `algorithm`'s digest.
 ///
-/// Returns a 32-byte tag.
-pub fn hmac_sha256(key: bytes, data: bytes) -> bytes {
+/// Compare a received tag with `constant_time_eq`, never with `==`.
+pub fn hmac(key: bytes, data: bytes, algorithm: Algorithm = .Sha256) -> bytes {
     unsafe {
-        hew_hmac_sha256_hew(key, data)
+        hew_hash_hmac(algorithm_code(algorithm), key, data)
     }
 }
 
@@ -105,10 +109,8 @@ pub fn constant_time_eq(a: bytes, b: bytes) -> bool {
 
 // ── FFI bindings ──────────────────────────────────────────────────────
 extern "C" {
-    fn hew_sha256_hew(data: bytes) -> bytes;
-    fn hew_sha384_hew(data: bytes) -> bytes;
-    fn hew_sha512_hew(data: bytes) -> bytes;
-    fn hew_hmac_sha256_hew(key: bytes, data: bytes) -> bytes;
+    fn hew_hash_digest(algorithm: i32, data: bytes) -> bytes;
+    fn hew_hash_hmac(algorithm: i32, key: bytes, data: bytes) -> bytes;
     fn hew_random_bytes_hew(len: i64) -> bytes;
     fn hew_random_last_error_code() -> i32;
     fn hew_constant_time_eq_hew(a: bytes, b: bytes) -> i32;

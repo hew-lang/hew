@@ -6,10 +6,10 @@ import std.stream;
 
 /// A three-byte sensor record: sensor ID followed by temperature in tenths
 /// of a degree, encoded as an unsigned big-endian integer.
-fn sensor_record(sensor_id: u8, temperature_tenths: i64) -> bytes {
+fn sensor_record(sensor_id: u8, temperature_tenths: u16) -> bytes {
     var record = bytes.new();
     record.push(sensor_id);
-    record.append(binary.put_uint_be(temperature_tenths, 2).expect("two-byte temperature"));
+    record.append(binary.put(temperature_tenths, .Big));
     record
 }
 
@@ -26,7 +26,7 @@ fn main() {
         match result {
             .Ok(record) => {
                 let sensor_id = record[0] as i64;
-                let temperature = binary.read_uint_be(record, 1, 2).expect("record temperature");
+                let temperature: u16 = binary.read(record, 1, .Big).expect("record temperature");
                 println(f"sensor {sensor_id}: {temperature / 10}.{temperature % 10} C");
             }
             .Err(error) => panic(f"invalid sensor record stream: {error}"),

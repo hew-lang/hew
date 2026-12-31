@@ -1,7 +1,7 @@
 //! Markdown to HTML conversion.
 //!
-//! Convert Markdown text to HTML. Supports CommonMark syntax with an
-//! optional sanitized mode that strips potentially dangerous HTML.
+//! Convert Markdown text to HTML. Supports CommonMark syntax. The HTML is safe
+//! to put in a page unless the caller says that it trusts the source.
 //!
 //! # Examples
 //!
@@ -15,6 +15,14 @@
 //! ```
 
 // ── Module-level functions ────────────────────────────────────────────
+/// Where a Markdown text comes from.
+pub enum Source {
+    /// Anyone: raw HTML and unsafe links are removed.
+    Untrusted;
+    /// The program's own authors: raw HTML and every link pass through.
+    Trusted;
+}
+
 /// Convert a Markdown string to HTML.
 ///
 /// # Examples
@@ -23,32 +31,18 @@
 /// import std.encoding.markdown;
 ///
 /// fn main() {
-///     let html = markdown.to_html("**bold** text");
+///     let comment = markdown.to_html("Click <script>alert(1)</script>");
+///     let page = markdown.to_html("<div>**bold**</div>", .Trusted);
 /// }
 /// ```
-pub fn to_html(md: string) -> string {
-    unsafe {
-        hew_markdown_to_html(md)
-    }
-}
-
-/// Convert a Markdown string to sanitized HTML.
-///
-/// Strips raw HTML tags and potentially dangerous content from the
-/// output, making it safe to embed in web pages.
-///
-/// # Examples
-///
-/// ```
-/// import std.encoding.markdown;
-///
-/// fn main() {
-///     let safe = markdown.to_html_safe("Click <script>alert(1)</script>");
-/// }
-/// ```
-pub fn to_html_safe(md: string) -> string {
-    unsafe {
-        hew_markdown_to_html_safe(md)
+pub fn to_html(md: string, source: Source = .Untrusted) -> string {
+    match source {
+        .Untrusted => unsafe {
+            hew_markdown_to_html_safe(md)
+        }
+        .Trusted => unsafe {
+            hew_markdown_to_html(md)
+        }
     }
 }
 

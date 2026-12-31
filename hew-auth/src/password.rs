@@ -61,17 +61,14 @@ impl WorkLimit {
         self,
         password: &str,
         salt: &[u8; 16],
-        cost: Option<i32>,
+        cost: i32,
     ) -> Result<String, PasswordAuthError> {
-        let iterations = match cost {
-            Some(value) => u32::try_from(value).map_err(|_| {
-                PasswordAuthError::new(
-                    PasswordErrorKind::InvalidCost,
-                    format!("password cost {value} must be a positive integer"),
-                )
-            })?,
-            None => Params::DEFAULT_T_COST,
-        };
+        let iterations = u32::try_from(cost).map_err(|_| {
+            PasswordAuthError::new(
+                PasswordErrorKind::InvalidCost,
+                format!("password cost {cost} must be a positive integer"),
+            )
+        })?;
         let params = Params::new(
             Params::DEFAULT_M_COST,
             iterations,
@@ -79,7 +76,7 @@ impl WorkLimit {
             None,
         )
         .map_err(|err| {
-            let kind = if cost.is_some() && matches!(err, argon2::Error::TimeTooSmall) {
+            let kind = if matches!(err, argon2::Error::TimeTooSmall) {
                 PasswordErrorKind::InvalidCost
             } else {
                 PasswordErrorKind::HashFailed

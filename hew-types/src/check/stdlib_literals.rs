@@ -447,14 +447,14 @@ impl Checker {
             ("std.random", Some("Rng"), "range") => {
                 self.check_random_range(args, "Rng.range");
             }
-            ("std.crypto.password", None, "hash_custom") => {
+            ("std.crypto.password", None, "hash") => {
                 if let Some(arg) = arg_by_pos_or_name(args, 1, "cost") {
                     if let Some(cost) = self.eval_const_int(arg) {
                         if !(1..=PASSWORD_MAX_COST).contains(&cost) {
                             self.emit_stdlib_warning(
                                 &arg.1,
                                 format!(
-                                    "invalid cost {cost} in `password.hash_custom`: cost must be in 1..={PASSWORD_MAX_COST}"
+                                    "invalid cost {cost} in `password.hash`: cost must be in 1..={PASSWORD_MAX_COST}"
                                 ),
                                 "pass a positive Argon2 cost parameter in 1..=2147483647".into(),
                             );

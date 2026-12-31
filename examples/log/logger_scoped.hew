@@ -13,28 +13,17 @@ import std.log;
 
 fn main() {
     // JSON logger at DEBUG level — independent of global settings
-    let json_lg = log.new_logger(log.DEBUG, log.JSON);
-    var f1: Vec<string> = Vec.new();
-    f1.push(log.field("svc", "auth"));
-    f1.push(log.field("region", "us-east"));
-    log.logger_info(json_lg, "auth ready", f1);
-    var f2: Vec<string> = Vec.new();
-    f2.push(log.field_int("uid", 99));
-    log.logger_debug(json_lg, "token validated", f2);
+    let json_lg = log.Logger { level: .Debug, format: .Json };
+    json_lg.info("auth ready", [log.field("svc", "auth"), log.field("region", "us-east")]);
+    json_lg.debug("token validated", [log.field("uid", 99)]);
 
     // Strict logger: ERROR threshold, TEXT format
-    let strict = log.new_logger(log.ERROR, log.TEXT);
-    var f3: Vec<string> = Vec.new();
-    f3.push(log.field("path", "/health"));
+    let strict = log.Logger { level: .Error, format: .Text };
     // INFO (2) > ERROR (0) threshold: filtered, no output
-    log.logger_info(strict, "this is filtered", f3);
-    var f4: Vec<string> = Vec.new();
-    f4.push(log.field_int("code", 503));
-    log.logger_error(strict, "service down", f4);
+    strict.info("this is filtered", [log.field("path", "/health")]);
+    strict.error("service down", [log.field("code", 503)]);
 
     // TEXT logger at INFO level — global settings unchanged
-    let text_lg = log.new_logger(log.INFO, log.TEXT);
-    var f5: Vec<string> = Vec.new();
-    f5.push(log.field_bool("healthy", true));
-    log.logger_info(text_lg, "health ok", f5);
+    let text_lg = log.Logger { level: .Info, format: .Text };
+    text_lg.info("health ok", [log.field("healthy", true)]);
 }

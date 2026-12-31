@@ -575,12 +575,8 @@ mod tests {
     fn stdlib_byte_producers_transfer_the_returned_buffer() {
         for symbol in [
             "hew_random_bytes_hew",
-            "hew_deflate_compress_hew",
-            "hew_deflate_decompress_hew",
-            "hew_gzip_compress_hew",
-            "hew_gzip_decompress_hew",
-            "hew_zlib_compress_hew",
-            "hew_zlib_decompress_hew",
+            "hew_compress_encode",
+            "hew_compress_decode",
             "hew_msgpack_from_json_hew",
             "hew_sign_key_sign",
             "hew_sign_key_public",

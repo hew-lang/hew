@@ -1517,17 +1517,6 @@ mod native {
         visit_live(|_, actor| unsafe { is_actor_drain_blocking(actor) }.then_some(())).is_some()
     }
 
-    /// Safe to call only once worker threads are joined: the returned pointers
-    /// are unpinned, so a concurrent free would dangle them.
-    pub(crate) fn snapshot_live_actor_ptrs() -> Vec<*mut HewActor> {
-        let mut ptrs = Vec::new();
-        let _ = visit_live::<()>(|_, actor| {
-            ptrs.push(actor);
-            None
-        });
-        ptrs
-    }
-
     /// Take every tracked actor out of the live registry, retiring each live
     /// route.
     pub(crate) fn drain_all_for_cleanup() -> HashMap<u64, ActorPtr> {
@@ -1548,9 +1537,7 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{
-    drain_all_for_cleanup, has_drain_blocking_suspended_actor, snapshot_live_actor_ptrs,
-};
+pub(crate) use native::{drain_all_for_cleanup, has_drain_blocking_suspended_actor};
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_guest {
@@ -2058,7 +2045,7 @@ mod tests {
 
         let expected_remaining = (THREADS * ACTORS_PER_THREAD) / 2;
         assert_eq!(actor_count(), expected_remaining);
-        assert_eq!(snapshot_live_actor_ptrs().len(), expected_remaining);
+        assert_eq!(snapshot_live_incarnations().len(), expected_remaining);
         let drained = drain_all_for_cleanup();
         assert_eq!(drained.len(), expected_remaining);
         assert_eq!(actor_count(), 0);

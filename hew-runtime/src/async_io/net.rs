@@ -367,12 +367,11 @@ fn io_timed_out() -> IoFailure {
 
 /// Whether the wait that a timer would end is over: the socket can make
 /// progress.
-/// Writes keep to the caller's deadline however ready their socket is.
-pub(super) fn wait_is_over(operation: &HewAsyncIo, net: &NetOp, action: &Action) -> bool {
+/// Writes keep to the caller's deadline, reached when `at_cap`, however ready
+/// their socket is.
+pub(super) fn wait_is_over(at_cap: bool, net: &NetOp, action: &Action) -> bool {
     match action {
-        Action::Write { .. } => {
-            !operation.cap.expired() && net.slot.stream().is_some_and(crate::reactor::writable)
-        }
+        Action::Write { .. } => !at_cap && net.slot.stream().is_some_and(crate::reactor::writable),
         action => action.probes_readiness(net.direction) && net.slot.watch_ready(),
     }
 }

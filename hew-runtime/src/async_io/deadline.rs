@@ -87,7 +87,12 @@ impl HewAsyncIo {
         // the reactor reports: another handle may use the socket up first. The
         // owner times out then if it would still wait.
         if let (Some(_), Some(net), Some(action)) = (generation, &self.native.net, &action_guard) {
-            if super::net::wait_is_over(self, net, action) {
+            let at_cap = self.cap.expired()
+                || deadline
+                    .as_ref()
+                    .zip(u64::try_from(self.cap.raw()).ok())
+                    .is_some_and(|(fired, cap)| fired.absolute_ns >= cap);
+            if super::net::wait_is_over(at_cap, net, action) {
                 let fired = deadline.take();
                 drop(deadline);
                 drop(action_guard);

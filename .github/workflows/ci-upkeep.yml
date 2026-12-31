@@ -9,6 +9,7 @@ on:
       - Dependency advisories
       - Formal verification
       - FreeBSD CI
+      - Fuzz programs
       - Nightly compiler and runtime checks
       - Nightly macOS and Windows
       - Nightly Sanitizers

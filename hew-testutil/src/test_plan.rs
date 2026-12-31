@@ -355,6 +355,7 @@ const RULES: &[Rule] = &[
     rule("scripts/tests/", &[], Tests::None),
     rule("scripts/coverage-runtime-e2e.sh", &[], Tests::None),
     rule("scripts/dev-setup.sh", &[], Tests::None),
+    rule("scripts/fuzz/build-programs.sh", &[], Tests::None),
     rule("scripts/release-", &[], Tests::None),
     rule("scripts/miri-tests.sh", &[], Tests::None),
     rule("scripts/pre-commit-fmt.sh", &[], Tests::None),
@@ -416,6 +417,7 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/formal-", &[], Tests::None),
     rule(".github/workflows/runtime-proofs.yml", &[], Tests::None),
     rule(".github/workflows/freebsd", &[], Tests::None),
+    rule(".github/workflows/fuzz-programs.yml", &[], Tests::None),
     rule(".github/workflows/native-suites.yml", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
     rule(

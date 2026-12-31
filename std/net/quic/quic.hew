@@ -168,34 +168,15 @@ pub type QUICStreamObservation {
 }
 
 // ── QUICEndpoint methods ──────────────────────────────────────────────
-/// Methods available on a `QUICEndpoint`.
-pub trait QUICEndpointMethods {
+impl QUICEndpoint {
     /// Dial a remote QUIC server.
     ///
     /// `addr` is a `"host:port"` address; `server_name` is the TLS SNI name
     /// used to verify the server's certificate.
     ///
     /// Return an established connection or the protocol failure.
-    fn connect(self, addr: string, server_name: string) -> QUICConnection fails net.NetError;
-
-    /// Block until a remote peer opens an incoming connection (server side).
-    ///
-    /// Return an established connection or the protocol failure.
-    fn accept(self) -> QUICConnection fails net.NetError;
-
-    /// Block until the next queued QUIC event on this endpoint.
-    ///
-    /// Events are recorded by successful `connect()` and `accept()` calls and
-    /// by connection failures observed by the runtime.
-    fn on_event(self) -> QUICEvent;
-
-    /// Return a non-destructive snapshot of endpoint state.
-    fn observe(self) -> QUICEndpointObservation;
-}
-
-impl QUICEndpointMethods for QUICEndpoint {
     #[io_timeout]
-    fn connect(self, addr: string, server_name: string) -> QUICConnection fails net.NetError {
+    pub fn connect(self, addr: string, server_name: string) -> QUICConnection fails net.NetError {
         let value = unsafe {
             hew_quic_endpoint_connect(self, addr, server_name)
         };
@@ -211,8 +192,12 @@ impl QUICEndpointMethods for QUICEndpoint {
             });
         }
     }
+
+    /// Block until a remote peer opens an incoming connection (server side).
+    ///
+    /// Return an established connection or the protocol failure.
     #[io_timeout]
-    fn accept(self) -> QUICConnection fails net.NetError {
+    pub fn accept(self) -> QUICConnection fails net.NetError {
         let value = unsafe {
             hew_quic_endpoint_accept(self)
         };
@@ -228,12 +213,19 @@ impl QUICEndpointMethods for QUICEndpoint {
             });
         }
     }
-    fn on_event(self) -> QUICEvent {
+
+    /// Block until the next queued QUIC event on this endpoint.
+    ///
+    /// Events are recorded by successful `connect()` and `accept()` calls and
+    /// by connection failures observed by the runtime.
+    pub fn on_event(self) -> QUICEvent {
         unsafe {
             QUICEvent { handle: hew_quic_endpoint_on_event(self) }
         }
     }
-    fn observe(self) -> QUICEndpointObservation {
+
+    /// Return a non-destructive snapshot of endpoint state.
+    pub fn observe(self) -> QUICEndpointObservation {
         QUICEndpointObservation { local_addr: unsafe {
             hew_quic_endpoint_local_addr(self)
         }, accepted_connections: unsafe {
@@ -254,31 +246,12 @@ impl QUICEndpoint {
 }
 
 // ── QUICConnection methods ────────────────────────────────────────────
-/// Methods available on a `QUICConnection`.
-pub trait QUICConnectionMethods {
+impl QUICConnection {
     /// Open a new bidirectional stream on this connection.
     ///
     /// Return an open stream or the protocol failure.
-    fn open_stream(self) -> QUICStream fails net.NetError;
-
-    /// Block until the remote peer opens an incoming stream.
-    ///
-    /// Return an open stream or the protocol failure.
-    fn accept_stream(self) -> QUICStream fails net.NetError;
-
-    /// Block until the next queued QUIC event on this connection.
-    ///
-    /// Events are recorded when streams open, when the peer disconnects, and
-    /// when stream operations fail.
-    fn on_event(self) -> QUICEvent;
-
-    /// Return a non-destructive snapshot of connection state and telemetry.
-    fn observe(self) -> QUICConnectionObservation;
-}
-
-impl QUICConnectionMethods for QUICConnection {
     #[io_timeout]
-    fn open_stream(self) -> QUICStream fails net.NetError {
+    pub fn open_stream(self) -> QUICStream fails net.NetError {
         let value = unsafe {
             hew_quic_conn_open_stream(self)
         };
@@ -294,8 +267,12 @@ impl QUICConnectionMethods for QUICConnection {
             });
         }
     }
+
+    /// Block until the remote peer opens an incoming stream.
+    ///
+    /// Return an open stream or the protocol failure.
     #[io_timeout]
-    fn accept_stream(self) -> QUICStream fails net.NetError {
+    pub fn accept_stream(self) -> QUICStream fails net.NetError {
         let value = unsafe {
             hew_quic_conn_accept_stream(self)
         };
@@ -311,12 +288,19 @@ impl QUICConnectionMethods for QUICConnection {
             });
         }
     }
-    fn on_event(self) -> QUICEvent {
+
+    /// Block until the next queued QUIC event on this connection.
+    ///
+    /// Events are recorded when streams open, when the peer disconnects, and
+    /// when stream operations fail.
+    pub fn on_event(self) -> QUICEvent {
         unsafe {
             QUICEvent { handle: hew_quic_conn_on_event(self) }
         }
     }
-    fn observe(self) -> QUICConnectionObservation {
+
+    /// Return a non-destructive snapshot of connection state and telemetry.
+    pub fn observe(self) -> QUICConnectionObservation {
         QUICConnectionObservation { local_addr: unsafe {
             hew_quic_conn_local_addr(self)
         }, peer_addr: unsafe {
@@ -349,45 +333,15 @@ impl QUICConnection {
 }
 
 // ── QUICStream methods ────────────────────────────────────────────────
-/// Methods available on a `QUICStream`.
-pub trait QUICStreamMethods {
+impl QUICStream {
     /// Send raw bytes on this stream.
     ///
     /// Returns `Ok(())` on success or `Err(net.NetError)` on failure. A send
     /// that a deadline or cancellation stops partway may have delivered part
     /// of `data`, so it resets the stream's send side: later sends fail and
     /// the peer sees the reset rather than a truncated item.
-    fn send(self, data: bytes) -> Result<(), net.NetError>;
-
-    /// Wait until data arrives and return the received bytes.
-    ///
-    /// Returns an empty buffer on stream EOF and an error on transport failure.
-    /// A buffer can end inside a UTF-8 character, so keep the bytes until the
-    /// text is complete before decoding them.
-    fn recv(self) -> bytes fails net.NetError;
-
-    /// Signal that no more data will be sent on this stream.
-    ///
-    /// The receive side of the remote peer will see EOF after all buffered
-    /// data has been delivered. This does not release the local stream handle;
-    /// call `close()` when you are finished with the stream. Returns `Ok(())`
-    /// on success or `Err(net.NetError)` on failure.
-    fn finish(self) -> Result<(), net.NetError>;
-
-    /// Abruptly stop this stream with an application-defined error code.
-    ///
-    /// Unlike `finish`, pending data is discarded. Call `close()` afterwards to
-    /// release the local stream handle. Returns `Ok(())` on success or
-    /// `Err(net.NetError)` on failure.
-    fn stop(self, error_code: i64) -> Result<(), net.NetError>;
-
-    /// Return a non-destructive snapshot of stream state.
-    fn observe(self) -> QUICStreamObservation;
-}
-
-impl QUICStreamMethods for QUICStream {
     #[io_timeout]
-    fn send(self, data: bytes) -> Result<(), net.NetError> {
+    pub fn send(self, data: bytes) -> Result<(), net.NetError> {
         // Capture the stream failure before another operation changes its observation.
         unsafe {
             let status = hew_quic_stream_send_timeout_hew(self, data, 0) as i64;
@@ -402,8 +356,14 @@ impl QUICStreamMethods for QUICStream {
             }
         }
     }
+
+    /// Wait until data arrives and return the received bytes.
+    ///
+    /// Returns an empty buffer on stream EOF and an error on transport failure.
+    /// A buffer can end inside a UTF-8 character, so keep the bytes until the
+    /// text is complete before decoding them.
     #[io_timeout]
-    fn recv(self) -> bytes fails net.NetError {
+    pub fn recv(self) -> bytes fails net.NetError {
         let payload: bytes = unsafe {
             hew_quic_stream_recv_timeout_hew(self, 0)
         };
@@ -422,7 +382,14 @@ impl QUICStreamMethods for QUICStream {
             payload
         }
     }
-    fn finish(self) -> Result<(), net.NetError> {
+
+    /// Signal that no more data will be sent on this stream.
+    ///
+    /// The receive side of the remote peer will see EOF after all buffered
+    /// data has been delivered. This does not release the local stream handle;
+    /// call `close()` when you are finished with the stream. Returns `Ok(())`
+    /// on success or `Err(net.NetError)` on failure.
+    pub fn finish(self) -> Result<(), net.NetError> {
         // Capture the stream failure before another operation changes its observation.
         unsafe {
             let status = hew_quic_stream_finish(self) as i64;
@@ -435,7 +402,13 @@ impl QUICStreamMethods for QUICStream {
             }
         }
     }
-    fn stop(self, error_code: i64) -> Result<(), net.NetError> { // INTERNAL-ABI: QUIC protocol mandates 62-bit error codes; i64 is 64-bit i64 so no narrowing needed
+
+    /// Abruptly stop this stream with an application-defined error code.
+    ///
+    /// Unlike `finish`, pending data is discarded. Call `close()` afterwards to
+    /// release the local stream handle. Returns `Ok(())` on success or
+    /// `Err(net.NetError)` on failure.
+    pub fn stop(self, error_code: i64) -> Result<(), net.NetError> { // INTERNAL-ABI: QUIC protocol mandates 62-bit error codes; i64 is 64-bit i64 so no narrowing needed
         // Capture the stream failure before another operation changes its observation.
         unsafe {
             let status = hew_quic_stream_stop(self, error_code) as i64;
@@ -448,7 +421,9 @@ impl QUICStreamMethods for QUICStream {
             }
         }
     }
-    fn observe(self) -> QUICStreamObservation {
+
+    /// Return a non-destructive snapshot of stream state.
+    pub fn observe(self) -> QUICStreamObservation {
         QUICStreamObservation { bytes_sent: unsafe {
             hew_quic_stream_bytes_sent(self)
         }, bytes_received: unsafe {
@@ -473,17 +448,13 @@ impl QUICStream {
 }
 
 // ── QUICEvent methods ─────────────────────────────────────────────────
-/// Methods available on a `QUICEvent`.
-pub trait QUICEventMethods {
+impl QUICEvent {
     /// Return the event kind as an integer.
     ///
     /// Event kinds:
     ///   0 — connected, 1 — disconnected, 2 — stream opened,
     ///   3 — stream closed, −1 — error.
-    fn kind(self) -> i32;
-} // INTERNAL-ABI: opaque event-kind enum (0=connected, 1=disconnected, 2=stream-opened, 3=stream-closed, -1=error)
-impl QUICEventMethods for QUICEvent {
-    fn kind(self) -> i32 { // INTERNAL-ABI: opaque event-kind enum
+    pub fn kind(self) -> i32 {
         unsafe {
             hew_quic_event_kind(self.handle)
         }

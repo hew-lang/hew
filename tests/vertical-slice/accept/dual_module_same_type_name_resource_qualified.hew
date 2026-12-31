@@ -1,6 +1,6 @@
 // Accept (#2400 resource-wrapper collision, now qualified): two imported
 // modules each define a DISTINCT type named `Server` with an
-// `impl ServerMethods for Server` block. Both are close resources, so both
+// `impl Server` block. Both are close resources, so both
 // used to lower `Server::close` under one unqualified raw-MIR name and collide
 // on a single compilation unit — the historical #2400 duplicate-symbol
 // fail-closed case.

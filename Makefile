@@ -2153,30 +2153,12 @@ downstream-check: ## Develop: check synchronization with available local sibling
 	@echo "==> downstream-check: comparing docs/syntax-data.json against sibling repos"
 	scripts/sync-downstream.sh --check
 
+# An error is classified by its errno, never by the system's message for it.
 stdlib-errno-gate:
-	@bash -euo pipefail -c '\
-		echo "==> stdlib-errno-gate: checking for banned string-match error patterns in std/"; \
-		if rg -n --glob "*.hew" "os error" std/; then \
-			echo "error: \047os error\047 string patterns found in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		if rg -n --glob "*.hew" "contains\\(\\\"Connection refused" std/; then \
-			echo "error: OS message string \047Connection refused\047 used in .contains() in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		if rg -n --glob "*.hew" "contains\\(\\\"Permission denied" std/; then \
-			echo "error: OS message string \047Permission denied\047 used in .contains() in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		if rg -n --glob "*.hew" "contains\\(\\\"timed out" std/; then \
-			echo "error: OS message string \047timed out\047 used in .contains() in std/ — use errno-based error classification instead." >&2; \
-			exit 1; \
-		fi; \
-		echo "stdlib-errno-gate passed: no banned string-match error patterns in std/."'
-
-# rg only; no artifacts.
-
-# rg over std/ only; no artifacts.
+	@if grep -rnE --include='*.hew' 'os error|contains\("(Connection refused|Permission denied|timed out)' std; then \
+		echo "error: std classifies an error by the system's message text; use its errno" >&2; \
+		exit 1; \
+	fi
 
 # ── Coverage ───────────────────────────────────────────────────────────────
 #

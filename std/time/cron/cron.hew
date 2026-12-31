@@ -530,18 +530,14 @@ fn find_next(expr: Expr, after_value: timestamp) -> timestamp fails CronError {
     }
 }
 
-pub trait ExprMethods {
-    fn next(self, after: timestamp) -> Result<timestamp, CronError>;
-    fn to_string(self) -> string;
-}
-
-impl ExprMethods for Expr {
+impl Expr {
     /// Find the next whole-second occurrence strictly after the given timestamp.
     /// Distinguish exhausted finite schedules from a calendar range failure.
-    fn next(self, after: timestamp) -> Result<timestamp, CronError> {
+    pub fn next(self, after: timestamp) -> Result<timestamp, CronError> {
         find_next(self, after)
     }
-    fn to_string(self) -> string {
+
+    pub fn to_string(self) -> string {
         self.source
     }
 }

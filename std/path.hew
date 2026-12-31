@@ -61,31 +61,19 @@ impl Display for PathError {
 
 impl Error for PathError {}
 
-/// Methods available on a `GlobResult`.
-pub trait GlobResultMethods {
+impl GlobResult {
     /// Return the number of matched paths.
-    fn len(self) -> i64;
-
-    /// Return the matched path at the given index.
-    fn get(self, index: i64) -> string;
-
-    /// Return the matched path at the given index, or `None` when the index
-    /// is outside `0 .. len()`.
-    fn try_get(self, index: i64) -> Option<string>;
-}
-
-impl GlobResultMethods for GlobResult {
-    /// Return the number of matched paths.
-    fn len(self) -> i64 {
+    pub fn len(self) -> i64 {
         unsafe {
             hew_glob_count(self.handle) as i64
         }
     }
+
     /// Return the matched path at the given index.
     ///
     /// Panics when `index` is outside `0 .. len()`. Use `try_get` to handle an
     /// out-of-range index without terminating.
-    fn get(self, index: i64) -> string {
+    pub fn get(self, index: i64) -> string {
         match self.try_get(index) {
             .Some(matched) => matched,
             .None => {
@@ -94,8 +82,10 @@ impl GlobResultMethods for GlobResult {
             }
         }
     }
-    /// Return the matched path at the given index, or `None` when out of range.
-    fn try_get(self, index: i64) -> Option<string> {
+
+    /// Return the matched path at the given index, or `None` when the index
+    /// is outside `0 .. len()`.
+    pub fn try_get(self, index: i64) -> Option<string> {
         // The range check runs in `i64` so an index above `i32` range is
         // rejected as out of range rather than wrapping into a valid slot.
         if index < 0 || index >= self.len() {

@@ -55,57 +55,43 @@ impl Lease {
     }
 }
 
-/// Methods available on a `Semaphore`.
-pub trait SemaphoreMethods {
+impl Semaphore {
     /// Block until a permit is available, then acquire it.
-    fn acquire(self);
-
-    /// Try to acquire a permit without blocking.
-    ///
-    /// Returns `true` if a permit was acquired, `false` otherwise.
-    fn try_acquire(self) -> bool;
-
-    /// Try to acquire a permit, waiting up to `timeout`.
-    ///
-    /// Returns `true` if a permit was acquired before the timeout.
-    fn acquire_timeout(self, timeout: duration) -> bool;
-
-    /// Release a previously acquired permit.
-    fn release(self);
-
-    /// Return the current number of available permits.
-    fn count(self) -> i64;
-}
-
-impl SemaphoreMethods for Semaphore {
-    /// Block until a permit is available, then acquire it.
-    fn acquire(self) {
+    pub fn acquire(self) {
         unsafe {
             hew_semaphore_acquire(self.handle)
         };
     }
+
     /// Try to acquire a permit without blocking.
-    fn try_acquire(self) -> bool {
+    ///
+    /// Returns `true` if a permit was acquired, `false` otherwise.
+    pub fn try_acquire(self) -> bool {
         unsafe {
             hew_semaphore_try_acquire(self.handle) != 0
         }
     }
+
     /// Try to acquire a permit, waiting up to `timeout`.
-    fn acquire_timeout(self, timeout: duration) -> bool {
+    ///
+    /// Returns `true` if a permit was acquired before the timeout.
+    pub fn acquire_timeout(self, timeout: duration) -> bool {
         let timeout_ms = timeout.millis_ceil();
         let wait_ms = if timeout_ms < 0 { 0 } else { timeout_ms };
         unsafe {
             hew_semaphore_acquire_timeout(self.handle, wait_ms as i64) != 0
         } // INTERNAL-ABI: C ABI takes i64 timeout
     }
+
     /// Release a previously acquired permit.
-    fn release(self) {
+    pub fn release(self) {
         unsafe {
             hew_semaphore_release(self.handle)
         };
     }
+
     /// Return the current number of available permits.
-    fn count(self) -> i64 {
+    pub fn count(self) -> i64 {
         unsafe {
             hew_semaphore_count(self.handle) as i64
         }

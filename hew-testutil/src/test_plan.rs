@@ -422,6 +422,7 @@ const RULES: &[Rule] = &[
         &[],
         Tests::None,
     ),
+    rule(".github/workflows/registry-key.yml", &[], Tests::None),
     rule(".github/workflows/release", &[], Tests::None),
 ];
 

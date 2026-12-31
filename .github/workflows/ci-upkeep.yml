@@ -12,6 +12,7 @@ on:
       - Nightly compiler and runtime checks
       - Nightly macOS and Windows
       - Nightly Sanitizers
+      - Registry key
       - Weekly coverage
     types: [completed]
     branches: [main]

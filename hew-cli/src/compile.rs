@@ -3,7 +3,6 @@
 
 #[cfg(test)]
 use std::fs;
-#[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -322,7 +321,44 @@ pub(crate) fn render_frontend_diagnostics(
             }
         }
     }
+    note_packages_for_an_earlier_hew(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| is_error(diagnostic))
+            .filter_map(|diagnostic| diagnostic.filename.as_deref()),
+    );
     worst
+}
+
+/// Say once for each installed package whose code does not compile that it was
+/// made for an earlier Hew, when its manifest says so. A lock file or an exact
+/// requirement can still choose such a version.
+fn note_packages_for_an_earlier_hew<'a>(files: impl Iterator<Item = &'a str>) {
+    let roots: std::collections::BTreeSet<_> = files
+        .map(Path::new)
+        .filter(|file| {
+            let parts: Vec<_> = file.iter().collect();
+            parts
+                .windows(2)
+                .any(|pair| pair[0] == ".hew" && pair[1] == "packages")
+        })
+        .filter_map(hew_pkg::project::find_package_root)
+        .collect();
+    for root in roots {
+        let manifest = root.join(hew_pkg::project::MANIFEST_FILE);
+        let Ok(manifest) = hew_pkg::manifest::parse_manifest(&manifest) else {
+            continue;
+        };
+        let package = manifest.package;
+        if let Some(series) = package.hew.as_deref().and_then(hew_compile::earlier_series) {
+            crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                "note: {} {} was made for Hew {series}; this is Hew {}",
+                package.name,
+                package.version,
+                hew_compile::COMPILER_VERSION
+            ));
+        }
+    }
 }
 
 /// Append every frontend diagnostic to the JSON sink, reusing the per-kind

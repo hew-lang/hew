@@ -71,16 +71,19 @@ impl Registry {
     }
 
     fn publish(&self, name: &str, version: &str, dependencies: &str) {
+        let tables = format!("\n[dependencies]\n{dependencies}");
+        self.publish_source(name, version, &tables, "pub fn f() {}\n");
+    }
+
+    /// Publish a package whose manifest goes on with `manifest`.
+    fn publish_source(&self, name: &str, version: &str, manifest: &str, code: &str) {
         let source = support::tempdir();
         std::fs::write(
             source.path().join("hew.toml"),
-            format!(
-                "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n\
-                 [dependencies]\n{dependencies}"
-            ),
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n{manifest}"),
         )
         .unwrap();
-        std::fs::write(source.path().join(format!("{name}.hew")), "pub fn f() {}\n").unwrap();
+        std::fs::write(source.path().join(format!("{name}.hew")), code).unwrap();
         self.packages.lock().unwrap().push(Published {
             name: name.to_owned(),
             version: version.to_owned(),
@@ -381,4 +384,31 @@ fn a_locked_unsigned_package_installs_once_it_is_accepted() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("--allow-unsigned"), "{stderr}");
     project.hew(&["pkg", "publish", "--dry-run", "--allow-unsigned"]);
+}
+
+#[test]
+fn an_error_inside_a_package_names_the_hew_it_was_made_for() {
+    let project = Project::new("old = \"^1.0.0\"\n");
+    project.registry.publish_source(
+        "old",
+        "1.0.0",
+        "hew = \">=0.10.0\"\n",
+        "pub fn f() -> i64 { true }\n",
+    );
+    std::fs::write(
+        project.root.path().join("app/main.hew"),
+        "import old;\n\nfn main() { println(old.f()); }\n",
+    )
+    .unwrap();
+    project.hew(&["pkg", "install"]);
+    let failed = project.run(&["check"]);
+    assert!(!failed.status.success());
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(
+        stderr
+            .matches("note: old 1.0.0 was made for Hew 0.10; this is Hew ")
+            .count(),
+        1,
+        "{stderr}"
+    );
 }

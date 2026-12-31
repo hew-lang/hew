@@ -4,9 +4,10 @@ A package's `hew` version range excludes this compiler, or is not a valid
 range.
 
 Each package states the Hew versions it supports in `[package] hew`. When
-resolving dependencies, versions whose range excludes this compiler are
-skipped; this error means no usable version is left, or the range itself does
-not parse.
+resolving dependencies, Hew skips a version that needs a newer compiler and
+tries the one before it. It stops at a version made for an earlier Hew, because
+an even older one would fail inside its own code. This error means no usable
+version is left, or the range itself does not parse.
 
 ## How to fix
 

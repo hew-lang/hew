@@ -45,9 +45,14 @@ a registry under such a name still install.
 
 `hew` is checked against the running compiler. `hew check` and `hew pkg publish`
 refuse a range that does not parse or that excludes the compiler, with
-`E_PKG_COMPILER_RANGE`. `hew pkg install` skips registry versions whose range
-excludes the compiler and picks the highest version that admits it; when every
-matching version is excluded, the error names each version and its range.
+`E_PKG_COMPILER_RANGE`. `hew pkg install` skips registry versions that need a
+newer compiler and picks the highest version that admits this one. It stops at a
+version whose range ends before this compiler: the package was made for an
+earlier Hew, and an even older version would fail inside its own code. When no
+version is left, the error names each version it looked at and its range.
+
+Before Hew 1.0, a minor release can break a package, so give the range an upper
+limit, such as `hew = ">=0.16.0, <0.17.0"`.
 
 ## Modules in a package
 

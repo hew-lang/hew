@@ -44,6 +44,8 @@ enum Tamper {
     RegistrySig,
     NoProof,
     Archive,
+    /// Answer everything with 502, as a proxy does for a registry that is down.
+    Down,
 }
 
 #[derive(Default)]
@@ -134,17 +136,20 @@ impl MockRegistry {
                         });
                     let mut body = Vec::new();
                     let _ = request.as_reader().read_to_end(&mut body);
-                    let (status, reply) = if path == "/oidc" {
-                        issue_oidc_token(&state, &url)
-                    } else {
-                        route(
-                            &state,
-                            &registry_key,
-                            &origin,
-                            (&method, &path, bearer.as_deref()),
-                            &body,
-                        )
-                    };
+                    let (status, reply) =
+                        if matches!(state.lock().unwrap().tamper, Some(Tamper::Down)) {
+                            (502, b"<html>Bad gateway</html>".to_vec())
+                        } else if path == "/oidc" {
+                            issue_oidc_token(&state, &url)
+                        } else {
+                            route(
+                                &state,
+                                &registry_key,
+                                &origin,
+                                (&method, &path, bearer.as_deref()),
+                                &body,
+                            )
+                        };
                     let response = Response::from_data(reply)
                         .with_status_code(status)
                         .with_header(
@@ -1324,6 +1329,44 @@ fn a_package_cached_without_a_proof_is_fetched_again_once_keys_are_known() {
     trust(&[KeyPair::generate().unwrap().fingerprint()]);
     let (installed, stderr) = run(&["install", "--offline"]);
     assert!(!installed, "{stderr}");
+}
+
+#[test]
+fn an_unreachable_registry_points_to_the_package_cache() {
+    let hew_home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    write_named_package(
+        project.path(),
+        "consumer",
+        "0.1.0",
+        &format!("\n[dependencies]\n\"{NAME}\" = \"{VERSION}\"\n"),
+        "fn main() {}\n",
+    );
+    let mock = MockRegistry::start();
+    let (_dir, package) = packed(1);
+    mock.seed(&package.archive.data, &KeyPair::generate().unwrap());
+    let run = |arguments: &[&str]| {
+        let output = hew_command(&mock, project.path(), hew_home.path(), arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), stderr)
+    };
+
+    mock.set_tamper(Tamper::Down);
+    let (installed, stderr) = run(&["install"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("cannot reach the registry at "), "{stderr}");
+    assert!(stderr.contains("is not in the package cache"), "{stderr}");
+
+    mock.set_tamper(Tamper::None);
+    let (installed, stderr) = run(&["install"]);
+    assert!(installed, "{stderr}");
+
+    mock.set_tamper(Tamper::Down);
+    let (installed, stderr) = run(&["install"]);
+    assert!(!installed, "{stderr}");
+    assert!(stderr.contains("add `--offline`"), "{stderr}");
+    let (installed, stderr) = run(&["install", "--offline"]);
+    assert!(installed, "{stderr}");
 }
 
 #[test]

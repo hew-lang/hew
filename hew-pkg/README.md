@@ -222,8 +222,8 @@ Online installs through a custom `HEW_REGISTRY` currently fail because the
 resolver retains the official default source identity; configure and select a
 named registry for custom installs.
 
-The built-in CDN and mirror belong only to the official primary API. A custom
-default API uses an explicitly configured mirror, with an independent encoding:
+Hew has no mirror of its own. To use one, for the official registry or for a
+custom default API, configure it with its own name encoding:
 
 ```toml
 [registry]
@@ -245,7 +245,8 @@ The mirror serves metadata below its API base and archives at its origin under
 `/packages/{wire-name}/{version}.tar.zst`. Network errors and server errors may
 use the mirror; HTTP 404 and other client errors remain authoritative. Supplied
 publisher and registry signatures must verify even when archive bytes are
-already cached. Git-index file paths remain unchanged.
+already cached. When neither answers, `--offline` installs from the package cache.
+Git-index file paths remain unchanged.
 
 ## Version Requirements
 

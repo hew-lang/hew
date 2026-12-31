@@ -31,7 +31,7 @@ pub enum ApiError {
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Http(msg) => write!(f, "HTTP error: {msg}"),
+            Self::Http(msg) => write!(f, "cannot reach the registry: {msg}"),
             Self::Server { status, message } => write!(f, "registry error ({status}): {message}"),
             Self::Parse(msg) => write!(f, "parse error: {msg}"),
             Self::NotAuthenticated => write!(f, "not authenticated; run `hew pkg login`"),
@@ -43,7 +43,18 @@ impl std::error::Error for ApiError {}
 
 impl From<reqwest::Error> for ApiError {
     fn from(error: reqwest::Error) -> Self {
-        Self::Http(error.to_string())
+        use std::error::Error as _;
+
+        // The outer error names only the URL; the innermost says what happened.
+        let mut message = error.to_string();
+        let mut cause = error.source();
+        while let Some(source) = cause {
+            cause = source.source();
+            if cause.is_none() {
+                let _ = write!(message, ": {source}");
+            }
+        }
+        Self::Http(message)
     }
 }
 
@@ -301,7 +312,7 @@ impl RegistryClient {
     }
     /// Create a client for the official Hew registry using compiled-in defaults.
     ///
-    /// Loads `~/.hew/config.toml` to check for a `fallback-api` override.
+    /// Loads `~/.hew/config.toml` for a `fallback-api`, which has no default.
     #[must_use]
     pub fn new() -> Self {
         let cfg = config::load_config()
@@ -314,12 +325,7 @@ impl RegistryClient {
     pub fn new_with_config(cfg: &config::PkgConfig) -> Self {
         let endpoints = config::discover_registry();
 
-        // Config fallback-api overrides the compiled-in default.
-        let fallback_api = cfg
-            .registry
-            .as_ref()
-            .and_then(|r| r.fallback_api.clone())
-            .or(endpoints.fallback_api);
+        let fallback_api = cfg.registry.as_ref().and_then(|r| r.fallback_api.clone());
 
         let mut client = Self::with_url(endpoints.api);
         if let Some(mode) = cfg
@@ -1020,7 +1026,7 @@ impl RegistryClient {
     }
 
     /// Check whether an error is retriable (network error or server 5xx).
-    fn is_retriable(err: &ApiError) -> bool {
+    pub(crate) fn is_retriable(err: &ApiError) -> bool {
         match err {
             ApiError::Http(_) => true,
             ApiError::Server { status, .. } => *status >= 500,
@@ -1390,6 +1396,7 @@ mod tests {
             client.cdn_url.as_deref(),
             Some(config::DEFAULT_REGISTRY_CDN)
         );
+        assert!(client.fallback_urls.is_empty());
         assert!(client.token.is_none());
     }
 

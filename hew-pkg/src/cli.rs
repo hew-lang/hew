@@ -2465,6 +2465,41 @@ enum Select<'a> {
     Pinned,
 }
 
+/// The failure to report when a registry does not answer for `name`, with what
+/// the package cache still offers.
+fn unreachable_registry(
+    api_client: &client::RegistryClient,
+    registry: &registry::Registry,
+    name: &str,
+    error: &client::ApiError,
+) -> Failure {
+    let api = api_client.registry_identity();
+    let reason = match error {
+        client::ApiError::Http(reason) => reason.clone(),
+        other => other.to_string(),
+    };
+    let cached: Vec<_> = registry
+        .try_list_packages_for(api)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|package| package.name == name)
+        .map(|package| package.version)
+        .collect();
+    let help = if cached.is_empty() {
+        format!("`{name}` is not in the package cache; try again when the registry answers")
+    } else {
+        format!(
+            "the package cache has `{name}` {}; add `--offline` to use cached packages",
+            cached.join(", ")
+        )
+    };
+    Failure::new(
+        Kind::from(error),
+        format!("cannot reach the registry at {api} to fetch `{name}`: {reason}"),
+    )
+    .help(help)
+}
+
 /// Fetch the packages in `failures` from the registry: query its versions,
 /// select one, download it and unpack it into the package cache.
 #[expect(
@@ -2500,6 +2535,9 @@ fn fetch_packages(
             Ok(entries) => entries,
             Err(api_err) => {
                 hew_compile::errln!("failed");
+                if client::RegistryClient::is_retriable(&api_err) {
+                    return Err(unreachable_registry(&api_client, registry, name, &api_err));
+                }
                 let cache_path = registry.source_root(registry_id).join(name);
                 return Err(Failure::new(Kind::from(&api_err), format!(
                     "registry request failed for package `{name}` version `{requirement_summary}` at `{}`: {api_err}; cached package path `{}` was not used (rerun with `hew pkg install --offline` to use cached packages)",
@@ -2564,6 +2602,9 @@ fn fetch_packages(
             Ok(data) => data,
             Err(e) => {
                 hew_compile::errln!("download failed");
+                if client::RegistryClient::is_retriable(&e) {
+                    return Err(unreachable_registry(&api_client, registry, name, &e));
+                }
                 return Err(Failure::new(
                     Kind::from(&e),
                     format!("could not download package `{name}` version `{version}`: {e}"),

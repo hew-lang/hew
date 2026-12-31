@@ -42,6 +42,16 @@ const MAX_INSTANCE_GROWTH: usize = 4;
 /// bound is kept. Past it, an instance is solved in full.
 const MAX_BOUND_SEARCH: usize = 1024;
 
+/// The instances solved in their own caller's value environment, on top of
+/// [`CONTEXTS_PER_CALL`] for each call in the program.
+///
+/// An argument that is a call result keeps its caller's environment, so two
+/// calls in each function of a chain give the last one an environment for
+/// every path. Past the budget, an instance is solved in the context-free
+/// environment (see [`EffectSolver::widen_values`]).
+const CONTEXT_BUDGET: usize = 4096;
+const CONTEXTS_PER_CALL: usize = 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Demand {
     Cleanup,
@@ -531,6 +541,8 @@ pub(super) struct EffectSolver<'a> {
     instances: Vec<Instance>,
     nodes: Vec<Node>,
     expanded: usize,
+    /// How many more instances may keep their caller's value environment.
+    contexts_left: usize,
     changed: VecDeque<usize>,
     values: RefCell<OriginEnvironments>,
     /// Whether the calls of an instance on a refused chain reach the
@@ -654,6 +666,7 @@ impl<'a> EffectSolver<'a> {
             instances,
             expanded: nodes.len(),
             nodes,
+            contexts_left: CONTEXT_BUDGET + CONTEXTS_PER_CALL * graph.calls.len(),
             changed: VecDeque::new(),
             values: RefCell::new(values),
             reaching: RefCell::default(),
@@ -813,10 +826,10 @@ impl<'a> EffectSolver<'a> {
         reaches
     }
 
-    fn intern_dependency(&mut self, mut instance: Instance, parent: Option<usize>) -> usize {
-        let oversized = self.erase_arguments(&mut instance);
-        if !self.value_parameters.contains(&instance.body)
-            && !instance.arguments.iter().any(|(_, ty)| {
+    /// Whether the effects of `instance` depend on its value environment.
+    fn reads_values(&self, instance: &Instance) -> bool {
+        self.value_parameters.contains(&instance.body)
+            || instance.arguments.iter().any(|(_, ty)| {
                 self.checker
                     .cleanup_type_targets(ty, &Actuals::new(), true)
                     .iter()
@@ -827,7 +840,11 @@ impl<'a> EffectSolver<'a> {
                         )
                     })
             })
-        {
+    }
+
+    fn intern_dependency(&mut self, mut instance: Instance, parent: Option<usize>) -> usize {
+        let oversized = self.erase_arguments(&mut instance);
+        if !self.reads_values(&instance) {
             instance.values = 0;
         }
         // Everything a context-free instance reaches is context-free too, so
@@ -838,6 +855,12 @@ impl<'a> EffectSolver<'a> {
         }
         if let Some(id) = self.identities.get(&instance) {
             return *id;
+        }
+        if !widened && instance.values != 0 && self.contexts_left == 0 {
+            widened = true;
+            if let Some(id) = self.widen_values(&mut instance) {
+                return id;
+            }
         }
         let repeated =
             !self
@@ -904,6 +927,9 @@ impl<'a> EffectSolver<'a> {
             EffectBody::Declaration(body)
                 if self.checker.registry.associated_types.unbounded.contains(body)
         );
+        if !widened && instance.values != 0 {
+            self.contexts_left = self.contexts_left.saturating_sub(1);
+        }
         let id = self.nodes.len();
         self.identities.insert(instance.clone(), id);
         self.instances.push(instance);

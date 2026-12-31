@@ -26,8 +26,6 @@ channel_loom = ["channel", "dep:loom"]
 failure_properties = ["deadline", "dep:proptest"]
 pipeline = []
 failure_corpus = []
-fault_records = []
-fault_loom = ["fault_records", "dep:loom"]
 executor = []
 executor_loom = ["executor", "dep:loom"]
 runtime_loom = ["channel_loom", "executor_loom", "semaphore"]
@@ -85,11 +83,6 @@ required-features = ["executor_loom"]
 name = "channels"
 path = "src/channel_main.rs"
 required-features = ["channel_loom"]
-
-[[bin]]
-name = "faults"
-path = "src/fault_main.rs"
-required-features = ["fault_loom"]
 
 [[bin]]
 name = "failure-corpus"

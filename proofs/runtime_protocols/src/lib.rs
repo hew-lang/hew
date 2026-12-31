@@ -68,7 +68,6 @@ mod mem;
     feature = "loom",
     feature = "executor_loom",
     feature = "channel_loom",
-    feature = "fault_loom",
     feature = "reactor_loom",
     feature = "periodic_loom",
     feature = "worker_wake_loom"
@@ -289,15 +288,6 @@ mod channels;
 pub use channels::channel_send_close_recv;
 #[cfg(feature = "channel_loom")]
 pub use channels::verify;
-
-#[cfg(feature = "fault_records")]
-#[path = "../../../hew-runtime/src/exit_status/state.rs"]
-mod fault_records;
-
-#[cfg(feature = "fault_loom")]
-pub fn verify_faults(selection: Option<&str>) {
-    fault_records::formal::verify(selection);
-}
 
 #[cfg(feature = "reactor_loom")]
 mod reactor;

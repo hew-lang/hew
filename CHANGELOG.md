@@ -61,6 +61,9 @@
 - A program that exits 1 because of a crash nobody recovered always says so, with
   the number of crashes. The last line was missing when `terminate` or the
   program's end cut a restart, and when a stop hook failed.
+- A program recovers from any number of crashes that wait for their restart at
+  the same time. From the 65th on, each such crash counted as unrecovered, so
+  the program exited 1 although every child came back.
 - A supervisor with thousands of children restarts them faster. The time for a
   group restart, or for a crash or stop of many children at once, grew with the
   square of their number, and now it grows with the number.

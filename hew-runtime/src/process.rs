@@ -480,7 +480,7 @@ fn spawn_child(
             crate::file_io::set_file_io_error(context, &std::io::ErrorKind::TimedOut.into());
             return std::ptr::null_mut();
         }
-        command.spawn()
+        crate::shutdown_signal::unconfined(|| command.spawn())
     };
     match spawned {
         Ok(child) => {

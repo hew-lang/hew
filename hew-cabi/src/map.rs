@@ -99,7 +99,6 @@ impl HewLayoutMapProbe {
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HewMapDirectKeyKind {
-    Unit = 0,
     Bool = 1,
     Scalar1 = 2,
     Scalar2 = 3,
@@ -114,7 +113,6 @@ impl HewMapDirectKeyKind {
     #[must_use]
     pub const fn from_i32(raw: i32) -> Option<Self> {
         match raw {
-            0 => Some(Self::Unit),
             1 => Some(Self::Bool),
             2 => Some(Self::Scalar1),
             3 => Some(Self::Scalar2),

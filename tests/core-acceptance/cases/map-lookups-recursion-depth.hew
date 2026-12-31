@@ -1,0 +1,27 @@
+// One record serves every lookup of a body, so a function with many lookups
+// still recurses 10,000 deep.
+fn walk(m: HashMap<i64, i64>, n: i64) -> i64 {
+    if n == 0 {
+        return m.len();
+    }
+    let v0 = m.get(n + 0) ?? 1;
+    let v1 = m.get(n + 1) ?? 1;
+    let v2 = m.get(n + 2) ?? 1;
+    let v3 = m.get(n + 3) ?? 1;
+    let v4 = m.get(n + 4) ?? 1;
+    let v5 = m.get(n + 5) ?? 1;
+    let v6 = m.get(n + 6) ?? 1;
+    let v7 = m.get(n + 7) ?? 1;
+    let v8 = m.get(n + 8) ?? 1;
+    let v9 = m.get(n + 9) ?? 1;
+    let v10 = m.get(n + 10) ?? 1;
+    let v11 = m.get(n + 11) ?? 1;
+    let below = walk(m, n - 1);
+    below + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11
+}
+
+fn main() {
+    var m: HashMap<i64, i64> = HashMap.new();
+    m.insert(1, 2);
+    println(walk(m, 10000));
+}

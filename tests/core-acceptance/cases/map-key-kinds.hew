@@ -1,0 +1,91 @@
+// Every built-in key kind through each map and set operation, and through
+// equality between maps that nest too deep for the caller's stack.
+type Nest<K: Hash + Eq> {
+    id: i64;
+    kids: HashMap<K, Nest<K>>;
+}
+
+fn nest<K: Hash + Eq + Clone>(keys: Vec<K>, flip: bool, depth: i64) -> Nest<K> {
+    var kids: HashMap<K, Nest<K>> = HashMap.new();
+    if depth > 0 {
+        let n = keys.len();
+        for j in 0..n {
+            let i = if flip { n - 1 - j } else { j };
+            let below = if i == 0 { depth - 1 } else { 0 };
+            kids.insert(keys[i], nest(keys, flip, below));
+        }
+    }
+    Nest { id: depth, kids }
+}
+
+fn check<K: Hash + Eq + Clone>(name: string, keys: Vec<K>, missing: K) {
+    var left: HashMap<K, i64> = HashMap.new();
+    var right: HashMap<K, i64> = HashMap.new();
+    var set: HashSet<K> = HashSet.new();
+    let n = keys.len();
+    for i in 0..n {
+        left.insert(keys[i], i);
+        right.insert(keys[n - 1 - i], n - 1 - i);
+        set.insert(keys[i]);
+    }
+    var wrong = 0;
+    for i in 0..n {
+        if (left.get(keys[i]) ?? -1) != i || right[keys[i]] != i || !set.contains(keys[i]) {
+            wrong += 1;
+        }
+    }
+    let same = left == right;
+    for i in 0..n {
+        if i % 2 == 0 && (left.remove(keys[i]) ?? -1) != i {
+            wrong += 1;
+        }
+        if i % 2 == 0 {
+            set.remove(keys[i]);
+        }
+    }
+    let half = left.len() + set.len();
+    let changed = left == right;
+    for i in 0..n {
+        left.insert(keys[i], i);
+    }
+    let deep = nest(keys, false, 300) == nest(keys, true, 300);
+    println(f"{name}: {right.len()} wrong={wrong} same={same} half={half} changed={changed} again={left == right} missing={left.contains_key(missing)}/{set.contains(missing)} deep={deep}");
+}
+
+fn ints<T>(make: fn(i64) -> T) -> Vec<T> {
+    var keys: Vec<T> = Vec.new();
+    for i in 0..30 {
+        keys.push(make(i));
+    }
+    keys
+}
+
+fn letters() -> Vec<char> {
+    var keys: Vec<char> = Vec.new();
+    for c in "aé日本𝄞zqwertyuiopsdfghjklxcvbnmAB" {
+        keys.push(c);
+    }
+    keys
+}
+
+fn main() {
+    let text = b"0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz";
+    check("i8", ints(|i| (0 - i * 4) as i8), 1 as i8);
+    check("u8", ints(|i| (255 - i * 4) as u8), 1 as u8);
+    check("i16", ints(|i| (0 - i * 1000) as i16), 1 as i16);
+    check("u16", ints(|i| (65535 - i * 1000) as u16), 1 as u16);
+    check("i32", ints(|i| (0 - i * 70000000) as i32), 1 as i32);
+    check("u32", ints(|i| (4294967295 - i * 70000000) as u32), 1 as u32);
+    check("i64", ints(|i| 0 - i * 7000000000), 1);
+    check("u64", ints(|i| ((9000000000000000000 + i) as u64) * 2), 1 as u64);
+    check("duration", ints(|i| 1ms * (0 - i)), 1h);
+    check("bool", [true], false);
+    check("char", letters(), 'Z');
+    check("string", ints(|i| f"{i}-a key longer than a word"), "");
+    // Equal bytes at different offsets of one buffer, and different bytes.
+    check("bytes", ints(|i| text[i .. i + 6]), b"");
+    var offsets: HashMap<bytes, i64> = HashMap.new();
+    offsets.insert(text[2..9], 1);
+    offsets.insert(text[38..45], 2);
+    println(f"offsets: {offsets.len()} {offsets[b"2345678"]}");
+}

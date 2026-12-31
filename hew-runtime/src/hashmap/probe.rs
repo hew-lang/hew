@@ -392,7 +392,6 @@ unsafe fn probe_init(
 
 const fn direct_key_size(kind: HewMapDirectKeyKind) -> usize {
     match kind {
-        HewMapDirectKeyKind::Unit => 0,
         HewMapDirectKeyKind::Bool | HewMapDirectKeyKind::Scalar1 => 1,
         HewMapDirectKeyKind::Scalar2 => 2,
         HewMapDirectKeyKind::Scalar4 => 4,
@@ -417,18 +416,6 @@ trait DirectKey {
     /// # Safety
     /// `lhs` and `rhs` must point to readable values matching this key kind.
     unsafe fn eq(lhs: *const c_void, rhs: *const c_void) -> bool;
-}
-
-struct UnitKey;
-impl DirectKey for UnitKey {
-    #[inline]
-    unsafe fn hash(_state: u64, _key: *const c_void) -> u64 {
-        0
-    }
-    #[inline]
-    unsafe fn eq(_lhs: *const c_void, _rhs: *const c_void) -> bool {
-        true
-    }
 }
 
 struct BoolKey;
@@ -696,7 +683,6 @@ pub unsafe extern "C" fn hew_hashmap_probe_ready(
         let probe_ref = &mut *probe;
         // Dispatch on `kind` once outside the probe loop.
         match kind {
-            HewMapDirectKeyKind::Unit => resolve_probe::<UnitKey>(probe_ref),
             HewMapDirectKeyKind::Bool => resolve_probe::<BoolKey>(probe_ref),
             HewMapDirectKeyKind::Scalar1 => resolve_probe::<Scalar1Key>(probe_ref),
             HewMapDirectKeyKind::Scalar2 => resolve_probe::<Scalar2Key>(probe_ref),
@@ -2847,7 +2833,6 @@ mod tests {
                         let key = hew_hashmap_probe_left(probe);
                         let state = hew_hashmap_probe_hash_state(probe);
                         let hash = match kind {
-                            HewMapDirectKeyKind::Unit => UnitKey::hash(state, key),
                             HewMapDirectKeyKind::Bool => BoolKey::hash(state, key),
                             HewMapDirectKeyKind::Scalar1 => Scalar1Key::hash(state, key),
                             HewMapDirectKeyKind::Scalar2 => Scalar2Key::hash(state, key),
@@ -2862,7 +2847,6 @@ mod tests {
                         let lhs = hew_hashmap_probe_left(probe);
                         let rhs = hew_hashmap_probe_right(probe);
                         let equal = match kind {
-                            HewMapDirectKeyKind::Unit => UnitKey::eq(lhs, rhs),
                             HewMapDirectKeyKind::Bool => BoolKey::eq(lhs, rhs),
                             HewMapDirectKeyKind::Scalar1 => Scalar1Key::eq(lhs, rhs),
                             HewMapDirectKeyKind::Scalar2 => Scalar2Key::eq(lhs, rhs),

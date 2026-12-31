@@ -1,0 +1,12 @@
+[[case]]
+id = "map-lookups-recursion-depth"
+intent = "A function with twelve map lookups at each level still recurses 10,000 deep."
+source = "cases/map-lookups-recursion-depth.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+workers = [2]
+
+[case.expected]
+stdout = "120002\n"
+exit = 0

@@ -29,6 +29,9 @@ pub(super) struct CollectionCallbacks<'a, 'ctx> {
     pub status: PointerValue<'ctx>,
     pub failure: BasicBlock<'ctx>,
     pub allocations: Option<BasicBlock<'ctx>>,
+    /// The probe record every operation of an ordinary body shares; one probe
+    /// ends before the next begins.
+    pub shared_probe: Option<&'a std::cell::Cell<Option<PointerValue<'ctx>>>>,
 }
 
 impl<'ctx> CollectionCallbacks<'_, 'ctx> {
@@ -106,7 +109,6 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
                 Some(HewMapDirectKeyKind::Bytes)
             }
             (PhysicalValueMethod::Scalar, PhysicalValueMethod::Scalar) => match key {
-                ResolvedTy::Unit => Some(HewMapDirectKeyKind::Unit),
                 ResolvedTy::Bool => Some(HewMapDirectKeyKind::Bool),
                 ResolvedTy::I8 | ResolvedTy::U8 => Some(HewMapDirectKeyKind::Scalar1),
                 ResolvedTy::I16 | ResolvedTy::U16 => Some(HewMapDirectKeyKind::Scalar2),
@@ -115,13 +117,6 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
                 }
                 ResolvedTy::I64 | ResolvedTy::U64 | ResolvedTy::Duration | ResolvedTy::Instant => {
                     Some(HewMapDirectKeyKind::Scalar8)
-                }
-                ResolvedTy::Isize | ResolvedTy::Usize => {
-                    match self.values.module.target.layout(key)?.size {
-                        4 => Some(HewMapDirectKeyKind::Scalar4),
-                        8 => Some(HewMapDirectKeyKind::Scalar8),
-                        _ => None,
-                    }
                 }
                 _ => None,
             },
@@ -351,7 +346,13 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         let i32_ty = self.values.ctx.i32_type();
         let probe_ty =
             runtime_abi::map_probe::RECORD.llvm_type(self.values.ctx, self.values.target_data);
-        let probe = self.scratch(probe_ty.into(), "collection.probe")?;
+        let probe = match self.shared_probe.and_then(std::cell::Cell::get) {
+            Some(probe) => probe,
+            None => self.scratch(probe_ty.into(), "collection.probe")?,
+        };
+        if let Some(shared) = self.shared_probe {
+            shared.set(Some(probe));
+        }
         let failed = if let Some(kind) = self.direct_key_kind(operation.key) {
             let ready_fn =
                 runtime_abi::declare(self.values.ctx, self.values.llvm, "hew_hashmap_probe_ready")?;
@@ -541,6 +542,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             status: self.active_status,
             failure: failed,
             allocations: None,
+            shared_probe: Some(&self.probe_slot),
         };
         let result = emitter.probe(operation)?;
         let ready = self

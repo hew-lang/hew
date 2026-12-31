@@ -11,12 +11,22 @@ gen fn spin(label: string) -> i64 {
     }
 }
 
+// A `try_recv` may return before the body has reached its next yield.
+fn poll(items: Stream<i64>) -> i64 {
+    loop {
+        match items.try_recv() {
+            .Some(value) => return value,
+            .None => sleep(1ms),
+        }
+    }
+}
+
 actor Tries {
     receive fn read() -> i64 {
         let items = stream.from_generator(spin("tries"));
-        println(f"tries: {items.try_recv() ?? 0}");
+        println(f"tries: {poll(items)}");
         terminate(self);
-        items.try_recv() ?? 0
+        poll(items)
     }
 }
 

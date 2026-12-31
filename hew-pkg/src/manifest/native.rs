@@ -213,7 +213,7 @@ fn validate_driver_flag(table: &str, field: &str, flag: &str) -> Result<(), Stri
         ));
     }
     let disallowed_exact = [
-        "-B", "-specs", "-Xlinker", "-wrapper", "-plugin", "-Xclang", "-load", "-o",
+        "-B", "-specs", "-Xlinker", "-wrapper", "-plugin", "-Xclang", "-load",
     ];
     let disallowed_prefixes = [
         "-B",
@@ -224,6 +224,7 @@ fn validate_driver_flag(table: &str, field: &str, flag: &str) -> Result<(), Stri
         "-fplugin-arg-",
         "-wrapper=",
         "--specs=",
+        "-o",
     ];
     if disallowed_exact.contains(&flag)
         || disallowed_prefixes
@@ -556,10 +557,18 @@ mod tests {
             ("cflags = [\"-wrapper\"]\n", "not allowed"),
             ("cflags = [\"-Xclang\"]\n", "not allowed"),
             ("cflags = [\"-o\"]\n", "not allowed"),
+            ("cflags = [\"-o/tmp/evil\"]\n", "not allowed"),
+            ("cxxflags = [\"-oout.o\"]\n", "not allowed"),
         ] {
             let error = parse(text).expect_err(text);
             assert!(error.contains(expected), "{text:?}: {error}");
         }
+    }
+
+    #[test]
+    fn optimization_flags_remain_allowed() {
+        let native = parse("cflags = [\"-O0\", \"-O2\", \"-Os\"]\n").unwrap();
+        assert_eq!(native.cflags, ["-O0", "-O2", "-Os"]);
     }
 
     #[test]

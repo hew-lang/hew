@@ -37,6 +37,17 @@ pub fn portable_shell_word(word: &str) -> String {
 
 /// Quote `word` unless every character is plain or in `also_plain`.
 fn shell_word_with(word: &str, also_plain: &str) -> String {
+    shell_word_for(word, also_plain, cfg!(windows))
+}
+
+/// Quote `word` for the target shell family (`windows` selects Win32 argv
+/// escaping plus `cmd.exe`/`PowerShell` metacharacter neutralization).
+///
+/// Note: `cmd.exe` and `PowerShell` disagree on escaping `%`, `$` and `"` inside
+/// double quotes; this escapes backslashes before `"` and at the end per Win32
+/// `CommandLineToArgvW` rules, doubles `%` (batch-safe), and backtick-escapes
+/// `$`, `` ` ``, `\r` and `\n` for `PowerShell`.
+fn shell_word_for(word: &str, also_plain: &str, windows: bool) -> String {
     // zsh expands a leading `=` to the path of a command, and `PowerShell` a
     // leading `~` to the home directory.
     if !word.is_empty()
@@ -46,8 +57,42 @@ fn shell_word_with(word: &str, also_plain: &str) -> String {
             .all(|c| c.is_alphanumeric() || "/._-:+,=@".contains(c) || also_plain.contains(c))
     {
         word.to_owned()
-    } else if cfg!(windows) {
-        format!("\"{word}\"")
+    } else if windows {
+        let mut out = String::with_capacity(word.len() + 2);
+        out.push('"');
+        let mut backslashes = 0_usize;
+        for ch in word.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+                continue;
+            }
+            if ch == '"' {
+                for _ in 0..=(backslashes * 2) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+                continue;
+            }
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            match ch {
+                '%' => out.push_str("%%"),
+                '$' => out.push_str("`$"),
+                '`' => out.push_str("``"),
+                '\r' => out.push_str("`r"),
+                '\n' => out.push_str("`n"),
+                '\0' => {}
+                _ => out.push(ch),
+            }
+        }
+        for _ in 0..(backslashes * 2) {
+            out.push('\\');
+        }
+        out.push('"');
+        out
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
     }
@@ -4778,6 +4823,25 @@ mod tests {
             quoted.as_str()
         };
         assert_eq!(super::shell_word(windows), expected);
+    }
+
+    #[test]
+    fn windows_shell_word_escapes_argv_and_metacharacters() {
+        let quote = |s: &str| super::shell_word_for(s, "\\~", true);
+        assert_eq!(
+            quote(r"C:\Users\RUNNER~1\app.hew"),
+            r"C:\Users\RUNNER~1\app.hew"
+        );
+        assert_eq!(quote(r"C:\dir with space\"), r#""C:\dir with space\\""#);
+        assert_eq!(quote(r"C:\dir with space\\"), r#""C:\dir with space\\\\""#);
+        assert_eq!(quote(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(quote(r#"a\\"b\"#), r#""a\\\\\"b\\""#);
+        assert_eq!(quote("%VAR%"), "\"%%VAR%%\"");
+        assert_eq!(quote("$(whoami)"), "\"`$(whoami)\"");
+        assert_eq!(quote("`id`"), "\"``id``\"");
+        assert_eq!(quote("a\nb\rc"), "\"a`nb`rc\"");
+        assert_eq!(super::shell_word_for("a'b", "", false), "'a'\\''b'");
     }
 
     #[test]

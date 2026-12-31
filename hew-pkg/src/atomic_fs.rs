@@ -226,6 +226,9 @@ where
 
     before_rename(&temp_path)?;
 
+    #[cfg(windows)]
+    replace_file(&temp_path, path, mode & 0o077 == 0)?;
+    #[cfg(not(windows))]
     replace_file(&temp_path, path)?;
     after_replace()?;
     sync_parent_dir(path)?;
@@ -275,6 +278,11 @@ impl Drop for RenamedGeneration {
 }
 
 fn create_temp_file(path: &Path, mode: u32) -> io::Result<File> {
+    #[cfg(windows)]
+    if mode & 0o077 == 0 {
+        return windows_security::create_restricted_temp_file(path);
+    }
+
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -815,21 +823,336 @@ fn verbatim_wide(path: &Path) -> io::Result<Vec<u16>> {
         },
         _ => ("", 0),
     };
-    Ok(prefix
-        .encode_utf16()
-        .chain(wide.skip(skipped))
-        .chain(std::iter::once(0))
-        .collect())
+    let result: Vec<u16> = prefix.encode_utf16().chain(wide.skip(skipped)).collect();
+    if result.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains NUL byte",
+        ));
+    }
+    let mut terminated = result;
+    terminated.push(0);
+    Ok(terminated)
 }
 
 #[cfg(windows)]
-fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) use windows_security::open_secret_file as open_secret_file_windows;
+
+#[cfg(windows)]
+mod windows_security {
+    use super::{io, verbatim_wide, File, Path};
+    use std::ffi::c_void;
+    use std::os::windows::fs::MetadataExt as _;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
+    use std::ptr;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation, IsWellKnownSid,
+        TokenUser, WinCreatorOwnerRightsSid, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY,
+        TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileType, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+        OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    struct Local(*mut c_void);
+    impl Drop for Local {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: owned allocation returned by the Windows security API.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+    }
+
+    struct Token(HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            // SAFETY: this token is owned and has not been transferred.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    struct CurrentUser(Vec<usize>);
+    impl CurrentUser {
+        fn query() -> io::Result<Self> {
+            let mut token = ptr::null_mut();
+            // SAFETY: writable output and a valid process pseudo-handle.
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = Token(token);
+
+            let mut length = 0;
+            // SAFETY: null buffer requests the required buffer size.
+            unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &raw mut length) };
+            if length == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut buffer = vec![0_usize; (length as usize).div_ceil(size_of::<usize>())];
+            // SAFETY: the aligned buffer has at least `length` writable bytes.
+            if unsafe {
+                GetTokenInformation(
+                    token.0,
+                    TokenUser,
+                    buffer.as_mut_ptr().cast(),
+                    length,
+                    &raw mut length,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(buffer))
+        }
+
+        fn sid(&self) -> *mut c_void {
+            // SAFETY: GetTokenInformation initialized this aligned TOKEN_USER buffer.
+            unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+        }
+
+        /// # Safety
+        /// `owner` must be null or point to a live, valid SID.
+        unsafe fn matches_owner(&self, owner: *mut c_void) -> bool {
+            // SAFETY: null is short-circuited and both SIDs are live.
+            !owner.is_null() && unsafe { EqualSid(owner, self.sid()) } != 0
+        }
+
+        fn security_descriptor(&self) -> io::Result<Local> {
+            let mut encoded = ptr::null_mut();
+            // SAFETY: the SID lives in this user's initialized buffer.
+            if unsafe { ConvertSidToStringSidW(self.sid(), &raw mut encoded) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let encoded = Local(encoded.cast());
+            let chars = encoded.0.cast::<u16>();
+            let mut length = 0;
+            // SAFETY: Windows returns a NUL-terminated UTF-16 SID string.
+            unsafe {
+                while *chars.add(length) != 0 {
+                    length += 1;
+                }
+            }
+            // SAFETY: the scan above stopped at the string's NUL terminator.
+            let sid = String::from_utf16(unsafe { std::slice::from_raw_parts(chars, length) })
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid current-user SID")
+                })?;
+            let sddl: Vec<u16> = format!("O:{sid}D:P(A;;FA;;;{sid})")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let mut descriptor = ptr::null_mut();
+            // SAFETY: SDDL is NUL-terminated and the output slot is writable.
+            if unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &raw mut descriptor,
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Local(descriptor))
+        }
+    }
+
+    pub(super) fn create_restricted_temp_file(path: &Path) -> io::Result<File> {
+        let descriptor = CurrentUser::query()?.security_descriptor()?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: 0,
+        };
+        let path_wide = verbatim_wide(path)?;
+        // SAFETY: path and descriptor stay alive through CreateFileW; handle inheritance is off.
+        let handle = unsafe {
+            CreateFileW(
+                path_wide.as_ptr(),
+                FILE_GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                &raw const attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the newly created handle is uniquely owned by `File`.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    pub(crate) fn open_secret_file(path: &Path, strict_mode: bool) -> io::Result<File> {
+        let path_wide = verbatim_wide(path)?;
+        // SAFETY: path is NUL-terminated and stays alive for CreateFileW.
+        let handle = unsafe {
+            CreateFileW(
+                path_wide.as_ptr(),
+                FILE_GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the newly opened handle is uniquely owned by `File`.
+        let file = unsafe { File::from_raw_handle(handle) };
+
+        // SAFETY: `file` owns this live handle.
+        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("secret file `{}` is not a disk file", path.display()),
+            ));
+        }
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "secret file `{}` is not a regular file or is a reparse point",
+                    path.display()
+                ),
+            ));
+        }
+
+        if let Err(reason) = verify_owner_only_dacl(&file) {
+            if strict_mode {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("secret file `{}` {reason}", path.display()),
+                ));
+            }
+            eprintln!("warning: secret file `{}` {reason}", path.display());
+        }
+
+        Ok(file)
+    }
+
+    fn verify_owner_only_dacl(file: &File) -> io::Result<()> {
+        let user = CurrentUser::query()?;
+        let mut owner = ptr::null_mut();
+        let mut dacl: *mut ACL = ptr::null_mut();
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: `file` holds a live handle and all output pointers are writable.
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &raw mut owner,
+                ptr::null_mut(),
+                &raw mut dacl,
+                ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(
+                i32::try_from(status).unwrap_or(i32::MAX),
+            ));
+        }
+        let descriptor = Local(descriptor);
+        let mut control = 0;
+        let mut revision = 0;
+        // SAFETY: `descriptor` owns any SID returned by GetSecurityInfo.
+        let current_owner = unsafe { user.matches_owner(owner) };
+        // SAFETY: `descriptor` is live and both control outputs are writable.
+        let has_control = unsafe {
+            GetSecurityDescriptorControl(descriptor.0, &raw mut control, &raw mut revision)
+        } != 0;
+        if !current_owner || dacl.is_null() || !has_control || control & SE_DACL_PROTECTED == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "requires a protected current-user-only DACL",
+            ));
+        }
+        // SAFETY: GetSecurityInfo returned the valid ACL inside `descriptor`.
+        for index in 0..unsafe { (*dacl).AceCount } {
+            let mut ace = ptr::null_mut();
+            // SAFETY: `index` is strictly below `(*dacl).AceCount`.
+            if unsafe { GetAce(dacl, u32::from(index), &raw mut ace) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+            // SAFETY: every ACE begins with ACE_HEADER; type 0 is ACCESS_ALLOWED_ACE.
+            if unsafe { (*allowed).Header.AceType } != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "has an unsupported DACL access entry",
+                ));
+            }
+            // SAFETY: the OS validated the ACE; `SidStart` starts its inline SID.
+            let sid = unsafe { (&raw const (*allowed).SidStart).cast_mut().cast() };
+            // SAFETY: both SIDs live in the OS-supplied descriptor.
+            let matches_owner = unsafe { EqualSid(sid, owner) } != 0;
+            // SAFETY: the SID is initialized within the OS-supplied ACE.
+            let owner_rights = unsafe { IsWellKnownSid(sid, WinCreatorOwnerRightsSid) } != 0;
+            if !matches_owner && !owner_rights {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "DACL grants access beyond the current user",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn replace_file(source: &Path, target: &Path, preserve_source_dacl: bool) -> io::Result<()> {
     let source_wide = verbatim_wide(source)?;
     let target_wide = verbatim_wide(target)?;
     retry_windows_replace_with(
-        || replace_file_once(&source_wide, &target_wide),
+        || {
+            if preserve_source_dacl {
+                move_replace_file_once(&source_wide, &target_wide)
+            } else {
+                replace_file_once(&source_wide, &target_wide)
+            }
+        },
         |attempt| std::thread::sleep(std::time::Duration::from_millis(1_u64 << attempt)),
     )
+}
+
+#[cfg(windows)]
+fn move_replace_file_once(source: &[u16], target: &[u16]) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    // MoveFileExW retains the source file's protected DACL instead of copying
+    // an existing target's potentially loose DACL (which ReplaceFileW would do).
+    // SAFETY: both strings are NUL-terminated and remain alive for the call.
+    let result = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            target.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 #[cfg(windows)]

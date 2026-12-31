@@ -173,47 +173,55 @@ pub(crate) fn zeroize_string(text: &mut String) {
     zeroize_bytes(&mut bytes);
 }
 
-/// Open a secret file without following symlinks, verifying it is a regular
-/// file. On Unix, when `strict_mode` is true, group- or world-accessible files
-/// are rejected; otherwise a warning is printed to stderr.
+/// Open a secret file without following symlinks or reparse points, verifying
+/// it is a regular disk file. On Unix, when `strict_mode` is true, group- or
+/// world-accessible files are rejected; on Windows, the same applies to files
+/// lacking a protected current-user-only DACL. Otherwise a warning is printed
+/// to stderr.
 pub(crate) fn read_secret_file(path: &Path, strict_mode: bool) -> std::io::Result<String> {
     use std::io::Read as _;
 
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    let mut file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("secret file `{}` is not a regular file", path.display()),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            if strict_mode {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!(
-                        "secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
-                        path.display()
-                    ),
-                ));
-            }
-            eprintln!(
-                "warning: secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
-                path.display()
-            );
+    #[cfg(windows)]
+    let mut file = crate::atomic_fs::open_secret_file_windows(path, strict_mode)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
-    }
+        let file = options.open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("secret file `{}` is not a regular file", path.display()),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = metadata.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                if strict_mode {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                            path.display()
+                        ),
+                    ));
+                }
+                eprintln!(
+                    "warning: secret file `{}` has overly permissive mode {mode:04o}; expected 0600",
+                    path.display()
+                );
+            }
+        }
+        file
+    };
     let mut contents = String::new();
     file.read_to_string(&mut contents)?;
     Ok(contents)

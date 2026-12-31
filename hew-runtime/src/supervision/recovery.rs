@@ -33,13 +33,18 @@ impl Forest {
     /// takes with it.
     pub(super) fn delay_of(&self, node: NodeId, role: RoleIx) -> Option<RecoveryId> {
         let vacant = self.role(node, role)?.state == State::Vacant;
-        self.recoveries
-            .of(node, role)
-            .find(|(_, recovery)| {
-                let delayed = recovery.delayed();
-                delayed.is_some_and(|at| at == role || (vacant && recovery.taken.contains(&role)))
-            })
-            .map(|(id, _)| id)
+        let mut along = None;
+        for (id, recovery) in self.recoveries.of(node, role) {
+            match recovery.delayed() {
+                // Its own delay decides, whatever else takes it along.
+                Some(at) if at == role => return Some(id),
+                Some(_) if vacant && recovery.taken.contains(&role) => {
+                    along = along.or(Some(id));
+                }
+                _ => {}
+            }
+        }
+        along
     }
 
     /// Whether a restart will bring `role` back.

@@ -1860,6 +1860,46 @@ fn a_terminated_transient_child_waits_out_its_delay() {
     }
 }
 
+/// A stop ends the delay a member waits out, also when a sibling's restart that
+/// is about to take the member along waits for a construction.
+#[test]
+fn a_stop_ends_the_delay_of_a_member_that_a_sibling_takes_along() {
+    let case = Case {
+        name: "two delays and a construction".into(),
+        shape: tree(
+            Strategy::RestForOne,
+            3,
+            vec![
+                delayed(actor(Permanent)),
+                delayed(member(actor(Transient))),
+                actor(Permanent),
+            ],
+        ),
+        budget: Budget {
+            crashes: 3,
+            role_requests: vec![Request::Stop],
+            ..Budget::default()
+        },
+        answers: vec![Answer::Restart],
+    };
+    let take = |world: World, is: &dyn Fn(&str) -> bool| {
+        let step = world.steps(&case).into_iter().find(|step| is(&step.0));
+        step.expect("the step is possible").2
+    };
+    let mut world = settled(&case, World::new(&case));
+    let ids: Vec<_> = world.actors.keys().copied().collect();
+    for id in ids {
+        world = take(world, &|name| name == format!("actor {id} crashes"));
+        world = take(world, &|name| name == format!("actor {id} ends, Restart"));
+    }
+    // The last child is being built when the first delay passes.
+    world = take(world, &|name| name.ends_with(" elapses"));
+    world.request_role(&case, ROOT, &[1], Request::Stop);
+    assert_eq!(world.forest.ruling(ROOT, ix(1)), Ruling::Gone);
+    let armed = |timer: &&(NodeId, ArmingId)| !world.disarmed.contains(&timer.1);
+    assert_eq!(world.timers.iter().find(armed), None, "still armed");
+}
+
 /// A deadline that finds nothing to cut leaves the program running, and its
 /// supervisors with it.
 #[test]

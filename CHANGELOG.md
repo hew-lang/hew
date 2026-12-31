@@ -441,6 +441,10 @@
   longer stops the whole supervisor. When the restart was still waiting for
   the supervisor, for example behind a sibling's restart, the supervisor took
   it anyway, found the role gone and gave up, stopping its healthy children.
+- `stop(member)` of a `transient` member that waits out its restart delay
+  always ends it at once. When a sibling's restart was about to take the member
+  along and waited for a slow `init`, the member's own restart stayed armed. It
+  was charged for a member that was gone, and the supervisor could give up.
 - A group restart that replaces a role whose restart delay passes before the
   supervisor takes that restart, for example while the group waits on a
   sibling's stop hook, charges the restart budget once. The waiting restart

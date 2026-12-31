@@ -12,9 +12,10 @@ use crate::trap_code::{fmt_decimal_i64, fmt_decimal_u64, fmt_decimal_usize, runt
 use hew_cabi::hash_policy::hash_bytes;
 use hew_cabi::string::{
     string_alloc_utf8_unchecked, string_append, string_as_bytes, string_as_str,
-    string_byte_scalar_offset, string_from_bool, string_from_str, string_from_str_nonnull,
-    string_is_immortal_or_exact, string_join, string_push, string_release, string_retain,
-    string_scalar_at, string_scalar_byte_offset, string_scalar_len, HewString,
+    string_byte_scalar_offset, string_from_ascii_unchecked, string_from_bool, string_from_str,
+    string_from_str_nonnull, string_is_ascii, string_is_immortal_or_exact, string_join,
+    string_push, string_release, string_retain, string_scalar_at, string_scalar_byte_offset,
+    string_scalar_len, HewString,
 };
 use std::ffi::{c_void, CStr};
 use std::io::Write as _;
@@ -676,39 +677,100 @@ pub unsafe extern "C" fn hew_string_split(
     s: *const HewString,
     delim: *const HewString,
 ) -> *mut crate::vec::HewVec {
+    const STACK_DELIMS: usize = 32;
+
+    // SAFETY: both arguments are live managed handles; null is empty.
+    let (bytes, sep_bytes, is_ascii) = unsafe {
+        (
+            string_as_bytes(s),
+            string_as_bytes(delim),
+            string_is_ascii(s),
+        )
+    };
+    let alloc_piece = |piece: &[u8]| -> *mut HewString {
+        if is_ascii {
+            // SAFETY: every slice of an ASCII string is pure ASCII.
+            unsafe { string_from_ascii_unchecked(piece) }
+        } else {
+            // SAFETY: callers only slice at valid UTF-8 boundaries of `bytes`.
+            unsafe { string_alloc_utf8_unchecked(piece.as_ptr(), piece.len()) }
+        }
+    };
+
+    if sep_bytes.is_empty() {
+        if is_ascii {
+            // SAFETY: initializes all `bytes.len()` slots with single-byte ASCII handles.
+            return unsafe {
+                crate::vec::vec_new_str_with_slots(bytes.len(), |slots| {
+                    for (slot, &b) in slots.iter_mut().zip(bytes) {
+                        slot.write(string_from_ascii_unchecked(&[b]));
+                    }
+                })
+            };
+        }
+        // SAFETY: `s` is a live managed handle with valid UTF-8 and known scalar count.
+        let (text, count) = unsafe { (string_as_str(s), string_scalar_len(s)) };
+        // SAFETY: initializes all `count` slots with one scalar handle each.
+        return unsafe {
+            crate::vec::vec_new_str_with_slots(count, |slots| {
+                for (slot, ch) in slots.iter_mut().zip(text.chars()) {
+                    let mut buf = [0_u8; 4];
+                    slot.write(string_from_str(ch.encode_utf8(&mut buf)));
+                }
+            })
+        };
+    }
+
+    if let [byte] = *sep_bytes {
+        // Scan once: collect delimiter positions on the stack, spilling to a
+        // Vec only when a string contains more than STACK_DELIMS separators.
+        // Because `byte` is a 1-byte UTF-8 string (< 0x80), every match index
+        // and `pos + 1` is guaranteed to be a UTF-8 scalar boundary.
+        let mut stack = [core::mem::MaybeUninit::<usize>::uninit(); STACK_DELIMS];
+        let mut stack_len = 0usize;
+        let mut overflow: Option<Vec<usize>> = None;
+        for pos in memchr::memchr_iter(byte, bytes) {
+            if let Some(vec) = overflow.as_mut() {
+                vec.push(pos);
+            } else if stack_len < STACK_DELIMS {
+                stack[stack_len].write(pos);
+                stack_len += 1;
+            } else {
+                let mut vec = Vec::with_capacity(STACK_DELIMS * 2);
+                // SAFETY: all `STACK_DELIMS` entries were initialized before spilling.
+                let initialized = unsafe {
+                    core::slice::from_raw_parts(stack.as_ptr().cast::<usize>(), STACK_DELIMS)
+                };
+                vec.extend_from_slice(initialized);
+                vec.push(pos);
+                overflow = Some(vec);
+            }
+        }
+        // SAFETY: `stack[..stack_len]` was initialized in order above.
+        let stack_positions =
+            unsafe { core::slice::from_raw_parts(stack.as_ptr().cast::<usize>(), stack_len) };
+        let positions: &[usize] = overflow.as_deref().unwrap_or(stack_positions);
+        // SAFETY: initializes all `positions.len() + 1` slots with owned pieces.
+        return unsafe {
+            crate::vec::vec_new_str_with_slots(positions.len() + 1, |slots| {
+                let mut start = 0usize;
+                for (slot, &pos) in slots.iter_mut().zip(positions) {
+                    slot.write(alloc_piece(&bytes[start..pos]));
+                    start = pos + 1;
+                }
+                slots[positions.len()].write(alloc_piece(&bytes[start..]));
+            })
+        };
+    }
+
+    // SAFETY: both handles are valid UTF-8.
+    let (text, separator) = unsafe { (string_as_str(s), string_as_str(delim)) };
     // SAFETY: hew_vec_new_str has no preconditions and returns a uniquely owned vec.
     let v = unsafe { crate::vec::hew_vec_new_str() };
-    // SAFETY: both arguments are live managed handles; null is empty.
-    let (text, separator) = unsafe { (string_as_str(s), string_as_str(delim)) };
-    let push = |part: &str| {
-        let part = string_from_str(part);
-        // SAFETY: `v` is uniquely owned and `part` transfers its sole owner directly.
-        unsafe { crate::vec::vec_push_str_owned(v, part) };
-    };
-    if separator.is_empty() {
-        // SAFETY: `s` is a live managed handle.
-        let count = unsafe { string_scalar_len(s) };
-        // SAFETY: `v` is uniquely owned.
-        unsafe { crate::vec::vec_reserve_unique(v, count) };
-        for ch in text.chars() {
-            let mut bytes = [0_u8; 4];
-            push(ch.encode_utf8(&mut bytes));
-        }
-    } else if let [byte] = separator.as_bytes() {
-        let bytes = text.as_bytes();
-        let count = memchr::memchr_iter(*byte, bytes).count() + 1;
-        // SAFETY: `v` is uniquely owned.
-        unsafe { crate::vec::vec_reserve_unique(v, count) };
-        let mut start = 0;
-        for pos in memchr::memchr_iter(*byte, bytes) {
-            push(&text[start..pos]);
-            start = pos + 1;
-        }
-        push(&text[start..]);
-    } else {
-        for part in text.split(separator) {
-            push(part);
-        }
+    for part in text.split(separator) {
+        let owned = alloc_piece(part.as_bytes());
+        // SAFETY: `v` is uniquely owned and `owned` transfers its sole owner directly.
+        unsafe { crate::vec::vec_push_str_owned(v, owned) };
     }
     v
 }
@@ -2794,31 +2856,40 @@ mod tests {
         // released under one active ValueOwner account.
         unsafe {
             let split_src = ManagedString::new("ab");
+            let csv_src = ManagedString::new("ts,svc,GET,200,12,4096");
+            let comma = ManagedString::new(",");
+            let utf8_src = ManagedString::new("héllo,🌍");
             let lines_src = ManagedString::new("one\r\ntwo");
-            let cases: [(*mut crate::vec::HewVec, &[&str]); 2] = [
+            let cases: [(*mut crate::vec::HewVec, &str, &str); 4] = [
                 (
                     hew_string_split(split_src.as_ptr(), core::ptr::null()),
-                    &["a", "b"],
+                    "a",
+                    "b",
                 ),
-                (hew_string_lines(lines_src.as_ptr()), &["one", "two"]),
+                (
+                    hew_string_split(csv_src.as_ptr(), comma.as_ptr()),
+                    "ts",
+                    "svc",
+                ),
+                (
+                    hew_string_split(utf8_src.as_ptr(), comma.as_ptr()),
+                    "héllo",
+                    "🌍",
+                ),
+                (hew_string_lines(lines_src.as_ptr()), "one", "two"),
             ];
 
-            for (v, expected) in cases {
+            for (v, first_exp, second_exp) in cases {
                 let owner = ValueOwner::new(Some(256));
                 with_value_owner(&Some(owner.clone()), || {
                     let mut cleanup = core::ptr::null_mut();
-                    assert_eq!(
-                        hew_budget_publish_value(
-                            &raw const vec_layout,
-                            (&raw const v).cast(),
-                            &raw mut cleanup
-                        ),
-                        0
-                    );
+                    let publish = |slot: *const *mut crate::vec::HewVec, c| {
+                        hew_budget_publish_value(&raw const vec_layout, slot.cast(), c)
+                    };
+                    assert_eq!(publish(&raw const v, &raw mut cleanup), 0);
                     assert!(cleanup.is_null());
                     assert!(owner.live_bytes() > 0);
 
-                    // Managed indexing retains an accounted element clone.
                     let mut out: *mut HewString = core::ptr::null_mut();
                     let mut status = -1;
                     assert!(crate::vec::hew_vec_get_clone_managed(
@@ -2829,20 +2900,11 @@ mod tests {
                         &raw mut status,
                     ));
                     assert_eq!(status, 0);
-                    assert_eq!(string_as_str(out), expected[0]);
+                    assert_eq!(string_as_str(out), first_exp);
                     hew_string_drop_managed(out);
 
-                    // Sharing + detachment via make_unique_managed preserves
-                    // budget accounting cleanly with no UNDESCRIBED refusal.
                     let mut shared = crate::vec::hew_vec_clone_owned(v);
-                    assert_eq!(
-                        hew_budget_publish_value(
-                            &raw const vec_layout,
-                            (&raw const shared).cast(),
-                            &raw mut cleanup,
-                        ),
-                        0
-                    );
+                    assert_eq!(publish(&raw const shared, &raw mut cleanup), 0);
                     let live_before_detach = owner.live_bytes();
                     assert_eq!(
                         crate::vec::hew_vec_make_unique_managed(&raw mut shared, core::ptr::null()),
@@ -2851,7 +2913,6 @@ mod tests {
                     assert_ne!(shared, v);
                     assert!(owner.live_bytes() > live_before_detach);
 
-                    // Verify second element survives detachment.
                     let mut second: *mut HewString = core::ptr::null_mut();
                     assert!(crate::vec::hew_vec_get_clone_managed(
                         shared,
@@ -2861,7 +2922,7 @@ mod tests {
                         &raw mut status,
                     ));
                     assert_eq!(status, 0);
-                    assert_eq!(string_as_str(second), expected[1]);
+                    assert_eq!(string_as_str(second), second_exp);
                     hew_string_drop_managed(second);
 
                     crate::vec::hew_vec_free_owned(shared);
@@ -2994,6 +3055,81 @@ mod tests {
             }
             // SAFETY: `hs` is owned by this test.
             unsafe { hew_string_drop(hs) };
+        }
+    }
+
+    #[test]
+    fn split_handles_nul_bytes_overflow_and_utf8_indexing() {
+        let many_ascii = (0..80)
+            .map(|i| {
+                if i % 7 == 0 {
+                    String::new()
+                } else {
+                    format!("f{i}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let boundary_32 = (0..33)
+            .map(|i| format!("c{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let boundary_33 = (0..34)
+            .map(|i| format!("c{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let many_utf8 = (0..45)
+            .map(|i| format!("é{i}🌍"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cases: [(&str, &str); 9] = [
+            ("a\0b,c\0d,\0,", ","),
+            ("a\0b\0\0c", "\0"),
+            ("a\0é", ""),
+            ("a\0b", ""),
+            (",,,,", ","),
+            (boundary_32.as_str(), ","),
+            (boundary_33.as_str(), ","),
+            (many_ascii.as_str(), ","),
+            (many_utf8.as_str(), ","),
+        ];
+
+        for (hay, delim) in cases {
+            let hs = string_from_str(hay);
+            let ds = string_from_str(delim);
+            // SAFETY: `hs` and `ds` are live managed handles (or null for empty).
+            let v = unsafe { hew_string_split(hs, ds) };
+            // SAFETY: `v` is a freshly allocated string `HewVec`.
+            let len = unsafe { crate::vec::hew_vec_len(v) };
+            let expected: Vec<String> = if delim.is_empty() {
+                hay.chars().map(|c| c.to_string()).collect()
+            } else {
+                hay.split(delim).map(str::to_owned).collect()
+            };
+            assert_eq!(
+                usize::try_from(len).expect("non-negative"),
+                expected.len(),
+                "hay={hay:?} delim={delim:?}"
+            );
+            for (idx, exp) in expected.iter().enumerate() {
+                // SAFETY: `idx < len` and elements are managed string handles.
+                let elem = unsafe { crate::vec::hew_vec_get_str(v, i64::try_from(idx).unwrap()) };
+                // SAFETY: `elem` is a live managed handle (or null for empty).
+                unsafe {
+                    assert_eq!(string_as_str(elem), exp.as_str());
+                    assert_eq!(string_scalar_len(elem), exp.chars().count());
+                    for (ci, ch) in exp.chars().enumerate() {
+                        assert_eq!(string_scalar_at(elem, ci), Some(ch));
+                    }
+                    hew_string_drop(elem.cast_mut());
+                }
+            }
+            // SAFETY: `v`, `hs`, and `ds` are owned by this test.
+            unsafe {
+                crate::vec::hew_vec_free(v);
+                hew_string_drop(ds);
+                hew_string_drop(hs);
+            }
         }
     }
 }

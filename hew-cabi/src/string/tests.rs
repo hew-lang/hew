@@ -402,3 +402,80 @@ fn excess_capacity_strings_compact_instead_of_retaining_slack() {
         string_release(slack);
     }
 }
+
+#[test]
+fn string_from_utf8_handles_ascii_nul_non_ascii_and_invalid_bytes() {
+    use super::{string_is_ascii, string_is_immortal};
+
+    // SAFETY: every non-null handle created below is released once.
+    unsafe {
+        let empty = string_from_utf8(b"").unwrap();
+        assert!(empty.is_null());
+        assert!(string_is_ascii(empty));
+
+        let one = string_from_utf8(b"x").unwrap();
+        assert!(string_is_immortal(one));
+        assert!(string_is_ascii(one));
+        assert_eq!(string_as_str(one), "x");
+
+        let one_nul = string_from_utf8(b"\0").unwrap();
+        assert!(string_is_immortal(one_nul));
+        assert!(string_is_ascii(one_nul));
+        assert_eq!(string_as_bytes(one_nul), b"\0");
+
+        let ascii_nul = string_from_utf8(b"hello\0world").unwrap();
+        assert!(string_is_ascii(ascii_nul));
+        assert_eq!(string_as_bytes(ascii_nul), b"hello\0world");
+        assert_eq!(string_scalar_len(ascii_nul), 11);
+        string_release(ascii_nul);
+
+        let non_ascii_text = format!("a\0é{}", "中🦊".repeat(25));
+        let non_ascii = string_from_utf8(non_ascii_text.as_bytes()).unwrap();
+        assert!(!string_is_ascii(non_ascii));
+        assert_eq!(string_as_str(non_ascii), non_ascii_text);
+        assert_eq!(string_scalar_len(non_ascii), non_ascii_text.chars().count());
+        for (i, ch) in non_ascii_text.chars().enumerate() {
+            assert_eq!(string_scalar_at(non_ascii, i), Some(ch));
+        }
+        string_release(non_ascii);
+
+        // Invalid UTF-8 reports exact std::str::Utf8Error positions.
+        let actual = string_from_utf8(b"abc\xffdef").unwrap_err();
+        assert_eq!(actual.valid_up_to(), 3);
+        assert_eq!(actual.error_len(), Some(1));
+
+        let actual_trunc = string_from_utf8(b"abc\xe2\x82").unwrap_err();
+        assert_eq!(actual_trunc.valid_up_to(), 3);
+        assert_eq!(actual_trunc.error_len(), None);
+    }
+}
+
+#[test]
+fn string_append_transitions_ascii_to_indexed_layout_cleanly() {
+    use super::{string_append_str, string_is_ascii};
+
+    // SAFETY: each uniquely owned handle is transferred into append and released at the end.
+    unsafe {
+        let mut s = string_from_str("hello");
+        assert!(string_is_ascii(s));
+        // Grow ASCII in place.
+        s = string_append_str(s, ", world!");
+        assert!(string_is_ascii(s));
+        assert_eq!(string_as_str(s), "hello, world!");
+        // Transition from non-indexed ASCII layout to indexed non-ASCII layout.
+        s = string_append_str(s, " 🌍");
+        assert!(!string_is_ascii(s));
+        assert_eq!(string_as_str(s), "hello, world! 🌍");
+        assert_eq!(string_scalar_at(s, 14), Some('🌍'));
+        // Grow indexed non-ASCII layout across multiple index strides.
+        let tail = "é中🦊".repeat(24);
+        s = string_append_str(s, &tail);
+        let expected = format!("hello, world! 🌍{tail}");
+        assert_eq!(string_as_str(s), expected);
+        assert_eq!(string_scalar_len(s), expected.chars().count());
+        for (i, ch) in expected.chars().enumerate() {
+            assert_eq!(string_scalar_at(s, i), Some(ch));
+        }
+        string_release(s);
+    }
+}

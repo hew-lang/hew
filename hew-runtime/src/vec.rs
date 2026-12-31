@@ -770,21 +770,6 @@ pub unsafe extern "C" fn hew_vec_push_str(slot: *mut *mut HewVec, val: *const He
     }
 }
 
-/// Reserve capacity for at least `needed` elements on a uniquely owned `HewVec`.
-///
-/// # Safety
-///
-/// `v` must be a non-null, uniquely owned (`owners == 1`) `HewVec`.
-pub(crate) unsafe fn vec_reserve_unique(v: *mut HewVec, needed: usize) {
-    // SAFETY: caller guarantees `v` is uniquely owned.
-    unsafe {
-        debug_assert!(!v.is_null() && (*v).owners.load(Ordering::Acquire) == 1);
-        if needed > 0 {
-            ensure_cap_raw(v, needed);
-        }
-    }
-}
-
 /// Transfer one owned managed string handle onto a uniquely owned string `HewVec`.
 ///
 /// Avoids the retain-and-release atomic RMW pair when a runtime producer builds
@@ -806,6 +791,34 @@ pub(crate) unsafe fn vec_push_str_owned(v: *mut HewVec, owned: *mut HewString) {
         ensure_cap_raw(v, new_len);
         (*v).data.cast::<*mut HewString>().add(len).write(owned);
         (*v).len = new_len;
+    }
+}
+
+/// Build a freshly allocated string `HewVec` with exact capacity `count` and
+/// let `fill` initialize every slot in order without per-element capacity checks.
+///
+/// # Safety
+///
+/// `fill` must initialize every slot in the provided slice with null or a live
+/// owned managed string handle without unwinding.
+pub(crate) unsafe fn vec_new_str_with_slots(
+    count: usize,
+    fill: impl FnOnce(&mut [core::mem::MaybeUninit<*mut HewString>]),
+) -> *mut HewVec {
+    // SAFETY: `hew_vec_new_str` returns a uniquely owned string vector;
+    // `allocate_exact_capacity` reserves `count` writable handle slots.
+    unsafe {
+        let v = hew_vec_new_str();
+        allocate_exact_capacity(v, count);
+        if count > 0 {
+            let slots = core::slice::from_raw_parts_mut(
+                (*v).data.cast::<core::mem::MaybeUninit<*mut HewString>>(),
+                count,
+            );
+            fill(slots);
+            (*v).len = count;
+        }
+        v
     }
 }
 

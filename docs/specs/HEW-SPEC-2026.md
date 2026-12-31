@@ -8761,7 +8761,9 @@ fn main() {
   left (§5.4) count as the role's own too, because the supervisor will give up
   and end the role. A `stop` that waits for a replacement (§5.3) counts as a
   failure here if the role returns after it. A failure in the caller itself, or
-  one whose restart waits out a delay, does not count.
+  one whose restart waits out a delay, does not count. Nor does a sibling's
+  crash whose `#[on(crash)]` hook has not answered yet, although its answer can
+  be `.Escalate`; `restarted` of the nested supervisor's own role waits for it.
   A crash the caller has already observed — its own completion
   call returned `Err` — is pending by then, so
   `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and

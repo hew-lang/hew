@@ -1518,7 +1518,8 @@ test-affected: ## Test: run the workspace tests this branch's changes can affect
 		{ git diff --no-renames --name-only "$$base"; git ls-files --others --exclude-standard; } | \
 			cargo run --quiet -p hew-testutil --bin test-plan -- paths > "$(AFFECTED_PLAN)"; \
 		filter="$$(sed -n 's/^nextest=//p' "$(AFFECTED_PLAN)")"; \
-		if [ -n "$$filter" ]; then $(MAKE) test NEXTEST_WORKSPACE_FILTER="$$filter"; \
+		if [ -n "$$filter" ]; then $(MAKE) test NEXTEST_WORKSPACE_FILTER="$$filter" \
+			NEXTEST_WORKSPACE_EXCLUDE="$$(sed -n 's/^unused_crates=//p' "$(AFFECTED_PLAN)")"; \
 		else echo "No workspace test covers these changes."; fi; \
 		for lane in acceptance:core-acceptance suites:test-hew-ratchet corpus:hew-check-all docs:test-doc-examples; do \
 			if grep -qx "$${lane%%:*}=true" "$(AFFECTED_PLAN)"; then echo "CI will also run: make $${lane#*:}"; fi; \

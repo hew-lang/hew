@@ -15,6 +15,7 @@ use std::fmt::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use crate::core_cases;
+use crate::unused_crates::unused_crates;
 
 /// A group of CI jobs that a change can select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -255,6 +256,7 @@ const RULES: &[Rule] = &[
     rule("hew-testutil/src/bin/", &[], PLANNER),
     rule("hew-testutil/src/push_plan.rs", &[], PLANNER),
     rule("hew-testutil/src/test_plan.rs", &[], PLANNER),
+    rule("hew-testutil/src/unused_crates.rs", &[], PLANNER),
     rule("hew-testutil/", &[Acceptance], Tests::Owner),
     rule("xtask/", &[Acceptance, Playground], Tests::Owner),
     rule("hew-capability-gen/", &[], Tests::Owner),
@@ -294,7 +296,10 @@ const RULES: &[Rule] = &[
     rule(
         "tests/hew/",
         &[Suites, Corpus],
-        Tests::FilterAndSuite("binary(ladder_class_facts)", "test_runner_e2e"),
+        Tests::FilterAndSuite(
+            "binary_id(hew-types::ladder_class_facts)",
+            "test_runner_e2e",
+        ),
     ),
     rule(
         "tests/core-acceptance/",
@@ -693,7 +698,7 @@ fn is_proven(path: &str, proven: &BTreeSet<PathBuf>) -> bool {
             || proven.contains(Path::new(path)))
 }
 
-fn repo_root() -> &'static Path {
+pub(crate) fn repo_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace root")
@@ -785,7 +790,9 @@ impl fmt::Display for Plan {
         writeln!(f, "browser_package={browser_package}")?;
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
         writeln!(f, "test_programs={test_programs}")?;
-        writeln!(f, "archive={}", self.archive())?;
+        let archive = self.archive();
+        writeln!(f, "archive={archive}")?;
+        writeln!(f, "unused_crates={}", unused_crates(&archive).join(" "))?;
         writeln!(f, "compiler={compiler}")?;
         writeln!(f, "runtime_proofs={}", self.runtime_proofs)?;
         writeln!(f, "nextest={}", nextest.unwrap_or_default())
@@ -1106,6 +1113,20 @@ mod tests {
                 assert!(!filter.contains(['$', '\'', '"', '`', '\n']), "{filter}");
             }
         }
+    }
+
+    #[test]
+    fn a_runtime_change_builds_no_type_checker_tests() {
+        let unused = |plan: &Plan| {
+            let plan = plan.to_string();
+            let line = plan.lines().find_map(|l| l.strip_prefix("unused_crates="));
+            line.expect("a line for the crates").to_owned()
+        };
+        let runtime = unused(&Plan::for_paths(["hew-runtime/src/actor.rs"]));
+        assert!(runtime.contains("hew-types") && runtime.contains("hew-parser"));
+        let checker = unused(&Plan::for_paths(["hew-types/src/check/mod.rs"]));
+        assert!(!checker.contains("hew-types") && checker.contains("hew-parser"));
+        assert_eq!(unused(&Plan::full()), "");
     }
 
     #[test]

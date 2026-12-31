@@ -1,0 +1,3262 @@
+use crate::support;
+
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::{fs::File, io::ErrorKind, os::fd::FromRawFd, thread};
+
+use support::{hew_binary, repo_root, require_codegen, strip_ansi};
+
+// `hew eval` compiles and links before applying its execution timeout. Give
+// outer process-tree watchdogs time for that work without changing runtime
+// timeout behaviour.
+const EVAL_COMMAND_TIMEOUT: Duration = Duration::from_mins(3);
+
+fn run_eval_with_stdin_in_dir(args: &[&str], input: &str, cwd: &Path) -> Output {
+    let mut child = Command::new(hew_binary())
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    {
+        let mut stdin = child.stdin.take().expect("stdin should be piped");
+        stdin.write_all(input.as_bytes()).unwrap();
+    }
+
+    child.wait_with_output().unwrap()
+}
+
+fn run_eval_with_stdin(args: &[&str], input: &str) -> Output {
+    run_eval_with_stdin_in_dir(args, input, repo_root())
+}
+
+#[track_caller]
+fn assert_prompt_stdout(output: &Output, check: impl FnOnce(&str) -> bool) {
+    assert_prompt(output, 0, check);
+}
+
+/// As `assert_prompt_stdout`, for a session in which a line failed.
+#[track_caller]
+fn assert_failed_prompt_stdout(output: &Output, check: impl FnOnce(&str) -> bool) {
+    assert_prompt(output, 1, check);
+}
+
+#[track_caller]
+fn assert_prompt(output: &Output, status: i32, check: impl FnOnce(&str) -> bool) {
+    assert_eq!(
+        output.status.code(),
+        Some(status),
+        "{}",
+        support::describe_output(output),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        check(&stdout),
+        "unexpected prompt stdout\n{}",
+        support::describe_output(output),
+    );
+}
+
+#[cfg(unix)]
+fn run_eval_with_piped_stdin_and_pty_stdout(args: &[&str], input: &str) -> Output {
+    let mut master = -1;
+    let mut slave = -1;
+    // SAFETY: `openpty` initializes the two out-parameters on success. The
+    // optional name/termios/winsize pointers are null because the test only
+    // needs a default pseudo-terminal pair.
+    let rc = unsafe {
+        libc::openpty(
+            &raw mut master,
+            &raw mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(rc, 0, "openpty failed: {}", std::io::Error::last_os_error());
+
+    // SAFETY: `openpty` returned owned file descriptors above. Each descriptor
+    // is wrapped exactly once so it is closed by the owning `File`/`Stdio`.
+    let master_file = unsafe { File::from_raw_fd(master) };
+    // SAFETY: see the `master_file` safety note; this wraps the slave fd once.
+    let slave_file = unsafe { File::from_raw_fd(slave) };
+
+    let (send, closed) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut file = master_file;
+        let mut stdout = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => stdout.extend_from_slice(&buf[..n]),
+                // Linux returns EIO when the slave side of a pty closes; treat
+                // it as EOF so the test stays portable across pty semantics.
+                Err(error) if error.kind() == ErrorKind::UnexpectedEof => break,
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
+                Err(error) => panic!("failed to read pty stdout: {error}"),
+            }
+        }
+        let _ = send.send(stdout);
+    });
+
+    let mut child = Command::new(hew_binary())
+        .args(args)
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(slave_file))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    {
+        let mut stdin = child.stdin.take().expect("stdin should be piped");
+        stdin.write_all(input.as_bytes()).unwrap();
+    }
+
+    let stdout = closed
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap_or_else(|error| {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("hew eval did not close its terminal after piped input: {error}");
+        });
+    reader.join().expect("pty reader");
+    let mut output = child.wait_with_output().unwrap();
+    output.stdout = stdout;
+    output
+}
+
+fn assert_no_monomorphic_overload_error(stderr: &str) {
+    assert!(
+        !stderr.contains("no registered monomorphic overload"),
+        "stderr still contains the old auto-print overload error: {stderr}"
+    );
+}
+
+fn surface_fixture(name: &str) -> PathBuf {
+    repo_root()
+        .join("examples")
+        .join("v05")
+        .join("surfaces")
+        .join(name)
+}
+
+fn run_bounded_eval(command: Command, label: impl Into<String>) -> Output {
+    support::try_run_bounded_command(command, label, EVAL_COMMAND_TIMEOUT)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn run_for_await_surface_fixture(name: &str) {
+    require_codegen();
+
+    let source = surface_fixture(&format!("{name}.hew"));
+    let expected = std::fs::read_to_string(surface_fixture(&format!("{name}.expected")))
+        .expect("for-await fixture expected stdout should be readable");
+    assert!(
+        source.is_file(),
+        "for-await fixture missing: {}",
+        source.display()
+    );
+
+    let mut command = Command::new(hew_binary());
+    command
+        .arg("run")
+        .arg(&source)
+        .current_dir(repo_root())
+        .env("HEW_WORKERS", "1");
+    let output = support::run_bounded_command(
+        command,
+        format!("hew run {} (HEW_WORKERS=1)", source.display()),
+    );
+
+    assert!(
+        output.status.success(),
+        "for-await fixture {name} should exit 0; stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        expected,
+        "for-await fixture {name} produced unexpected stdout",
+    );
+}
+
+#[test]
+fn for_await_receiver_string_drains_to_completion_under_single_worker() {
+    run_for_await_surface_fixture("for_await_recv_string");
+}
+
+#[test]
+fn for_await_receiver_int_drains_to_completion_under_single_worker() {
+    run_for_await_surface_fixture("for_await_recv_int");
+}
+
+#[test]
+fn for_await_stream_bytes_drains_to_completion_under_single_worker() {
+    run_for_await_surface_fixture("for_await_stream_bytes");
+}
+
+#[test]
+fn for_await_stream_string_drains_to_completion_under_single_worker() {
+    run_for_await_surface_fixture("for_await_stream_string");
+}
+
+#[test]
+fn typed_streams_string_single_await_recv_drains_to_completion_under_single_worker() {
+    run_for_await_surface_fixture("typed_streams_string");
+}
+
+#[test]
+fn try_recv_stream_string_drains_to_completion_under_single_worker() {
+    run_for_await_surface_fixture("try_recv_stream_string");
+}
+
+#[test]
+fn for_await_recv_f64_drains_to_completion_under_single_worker() {
+    run_for_await_surface_fixture("for_await_recv_f64");
+}
+
+enum WaitOutcome {
+    Found,
+    Timeout,
+    ChildClosed,
+}
+
+fn wait_for_line(rx: &mpsc::Receiver<String>, needle: &str, budget: Duration) -> WaitOutcome {
+    let start = Instant::now();
+    while start.elapsed() < budget {
+        match rx.recv_timeout(budget.saturating_sub(start.elapsed())) {
+            Ok(line) if line.contains(needle) => return WaitOutcome::Found,
+            Ok(_) => {} // banner-adjacent line or blank line — keep waiting
+            Err(RecvTimeoutError::Timeout) => return WaitOutcome::Timeout,
+            Err(RecvTimeoutError::Disconnected) => return WaitOutcome::ChildClosed,
+        }
+    }
+    WaitOutcome::Timeout
+}
+
+#[test]
+fn timeout_zero_is_rejected() {
+    let output = Command::new(hew_binary())
+        .args(["eval", "--timeout", "0", "1 + 1"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[E_USAGE]: --timeout must be at least 1 second"));
+}
+
+#[test]
+fn eval_inline_expression_succeeds() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "1 + 2"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+}
+
+#[test]
+fn eval_std_observe_reads_runtime_metric() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("observe_eval.hew");
+    std::fs::write(
+        &path,
+        "import std.observe;\n\n(observe.read(\"heap.live_bytes\") ?? 0) >= 0\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+}
+
+#[test]
+fn eval_std_observe_scrape_and_series_include_actor_attribution() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("observe_attribution_eval.hew");
+    std::fs::write(
+        &path,
+        r#"import std.observe;
+
+actor Counter {
+    var count: i64;
+
+    receive fn increment(n: i64) {
+        count = count + n;
+    }
+
+    receive fn total() -> i64 {
+        count
+    }
+}
+
+fn run_counter() {
+    let counter = spawn Counter { count: 0 };
+    let _ = counter.increment(1);
+    let _ = counter.increment(2);
+    let _total = counter.total();
+    let _barrier = observe.barrier().expect("observe barrier must flush");
+    println(observe.series());
+    println(observe.scrape());
+}
+run_counter();
+"#,
+    )
+    .unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command
+        .args(["eval", "--timeout", "30", "-f"])
+        .arg(&path)
+        .current_dir(repo_root())
+        .env("HEW_OBSERVE", "hot");
+
+    let output = run_bounded_eval(command, format!("hew eval {}", path.display()));
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("actors.attributed_turns_by_handler_total"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("actors_attributed_turns_by_handler_total"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("actors_attributed_turn_duration_ns_by_handler_total"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Counter.total"), "stdout: {stdout}");
+    assert!(
+        stdout.lines().any(
+            |line| line.starts_with("actors_attributed_turns_by_handler_total{")
+                && !line.ends_with(" 0")
+        ),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line
+            .starts_with("actors_attributed_turn_duration_ns_by_handler_total{")
+            && !line.ends_with(" 0")),
+        "stdout: {stdout}"
+    );
+}
+
+/// An unsupervised actor crash reports the dotted `Actor.handler` label on
+/// stderr — the same registration the observe series above reads, exercised
+/// here through the crash-reporter funnel (`hew-runtime/src/crash.rs`)
+/// instead of the scrape.
+#[test]
+fn eval_unsupervised_actor_crash_reports_dotted_handler_label() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("crash_label_eval.hew");
+    std::fs::write(
+        &path,
+        r#"actor Boom {
+    receive fn detonate() -> i64 {
+        panic("boom");
+    }
+}
+
+fn crash_boom() {
+    let b = spawn Boom;
+    let _ = b.detonate();
+}
+crash_boom();
+"#,
+    )
+    .unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command
+        .args(["eval", "--timeout", "30", "-f"])
+        .arg(&path)
+        .current_dir(repo_root());
+
+    let output = run_bounded_eval(command, format!("hew eval {}", path.display()));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "an unsupervised actor crash must fail the process: stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("hew:   in actor Boom#") && stderr.contains(" handler Boom.detonate"),
+        "expected the dotted `Boom.detonate` handler label in the crash \
+         diagnostic; stderr: {stderr}"
+    );
+}
+
+#[test]
+fn eval_inline_unit_expression_is_not_auto_printed() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", r#"print("unit side-effect\n")"#])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert_no_monomorphic_overload_error(&stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "unit side-effect\n"
+    );
+}
+
+#[test]
+fn eval_file_in_repl_context_succeeds() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("positive_eval.hew");
+    std::fs::write(
+        &path,
+        "fn identity<T>(x: T) -> T {\n    x\n}\n\nidentity(42)\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path());
+    let output = run_bounded_eval(command, format!("hew eval -f {}", path.display()));
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+}
+
+#[test]
+fn eval_file_top_level_if_block_needs_no_spurious_semicolon() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("control_flow_binding.hew");
+    std::fs::write(&path, "if true {\n    println(\"yes\");\n}\n").unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "yes\n");
+    // The session wrapper must not manufacture a semicolon the user never
+    // wrote (it previously drew an "unnecessary semicolon" warning that was
+    // then mistaken for a fatal parse failure).
+    assert!(
+        !stderr.contains("unnecessary semicolon"),
+        "spurious wrapper warning: {stderr}"
+    );
+}
+
+#[test]
+fn eval_file_function_wrapped_control_flow_still_works() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("fn_wrapped_while.hew");
+    std::fs::write(
+        &path,
+        "fn wait() {\n    var n = 2;\n    while n > 0 {\n        n = n - 1;\n    }\n}\n\nwait();\nprintln(\"done\")\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+}
+
+#[test]
+fn eval_file_bad_control_flow_chunk_fails_with_diagnostic() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("bad_control_flow.hew");
+    std::fs::write(
+        &path,
+        "let s = 1;\nif s.contains(\"heap\") {\n    println(\"yes\");\n}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "expected failure, got success");
+    // A non-zero exit must never be silent: an error-severity diagnostic has
+    // to accompany it, not just warnings.
+    assert!(
+        stderr.contains("error"),
+        "exit was non-zero but stderr carries no error diagnostic: {stderr}"
+    );
+}
+
+#[test]
+fn eval_file_resolves_sibling_imports_relative_to_file_path() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("lib.hew"),
+        "pub fn answer() -> i64 {\n    42\n}\n",
+    )
+    .unwrap();
+    let path = nested.join("main.hew");
+    std::fs::write(&path, "import \"lib.hew\";\n\nanswer()\n").unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+}
+
+#[test]
+fn eval_stdin_in_repl_context_succeeds() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(
+        &["eval", "-f", "-"],
+        "fn identity<T>(x: T) -> T {\n    x\n}\n\nidentity(42)\n",
+    );
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+}
+
+#[test]
+fn eval_stdin_file_mode_resolves_imports_from_cwd() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    std::fs::write(
+        dir.path().join("lib.hew"),
+        "pub fn answer() -> i64 {\n    42\n}\n",
+    )
+    .unwrap();
+
+    let output = run_eval_with_stdin_in_dir(
+        &["eval", "-f", "-"],
+        "import \"lib.hew\";\n\nanswer()\n",
+        dir.path(),
+    );
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+}
+
+#[test]
+fn statement_replay_stdin_does_not_repeat_one_shot_statement() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(&["eval", "-f", "-"], "println(\"once\");\n1 + 1\n");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "once\n2\n");
+}
+
+#[test]
+fn statement_replay_repl_does_not_repeat_one_shot_statement() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(&["eval"], "println(\"once\");\n1 + 1\n:quit\n");
+
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.matches("once\n").count() == 1 && stdout.contains("2\n")
+    });
+}
+
+/// A failing input surfaces the child's own stderr, and the session goes on.
+#[test]
+fn repl_surfaces_runtime_stderr_and_continues() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(&["eval"], "panic(\"eval stderr\")\n1 + 1\n:quit\n");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_failed_prompt_stdout(&output, |stdout| stdout.contains("2\n"));
+    assert!(stderr.contains("eval stderr"), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn repl_suppresses_interactive_chrome_when_only_stdout_is_a_terminal() {
+    let output = run_eval_with_piped_stdin_and_pty_stdout(&["eval"], ":quit\n");
+
+    assert_prompt_stdout(&output, |stdout| {
+        !stdout.contains("Hew REPL v")
+            && !stdout.contains("Type :help for commands")
+            && !stdout.contains("hew>")
+    });
+}
+
+#[test]
+fn repl_loads_and_runs_hello_world_file() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(
+        &["eval"],
+        ":load examples/playground/basics/hello_world.hew\nmain()\n:quit\n",
+    );
+
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains("Hello, World!\n")
+            && stdout.contains("Loaded examples/playground/basics/hello_world.hew")
+    });
+}
+
+#[test]
+fn a_script_that_calls_main_is_refused() {
+    let output = run_eval_with_stdin(&["eval", "main()"], "");
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("statements cannot call `main` here"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn repl_type_command_reads_interactive_item() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(
+        &["eval"],
+        "fn give_int() -> i64 { 42 }\n:type give_int()\n:quit\n",
+    );
+
+    assert_prompt_stdout(&output, |stdout| stdout.contains("i64\n"));
+}
+
+#[test]
+fn repl_displays_typed_generator_description() {
+    let output = run_eval_with_stdin(&["eval"], "gen { yield 1; yield 2; }\n:quit\n");
+
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains("<Generator<i64, ()>>\n") && !stdout.contains("<generator>\n")
+    });
+}
+
+#[test]
+fn repl_type_command_surfaces_diagnostic_when_no_type_info() {
+    let output = run_eval_with_stdin(&["eval"], ":type None\n:quit\n");
+
+    assert_failed_prompt_stdout(&output, str::is_empty);
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains("1 | None\n") && !stderr.contains("let "),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("unknown"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_timeout_exit_code_is_non_zero() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("timeout_eval.hew");
+    std::fs::write(
+        &path,
+        "fn wait_long() {\n    sleep(1h);\n}\n\nwait_long()\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("--timeout")
+        .arg("1")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[E_COMMAND_FAILED]: evaluation timed out after 1s"));
+}
+
+#[test]
+fn eval_large_stdout_completes_before_timeout() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("large_stdout_eval.hew");
+    std::fs::write(
+        &path,
+        "scope {\n    var i = 0;\n    while i < 20000 {\n        println(\"line\");\n        i = i + 1;\n    }\n}\n",
+    )
+    .unwrap();
+
+    // A hang watchdog, not a perf gate: 20 000 println calls take well under a
+    // second, and only a stuck program trips 300 s.
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("--timeout")
+        .arg("300")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.lines().count(), 20_000);
+    assert!(stdout.starts_with("line\n"), "stdout: {stdout}");
+    assert!(stdout.ends_with("line\n"), "stdout: {stdout}");
+}
+
+#[test]
+fn eval_large_stderr_completes_before_timeout() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("large_stderr_eval.hew");
+    std::fs::write(
+        &path,
+        "import std.io;\n\nfn spam_err() {\n    var i = 0;\n    while i < 20000 {\n        io.write_err(\"line\\n\").expect(\"standard I/O\");\n        i = i + 1;\n    }\n}\n\nspam_err()\n42\n",
+    )
+    .unwrap();
+
+    // A hang watchdog, not a perf gate: 20 000 write_err calls take well under a
+    // second, and only a stuck program trips 300 s.
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("--timeout")
+        .arg("300")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+}
+
+#[test]
+fn eval_repl_timeout_is_reported_and_quit_still_works() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(
+        &["eval", "--timeout", "1"],
+        "scope {\n    loop {\n        println(\"tick\");\n        sleep(10ms);\n    }\n}\n:quit\n",
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains("evaluation timed out after 1s"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn eval_repl_continues_balanced_incomplete_expression() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(&["eval"], "1 +\n2\n:quit\n");
+
+    assert_prompt_stdout(&output, |stdout| stdout.contains("3\n"));
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(!stderr.contains("expected expression"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_repl_reports_balanced_invalid_input_without_waiting() {
+    let output = run_eval_with_stdin(&["eval"], "1 + )\n:quit\n");
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<repl>:1:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
+    assert!(stderr.contains("1 | 1 + )"), "stderr: {stderr}");
+    assert!(!stderr.contains("println("), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_stdin_continues_balanced_incomplete_expression() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(&["eval", "-f", "-"], "1 +\n2\n");
+
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+}
+
+#[test]
+fn eval_stdin_reports_balanced_invalid_input() {
+    let output = run_eval_with_stdin(&["eval", "-f", "-"], "1 + *\n");
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<stdin>:1:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
+    assert!(stderr.contains("expected expression"), "stderr: {stderr}");
+    assert!(stderr.contains("1 | 1 + *"), "stderr: {stderr}");
+    assert!(!stderr.contains("println("), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_file_continues_balanced_incomplete_expression() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("balanced_incomplete.hew");
+    std::fs::write(&path, "1 +\n2\n").unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+}
+
+#[test]
+fn eval_file_reports_balanced_invalid_input() {
+    let dir = support::tempdir();
+    let path = dir.path().join("balanced_invalid.hew");
+    std::fs::write(&path, "1 + *\n").unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let header = format!("{}:1:", path.display());
+    assert!(stderr.contains(&header), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
+    assert!(stderr.contains("expected expression"), "stderr: {stderr}");
+    assert!(stderr.contains("1 | 1 + *"), "stderr: {stderr}");
+    assert!(!stderr.contains("println("), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_inline_parse_errors_render_cli_diagnostics() {
+    let output = Command::new(hew_binary())
+        .args(["eval", "1 +"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<eval>:1:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
+    assert!(stderr.contains("1 | 1 +"), "stderr: {stderr}");
+    assert!(!stderr.contains("println("), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_inline_statement_type_errors_render_user_input() {
+    let output = Command::new(hew_binary())
+        .args(["eval", "let x: i64 = \"oops\";"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<eval>:1:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("type mismatch: expected `i64`, found `string`"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("1 | let x: i64 = \"oops\";"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("2 |"), "stderr: {stderr}");
+    assert!(!stderr.contains("fn main()"), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_inline_expression_type_errors_render_user_input() {
+    let output = Command::new(hew_binary())
+        .args(["eval", "1 + \"x\""])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<eval>:1:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("cannot apply `+` to `i64` and `string`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("1 | 1 + \"x\""), "stderr: {stderr}");
+    assert!(!stderr.contains("println("), "stderr: {stderr}");
+    assert!(!stderr.contains("2 |"), "stderr: {stderr}");
+    assert!(!stderr.contains("fn main()"), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_repl_statement_type_errors_render_user_input() {
+    let output = run_eval_with_stdin(&["eval"], "let x: i64 = \"oops\";\n:quit\n");
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<repl>:1:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("type mismatch: expected `i64`, found `string`"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("1 | let x: i64 = \"oops\";"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("2 |"), "stderr: {stderr}");
+    assert!(!stderr.contains("fn main()"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_repl_expression_type_errors_render_user_input() {
+    let output = run_eval_with_stdin(&["eval"], "1 + \"x\"\n:quit\n");
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<repl>:1:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("cannot apply `+` to `i64` and `string`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("1 | 1 + \"x\""), "stderr: {stderr}");
+    assert!(!stderr.contains("println("), "stderr: {stderr}");
+    assert!(!stderr.contains("2 |"), "stderr: {stderr}");
+    assert!(!stderr.contains("fn main()"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_stdin_statement_type_errors_render_user_input() {
+    let output = run_eval_with_stdin(&["eval", "-f", "-"], "let x: i64 = \"oops\";\n");
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<stdin>:1:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("type mismatch: expected `i64`, found `string`"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("1 | let x: i64 = \"oops\";"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("2 |"), "stderr: {stderr}");
+    assert!(!stderr.contains("fn main()"), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_stdin_expression_type_errors_render_user_input() {
+    let output = run_eval_with_stdin(&["eval", "-f", "-"], "1 + \"x\"\n");
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("<stdin>:1:"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("cannot apply `+` to `i64` and `string`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("1 | 1 + \"x\""), "stderr: {stderr}");
+    assert!(!stderr.contains("println("), "stderr: {stderr}");
+    assert!(!stderr.contains("2 |"), "stderr: {stderr}");
+    assert!(!stderr.contains("fn main()"), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_repl_load_parse_errors_render_cli_diagnostics() {
+    let dir = support::tempdir();
+    let path = dir.path().join("bad_load.hew");
+    std::fs::write(&path, "fn broken(\n").unwrap();
+
+    let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let header = format!("{}:1:", path.display());
+    assert!(stderr.contains(&header), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
+    assert!(stderr.contains("1 | fn broken("), "stderr: {stderr}");
+}
+
+#[test]
+fn eval_repl_load_non_root_type_errors_render_imported_filename() {
+    let dir = support::tempdir();
+    let path = dir.path().join("main.hew");
+    let dep_path = dir.path().join("dep.hew");
+    std::fs::write(&path, "import \"dep.hew\";\n\nfn main() {}\n").unwrap();
+    std::fs::write(&dep_path, "pub fn mistyped() -> i64 { true }\n").unwrap();
+
+    let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    // The import resolver canonicalizes the dep path, so the rendered
+    // filename uses the canonical form — on Windows runners that expands
+    // 8.3 short names (RUNNER~1) the raw tempdir path would never match.
+    // `hew-compile::display_path` (#3416) strips `canonicalize()`'s Windows
+    // extended-length `\\?\` prefix before rendering, so the expectation
+    // here strips it too rather than asserting the raw canonical form.
+    let dep_canonical = dep_path.canonicalize().unwrap_or_else(|_| dep_path.clone());
+    let dep_display = dep_canonical.display().to_string();
+    let dep_display = dep_display
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| dep_display.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or(dep_display);
+    let dep_header = format!("{dep_display}:1:");
+    assert!(stderr.contains(&dep_header), "stderr: {stderr}");
+    assert!(
+        stderr.contains("pub fn mistyped() -> i64 { true }"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("diagnostics already rendered"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn eval_repl_load_valid_file_succeeds() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("load_ok.hew");
+    std::fs::write(&path, "fn answer() -> i64 {\n    42\n}\n").unwrap();
+
+    let output = run_eval_with_stdin(
+        &["eval"],
+        &format!(":load {}\nanswer()\n:quit\n", path.display()),
+    );
+
+    assert_prompt_stdout(&output, |stdout| {
+        stdout == format!("Loaded {}: 1 definition.\n42\n", path.display())
+    });
+}
+
+#[test]
+fn eval_repl_load_resolves_sibling_imports_relative_to_file_path() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("lib.hew"),
+        "pub fn answer() -> i64 {\n    42\n}\n",
+    )
+    .unwrap();
+
+    let path = nested.join("load_main.hew");
+    std::fs::write(&path, "import \"lib.hew\";\n\nanswer()\n").unwrap();
+
+    let output = run_eval_with_stdin(&["eval"], &format!(":load {}\n:quit\n", path.display()));
+
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains(&format!("Loaded {}", path.display())) && stdout.contains("42\n")
+    });
+}
+
+/// `:clear` must confirm on stdout regardless of whether the
+/// codegen backend is available — it is a pure session-state operation.
+#[test]
+fn eval_repl_clear_emits_confirmation() {
+    let output = run_eval_with_stdin(&["eval"], ":clear\n:quit\n");
+    // A piped session prints only the response, with no banner or prompt.
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.starts_with("Cleared ") && stdout.lines().count() == 1 && !stdout.contains("hew>")
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("previous session ended"), "{stderr}");
+}
+
+/// `:clear` must drop all accumulated items and bindings so that previously
+/// defined names are no longer visible and can be safely redefined.
+#[test]
+fn eval_repl_clear_resets_session_state() {
+    require_codegen();
+
+    // Round 1: define a function, call it (get 42).
+    // Round 2: :clear, redefine the *same* function with 99, call it again.
+    // If :clear didn't reset the session the duplicate definition would cause
+    // a compile error or the old value would leak through.
+    let output = run_eval_with_stdin(
+        &["eval"],
+        "fn answer() -> i64 { 42 }\nanswer()\n:clear\nfn answer() -> i64 { 99 }\nanswer()\n:quit\n",
+    );
+
+    assert_prompt_stdout(&output, |stdout| {
+        stdout.contains("42\n")
+            && stdout.contains("Cleared 1 definition and 0 values.\n")
+            && stdout.contains("99\n")
+    });
+}
+
+#[test]
+fn eval_repl_session_commands_introspect_state() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(
+        &["eval"],
+        "fn answer(x: i64) -> i64 { x + 1 }\n:session\n:quit\n",
+    );
+
+    assert_prompt_stdout(&output, |stdout| stdout == "fn answer(x: i64) -> i64\n");
+}
+
+#[test]
+fn eval_file_type_errors_render_cli_diagnostics() {
+    let dir = support::tempdir();
+    let path = dir.path().join("negative_eval.hew");
+    std::fs::write(&path, "fn broken() -> i64 {\n    \"oops\"\n}\n").unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let header = format!("{}:2:", path.display());
+    assert!(stderr.contains(&header), "stderr: {stderr}");
+    assert!(
+        stderr.contains("type mismatch: expected `i64`, found `string`"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("2 |     \"oops\""), "stderr: {stderr}");
+    assert!(stderr.contains("|     ^^^^^^"), "stderr: {stderr}");
+    assert!(!stderr.contains("Error:"), "stderr: {stderr}");
+}
+
+// ---------------------------------------------------------------------------
+// WASM target tests
+// ---------------------------------------------------------------------------
+
+/// `hew eval --target wasm32-wasi <expr>` compiles and runs a simple inline
+/// expression through wasmtime, capturing stdout.
+#[test]
+fn eval_wasm_inline_expression_succeeds() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi", "1 + 2"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+}
+
+/// Captured file evaluation preserves the same call-depth floor as `hew run`.
+#[test]
+fn eval_wasm_file_preserves_stack_floor() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("wasm_eval_file.hew");
+    std::fs::write(
+        &path,
+        "fn depth(n: i64) -> i64 {\n\
+         if n == 0 { 0 } else { let below = depth(n - 1); below + 1 }\n\
+         }\ndepth(10000)\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi", "-f"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "10000\n");
+}
+
+fn assert_wasm_eval_file_output(test_name: &str, source: &str, expected_stdout: &str) {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let dir = support::tempdir();
+    let path = dir.path().join(format!("{test_name}.hew"));
+    std::fs::write(&path, source).expect("write wasm eval oracle source");
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi", "-f"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{test_name}: stderr:\n{}\nstdout:\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        expected_stdout,
+        "{test_name}: stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn eval_wasm_hashmap_string_i64_values_are_correct() {
+    assert_wasm_eval_file_output(
+        "wasm_hashmap_string_i64",
+        r#"
+{
+    var m: HashMap<string, i64> = HashMap.new();
+    m.insert("alpha", 17);
+    m.insert("beta", 25);
+
+    let alpha = match m.get("alpha") {
+        .Some(v) => v,
+        .None => panic("alpha: missing value"),
+    };
+    let beta = match m.get("beta") {
+        .Some(v) => v,
+        .None => panic("beta: missing value"),
+    };
+    let sum = alpha + beta;
+
+    if alpha != 17 { panic(f"alpha: expected 17, got {alpha}"); }
+    if beta != 25 { panic(f"beta: expected 25, got {beta}"); }
+    if !m.contains_key("alpha") { panic("contains alpha: expected true"); }
+    if m.contains_key("missing") { panic("contains missing: expected false"); }
+    if m.len() != 2 { panic(f"len: expected 2, got {m.len()}"); }
+    if sum != 42 { panic(f"sum: expected 42, got {sum}"); }
+
+    print("hashmap-string:");
+    print(alpha);
+    print(":");
+    print(beta);
+    print(":");
+    print(sum);
+    print(":");
+    println(m.len());
+    sum
+}
+"#,
+        "hashmap-string:17:25:42:2\n42\n",
+    );
+}
+
+#[test]
+fn eval_wasm_hashmap_record_key_uses_thunk_values_correctly() {
+    assert_wasm_eval_file_output(
+        "wasm_hashmap_point_i64",
+        r#"
+type Point {
+    x: i64;
+    y: i64;
+}
+
+{
+    var m: HashMap<Point, i64> = HashMap.new();
+    m.insert(Point { x: 3, y: 4 }, 88);
+    m.insert(Point { x: 5, y: 6 }, 99);
+
+    let first = match m.get(Point { x: 3, y: 4 }) {
+        .Some(v) => v,
+        .None => panic("first point: missing value"),
+    };
+    let second = match m.get(Point { x: 5, y: 6 }) {
+        .Some(v) => v,
+        .None => panic("second point: missing value"),
+    };
+
+    if first != 88 { panic(f"first point: expected 88, got {first}"); }
+    if second != 99 { panic(f"second point: expected 99, got {second}"); }
+    if !m.contains_key(Point { x: 3, y: 4 }) { panic("contains first point: expected true"); }
+    if m.contains_key(Point { x: 0, y: 0 }) { panic("contains missing point: expected false"); }
+    if m.len() != 2 { panic(f"len: expected 2, got {m.len()}"); }
+
+    print("hashmap-point:");
+    print(first);
+    print(":");
+    print(second);
+    print(":");
+    println(m.len());
+    first
+}
+"#,
+        "hashmap-point:88:99:2\n88\n",
+    );
+}
+
+#[test]
+fn eval_wasm_hashset_string_values_are_correct() {
+    assert_wasm_eval_file_output(
+        "wasm_hashset_string",
+        r#"
+{
+    var s: HashSet<string> = HashSet.new();
+    let inserted_alpha = s.insert("alpha");
+    let inserted_beta = s.insert("beta");
+    let duplicate_alpha = s.insert("alpha");
+    let has_alpha_before_remove = s.contains("alpha");
+    let has_missing = s.contains("missing");
+    let len_before_remove = s.len();
+    let removed_alpha = s.remove("alpha");
+    let has_alpha_after_remove = s.contains("alpha");
+    let len_after_remove = s.len();
+
+    if !inserted_alpha { panic("insert alpha: expected true"); }
+    if !inserted_beta { panic("insert beta: expected true"); }
+    if duplicate_alpha { panic("duplicate alpha: expected false"); }
+    if !has_alpha_before_remove { panic("contains alpha before remove: expected true"); }
+    if has_missing { panic("contains missing: expected false"); }
+    if len_before_remove != 2 { panic(f"len before remove: expected 2, got {len_before_remove}"); }
+    if !removed_alpha { panic("remove alpha: expected true"); }
+    if has_alpha_after_remove { panic("contains alpha after remove: expected false"); }
+    if len_after_remove != 1 { panic(f"len after remove: expected 1, got {len_after_remove}"); }
+
+    print("hashset-string:");
+    print(inserted_alpha);
+    print(":");
+    print(duplicate_alpha);
+    print(":");
+    print(has_alpha_before_remove);
+    print(":");
+    print(removed_alpha);
+    print(":");
+    println(len_after_remove);
+    len_before_remove + len_after_remove
+}
+"#,
+        "hashset-string:true:false:true:true:1\n3\n",
+    );
+}
+
+/// A WASM eval that runs longer than the timeout exits with a timeout error.
+#[test]
+fn eval_wasm_timeout_is_reported() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("wasm_eval_timeout.hew");
+    // This compiles to WASM; wasmtime spins until the timeout.
+    std::fs::write(
+        &path,
+        "fn spin_forever() -> i64 {\n    var i: i64 = 0;\n    while true { i = i + 1; }\n    i\n}\nspin_forever()\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi", "--timeout", "1", "-f"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("timed out after 1s"),
+        "expected timeout message, stderr: {stderr}"
+    );
+}
+
+/// `hew eval --target wasm32-wasi` without an expression or file is rejected
+/// with a clear diagnostic — interactive REPL is not supported for WASI targets.
+#[test]
+fn eval_wasm_interactive_mode_rejected() {
+    let output = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi"])
+        .current_dir(repo_root())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "expected non-zero exit for WASI interactive REPL attempt"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the prompt runs on this machine only"),
+        "expected rejection diagnostic in stderr, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("wasm32-wasi"),
+        "expected target name in rejection message, got: {stderr}"
+    );
+}
+
+// `compile_wasm_rejects_for_await_receiver_before_link` was deleted with the
+// old `std.channel` surface. The one pipe family (`stream.pipe`/`Sink`/
+// `Stream`) that replaced it now runs on wasm32 as well, so there is no
+// rejection to pin here; the parity cases live in `wasi_run_e2e.rs`.
+
+// ── Runtime-failure output contract ──────────────────────────────────────────
+//
+// When a compiled Hew program exits non-zero, `hew eval` must:
+//   1. Print any stdout the program produced before failure to its own stdout.
+//   2. Exit with the child's exact exit code (not always 1).
+//
+// `panic()` is the Hew builtin that exits non-zero; every native path exits 1,
+// so these tests pin the child's own status rather than a status the CLI could
+// only have invented.
+
+#[test]
+fn eval_inline_runtime_failure_exits_with_child_exit_code_and_stderr() {
+    require_codegen();
+
+    // `panic` exits the child with code 1. `hew eval` must propagate the
+    // child's status and runtime stderr rather than substituting its own.
+    let output = Command::new(hew_binary())
+        .args(["eval", r#"panic("deliberate failure")"#])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected child exit code 1 (Hew panic), got {:?}",
+        output.status.code()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_no_monomorphic_overload_error(&stderr);
+    assert!(
+        stderr.contains("deliberate failure"),
+        "expected runtime stderr on the terminal path, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn eval_file_runtime_failure_exits_with_child_code_and_preserves_stdout() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("partial_output_eval.hew");
+    // A helper that prints before panicking, called as a single expression so
+    // both print and panic run inside the same compiled binary. Stdout
+    // produced before the panic must not be silently discarded, and exit code
+    // must propagate.
+    std::fs::write(
+        &path,
+        "fn do_and_fail() {\n    print(\"partial\\n\");\n    panic(\"deliberate failure\");\n}\ndo_and_fail()\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected child exit code 1 (Hew panic), got {:?}",
+        output.status.code()
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("partial"),
+        "pre-failure stdout was discarded; got stdout: {stdout:?}"
+    );
+}
+
+// ── WASM runtime-failure output contract (parity with native path) ────────────
+//
+// `hew eval --target wasm32-wasi` must honour the same contract as native eval:
+//   1. Stdout produced before failure must not be discarded.
+//   2. The child's exit code must be propagated, not hard-coded to 1.
+
+#[test]
+fn eval_wasm_inline_runtime_failure_exits_with_child_exit_code() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    // `panic` exits the WASM module with code 101.  Without parity the WASM
+    // path would swallow the code and always return 1.
+    let output = Command::new(hew_binary())
+        .args([
+            "eval",
+            "--target",
+            "wasm32-wasi",
+            r#"panic("deliberate failure")"#,
+        ])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected child exit code 1 (Hew panic via WASM), got {:?}",
+        output.status.code()
+    );
+}
+
+/// `exit(code)` round-trips on both targets up to the WASI ceiling, and the
+/// documented limit above it holds.
+///
+/// WASI `proc_exit` refuses a status above 125, so a Hew program that asks for
+/// one reaches the host as 1. The runtime does not remap the status to hide
+/// that: the manifest's `exit-status-range` row states the limit, and this
+/// case is what states it in code.
+#[test]
+fn exit_status_matches_native_up_to_the_wasi_ceiling() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let status_for = |code: &str, target: Option<&str>| {
+        let mut args = vec!["eval"];
+        if let Some(target) = target {
+            args.extend_from_slice(&["--target", target]);
+        }
+        let expression = format!("exit({code})");
+        args.push(&expression);
+        Command::new(hew_binary())
+            .args(&args)
+            .current_dir(repo_root())
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+
+    for code in ["0", "3", "125"] {
+        assert_eq!(
+            status_for(code, Some("wasm32-wasi")),
+            status_for(code, None),
+            "exit({code}) must round-trip identically on both targets"
+        );
+    }
+
+    assert_eq!(status_for("200", None), Some(200), "native exit(200)");
+    assert_eq!(
+        status_for("200", Some("wasm32-wasi")),
+        Some(1),
+        "WASI refuses a proc_exit status above 125; the program's own code does \
+         not reach the host and the module ends as a failure"
+    );
+}
+
+/// An unrecovered trap reports the same typed line and the same process status
+/// on both targets. HEW-SPEC-2026 5.8: the trap code in `hew: failure: ...` is
+/// the runtime's internal fault tag and is never the process exit status, so an
+/// integer overflow exits 1 wherever it is raised.
+#[test]
+fn integer_overflow_traps_identically_on_native_and_wasi() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let expression = "9223372036854775807 + 1";
+    let native = Command::new(hew_binary())
+        .args(["eval", expression])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    let wasi = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi", expression])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    let native_stderr = String::from_utf8_lossy(&native.stderr).replace("\r\n", "\n");
+    let wasi_stderr = String::from_utf8_lossy(&wasi.stderr).replace("\r\n", "\n");
+    assert!(
+        native_stderr.contains("hew: failure: IntegerOverflow (201)"),
+        "native trap line missing: {native_stderr:?}"
+    );
+    assert_eq!(
+        wasi_stderr, native_stderr,
+        "WASI trap diagnostic must match native"
+    );
+    assert_eq!(native.status.code(), Some(1), "native exit status");
+    assert_eq!(
+        wasi.status.code(),
+        native.status.code(),
+        "WASI exit status must match native"
+    );
+}
+
+#[test]
+fn eval_wasm_file_runtime_failure_exits_with_child_code_and_preserves_stdout() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("wasm_partial_output_eval.hew");
+    std::fs::write(
+        &path,
+        "fn do_and_fail() -> i64 {\n    print(\"wasm-partial\\n\");\n    panic(\"deliberate failure\")\n}\ndo_and_fail()\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi", "-f"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected child exit code 1 (Hew panic via WASM), got {:?}",
+        output.status.code()
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("wasm-partial"),
+        "WASM pre-failure stdout was discarded; got stdout: {stdout:?}"
+    );
+}
+
+// ── JSON run contract ─────────────────────────────────────────────────────────
+//
+// `hew eval --format json` must emit a single JSON object on stdout whose
+// `status` field is one of "ok", "compile_error", or "runtime_failure".
+//
+// Contract invariants (all three outcomes):
+//   - Exactly one JSON object on stdout; nothing else on stdout.
+//   - Process exits 0 only for `status == "ok"` and non-zero otherwise.
+//   - `status`      distinguishes the three outcome categories.
+//   - `stdout`      contains program output (may be empty).
+//   - `stderr`      contains captured runtime stderr (empty otherwise).
+//   - `exit_code`   is the child exit code (0 for ok/compile_error).
+//   - `diagnostics` is non-empty exactly when status == "compile_error".
+
+#[test]
+fn eval_json_ok_inline_expression() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", "1 + 2"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "expected exit 0 with --format json, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "ok", "unexpected status: {v}");
+    assert_eq!(v["stdout"], "3\n", "unexpected stdout: {v}");
+    assert_eq!(v["stderr"], "", "stderr must be empty on ok: {v}");
+    assert_eq!(v["exit_code"], 0, "unexpected exit_code: {v}");
+    assert_eq!(v["diagnostics"], "", "diagnostics must be empty on ok: {v}");
+}
+
+#[test]
+fn eval_json_runtime_failure() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", r#"panic("deliberate")"#])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let parent_stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !parent_stderr.contains("deliberate"),
+        "runtime stderr leaked to the parent stderr stream: {parent_stderr:?}"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "runtime_failure", "unexpected status: {v}");
+    assert_eq!(
+        v["exit_code"], 1,
+        "expected child exit code 1 (Hew panic): {v}"
+    );
+    assert!(
+        v["stderr"].as_str().unwrap_or("").contains("deliberate"),
+        "runtime stderr missing from JSON contract: {v}"
+    );
+    assert_eq!(
+        v["diagnostics"], "",
+        "diagnostics must be empty on runtime_failure: {v}"
+    );
+}
+
+#[test]
+fn eval_json_runtime_failure_preserves_stdout() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("partial.hew");
+    std::fs::write(
+        &path,
+        "fn do_it() {\n    print(\"before-fail\\n\");\n    panic(\"deliberate\");\n}\ndo_it()\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command
+        .args(["eval", "--format", "json", "-f"])
+        .arg(&path)
+        .current_dir(dir.path());
+    let output = run_bounded_eval(
+        command,
+        format!("hew eval --format json -f {}", path.display()),
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "runtime_failure", "unexpected status: {v}");
+    assert!(
+        v["stdout"].as_str().unwrap_or("").contains("before-fail"),
+        "pre-failure stdout was not preserved in JSON: {v}"
+    );
+    assert!(
+        v["stderr"].as_str().unwrap_or("").contains("deliberate"),
+        "runtime stderr missing from JSON contract: {v}"
+    );
+}
+
+#[test]
+fn eval_wasm_json_ok_inline_expression() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let output = Command::new(hew_binary())
+        .args([
+            "eval",
+            "--format",
+            "json",
+            "--target",
+            "wasm32-wasi",
+            "1 + 2",
+        ])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "expected exit 0 with --format json on success, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "ok", "unexpected status: {v}");
+    assert_eq!(v["stdout"], "3\n", "unexpected stdout: {v}");
+    assert_eq!(v["stderr"], "", "stderr must be empty on ok: {v}");
+    assert_eq!(v["exit_code"], 0, "unexpected exit_code: {v}");
+    assert_eq!(v["diagnostics"], "", "diagnostics must be empty on ok: {v}");
+}
+
+/// `--format json` keeps a WASI runtime failure inside the JSON contract: the module's
+/// stderr is captured, never leaked to the parent, and the exit status is the
+/// one native reports for the same program.
+#[test]
+fn eval_wasm_json_runtime_failure_captures_stderr_without_leaking() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let expression = r#"panic("deliberate wasm failure")"#;
+    let native = Command::new(hew_binary())
+        .args(["eval", expression])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    let output = Command::new(hew_binary())
+        .args([
+            "eval",
+            "--format",
+            "json",
+            "--target",
+            "wasm32-wasi",
+            expression,
+        ])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "expected non-zero exit with --format json runtime failure"
+    );
+    let parent_stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !parent_stderr.contains("deliberate wasm failure"),
+        "WASM runtime stderr leaked to parent stderr: {parent_stderr:?}"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "runtime_failure", "unexpected status: {v}");
+    assert_eq!(
+        v["exit_code"],
+        native.status.code().expect("native exit status"),
+        "WASI exit status must match native: {v}"
+    );
+    assert!(
+        v["stderr"]
+            .as_str()
+            .unwrap_or("")
+            .contains("deliberate wasm failure"),
+        "WASM runtime stderr missing from JSON contract: {v}"
+    );
+}
+
+#[test]
+fn eval_json_compile_error() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", "this_does_not_exist_at_all()"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let parent_stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        parent_stderr.is_empty(),
+        "compile diagnostics leaked to parent stderr instead of JSON: {parent_stderr:?}"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "compile_error", "unexpected status: {v}");
+    assert_eq!(v["exit_code"], 0, "unexpected exit_code: {v}");
+    assert_eq!(
+        v["stdout"], "",
+        "stdout must be empty on compile error: {v}"
+    );
+    assert_eq!(
+        v["stderr"], "",
+        "stderr must be empty on compile error: {v}"
+    );
+    let diagnostics = v["diagnostics"].as_str().unwrap_or("");
+    assert!(
+        !diagnostics.is_empty(),
+        "diagnostics must be non-empty on compile_error: {v}"
+    );
+    assert!(
+        !diagnostics.contains("\u{1b}["),
+        "compile diagnostics in JSON must not contain ANSI escapes: {diagnostics:?}"
+    );
+    assert!(
+        diagnostics.contains("this_does_not_exist_at_all")
+            || diagnostics.contains("error")
+            || diagnostics.contains("not found"),
+        "diagnostics text appears empty or unhelpful: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn eval_json_compile_error_exits_nonzero() {
+    let dir = support::tempdir();
+    let path = dir.path().join("compile_err.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n    let _ = undefined_symbol_xyz();\n}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "-f"])
+        .arg(&path)
+        .args(["--format", "json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("\"status\":\"compile_error\""),
+        "JSON compile_error status missing from stdout: {stdout}"
+    );
+}
+
+#[test]
+fn eval_json_manifest_message_diagnostic_stays_in_json() {
+    let dir = support::tempdir();
+    std::fs::write(dir.path().join("hew.toml"), "[package]\nname = \"myapp\"\n").unwrap();
+
+    let path = dir.path().join("manifest_error.hew");
+    std::fs::write(&path, "import math;\n\n1 + 2\n").unwrap();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", "-f"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+
+    let parent_stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        parent_stderr.is_empty(),
+        "message diagnostic leaked to parent stderr: {parent_stderr:?}"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "compile_error", "unexpected status: {v}");
+    let diagnostics = v["diagnostics"].as_str().unwrap_or("");
+    assert!(
+        diagnostics.contains("module `math` not found")
+            && diagnostics.contains("hew.toml declares no dependency with that name"),
+        "expected manifest diagnostic in JSON payload: {diagnostics:?}"
+    );
+    assert!(
+        diagnostics.contains("did you mean `std.math`?"),
+        "expected manifest hint in JSON payload: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn eval_json_requires_non_interactive() {
+    // --format json without -f and without an expression (interactive mode) is rejected.
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "expected failure for --format json in interactive mode"
+    );
+    let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(failure["code"], "E_USAGE", "{failure}");
+    assert!(
+        failure["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--format json")),
+        "expected --format json in error message: {failure}"
+    );
+}
+
+#[test]
+fn eval_json_file_ok() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("json_ok.hew");
+    std::fs::write(&path, "42\n").unwrap();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", "-f"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "expected exit 0 with --format json"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+
+    assert_eq!(v["status"], "ok", "unexpected status: {v}");
+    assert_eq!(v["stdout"], "42\n", "unexpected stdout: {v}");
+}
+
+// ── Cross-chunk output-preservation regression ────────────────────────────────
+//
+// When a file contains multiple top-level chunks (separated by a complete
+// statement boundary) and a later chunk fails at runtime, the stdout produced
+// by earlier successful chunks must not be dropped.
+//
+// Each chunk runs in its own binary; `eval_source_file_cli` prepends the
+// output collected from earlier chunks to the failing chunk's stdout.
+// `:load` goes through the same function, so these tests cover it.
+
+/// Write a two-chunk .hew file:
+///   chunk 1 — bare `print("prior-chunk\n")` (complete expression, emits stdout)
+///   chunk 2 — bare `panic("boom")`           (complete expression, exits 1)
+///
+/// The blank line between them ensures the chunk-splitter in
+/// `eval_source_file_cli` finishes chunk 1 before starting chunk 2.
+fn write_cross_chunk_failure_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("cross_chunk_failure.hew");
+    std::fs::write(&path, "print(\"prior-chunk\\n\")\n\npanic(\"boom\")\n").unwrap();
+    path
+}
+
+/// Return a multi-line diagnostic string for a cross-chunk failure assertion.
+///
+/// Embeds exit code (or "signal" when the process was killed by a signal),
+/// full stderr, full stdout, and the input file path so that a failing
+/// assertion message is immediately classifiable — e.g. tempdir setup
+/// error, compile diagnostic, linker failure, or a real exit-code
+/// regression — without needing to re-run or re-trigger the job.
+fn cross_chunk_failure_ctx(output: &Output, path: &Path) -> String {
+    let code = match output.status.code() {
+        Some(c) => format!("{c}"),
+        None => "signal".to_owned(),
+    };
+    format!(
+        "\n  file:      {}\n  exit_code: {code}\n  stderr:    {:?}\n  stdout:    {:?}",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout),
+    )
+}
+
+#[test]
+fn eval_file_cross_chunk_failure_preserves_prior_chunk_stdout() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = write_cross_chunk_failure_file(dir.path());
+
+    let output = Command::new(hew_binary())
+        .arg("eval")
+        .arg("-f")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    let ctx = cross_chunk_failure_ctx(&output, &path);
+    assert!(
+        !output.status.success(),
+        "expected non-zero exit on runtime failure{ctx}"
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected child exit code 1{ctx}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("prior-chunk"),
+        "stdout from earlier chunk was dropped{ctx}"
+    );
+}
+
+#[test]
+fn eval_json_file_cross_chunk_failure_preserves_prior_chunk_stdout() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = write_cross_chunk_failure_file(dir.path());
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", "-f"])
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    let ctx = cross_chunk_failure_ctx(&output, &path);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected runtime failure exit 1 with --format json{ctx}"
+    );
+
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&raw)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nraw: {raw}\n{ctx}"));
+
+    assert_eq!(
+        v["status"], "runtime_failure",
+        "unexpected status: {v}{ctx}"
+    );
+    assert_eq!(v["exit_code"], 1, "expected child exit code 1: {v}{ctx}");
+    let captured = v["stdout"].as_str().unwrap_or("");
+    assert!(
+        captured.contains("prior-chunk"),
+        "stdout from earlier chunk was absent in JSON contract: {v}{ctx}"
+    );
+}
+
+/// Assert that per-submission output appears in the pipe *before* the process exits.
+///
+/// When `hew eval`'s stdout is piped, libc uses full block-buffering by
+/// default.  Without an explicit `stdout().flush()` after each `print!`,
+/// output is held in the buffer until exit — the reported symptom.
+///
+/// Piped stdout is non-interactive, so `hew eval` suppresses its startup
+/// banner here (see `run_interactive`'s tty check) — there is no readiness
+/// marker to wait on before sending input. The pipe buffers writes
+/// regardless of whether the child has reached `readline()` yet, so the
+/// statement is written immediately; the flush invariant is proven by
+/// waiting for its output to arrive before the process exits.
+///
+/// `--timeout 120` bounds execution of each compiled program. Compilation and
+/// linking happen before that deadline; the two-minute `FLUSH_BUDGET` is the
+/// separate outer compile-and-output allowance. Keep the runtime limit intact
+/// so this remains a meaningful flush and recovery check.
+#[test]
+fn eval_repl_piped_stdout_flushes_per_submission() {
+    const FLUSH_BUDGET: Duration = Duration::from_mins(2);
+
+    require_codegen();
+
+    let mut child = Command::new(hew_binary())
+        .args(["eval", "--timeout", "120"])
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn hew eval");
+
+    let mut stdin = child.stdin.take().expect("stdin piped");
+    let stdout = child.stdout.take().expect("stdout piped");
+    let stderr = child.stderr.take().expect("stderr piped");
+
+    // Read lines from child stdout on a background thread, forwarding each
+    // line to the channel so the main thread can time-bound the wait.
+    let (tx, rx) = mpsc::channel::<String>();
+    let reader_thread = std::thread::spawn(move || {
+        let buf = std::io::BufReader::new(stdout);
+        for line in buf.lines() {
+            match line {
+                Ok(l) => {
+                    if tx.send(l).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = String::new();
+        let mut reader = std::io::BufReader::new(stderr);
+        let _ = reader.read_to_string(&mut buf);
+        buf
+    });
+
+    // Send one statement that produces output.
+    stdin
+        .write_all(b"println(\"flush-check\");\n")
+        .expect("write to hew eval stdin");
+    // Ensure the line reaches the child's stdin buffer.
+    stdin.flush().expect("flush hew eval stdin");
+
+    let wait_outcome = wait_for_line(&rx, "flush-check", FLUSH_BUDGET);
+
+    // Gracefully terminate the process regardless of outcome.
+    let _ = stdin.write_all(b":quit\n");
+    let _ = stdin.flush();
+    drop(stdin);
+    let _ = reader_thread.join();
+    let child_status = child.wait().expect("wait on hew eval");
+    let stderr_output = stderr_thread
+        .join()
+        .unwrap_or_else(|_| String::from("<stderr reader panicked>"));
+    let stderr_suffix = if stderr_output.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\nstderr: {stderr_output}")
+    };
+
+    match wait_outcome {
+        WaitOutcome::Found => {}
+        WaitOutcome::Timeout => panic!(
+            "'flush-check' did not arrive in the pipe within {FLUSH_BUDGET:?} — per-submission \
+             stdout flush is missing or stalled\nstatus: {child_status}{stderr_suffix}"
+        ),
+        WaitOutcome::ChildClosed => panic!(
+            "child stdout closed before 'flush-check' was observed; child likely exited or \
+             crashed — investigate the child process\nstatus: {child_status}{stderr_suffix}"
+        ),
+    }
+}
+
+/// Scripted multi-line input must not leak either interactive prompt into
+/// captured stdout. The continuation prompt needs the same terminal gate as
+/// the primary prompt.
+#[test]
+fn eval_repl_non_tty_suppresses_primary_and_continuation_prompts() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(
+        &["eval"],
+        "fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\nadd(20, 22)\n:quit\n",
+    );
+
+    assert_repl_emits_line(&output, "42");
+    assert_prompt_stdout(&output, |stdout| {
+        !stdout.contains("hew>") && !stdout.contains("... ")
+    });
+}
+
+/// `--quiet` explicitly suppresses the startup banner, in addition to the
+/// automatic non-tty suppression covered above.
+#[test]
+fn eval_repl_quiet_flag_suppresses_startup_boilerplate() {
+    require_codegen();
+
+    let output = run_eval_with_stdin(&["eval", "--quiet"], ":quit\n");
+
+    assert_prompt_stdout(&output, |stdout| !stdout.contains("Hew REPL"));
+}
+
+/// End-to-end: a user function that returns `Result<i64, string>` constructs
+/// `Ok` / `Err`, and a match-statement on the result binds each variant's
+/// payload and dispatches per-arm bodies. Guards against the substrate gap
+/// that produced `UnresolvedSymbol("Ok")` at HIR resolution and `match arm
+/// variant not registered in machine/enum ctor registry` for the arms.
+///
+/// The fix registered built-in `Option<T>` / `Result<T, E>` in HIR's
+/// `machine_ctor_registry` + `enum_variants_by_name` pre-pass, and added a
+/// `Stmt::Match` lowering arm so statement-position `match` reaches the
+/// match builder. We run the program end-to-end (not just inspect IR) and
+/// assert the byte-level stdout so codegen runs the right branch per match.
+#[test]
+fn run_result_ok_err_ctors_and_match_arms_dispatch_per_variant() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("result_match.hew");
+    std::fs::write(
+        &hew_src,
+        "fn parse_positive(n: i64) -> Result<i64, i64> {\n\
+         \x20   if n == 42 {\n\
+         \x20       .Ok(42)\n\
+         \x20   } else {\n\
+         \x20       .Err(0)\n\
+         \x20   }\n\
+         }\n\
+         \n\
+         fn main() {\n\
+         \x20   let r1 = parse_positive(42);\n\
+         \x20   let r2 = parse_positive(7);\n\
+         \x20   match r1 {\n\
+         \x20       .Ok(n) => println(n),\n\
+         \x20       .Err(e) => println(e),\n\
+         \x20   }\n\
+         \x20   match r2 {\n\
+         \x20       .Ok(n) => println(n),\n\
+         \x20       .Err(e) => println(e),\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n0\n",);
+}
+
+/// Negative probe: matching an `Option<T>` pattern (`Some` / `None`) against
+/// a `Result<T, E>` scrutinee must be rejected at type-check time, not
+/// silently miscompiled. Guards against the failure mode where the HIR
+/// match-arm lowering would have happily accepted any registered variant
+/// name regardless of the scrutinee's enum type.
+///
+/// Asserts a non-zero exit code with a stderr message that mentions the
+/// offending variant and the scrutinee enum. The check is by substring to
+/// avoid coupling to the exact diagnostic phrasing.
+#[test]
+fn match_wrong_variant_against_result_scrutinee_is_compile_time_type_error() {
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("result_wrong_variant.hew");
+    std::fs::write(
+        &hew_src,
+        "fn main() {\n\
+         \x20   let r: Result<i64, string> = .Ok(1);\n\
+         \x20   match r {\n\
+         \x20       .Some(x) => println(x),\n\
+         \x20       None => println(0),\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "hew run should fail on wrong-variant match; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains("Some") && stderr.contains("Result"),
+        "stderr should name the offending variant `Some` and the scrutinee enum `Result`; got: {stderr}"
+    );
+}
+
+/// Positive probe: a `.len()` / `.starts_with(...)` / `.to_upper()` chain
+/// on a string runs end-to-end via the `impl string` block in
+/// std/builtins.hew rather than the legacy per-symbol FFI dispatch table
+/// in `check_string_method`.  Asserts byte-level stdout so codegen actually
+/// executes the runtime FFI symbols selected by method dispatch.
+#[test]
+fn run_string_methods_dispatch_through_impl_block() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("string_impl_methods.hew");
+    std::fs::write(
+        &hew_src,
+        "fn main() {\n\
+         \x20   let s: string = \"hello world\";\n\
+         \x20   println(s.len());\n\
+         \x20   if s.starts_with(\"hello\") {\n\
+         \x20       println(\"matched\");\n\
+         \x20   }\n\
+         \x20   let upper = s.to_upper();\n\
+         \x20   println(upper);\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "11\nmatched\nHELLO WORLD\n",
+    );
+}
+
+/// Negative probe: calling a nonexistent string method must error at check
+/// time with an undefined-method diagnostic, not silently miscompile or
+/// fail at runtime.  Guards against the impl-block raise accidentally
+/// admitting any identifier as a method on `Ty::String`.
+#[test]
+fn unknown_string_method_errors_at_check_time() {
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("string_unknown_method.hew");
+    std::fs::write(
+        &hew_src,
+        "fn main() {\n\
+         \x20   let s: string = \"hello\";\n\
+         \x20   let _ = s.no_such_method();\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "hew run should fail on unknown string method; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains("no_such_method"),
+        "stderr should name the missing method `no_such_method`; got: {stderr}"
+    );
+}
+
+/// Slice ε probe 1 — generic machine with a `<T: Display>` where-clause runs
+/// end-to-end.  The machine `Tagger<T: Display>` has states `Empty` and
+/// `Tagged { value: T }` plus a `Tag { value: T }` event.  The main function
+/// drives a `Tagger<i64>` from `Empty` → `Tagged` via one `step()` call and
+/// then prints the current state name.  Expected output: `Tagged`.
+#[test]
+fn trait_bound_probe1_bounded_machine_runs() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("tagger.hew");
+    std::fs::write(
+        &hew_src,
+        "machine Tagger<T: Display> {\n    events {\n        Tag { value: T; }\n    }\n    state Empty;\n    state Tagged { value: T; }\n    on Tag: Empty => Tagged { value: event.value }\n    on Tag: Tagged => Tagged reenter { value: event.value }\n}\n\nfn main() {\n    var t: Tagger<i64> = .Empty;\n    let _ = t.step(.Tag { value: 42 }).expect(\"machine step failed\");\n    println(t.state_name());\n}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed for bounded machine; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Tagged\n",
+        "state_name() should return \"Tagged\" after stepping through Tag event",
+    );
+}
+
+/// Slice ε probe 2 — machine with two independent bounded type parameters
+/// `<A: Display, B: Display>` runs end-to-end.  Instantiated as
+/// `Pair<i64, string>`, this exercises the multi-type-param generics surface
+/// on machines: state fields, event fields, and state-name dispatch all work
+/// across different concrete monomorphizations.  Uses only machine dispatch
+/// (`.step()` / `.state_name()`) so the probe is not blocked by the L1
+/// generic monomorphization gap in MIR codegen.
+#[test]
+fn trait_bound_probe2_multi_bound_machine_runs() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("pair_machine.hew");
+    std::fs::write(
+        &hew_src,
+        "machine Pair<A: Display, B: Display> {\n    events {\n        Load { first: A; second: B; }\n        Clear;\n    }\n    state Empty;\n    state Full { first: A; second: B; }\n    on Load: Empty => Full { first: event.first, second: event.second }\n    on Load: Full => Full reenter { first: event.first, second: event.second }\n    on Clear: Empty => Empty reenter;\n    on Clear: Full => Empty;\n}\n\nfn main() {\n    var p: Pair<i64, i64> = .Empty;\n    let _ = p.step(.Load { first: 42, second: 99 }).expect(\"machine step failed\");\n    println(p.state_name());\n}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed for multi-param bounded machine; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Full\n",
+        "state_name() should return \"Full\" after loading both fields",
+    );
+}
+
+/// Slice ε probe 3 — `impl<T> Trait for UserType<T> where T: Bound` method
+/// dispatched by dot-syntax on a concrete generic receiver runs end-to-end.
+/// `p.next()` on a `Pair<i64>` resolves through the inherent-method table to
+/// the qualified `Pair::next` symbol, registers the `Pair::next$$i64`
+/// monomorphization, and dispatches to a concrete MIR body. The `where T:
+/// Display` predicate on the impl's own type parameter is admitted; the
+/// `type Item = T` associated-type binding is checker-only metadata and does
+/// not block this projection-free method (the method's return type is the
+/// concrete `Option<T>`, not a `Self::Item` projection).
+///
+/// `Iterator::next` takes `var self`, so the impl receiver is `var p:
+/// Pair<T>` (a concretely-typed spelling of `var self`) and the call-site
+/// binding is `var` — the dual-return `(Option<T>, Pair<T>)` write-back ABI
+/// must agree between the dispatch site and the monomorphized body.
+#[test]
+fn trait_bound_probe3_where_clause_impl_dispatch_runs() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("pair_iter.hew");
+    std::fs::write(
+        &hew_src,
+        "pub type Pair<T> {\n    left: T;\n    right: T;\n}\n\nimpl<T> Iterator for Pair<T> where T: Display {\n    type Item = T;\n    fn next(var self) -> Option<T> {\n        .Some(self.left)\n    }\n}\n\nfn main() {\n    var p = Pair { left: 77, right: 88 };\n    match p.next() {\n        .Some(x) => println(x),\n        .None => println(-1),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed for where-clause impl dispatch; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "77\n",
+        "Pair::next under where T: Display must return Some(left) and print 77",
+    );
+}
+
+/// Pinned ABI regression — a `var self` receiver spelled as the impl's own
+/// concrete type (`var c: Counter<T>`, not literal `Self`) behind where-clause
+/// trait dispatch must use the dual-return `(Option<T>, Counter<T>)` ABI on
+/// BOTH sides of the call. The registry/checker recognize the concretely-typed
+/// spelling; when body lowering used a narrower Self-only predicate the
+/// monomorphized body returned a plain `Option$$i64` against a call dest of
+/// `{ Option$$i64, Counter$$i64 }` — a fail-closed struct-type mismatch at
+/// every dispatch site. Two `next()` calls pin both tuple fields: field 0 (the
+/// `Option` payload, `77`) and field 1 (the written-back receiver — the second
+/// call prints `88` only if the mutation actually landed).
+#[test]
+fn var_self_concrete_receiver_trait_dispatch_option_abi_and_writeback() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("counter_iter.hew");
+    std::fs::write(
+        &hew_src,
+        "pub type Counter<T> {\n    current: T;\n    step: T;\n}\n\nimpl<T> Iterator for Counter<T> where T: Display {\n    type Item = T;\n    fn next(var self) -> Option<T> {\n        let out = self.current;\n        self.current = self.step;\n        .Some(out)\n    }\n}\n\nfn main() {\n    var c = Counter { current: 77, step: 88 };\n    match c.next() {\n        .Some(x) => println(x),\n        .None => println(-1),\n    }\n    match c.next() {\n        .Some(x) => println(x),\n        .None => println(-1),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed for var-self concrete-receiver dispatch; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "77\n88\n",
+        "first next() must yield the original current (77); the second must \
+         yield the written-back value (88) — anything else means the \
+         dual-return write-back ABI dropped the receiver update",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Totality probes for the Unit-coercion seams the HIR shadow asserts
+// instrument (actor-ask reply, dyn-method return, static trait-method
+// dispatch). Each program returns a concrete non-Unit type across the seam,
+// so a debug build runs the asserts against real checker output.
+// ---------------------------------------------------------------------------
+
+fn run_hew_source(file_name: &str, src: &str) -> Output {
+    let dir = support::tempdir();
+    let hew_src = dir.path().join(file_name);
+    std::fs::write(&hew_src, src).unwrap();
+    Command::new(hew_binary())
+        .arg("run")
+        .arg(&hew_src)
+        .current_dir(repo_root())
+        .output()
+        .unwrap()
+}
+
+/// Actor-ask reply seam: a `select { reply from w.twice(..) => reply }` ask
+/// returns a concrete `i64` reply, surfaced as the process exit code. This is
+/// the codegen-supported ask form (cf. `examples/v05/actor_ask_race.hew`); the
+/// ask-reply totality assert runs during lowering of the reply binding.
+#[test]
+fn w4_047_actor_ask_reply_concrete_type_totality() {
+    require_codegen();
+
+    let output = run_hew_source(
+        "ask_reply.hew",
+        "actor Doubler {\n\
+         \x20   receive fn twice(n: i64) -> i64 { n * 2 }\n\
+         }\n\
+         fn main() -> i64 {\n\
+         \x20   let w = spawn Doubler;\n\
+         \x20   let r = select {\n\
+         \x20       reply from w.twice(21) => reply.expect(\"ask reply\"),\n\
+         \x20   };\n\
+         \x20   r\n\
+         }\n",
+    );
+
+    // 21*2 = 42, returned as the process exit code.
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "actor-ask reply probe should exit 42; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[test]
+fn w4_047_static_trait_dispatch_concrete_return_totality() {
+    require_codegen();
+
+    let output = run_hew_source(
+        "static_valued.hew",
+        "trait Valued {\n    fn value(self) -> i64;\n}\n\ntype Token {\n    id: i64;\n}\n\nimpl Valued for Token {\n    fn value(self) -> i64 {\n        self.id\n    }\n}\n\nfn show<T: Valued>(item: T) -> i64 {\n    item.value()\n}\n\nfn main() {\n    let t = Token { id: 42 };\n    println(f\"{show(t)}\");\n}\n",
+    );
+
+    assert!(
+        output.status.success(),
+        "static trait-dispatch probe should run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(strip_ansi(&String::from_utf8_lossy(&output.stdout)), "42\n");
+}
+
+// ---------------------------------------------------------------------------
+// `hew eval` reliability fixes, verified end-to-end:
+//   * whole-program completeness lints stay silent for REPL fragments
+//   * runtime failures surface a cause in both raw and `--format json` output
+//   * Removed execution-mode flags are rejected by the CLI
+// ---------------------------------------------------------------------------
+
+fn assert_repl_emits_line(output: &Output, expected: &str) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "REPL run should exit 0;\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.lines().any(|line| line.trim_end() == expected),
+        "expected a line equal to {expected:?};\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn repl_fragment_no_never_called_warning() {
+    require_codegen();
+    // Defining then calling a function must not warn that it is "never called".
+    let output = run_eval_with_stdin(
+        &["eval"],
+        "fn add(a: i64, b: i64) -> i64 { a + b }\nadd(20, 22)\n",
+    );
+    assert_repl_emits_line(&output, "42");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("never called"),
+        "REPL fragment must not warn 'never called'; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn repl_fragment_no_unused_variable_warning() {
+    require_codegen();
+    // A let binding in REPL mode must not produce an "unused variable" warning
+    // even though the binding is not used in the same fragment.
+    // (Tests the repl_fragment lint-suppression from c67a9f4d.)
+    let output = run_eval_with_stdin(&["eval"], "let x = 41;\n:quit\n");
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("unused variable"),
+        "REPL fragment must not warn 'unused variable'; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn repl_fragment_no_unused_lints_for_stdlib_chunk() {
+    require_codegen();
+    // A multi-import stdlib program evaluated via file mode: imports are
+    // registered as items, then the function that uses them is defined, then
+    // called as an expression.  All locals are used inside the function body,
+    // so no "unused variable" noise should appear.
+    let input = concat!(
+        "import std.string;\n",
+        "import std.iter;\n",
+        "fn stdlib_demo() -> string {\n",
+        "    let s = f\"{42}\".pad_left(2, '0');\n",
+        "    let opt = Option.Some(20).map(|v: i64| v + 22);\n",
+        "    let v: Vec<string> = [\"a\", \"bb\"];\n",
+        "    let mapped = iter.map(v.into_iter(), |x: string| f\"{x.len()}\");\n",
+        "    let lens: Vec<string> = iter.collect(mapped);\n",
+        "    f\"{s}:{opt ?? 0}:{lens[0]},{lens[1]}\"\n",
+        "}\n",
+        "stdlib_demo()\n",
+    );
+    let output = run_eval_with_stdin(&["eval", "-f", "-"], input);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "stdlib chunk should succeed;\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("42:42:1,2"),
+        "expected output '42:42:1,2'; stdout:\n{stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("unused variable"),
+        "stdlib chunk must not warn 'unused variable'; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn repl_fragment_veciter_string_overwrite_helper_is_defined() {
+    require_codegen();
+    let input = concat!(
+        "import std.iter;\n",
+        "fn collect_strings() -> i64 {\n",
+        "    let values: Vec<string> = [\"a\", \"bb\"];\n",
+        "    let mapped = iter.map(values.into_iter(), |x: string| x);\n",
+        "    let collected: Vec<string> = iter.collect(mapped);\n",
+        "    collected[0].len() + collected[1].len()\n",
+        "}\n",
+        "collect_strings()\n",
+    );
+    let output = run_eval_with_stdin(&["eval", "-f", "-"], input);
+    assert!(
+        output.status.success(),
+        "VecIter<string> field overwrite must compile with a defined release helper;\n\
+         stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_repl_emits_line(&output, "3");
+}
+
+/// Regression test: side-effect deduplication — a statement with a side effect
+/// (file append) must fire EXACTLY ONCE regardless of how many subsequent evals
+/// happen.  Before the fix, replaying bindings into each new synthetic program
+/// caused the RHS to re-execute on every subsequent eval.
+#[test]
+fn repl_no_side_effect_duplication() {
+    require_codegen();
+
+    // Use a unique path under the project tmp area (never /tmp).
+    let dir = support::tempdir();
+    let file_path = dir.path().join("eval_dup_regression.txt");
+    // A Windows path's separators are escapes inside a Hew string literal.
+    let file_path_str = file_path
+        .to_str()
+        .expect("path is valid UTF-8")
+        .replace('\\', "\\\\");
+
+    // Two evals: one that appends, one that doesn't.  If binding replay were
+    // still live the append would fire a second time during the `1 + 1` eval.
+    let input = format!(
+        "import std.fs;\nlet _rc = fs.append(\"{file_path_str}\", \"x\").expect(\"append\");\n1 + 1\n:quit\n"
+    );
+    let output = run_eval_with_stdin(&["eval"], &input);
+
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let byte_count = std::fs::metadata(&file_path).map_or(0, |m| m.len());
+    assert_eq!(
+        byte_count, 1,
+        "fs.append must fire exactly once; file has {byte_count} bytes (expected 1)"
+    );
+}
+
+#[test]
+fn eval_divide_by_zero_surfaces_cause() {
+    require_codegen();
+    // Checked language faults report their cause and exit code directly.
+    let output = Command::new(hew_binary())
+        .args(["eval", "{ let zero = 0; 1 / zero }"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stdout.is_empty(),
+        "division must produce no program output"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("DivideByZero (202)"),
+        "stderr must name the checked failure and its code: {stderr}"
+    );
+}
+
+#[test]
+fn eval_divide_by_zero_json_surfaces_cause() {
+    require_codegen();
+    // The child supplies the checked-fault message. JSON preserves it as
+    // runtime stderr without synthesizing a compiler diagnostic.
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", "{ let zero = 0; 1 / zero }"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stderr.is_empty(),
+        "JSON runtime stderr must stay inside the result: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+    assert_eq!(v["status"], "runtime_failure", "unexpected status: {v}");
+    assert_eq!(v["exit_code"], 1, "checked child exit code missing: {v}");
+    assert_eq!(
+        v["stdout"], "",
+        "division must produce no program output: {v}"
+    );
+    assert!(
+        v["stderr"]
+            .as_str()
+            .expect("JSON stderr must be a string")
+            .contains("DivideByZero (202)"),
+        "JSON stderr must name the checked failure and its code: {v}"
+    );
+    assert_eq!(
+        v["diagnostics"], "",
+        "the child's checked-fault message needs no compiler diagnostic: {v}"
+    );
+}
+
+#[test]
+fn eval_rejects_removed_jit_flag() {
+    for args in [
+        vec!["eval", "--jit=worker"],
+        vec!["eval", "--jit", "auto", "1 + 2"],
+        vec!["eval", "--jit=inprocess", "--format", "json", "1 + 2"],
+        vec!["eval", "--target", "wasm32-wasi", "--jit=auto", "1 + 2"],
+    ] {
+        let output = Command::new(hew_binary())
+            .args(&args)
+            .current_dir(repo_root())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "args: {args:?}");
+        let report = if args.contains(&"json") {
+            assert!(output.stderr.is_empty(), "args: {args:?}");
+            output.stdout
+        } else {
+            assert!(output.stdout.is_empty(), "args: {args:?}");
+            output.stderr
+        };
+        let report = strip_ansi(&String::from_utf8_lossy(&report));
+        assert!(
+            report.contains("unexpected argument '--jit"),
+            "expected an unknown-option diagnostic for {args:?}: {report}"
+        );
+    }
+}
+
+#[test]
+fn eval_repl_recovers_after_worker_trap_and_type_error() {
+    require_codegen();
+    let output = run_eval_with_stdin(
+        &["eval", "--quiet"],
+        "{ let zero = 0; 1 / zero }\nlet bad: i64 = \"oops\";\n6 * 7\n:quit\n",
+    );
+    assert_failed_prompt_stdout(&output, |stdout| stdout == "42\n");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains("DivideByZero"),
+        "worker trap missing: {stderr}"
+    );
+    assert!(
+        stderr.contains("type mismatch: expected `i64`, found `string`"),
+        "type error missing: {stderr}"
+    );
+}
+
+#[test]
+fn eval_aot_timeout_stops_worker_and_allows_next_submission() {
+    require_codegen();
+    // The worker deadline starts after spawn, excluding compilation but
+    // including the child's remaining startup. On macOS even `6 * 7` exceeded
+    // 100 ms; the one-second control timed out the loop and then returned 42.
+    // Test termination and recovery with that demonstrated startup allowance.
+    let mut command = Command::new(hew_binary());
+    command
+        .args(["eval", "--quiet", "--timeout", "1s"])
+        .current_dir(repo_root());
+    // A trillion iterations keeps the worker busy beyond its deadline. The
+    // outer runner bounds the test if the worker deadline stops being enforced.
+    let output = hew_testutil::run_command_bounded_with_stdin(
+        &mut command,
+        "eval worker timeout and recovery",
+        EVAL_COMMAND_TIMEOUT,
+        b"for i in 0..1000000000000 { }\n6 * 7\n:quit\n",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_failed_prompt_stdout(&output, |stdout| stdout == "42\n");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    // Where the prompt keeps no values, a note about that follows the error.
+    assert!(
+        stderr.starts_with("error: evaluation timed out after 1s\n")
+            && stderr.matches("error:").count() == 1,
+        "expected exactly one worker timeout and no error from the next submission: {stderr}"
+    );
+}
+
+/// The line prints more than a pipe holds, and nobody reads it until the
+/// prompt has had every chance to end. It has to wait for its last output.
+#[cfg(unix)]
+#[test]
+fn prompt_writes_everything_a_line_printed_before_it_ends() {
+    use std::io::{Read as _, Write as _};
+    const PRINTED: usize = 500_000;
+
+    require_codegen();
+    let mut child = Command::new(hew_binary())
+        .args(["eval", "--quiet"])
+        .current_dir(repo_root())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("println(\"x\".repeat({PRINTED}))\n:quit\n").as_bytes())
+        .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let mut first = [0];
+    output.read_exact(&mut first).unwrap();
+    let unread_until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while std::time::Instant::now() < unread_until && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut rest = Vec::new();
+    output.read_to_end(&mut rest).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(rest.len(), PRINTED, "all but the first byte, and a newline");
+}
+
+#[test]
+fn eval_inline_block_body_auto_wraps_and_prints_trailing_expr() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "let x = [1, 2]; x.len()"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+
+    // A block body whose trailing expression has unit type must not print `()`.
+    let unit_output = Command::new(hew_binary())
+        .args(["eval", "let x = 7; println(x)"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        unit_output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&unit_output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&unit_output.stdout), "7\n");
+}
+
+#[test]
+fn eval_inline_block_body_json_returns_ok_output() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--format", "json", "let x = [1, 2]; x.len()"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not valid JSON: {e}\nstdout: {stdout}"));
+    assert_eq!(v["status"], "ok", "unexpected JSON: {v}");
+    assert_eq!(v["stdout"], "2\n", "unexpected stdout: {v}");
+}
+
+#[test]
+fn eval_inline_block_body_preserves_diagnostic_spans() {
+    require_codegen();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", r#"let x = 1; x + "bad""#])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "expected type error");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(
+        stderr.contains(r#"1 | let x = 1; x + "bad""#),
+        "diagnostic should point at the verbatim user input: {stderr}"
+    );
+    assert!(
+        !stderr.contains("__repl_type_query") && !stderr.contains("println({"),
+        "diagnostic must not leak synthetic wrapper code: {stderr}"
+    );
+}
+
+#[test]
+fn eval_wasm_inline_block_body_succeeds() {
+    require_codegen();
+    support::require_wasi_runner();
+
+    let output = Command::new(hew_binary())
+        .args(["eval", "--target", "wasm32-wasi", "let x = [1, 2]; x.len()"])
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+}

@@ -272,11 +272,11 @@ jobs:
       runner: macos-15
       nextest_shards: "[1, 2]"
       acceptance_shards: "[0, 1, 2]"
-      # Leak-oracle binaries drive macOS leaks(1) with MallocScribble and
+      # Leak-oracle tests drive macOS leaks(1) with MallocScribble and
       # need entitlements/wall-time hosted runners cannot give (300s
       # timeouts, no failure signal). They are local release evidence and
       # their memory coverage is the Linux ASan job; exclude them here.
-      nextest_plan: "not binary(~oracle)"
+      nextest_plan: "not test(/^\\w*oracle\\w*::/)"
 
   gate-macos:
     name: Release Gate — macOS aarch64

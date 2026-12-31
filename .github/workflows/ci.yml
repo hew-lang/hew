@@ -506,7 +506,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: &linux-shards [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -773,7 +773,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3]
     env:
       CARGO_TARGET_DIR: target
       HOST_TRIPLE: x86_64-unknown-linux-gnu
@@ -1166,7 +1166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: *linux-shards
+        shard: &wasm-shards [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -1202,7 +1202,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: *linux-shards
+        shard: *wasm-shards
     needs: [plan, compiled-hew-linux]
     if: ${{ needs.plan.outputs.wasm_host == 'true' }}
     runs-on: ubuntu-24.04

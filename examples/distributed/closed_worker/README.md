@@ -129,7 +129,7 @@ Job 8 uses the original handle to the same running worker. Its six calls
 cover jobs 5, 7 and 8 across both coordinator versions.
 
 The launcher checks each event and exits with an error on a mismatch or
-timeout. Run `cargo test -p hew-cli --test closed_worker` for the repository
+timeout. Run `cargo test -p hew-cli --test suite closed_worker::` for the repository
 acceptance test.
 
 ## Drain and retire one view

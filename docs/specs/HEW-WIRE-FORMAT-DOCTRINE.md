@@ -418,7 +418,7 @@ failure. The existing `EnvelopeFrame::encode` surface is the template.
 - Runtime envelope types: [`hew-runtime/src/envelope.rs`](../../hew-runtime/src/envelope.rs).
 - Frame round-trip tests: [`hew-runtime/tests/envelope_round_trip.rs`](../../hew-runtime/tests/envelope_round_trip.rs).
 - Body conformance test: [`hew-runtime/tests/wire_body_cddl_conformance.rs`](../../hew-runtime/tests/wire_body_cddl_conformance.rs).
-- Cross-process body round-trip: [`hew-cli/tests/distributed_two_process_e2e.rs`](../../hew-cli/tests/distributed_two_process_e2e.rs).
+- Cross-process body round-trip: [`hew-cli/tests/suite/distributed_two_process_e2e.rs`](../../hew-cli/tests/suite/distributed_two_process_e2e.rs).
 - Stdlib `Value` contract: [`std/encoding/wire/README.md`](../../std/encoding/wire/README.md), issue #1247.
 - Distributed actor companion doc: [`HEW-DIST-SPEC.md`](./HEW-DIST-SPEC.md).
 

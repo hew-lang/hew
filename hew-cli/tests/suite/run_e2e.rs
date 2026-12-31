@@ -1,0 +1,3378 @@
+use crate::support;
+
+use std::process::Command;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
+
+use support::{hew_binary, repo_root, require_codegen, run_bounded_hew_run, strip_ansi};
+
+#[test]
+fn closed_enum_alias_matches_declared_variants() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("main.hew");
+    std::fs::write(
+        &source,
+        r"
+        enum Event { A; B(i64); }
+        type Local = Event;
+        fn read(e: Local) -> i64 { match e { .A => 0, .B(value) => value } }
+        fn fallback(e: Local) -> i64 { match e { .A => 1, other => read(other) } }
+        fn main() { println(fallback(Event.A)); println(fallback(Event.B(42))); }
+    ",
+    )
+    .unwrap();
+    let output = run_bounded_hew_run(&source, dir.path());
+    support::assert_success(&output, "match a closed enum through an alias");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["1", "42"]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_debug_run_carries_debug_information() {
+    use object::Object as _;
+
+    require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("keep.hew");
+    std::fs::write(
+        &source,
+        r#"
+        import std.fs;
+        import std.os;
+        fn main() {
+            match fs.copy(os.args()[0], "kept") { .Ok(_) => {}, .Err(e) => panic(f"{e}") }
+        }
+    "#,
+    )
+    .unwrap();
+    let has_debug_info = |flags: &[&str]| {
+        let mut args = vec!["run"];
+        args.extend_from_slice(flags);
+        args.push(source.to_str().unwrap());
+        let output = support::bounded_hew_command(args, dir.path(), "hew run");
+        support::assert_success(&output, "run a program that keeps its executable");
+        let image = std::fs::read(dir.path().join("kept")).unwrap();
+        let file = object::File::parse(&*image).unwrap();
+        file.section_by_name(".debug_info").is_some()
+    };
+    assert!(has_debug_info(&["-g"]));
+    assert!(!has_debug_info(&[]));
+}
+
+#[test]
+fn timeout_zero_is_rejected() {
+    let output = support::bounded_hew_command(
+        ["run", "--timeout", "0", "placeholder.hew"],
+        repo_root(),
+        "hew run --timeout 0",
+    );
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[E_USAGE]: --timeout must be at least 1 second"));
+}
+
+#[cfg(unix)]
+#[test]
+fn bounded_exec_helper_kills_infinite_output_child() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "while sleep 0.01; do printf '0123456789abcdef'; done"]);
+
+    let start = Instant::now();
+    let result = support::try_run_bounded_command(
+        command,
+        "infinite-output proof fixture",
+        Duration::from_secs(3),
+    );
+    let elapsed = start.elapsed();
+
+    assert!(
+        result
+            .as_ref()
+            .err()
+            .is_some_and(hew_testutil::BoundedExecError::is_timeout),
+        "bounded helper should kill infinite-output fixture, got: {result:?}",
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "bounded helper returned too slowly after 3s deadline: {elapsed:?}",
+    );
+}
+
+#[test]
+fn run_timeout_exit_code_is_non_zero() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("timeout_run.hew");
+    std::fs::write(&path, "fn main() {\n    sleep(1h);\n}\n").unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command
+        .arg("run")
+        .arg("--timeout")
+        .arg("1")
+        .arg(&path)
+        .current_dir(dir.path());
+    let output = support::run_bounded_command(command, format!("hew run {}", path.display()));
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error[E_COMMAND_FAILED]: program timed out after 1s"));
+}
+
+/// A timed-out program is asked what holds it open before it is killed; its
+/// report reaches stderr ahead of the runner's own line.
+#[cfg(unix)]
+#[test]
+fn run_timeout_reports_what_held_the_program_open() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("held_open.hew");
+    std::fs::write(
+        &path,
+        "actor Sleeper {\n    receive fn nap() {\n        sleep(1h);\n    }\n}\n\n\
+         fn main() {\n    let sleeper = spawn Sleeper;\n    let _ = mailbox(sleeper).nap();\n    \
+         loop {\n        sleep(10ms);\n    }\n}\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command
+        .args(["run", "--timeout", "1s"])
+        .arg(&path)
+        .current_dir(dir.path());
+    let output = support::run_bounded_command(command, format!("hew run {}", path.display()));
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    let error = lines
+        .iter()
+        .position(|line| *line == "error[E_COMMAND_FAILED]: program timed out after 1s")
+        .unwrap_or_else(|| panic!("missing timeout line: {stderr}"));
+    assert!(
+        lines[..error]
+            .iter()
+            .any(|line| line.starts_with("hew: ") && line.contains("Sleeper")),
+        "the program's report must precede the timeout: {stderr}"
+    );
+}
+
+/// A program killed by a signal ends `hew run` by the same signal, and
+/// `hew run` adds nothing: the caller sees exactly what running the program
+/// itself would show.
+#[cfg(unix)]
+#[test]
+fn run_native_signal_ends_the_runner_by_the_same_signal_silently() {
+    use std::os::unix::process::ExitStatusExt;
+    require_codegen();
+    let dir = support::tempdir();
+    for signal in [libc::SIGKILL, libc::SIGINT, libc::SIGTERM] {
+        let path = dir.path().join(format!("signal_run_{signal}.hew"));
+        std::fs::write(
+            &path,
+            format!(
+                "extern \"C\" {{ fn raise(signal: i32) -> i32; }}\nfn main() {{ unsafe {{ raise({signal}); }} }}\n"
+            ),
+        )
+        .unwrap();
+        for timeout in [false, true] {
+            let mut command = Command::new(hew_binary());
+            command.arg("run");
+            if timeout {
+                command.args(["--timeout", "10s"]);
+            }
+            command.arg(&path).current_dir(dir.path());
+            let output = support::run_bounded_command(command, "native signal end");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.signal(), Some(signal), "{stderr}");
+            assert!(stderr.is_empty(), "hew run must add nothing: {stderr}");
+        }
+    }
+}
+
+#[test]
+fn run_native_preserves_explicit_exit() {
+    require_codegen();
+    let dir = support::tempdir();
+    let path = dir.path().join("explicit_exit.hew");
+    std::fs::write(&path, "fn main() -> i32 { 37 }\n").unwrap();
+    let mut command = Command::new(hew_binary());
+    command.arg("run").arg(&path).current_dir(dir.path());
+    let output = support::run_bounded_command(command, "native explicit exit");
+    assert_eq!(output.status.code(), Some(37));
+    assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+}
+
+#[test]
+fn run_compile_error_exit_matches_check() {
+    let dir = support::tempdir();
+    let path = dir.path().join("compile_err.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n    let _ = undefined_symbol_xyz();\n}\n",
+    )
+    .unwrap();
+
+    let run = Command::new(hew_binary())
+        .arg("run")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let check = Command::new(hew_binary())
+        .arg("check")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(check.status.code(), Some(1));
+    assert_eq!(
+        run.status.code(),
+        check.status.code(),
+        "hew run and hew check should use the same compile-error exit code; run stderr: {}\ncheck stderr: {}",
+        String::from_utf8_lossy(&run.stderr),
+        String::from_utf8_lossy(&check.stderr),
+    );
+}
+
+#[test]
+fn debug_compile_error_exits_one() {
+    let dir = support::tempdir();
+    let path = dir.path().join("compile_err.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n    let _ = undefined_symbol_xyz();\n}\n",
+    )
+    .unwrap();
+
+    let output = Command::new(hew_binary())
+        .arg("debug")
+        .arg(&path)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "hew debug compile error should exit before debugger resolution with code 1; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// On macOS, `hew run` must not emit ld64.lld "newer than target minimum"
+/// deployment-target mismatch warnings.  These warnings appear when the LLVM
+/// object emitted for the user's program carries a higher macOS SDK version
+/// than the deployment target set at link time.
+///
+/// Regression test for the fix in `hew-codegen-rs`: native object emission
+/// now uses `MACOSX_DEPLOYMENT_TARGET` (defaulting to `"13.0"`) instead of
+/// the system default LLVM triple, so the emitted object's minimum-OS version
+/// matches the linker's target minimum.
+#[cfg(target_os = "macos")]
+#[test]
+fn native_run_emits_no_deployment_target_mismatch_warning() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("deployment_target_check.hew");
+    std::fs::write(&path, "fn main() {}\n").expect("write source");
+
+    let output = run_bounded_hew_run(&path, dir.path());
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("which is newer than target minimum"),
+        "ld64.lld deployment-target mismatch warning found in stderr:\n{stderr}",
+    );
+}
+
+#[test]
+fn run_program_with_simple_arithmetic_succeeds() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("arithmetic_run.hew");
+    std::fs::write(&path, "fn main() {\n    println(1 + 2);\n}\n").unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+}
+
+/// An inherited `HEW_DETERMINISTIC` selects the deterministic driver exactly as
+/// `--deterministic` does, so an hour-long sleep completes on the virtual
+/// clock instead of the wall clock.
+#[test]
+fn run_honours_inherited_deterministic_environment() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("virtual_sleep.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n    let started = instant.now();\n    sleep(1h);\n    println(started.elapsed() == 1h);\n}\n",
+    )
+    .unwrap();
+
+    let mut command = support::hew_command();
+    command
+        .arg("run")
+        .arg(&path)
+        .current_dir(dir.path())
+        .env("HEW_DETERMINISTIC", "");
+    let output = support::run_bounded_command(command, "hew run with HEW_DETERMINISTIC");
+
+    support::assert_success(&output, "hew run under HEW_DETERMINISTIC");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+}
+
+#[test]
+fn qualified_variant_tuple_payload_binds_nested_values() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("qualified_variant_tuple_payload.hew");
+    std::fs::write(
+        &path,
+        r"enum Pair {
+    Both((i64, i64));
+    None;
+}
+
+fn main() {
+    let pair = Pair.Both((19, 23));
+    match pair {
+        Pair.Both((a, b)) => println(a * 100 + b),
+        Pair.None => println(0),
+    }
+}
+",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    assert!(
+        output.status.success(),
+        "qualified aggregate payload must compile and run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1923\n");
+}
+
+#[test]
+fn tcp_loopback_recv_roundtrip_returns_written_bytes() {
+    require_codegen();
+
+    let addr = format!("127.0.0.1:{}", hew_testutil::port::reserve_loopback_port());
+    let dir = support::tempdir();
+    let path = dir.path().join("tcp_loopback_roundtrip.hew");
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+import std.net;
+import std.encoding.utf8;
+
+actor EchoServer {{
+    receive fn connect_send_and_read(unused: i64) {{
+        let conn = match net.connect("{addr}") {{ .Ok(value) => value, .Err(error) => panic("network operation failed"), }};
+        conn.send("client-ping:r319".to_bytes()).expect("send");
+        let reply = match conn.recv() {{ .Ok(.Some(data)) => utf8.decode(data).expect("client read is valid UTF-8"), .Ok(.None) => panic("client read hit end of data"), .Err(error) => panic(to_string(error)), }};
+        println(f"client-read={{reply}}");
+        conn.close();
+    }}
+}}
+
+// The client handler runs forked: a `receive fn` call from `main` completes the
+// handler before it returns, so calling it inline would block `main` short of
+// `accept()` while the handler blocks on its own read.
+fn main() {{
+    let listener = match net.listen("{addr}") {{ .Ok(value) => value, .Err(error) => panic("network operation failed"), }};
+    let client = spawn EchoServer;
+    scope {{
+        let _client_turn = fork client.connect_send_and_read(0);
+
+        let conn = listener.accept().expect("accept");
+        let request = match conn.recv() {{ .Ok(.Some(data)) => utf8.decode(data).expect("server read is valid UTF-8"), .Ok(.None) => panic("server read hit end of data"), .Err(error) => panic(to_string(error)), }};
+        println(f"server-read={{request}}");
+        conn.send("tcp-echo:hew-net-r319".to_bytes()).expect("send");
+        conn.close();
+    }}
+    listener.close();
+}}
+"#,
+        ),
+    )
+    .expect("write TCP loopback fixture");
+
+    let output = run_bounded_hew_run(&path, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should complete the TCP roundtrip; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(
+        actual,
+        "server-read=client-ping:r319\nclient-read=tcp-echo:hew-net-r319\n"
+    );
+}
+
+#[test]
+fn run_float_comparison_branches_for_f64_and_f32() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("float_comparison_branches.hew");
+    std::fs::write(
+        &path,
+        r"
+        fn score_f64() -> i64 {
+            let a: f64 = 1.25;
+            let b: f64 = 2.5;
+            var passed = 0;
+            if a < b { passed = passed + 1; } else { passed = passed + 1000; }
+            if b < a { passed = passed + 1000; } else { passed = passed + 1; }
+            if b > a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a > b { passed = passed + 1000; } else { passed = passed + 1; }
+            if a <= b { passed = passed + 1; } else { passed = passed + 1000; }
+            if b <= a { passed = passed + 1000; } else { passed = passed + 1; }
+            if a <= a { passed = passed + 1; } else { passed = passed + 1000; }
+            if b >= a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a >= b { passed = passed + 1000; } else { passed = passed + 1; }
+            if a >= a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a == a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a == b { passed = passed + 1000; } else { passed = passed + 1; }
+            if a != b { passed = passed + 1; } else { passed = passed + 1000; }
+            if a != a { passed = passed + 1000; } else { passed = passed + 1; }
+            passed
+        }
+
+        fn score_f32() -> i64 {
+            let a: f32 = 1.25;
+            let b: f32 = 2.5;
+            var passed = 0;
+            if a < b { passed = passed + 1; } else { passed = passed + 1000; }
+            if b < a { passed = passed + 1000; } else { passed = passed + 1; }
+            if b > a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a > b { passed = passed + 1000; } else { passed = passed + 1; }
+            if a <= b { passed = passed + 1; } else { passed = passed + 1000; }
+            if b <= a { passed = passed + 1000; } else { passed = passed + 1; }
+            if a <= a { passed = passed + 1; } else { passed = passed + 1000; }
+            if b >= a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a >= b { passed = passed + 1000; } else { passed = passed + 1; }
+            if a >= a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a == a { passed = passed + 1; } else { passed = passed + 1000; }
+            if a == b { passed = passed + 1000; } else { passed = passed + 1; }
+            if a != b { passed = passed + 1; } else { passed = passed + 1000; }
+            if a != a { passed = passed + 1000; } else { passed = passed + 1; }
+            passed
+        }
+
+        fn main() {
+            println(score_f64() + score_f32());
+        }
+        ",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "28\n");
+}
+
+/// An enrolled mesh node loads its stable identity, publishes an actor and
+/// shuts down; subsequent starts preserve the same identity file.
+#[test]
+fn run_node_peer_auth_surface_persists_keys_and_runs() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let authority = dir.path().join("authority.key");
+    hew_runtime::cluster_admission::authority_identity(&authority).expect("create authority");
+    let identity =
+        hew_runtime::node_signer::NodeSigner::load_or_create(&dir.path().join("node.key"))
+            .expect("create signing identity");
+    let credential = identity.public();
+    let bundle =
+        hew_runtime::cluster_admission::issue(&authority, &credential).expect("issue enrolment");
+    hew_runtime::cluster_admission::write_bundle(&dir.path().join("node.enrollment"), &bundle)
+        .expect("install enrolment");
+    let path = dir.path().join("node_peer_auth.hew");
+    std::fs::write(
+        &path,
+        r#"actor Counter {
+    var count: i64;
+    receive fn increment(n: i64) {
+        count = count + n;
+    }
+}
+
+fn main() {
+    let config = NodeConfig { listen: ["quic://127.0.0.1:0"], key: "node.key", cluster: "node.enrollment", seeds: [] };
+    match Node.start(config) {
+        .Ok(_) => {}
+        .Err(_) => panic("node start failed"),
+    }
+    let me = Node.identity_key();
+    let counter = spawn Counter { count: 0 };
+    let counter_publication = Node.publish("counter", counter, visibility: .Cluster).expect("publish");
+    let _ = counter.increment(5);
+    Node.shutdown();
+    println(f"peer-auth ok id={me}");
+}
+"#,
+    )
+    .expect("write peer-auth fixture");
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    assert!(
+        output.status.success(),
+        "hew run should complete the peer-auth surface; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    // The public key is identical across transports and TLS certificate renewals.
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let id_hex = stdout
+        .trim()
+        .strip_prefix("peer-auth ok id=")
+        .expect("identity_key round-trip line");
+    assert_eq!(id_hex, hew_runtime::peer_binding::hex_lower(&credential));
+    let keyfile = dir.path().join("node.key");
+    let first = std::fs::read(&keyfile).expect("Node.start must persist a keyfile");
+    assert!(
+        first.starts_with(b"HEW-ND01"),
+        "keyfile must carry the signer magic"
+    );
+
+    // Stable identity: a second run loads the existing key, never overwrites.
+    let tcp = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("quic://", "tcp://");
+    std::fs::write(&path, tcp).unwrap();
+    let output2 = run_bounded_hew_run(&path, dir.path());
+    assert_eq!(
+        output.stdout, output2.stdout,
+        "node identity changed across transports"
+    );
+    assert!(
+        output2.status.success(),
+        "second run should reuse the persisted key"
+    );
+    let second = std::fs::read(&keyfile).expect("keyfile still present");
+    assert_eq!(
+        first, second,
+        "Node.start must not rotate a persisted identity"
+    );
+
+    std::fs::write(&path, r#"
+fn main() -> i64 {
+    let config = NodeConfig { listen: ["quic://127.0.0.1:0"], key: "other.key", cluster: "node.enrollment", seeds: [] };
+    match Node.start(config) {
+        .Err(.Key(_)) => 0,
+        _ => 1,
+    }
+}
+"#).expect("write mismatched enrolment fixture");
+    let mismatch = run_bounded_hew_run(&path, dir.path());
+    assert!(
+        mismatch.status.success(),
+        "mismatched enrolment must return Key: {mismatch:?}"
+    );
+    assert_eq!(
+        first,
+        std::fs::read(&keyfile).expect("original identity remains")
+    );
+}
+
+/// Invalid cluster enrolments return a typed error before the node starts.
+#[test]
+fn run_node_reports_unreadable_enrolment_and_refuses_start() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    hew_runtime::node_signer::NodeSigner::load_or_create(&dir.path().join("node.key"))
+        .expect("create a valid signing identity");
+    let path = dir.path().join("missing_enrolment.hew");
+    std::fs::write(
+        &path,
+        r#"
+        fn main() {
+            let config = NodeConfig {
+                listen: ["quic://127.0.0.1:0"],
+                key: "node.key",
+                cluster: "node.enrollment",
+                seeds: [],
+            };
+            match Node.start(config) {
+                .Ok(_) => println("started"),
+                .Err(error) => println(f"refused: {error}"),
+            }
+        }
+        "#,
+    )
+    .expect("write missing-enrolment fixture");
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+
+    assert!(
+        output.status.success(),
+        "typed refusal should complete: {stderr}"
+    );
+    assert!(
+        !stderr.contains("fail-closed"),
+        "Node.start must return diagnostics via NodeError, not stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("Key:") && stdout.contains("cannot load cluster enrolment"),
+        "invalid cluster enrolments must surface their detail in NodeError.Key; stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("refused") && !stdout.contains("started"),
+        "Node::start must refuse (fail-closed), never silently succeed; stdout: {stdout}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Copying a valid bundle can give the group read access.
+        let key = dir.path().join("node.key");
+        let signer = hew_runtime::node_signer::NodeSigner::load_or_create(&key).unwrap();
+        let authority = dir.path().join("authority.key");
+        hew_runtime::cluster_admission::authority_identity(&authority).unwrap();
+        let bundle = hew_runtime::cluster_admission::issue(&authority, &signer.public()).unwrap();
+        let file = dir.path().join("node.enrollment");
+        hew_runtime::cluster_admission::write_bundle(&file, &bundle).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let refused = run_bounded_hew_run(&path, dir.path());
+        assert!(refused.status.success(), "{refused:?}");
+        let reason = String::from_utf8_lossy(&refused.stdout);
+        let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused_stderr.contains("fail-closed"),
+            "Node.start must not leak fail-closed lines to stderr: {refused_stderr}"
+        );
+        assert!(
+            reason.contains("Key:")
+                && reason.contains("cluster enrolment")
+                && reason.contains("group or other"),
+            "{reason}"
+        );
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let accepted = run_bounded_hew_run(&path, dir.path());
+        assert!(accepted.status.success(), "{accepted:?}");
+        assert_eq!(String::from_utf8_lossy(&accepted.stdout).trim(), "started");
+    }
+}
+
+/// A corrupt signing key must stop startup before the node binds a listener.
+#[test]
+fn run_node_start_reports_a_corrupt_signing_key() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    // A keyfile that exists but is not a valid node signing key.
+    let key = dir.path().join("node.key");
+    hew_runtime::node_signer::NodeSigner::load_or_create(&key)
+        .expect("create an owner-only key file");
+    std::fs::write(&key, b"not-a-keyfile-frame").expect("write corrupt keyfile");
+    let path = dir.path().join("corrupt_signer.hew");
+    std::fs::write(
+        &path,
+        r#"
+        fn main() {
+            let config = NodeConfig {
+                listen: ["quic://127.0.0.1:0"],
+                key: "node.key",
+                cluster: "",
+                seeds: [],
+            };
+            match Node.start(config) {
+                .Ok(_) => println("started"),
+                .Err(error) => println(f"refused: {error}"),
+            }
+        }
+        "#,
+    )
+    .expect("write corrupt-keyfile fixture");
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+
+    assert!(
+        !stderr.contains("fail-closed"),
+        "a corrupt keyfile must be returned in NodeError.Key rather than printed to stderr; stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("refused: Key:")
+            && stdout.contains("cannot load node identity")
+            && stdout.contains("invalid node signing key")
+            && !stdout.contains("started"),
+        "Node::start must return actionable Key detail (fail-closed); stdout: {stdout}"
+    );
+}
+
+/// A missing parent directory must stop startup before the node binds a listener.
+/// Only an explicit SPIFFE configuration can request an ephemeral signer.
+#[test]
+fn run_node_start_fails_closed_when_identity_cannot_be_established() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("missing_key_directory.hew");
+    std::fs::write(
+        &path,
+        r#"
+        fn main() {
+            let config = NodeConfig {
+                listen: ["quic://127.0.0.1:0"],
+                key: "no_such_dir/node.key",
+                cluster: "",
+                seeds: [],
+            };
+            match Node.start(config) {
+                .Ok(_) => println("started"),
+                .Err(error) => println(f"refused: {error}"),
+            }
+        }
+        "#,
+    )
+    .expect("write missing-keyfile fixture");
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+
+    assert!(
+        !stderr.contains("fail-closed"),
+        "an unestablishable identity must be returned in NodeError.Key rather than printed to stderr; stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("refused: Key:")
+            && stdout.contains("cannot load node identity")
+            && !stdout.contains("started"),
+        "Node::start must return actionable Key detail (fail-closed); stdout: {stdout}"
+    );
+}
+
+#[test]
+fn run_generic_vec_into_iter_static_dispatch_outputs_first_value() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("generic_vec_into_iter_dispatch.hew");
+    std::fs::write(
+        &path,
+        r"
+        fn first_or_zero<I>(var it: I) -> i64
+        where
+            I: Iterator<Item = i64>,
+        {
+            match it.next() {
+                .Some(x) => x,
+                .None => 0,
+            }
+        }
+
+        fn main() {
+            var v: Vec<i64> = Vec.new();
+            v.push(42);
+            println(first_or_zero(v.into_iter()));
+        }
+        ",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+}
+
+#[test]
+fn run_generic_user_iterator_static_dispatch_outputs_first_value() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("generic_user_iterator_dispatch.hew");
+    std::fs::write(
+        &path,
+        r"
+        type Counter {
+            cur: i64;
+            end: i64;
+        }
+
+        impl Iterator for Counter {
+            type Item = i64;
+
+            fn next(var self) -> Option<i64> {
+                if self.cur >= self.end {
+                    .None
+                } else {
+                    let out = self.cur;
+                    self.cur = self.cur + 1;
+                    .Some(out)
+                }
+            }
+        }
+
+        fn first_or_zero<I>(var it: I) -> i64
+        where
+            I: Iterator<Item = i64>,
+        {
+            match it.next() {
+                .Some(x) => x,
+                .None => 0,
+            }
+        }
+
+        fn main() {
+            println(first_or_zero(Counter { cur: 7, end: 10 }));
+        }
+        ",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
+}
+
+/// A generic Vec iteration body is admitted before its `T` is known, then each
+/// concrete resource-bearing instantiation must fail closed before a shallow
+/// element copy can acquire a second owner. The diagnostic may come from the
+/// generic `get` boundary or a later clone-totality boundary, but it must retain
+/// the canonical no-semantic-clone/second-owner explanation.
+#[test]
+fn compile_generic_vec_for_in_resource_instantiation_fails_closed() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = repo_root()
+        .join("tests/vertical-slice/reject/for_in_generic_vec_resource_instantiation.hew");
+    let output = Command::new(hew_binary())
+        .args([
+            "tool",
+            "compile",
+            "--emit-dir",
+            dir.path().to_str().expect("emit-dir utf-8"),
+            source.to_str().expect("source utf-8"),
+        ])
+        .current_dir(repo_root())
+        .output()
+        .expect("invoke hew tool compile");
+
+    assert!(
+        !output.status.success(),
+        "a resource-valued VecIter monomorphisation must fail closed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // `for item in items` binds the element as a borrow, so the fail-closed
+    // point is the escape: a borrowed element whose type has no copy
+    // operation cannot be transferred out of the loop. The refusal arrives
+    // through the semantic-lowering limitation channel rather than as a
+    // source diagnostic (#3377).
+    assert!(
+        combined.contains("E_OWN_CONSUME_BORROWED")
+            && combined.contains("`item` is borrowed here")
+            && combined.contains("transfers only from an owning binding"),
+        "expected a resource-bearing Vec element to fail closed when it escapes the \
+         loop borrow: {combined}"
+    );
+}
+
+#[test]
+fn var_self_countdown_loop_writes_receiver_back() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("var_self_countdown.hew");
+    std::fs::write(
+        &source,
+        r"
+pub type Countdown { n: i64; }
+
+impl Iterator for Countdown {
+    type Item = i64;
+
+    fn next(var self) -> Option<i64> {
+        if self.n <= 0 {
+            .None
+        } else {
+            let cur = self.n;
+            self.n = self.n - 1;
+            .Some(cur)
+        }
+    }
+}
+
+fn main() {
+    var cd = Countdown { n: 3 };
+    var total = 0;
+    loop {
+        match cd.next() {
+            .Some(v) => { total = total + v; }
+            .None => { break; }
+        }
+    }
+    println(total);
+}
+",
+    )
+    .expect("write var-self countdown fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "6\n");
+}
+
+#[test]
+fn var_self_direct_second_next_observes_mutated_receiver() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("var_self_direct_second.hew");
+    std::fs::write(
+        &source,
+        r"
+pub type Counter { n: i64; }
+
+impl Iterator for Counter {
+    type Item = i64;
+
+    fn next(var self) -> Option<i64> {
+        self.n = self.n + 1;
+        .Some(self.n)
+    }
+}
+
+fn main() {
+    var c = Counter { n: 0 };
+    let _first = c.next();
+    match c.next() {
+        .Some(v2) => { println(v2); }
+        .None => { println(-1); }
+    }
+}
+",
+    )
+    .expect("write var-self direct second fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "2\n");
+}
+
+#[test]
+fn var_self_cowvalue_receiver_survives_storeback_without_double_drop() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("var_self_cowvalue.hew");
+    std::fs::write(
+        &source,
+        r#"
+fn main() {
+    var words: Vec<string> = Vec.new();
+    words.push("first");
+    words.push("second");
+    var it = words.into_iter();
+    let _first = it.next();
+    match it.next() {
+        .Some(v2) => { println(v2); }
+        .None => { println("none"); }
+    }
+}
+"#,
+    )
+    .expect("write var-self CowValue receiver fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed without receiver double-drop; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "second\n");
+}
+
+#[test]
+fn var_self_nested_block_value_does_not_get_abi_wrapped() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("var_self_nested_block.hew");
+    std::fs::write(
+        &source,
+        r"
+pub type Counter { n: i64; }
+
+impl Iterator for Counter {
+    type Item = i64;
+
+    fn next(var self) -> Option<i64> {
+        let before = { self.n };
+        self.n = self.n + 1;
+        .Some(before)
+    }
+}
+
+fn main() {
+    var c = Counter { n: 1 };
+    let _first = c.next();
+    match c.next() {
+        .Some(v2) => { println(v2); }
+        .None => { println(-1); }
+    }
+}
+",
+    )
+    .expect("write var-self nested block fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "2\n");
+}
+
+#[test]
+fn var_self_generic_impl_direct_second_next_resolves_monomorphized_callee() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("var_self_generic_impl_direct.hew");
+    std::fs::write(
+        &source,
+        r"
+pub type Slot<T> { x: T; n: i64; }
+
+trait Tick {
+    type Item;
+    fn next(var self) -> Option<Self.Item>;
+}
+
+impl<T> Tick for Slot<T> {
+    type Item = i64;
+
+    fn next(var self) -> Option<i64> {
+        self.n = self.n + 1;
+        .Some(self.n)
+    }
+}
+
+fn main() {
+    var s = Slot<i64> { x: 0, n: 0 };
+    let _first = s.next();
+    match s.next() {
+        .Some(v2) => { println(v2); }
+        .None => { println(-1); }
+    }
+}
+",
+    )
+    .expect("write var-self generic impl direct fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "2\n");
+}
+
+#[test]
+fn var_self_generic_method_direct_resolves_impl_and_method_type_args() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("var_self_generic_method_direct.hew");
+    std::fs::write(
+        &source,
+        r"
+pub type Slot<T> { x: T; }
+
+trait Tick {
+    fn take<U>(var self, u: U) -> U;
+}
+
+impl<T> Tick for Slot<T> {
+    fn take<U>(var self, u: U) -> U { u }
+}
+
+fn main() {
+    var s = Slot<i64> { x: 5 };
+    println(s.take(7));
+}
+",
+    )
+    .expect("write var-self generic method direct fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "7\n");
+}
+
+#[test]
+fn var_self_generic_static_dispatch_second_next_observes_mutated_receiver() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("var_self_generic_static_dispatch.hew");
+    std::fs::write(
+        &source,
+        r"
+fn second_or_zero<I>(var it: I) -> i64 where I: Iterator<Item = i64> {
+    let _first = it.next();
+    match it.next() {
+        .Some(x) => x,
+        .None => 0,
+    }
+}
+
+fn main() {
+    var values: Vec<i64> = Vec.new();
+    values.push(1);
+    values.push(2);
+    println(second_or_zero(values.into_iter()));
+}
+",
+    )
+    .expect("write var-self generic static dispatch fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "2\n");
+}
+
+#[test]
+fn run_tuple_numeric_field_access_reads_distinct_mixed_type_elements() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("tuple_numeric_field_access.hew");
+    std::fs::write(
+        &source,
+        r#"
+fn main() -> i64 {
+    let t0 = (42, false);
+    let t1 = (0, true);
+    print(t0.0);
+    println("");
+    print(t1.1);
+    println("");
+    if t1.1 {
+        t0.0
+    } else {
+        99
+    }
+}
+"#,
+    )
+    .expect("write tuple numeric field access fixture");
+
+    let output = run_bounded_hew_run(&source, dir.path());
+
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "expected exit 42 from t0.0 gated by t1.1; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let actual = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(actual, "42\ntrue\n", "stdout mismatch");
+}
+
+/// A generator OWNS what its body reads from the enclosing frame: the capture
+/// record is heap-copied into the coro env and the generator outlives the call
+/// that built it. A captured value whose type has no copy operation therefore
+/// has to be moved in, and a borrowed parameter has nothing to move. SIR
+/// refuses the capture at its use, so the programmer reads a span and both
+/// rewrites rather than an internal verification failure (#3377). A bare
+/// `fn(..)` carries no copy operation, so `fn[clone]` is offered beside
+/// `consume`. Accepted twins:
+/// `gen_fn_consume_borrowed_param` (`consume f`) and `gen_fn_null_env_fn_values`
+/// (the `fn[clone]` spelling).
+#[test]
+fn check_gen_fn_borrowed_fn_param_fails_closed() {
+    require_codegen();
+
+    let combined = check_fails("tests/vertical-slice/reject/gen_fn_borrowed_fn_param.hew");
+    assert!(
+        combined.contains("gen_fn_borrowed_fn_param.hew:13:15: error[E_OWN_CONSUME_BORROWED]:")
+            && combined.contains("capture `f` is borrowed and has no independent copy"),
+        "expected the generator capture refusal at the captured use; got: {combined}"
+    );
+    assert!(
+        combined.contains(
+            "declare the parameter `consume f: fn(i64) -> i64` to move it into the generator"
+        ) && combined
+            .contains("or declare it `f: fn[clone](i64) -> i64` so the generator can copy it"),
+        "expected both rewrites for a callable capture; got: {combined}"
+    );
+}
+
+/// The same rule through the `gen { }` block surface and a `#[resource]`
+/// parameter, which has no copy operation either. A resource has no cloneable
+/// spelling, so `consume` is the only rewrite offered.
+#[test]
+fn check_gen_block_borrowed_resource_capture_fails_closed() {
+    require_codegen();
+
+    let combined =
+        check_fails("tests/vertical-slice/reject/gen_block_borrowed_resource_capture.hew");
+    assert!(
+        combined.contains(
+            "gen_block_borrowed_resource_capture.hew:15:17: error[E_OWN_CONSUME_BORROWED]:"
+        ) && combined.contains("capture `t` is borrowed and has no independent copy"),
+        "expected the resource capture refusal at the captured use; got: {combined}"
+    );
+    assert!(
+        combined.contains("declare the parameter `consume t: Token` to move it into the generator")
+            && !combined.contains("fn[clone]"),
+        "expected only the consume rewrite for a resource capture; got: {combined}"
+    );
+}
+
+// The conditional carrier-consumption paths run in the carrier-conditional-consume
+// acceptance and safety case. The former checker refusal no longer applies.
+
+/// Stdin round-trip through `std::io`. Guards against the regression that
+/// shipped before this test existed: extern declarations in imported stdlib
+/// modules failed to register in HIR's `fn_registry`, so any program that did
+/// `import std::io; io.read_line()` errored at HIR with `UnresolvedSymbol`.
+/// The fix wired the imported-module pre-pass and fourth pass to lower
+/// `Item::ExternBlock` entries (`hew-hir/src/lower/`); this test compiles
+/// AND RUNS a program that exercises both `read_line` and `write`, asserting
+/// the byte-level round-trip, not just that the IR contains the declarations.
+#[test]
+fn run_imports_std_io_and_round_trips_stdin_to_stdout() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("echo_stdin.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.io;\n\
+         \n\
+         fn main() {\n\
+         \x20   let line = io.read_line().expect(\"standard I/O\") ?? \"\";\n\
+         \x20   io.write(\"echo: \").expect(\"standard I/O\");\n\
+         \x20   io.write(line).expect(\"standard I/O\");\n\
+         \x20   io.write(\"\\n\").expect(\"standard I/O\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(hew_binary());
+    command.arg("run").arg(&hew_src).current_dir(repo_root());
+    let output = support::run_bounded_command_with_stdin(
+        command,
+        format!("hew run {}", hew_src.display()),
+        b"hello from stdin\n",
+    );
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "echo: hello from stdin\n",
+    );
+}
+
+/// F-string interpolation routes built-in interpolants (`i64`, `string`) through
+/// the `Display` lang-item substrate added in this slice.  This is the gate
+/// program from the L3 brief — it must compile-and-run, not just type-check.
+/// Regression anchor for the `string_concat` catalog entry plus the
+/// `Expr::InterpolatedString` HIR lowering arm (`hew-hir/src/lower/`).
+#[test]
+fn run_fstring_interpolates_primitives_via_display() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("fstring_primitives.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.io;\n\
+         \n\
+         fn main() {\n\
+         \x20   let x: i64 = 42;\n\
+         \x20   let s: string = \"hi\";\n\
+         \x20   println(f\"value is {x}, msg is {s}\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "value is 42, msg is hi\n",
+    );
+}
+
+/// Companion to the primitive gate: an interpolated string that mixes
+/// `bool` and `i64` interpolants exercises a second pair of built-in
+/// `impl Display for <primitive>` entries (`to_string_bool`,
+/// `to_string_i64`) so the catalog routing isn't silently specialized to
+/// the gate case.  Asserts exact stdout to lock in `bool` rendering as
+/// `true`/`false` (not `1`/`0`).
+#[test]
+fn run_fstring_interpolates_bool_and_int() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("fstring_bool_int.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.io;\n\
+         \n\
+         fn main() {\n\
+         \x20   let b: bool = true;\n\
+         \x20   let x: i64 = 100;\n\
+         \x20   println(f\"flag={b} count={x}\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "flag=true count=100\n",
+    );
+}
+
+/// Negative gate: interpolating a value whose type has no `impl Display`
+/// must fail at *check time* with a clear diagnostic, not as an opaque
+/// HIR/MIR unresolved-symbol error.  Regression anchor for
+/// `Checker::require_display_impl` (`hew-types/src/check/expressions/variants_forms.rs`).
+#[test]
+fn run_fstring_rejects_type_without_display_impl() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("fstring_missing_display.hew");
+    std::fs::write(
+        &hew_src,
+        "type Foo {\n    x: i64;\n}\n\nfn main() {\n    let f = Foo { x: 1 };\n    println(f\"foo is {f}\");\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        !output.status.success(),
+        "hew run should fail; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        combined.contains("does not implement `Display`"),
+        "expected `Display`-missing diagnostic; got: {combined}",
+    );
+    assert!(
+        combined.contains("Foo"),
+        "expected the offending type name in the diagnostic; got: {combined}",
+    );
+}
+
+/// Positive gate: a user-defined `type` with its own `impl Display` is
+/// dispatched to by f-string interpolation, end-to-end.  This proves the
+/// Display lang-item substrate is genuinely user-extensible — not a
+/// hard-coded primitive shim.  Also exercises structural `BitCopy` inference
+/// (an unmarked record of `BitCopy` fields lowers cleanly past MIR's
+/// value-class gate).
+#[test]
+fn run_fstring_dispatches_user_defined_display() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("fstring_user_display.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.io;\n\ntype Point {\n    x: i64;\n}\n\nimpl Display for Point {\n    fn fmt(self) -> string {\n        f\"Point({self.x})\"\n    }\n}\n\nfn main() {\n    let p = Point { x: 7 };\n    println(f\"got {p}\");\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "got Point(7)\n",);
+}
+
+/// A reversed stepped range starts at its last selected element.
+#[test]
+fn for_range_step_by_before_rev_executes_in_source_order() {
+    require_codegen();
+    let fixture = repo_root().join("tests/vertical-slice/accept/for_range_step_by_before_rev.hew");
+    let output = run_bounded_hew_run(&fixture, repo_root());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "8\n6\n4\n2\n0\n");
+}
+
+fn check_fails(fixture: &str) -> String {
+    let source = repo_root().join(fixture);
+    let output = Command::new(hew_binary())
+        .arg("check")
+        .arg(&source)
+        .current_dir(repo_root())
+        .output()
+        .expect("invoke hew check");
+    assert!(
+        !output.status.success(),
+        "expected check to fail for {fixture}; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Affine closure-pair, borrowed-element, and function-in-Vec ownership rules
+/// must fail closed at `hew check` time across all reject fixtures.
+#[test]
+fn check_closure_ownership_rejects_fail_closed() {
+    require_codegen();
+
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        (
+            "tests/vertical-slice/reject/vec_of_record_with_fn_field.hew",
+            &["E_COLLECTION_ELEMENT"],
+            &[],
+        ),
+        (
+            "tests/vertical-slice/reject/closure_shared_across_records.hew",
+            &["use of moved value `h`", "value was consumed here"],
+            &[],
+        ),
+        (
+            "tests/vertical-slice/reject/closure_double_vec_push.hew",
+            &["use of moved value `f`", "value was consumed here"],
+            &[],
+        ),
+        (
+            "tests/vertical-slice/reject/closure_vec_push_then_record.hew",
+            &["use of moved value `f`", "value was consumed here"],
+            &[],
+        ),
+        (
+            "tests/vertical-slice/reject/closure_move_then_invoke.hew",
+            &["use of moved value `f`", "value was consumed here"],
+            &[],
+        ),
+        (
+            "tests/core-acceptance/cases/generic-capture-consumed-reject.hew",
+            &[
+                "in this instantiation `Lock` has no copy",
+                "the closure takes `value` here",
+                "bound `T: Clone`",
+                "declare the closure's type `fn[once]`",
+                "read `value` in place or pass it to a function that borrows it",
+            ],
+            &[],
+        ),
+        (
+            "tests/vertical-slice/reject/closure_borrowed_element_store.hew",
+            &[
+                "closure_borrowed_element_store.hew:15:16: error[E_OWN_CONSUME_BORROWED]:",
+                "`first` is borrowed here",
+                "`first` borrows here; its owner keeps the value",
+            ],
+            &[],
+        ),
+        (
+            "tests/vertical-slice/reject/closure_param_use_after_store.hew",
+            &["use of moved value `f`", "value was consumed here"],
+            &["ClosurePairBorrowedStore"],
+        ),
+    ];
+
+    for &(fixture, required, forbidden) in cases {
+        let combined = check_fails(fixture);
+        for needle in required {
+            assert!(
+                combined.contains(needle),
+                "{fixture}: expected `{needle}`; got: {combined}"
+            );
+        }
+        for needle in forbidden {
+            assert!(
+                !combined.contains(needle),
+                "{fixture}: unexpected `{needle}`; got: {combined}"
+            );
+        }
+    }
+}
+
+/// A user record carrying an owned `string` field is constructed, returned by
+/// value across the MIR boundary, round-tripped through a `let` binding,
+/// field-read, and dropped at scope exit.
+#[test]
+fn owned_record_string_field_by_value_round_trips() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("owned_record_string.hew");
+    std::fs::write(
+        &path,
+        r#"type CommandOutput {
+    stdout: string;
+    code: i64;
+}
+
+fn run() -> CommandOutput {
+    CommandOutput { stdout: "ok", code: 7 }
+}
+
+fn main() {
+    let o = run();
+    println(o.stdout);
+    println(f"{o.code}");
+}
+"#,
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    assert!(
+        output.status.success(),
+        "owned-string-record by value should run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ok\n7\n");
+}
+
+/// Value-class capstone (G12) — a user record aggregating a `Vec<i64>` field is
+/// constructed (the highest-value shape: rejected at MIR even on construction
+/// before this fix), returned by value, field-read, and dropped at scope exit.
+#[test]
+fn owned_record_vec_field_by_value_round_trips() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("owned_record_vec.hew");
+    std::fs::write(
+        &path,
+        r"type Histogram {
+    counts: Vec<i64>;
+    total: i64;
+}
+
+fn build() -> Histogram {
+    var v: Vec<i64> = Vec.new();
+    v.push(10);
+    v.push(20);
+    Histogram { counts: v, total: 30 }
+}
+
+fn main() {
+    let h = build();
+    println(h.counts.len());
+    println(h.total);
+}
+",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    assert!(
+        output.status.success(),
+        "owned-Vec-field record by value should run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n30\n");
+}
+
+/// Value-class capstone — a record nested inside another record (both owning
+/// heap) round-trips by value; the outer record's drop thunk recurses into the
+/// nested owned-record field.
+#[test]
+fn owned_nested_record_by_value_round_trips() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("owned_nested_record.hew");
+    std::fs::write(
+        &path,
+        r#"type User {
+    name: string;
+}
+
+type Boxed {
+    user: User;
+    tag: i64;
+}
+
+fn wrap(n: i64) -> Boxed {
+    let u = User { name: "ada" };
+    Boxed { user: u, tag: n }
+}
+
+fn main() {
+    let b = wrap(99);
+    println(b.user.name);
+    println(f"{b.tag}");
+}
+"#,
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, dir.path());
+    assert!(
+        output.status.success(),
+        "nested owned record by value should run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ada\n99\n");
+}
+
+/// `import std::encoding::json` then using the imported `#[opaque]` `Value`
+/// handle. Guards the regression where an imported opaque type reached the
+/// LLVM emitter under its module-qualified name (`json.Value`) while the
+/// opaque-name set was keyed by the bare decl name (`Value`), tripping the D10
+/// fail-closed sentinel ("Named/user type `json.Value` reached the LLVM
+/// emitter"). The fix matches the short name in codegen's opaque-ptr decision
+/// (`hew-codegen-rs/src/llvm.rs`). Exercises a trivial pass-through handle
+/// method (`get_int`) and the implicit close, asserting the runtime round-trip.
+#[test]
+fn run_imports_json_opaque_handle_round_trips() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("json_opaque.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.encoding.json;\n\
+         \n\
+         fn main() -> i32 {\n\
+         \x20   let v = json.from_int(42);\n\
+         \x20   let n = match v.get_int() { .Ok(value) => value, .Err(_) => return 1, };\n\
+         \x20   println(f\"n={n}\");\n\
+         \x20   0\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "n=42\n");
+}
+
+/// `import std.encoding.json` then building an object and an array through the
+/// mutating `set` / `push` methods. Guards the regression where non-trivial
+/// imported impl methods (a void C call plus a status result) were absent from
+/// `fn_registry` and the lowered item list because imported impl-method
+/// registration was gated on per-method `pub` visibility (which impl methods
+/// never carry). Across the import boundary they surfaced as
+/// `IndirectCallUnsupported` / `CallableUnsupportedInMir`. The fix drops the
+/// `pub` gate so HIR matches the checker-authoritative `fn_sigs`
+/// (`hew-hir/src/lower/`). Exercises an object builder + array builder +
+/// serialize + reparse, asserting the runtime byte-level output.
+#[test]
+fn run_imports_json_fluent_builders_round_trip() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("json_builders.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.encoding.json;\n\nfn main() -> i32 {\n    var obj = json.object();\n    match obj.set(\"name\", json.from_string(\"Hew\")) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match obj.set(\"version\", json.from_int(1)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    let s = match obj.stringify() {\n        .Ok(text) => text,\n        .Err(_) => return 1,\n    };\n    println(s);\n    let parsed = match json.parse(s) {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    let field = match parsed.get_field(\"version\") {\n        .Ok(.Some(value)) => value,\n        .Ok(.None) => return 1,\n        .Err(_) => return 1,\n    };\n    let version = match field.get_int() {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    println(f\"version={version}\");\n    var arr = json.array();\n    match arr.push(json.from_int(1)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match arr.push(json.from_int(2)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    match arr.push(json.from_int(3)) {\n        .Ok(_) => {}\n        .Err(_) => return 1,\n    }\n    let len = match arr.array_len() {\n        .Ok(value) => value,\n        .Err(_) => return 1,\n    };\n    println(f\"len={len}\");\n    0\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"name\":\"Hew\",\"version\":1}\nversion=1\nlen=3\n",
+    );
+}
+
+/// A function returning a `(Sink<string>, Stream<string>)` tuple of owned
+/// handles (the `std::stream::pipe` / `Connection::into_stream_sink` shape)
+/// compiles, links, and runs with exactly-once teardown.
+///
+/// Exercises the full spine end-to-end through link + exec:
+/// - the callee (`make_pair` and `pipe`) returns a tuple literal of handle
+///   bindings, which must NOT be dropped at the callee's function exit
+///   (move-out, defect #1);
+/// - the caller destructures the tuple — the `__tuple_N` temp must NOT be
+///   dropped once its elements are moved out (defect #3);
+/// - the explicit `.close()` on `sink` consumes the receiver so its scope-exit
+///   drop does not fire again (consume-intent, defect #2);
+/// - `input` is closed implicitly by the per-element handle drop at scope exit.
+///
+/// A double-close would `Box::from_raw` twice and SIGSEGV; a missed drop would
+/// leak. Asserting clean exit + stdout is the value oracle (`pr_test_plans`).
+#[test]
+fn run_tuple_of_owned_handles_returns_and_drops_exactly_once() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("tuple_handle_drop.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.stream.{ Sink, Stream };\n\
+         \n\
+         fn make_pair() -> (Sink<string>, Stream<string>) {\n\
+         \x20   match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), }\n\
+         }\n\
+         \n\
+         fn main() {\n\
+         \x20   let (sink, input) = make_pair();\n\
+         \x20   sink.send(\"alpha\").expect(\"send\");\n\
+         \x20   sink.close();\n\
+         \x20   input.close();\n\
+         \x20   println(\"pair-ok\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed (no double-free / leak); stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "pair-ok\n");
+}
+
+/// A `(Sink<string>, Stream<string>)` tuple bound WHOLE (not
+/// destructured) and dropped at scope exit exercises the `DropKind::TupleInPlace`
+/// per-element drop helper (`__hew_tuple_drop_inplace_<key>`), the genuine
+/// tuple-in-place path the destructure case bypasses. The helper must close both
+/// halves exactly once; a double-free SIGSEGVs, a missed drop leaks.
+#[test]
+fn run_whole_tuple_of_handles_drops_each_member_once() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("whole_tuple_handle_drop.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.stream.{ Sink, Stream };\n\
+         \n\
+         fn main() {\n\
+         \x20   let pair: (Sink<string>, Stream<string>) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
+         \x20   println(\"whole-ok\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+
+    assert!(
+        output.status.success(),
+        "hew run should succeed (tuple-in-place drop, exactly once); stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "whole-ok\n");
+}
+
+/// Runtime negative-control: the let-bound-return shape must RUN to a clean
+/// exit without a double-free in the callee.
+/// The caller destructures and explicitly closes both handles (the success
+/// path), so there is no leak either.
+#[test]
+fn run_let_bound_tuple_return_no_double_free() {
+    require_codegen();
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("let_bound_return.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.stream.{ Sink, Stream };\n\
+         fn make_pair() -> (Sink<string>, Stream<string>) {\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
+         \x20   let pair = (s, r);\n\
+         \x20   pair\n\
+         }\n\
+         fn main() {\n\
+         \x20   let (sink, input) = make_pair();\n\
+         \x20   sink.send(\"alpha\").expect(\"send\");\n\
+         \x20   sink.close();\n\
+         \x20   input.close();\n\
+         \x20   println(\"bound-ok\");\n\
+         }\n",
+    )
+    .unwrap();
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+    assert!(
+        output.status.success(),
+        "let-bound tuple return must not double-free; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "bound-ok\n");
+}
+
+/// Runtime negative-control for the `if`-tail return shape: the syntactic
+/// move-out must walk the `If` arm.
+#[test]
+fn run_if_tail_tuple_return_no_double_free() {
+    require_codegen();
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("if_tail_return.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.stream.{ Sink, Stream };\n\
+         fn make_pair(c: bool) -> (Sink<string>, Stream<string>) {\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
+         \x20   if c { (s, r) } else { (s, r) }\n\
+         }\n\
+         fn main() {\n\
+         \x20   let (sink, input) = make_pair(true);\n\
+         \x20   sink.send(\"alpha\").expect(\"send\");\n\
+         \x20   sink.close();\n\
+         \x20   input.close();\n\
+         \x20   println(\"if-ok\");\n\
+         }\n",
+    )
+    .unwrap();
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+    assert!(
+        output.status.success(),
+        "if-tail tuple return must not double-free; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "if-ok\n");
+}
+
+/// Runtime: a RECORD of owned handles returned and run end-to-end, with the
+/// caller explicitly closing both fields (the record success path). Confirms the
+/// `RecordInit` return spine closes each handle exactly once — no double-free,
+/// no leak.
+#[test]
+fn run_record_of_handles_return_drops_each_field_once() {
+    require_codegen();
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("record_handle_return.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    p.sink.close();\n    p.input.close();\n    println(\"record-ok\");\n}\n",
+    )
+    .unwrap();
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+    assert!(
+        output.status.success(),
+        "record of handles return + explicit close must run cleanly; status: {:?}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "record-ok\n");
+}
+
+/// Negative control for `run_record_of_handles_return_drops_each_field_once`:
+/// the SAME record with NO explicit close must still exit cleanly. The fix for
+/// the double close nulls the record's field slot when a consuming call takes
+/// the handle; a fix that instead retired the whole record drop would trade the
+/// double close for two leaked stream handles, and this program would keep
+/// passing. It pins that the composite is still the owner when nothing takes
+/// the fields off it.
+#[test]
+fn run_record_of_handles_return_without_explicit_close_exits_clean() {
+    require_codegen();
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("record_handle_return_noclose.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    println(\"record-noclose-ok\");\n}\n",
+    )
+    .unwrap();
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+    assert!(
+        output.status.success(),
+        "record of handles with no explicit close must run cleanly; status: {:?}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "record-noclose-ok\n"
+    );
+}
+
+/// The TUPLE spelling of the same field projection: `p.0.close()` on a
+/// let-bound tuple of handles. #3113 read the tuple return path as correct
+/// because the DESTRUCTURED form (`let (sink, input) = ...`) neutralizes its
+/// source slots in the pattern; projecting the field straight into the close
+/// took the borrow path and left the tuple's `TupleInPlace` walk closing the
+/// same handles again.
+#[test]
+fn run_bound_tuple_field_close_drops_each_handle_once() {
+    require_codegen();
+    let dir = support::tempdir();
+    let hew_src = dir.path().join("tuple_field_close.hew");
+    std::fs::write(
+        &hew_src,
+        "import std.stream.{ Sink, Stream };\n\
+         fn make_pipe() -> (Sink<string>, Stream<string>) {\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
+         \x20   (s, r)\n\
+         }\n\
+         fn main() {\n\
+         \x20   let p = make_pipe();\n\
+         \x20   p.0.send(\"alpha\").expect(\"send\");\n\
+         \x20   p.0.close();\n\
+         \x20   p.1.close();\n\
+         \x20   println(\"tuple-field-ok\");\n\
+         }\n",
+    )
+    .unwrap();
+    let output = run_bounded_hew_run(&hew_src, repo_root());
+    assert!(
+        output.status.success(),
+        "tuple field close must not double-close; status: {:?}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "tuple-field-ok\n");
+}
+
+// ── `#[resource]`-record FIELD of a plain record (#3070) ────────────────
+//
+// A `#[resource]` record leaf has no null representation, so clearing the
+// composite's slot cannot make its `RecordInPlace` field walk skip it: the walk
+// would run the user `close(self)` over zeroed storage. The composite stops
+// owning the leaf instead, which retires the WHOLE root — the boundary these
+// three pin from all sides.
+
+/// Shared prelude: a `#[resource]` record over a real `malloc` block, so a
+/// second close is a genuine double free rather than only an extra line.
+const RESOURCE_FIELD_PRELUDE: &str = "\
+extern \"C\" {
+    fn malloc(size: i64) -> i64;
+    fn free(addr: i64);
+}
+
+#[resource]
+type Slot {
+    addr: i64;
+}
+
+impl Slot {
+    fn close(consume self) {
+        println(\"close\");
+        unsafe {
+            free(self.addr)
+        };
+    }
+}
+
+fn acquire() -> Slot {
+    Slot { addr: unsafe {
+        malloc(64)
+    } }
+}
+
+type Two {
+    a: Slot;
+    b: Slot;
+}
+";
+
+fn run_resource_field_program(name: &str, body: &str) -> std::process::Output {
+    let dir = support::tempdir();
+    let hew_src = dir.path().join(name);
+    std::fs::write(&hew_src, format!("{RESOURCE_FIELD_PRELUDE}{body}")).unwrap();
+    run_bounded_hew_run(&hew_src, repo_root())
+}
+
+/// Both fields closed by the program. Each close must retire the root at most
+/// once: a second transfer of an already-ended generation is reported as an
+/// ownership-generation ICE, so this also pins the compile side.
+#[test]
+fn run_record_resource_fields_both_closed_close_once_each() {
+    require_codegen();
+    let output = run_resource_field_program(
+        "resource_field_both.hew",
+        "fn main() {\n\
+         \x20   let t = Two { a: acquire(), b: acquire() };\n\
+         \x20   t.a.close();\n\
+         \x20   t.b.close();\n\
+         \x20   println(\"done\");\n\
+         }\n",
+    );
+    assert!(
+        output.status.success(),
+        "closing both resource fields must run cleanly; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "close\nclose\ndone\n"
+    );
+}
+
+/// Neither field closed: the composite's own field walk is the sole closer, so
+/// both leaves still close. The leak control for the retirement.
+#[test]
+fn run_record_resource_fields_untouched_close_once_each() {
+    require_codegen();
+    let output = run_resource_field_program(
+        "resource_field_untouched.hew",
+        "fn main() {\n\
+         \x20   let t = Two { a: acquire(), b: acquire() };\n\
+         \x20   let _ = t;\n\
+         \x20   println(\"done\");\n\
+         }\n",
+    );
+    assert!(
+        output.status.success(),
+        "an untouched record of resource fields must run cleanly; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "done\nclose\nclose\n"
+    );
+}
+
+/// Per-field retirement: closing ONE of two resource fields retires only that
+/// field, so the untouched sibling still closes on scope exit. The earlier
+/// whole-root retirement leaked `b`; before that the program closed `a` twice.
+/// Exactly two `close` lines and no abort is the pin on both sides.
+#[test]
+fn run_record_resource_field_partial_close_leaks_the_sibling() {
+    require_codegen();
+    let output = run_resource_field_program(
+        "resource_field_partial.hew",
+        "fn main() {\n\
+         \x20   let t = Two { a: acquire(), b: acquire() };\n\
+         \x20   t.a.close();\n\
+         \x20   println(\"done\");\n\
+         }\n",
+    );
+    assert!(
+        output.status.success(),
+        "closing one of two resource fields must not double free; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "close\ndone\nclose\n",
+        "exactly two closes: `a` through the program, `b` on scope exit"
+    );
+}
+
+// ── `#[resource]`-record payload of an enum carrier (#3070) ──────────────
+//
+// A `#[resource]` RECORD payload has no null representation, so the shell's
+// tag-aware `EnumInPlace` walk cannot skip a slot the match binder already took
+// — it calls the user `close(self)` on zeroed storage. Each of these prints the
+// payload's own field from inside `close`, so a second close is visible as a
+// second line carrying a zeroed value rather than only as a sanitizer finding.
+
+/// Shared prelude: a `#[resource]` record whose `close` names the value it is
+/// closing, and a `Result`-returning producer.
+const RESOURCE_PAYLOAD_PRELUDE: &str = "\
+#[resource]
+type Handle {
+    id: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(f\"close {self.id}\");
+    }
+}
+
+fn acquire(ok: bool) -> Result<Handle, string> {
+    if ok {
+        .Ok(Handle { id: 7 })
+    } else {
+        .Err(\"declined\")
+    }
+}
+";
+
+fn run_resource_payload_program(name: &str, body: &str) -> std::process::Output {
+    let dir = support::tempdir();
+    let hew_src = dir.path().join(name);
+    std::fs::write(&hew_src, format!("{RESOURCE_PAYLOAD_PRELUDE}{body}")).unwrap();
+    run_bounded_hew_run(&hew_src, repo_root())
+}
+
+/// The reported reduction: an `.Ok(h)` arm that reads a bit-copy field off the
+/// binder. The binder owns the close; the shell must not close the payload it
+/// handed over. Pre-fix this printed `close 7` and then `close 0` — the shell's
+/// walk running the user close over the zeroed variant slot.
+#[test]
+fn run_result_resource_payload_field_read_closes_once() {
+    require_codegen();
+    let output = run_resource_payload_program(
+        "resource_payload_read.hew",
+        "fn main() {\n    match acquire(true) {\n        .Ok(h) => {\n            println(f\"id={h.id}\");\n        }\n        .Err(e) => {\n            println(e);\n        }\n    }\n    println(\"done\");\n}\n",
+    );
+    assert!(
+        output.status.success(),
+        "field-read arm must run cleanly; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "id=7\nclose 7\ndone\n"
+    );
+}
+
+/// The same arm with the binder untouched. Reading the field is not what
+/// discharges the shell, so the untouched binder must close exactly once too.
+#[test]
+fn run_result_resource_payload_untouched_binder_closes_once() {
+    require_codegen();
+    let output = run_resource_payload_program(
+        "resource_payload_untouched.hew",
+        "fn main() {\n    match acquire(true) {\n        .Ok(h) => {\n            let _ = h;\n        }\n        .Err(e) => {\n            println(e);\n        }\n    }\n    println(\"done\");\n}\n",
+    );
+    assert!(
+        output.status.success(),
+        "untouched binder must run cleanly; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "close 7\ndone\n");
+}
+
+/// The explicit-close arm, which was already correct: it must stay at one close
+/// after the shell's generation moved to the hand-off. This is the control that
+/// catches a fix which ends the shell's generation twice.
+#[test]
+fn run_result_resource_payload_explicit_close_stays_once() {
+    require_codegen();
+    let output = run_resource_payload_program(
+        "resource_payload_explicit.hew",
+        "fn main() {\n    match acquire(true) {\n        .Ok(h) => {\n            h.close();\n        }\n        .Err(e) => {\n            println(e);\n        }\n    }\n    println(\"done\");\n}\n",
+    );
+    assert!(
+        output.status.success(),
+        "explicit close arm must run cleanly; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "close 7\ndone\n");
+}
+
+/// Leak control: an arm that binds NOTHING leaves the payload with the shell,
+/// whose in-place walk is the only close. A fix that retired the shell's
+/// generation unconditionally would print nothing here.
+#[test]
+fn run_result_resource_payload_wildcard_arm_closes_once() {
+    require_codegen();
+    let output = run_resource_payload_program(
+        "resource_payload_wildcard.hew",
+        "fn main() {\n    match acquire(true) {\n        .Ok(_) => {\n            println(\"ok\");\n        }\n        .Err(e) => {\n            println(e);\n        }\n    }\n    println(\"done\");\n}\n",
+    );
+    assert!(
+        output.status.success(),
+        "wildcard arm must run cleanly; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "ok\nclose 7\ndone\n"
+    );
+}
+
+/// The declining producer allocates no payload, so no close may run at all —
+/// the counterfactual that keeps the positive assertions from passing on a
+/// compiler that closes something unconditionally.
+#[test]
+fn run_result_resource_payload_error_arm_closes_nothing() {
+    require_codegen();
+    let output = run_resource_payload_program(
+        "resource_payload_error.hew",
+        "fn main() {\n    match acquire(false) {\n        .Ok(h) => {\n            let _ = h;\n        }\n        .Err(e) => {\n            println(e);\n        }\n    }\n    println(\"done\");\n}\n",
+    );
+    assert!(
+        output.status.success(),
+        "error arm must run cleanly; status: {:?}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "declined\ndone\n");
+}
+
+// ── `clone <expr>` duplication prefix ────────────────────────────────────
+//
+// End-to-end coverage for the canonical duplication surface. These exercise
+// the whole pipeline (parse → check → HIR → MIR → codegen → run), which is the
+// only layer where the prefix's runtime effect is observable: `Expr::Clone`
+// is erased to an ordinary `.clone()` method call during HIR lowering, so MIR
+// and codegen never see a clone-specific node.
+
+/// A cloned string survives a consuming actor send while the original stays
+/// usable: `clone s` produces an independent owned value.
+#[test]
+fn clone_string_survives_consuming_send() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("clone_string_send.hew");
+    std::fs::write(
+        &path,
+        "actor ProbeSink {\n    let id: i64;\n    receive fn take(s: string) -> i64 {\n        s.len()\n    }\n}\n\nfn main() {\n    let s: string = \"hello\";\n    let dup = clone s;\n    let sink = spawn ProbeSink { id: 0 };\n    let n = sink.take(dup);\n    match n {\n        .Ok(len) => println(f\"len={len}\"),\n        .Err(_) => println(\"ask failed\"),\n    }\n    println(f\"original still usable: {s}\");\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, repo_root());
+    assert!(
+        output.status.success(),
+        "clone-before-consume should run cleanly; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("len=5") && stdout.contains("original still usable: hello"),
+        "expected both the consumed clone's length and the surviving original; got: {stdout}"
+    );
+}
+
+/// Formatting a value (original or clone) is non-consuming: both bindings are
+/// usable across multiple interpolations.
+#[test]
+fn clone_then_format_is_non_consuming() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("clone_format.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n\
+         \x20   let s: string = \"world\";\n\
+         \x20   let dup = clone s;\n\
+         \x20   println(f\"hello {dup}, len={s.len()}\");\n\
+         \x20   println(f\"again {s} and {dup}\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, repo_root());
+    assert!(
+        output.status.success(),
+        "clone + formatting should run cleanly; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "hello world, len=5\nagain world and world\n"
+    );
+}
+
+/// `clone xs` on a `Vec` produces an independent copy: mutating the duplicate
+/// leaves the original's length unchanged.
+#[test]
+fn clone_vec_is_independent_copy() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("clone_vec.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n\
+         \x20   var xs: Vec<i64> = Vec.new();\n\
+         \x20   xs.push(1); xs.push(2);\n\
+         \x20   var dup = clone xs;\n\
+         \x20   dup.push(99);\n\
+         \x20   println(f\"original_len={xs.len()} dup_len={dup.len()}\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, repo_root());
+    assert!(
+        output.status.success(),
+        "clone of a Vec should run cleanly; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "original_len=2 dup_len=3\n"
+    );
+}
+
+/// Regression: the existing `x.clone()` method form still runs unchanged.
+#[test]
+fn existing_vec_method_clone_still_runs() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("method_clone.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n\
+         \x20   var xs: Vec<i64> = Vec.new();\n\
+         \x20   xs.push(1); xs.push(2);\n\
+         \x20   var b = xs.clone();\n\
+         \x20   b.push(99);\n\
+         \x20   println(f\"a={xs.len()} b={b.len()}\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, repo_root());
+    assert!(
+        output.status.success(),
+        "`x.clone()` should still run cleanly; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "a=2 b=3\n");
+}
+
+/// `&x` is not an expression: Hew has no prefix borrow. The diagnostic must
+/// reject it and steer the author to `clone x`.
+#[test]
+fn ampersand_expression_is_rejected() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("ampersand_reject.hew");
+    std::fs::write(
+        &path,
+        "fn main() {\n\
+         \x20   let x = 5;\n\
+         \x20   let y = &x;\n\
+         \x20   println(y);\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, repo_root());
+    assert!(
+        !output.status.success(),
+        "`&x` must be rejected; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("not a prefix operator") && combined.contains("clone"),
+        "expected the `&`-rejection diagnostic pointing at `clone`; got: {combined}"
+    );
+}
+
+/// `clone` on a type with no clone method fails closed, exactly as the
+/// equivalent `.clone()` call would — no silent success.
+#[test]
+fn clone_on_unsupported_type_fails_closed() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let path = dir.path().join("clone_unsupported.hew");
+    std::fs::write(
+        &path,
+        "#[resource]\n\
+         type Handle {\n\
+         \x20   fd: i64;\n\
+         }\n\
+         impl Handle {\n\
+         \x20   fn close(consume self) {}\n\
+         }\n\
+         fn main() {\n\
+         \x20   let handle = Handle { fd: 5 };\n\
+         \x20   let copy = clone handle;\n\
+         \x20   println(copy.fd);\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&path, repo_root());
+    assert!(
+        !output.status.success(),
+        "`clone` on an unsupported type must fail closed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(output.stdout.is_empty());
+    let check = Command::new(hew_binary())
+        .args(["check", "--format", "json"])
+        .arg(&path)
+        .output()
+        .expect("hew check must run");
+    let diagnostics: serde_json::Value =
+        serde_json::from_slice(&check.stdout).expect("hew check --format json emits JSON");
+    let [diagnostic] = diagnostics
+        .as_array()
+        .expect("a diagnostic array")
+        .as_slice()
+    else {
+        panic!("{diagnostics:#}")
+    };
+    assert_eq!(diagnostic["code"], "E_NOT_CLONEABLE", "{diagnostic:#}");
+    assert_eq!(
+        (
+            &diagnostic["span"]["start_line"],
+            &diagnostic["span"]["start_col"]
+        ),
+        (&serde_json::json!(10), &serde_json::json!(16)),
+        "the refusal points at `clone handle`: {diagnostic:#}"
+    );
+}
+
+/// Regression for ecosystem Blocker 2 (file-import half): an actor defined in a
+/// sibling file pulled in with `import "counter.hew";` must spawn and answer
+/// `ask` calls exactly like a local actor. A file import binds the imported
+/// file's public items unqualified, so `spawn Counter` is the correct surface,
+/// and the actor is lowered once, under its own module.
+#[test]
+fn run_file_imported_actor_spawns_and_calls() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    std::fs::write(
+        dir.path().join("counter.hew"),
+        "pub actor Counter {\n    var n: i64 = 0;\n    receive fn bump() -> i64 {\n        n = n + 1;\n        n\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import \"counter.hew\";\n\
+         fn main() {\n\
+         \x20   let c = spawn Counter;\n\
+         \x20   match c.bump() {\n\
+         \x20       .Ok(v) => println(f\"bumped: {v}\"),\n\
+         \x20       .Err(_) => println(\"err\"),\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "file-imported actor spawn/call should run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "bumped: 1\n");
+}
+
+/// A file-imported actor answers to its bare name at the spawn site but is
+/// registered under its file's identity; its spawn keys are checked all the
+/// same.
+#[test]
+fn file_imported_actor_spawn_keys_are_checked() {
+    let dir = support::tempdir();
+    std::fs::write(
+        dir.path().join("counter.hew"),
+        "pub actor Counter {\n    let step: i64;\n    receive fn bump() -> i64 {\n        step\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import \"counter.hew\";\nfn main() {\n    let _c = spawn Counter { stpe: 1 };\n}\n",
+    )
+    .unwrap();
+
+    let check = Command::new(hew_binary())
+        .arg("check")
+        .arg(&main)
+        .current_dir(dir.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert_eq!(check.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("actor `counter.Counter` has no field `stpe`")
+            && stderr.contains("did you mean `step`?"),
+        "stderr: {stderr}"
+    );
+}
+
+/// A selectively-imported pub const must bind bare at root exactly like a
+/// selectively-imported pub fn from the same module. The HIR pre-pass
+/// registers imported consts only under the qualified `{module}.{CONST}` key;
+/// the importer-visible binding aliases to the same entry. Before the alias,
+/// `import m::{MAX_RETRIES};` + bare `MAX_RETRIES` failed with
+/// `E_HIR: identifier has no binding in resolved HIR` while the sibling fn
+/// import and the dotted spelling both worked.
+#[test]
+fn run_selectively_imported_const_binds_bare_like_fn() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    std::fs::write(
+        dir.path().join("reasons.hew"),
+        "pub const MAX_RETRIES: i64 = 5;\n\
+         pub fn retries_label() -> string {\n\
+         \x20   \"retries\"\n\
+         }\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import reasons.{MAX_RETRIES, retries_label};\n\
+         fn main() {\n\
+         \x20   println(retries_label());\n\
+         \x20   println(f\"max: {MAX_RETRIES}\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "selectively-imported const and fn should both bind bare; \
+         stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "retries\nmax: 5\n");
+}
+
+/// A record reaching root through a string-path import (`import "file.hew";`)
+/// is spelled bare at the surface but keyed by its defining file's module
+/// identity in the MIR layout registries. The bare parameter annotation was
+/// the failing site: construction and inferred locals resolved, while
+/// `fn f(w: WorkflowState)` froze a bare binding type that missed the
+/// qualified field-order/value-class entries (doubled
+/// `E_NOT_YET_IMPLEMENTED … field access on unregistered record type` +
+/// `E_MIR: unknown type`). Root annotations now project through the
+/// flat-file bare→qualified alias table, so field access through an
+/// annotated parameter, construction, and a defining-module factory all
+/// agree on one identity.
+#[test]
+fn run_string_path_imported_record_annotated_param_field_access() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    std::fs::create_dir_all(dir.path().join("src/workflow")).unwrap();
+    std::fs::write(
+        dir.path().join("src/workflow/machine.hew"),
+        "pub type WorkflowState {\n    name: string;\n    count: i64;\n}\n\npub fn make_state(name: string, count: i64) -> WorkflowState {\n    WorkflowState { name: name, count: count }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import \"src/workflow/machine.hew\";\n\
+         fn read_name(w: WorkflowState) -> string {\n\
+         \x20   w.name\n\
+         }\n\
+         fn main() {\n\
+         \x20   let annotated = WorkflowState { name: \"annotated\", count: 3 };\n\
+         \x20   println(read_name(annotated));\n\
+         \x20   let made = make_state(\"made\", 7);\n\
+         \x20   println(made.name);\n\
+         \x20   println(f\"count: {made.count}\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "string-path-imported record through an annotated parameter should run; \
+         stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "annotated\nmade\ncount: 7\n"
+    );
+}
+
+/// Revision-2 regression: a FILE-IMPORTED actor whose receive body exercises
+/// checker-owned `SpanKey`-keyed facts that are consumed during HIR body
+/// lowering — a closure literal (`closure_capture_facts` / `closure_escape_facts`)
+/// and a `for i in 0..n` range loop (the literal bound's settled width).
+///
+/// HIR must lower the imported body under the same file index the checker
+/// stamped its facts with; otherwise every `mk_key` lookup misses and the
+/// fail-closed contracts fire (`ActorStateGuardMissing`,
+/// closure boundary and range-bound diagnostics). This guards the
+/// closure and range-bound facts on the file-import path specifically.
+#[test]
+fn run_file_imported_actor_closure_and_range_body_runs() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    std::fs::write(
+        dir.path().join("summer.hew"),
+        "pub actor Summer {\n    var total: i64 = 0;\n    receive fn add_doubled(n: i64) -> i64 {\n        let f = |x: i64| -> i64 {\n            x * 2\n        };\n        var sum: i64 = 0;\n        for i in 0 .. n {\n            sum = sum + f(i);\n        }\n        total = total + sum;\n        total\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import \"summer.hew\";\n\
+         fn main() {\n\
+         \x20   let s = spawn Summer;\n\
+         \x20   match s.add_doubled(4) {\n\
+         \x20       .Ok(v) => println(f\"sum: {v}\"),\n\
+         \x20       .Err(_) => println(\"err\"),\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "file-imported actor with closure + range body should run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    // 2*(0+1+2+3) = 12
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "sum: 12\n");
+}
+
+/// Regression for ecosystem Blocker 2 (package-import half): an actor exported
+/// from a separate compilation unit (`import hew::bank;`, resolved via the
+/// source-relative `hew/<pkg>/` layout) must spawn with `spawn bank.Account { ... }`
+/// and answer `ask` calls like a local actor. Before the fix, package imports
+/// were registered only in the module graph and never lowered into the root
+/// program, so MIR had no actor layout and failed with
+/// `E_NOT_YET_IMPLEMENTED: MIR lowering for spawn of unknown actor`, while the
+/// module-qualified spawn result type failed HIR boundary conversion.
+///
+/// Exercises the full imported-actor surface: an `init` with a named arg,
+/// multiple `receive fn`s, state persisted across asks, and a *private*
+/// same-module free function (`clamp_nonneg`) called from the actor body —
+/// which forces the imported-private-fn closure to seed from actor bodies and
+/// the same-module call rewrites to reach into the imported actor body.
+#[test]
+fn run_package_module_actor_spawns_and_calls() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let pkg_dir = dir.path().join("hew").join("bank");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(
+        pkg_dir.join("hew.toml"),
+        "[package]\nname = \"hew::bank\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("bank.hew"),
+        "fn clamp_nonneg(x: i64) -> i64 {\n    if x < 0 {\n        0\n    } else {\n        x\n    }\n}\n\npub actor Account {\n    var balance: i64 = 0;\n    init(opening: i64) {\n        balance = clamp_nonneg(opening);\n    }\n    receive fn deposit(amount: i64) -> i64 {\n        balance = balance + clamp_nonneg(amount);\n        balance\n    }\n    receive fn withdraw(amount: i64) -> i64 {\n        let take = clamp_nonneg(amount);\n        if take > balance {\n            return balance;\n        }\n        balance = balance - take;\n        balance\n    }\n    receive fn peek() -> i64 {\n        balance\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.bank;\n\
+         \n\
+         fn report(label: string, value: i64) {\n\
+         \x20   println(f\"{label}={value}\");\n\
+         }\n\
+         \n\
+         fn main() {\n\
+         \x20   let acct = spawn bank.Account { opening: 100 };\n\
+         \x20   match acct.peek() { .Ok(v) => report(\"after_open\", v), .Err(_) => println(\"after_open=ERR\"), }\n\
+         \x20   match acct.deposit(50) { .Ok(v) => report(\"after_deposit\", v), .Err(_) => println(\"after_deposit=ERR\"), }\n\
+         \x20   match acct.withdraw(1000) { .Ok(v) => report(\"after_overdraw\", v), .Err(_) => println(\"after_overdraw=ERR\"), }\n\
+         \x20   match acct.withdraw(30) { .Ok(v) => report(\"after_withdraw\", v), .Err(_) => println(\"after_withdraw=ERR\"), }\n\
+         \x20   match acct.peek() { .Ok(v) => report(\"final\", v), .Err(_) => println(\"final=ERR\"), }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "package-module actor spawn/call should run; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "after_open=100\n\
+         after_deposit=150\n\
+         after_overdraw=150\n\
+         after_withdraw=120\n\
+         final=120\n",
+    );
+}
+
+/// Regression for named-import actor identity in actor-state annotations: inside
+/// an imported actor body, `let inner: Inner;` is an actor reference and must
+/// lower to `conn.Inner`, just like the local-module shorthand. Before
+/// the fix, HIR left it as bare `Inner`, so MIR's state-clone classifier tried
+/// to resolve it as a nested user record and failed with
+/// `ActorStateCloneClassificationFailed` before codegen.
+#[test]
+fn run_imported_actor_state_bare_actor_field_canonicalizes_to_the_actor_type() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let pkg_dir = dir.path().join("hew").join("conn");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+    std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("conn.hew"),
+        "pub actor Inner {\n    receive fn ping() -> i64 {\n        41\n    }\n}\n\npub actor Outer {\n    let inner: Inner;\n    receive fn go() -> i64 {\n        match inner.ping() {\n            .Ok(v) => v + 1,\n            .Err(_) => -1,\n        }\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.conn.{Inner, Outer};\n\
+         fn main() {\n\
+         \x20   let i = spawn Inner;\n\
+         \x20   let o = spawn Outer { inner: i };\n\
+         \x20   match o.go() {\n\
+         \x20       .Ok(v) => println(f\"v={v}\"),\n\
+         \x20       .Err(_) => println(\"err\"),\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "named-import actor field should canonicalize to the actor's own handle type; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "v=42\n");
+}
+
+/// Regression for the local-shadow scoping defect: a LOCAL non-actor type
+/// whose bare name collides with an UNRELATED imported actor's short name
+/// must keep its local identity. `canonicalize_actor_ref_field_ty` used to
+/// canonicalize any bare field name that uniquely matched an actor's short
+/// name ANYWHERE in the program (a global sweep over `actor_type_names`),
+/// which silently hijacked this local record field into `m.Inner`
+/// and rejected the program with `E_NOT_YET_IMPLEMENTED: field access on
+/// unregistered record type ActorHandle$$Inner`. The fix scopes bare-name
+/// resolution to `{decl_module}.{name}` (the actor decl's own module), so a
+/// root-declared `Holder` referencing a root-declared `type Inner` never
+/// consults `m`'s actor at all — local definitions win, per LESSONS
+/// `per-module-type-identity`.
+#[test]
+fn run_local_record_shadows_imported_actor_short_name() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let pkg_dir = dir.path().join("hew").join("m");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+    std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("m.hew"),
+        "pub actor Inner {\n\
+         \x20   receive fn ping() -> i64 { 99 }\n\
+         }\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.m;\n\ntype Inner {\n    x: i64;\n}\n\nactor Holder {\n    let inner: Inner;\n    receive fn get() -> i64 {\n        inner.x\n    }\n}\n\nfn main() {\n    let h = spawn Holder { inner: Inner { x: 7 } };\n    match h.get() {\n        .Ok(v) => println(f\"v={v}\"),\n        .Err(_) => println(\"err\"),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "a local record shadowing an unrelated imported actor's short name \
+         must compile and run as the local record; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "v=7\n");
+}
+
+/// Fail-closed guard for Blocker 2: a *non-pub* actor in an imported package is
+/// not exported, so `spawn secret.Hidden` must fail rather than silently
+/// resolve. The fix deliberately lowers `HirItem::Actor` only for `pub` imported
+/// actors; a private one is never emitted, so MIR rejects the spawn as an
+/// unknown actor. This proves the fix did not introduce a broad fallback that
+/// would spawn arbitrary unknown actors across the import boundary.
+#[test]
+fn run_non_pub_imported_actor_fails_closed() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let pkg_dir = dir.path().join("hew").join("secret");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+    std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("secret.hew"),
+        "actor Hidden {\n    var n: i64 = 0;\n    receive fn bump() -> i64 {\n        n = n + 1;\n        n\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.secret;\n\
+         fn main() {\n\
+         \x20   let c = spawn secret.Hidden;\n\
+         \x20   match c.bump() {\n\
+         \x20       .Ok(v) => println(f\"bumped: {v}\"),\n\
+         \x20       .Err(_) => println(\"err\"),\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        !output.status.success(),
+        "non-pub imported actor must fail closed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("Hidden"),
+        "expected a fail-closed diagnostic naming the unknown actor `Hidden`; got: {combined}"
+    );
+}
+
+/// Qualified actor identity (a): two imported packages each exporting a
+/// `pub actor` with the same bare name (`Account`) coexist in one program.
+/// Identity is the qualified (module, name) pair end-to-end — the checker
+/// types `spawn bank.Account` as `bank.Account`, MIR layouts key
+/// on the dotted name, and native symbols mangle through `bank$Account` — so
+/// each spawn binds its own handlers/state/drop glue and the asks route to
+/// the right actor.
+#[test]
+fn run_two_packages_same_actor_name_both_spawn_and_ask() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    for (pkg, tag) in [("bank", 1_i64), ("store", 2_i64)] {
+        let pkg_dir = dir.path().join("hew").join(pkg);
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+        std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+        std::fs::write(
+            pkg_dir.join(format!("{pkg}.hew")),
+            format!(
+                "pub actor Account {{\n\
+                 \x20   var n: i64 = 0;\n\
+                 \x20   receive fn who() -> i64 {{ {tag} }}\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+    }
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.bank;\n\
+         import hew.store;\n\
+         fn main() {\n\
+         \x20   let a = spawn bank.Account;\n\
+         \x20   let s = spawn store.Account;\n\
+         \x20   match a.who() {\n\
+         \x20       .Ok(v) => println(f\"a={v}\"),\n\
+         \x20       .Err(_) => println(\"e\"),\n\
+         \x20   }\n\
+         \x20   match s.who() {\n\
+         \x20       .Ok(v) => println(f\"s={v}\"),\n\
+         \x20       .Err(_) => println(\"e\"),\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "two packages with the same actor name must both spawn and answer; \
+         stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("a=1") && stdout.contains("s=2"),
+        "each ask must route to its own module's actor (a=1, s=2); got: {stdout}"
+    );
+}
+
+/// Qualified actor identity (b): a root-local actor and an imported
+/// `pub actor` with the same bare name (`Account`) coexist. The qualified
+/// spawn (`bank.Account`) routes to the package actor and the bare spawn
+/// resolves local-first to the root actor — neither shadows the other.
+#[test]
+fn run_root_and_package_same_actor_name_route_independently() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let pkg_dir = dir.path().join("hew").join("bank");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+    std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+    std::fs::write(
+        pkg_dir.join("bank.hew"),
+        "pub actor Account {\n    var n: i64 = 0;\n    receive fn who() -> i64 {\n        999\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.bank;\n\nactor Account {\n    var n: i64 = 0;\n    receive fn who() -> i64 {\n        111\n    }\n}\n\nfn main() {\n    let a = spawn bank.Account;\n    let l = spawn Account;\n    match a.who() {\n        .Ok(v) => println(f\"a={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n    match l.who() {\n        .Ok(v) => println(f\"l={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "root + package same-named actors must both spawn and answer; \
+         stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("a=999") && stdout.contains("l=111"),
+        "qualified spawn must route to the package actor (a=999) and the \
+         bare spawn local-first to the root actor (l=111); got: {stdout}"
+    );
+}
+
+/// Qualified actor identity (c): a supervisor over two same-named module
+/// actors (`child b: bank.Account` / `child s: store.Account`, the dotted
+/// child-type form) spawns both, routes asks per child, and a crash+restart
+/// of one child rebinds ITS OWN qualified dispatch/state glue — the restarted
+/// bank child still answers 1 and the untouched store child still answers 2.
+#[test]
+fn run_supervisor_two_same_named_module_actor_children_restart_routes() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    for (pkg, tag) in [("bank", 1_i64), ("store", 2_i64)] {
+        let pkg_dir = dir.path().join("hew").join(pkg);
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+        std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+        std::fs::write(
+            pkg_dir.join(format!("{pkg}.hew")),
+            format!(
+                "pub actor Account {{\n\
+                 \x20   var n: i64 = 0;\n\
+                 \x20   receive fn who() -> i64 {{ {tag} }}\n\
+                 \x20   receive fn boom() {{ panic(\"{pkg} crash\"); }}\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+    }
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.bank;\n\nimport hew.store;\n\nsupervisor Pair {\n    strategy: one_for_one;\n    intensity: 5 within 60s;\n\n    child b: bank.Account;\n    child s: store.Account;\n}\n\nfn main() {\n    let p = spawn Pair;\n    sleep(50ms);\n    let b = p.b;\n    let s = p.s;\n    match b.who() {\n        .Ok(v) => println(f\"b={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n    match s.who() {\n        .Ok(v) => println(f\"s={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n    let _ = b.boom();\n    sleep(200ms);\n    let b2 = p.b;\n    match b2.who() {\n        .Ok(v) => println(f\"b2={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n    let s2 = p.s;\n    match s2.who() {\n        .Ok(v) => println(f\"s2={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "supervisor over two same-named module actors must run; \
+         stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("b=1")
+            && stdout.contains("s=2")
+            && stdout.contains("b2=1")
+            && stdout.contains("s2=2"),
+        "per-child qualified routing must survive a restart \
+         (b=1, s=2, b2=1, s2=2); got: {stdout}"
+    );
+}
+
+/// A fungible child binding survives a deterministically observed restart and
+/// feeds two sequential batch forks through the replacement incarnation.
+/// Distinct recursive payload tags make branch order and indirect-enum
+/// ownership part of the runtime oracle rather than merely proving that
+/// submission did not trap.
+#[test]
+fn run_fungible_child_binding_joins_after_observed_restart() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        r#"indirect enum Tree {
+    Leaf(i64);
+    Node(Tree, Tree);
+}
+
+fn tree_sum(tree: Tree) -> i64 {
+    match tree {
+        .Leaf(value) => value,
+        .Node(left, right) => tree_sum(left) + tree_sum(right),
+    }
+}
+
+actor Worker {
+    receive fn score(tag: i64, tree: Tree) -> i64 {
+        tag + tree_sum(tree)
+    }
+    receive fn boom() {
+        panic("restart");
+    }
+}
+
+supervisor App {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child worker: Worker;
+}
+
+fn main() -> i64 {
+    let sup = spawn App;
+    let worker = sup.worker;
+    // `boom` is a completion call, so its `Err` proves the crash opened its
+    // fault record. `restarted` then waits for that record to settle,
+    // which is the observable restart this test joins on.
+    let _ = worker.boom();
+    let _ = restarted(sup.worker);
+    let (a, b) = await fork (worker.score(11, .Node(.Leaf(1), .Leaf(2))), worker.score(22, .Node(.Leaf(3), .Leaf(4))));
+    let (c, d) = await fork (worker.score(33, .Node(.Leaf(5), .Leaf(6))), worker.score(44, .Node(.Leaf(7), .Leaf(8))));
+    let ra = match a {
+        .Ok(v) => v,
+        .Err(_) => -1,
+    };
+    let rb = match b {
+        .Ok(v) => v,
+        .Err(_) => -1,
+    };
+    let rc = match c {
+        .Ok(v) => v,
+        .Err(_) => -1,
+    };
+    let rd = match d {
+        .Ok(v) => v,
+        .Err(_) => -1,
+    };
+    print(f"{ra},{rb},{rc},{rd}");
+    stop(sup);
+    stopped(sup);
+    0
+}
+"#,
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        output.status.success(),
+        "two sequential batch forks through the pre-crash role binding must use the replacement child; \
+         stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "14,29,44,59",
+        "both forks must preserve exact branch order and recursive payload values"
+    );
+}
+
+/// Security regression (private-actor routing): a root/pub actor `Account` and
+/// a *private* (non-pub) imported actor `secret.Account` must NOT let
+/// `spawn secret.Account` silently route to the root actor. Module-qualified
+/// actor identity is bare-name-keyed in HIR/MIR, and a private actor is not an
+/// export of its module, so the spawn must fail closed at type-check (before
+/// the qualifier is stripped to bare `Account`) rather than spawn the root
+/// `Account`. Verifies neither the root actor (`a=111`) nor the private actor
+/// (`a=999`) ever runs.
+#[test]
+fn run_private_imported_actor_does_not_route_to_root_actor() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let pkg_dir = dir.path().join("hew").join("secret");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+    std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+    // Note: no `pub` — the actor is private to its module.
+    std::fs::write(
+        pkg_dir.join("secret.hew"),
+        "actor Account {\n    var n: i64 = 0;\n    receive fn id() -> i64 {\n        999\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.secret;\n\nactor Account {\n    var n: i64 = 0;\n    receive fn id() -> i64 {\n        111\n    }\n}\n\nfn main() {\n    let a = spawn secret.Account;\n    match a.id() {\n        .Ok(v) => println(f\"a={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        !output.status.success(),
+        "spawn of a private imported actor must fail closed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Must NOT have run either actor — the compile must reject before codegen,
+    // and in particular must NOT silently route to the root `Account` (111).
+    assert!(
+        !combined.contains("a=111") && !combined.contains("a=999"),
+        "private imported actor spawn must be rejected before any actor runs; got: {combined}"
+    );
+    assert!(
+        combined.contains("has no exported actor or supervisor `Account`") && combined.contains("secret"),
+        "expected a fail-closed diagnostic that `secret` has no exported actor or supervisor `Account`; \
+         got: {combined}"
+    );
+}
+
+/// Security regression (non-actor export routing): an imported module that
+/// exports a *public non-actor type* named `Account` (e.g. `pub type Account`)
+/// must NOT satisfy a module-qualified spawn `spawn secret.Account` and route
+/// to a same-named root actor. Module-qualified spawn is gated on the qualified
+/// definition being an actor (`TypeDefKind::Actor`), not merely a public type
+/// export, so the spawn fails closed at type-check before the qualifier is
+/// stripped to bare `Account`. Verifies the root actor (`a=111`) never runs.
+#[test]
+fn run_non_actor_export_does_not_route_to_root_actor() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let pkg_dir = dir.path().join("hew").join("secret");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    // An installed `hew.` package carries its manifest (HEW-SPEC-2026 §3.5.1).
+    std::fs::write(pkg_dir.join("hew.toml"), "[package]\nname = \"hew.pkg\"\n").unwrap();
+    // `secret` exports a public *non-actor* type named `Account`.
+    std::fs::write(
+        pkg_dir.join("secret.hew"),
+        "pub type Account {\n    balance: i64;\n}\n",
+    )
+    .unwrap();
+    let main = dir.path().join("main.hew");
+    std::fs::write(
+        &main,
+        "import hew.secret;\n\nactor Account {\n    var n: i64 = 0;\n    receive fn id() -> i64 {\n        111\n    }\n}\n\nfn main() {\n    let a = spawn secret.Account;\n    match a.id() {\n        .Ok(v) => println(f\"a={v}\"),\n        .Err(_) => println(\"e\"),\n    }\n}\n",
+    )
+    .unwrap();
+
+    let output = run_bounded_hew_run(&main, dir.path());
+    assert!(
+        !output.status.success(),
+        "spawn of a non-actor module export must fail closed; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Must NOT have routed to the root actor (`a=111`) -- reject before codegen.
+    assert!(
+        !combined.contains("a=111"),
+        "non-actor export must not route to the root actor; got: {combined}"
+    );
+    assert!(
+        combined.contains("has no exported actor or supervisor `Account`") && combined.contains("secret"),
+        "expected a fail-closed diagnostic that `secret` has no exported actor or supervisor `Account`; \
+         got: {combined}"
+    );
+}
+
+#[test]
+fn suspended_actor_fresh_state_handoff_closes_each_child_once() {
+    require_codegen();
+
+    let dir = support::tempdir();
+    let source = dir.path().join("suspended_actor_state_handoff.hew");
+    std::fs::write(
+        &source,
+        "#[resource]\n#[opaque]\ntype Marker {\n}\n\nimpl Marker {\n    fn close(consume self) {\n        unsafe {\n            hew_deque_free(self)\n        };\n        println(\"closed\");\n    }\n}\n\nextern \"C\" {\n    fn hew_deque_new() -> Marker;\n    fn hew_deque_free(consume marker: Marker);\n}\n\nactor Child {\n    let label: string;\n    let marker: Marker;\n    receive fn ping() {}\n}\n\nactor Maker {\n    receive fn go() {\n        var i: i64 = 0;\n        while i < 3 {\n            sleep(1ms);\n            let label = f\"child-{i}\";\n            let child = spawn Child {label: label.clone(), marker: unsafe {\n                hew_deque_new()\n            }};\n            stop(child);\n            stopped(child);\n            i = i + 1;\n        }\n        println(\"maker-done\");\n    }\n}\n\nfn main() {\n    let maker = spawn Maker;\n    let _ = maker.go();\n    sleep(200ms);\n}\n",
+    )
+    .expect("write suspended actor state handoff fixture");
+
+    let output = run_bounded_hew_run(&source, repo_root());
+    assert!(
+        output.status.success(),
+        "suspended actor state handoff must run cleanly; stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.lines().filter(|line| *line == "closed").count(),
+        3,
+        "every transferred child state must close exactly once; stdout: {stdout}"
+    );
+    assert_eq!(
+        stdout.lines().filter(|line| *line == "maker-done").count(),
+        1,
+        "the loop must resume through every suspension; stdout: {stdout}"
+    );
+}

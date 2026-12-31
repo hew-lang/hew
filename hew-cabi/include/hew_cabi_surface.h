@@ -6304,9 +6304,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_stream_read_ready_native",
      "{\"native\": \"fn hew_stream_read_ready_native( *mut HewStream, *const "
-     "HewValueLayout, *mut c_void, *mut *mut HewFault, ) -> i32\", "
-     "\"wasm32-wasip1\": \"fn hew_stream_read_ready_native( *mut HewStream, "
-     "*const HewValueLayout, *mut c_void, *mut *mut HewFault, ) -> i32\"}",
+     "HewValueLayout, *mut c_void, *mut *mut HewFault, *mut HewCoroState, ) -> "
+     "i32\", \"wasm32-wasip1\": \"fn hew_stream_read_ready_native( *mut "
+     "HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, *mut "
+     "HewCoroState, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_stream_read_start_native",

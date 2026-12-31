@@ -325,15 +325,33 @@ pub unsafe extern "C" fn hew_managed_visit_generator(
 /// invocation state through this call. A previous yield must be taken before
 /// advancing, except that closing disposes it. Only this call drives the frame.
 #[no_mangle]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one poll advances the lazy, yielded and terminal producer states"
-)]
 pub unsafe extern "C" fn hew_checked_generator_poll(
     generator: *mut HewCheckedGenerator,
     parent: *mut HewCoroState,
     closing: bool,
 ) -> i32 {
+    // SAFETY: forwarded from caller contract.
+    unsafe { poll_with_waker(generator, parent, parent, closing) }
+}
+
+/// Advance one ready producer, reading consumer context (cancellation token,
+/// actor turn, deadline, suppression) from `consumer` while registering
+/// `waker_state`'s waker on the relay.
+///
+/// # Safety
+/// The caller exclusively borrows the live generator and retains both
+/// `consumer` and `waker_state` through this call.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one poll advances the lazy, yielded and terminal producer states"
+)]
+pub(crate) unsafe fn poll_with_waker(
+    generator: *mut HewCheckedGenerator,
+    consumer: *mut HewCoroState,
+    waker_state: *mut HewCoroState,
+    closing: bool,
+) -> i32 {
+    let parent = consumer;
     // SAFETY: the checked consumer grants exclusive access for each poll.
     let generator = unsafe { &mut *generator };
     if generator.closed {
@@ -351,12 +369,12 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
             CoroStatus::Fault
         } as i32;
     }
-    // SAFETY: parent is retained for this call; the relay retains its waker.
-    let waker = unsafe { hew_coro_state_waker(parent) };
+    // SAFETY: waker_state is retained for this call; the relay retains its waker.
+    let waker = unsafe { hew_coro_state_waker(waker_state) };
     if waker.is_null() {
         std::process::abort();
     }
-    // SAFETY: parent retains the descriptor during this registration.
+    // SAFETY: waker_state retains the descriptor during this registration.
     generator.relay.inner.lock_or_recover().1 = Some(unsafe { OwnedWaker::retain(&*waker) });
     if generator.state.is_null() {
         let descriptor = WakeRelay::descriptor(&generator.relay);

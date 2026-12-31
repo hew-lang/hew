@@ -187,20 +187,23 @@ impl Drop for StreamState {
 
 /// Begin one receive without blocking a scheduler worker.
 ///
-/// Complete an immediately ready pipe receive without creating a parked
-/// operation. Other backings and empty open pipes return pending (0).
+/// Complete an immediately ready generator or untyped pipe receive without
+/// creating a parked operation. Other backings, pending generators and empty
+/// open pipes return pending (0).
 /// Returns 1 with an owned element in `out`, 2 at EOF, or 3 with an owned fault.
 ///
 /// # Safety
-/// `stream` is exclusively borrowed, `layout` describes its element, and
-/// `out`/`fault_out` are disjoint writable output slots. Pending initializes
-/// neither element ownership nor a wake registration.
+/// `stream` is exclusively borrowed, `layout` describes its element, `parent`
+/// is null or a live invocation state, and `out`/`fault_out` are disjoint
+/// writable output slots. Pending initializes neither element ownership nor a
+/// wake registration.
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_read_ready_native(
     stream: *mut HewStream,
     layout: *const HewValueLayout,
     out: *mut c_void,
     fault_out: *mut *mut crate::fault::HewFault,
+    parent: *mut crate::coro_state::HewCoroState,
 ) -> i32 {
     if !fault_out.is_null() {
         // SAFETY: caller supplies writable fault_out when non-null.
@@ -214,10 +217,30 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
     let layout = unsafe { move_elem_layout_witness(layout, "ready native stream read") };
     // SAFETY: the exclusive loan and output slots survive this call.
     unsafe {
-        if (*stream).exhausted() {
+        let source = &mut *stream;
+        if source.exhausted() {
             return 2;
         }
-        let Some(core) = (*stream).channel.as_ref() else {
+        if let Some(generator) = source.inner.generator() {
+            let status = generator.poll_ready(parent);
+            return match status {
+                1 => {
+                    let took = generator.take_native(out);
+                    debug_assert!(took);
+                    source.received();
+                    1
+                }
+                3 => {
+                    crate::generator_checked::hew_checked_generator_take_fault(
+                        generator.generator,
+                        fault_out,
+                    );
+                    3
+                }
+                _ => status,
+            };
+        }
+        let Some(core) = source.channel.as_ref() else {
             return 0;
         };
         // Typed reads must retain their budget reservation and refund receipt.
@@ -226,8 +249,15 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
         }
         let (status, item) = core.try_recv_native();
         if status == 1 {
-            (*stream).received();
-            decode_elem_envelope(item, out, layout, "ready native stream read");
+            source.received();
+            // The item has already been removed from the pipe; a failed decode
+            // (such as invalid UTF-8) is end of stream, never pending or a
+            // published uninitialized slot.
+            return if decode_elem_envelope(item, out, layout, "ready native stream read") == 1 {
+                1
+            } else {
+                2
+            };
         } else if status == 3 {
             *fault_out = Box::into_raw(Box::new(crate::fault::HewFault::with_message(
                 crate::internal::types::HEW_TRAP_USER_PANIC,
@@ -1237,7 +1267,8 @@ mod tests {
                     stream,
                     &raw const layout,
                     (&raw mut output).cast(),
-                    &raw mut fault
+                    &raw mut fault,
+                    std::ptr::null_mut(),
                 ),
                 0
             );
@@ -1942,6 +1973,57 @@ mod tests {
             let bytes = hew_cabi::string::string_as_bytes(output).to_vec();
             hew_cabi::string::string_release(output);
             assert_eq!(bytes, &[0]);
+        }
+    }
+
+    #[test]
+    fn ready_receive_reports_eof_when_untyped_pipe_item_fails_decode() {
+        // SAFETY: positive capacity creates a valid channel pair.
+        let pair = unsafe { super::super::hew_stream_channel(4) };
+        let layout = &crate::layout_intrinsics::hew_layout_val_string;
+        // SAFETY: fresh channel pair and writable output/fault slots.
+        unsafe {
+            let sink = super::super::hew_stream_pair_sink(pair);
+            let stream = super::super::hew_stream_pair_stream(pair);
+            super::super::hew_stream_pair_free(pair);
+
+            let invalid_utf8 = [0xff_u8, 0xfe];
+            super::super::hew_sink_write(sink, invalid_utf8.as_ptr().cast(), invalid_utf8.len());
+
+            let sentinel = std::ptr::dangling_mut::<hew_cabi::string::HewString>();
+            let mut out = sentinel;
+            let mut fault = std::ptr::null_mut();
+            let status = hew_stream_read_ready_native(
+                stream,
+                layout,
+                (&raw mut out).cast(),
+                &raw mut fault,
+                std::ptr::null_mut(),
+            );
+            assert_eq!(
+                status, 2,
+                "invalid UTF-8 decode must report EOF (2), not item (1) or pending (0)"
+            );
+            assert_eq!(out, sentinel, "failed decode must leave output untouched");
+            assert!(fault.is_null());
+
+            // Subsequent valid item is still readable cleanly.
+            let valid = b"ok";
+            super::super::hew_sink_write(sink, valid.as_ptr().cast(), valid.len());
+            let mut out: *mut hew_cabi::string::HewString = std::ptr::null_mut();
+            let status = hew_stream_read_ready_native(
+                stream,
+                layout,
+                (&raw mut out).cast(),
+                &raw mut fault,
+                std::ptr::null_mut(),
+            );
+            assert_eq!(status, 1);
+            assert_eq!(hew_cabi::string::string_as_bytes(out), b"ok");
+            hew_cabi::string::string_release(out);
+
+            super::super::hew_sink_close(sink);
+            super::super::hew_stream_close(stream);
         }
     }
 }

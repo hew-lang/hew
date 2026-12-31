@@ -49,6 +49,46 @@ impl GeneratorStream {
         // SAFETY: the unique Stream loan retains the generator and polling parent.
         let status =
             unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
+        self.record_status(status)
+    }
+
+    /// Advance this generator once without setting up a wait, or return 0 for
+    /// the read that waits to take over.
+    ///
+    /// A resumable caller supplies its invocation. An ordinary caller supplies
+    /// null and runs within its thread's published invocation, whose deadline,
+    /// cancellation and heap budget the generator sees. It has no frame to
+    /// resume, so the generator wakes this stream's own inert waker, not the
+    /// enclosing turn.
+    ///
+    /// # Safety
+    /// The caller exclusively borrows the stream, and `parent` is null or a
+    /// live invocation.
+    pub(super) unsafe fn poll_ready(&mut self, parent: *mut HewCoroState) -> i32 {
+        if self.progress == Progress::Yielded {
+            return 1;
+        }
+        let (consumer, waker) = if parent.is_null() {
+            // A deferred region waits without the invocation's cancellation.
+            if crate::turn_poll::suppressed() {
+                return 0;
+            }
+            let published = crate::actor_native::ensure_direct_actor_invocation();
+            if published.is_null() {
+                return 0;
+            }
+            (published, self.polling)
+        } else {
+            (parent, parent)
+        };
+        // SAFETY: the exclusive loan retains the generator and its private
+        // waker, and the consumer's invocation outlives this call.
+        let status =
+            unsafe { generator_checked::poll_with_waker(self.generator, consumer, waker, false) };
+        self.record_status(status)
+    }
+
+    fn record_status(&mut self, status: i32) -> i32 {
         if status == CoroStatus::Yielded as i32 {
             self.progress = Progress::Yielded;
             1

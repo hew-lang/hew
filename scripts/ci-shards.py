@@ -126,8 +126,13 @@ def refresh(files, timings):
 def balance(costs, loads, category=lambda _: 0):
     """Longest processing time first, with stable ties on case ID and shard."""
     assignments = {}
-    for key in sorted(costs, key=lambda k: (category(k), -costs[k], k)):
-        index = min(range(len(loads)), key=loads.__getitem__)
+    idle = set(range(len(loads)))
+    for done, key in enumerate(sorted(costs, key=lambda k: (category(k), -costs[k], k))):
+        # An empty selection would run everything, so the last units go to the
+        # runners that other gates have kept from getting one.
+        runners = idle if len(costs) - done <= len(idle) else range(len(loads))
+        index = min(sorted(runners), key=loads.__getitem__)
+        idle.discard(index)
         loads[index] += costs[key]
         assignments[key] = index
     print(

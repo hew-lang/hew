@@ -511,7 +511,11 @@ impl Plan {
     #[must_use]
     pub fn nextest(&self) -> Option<String> {
         if self.full {
-            return Some(format!("all() - {NODE_HOST}"));
+            // The Node host runs every WASI program at both levels too, so a
+            // few shards are enough to cover a statically linked one at O0.
+            return Some(format!(
+                "all() - {NODE_HOST} - test(/^wasi_manifest_shard_\\d*[1-9]::o0/)"
+            ));
         }
         if self.filters.is_empty() {
             return None;
@@ -849,6 +853,17 @@ mod tests {
     }
 
     #[test]
+    fn a_complete_run_leaves_most_unoptimized_wasi_programs_to_the_node_host() {
+        let plan = Plan::full();
+        assert!(plan.runs(WasmHost));
+        let tests = plan.nextest().unwrap();
+        assert!(
+            tests.ends_with("- test(/^wasi_manifest_shard_\\d*[1-9]::o0/)"),
+            "{tests}"
+        );
+    }
+
+    #[test]
     fn a_unit_test_module_selects_only_its_crate() {
         for path in [
             "hew-runtime/src/hew_node/tests/api.rs",
@@ -964,5 +979,32 @@ mod tests {
                 );
             }
         }
+    }
+    /// Cargo builds `tests/GROUP.rs` alone, so a file in `tests/GROUP/` that it
+    /// doesn't declare would never run.
+    #[test]
+    fn every_file_of_a_test_group_is_declared() {
+        let mut undeclared = Vec::new();
+        for entry in std::fs::read_dir(repo_root()).expect("workspace root") {
+            let Ok(tests) = std::fs::read_dir(entry.expect("entry").path().join("tests")) else {
+                continue;
+            };
+            for group in tests.map(|entry| entry.expect("entry").path()) {
+                let Ok(root) = std::fs::read_to_string(group.with_extension("rs")) else {
+                    continue;
+                };
+                for file in std::fs::read_dir(&group).into_iter().flatten() {
+                    let file = file.expect("entry").path();
+                    if file.extension().is_none_or(|extension| extension != "rs") {
+                        continue;
+                    }
+                    let name = file.file_stem().and_then(|n| n.to_str()).expect("name");
+                    if !root.contains(&format!("mod {name};")) {
+                        undeclared.push(file);
+                    }
+                }
+            }
+        }
+        assert!(undeclared.is_empty(), "{undeclared:#?}");
     }
 }

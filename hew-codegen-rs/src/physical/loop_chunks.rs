@@ -321,6 +321,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             probe_slot: std::cell::Cell::new(None),
             stack_scopes: std::cell::RefCell::new(BTreeMap::new()),
             fault_drains: std::cell::RefCell::new(BTreeMap::new()),
+            authored_clone: self.authored_clone,
             chunk_invocation: Some(
                 value
                     .get_nth_param(6)

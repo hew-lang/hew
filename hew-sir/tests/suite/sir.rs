@@ -144,8 +144,8 @@ fn module(functions: Vec<SemFunction>) -> SemModule {
         entry_callable: None,
         test_entries: Vec::new(),
         functions,
-        aggregate_shapes: Vec::new(),
-        variant_shapes: Vec::new(),
+        aggregate_shapes: hew_sir::ShapeTable::default(),
+        variant_shapes: hew_sir::ShapeTable::default(),
         type_facts: fact_service.into_rows(),
         string_literals: BTreeMap::new(),
         bytes_literals: BTreeMap::new(),
@@ -361,7 +361,7 @@ fn exhaustive_choice_switch() -> SemModule {
         places: Vec::new(),
         bindings: Vec::new(),
     }]);
-    module.variant_shapes = vec![choice_variant_shape(&choice)];
+    module.variant_shapes = vec![choice_variant_shape(&choice)].into();
     module.callables[0].signature.params[0].passing = SemParamPassing::Borrow;
     module.type_facts.insert(
         TypeInstanceKey(choice),

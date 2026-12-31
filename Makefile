@@ -1518,7 +1518,8 @@ test-affected: ## Test: run the workspace tests this branch's changes can affect
 		{ git diff --no-renames --name-only "$$base"; git ls-files --others --exclude-standard; } | \
 			cargo run --quiet -p hew-testutil --bin test-plan -- paths > "$(AFFECTED_PLAN)"; \
 		filter="$$(sed -n 's/^nextest=//p' "$(AFFECTED_PLAN)")"; \
-		if [ -n "$$filter" ]; then $(MAKE) test NEXTEST_WORKSPACE_FILTER="$$filter"; \
+		if [ -n "$$filter" ]; then $(MAKE) test NEXTEST_WORKSPACE_FILTER="$$filter" \
+			NEXTEST_WORKSPACE_EXCLUDE="$$(sed -n 's/^unused_crates=//p' "$(AFFECTED_PLAN)")"; \
 		else echo "No workspace test covers these changes."; fi; \
 		for lane in acceptance:core-acceptance suites:test-hew-ratchet corpus:hew-check-all docs:test-doc-examples; do \
 			if grep -qx "$${lane%%:*}=true" "$(AFFECTED_PLAN)"; then echo "CI will also run: make $${lane#*:}"; fi; \
@@ -1972,6 +1973,36 @@ tsan: ## Test: the nightly Rust runtime TSan command
 			$(TSAN_TEST_ARGS) \
 			-- $(TSAN_TEST_FILTER) --test-threads=1; \
 	fi
+
+# The runtime's unit tests under TSan with the random pauses of `core-races`,
+# in RUNTIME_RACES_ROUNDS rounds from RUNTIME_RACES_SEED on. A race that needs
+# one narrow order shows in few runs, and `tsan` runs each test once. The tests
+# left out check long calculations on one thread.
+RUNTIME_RACES_TARGET_DIR = $(CARGO_TARGET_ROOT)/runtime-races
+RUNTIME_RACES_ROUNDS ?= 5
+RUNTIME_RACES_SEED ?= 1
+RUNTIME_RACES_FILTER ?= not test(/^(owned_value_budget::transfer_histories|metrics|string)::/)
+.PHONY: runtime-races
+runtime-races: ## Test: the runtime's unit tests under TSan, several rounds with random pauses
+	$(MAKE) core-races-std CORE_RACES_TARGET_DIR="$(RUNTIME_RACES_TARGET_DIR)"
+	@failed=0; seed=$(RUNTIME_RACES_SEED); \
+	last=$$((seed + $(RUNTIME_RACES_ROUNDS) - 1)); \
+	while [ "$$seed" -le "$$last" ]; do \
+		echo "runtime-races: RUNTIME_RACES_SEED=$$seed RUNTIME_RACES_ROUNDS=1"; \
+		HEW_SCHEDULE_NOISE="$$seed" \
+		__CARGO_TESTS_ONLY_SRC_ROOT="$(call _abspath,$(RUNTIME_RACES_TARGET_DIR))/$(notdir $(CORE_RACES_STD))/library" \
+		CARGO_TARGET_DIR="$(RUNTIME_RACES_TARGET_DIR)" \
+		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
+		TSAN_OPTIONS="suppressions='$(CURDIR)/hew-runtime/tsan.supp' halt_on_error=1 exitcode=66" \
+		cargo +$(RUST_NIGHTLY) nextest run --target $(SANITIZER_RUST_TARGET) \
+			-Zbuild-std=std,panic_unwind,test \
+			-Zbuild-std-features=backtrace,panic-unwind \
+			--locked -p hew-runtime --lib \
+			--no-default-features --features full,std-locks \
+			--no-fail-fast --status-level fail --final-status-level fail \
+			-E '$(RUNTIME_RACES_FILTER)' || failed=1; \
+		seed=$$((seed + 1)); \
+	done; exit $$failed
 
 # Curated rust-runtime Miri command (aliasing / uninit-read / provenance axis).
 #

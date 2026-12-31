@@ -13,9 +13,13 @@ pub(super) fn build_module<'ctx>(
     name: &str,
     machine: &TargetMachine,
 ) -> CodegenResult<Module<'ctx>> {
-    assemble_module(ctx, physical, name, machine, None, None, None, false)
+    let module = assemble_module(ctx, physical, name, machine, None, None, None, false)?;
+    verify_bounded(&module)?;
+    Ok(module)
 }
 
+/// Build the module of a program. The caller verifies it, or the units it
+/// divides it into.
 pub(super) fn build_module_with_host<'ctx>(
     ctx: &'ctx Context,
     physical: &PhysicalModule,
@@ -90,6 +94,7 @@ fn assemble_module<'ctx>(
         #[cfg(feature = "llvm")]
         debug,
         replaceable: reload.is_some(),
+        authored_clone: value_emitter::has_authored_clone(physical),
     };
     #[cfg(feature = "llvm")]
     if host.is_some_and(|export| export.live_code_ownership) {
@@ -173,7 +178,6 @@ fn assemble_module<'ctx>(
     #[cfg(feature = "llvm")]
     {
         keep_frames_walkable(&emitter.llvm);
-        verify_bounded(&emitter.llvm)?;
     }
     Ok(emitter.llvm)
 }

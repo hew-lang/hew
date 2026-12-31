@@ -311,6 +311,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             stack_scopes: std::cell::RefCell::new(BTreeMap::new()),
             fault_drains: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
+            authored_clone: module.authored_clone,
             task_scopes,
             #[cfg(feature = "llvm")]
             debug,

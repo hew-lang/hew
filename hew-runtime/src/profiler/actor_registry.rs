@@ -82,7 +82,10 @@ pub(crate) fn trace_identity(actor_id: u64) -> (Option<u64>, usize) {
     let Some(pin) = live_actors::pin_actor_by_id(actor_id) else {
         return (None, 0);
     };
-    let actor = pin.actor();
+    trace_identity_of(pin.actor())
+}
+
+pub(crate) fn trace_identity_of(actor: &HewActor) -> (Option<u64>, usize) {
     (
         Some(actor.spawn_serial()),
         actor.dispatch.map_or(0, |dispatch| dispatch as usize),

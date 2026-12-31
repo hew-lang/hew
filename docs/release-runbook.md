@@ -885,7 +885,7 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Minimal runtime, link-race & lowering | nightly-extras.yml (daily / manual dispatch)                            | Blocks nightly result; dispatch before same-day cut       |
 | Runtime E2E and workspace coverage    | coverage.yml (weekly / manual dispatch)                                 | Informational; dispatch when coverage evidence needed     |
 | Rust and npm security advisories      | advisories.yml (daily / manual dispatch)                                | Fix or record before the cut; release-checks also gates   |
-| TSan (Rust runtime)                   | nightly-sanitizers.yml (`make tsan`, all features, unit + integration)  | Blocks nightly result; review when relevant               |
+| TSan (Rust runtime)                   | nightly-sanitizers.yml (`make tsan`, `make runtime-races`)              | Blocks nightly result; review when relevant               |
 | Miri                                  | Local `make miri`; no current workflow job                              | Assess gap when affected; prior decisions may apply       |
 | Codegen silent-failure lint           | codegen-lint.yml (PR)                                                   | Advisory                                                  |
 | Local cross-platform build            | `make pre-release`                                                      | Recommended                                               |
@@ -905,7 +905,8 @@ waiver parser.
 
 The current [nightly sanitizer workflow](../.github/workflows/nightly-sanitizers.yml)
 executes `make asan`, `make tsan` over the runtime's unit and integration
-tests with every feature, the partitions of `make core-safety`, those of
+tests with every feature, `make runtime-races` over the unit tests in rounds
+with random pauses, the partitions of `make core-safety`, those of
 `make core-races` with a check of the lock order over all of them, the
 `make test-host-safety` and `make test-extern-bytes-safety` integrations, and
 `make fuzz-smoke`. One job builds the compiler and the instrumented runtime for
@@ -956,9 +957,10 @@ that missing evidence or establish safety sign-off.
 - **TSan (Rust runtime) covers the runtime crate only.** `make tsan`
   instruments the standard library, libtest and runtime together. Nightly runs
   it over the unit and integration tests with every feature, serially; Loom
-  models compile out of TSan builds. Any report fails the job. The suppressions in
+  models compile out of TSan builds. `make runtime-races` repeats the unit tests
+  in rounds with random pauses. Any report fails the job. The suppressions in
   `hew-runtime/tsan.supp` name the frames each rule covers and why. Generated
-  programs and the compiler are not run under TSan.
+  programs run under TSan in `make core-races`; the compiler does not.
 - **WASM capabilities** include in-memory pipes and cooperative timers on
   WASI. File-backed streams require explicit host directory grants. Networking
   still requires the native target. Use the

@@ -111,7 +111,7 @@ socket2 = "0.6.4"
 aws-lc-rs = { version = "1.18.2", features = ["prebuilt-nasm"] }
 # The typed FetchX509SVID stream includes revocation lists, which the
 # higher-level X509Source currently discards.
-spiffe = { version = "0.19.0", features = ["x509"] }
+spiffe = { version = "0.20.1", features = ["x509"] }
 # The Workload API connector uses local AF_UNIX streams on both Unix and Windows.
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }

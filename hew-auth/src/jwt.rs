@@ -184,7 +184,7 @@ pub fn encode(payload_str: &str, secret_str: &str, algo: i32) -> Result<String, 
     jsonwebtoken::encode(
         &Header::new(algorithm),
         &claims,
-        &EncodingKey::from_secret(secret_str.as_bytes()),
+        &EncodingKey::from_secret(secret_str.as_bytes()).map_err(|err| classify_jwt_error(&err))?,
     )
     .map_err(|err| classify_jwt_error(&err))
 }
@@ -256,7 +256,8 @@ fn verify(
         )
     })?;
     validate_hmac_secret(secret_str, algorithm)?;
-    let key = DecodingKey::from_secret(secret_str.as_bytes());
+    let key =
+        DecodingKey::from_secret(secret_str.as_bytes()).map_err(|err| classify_jwt_error(&err))?;
     let validation = validation_for(algorithm, policy)?;
     // The browser timestamp is a cast from Date.getTime(). A missing or
     // invalid timestamp must not turn into a successful check at epoch zero.

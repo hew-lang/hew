@@ -186,6 +186,8 @@ type Fault = (
   secondary?: Fault[];
   reported?: boolean;
   taskOrigin?: boolean;
+  /// The line that gives the role whose construction this fault ended.
+  constructing?: string;
   site?: number;
   frames?: Array<{ function: string; repeat: number; site?: number }>;
 };
@@ -10192,21 +10194,26 @@ class ExecutorV1 {
     if (handler) text += ` handler ${actor.layout.name}.${handler.name}`;
     text += "\n";
     if (actor.supervisor) {
-      let path = this.roleName(actor.supervisor.owner, actor.supervisor.child);
-      for (
-        let owner: SupervisorInstance | undefined = actor.supervisor.owner;
-        owner;
-        owner = this.parentOf(owner)?.owner
-      )
-        path = `${this.supervisorLabel(owner)}/${path}`;
-      text += `hew:   supervised as ${path}\n`;
       const { owner, child } = actor.supervisor;
+      text += this.supervisedAs(owner, child);
       const previous = owner.crashedIncarnations.get(child);
       if (previous !== undefined && previous !== actor.identity)
         text += `hew:   restarted from actor #${previous}\n`;
       owner.crashedIncarnations.set(child, actor.identity);
     }
     return text;
+  }
+
+  /// The line that gives a role, from the outermost supervisor inwards.
+  private supervisedAs(role: SupervisorInstance, child: number): string {
+    let path = this.roleName(role, child);
+    for (
+      let owner: SupervisorInstance | undefined = role;
+      owner;
+      owner = this.parentOf(owner)?.owner
+    )
+      path = `${this.supervisorLabel(owner)}/${path}`;
+    return `hew:   supervised as ${path}\n`;
   }
 
   /// A supervisor as reports write it: its type and its number, which it
@@ -10773,6 +10780,10 @@ class ExecutorV1 {
         done();
       },
       (fault) => {
+        (fault.primary ?? fault).constructing ??= this.supervisedAs(
+          owner,
+          child,
+        );
         const stopped = !owner.alive;
         const initial = owner.constructor?.initialMember;
         owner.constructor = null;
@@ -12172,12 +12183,9 @@ class ExecutorV1 {
           start();
         },
         (fault) => {
-          // The supervisor's own actor builds the replacement.
+          // It is no actor yet, so its report names the role alone (spec 5.8).
           if (fault.kind !== "panic" || !fault.cancelled)
-            this.reportFault(
-              fault,
-              `hew:   in actor ${this.supervisorLabel(owner)}\n`,
-            );
+            this.reportFault(fault, (fault.primary ?? fault).constructing);
           if (this.ended) {
             starting.unshift(index);
             start();
@@ -13321,7 +13329,11 @@ class ExecutorV1 {
       const origin = diagnostic.primary ?? diagnostic;
       if (!origin.reported) {
         this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
-        if (index === 0 && context && !origin.taskOrigin)
+        if (
+          index === 0 &&
+          context &&
+          (!origin.taskOrigin || context === origin.constructing)
+        )
           this.trace.writeStderr(context, null);
         origin.reported = true;
       }

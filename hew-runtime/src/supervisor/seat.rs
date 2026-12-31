@@ -64,6 +64,11 @@ impl Berth {
         ))
     }
 
+    /// The role's path, as a crash report names it.
+    pub(crate) fn path(&self) -> String {
+        super::lifecycle::role_label(self.supervisor, self.slot).path
+    }
+
     /// The seat of the incarnation `token`.
     pub(super) fn seat(self, token: HewLocalPidId) -> Seat {
         Seat {

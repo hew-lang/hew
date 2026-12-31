@@ -407,6 +407,20 @@ impl HewFault {
         let _ = write_unreported(self, &mut report);
     }
 
+    /// Report and record that this fault ended the replacement of the role at
+    /// `path` in its `init`. A fault raised in the body names its role already;
+    /// one raised in a task the body started names none.
+    pub(crate) fn report_role_crash(&self, path: &str) {
+        if let Some(record) = &self.primary.record {
+            let mut record = record.lock_or_recover();
+            if record.actor.id == 0 && record.supervisor[0] == 0 {
+                crate::failure_record::copy_name(&mut record.supervisor, path);
+            }
+        }
+        self.report_unreported();
+        crate::crash::record_role_crash(&self.primary.report_record());
+    }
+
     /// Raise every diagnostic that has not been raised yet.
     pub(crate) fn raise(&self) {
         for diagnostic in self.diagnostics() {

@@ -1299,9 +1299,7 @@ vm_shards!(
 #[cfg(unix)]
 #[test]
 fn crash_reports_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    for (test_name, source_rel, expected) in [
+    assert_crash_reports(&[
         (
             "actor-crash-names-running-handler",
             "tests/core-acceptance/cases/actor-crash-names-running-handler.hew",
@@ -1335,6 +1333,13 @@ fn crash_reports_match_native() {
                 "hew:   in actor Rooted#3 handler Rooted.make",
             ][..],
         ),
+    ]);
+}
+
+#[cfg(unix)]
+#[test]
+fn supervised_crash_reports_match_native() {
+    assert_crash_reports(&[
         (
             "crash-report-names-state-close",
             "tests/core-acceptance/cases/crash-report-names-state-close.hew",
@@ -1367,7 +1372,31 @@ fn crash_reports_match_native() {
                 "hew:   restarted from actor #1",
             ][..],
         ),
-    ] {
+        (
+            "crash-report-names-replacement",
+            "tests/core-acceptance/cases/crash-report-names-replacement.hew",
+            &[
+                "hew:   in actor Worker#2 handler Worker.fail",
+                "hew:   supervised as Root#4/Inner#3/worker",
+                "hew:   supervised as Root#4/Inner#3/worker",
+                "hew:   in actor Worker#8 handler Worker.fail",
+                "hew:   supervised as Root#10/Inner#9/worker",
+                "hew:   supervised as Root#10/Inner/worker",
+                "hew:   in actor Worker#15 handler Worker.fail",
+                "hew:   supervised as Root#17/Inner#16/worker",
+                "hew:   supervised as Root#17/Inner#16/worker",
+            ][..],
+        ),
+    ]);
+}
+
+/// Check that both engines report each program's crashes in the same words,
+/// and name the actors and roles in `expected`.
+#[cfg(unix)]
+fn assert_crash_reports(cases: &[(&'static str, &'static str, &[&str])]) {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    for &(test_name, source_rel, expected) in cases {
         let case = ParityCase {
             test_name,
             source_rel,

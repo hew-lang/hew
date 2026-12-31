@@ -42,8 +42,10 @@ pub(super) struct NativeInvocation {
 /// What a [`NativeInvocation`] starts.
 #[derive(Debug)]
 pub(super) enum Starts {
-    /// The next incarnation of a declared role.
+    /// The first incarnation of a declared role.
     Child(Berth),
+    /// The next one, which no program turn asked for.
+    Replacement(Berth),
     /// A set member, beside the serialized constructions.
     Member,
 }
@@ -85,9 +87,10 @@ impl NativeInvocation {
             let state = coro_state::hew_coro_state_new(waker.descriptor(), caller);
             // SAFETY: this invocation owns the live state until final cleanup.
             let cancellation = Arc::new(coro_state::RetainedCancellation::new(&*state));
-            let role = match starts {
-                Starts::Child(berth) => Some(berth),
-                Starts::Member => None,
+            let (role, replaces) = match starts {
+                Starts::Child(berth) => (Some(berth), false),
+                Starts::Replacement(berth) => (Some(berth), true),
+                Starts::Member => (None, false),
             };
             let registration = if role.is_none() {
                 Registration::Member(control.register_member_start(Arc::clone(&cancellation)))
@@ -105,7 +108,7 @@ impl NativeInvocation {
             if (*sup).cancelled.load(Ordering::Acquire) {
                 Self::cancel_registered(&control, registration, crate::fault::HEW_FAULT_CANCELLED);
             }
-            let hold = Arc::new(actor::AdoptionHold::new(role));
+            let hold = Arc::new(actor::AdoptionHold::new(role, replaces));
             (*state).execution_mut().await_adoption(Arc::clone(&hold));
             Box::new(Self {
                 hold,

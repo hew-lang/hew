@@ -12,3 +12,8 @@
 - Cluster nodes and authorities sign with ML-DSA-65 and Ed25519 together. The
   node protocol is version 16, and every node needs a new key and enrolment.
   See [BREAKING.md](../BREAKING.md).
+
+### Fixed
+
+- `Node.connect` says when a peer closed the connection or did not answer. It
+  could report the reason for an earlier failed connection instead.

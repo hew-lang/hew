@@ -219,6 +219,13 @@ pub(crate) fn socket_readable(listener: &impl std::os::fd::AsRawFd, timeout_ms: 
     fd_ready_within(listener.as_raw_fd(), Direction::Read, timeout_ms)
 }
 
+/// Whether a write to `stream` would make progress or fail at once.
+#[cfg(unix)]
+pub(crate) fn writable(stream: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    fd_ready(stream.as_raw_fd(), Direction::Write)
+}
+
 /// The Winsock `SOCKET` behind `socket`.
 #[cfg(windows)]
 #[allow(
@@ -234,6 +241,25 @@ pub(crate) fn socket_readable(
     listener: &impl std::os::windows::io::AsRawSocket,
     timeout_ms: c_int,
 ) -> bool {
+    /// `POLLRDNORM`: data or a connection is pending.
+    const POLL_READ_NORMAL: i16 = 0x0100;
+    socket_ready(listener, POLL_READ_NORMAL, timeout_ms)
+}
+
+/// Whether a write to `stream` would make progress or fail at once.
+#[cfg(windows)]
+pub(crate) fn writable(stream: &TcpStream) -> bool {
+    /// `POLLWRNORM`: the send buffer has room.
+    const POLL_WRITE_NORMAL: i16 = 0x0010;
+    socket_ready(stream, POLL_WRITE_NORMAL, 0)
+}
+
+#[cfg(windows)]
+fn socket_ready(
+    socket: &impl std::os::windows::io::AsRawSocket,
+    events: i16,
+    timeout_ms: c_int,
+) -> bool {
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
@@ -244,16 +270,15 @@ pub(crate) fn socket_readable(
     unsafe extern "system" {
         fn WSAPoll(fds: *mut WsaPollFd, count: u32, timeout: i32) -> i32;
     }
-    /// `POLLRDNORM`: a connection is pending.
-    const POLL_READ_NORMAL: i16 = 0x0100;
     let mut poll = WsaPollFd {
-        fd: raw_socket(listener),
-        events: POLL_READ_NORMAL,
+        fd: raw_socket(socket),
+        events,
         revents: 0,
     };
     // SAFETY: one live socket in a local array.
     let ready = unsafe { WSAPoll(&raw mut poll, 1, timeout_ms) };
-    ready != 0
+    // A poll failure supplies no readiness evidence.
+    ready > 0
 }
 
 /// Switch a pipe end to non-blocking mode. The parent's end is its own open

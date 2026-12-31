@@ -7,8 +7,8 @@ use std::sync::Barrier;
 
 use super::order_hooks::{self as order, Point};
 use super::test_tree::{
-    build_native, child_constructor, finish_construction, make_native, noop_child_dispatch, role,
-    spawn_plain, spawn_tree, spawn_under,
+    build_native, child_constructor, finish_construction, first_actor_role, make_native,
+    noop_child_dispatch, role, spawn_plain, spawn_tree, spawn_under,
 };
 use super::*;
 use crate::actor_native::EndCause;
@@ -211,6 +211,110 @@ fn an_init_fault_after_a_requested_stop_is_a_crash() {
         wait_until(|| end.is_finished());
     }
     assert!(crate::exit_status::unrecovered_actor_fault());
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// `restarted` reads a role that runs until a sibling's delay ends, and the
+/// delay ends before it asks what the role waits for.
+#[test]
+fn a_restart_wait_sees_a_group_restart_that_begins_while_it_reads() {
+    const HOUR_NS: i64 = 3_600_000_000_000;
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let (_ready, waker) = crate::wake::blocking::Readiness::new();
+    crate::exit_status::reset_process_exit_status();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let failing = HewNativeChildSpec {
+            backoff_initial_ns: HOUR_NS,
+            backoff_maximum_ns: HOUR_NS,
+            ..role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain)
+        };
+        let sibling = role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 1, spawn_plain);
+        let sup = spawn_tree(STRATEGY_ONE_FOR_ALL, 5, &[failing, sibling]);
+        let end = Arc::clone(&(*sup).completion);
+        let token = (*sup).local_pid_id;
+        let book = &(*sup).book;
+        let (failed, crashing) = {
+            let roster = (*sup).roster.lock_or_recover();
+            (RoleIx(roster.child_specs[0].identity), roster.children[0])
+        };
+        actor::hew_actor_trap(crashing, 1);
+        wait_until(|| {
+            book.tree.ruling(book.node, failed)
+                == crate::supervision::Ruling::Returning { delayed: true }
+                && book.tree.has_armed()
+        });
+        order::hold(Point::RoleRead, token.as_usize());
+        order::hold(Point::Constructing, sup as usize);
+        let wait = role::restart_wait(token, role_book::Slot::actor(1), waker.descriptor());
+        let shared = wait as usize;
+        let polled = std::thread::spawn(move || {
+            hew_supervisor_native_restart_wait_poll(shared as *const HewNativeRestartWait)
+        });
+        order::wait_held(Point::RoleRead);
+        book.tree.end_delays(book.node);
+        order::wait_held(Point::Constructing);
+        order::release(Point::RoleRead);
+        assert_eq!(polled.join().unwrap(), 0, "the role is being replaced");
+        order::release(Point::Constructing);
+        wait_until(|| hew_supervisor_native_restart_wait_poll(wait) == 1);
+        hew_supervisor_native_restart_wait_free(wait);
+        hew_supervisor_stop(sup);
+        wait_until(|| end.is_finished());
+    }
+    crate::exit_status::reset_process_exit_status();
+}
+
+/// An observer finds a role's child, which is freed before the observer can hold
+/// it. However often that happens, it observes the child the role holds then.
+#[test]
+fn an_observer_keeps_up_with_children_freed_as_it_looks() {
+    use crate::lifetime::live_actors::pin_incarnation;
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    crate::exit_status::reset_process_exit_status();
+    // SAFETY: the test owns the tree until its stop.
+    unsafe {
+        let child = role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain);
+        let sup = spawn_tree(STRATEGY_ONE_FOR_ONE, 5, &[child]);
+        let end = Arc::clone(&(*sup).completion);
+        let token = first_actor_role(sup);
+        let holds = || match current_actor_role(token) {
+            RoleOccupant::Occupied(actor) => Some(actor),
+            RoleOccupant::Vacant(_) => None,
+        };
+        let hold_at = |actor: crate::lifetime::live_actors::ActorIncarnation| {
+            order::hold(
+                Point::RoleObserved,
+                usize::try_from(actor.actor_id()).unwrap(),
+            );
+        };
+        let mut found = holds().expect("the first child");
+        hold_at(found);
+        let observer = std::thread::spawn(move || {
+            role::pin_current_actor_role(token).map(|(actor, _pin)| actor)
+        });
+        for _ in 0..3 {
+            order::wait_held(Point::RoleObserved);
+            let ended = found;
+            {
+                let pin = pin_incarnation(ended).expect("a live child");
+                actor::hew_actor_trap(pin.as_ptr(), 1);
+            }
+            wait_until(|| pin_incarnation(ended).is_none());
+            wait_until(|| holds().is_some_and(|now| now != ended));
+            found = holds().expect("its replacement");
+            hold_at(found);
+        }
+        order::wait_held(Point::RoleObserved);
+        order::release(Point::RoleObserved);
+        assert_eq!(observer.join().unwrap(), Ok(found));
+        hew_supervisor_stop(sup);
+        wait_until(|| end.is_finished());
+    }
     crate::exit_status::reset_process_exit_status();
 }
 

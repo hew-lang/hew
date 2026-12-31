@@ -15,6 +15,7 @@ use crate::envelope::{
 };
 use crate::envelope::{encode_envelope_frame, EnvelopeFrame, EnvelopeMessage, WireFrame};
 use crate::internal::types::HewActorState;
+use crate::lifetime::local_handles::ObservedTarget;
 use crate::node_identity::Location;
 use crate::peer_binding::ClaimState;
 use crate::set_last_error;
@@ -326,20 +327,16 @@ pub(super) fn location_matches_local_session(mgr: &HewConnMgr, location: Locatio
             .is_none_or(crate::pid::actor_slot_fits_internal_alias)
 }
 
-/// How the child that last held an empty role ended, or a clean stop for a
-/// role that never held one.
-fn vacant_role_end(target: crate::node_identity::Target) -> crate::monitor::TerminalMonitorReason {
-    let crate::node_identity::Target::Role(token) = target else {
-        return crate::monitor::TerminalMonitorReason::stopped();
-    };
-    match crate::lifetime::local_handles::carried_role(token.get())
-        .map(crate::supervisor::current_actor_role)
-    {
-        Some(crate::supervisor::RoleOccupant::Vacant(last)) => last,
-        Some(crate::supervisor::RoleOccupant::Occupied(_)) | None => {
-            crate::monitor::TerminalMonitorReason::stopped()
-        }
-    }
+/// What the observation `reference` of `target` from another node answers for.
+#[cfg_attr(not(test), expect(unused_variables, reason = "tests hold it here"))]
+fn observed_target(target: Location, reference: u64) -> Option<ObservedTarget> {
+    let selected = crate::lifetime::local_handles::observation_target(target.target());
+    #[cfg(test)]
+    crate::supervisor::order_hooks::hit(
+        crate::supervisor::order_hooks::Point::RemoteObserved,
+        usize::try_from(reference).unwrap_or(usize::MAX),
+    );
+    selected
 }
 
 fn send_empty_role_terminal(
@@ -348,6 +345,7 @@ fn send_empty_role_terminal(
     publication: u64,
     reference: u64,
     destination: Location,
+    reason: crate::monitor::TerminalMonitorReason,
     link: bool,
 ) -> u8 {
     crate::hew_node::monitor_link::send_terminal_setup_notice(
@@ -357,7 +355,7 @@ fn send_empty_role_terminal(
         reference,
         destination,
         crate::monitor::RemoteTerminal {
-            reason: vacant_role_end(destination.target()),
+            reason,
             close_fault: None,
         },
         link,
@@ -444,8 +442,8 @@ fn handle_monitor_req_frame(
         set_last_error("connection reader monitor req: no runtime installed");
         return;
     };
-    let selected = crate::lifetime::local_handles::observation_target(payload.target.target());
-    if let Some(target) = selected {
+    let selected = observed_target(payload.target, payload.ref_id);
+    if let Some(target) = selected.as_ref().and_then(ObservedTarget::actor) {
         crate::hew_node::remote_setup_race_probe_wait(
             crate::hew_node::RemoteSetupKind::Monitor,
             target.actor_id(),
@@ -459,16 +457,18 @@ fn handle_monitor_req_frame(
                 peer_identity,
                 payload.grant_id,
                 &claim.publication_removed(),
-                || match selected {
-                    Some(target) => match rt.monitors.register_admitted_watcher(
-                        target,
-                        payload.target,
-                        payload.watcher,
-                        payload.ref_id,
-                        false,
-                        claim_token,
-                        0,
-                    ) {
+                || match &selected {
+                    Some(ObservedTarget::Actor(named)) => match rt
+                        .monitors
+                        .register_admitted_watcher(
+                            named.actor(),
+                            payload.target,
+                            payload.watcher,
+                            payload.ref_id,
+                            false,
+                            claim_token,
+                            0,
+                        ) {
                         crate::monitor::RemoteWatcherSetup::Registered => SETUP_STATUS_ACCEPTED,
                         crate::monitor::RemoteWatcherSetup::Terminal(reason) => {
                             crate::hew_node::monitor_link::send_terminal_setup_notice(
@@ -487,20 +487,15 @@ fn handle_monitor_req_frame(
                         }
                         crate::monitor::RemoteWatcherSetup::TargetGone => SETUP_STATUS_TARGET_GONE,
                     },
-                    None if matches!(
-                        payload.target.target(),
-                        crate::node_identity::Target::Role(_)
-                    ) =>
-                    {
-                        send_empty_role_terminal(
-                            mgr,
-                            conn_id,
-                            claim_token,
-                            payload.ref_id,
-                            payload.target,
-                            false,
-                        )
-                    }
+                    Some(ObservedTarget::EmptyRole(end)) => send_empty_role_terminal(
+                        mgr,
+                        conn_id,
+                        claim_token,
+                        payload.ref_id,
+                        payload.target,
+                        *end,
+                        false,
+                    ),
                     None => SETUP_STATUS_TARGET_GONE,
                 },
             )
@@ -699,39 +694,40 @@ fn handle_link_req_frame(
         set_last_error("connection reader link req Location mismatch");
         return;
     }
-    let selected = crate::lifetime::local_handles::observation_target(payload.target.target());
+    let selected = observed_target(payload.target, payload.ref_id);
     if payload.reciprocate == 1 {
-        if let Some(target) = selected {
+        if let Some(target) = selected.as_ref().and_then(ObservedTarget::actor) {
             crate::hew_node::remote_setup_race_probe_wait(
                 crate::hew_node::RemoteSetupKind::Link,
                 target.actor_id(),
             );
         }
     }
-    let apply = || match selected {
-        Some(target) => {
-            crate::hew_node::handle_inbound_link_req(&payload, target, mgr, conn_id, claim_token)
-        }
-        None if matches!(
-            payload.target.target(),
-            crate::node_identity::Target::Role(_)
-        ) =>
-        {
-            Some(send_empty_role_terminal(
-                mgr,
-                conn_id,
-                claim_token,
-                payload.ref_id,
-                payload.target,
-                true,
-            ))
-        }
+    let apply = || match &selected {
+        Some(ObservedTarget::Actor(named)) => crate::hew_node::handle_inbound_link_req(
+            &payload,
+            named.actor(),
+            mgr,
+            conn_id,
+            claim_token,
+        ),
+        Some(ObservedTarget::EmptyRole(end)) => Some(send_empty_role_terminal(
+            mgr,
+            conn_id,
+            claim_token,
+            payload.ref_id,
+            payload.target,
+            *end,
+            true,
+        )),
         None => Some(SETUP_STATUS_TARGET_GONE),
     };
     let status = if payload.reciprocate == 0 {
         // A reciprocal request is authorized by its existing observation below.
         // An absent actor cannot install that reciprocal target registration.
         let status = selected
+            .as_ref()
+            .and_then(ObservedTarget::actor)
             .and_then(|target| {
                 crate::hew_node::handle_inbound_link_req(
                     &payload,

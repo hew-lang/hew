@@ -461,8 +461,8 @@ unsafe fn publish_installed(
 
 /// A connection manager on a cluster whose detector holds a dropped peer as
 /// suspected, with a transport that records every frame sent.
-struct SuspicionRig {
-    mgr: *mut HewConnMgr,
+pub(super) struct SuspicionRig {
+    pub(super) mgr: *mut HewConnMgr,
     cluster: *mut crate::cluster::HewCluster,
     transport: *mut HewTransport,
     sends: *mut Mutex<Vec<(c_int, Vec<u8>)>>,
@@ -472,7 +472,7 @@ struct SuspicionRig {
 impl SuspicionRig {
     /// Publish `peer` on conn 95 (token 400) at session 1 and admit a
     /// monitor of one of its actors owned by that publication.
-    fn with_published_monitor(peer: u16) -> Self {
+    pub(super) fn with_published_monitor(peer: u16) -> Self {
         let sends = Box::into_raw(Box::new(Mutex::new(Vec::<(c_int, Vec<u8>)>::new())));
         let ops = Box::new(crate::transport::HewTransportOps {
             connect: None,
@@ -525,6 +525,20 @@ impl SuspicionRig {
             sends,
             _ops: ops,
         }
+    }
+
+    /// The control frames of `kind` sent so far.
+    pub(super) fn sent(&self, kind: u64) -> Vec<ControlFrame> {
+        // SAFETY: the rig owns the send log.
+        unsafe { &*self.sends }
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(|(_, bytes)| match decode_wire_frame(bytes) {
+                Ok(WireFrame::Control(control)) if control.ctrl_kind == kind => Some(control),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Monitor registrations sent on `conn`.

@@ -209,11 +209,8 @@ pub(crate) unsafe fn reclaim_retired_actor(actor: *mut HewActor) {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     // SAFETY: the caller owns the live allocation.
     run_free_progress_hook(unsafe { (*actor).id }, FreeProgress::Finalizing);
-    // Retirement prevented new pins and every admitted one has dropped, so no
-    // relationship operation can reinsert this identity after the scrub.
-    // SAFETY: the allocation is untracked and unreferenced.
-    unsafe { scrub_actor_relationships_after_pin_drain(actor) };
-    // SAFETY: as above; its terminal state is final.
+    // SAFETY: the allocation is untracked and unreferenced; its terminal state
+    // is final.
     let state = unsafe { (*actor).actor_state.load(Ordering::Acquire) };
     // SAFETY: the actor is terminal, untracked and owned by this release.
     unsafe { finalize_quiescent_actor_cleanup(actor, state) };
@@ -357,12 +354,18 @@ pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
 ///
 /// # Safety
 ///
-/// `actor` must be valid, quiescent, and no longer tracked in `LIVE_ACTORS`.
+/// `actor` must be valid, quiescent, no longer tracked in `LIVE_ACTORS`, and
+/// without a pin.
 pub(crate) unsafe fn finalize_quiescent_actor_cleanup(actor: *mut HewActor, state: i32) {
     if state != HewActorState::Crashed as i32 {
         // SAFETY: caller guarantees the actor is quiescent and not dispatching.
         unsafe { call_terminate_fn(actor) };
     }
+
+    // An actor whose end finished only now has told its observers. No pin is
+    // left to add another, so what remains goes before the allocation does.
+    // SAFETY: caller guarantees the actor is valid, untracked and unpinned.
+    unsafe { scrub_actor_relationships_after_pin_drain(actor) };
 
     // SAFETY: caller guarantees the actor remains valid and is no longer dispatching.
     unsafe { free_actor_resources(actor) };
@@ -487,14 +490,10 @@ pub(crate) unsafe fn cleanup_all_actors() {
             }
         }
 
-        // ActorId retirement is now visible and every operation that pinned
-        // before it has completed. This is the final semantic-registry scrub:
-        // no stable-handle link/monitor operation can reinsert this identity.
-        // SAFETY: drain_all_for_cleanup retired the actor and the loop above
-        // proved that every ActorPin has dropped.
-        unsafe { scrub_actor_relationships_after_pin_drain(actor) };
-
         let Some(finalize_state) = finalize_state else {
+            // SAFETY: drain_all_for_cleanup retired the actor and the loop
+            // above proved that every ActorPin has dropped.
+            unsafe { scrub_actor_relationships_after_pin_drain(actor) };
             continue;
         };
 
@@ -965,12 +964,6 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         return -2;
     }
 
-    // Actor retirement prevents new pins; the drain above waited out every
-    // stable-handle operation that began before retirement. Scrub only now so
-    // no paused registration can reinsert this ActorId afterward.
-    // SAFETY: actor is untracked, allocated, and has no remaining pins.
-    unsafe { scrub_actor_relationships_after_pin_drain(actor) };
-
     #[cfg(all(test, not(target_arch = "wasm32")))]
     run_free_progress_hook(a.id, FreeProgress::Finalizing);
 
@@ -1010,9 +1003,8 @@ mod drain {
 
     use super::{
         actor_free_state_is_quiescent, decide_finalize_by_latch, finalize_quiescent_actor_cleanup,
-        live_actors, prepare_quiescent_actor_for_cleanup, ptr,
-        scrub_actor_relationships_after_pin_drain, ActorId, DrainOutcome, DrainOutcomeRepr,
-        FinalizeDecision, HewActorState, Ordering,
+        live_actors, prepare_quiescent_actor_for_cleanup, ptr, ActorId, DrainOutcome,
+        DrainOutcomeRepr, FinalizeDecision, HewActorState, Ordering,
     };
     #[cfg(all(test, not(target_arch = "wasm32")))]
     use super::{
@@ -1082,10 +1074,7 @@ mod drain {
                 };
                 // SAFETY: retirement consumed the last pin. The drain now owns
                 // the untracked allocation and no activation can reach it.
-                unsafe {
-                    scrub_actor_relationships_after_pin_drain(actor);
-                    finalize_quiescent_actor_cleanup(actor, state);
-                }
+                unsafe { finalize_quiescent_actor_cleanup(actor, state) };
                 false
             });
 

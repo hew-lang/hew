@@ -239,6 +239,8 @@ class Registry(BaseHTTPRequestHandler):
             if "sandbox-vm" in self.path
             else "wasm-host"
             if "wasm-host" in self.path
+            else "browser-compiler"
+            if "browser-compiler" in self.path
             else "wasm"
         )
         if self.server.writes and name == "wasm":
@@ -293,7 +295,8 @@ class NpmDelivery(unittest.TestCase):
         (self.root / "user.npmrc").touch()
         (self.root / "global.npmrc").touch()
         self.packages = {
-            name: package(name) for name in ("wasm", "sandbox-vm", "wasm-host")
+            name: package(name)
+            for name in ("wasm", "sandbox-vm", "wasm-host", "browser-compiler")
         }
         for name, data in self.packages.items():
             (self.root / f"packages/hew-lang-{name}-{VERSION}.tgz").write_bytes(data)

@@ -30,6 +30,8 @@
 //! {"ts":1234567890.123,"level":"INFO","msg":"server starting","port":"8080"}
 //! ```
 
+import std.encoding.utf8;
+
 /// How severe a message is, from the most severe to the least.
 ///
 /// As a threshold, a level lets through itself and everything more severe.
@@ -67,7 +69,39 @@ fn format_code(format: Format) -> i32 { // INTERNAL-ABI
     }
 }
 
+/// Sanitize a field key so whitespace, `=`, quotes, and control characters
+/// cannot break the `key=value` log wire format or inject extra fields.
+fn sanitize_key(key: string) -> string {
+    let data = key.to_bytes();
+    let n = data.len();
+    var needs_sanitize = false;
+    for i in 0..n {
+        let b = data[i];
+        if b <= 32 || b == 34 || b == 61 || b == 127 {
+            needs_sanitize = true;
+            break;
+        }
+    }
+    if !needs_sanitize {
+        return key;
+    }
+    var out = bytes.new();
+    for i in 0..n {
+        let b = data[i];
+        if b <= 32 || b == 34 || b == 61 || b == 127 {
+            out.push(95); // '_'
+        } else {
+            out.push(b);
+        }
+    }
+    utf8.decode_lossy(out)
+}
+
 /// Build a `key=value` field from any value that can be displayed.
+///
+/// Keys containing whitespace, `=`, quotes, or ASCII control characters have
+/// those bytes replaced with `_` so they cannot inject extra fields or break
+/// the wire format.
 ///
 /// A value with spaces, quotes, backslashes or newlines is quoted, so that it
 /// stays one field.
@@ -86,9 +120,8 @@ pub fn field<T: Display>(key: string, value: T) -> string {
     let encoded = unsafe {
         hew_log_encode_field_value(f"{value}")
     };
-    key + "=" + encoded
+    sanitize_key(key) + "=" + encoded
 }
-
 fn compose(msg: string, fields: Vec<string>) -> string {
     if fields.is_empty() { msg } else { msg + " " + fields.join(" ") }
 }

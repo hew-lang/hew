@@ -20887,31 +20887,6 @@
         "native"
       ],
       "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "none",
-        "params": [
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "",
-        "resource_param_types": [
-          "std.net.Connection",
-          ""
-        ],
-        "result": "none"
-      },
-      "signature": {
-        "native": "fn hew_tcp_broadcast_except( c_int, *const BytesTriple, ) -> c_int"
-      },
-      "symbol": "hew_tcp_broadcast_except"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": {

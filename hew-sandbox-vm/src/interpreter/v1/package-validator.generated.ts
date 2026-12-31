@@ -5249,7 +5249,6 @@ const schema19 = {
         "ConnectionClose",
         "ReadTimeout",
         "WriteTimeout",
-        "BroadcastExcept",
         "ReadStream",
       ],
       type: "string",
@@ -60532,7 +60531,6 @@ const schema91 = {
     "ConnectionClose",
     "ReadTimeout",
     "WriteTimeout",
-    "BroadcastExcept",
     "ReadStream",
   ],
   type: "string",
@@ -60578,7 +60576,6 @@ function validate285(
       data === "ConnectionClose" ||
       data === "ReadTimeout" ||
       data === "WriteTimeout" ||
-      data === "BroadcastExcept" ||
       data === "ReadStream"
     )
   ) {

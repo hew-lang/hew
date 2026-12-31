@@ -13,7 +13,10 @@
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr, CString};
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::internal::types::{HewActorState, HewDispatchFn};
@@ -64,6 +67,13 @@ pub unsafe extern "C" fn hew_reload_start(image: *const HewReloadImage) {
     };
     // SAFETY: guaranteed by the caller.
     let image = unsafe { &*image };
+    let expected_uid = current_euid();
+    if let Err(reason) = verify_control_socket_path(Path::new(&address), expected_uid) {
+        if reason != SocketCheckError::NotFound {
+            eprintln!("hew live: refusing reload control socket: {reason}");
+        }
+        return;
+    }
     let control = match UnixStream::connect(&address) {
         Ok(control) => control,
         // The command takes one connection. A program that starts a copy of
@@ -81,6 +91,10 @@ pub unsafe extern "C" fn hew_reload_start(image: *const HewReloadImage) {
             return;
         }
     };
+    if let Err(reason) = verify_control_peer(&control, expected_uid) {
+        eprintln!("hew live: refusing reload control peer: {reason}");
+        return;
+    }
     CRASHED.access(|crashed| *crashed = Some(BTreeSet::new()));
     let images = Images(vec![image]);
     let started = std::thread::Builder::new()
@@ -203,6 +217,139 @@ impl Images {
     }
 }
 
+fn current_euid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and always succeeds.
+    unsafe { libc::geteuid() }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SocketCheckError {
+    NotFound,
+    Rejected(String),
+}
+
+impl std::fmt::Display for SocketCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("socket not found"),
+            Self::Rejected(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// Verify that the reload control path is a real Unix socket (not a symlink)
+/// owned by `expected_uid` and not world-accessible before connecting.
+fn verify_control_socket_path(path: &Path, expected_uid: u32) -> Result<(), SocketCheckError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SocketCheckError::NotFound);
+        }
+        Err(error) => {
+            return Err(SocketCheckError::Rejected(format!(
+                "cannot inspect control socket: {error}"
+            )));
+        }
+    };
+    if !meta.file_type().is_socket() {
+        return Err(SocketCheckError::Rejected(
+            "control path is not a Unix domain socket".into(),
+        ));
+    }
+    if meta.uid() != expected_uid {
+        return Err(SocketCheckError::Rejected(format!(
+            "control socket owner uid {} does not match process euid {expected_uid}",
+            meta.uid()
+        )));
+    }
+    if meta.mode() & 0o007 != 0 {
+        return Err(SocketCheckError::Rejected(format!(
+            "control socket mode {:04o} permits world access",
+            meta.mode() & 0o7777
+        )));
+    }
+    Ok(())
+}
+
+/// Verify via kernel peer credentials that the listening peer on `stream`
+/// runs as `expected_uid`, so another local user cannot inject `dlopen` paths.
+fn verify_control_peer(stream: &UnixStream, expected_uid: u32) -> Result<(), String> {
+    let peer_uid = peer_euid(stream)?;
+    if peer_uid != expected_uid {
+        return Err(format!(
+            "peer uid {peer_uid} does not match process euid {expected_uid}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peer_euid(stream: &UnixStream) -> Result<u32, String> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "size_of::<libc::ucred>() is 12 bytes and fits in socklen_t"
+    )]
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `stream` owns a live Unix socket fd and `cred` is writable for `len` bytes.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast::<c_void>(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "SO_PEERCRED failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(cred.uid)
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn peer_euid(stream: &UnixStream) -> Result<u32, String> {
+    let mut euid: libc::uid_t = 0;
+    let mut egid: libc::gid_t = 0;
+    // SAFETY: `stream` owns a live Unix socket fd and both pointers are writable.
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut euid, &raw mut egid) };
+    if rc != 0 {
+        return Err(format!(
+            "getpeereid failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(euid)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
+fn peer_euid(_stream: &UnixStream) -> Result<u32, String> {
+    Err("peer credential verification is unsupported on this platform".into())
+}
+
 fn loader_error() -> String {
     // SAFETY: `dlerror` returns null or a C string valid until the next loader
     // call on this thread.
@@ -299,5 +446,48 @@ mod tests {
             .load("/nonexistent/change")
             .unwrap_err();
         assert!(error.contains("/nonexistent/change"), "{error}");
+    }
+
+    #[test]
+    fn control_socket_and_peer_uid_verification_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("reload.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind test reload socket");
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+
+        let uid = current_euid();
+        assert_eq!(verify_control_socket_path(&sock_path, uid), Ok(()));
+        assert!(matches!(
+            verify_control_socket_path(&sock_path, uid.wrapping_add(1)),
+            Err(SocketCheckError::Rejected(_))
+        ));
+
+        // World-accessible socket must be rejected.
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o666))
+            .expect("chmod 0666");
+        assert!(matches!(
+            verify_control_socket_path(&sock_path, uid),
+            Err(SocketCheckError::Rejected(_))
+        ));
+
+        // Symlink to socket must be rejected.
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))
+            .expect("restore chmod 0600");
+        let link_path = dir.path().join("reload.link");
+        std::os::unix::fs::symlink(&sock_path, &link_path).expect("symlink");
+        assert!(matches!(
+            verify_control_socket_path(&link_path, uid),
+            Err(SocketCheckError::Rejected(_))
+        ));
+
+        // Connected peer UID must match our euid and fail closed on mismatch.
+        let stream = UnixStream::connect(&sock_path).expect("connect");
+        let _accepted = listener.accept().expect("accept");
+        assert_eq!(verify_control_peer(&stream, uid), Ok(()));
+        assert!(verify_control_peer(&stream, uid.wrapping_add(1)).is_err());
     }
 }

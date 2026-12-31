@@ -1027,10 +1027,24 @@ pub unsafe extern "C" fn hew_quic_endpoint_close(ep: *mut HewQuicEndpoint) {
     // SAFETY: `ep` is non-null and ownership is transferred back exactly once
     // on close.
     let endpoint = unsafe { Box::from_raw(ep) };
-    endpoint.rt.block_on(async {
+    {
+        let _guard = endpoint.rt.enter();
         endpoint.endpoint.close(0u32.into(), b"closed");
-        endpoint.endpoint.wait_idle().await;
-    });
+    }
+    let HewQuicEndpoint {
+        _admission: admission,
+        rt,
+        endpoint,
+        events,
+        observation,
+    } = *endpoint;
+    drop(endpoint);
+    drop(admission);
+    drop(events);
+    drop(observation);
+    if let Ok(rt) = Arc::try_unwrap(rt) {
+        rt.shutdown_background();
+    }
 }
 
 #[no_mangle]
@@ -2808,6 +2822,62 @@ mod tests {
         let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
         let client_ep_ptr = hew_quic_new_insecure_client();
         run_loopback(server_ep_ptr, client_ep_ptr);
+    }
+
+    #[test]
+    fn new_client_rejects_untrusted_self_signed_server() {
+        let addr = ManagedString::new("127.0.0.1:0");
+        // SAFETY: `addr` owns a live managed string for this call.
+        let server_ep_ptr = unsafe { hew_quic_new_server(addr.as_ptr()) };
+        // SAFETY: `trust == 0` uses the bundled Mozilla root store and ignores `pem`.
+        let client_ep_ptr = unsafe { hew_quic_new_client(0, std::ptr::null()) };
+        assert!(!server_ep_ptr.is_null() && !client_ep_ptr.is_null());
+
+        // SAFETY: server_ep_ptr is valid.
+        let server_port = unsafe { &*server_ep_ptr }
+            .endpoint
+            .local_addr()
+            .expect("server addr")
+            .port();
+        let server_ep_addr = server_ep_ptr as usize;
+        let server_thread = thread::spawn(move || {
+            let server_ep_ptr = server_ep_addr as *mut HewQuicEndpoint;
+            // Drive the server accept so the client receives the untrusted
+            // self-signed certificate during the TLS handshake.
+            // SAFETY: server_ep_ptr is valid and owned by this thread.
+            let conn_ptr = unsafe { hew_quic_endpoint_accept(server_ep_ptr) };
+            if !conn_ptr.is_null() {
+                // SAFETY: conn_ptr is non-null and returned by accept.
+                unsafe { hew_quic_conn_disconnect(conn_ptr) };
+            }
+            // SAFETY: server_ep_ptr is owned by this thread.
+            unsafe { hew_quic_endpoint_close(server_ep_ptr) };
+        });
+
+        let connect_addr = ManagedString::new(format!("127.0.0.1:{server_port}"));
+        let sn = ManagedString::new("localhost");
+        // SAFETY: client_ep_ptr, connect_addr, and sn are live.
+        let conn_ptr =
+            unsafe { hew_quic_endpoint_connect(client_ep_ptr, connect_addr.as_ptr(), sn.as_ptr()) };
+        assert!(
+            conn_ptr.is_null(),
+            "default quic.new_client() must reject an untrusted self-signed certificate"
+        );
+        // SAFETY: client_ep_ptr is live; error getter returns a managed string.
+        let error = unsafe { take_string(hew_quic_endpoint_last_error(client_ep_ptr)) };
+        assert!(
+            !error.is_empty(),
+            "rejected TLS handshake must record a diagnostic error"
+        );
+        assert_eq!(
+            hew_quic_last_error_kind(),
+            QUIC_ERR_KIND_PROTOCOL,
+            "untrusted cert must classify as protocol/TLS error, got error `{error}`"
+        );
+
+        // SAFETY: client_ep_ptr is valid.
+        unsafe { hew_quic_endpoint_close(client_ep_ptr) };
+        server_thread.join().expect("server thread must not panic");
     }
 
     /// `recv_timeout` returns -2 when the server accepts but never sends.

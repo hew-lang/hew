@@ -28,7 +28,7 @@ mod await_state;
 #[cfg(feature = "managed_budget")]
 #[path = "../../../hew-runtime/src/owned_value_budget/budget_limit.rs"]
 mod budget_limit;
-#[cfg(feature = "read_slot")]
+#[cfg(any(feature = "read_slot", feature = "vector"))]
 #[path = "../../../hew-runtime/src/bytes_value.rs"]
 mod bytes_value;
 #[cfg(feature = "cancellation")]
@@ -270,8 +270,8 @@ pub(crate) mod direct_drop;
 pub mod vector_host;
 #[cfg(feature = "vector")]
 use vector_host::{
-    abandoned_release, code_owner, layout_intrinsics, owned_value_budget, release_walker, string,
-    trait_object,
+    abandoned_release, bytes, code_owner, layout_intrinsics, owned_value_budget, release_walker,
+    string, trait_object,
 };
 #[cfg(feature = "vector")]
 #[path = "../../../hew-runtime/src/vec.rs"]

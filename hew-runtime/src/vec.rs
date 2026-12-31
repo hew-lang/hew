@@ -2885,7 +2885,7 @@ mod tests {
     /// # Safety
     /// `data` must be a live header-aware element produced by the `hew-cabi`
     /// allocator (every string vec element is, post-copy-in).
-    unsafe fn element_refcount(data: *const HewString) -> u32 {
+    pub(super) unsafe fn element_refcount(data: *const HewString) -> u32 {
         use core::sync::atomic::AtomicU32;
         // SAFETY: the live header contains the atomic field at its declared offset.
         let rc = unsafe {
@@ -4524,8 +4524,10 @@ mod vec_owned_tests {
             unsafe {
                 // 1. Leaf Vec<string>: unique + shared retain/release returns budget to 0.
                 let vec_str = hew_vec_new_str();
+                let mut kept_text = ptr::null_mut();
                 for text in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {
                     let s = hew_cabi::string::string_from_str(text);
+                    kept_text = s;
                     vec_push_str_owned(vec_str, s);
                 }
                 assert!(matches!(
@@ -4553,19 +4555,24 @@ mod vec_owned_tests {
                     "zeta"
                 );
                 // Releasing the final owner runs the direct leaf loop and refunds every byte.
+                let kept_text = hew_cabi::string::string_retain(kept_text);
                 hew_array_free_walk(shared);
                 assert_eq!(owner.live_bytes(), 0);
+                assert_eq!(super::tests::element_refcount(kept_text), 1);
+                hew_cabi::string::string_release(kept_text);
 
                 // 2. Leaf Vec<bytes>: unique + shared retain/release returns budget to 0.
                 let bytes_layout = &raw const crate::layout_intrinsics::hew_layout_val_bytes;
                 let mut vec_bytes = hew_vec_new_with_elem_layout(bytes_layout);
+                let mut kept_bytes = ptr::null_mut();
                 for payload in [&b"hello"[..], &b"world!"[..], &b""[..], &b"0123456789"[..]] {
                     let triple = crate::bytes::hew_bytes_from_static(
                         payload.as_ptr(),
                         u32::try_from(payload.len()).unwrap(),
                     );
                     hew_vec_push_owned(&raw mut vec_bytes, (&raw const triple).cast());
-                    crate::bytes::hew_bytes_drop(triple.ptr);
+                    crate::bytes::hew_bytes_drop(kept_bytes);
+                    kept_bytes = triple.ptr;
                 }
                 assert!(matches!(
                     leaf_vector_kind(vec_bytes),
@@ -4585,6 +4592,8 @@ mod vec_owned_tests {
                 assert_eq!(hew_vec_len(shared_bytes), 4);
                 hew_array_free_walk(shared_bytes);
                 assert_eq!(owner.live_bytes(), 0);
+                assert_eq!(crate::bytes::owner_count(kept_bytes), 1);
+                crate::bytes::hew_bytes_drop(kept_bytes);
             }
         });
     }

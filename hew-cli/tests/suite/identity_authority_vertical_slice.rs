@@ -110,9 +110,8 @@ fn identity_w4a_type_param_never_shadowed_by_nominal() {
 }
 
 /// W2 (R2 predicates by identity, D554-2): a user trait spelled `Send` is an
-/// ordinary trait, not the `Send` marker, so `dyn Send` must not satisfy the
-/// actor-mailbox `Send` obligation. Known failure: today's mailbox check
-/// matches the predicate by spelling and unsoundly accepts the send.
+/// ordinary trait, not the `Send` marker, so a handler can't take a `dyn Send`
+/// as a message.
 #[test]
 fn identity_w2a_user_trait_named_send_is_not_the_predicate() {
     for (fixture, trait_name) in [("identity_w2a", "Send"), ("identity_w2a_control", "Pinger")] {
@@ -120,7 +119,7 @@ fn identity_w2a_user_trait_named_send_is_not_the_predicate() {
         assert!(!ok, "{fixture} must be refused; got success:\n{combined}");
         assert!(
             combined.contains(&format!(
-                "cannot send `dyn {trait_name}` to actor: type is not Send"
+                "`dyn {trait_name}` cannot cross an actor boundary without a `Send` guarantee"
             )),
             "{fixture}: expected the Send refusal; got:\n{combined}"
         );

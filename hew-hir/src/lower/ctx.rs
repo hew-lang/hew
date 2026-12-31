@@ -141,7 +141,6 @@ impl<'checked> LowerCtx<'checked> {
             declaration_type_parameters: &tc_output.declaration_type_parameters,
             resolved_annotation_types: &tc_output.resolved_annotation_types,
             associated_type_schemas: &tc_output.associated_type_schemas,
-            is_type_patterns: &tc_output.is_type_patterns,
             closure_capture_facts: &tc_output.closure_capture_facts,
             generator_capture_facts: &tc_output.generator_capture_facts,
             resolved_binding_types: &tc_output.resolved_binding_types,

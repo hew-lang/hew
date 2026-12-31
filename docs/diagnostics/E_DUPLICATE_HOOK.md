@@ -2,7 +2,7 @@
 
 An actor or supervisor declares a hook more than once.
 
-An actor can have only one start hook and one down hook. Each actor
+An actor can have only one start hook, one crash hook and one down hook. Each actor
 or supervisor can also have only one interceptor.
 
 ## Example

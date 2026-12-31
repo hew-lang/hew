@@ -951,12 +951,19 @@ impl<'ctx> StructuralEmitter<'_, '_, 'ctx> {
                 }
                 let layout = self.structural_layout(glue)?;
                 let struct_ty = llvm_type(self.ctx, &layout.repr)?.into_struct_type();
-                self.append_literal(builder, &format!("{name} {{ "))?;
+                // The fields of `type Span(i64, i64);` are named by position.
+                let named = !fields[0].name.starts_with(|c: char| c.is_ascii_digit());
+                self.append_literal(
+                    builder,
+                    &format!("{name}{}", if named { " { " } else { "(" }),
+                )?;
                 for (index, field) in fields.iter().enumerate() {
                     if index > 0 {
                         self.append_literal(builder, ", ")?;
                     }
-                    self.append_literal(builder, &format!("{}: ", field.name))?;
+                    if named {
+                        self.append_literal(builder, &format!("{}: ", field.name))?;
+                    }
                     let index = u32::try_from(index).map_err(|_| {
                         CodegenError::FailClosed("structural field index exceeds u32".into())
                     })?;
@@ -966,7 +973,7 @@ impl<'ctx> StructuralEmitter<'_, '_, 'ctx> {
                         .llvm_ctx("address structural record field")?;
                     self.render_member(field.recipe, builder, member)?;
                 }
-                self.append_literal(builder, " }")
+                self.append_literal(builder, if named { " }" } else { ")" })
             }
             PhysicalStructuralShape::Enum { cases } => {
                 let layout = self.variant_layout(&glue.ty)?;

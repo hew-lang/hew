@@ -2645,6 +2645,15 @@ impl Checker {
         Some(Ty::named_head(self.head_of_declaration(id), args.to_vec()))
     }
 
+    /// Note that `annotation` is what a callable returns. `Never` written
+    /// there means that a call leaves the caller, as a call to `panic` does.
+    pub(super) fn note_return_annotation(&mut self, annotation: Option<&Spanned<TypeExpr>>) {
+        if let Some((TypeExpr::Named { .. }, span)) = annotation {
+            self.return_annotations
+                .insert(SpanKey::in_module(span, self.current_module_idx));
+        }
+    }
+
     /// Omitted `ActorError` parameters default to the uninhabited `Never`.
     pub(super) fn resolve_type_expr_tracking_holes_with_context(
         &mut self,
@@ -2719,11 +2728,13 @@ impl Checker {
                 self.resolve_type_path_head(path);
             }
         }
+        let site = SpanKey::in_module(&te.1, self.current_module_idx);
+        if ty == Ty::never_type() && self.return_annotations.contains(&site) {
+            ty = Ty::Never;
+        }
         let annotation_ty = self.project_assoc_types(&ty);
-        self.annotation_types.insert(
-            SpanKey::in_module(&te.1, self.current_module_idx),
-            (annotation_ty, self.current_module.clone()),
-        );
+        self.annotation_types
+            .insert(site, (annotation_ty, self.current_module.clone()));
         ty
     }
 
@@ -3275,6 +3286,7 @@ impl Checker {
                 );
                 let bounds = self.collect_type_param_bounds(type_params.as_ref(), None, hole_vars);
                 self.current_type_param_bounds.push(bounds.clone());
+                self.note_return_annotation(Some(return_type));
                 let callable = Ty::Function {
                     capabilities: *capabilities,
                     params: params

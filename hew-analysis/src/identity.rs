@@ -646,6 +646,29 @@ pub fn declaration_target(
     })
 }
 
+/// The type that declares an unnamed field (`type Span(i64, i64);`), which
+/// stands in for the name the field does not have.
+#[must_use]
+pub fn unnamed_field_span(parsed: &ParseResult, target: &DeclarationTarget) -> Option<OffsetSpan> {
+    let item_span = target.occurrence.span();
+    let (item, _) = parsed
+        .program
+        .items
+        .iter()
+        .find(|(_, span)| span.start <= item_span.start && item_span.end <= span.end)?;
+    let Item::Record(decl) = item else {
+        return None;
+    };
+    let RecordKind::Tuple(types) = &decl.kind else {
+        return None;
+    };
+    let (_, span) = types.get(target.field_index? as usize)?;
+    Some(OffsetSpan {
+        start: span.start,
+        end: span.end,
+    })
+}
+
 /// Locate the exact token within the declaration selected by the checker.
 #[must_use]
 pub fn declaration_name_span(

@@ -1,0 +1,37 @@
+[[case]]
+id = "branch-statement-value"
+intent = "An `if`, `if let` or `match` statement may not drop a branch's value; a `;`, a unit call and a used value stay accepted."
+source = "cases/branch-statement-value.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_BLOCK_STATEMENT_VALUE"
+line = 19
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_BLOCK_STATEMENT_VALUE"
+line = 21
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_BLOCK_STATEMENT_VALUE"
+line = 24
+column = 14
+
+[[case.expected.diagnostics]]
+code = "E_BLOCK_STATEMENT_VALUE"
+line = 25
+column = 14
+
+[[case.expected.diagnostics]]
+code = "E_BLOCK_STATEMENT_VALUE"
+line = 28
+column = 9
+
+[[case.expected.diagnostics]]
+code = "E_BLOCK_STATEMENT_VALUE"
+line = 32
+column = 13

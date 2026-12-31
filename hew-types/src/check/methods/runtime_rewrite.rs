@@ -32,6 +32,11 @@ impl Checker {
         reply_ty: Ty,
     ) -> Ty {
         let resolved_reply = self.subst.resolve(&reply_ty);
+        // The declaration reports a type of its own that cannot be sent.
+        let refused = self.fn_sigs.get(&method).is_some_and(|signature| {
+            let declared = &signature.return_type;
+            self.message_type_is_refused(declared.as_stream().unwrap_or(declared))
+        });
         let dispatch = if self.receive_generator_methods.contains(&method) {
             // `receive_generator_methods` is checker authority for gen-ness —
             // HIR/MIR consume this discriminator directly rather than
@@ -50,7 +55,9 @@ impl Checker {
                     self.defs.path(method)
                 ),
             };
-            self.check_actor_output_send(&self.subst.resolve(&elem_ty), "stream item", span);
+            if !refused {
+                self.check_actor_output_send(&self.subst.resolve(&elem_ty), "stream item", span);
+            }
             ActorMethodKind::StreamProducer(method, elem_ty)
         } else if matches!(resolved_reply, Ty::Unit) {
             ActorMethodKind::Message {
@@ -59,7 +66,9 @@ impl Checker {
                 policy: crate::actor_delivery::SendPolicy::Reject,
             }
         } else {
-            self.check_actor_output_send(&resolved_reply, "reply", span);
+            if !refused {
+                self.check_actor_output_send(&resolved_reply, "reply", span);
+            }
             ActorMethodKind::Ask {
                 method,
                 reply_ty: reply_ty.clone(),

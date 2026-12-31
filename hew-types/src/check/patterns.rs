@@ -275,8 +275,9 @@ fn unsupported_payload_subpattern_label(
             .find_map(|(element, _)| refutable_destructure_leaf_label(checker, element)),
         Pattern::NominalPath {
             path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-        } if checker.pattern_names_record(path) => fields
+            payload: Some(payload),
+        } if checker.pattern_names_record(path) => payload
+            .record_fields()
             .iter()
             .filter_map(|field| field.pattern.as_ref())
             .find_map(|(field, _)| refutable_destructure_leaf_label(checker, field)),
@@ -296,7 +297,7 @@ fn nested_constructor_payload_label(checker: &mut Checker, pattern: &Pattern) ->
     match pattern {
         Pattern::NominalPath {
             path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+            payload: Some(_),
         } if checker.pattern_names_record(path) => "record destructure",
         Pattern::RecordShorthand { .. } => "record shorthand",
         Pattern::Tuple(_) => "tuple destructure",
@@ -326,7 +327,7 @@ fn refutable_destructure_leaf_label(
         Pattern::Tuple(_) => unsupported_payload_subpattern_label(checker, pattern),
         Pattern::NominalPath {
             path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+            payload: Some(_),
         } if checker.pattern_names_record(path) => {
             unsupported_payload_subpattern_label(checker, pattern)
         }
@@ -369,7 +370,7 @@ fn unsupported_project_subpattern_label(
         Pattern::Tuple(pats) if pats.is_empty() => None,
         Pattern::NominalPath {
             path,
-            payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+            payload: Some(_),
         } if checker.pattern_names_record(path) => Some("record destructure"),
         Pattern::NominalPath { .. } | Pattern::ContextVariant(_) => Some("nested constructor"),
         Pattern::RecordShorthand { .. } => Some("record shorthand"),
@@ -429,10 +430,16 @@ impl Checker {
                 return None;
             }
             Pattern::NominalPath {
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
+                payload: Some(payload),
                 ..
+            } if matches!(
+                payload,
+                hew_parser::ast::NominalPatternPayload::Record { .. }
+            ) || self.is_record_ty(&ty) =>
+            {
+                payload.record_fields()
             }
-            | Pattern::RecordShorthand { fields, .. } => fields,
+            Pattern::RecordShorthand { fields, .. } => fields.as_slice().into(),
             Pattern::ContextVariant(_) | Pattern::NominalPath { .. } => {
                 return Some("enum variant pattern")
             }
@@ -505,6 +512,24 @@ impl Checker {
             }
         }
         written == head
+    }
+
+    /// Whether `pattern` takes a value of the record type `ty` apart by its
+    /// unnamed fields.
+    pub(super) fn destructures_record(&self, pattern: &Pattern, ty: &Ty) -> bool {
+        matches!(
+            pattern,
+            Pattern::NominalPath {
+                payload: Some(_),
+                ..
+            }
+        ) && self.is_record_ty(ty)
+    }
+
+    pub(super) fn is_record_ty(&self, ty: &Ty) -> bool {
+        self.ty_type_def(ty).is_some_and(|definition| {
+            matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
+        })
     }
 
     /// Whether a `Name { ... }` pattern names a record type, by the
@@ -962,30 +987,49 @@ impl Checker {
             return;
         }
 
+        let resolved = self.normalize_for_use(ty);
+        let positional = matches!(
+            pattern,
+            Pattern::NominalPath {
+                payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(_)),
+                ..
+            }
+        );
+        if positional && !self.is_record_ty(&resolved) {
+            return;
+        }
+
         // Records name their full type path; variants name a member of
         // their owning enum. Both retain source segments through resolution.
         let (pattern_name, fields, rest) = match pattern {
             Pattern::NominalPath { path, payload } => match payload.as_ref() {
-                Some(hew_parser::ast::NominalPatternPayload::Record { fields, rest }) => (
+                Some(payload) => (
                     nominal_path_leaf(path).unwrap_or_default(),
-                    fields.as_slice(),
+                    payload.record_fields(),
+                    match payload {
+                        hew_parser::ast::NominalPatternPayload::Record { rest, .. } => {
+                            rest.as_ref()
+                        }
+                        hew_parser::ast::NominalPatternPayload::Tuple(_) => None,
+                    },
+                ),
+                None => return,
+            },
+            Pattern::ContextVariant(context) => match context.payload.as_ref() {
+                Some(hew_parser::ast::NominalPatternPayload::Record { fields, rest }) => (
+                    context.name.name.as_str(),
+                    fields.as_slice().into(),
                     rest.as_ref(),
                 ),
                 _ => return,
             },
-            Pattern::ContextVariant(context) => match context.payload.as_ref() {
-                Some(hew_parser::ast::NominalPatternPayload::Record { fields, rest }) => {
-                    (context.name.name.as_str(), fields.as_slice(), rest.as_ref())
-                }
-                _ => return,
-            },
             Pattern::RecordShorthand { fields, rest } => {
-                ("record shorthand", fields.as_slice(), rest.as_ref())
+                ("record shorthand", fields.as_slice().into(), rest.as_ref())
             }
             _ => return,
         };
+        let fields = &*fields;
 
-        let resolved = self.normalize_for_use(ty);
         if self.reject_sealed_delivery_access(&resolved, span) {
             self.invalid_pattern_plan_spans.insert(key);
             return;
@@ -1020,6 +1064,10 @@ impl Checker {
         let Some(td) = td else {
             return;
         };
+        if scrutinee_is_record && self.refuse_record_pattern_form(pattern, &resolved, &td, span) {
+            self.invalid_pattern_plan_spans.insert(key);
+            return;
+        }
         let type_args = if let Ty::Named { args, .. } = &resolved {
             args.clone()
         } else {
@@ -1224,6 +1272,75 @@ impl Checker {
         );
     }
 
+    /// Refuse braces on a type with unnamed fields, parentheses on one with
+    /// named fields, and the wrong number of unnamed fields. Returns whether
+    /// the pattern was refused.
+    fn refuse_record_pattern_form(
+        &mut self,
+        pattern: &Pattern,
+        ty: &Ty,
+        definition: &TypeDef,
+        span: &Span,
+    ) -> bool {
+        let Pattern::NominalPath {
+            path,
+            payload: Some(payload),
+        } = pattern
+        else {
+            return false;
+        };
+        let name = ty.user_facing();
+        let arity = definition.field_order.len();
+        match payload {
+            hew_parser::ast::NominalPatternPayload::Tuple(patterns)
+                if definition.has_unnamed_fields() =>
+            {
+                if patterns.len() == arity {
+                    return false;
+                }
+                self.report_error(
+                    TypeErrorKind::ArityMismatch,
+                    span,
+                    format!(
+                        "`{name}` has {arity} field{}, but the pattern has {}",
+                        if arity == 1 { "" } else { "s" },
+                        patterns.len()
+                    ),
+                );
+            }
+            hew_parser::ast::NominalPatternPayload::Record { .. }
+                if definition.has_unnamed_fields() =>
+            {
+                self.report_error_with_suggestions(
+                    TypeErrorKind::PathKindMismatch,
+                    span,
+                    format!("the fields of `{name}` have no names"),
+                    vec![format!(
+                        "match them by position, as in `{path}({})`",
+                        vec!["_"; arity].join(", ")
+                    )],
+                );
+            }
+            hew_parser::ast::NominalPatternPayload::Tuple(_) => {
+                self.report_error_with_suggestions(
+                    TypeErrorKind::PathKindMismatch,
+                    span,
+                    format!("the fields of `{name}` have names"),
+                    vec![format!(
+                        "match them by name, as in `{path} {{ {} }}`",
+                        if arity == 0 {
+                            "..".to_string()
+                        } else {
+                            definition.field_order.join(", ")
+                        }
+                    )],
+                );
+            }
+            hew_parser::ast::NominalPatternPayload::Record { .. } => return false,
+        }
+        true
+    }
+
     /// One field of the place a pattern destructures.
     fn place_field(
         place: Option<&(Ident, crate::env::PlacePath)>,
@@ -1244,17 +1361,8 @@ impl Checker {
         span: &Span,
     ) {
         let scrutinee_place = self.pattern_place.take();
-        let source_fields = match pattern {
-            Pattern::RecordShorthand { fields, .. }
-            | Pattern::NominalPath {
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-                ..
-            } => fields,
-            Pattern::ContextVariant(context) => match context.payload.as_ref() {
-                Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }) => fields,
-                _ => return,
-            },
-            _ => return,
+        let Some(source_fields) = pattern.record_fields() else {
+            return;
         };
         for field in &plan.fields {
             match &field.sub {
@@ -1386,15 +1494,19 @@ impl Checker {
         } else {
             HashSet::default()
         };
-        if matches!(
-            pattern,
+        let destructures = match pattern {
             Pattern::RecordShorthand { .. }
-                | Pattern::NominalPath {
-                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
-                    ..
-                }
-        ) && self.pattern_takes_whole(&self.subst.resolve(ty))
-        {
+            | Pattern::NominalPath {
+                payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+                ..
+            } => true,
+            Pattern::NominalPath {
+                payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(_)),
+                ..
+            } => self.is_record_ty(&self.subst.resolve(ty)),
+            _ => false,
+        };
+        if destructures && self.pattern_takes_whole(&self.subst.resolve(ty)) {
             self.opened_owner.get_or_insert_with(|| span.clone());
         }
         self.bind_pattern_node(pattern, ty, is_mutable, span);
@@ -1479,13 +1591,7 @@ impl Checker {
         // use the shared record arm, including module-qualified type paths.
         let qualified_path = match pattern {
             Pattern::NominalPath { path, payload }
-                if path.segments.len() > 1
-                    && !(matches!(
-                        payload,
-                        Some(hew_parser::ast::NominalPatternPayload::Record { .. })
-                    ) && self.ty_type_def(ty).is_some_and(|definition| {
-                        matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
-                    })) =>
+                if path.segments.len() > 1 && !(payload.is_some() && self.is_record_ty(ty)) =>
             {
                 Some((path, payload))
             }
@@ -1733,7 +1839,7 @@ impl Checker {
             Pattern::NominalPath {
                 path: one_path,
                 payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),
-            } if one_path.segments.len() == 1 => {
+            } if one_path.segments.len() == 1 && !self.is_record_ty(ty) => {
                 let name = &one_path.to_string();
                 if self
                     .canonicalize_source_lifecycle_value_path(name, span)
@@ -1789,8 +1895,9 @@ impl Checker {
             }
             Pattern::NominalPath {
                 path: one_path,
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
+                payload: Some(payload),
             } => {
+                let fields = &*payload.record_fields();
                 let name = &one_path.to_string();
                 if self
                     .canonicalize_source_lifecycle_value_path(name, span)
@@ -2447,7 +2554,7 @@ impl Checker {
             Pattern::NominalPath {
                 path: one_path,
                 payload: Some(hew_parser::ast::NominalPatternPayload::Tuple(patterns)),
-            } if one_path.segments.len() == 1 => {
+            } if one_path.segments.len() == 1 && !self.is_record_ty(scrutinee_ty) => {
                 let Some(resolution) = self.tuple_variant_arm_resolution(
                     &one_path.to_string(),
                     patterns,
@@ -2460,11 +2567,9 @@ impl Checker {
             }
             Pattern::NominalPath {
                 path: one_path,
-                payload: Some(hew_parser::ast::NominalPatternPayload::Record { fields, .. }),
-            } if self.ty_type_def(scrutinee_ty).is_some_and(|definition| {
-                matches!(definition.kind, TypeDefKind::Record | TypeDefKind::Struct)
-            }) =>
-            {
+                payload: Some(payload),
+            } if self.is_record_ty(scrutinee_ty) => {
+                let fields = &*payload.record_fields();
                 // A record destructure. A struct variant, however it is
                 // spelled, takes the variant arm below.
                 let name = &one_path.to_string();
@@ -2556,8 +2661,15 @@ impl Checker {
                             crate::error::TypeErrorKind::DestructurePattern,
                             sub_span,
                             format!(
-                                "field subpattern `{label}` in `{name} {{ {} }}` is unsupported; bind the field to a name and match it separately",
-                                pf.name
+                                "field subpattern `{label}` in `{}` is unsupported; bind the field to a name and match it separately",
+                                match payload {
+                                    hew_parser::ast::NominalPatternPayload::Record { .. } => {
+                                        format!("{name} {{ {} }}", pf.name)
+                                    }
+                                    hew_parser::ast::NominalPatternPayload::Tuple(_) => {
+                                        format!("{name}(..)")
+                                    }
+                                }
                             ),
                             pattern_span,
                             "record match destructure supports field bindings (`x`), \

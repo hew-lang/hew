@@ -765,14 +765,16 @@ pub unsafe extern "C" fn hew_string_split(
 
     // SAFETY: both handles are valid UTF-8.
     let (text, separator) = unsafe { (string_as_str(s), string_as_str(delim)) };
-    // SAFETY: hew_vec_new_str has no preconditions and returns a uniquely owned vec.
-    let v = unsafe { crate::vec::hew_vec_new_str() };
-    for part in text.split(separator) {
-        let owned = alloc_piece(part.as_bytes());
-        // SAFETY: `v` is uniquely owned and `owned` transfers its sole owner directly.
-        unsafe { crate::vec::vec_push_str_owned(v, owned) };
+    // Counting first gives the result the exact capacity that `#[max_heap]`
+    // charges, as for every other separator.
+    // SAFETY: `split` yields the same pieces both times, one for each slot.
+    unsafe {
+        crate::vec::vec_new_str_with_slots(text.split(separator).count(), |slots| {
+            for (slot, part) in slots.iter_mut().zip(text.split(separator)) {
+                slot.write(alloc_piece(part.as_bytes()));
+            }
+        })
     }
-    v
 }
 
 /// Split a string into lines (on `\n`), stripping `\r`. A final newline ends the
@@ -784,16 +786,16 @@ pub unsafe extern "C" fn hew_string_split(
 /// `s` must be null or a live managed string handle.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_lines(s: *const HewString) -> *mut crate::vec::HewVec {
-    // SAFETY: hew_vec_new_str has no preconditions and returns a uniquely owned vec.
-    let v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: `s` is a live managed handle; null is empty.
-    for line in unsafe { string_as_str(s) }.split_terminator('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let part = string_from_str(line);
-        // SAFETY: `v` is uniquely owned and `part` transfers its sole owner directly.
-        unsafe { crate::vec::vec_push_str_owned(v, part) };
+    let lines = unsafe { string_as_str(s) }.split_terminator('\n');
+    // SAFETY: the clone yields the same lines, one for each slot.
+    unsafe {
+        crate::vec::vec_new_str_with_slots(lines.clone().count(), |slots| {
+            for (slot, line) in slots.iter_mut().zip(lines) {
+                slot.write(string_from_str(line.strip_suffix('\r').unwrap_or(line)));
+            }
+        })
     }
-    v
 }
 
 /// Join a `Vec<String>` into a single string with `sep` between elements.

@@ -8,3 +8,5 @@
 
 - Strings are laid out differently in memory. Rebuild native packages against
   the `hew-cabi` of this release.
+- `split` and `lines` return a vector without spare room, which is what
+  `#[max_heap]` charges for it.

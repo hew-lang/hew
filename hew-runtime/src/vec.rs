@@ -770,30 +770,6 @@ pub unsafe extern "C" fn hew_vec_push_str(slot: *mut *mut HewVec, val: *const He
     }
 }
 
-/// Transfer one owned managed string handle onto a uniquely owned string `HewVec`.
-///
-/// Avoids the retain-and-release atomic RMW pair when a runtime producer builds
-/// a fresh string vector from newly allocated strings.
-///
-/// # Safety
-///
-/// `v` must be a non-null, uniquely owned (`owners == 1`) string `HewVec`.
-/// `owned` must be null or one live owned managed string handle whose ownership
-/// transfers to `v`.
-pub(crate) unsafe fn vec_push_str_owned(v: *mut HewVec, owned: *mut HewString) {
-    // SAFETY: caller guarantees `v` is uniquely owned and `owned` transfers one live owner.
-    unsafe {
-        debug_assert!(!v.is_null() && (*v).owners.load(Ordering::Acquire) == 1);
-        let len = (*v).len;
-        let Some(new_len) = len.checked_add(1) else {
-            abort_vector();
-        };
-        ensure_cap_raw(v, new_len);
-        (*v).data.cast::<*mut HewString>().add(len).write(owned);
-        (*v).len = new_len;
-    }
-}
-
 /// Build a freshly allocated string `HewVec` with exact capacity `count` and
 /// let `fill` initialize every slot in order without per-element capacity checks.
 ///
@@ -4536,13 +4512,14 @@ mod vec_owned_tests {
             // SAFETY: every vector and element is owned by this test.
             unsafe {
                 // 1. Leaf Vec<string>: unique + shared retain/release returns budget to 0.
-                let vec_str = hew_vec_new_str();
                 let mut kept_text = ptr::null_mut();
-                for text in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {
-                    let s = hew_cabi::string::string_from_str(text);
-                    kept_text = s;
-                    vec_push_str_owned(vec_str, s);
-                }
+                let vec_str = vec_new_str_with_slots(6, |slots| {
+                    let texts = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+                    for (slot, text) in slots.iter_mut().zip(texts) {
+                        kept_text = hew_cabi::string::string_from_str(text);
+                        slot.write(kept_text);
+                    }
+                });
                 assert!(matches!(
                     leaf_vector_kind(vec_str),
                     Some(LeafVecKind::String)
@@ -4640,6 +4617,8 @@ mod vec_owned_tests {
             let s = hew_cabi::string::string_from_str("spy");
             hew_vec_push_owned(&raw mut custom, (&raw const s).cast());
             hew_vec_free(custom);
+            // The push cloned the string, so this owner remains.
+            crate::string::hew_string_drop_managed(s);
         }
         assert_eq!(CUSTOM_DROPS.load(Ordering::SeqCst), 1);
     }

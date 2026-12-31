@@ -67,20 +67,36 @@ impl Emitted {
         notes.into_bytes()
     }
 
-    fn from_notes(notes: &[u8], tags: &[CallableId]) -> Option<Self> {
-        let mut lines = std::str::from_utf8(notes).ok()?.split('\n');
-        let starts_node = lines.next()?.parse().ok()?;
+    /// Read notes that `notes` wrote for a unit with these `tags`.
+    fn from_notes(notes: &[u8], tags: &[CallableId]) -> CodegenResult<Self> {
+        let malformed = |what: &str| CodegenError::FailClosed(format!("program unit: {what}"));
+        let notes = std::str::from_utf8(notes)
+            .map_err(|error| malformed(&format!("its notes are not text: {error}")))?;
+        let mut lines = notes.split('\n');
+        let starts_node = match lines.next() {
+            Some("true") => true,
+            Some("false") => false,
+            first => return Err(malformed(&format!("its notes start with {first:?}"))),
+        };
         let functions = lines
             .map(|line| {
-                let (place, name) = line.split_once(' ')?;
+                let (place, name) = line
+                    .split_once(' ')
+                    .ok_or_else(|| malformed("a function has no name"))?;
                 let callable = match place {
                     "-" => None,
-                    place => Some(*tags.get(place.parse::<usize>().ok()?)?),
+                    place => {
+                        let place: usize = place.parse().map_err(|error| {
+                            malformed(&format!("`{name}` has no place: {error}"))
+                        })?;
+                        let tag = tags.get(place);
+                        Some(*tag.ok_or_else(|| malformed(&format!("`{name}` has no tag")))?)
+                    }
                 };
-                Some((name.to_owned(), callable))
+                Ok((name.to_owned(), callable))
             })
-            .collect::<Option<_>>()?;
-        Some(Self {
+            .collect::<CodegenResult<_>>()?;
+        Ok(Self {
             functions,
             starts_node,
         })
@@ -212,11 +228,9 @@ impl Division {
             contents.as_bytes(),
         ]);
         if let Some(entry) = store.and_then(|store| store.load(&key)) {
-            if let Some(emitted) = Emitted::from_notes(entry.notes(), &tags) {
-                std::fs::write(path, entry.product())
-                    .map_err(|error| CodegenError::unwritable(path, error))?;
-                return Ok(emitted);
-            }
+            std::fs::write(path, entry.product())
+                .map_err(|error| CodegenError::unwritable(path, error))?;
+            return Emitted::from_notes(entry.notes(), &tags);
         }
         let machine = target_machine_for_triple_with_opt_level(triple, level)?;
         run_module_pipeline(&module, &machine, level)?;
@@ -241,9 +255,7 @@ impl Division {
         if let Some((store, object)) = store.zip(std::fs::read(path).ok()) {
             store.keep(&key, &notes, &object);
         }
-        Emitted::from_notes(&notes, &tags).ok_or_else(|| {
-            CodegenError::FailClosed(format!("program unit {index} has an unknown body"))
-        })
+        Emitted::from_notes(&notes, &tags)
     }
 
     /// Emit every unit into a directory of its own, then the object that holds

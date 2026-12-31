@@ -47,7 +47,9 @@ impl Entry {
             return None;
         }
         let (notes, rest) = rest.split_first_chunk::<8>()?;
-        let notes = usize::try_from(u64::from_le_bytes(*notes)).ok()?;
+        let Ok(notes) = usize::try_from(u64::from_le_bytes(*notes)) else {
+            return None;
+        };
         rest.split_at_checked(notes)?;
         let product = CHECKSUM + 8 + notes;
         Some(Self { bytes, product })
@@ -76,7 +78,11 @@ impl Store {
     #[must_use]
     pub fn load(&self, key: &str) -> Option<Entry> {
         let path = self.directory.join(key);
-        let entry = Entry::open(std::fs::read(&path).ok()?);
+        // An entry that is not there, or cannot be read, is not kept.
+        let Ok(bytes) = std::fs::read(&path) else {
+            return None;
+        };
+        let entry = Entry::open(bytes);
         if entry.is_none() {
             let _ = std::fs::remove_file(path);
         } else if let Ok(file) = OpenOptions::new().write(true).open(path) {

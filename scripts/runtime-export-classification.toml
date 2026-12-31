@@ -529,7 +529,6 @@ stable = [
   "hew_task_free",
   "hew_task_scope_cancel_token",
   "hew_tcp_accept",
-  "hew_tcp_broadcast_except",
   "hew_tcp_close",
   "hew_tcp_connect",
   "hew_tcp_incoming",
@@ -3358,14 +3357,6 @@ release-symbol = "hew_tcp_close"
 discharge-depth = "shallow"
 result-retention = "resource-transfer"
 result-retention-basis = "accept inserts the newly accepted TcpStream under a fresh table handle; only that returned token selects its hew_tcp_close removal"
-
-[[ownership.contracts]]
-symbol = "hew_tcp_broadcast_except"
-result = "none"
-params = ["borrow", "borrow"]
-resource-param-types = ["std.net.Connection", ""]
-release-symbol = ""
-discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_tcp_close"

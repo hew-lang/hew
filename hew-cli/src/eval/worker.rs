@@ -12,6 +12,7 @@ use serde_json::Value;
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
 const START_TIMEOUT: Duration = Duration::from_mins(1);
+const TOKEN_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct RunningChild(Child);
 
@@ -96,6 +97,9 @@ impl Worker {
                     Ok((stream, peer)) => {
                         if presents_token(&stream, &token, deadline) {
                             let _ = send.send(Ok((stream, peer)));
+                            return;
+                        }
+                        if accepting.load(std::sync::atomic::Ordering::Acquire) {
                             return;
                         }
                     }
@@ -202,20 +206,34 @@ fn control_token() -> Result<String> {
         }))
 }
 
-/// Whether `stream`'s first line, read before `deadline`, is `token`.
+/// Whether `stream`'s first line, read within the per-connection cap and
+/// before `deadline`, is `token`.
 fn presents_token(stream: &TcpStream, token: &str, deadline: std::time::Instant) -> bool {
-    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-        return false;
-    };
-    if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
-        return false;
-    }
-    let mut line = Vec::with_capacity(token.len() + 1);
+    let conn_deadline = deadline.min(std::time::Instant::now() + TOKEN_READ_TIMEOUT);
     // One byte longer than the token and its newline is enough to refuse.
-    let limit = u64::try_from(token.len() + 2).unwrap_or(u64::MAX);
-    let mut reader = BufReader::new(std::io::Read::take(stream, limit));
-    if reader.read_until(b'\n', &mut line).is_err() {
-        return false;
+    let limit = token.len() + 2;
+    let mut line = Vec::with_capacity(limit);
+    let mut byte = [0u8; 1];
+    let mut reader = stream;
+    while line.len() < limit {
+        let Some(remaining) = conn_deadline.checked_duration_since(std::time::Instant::now())
+        else {
+            return false;
+        };
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            return false;
+        }
+        match std::io::Read::read(&mut reader, &mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                line.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
     }
     let presented = line.strip_suffix(b"\n").unwrap_or(&[]);
     // Compare every byte, so timing does not reveal a matching prefix.
@@ -270,6 +288,29 @@ mod control_tests {
         let started = std::time::Instant::now();
         assert!(!presents_token(&server, &token, soon()));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_silent_connection_with_long_deadline_is_refused_at_token_timeout() {
+        let token = control_token().unwrap();
+        let (_client, server) = pair();
+        let started = std::time::Instant::now();
+        let long_deadline = std::time::Instant::now() + START_TIMEOUT;
+        assert!(!presents_token(&server, &token, long_deadline));
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(1500), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
+
+    #[test]
+    fn valid_token_leaves_subsequent_stream_bytes_unread() {
+        let token = control_token().unwrap();
+        let (mut client, mut server) = pair();
+        write!(client, "{token}\nnext").unwrap();
+        assert!(presents_token(&server, &token, soon()));
+        let mut rest = [0u8; 4];
+        std::io::Read::read_exact(&mut server, &mut rest).unwrap();
+        assert_eq!(&rest, b"next");
     }
 }
 

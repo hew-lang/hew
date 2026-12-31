@@ -520,3 +520,13 @@ fn test_parse_rejects_a_leading_zero_at_the_public_boundary() {
         .Err(_) => {}
     }
 }
+
+#[test]
+fn test_matches_rejects_empty_or_blank_requirement_lists() {
+    let v = semver.parse("1.2.3").expect("valid version");
+    assert(!v.matches(""));
+    assert(!v.matches("   "));
+    assert(!v.matches(",,,"));
+    assert(!v.matches(" , , "));
+    assert(v.matches(">=1.0.0, <2.0.0"));
+}

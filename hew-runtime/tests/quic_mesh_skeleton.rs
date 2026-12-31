@@ -8,7 +8,7 @@
 
 #[cfg(all(feature = "quic", not(target_arch = "wasm32")))]
 mod tests {
-    use hew_runtime::quic_mesh::{LaneKind, MeshTls, QuicMesh};
+    use hew_runtime::quic_mesh::{LaneKind, MeshError, MeshTls, QuicMesh};
 
     /// Build a pair of [`MeshTls`] configs where each side pins the other's SPKI.
     ///
@@ -51,32 +51,44 @@ mod tests {
         assert_ne!(conn_a.remote_address(), "0.0.0.0:0".parse().unwrap());
     }
 
-    /// mTLS rejects a connection when the peer SPKI is not in the allowlist.
-    ///
-    /// Node C has a cert that neither A nor B has pinned. When C tries to
-    /// connect to A, the handshake must fail.
+    /// Each side checks the other's key: a peer that only one side pinned is
+    /// refused during the handshake, not by a timeout.
     #[tokio::test]
-    async fn mtls_rejects_unknown_peer() {
-        let (tls_a, _tls_b) = make_tls_pair();
-        let (tls_c, _spki_c) = MeshTls::self_signed(vec!["node-c-unknown".into()]).expect("tls_c");
-        // tls_c's allowlist is empty and tls_a does not pin C's SPKI.
+    async fn a_peer_that_one_side_does_not_pin_is_refused() {
+        for listener_pins_client in [true, false] {
+            let (listener, listener_spki) =
+                MeshTls::self_signed(vec!["listener".into()]).expect("listener identity");
+            let (client, client_spki) =
+                MeshTls::self_signed(vec!["client".into()]).expect("client identity");
+            let (listener, client) = if listener_pins_client {
+                (listener.with_peer_spki(client_spki), client)
+            } else {
+                (listener, client.with_peer_spki(listener_spki))
+            };
+            let listener =
+                QuicMesh::listen("127.0.0.1:0".parse().unwrap(), listener).expect("listen");
+            let client = QuicMesh::listen("127.0.0.1:0".parse().unwrap(), client).expect("client");
+            let address = listener.local_addr().expect("listener address");
 
-        let mesh_a =
-            QuicMesh::listen("127.0.0.1:0".parse().unwrap(), tls_a).expect("mesh_a listen");
-        let addr_a = mesh_a.local_addr().expect("addr_a");
-
-        // Build a mesh_c that trusts no-one (empty allowlist). The connect
-        // should fail because A's SPKI is not in C's allowlist, OR A rejects
-        // C because C's SPKI is not in A's allowlist. Either side failing the
-        // handshake is a pass.
-        let mesh_c =
-            QuicMesh::listen("127.0.0.1:0".parse().unwrap(), tls_c).expect("mesh_c listen");
-
-        let result = mesh_c.connect(addr_a).await;
-        assert!(
-            result.is_err(),
-            "connection from unknown peer must be rejected (fail-closed mTLS)"
-        );
+            let (connected, accepted) = tokio::join!(client.connect(address), listener.accept());
+            let refused = match accepted.expect("an incoming connection") {
+                Err(error) => error.to_string(),
+                Ok(_) => panic!("accepted with listener_pins_client = {listener_pins_client}"),
+            };
+            assert!(!refused.contains("timed out"), "{refused}");
+            match connected {
+                Err(error) => assert!(
+                    !matches!(error, MeshError::HandshakeTimeout(_)),
+                    "{error:?}"
+                ),
+                // TLS 1.3 lets the client finish before the listener has seen
+                // its certificate; the connection then closes under it.
+                Ok(connection) => {
+                    assert!(!listener_pins_client, "the client accepted an unknown key");
+                    assert!(connection.accept_stream().await.is_err());
+                }
+            }
+        }
     }
 
     /// Two concurrent streams on the same connection are independently

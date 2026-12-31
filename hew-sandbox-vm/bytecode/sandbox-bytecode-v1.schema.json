@@ -7046,7 +7046,6 @@
         "ConnectionClose",
         "ReadTimeout",
         "WriteTimeout",
-        "BroadcastExcept",
         "ReadStream"
       ],
       "type": "string"

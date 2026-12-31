@@ -17,16 +17,19 @@ use hew_observe_protocol::{
 };
 use http_body_util::Full;
 use hyper::body::Bytes;
+use hyper::header;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 #[cfg(unix)]
 use std::os::unix::net::UnixListener as StdUnixListener;
+use std::time::Duration;
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 use crate::profiler::allocator;
 use crate::profiler::metrics::MetricsRing;
@@ -170,6 +173,24 @@ fn build_runtime() -> Option<tokio::runtime::Runtime> {
     }
 }
 
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy)]
+struct ServerLimits {
+    max_connections: usize,
+    header_read_timeout: Duration,
+}
+
+impl Default for ServerLimits {
+    fn default() -> Self {
+        Self {
+            max_connections: MAX_CONCURRENT_CONNECTIONS,
+            header_read_timeout: HEADER_READ_TIMEOUT,
+        }
+    }
+}
+
 /// Listener abstraction over TCP and Unix sockets.
 enum Listener {
     Tcp(TcpListener),
@@ -181,8 +202,24 @@ enum Listener {
 async fn serve_loop(
     listener: Listener,
     ctx: Arc<ProfilerContext>,
-    mut shutdown: oneshot::Receiver<()>,
+    shutdown: oneshot::Receiver<()>,
 ) {
+    serve_loop_with_limits(listener, ctx, shutdown, ServerLimits::default()).await;
+}
+
+async fn serve_loop_with_limits(
+    listener: Listener,
+    ctx: Arc<ProfilerContext>,
+    mut shutdown: oneshot::Receiver<()>,
+    limits: ServerLimits,
+) {
+    let loopback_only = match &listener {
+        Listener::Tcp(tcp) => tcp.local_addr().is_ok_and(|addr| addr.ip().is_loopback()),
+        #[cfg(unix)]
+        Listener::Unix(_) => false,
+    };
+    let connections = Arc::new(Semaphore::new(limits.max_connections));
+
     loop {
         match &listener {
             Listener::Tcp(l) => {
@@ -192,8 +229,12 @@ async fn serve_loop(
                     r = l.accept() => r,
                 };
                 if let Ok((stream, _)) = result {
+                    let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
                     let io = TokioIo::new(stream);
-                    spawn_connection(io, ctx.clone());
+                    spawn_connection(io, ctx.clone(), permit, loopback_only, limits);
                 }
             }
             #[cfg(unix)]
@@ -204,8 +245,12 @@ async fn serve_loop(
                     r = l.accept() => r,
                 };
                 if let Ok((stream, _)) = result {
+                    let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
                     let io = TokioIo::new(stream);
-                    spawn_connection(io, ctx.clone());
+                    spawn_connection(io, ctx.clone(), permit, loopback_only, limits);
                 }
             }
         }
@@ -213,26 +258,156 @@ async fn serve_loop(
 }
 
 /// Spawn a hyper HTTP/1.1 connection handler for an accepted stream.
-fn spawn_connection<I>(io: TokioIo<I>, ctx: Arc<ProfilerContext>)
-where
+fn spawn_connection<I>(
+    io: TokioIo<I>,
+    ctx: Arc<ProfilerContext>,
+    permit: OwnedSemaphorePermit,
+    loopback_only: bool,
+    limits: ServerLimits,
+) where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
+        let _permit = permit;
         let service = service_fn(move |req| {
             let ctx = ctx.clone();
-            async move { Ok::<_, Infallible>(handle_request(&req, &ctx)) }
+            async move { Ok::<_, Infallible>(handle_request(&req, &ctx, loopback_only)) }
         });
-        let _ = http1::Builder::new().serve_connection(io, service).await;
+        let _ = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(limits.header_read_timeout)
+            .serve_connection(io, service)
+            .await;
     });
 }
 
 // ── Request routing ────────────────────────────────────���────────────────
 
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        || host.contains(['@', '/', '\\', '?', '#'])
+    {
+        return false;
+    }
+    if let Ok(sock) = host.parse::<SocketAddr>() {
+        return sock.ip().is_loopback();
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return ip.is_loopback();
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback());
+    }
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !name.contains(':') => {
+            if !is_valid_port(port) {
+                return false;
+            }
+            name
+        }
+        Some(_) => return false,
+        None => host,
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn extract_origin_host(origin: &str) -> Option<&str> {
+    let rest = if origin
+        .get(.."http://".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        &origin["http://".len()..]
+    } else if origin
+        .get(.."https://".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        &origin["https://".len()..]
+    } else {
+        return None;
+    };
+    if rest.is_empty()
+        || rest.contains(['/', '?', '#', '@', '\\'])
+        || rest
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return None;
+    }
+    Some(rest)
+}
+
+fn single_header_str<'a>(
+    headers: &'a hyper::HeaderMap,
+    name: &header::HeaderName,
+) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn validate_request_headers<B>(req: &Request<B>, loopback_only: bool) -> Result<(), &'static str> {
+    let Ok(host) = single_header_str(req.headers(), &header::HOST) else {
+        return Err("invalid Host header");
+    };
+
+    if loopback_only {
+        let Some(host_value) = host else {
+            return Err("missing Host header");
+        };
+        if !is_loopback_host(host_value) {
+            return Err("non-loopback Host header rejected");
+        }
+    }
+
+    let Ok(origin) = single_header_str(req.headers(), &header::ORIGIN) else {
+        return Err("invalid Origin header");
+    };
+    if let Some(origin_value) = origin {
+        let Some(origin_host) = extract_origin_host(origin_value) else {
+            return Err("cross-origin request rejected");
+        };
+        let Some(host_value) = host else {
+            return Err("cross-origin request rejected");
+        };
+        if !origin_host.eq_ignore_ascii_case(host_value) {
+            return Err("cross-origin request rejected");
+        }
+        if loopback_only && !is_loopback_host(origin_host) {
+            return Err("cross-origin request rejected");
+        }
+    }
+
+    Ok(())
+}
+
 fn handle_request(
     req: &Request<hyper::body::Incoming>,
     ctx: &ProfilerContext,
+    loopback_only: bool,
 ) -> Response<Full<Bytes>> {
-    match req.uri().path() {
+    if let Err(reason) = validate_request_headers(req, loopback_only) {
+        return forbidden_response(reason);
+    }
+    route_request(req.uri().path(), req.uri().query(), ctx)
+}
+
+fn route_request(path: &str, query: Option<&str>, ctx: &ProfilerContext) -> Response<Full<Bytes>> {
+    match path {
         "/" => static_text_response(DASHBOARD_HTML, "text/html; charset=utf-8"),
         "/dashboard.js" => {
             static_text_response(DASHBOARD_JS, "application/javascript; charset=utf-8")
@@ -245,7 +420,7 @@ fn handle_request(
         "/api/cluster/members" => serve_cluster_members(),
         "/api/connections" => serve_connections(),
         "/api/routing/table" => serve_routing_table(),
-        "/api/traces" => serve_traces(req.uri().query()),
+        "/api/traces" => serve_traces(query),
         "/api/supervisors" => serve_supervisors(),
         "/api/crashes" => serve_crashes(),
         "/api/edges" => json_response(&edges_json()),
@@ -292,6 +467,13 @@ fn not_found_response() -> Response<Full<Bytes>> {
     Response::builder()
         .status(StatusCode::NOT_FOUND)
         .body(Full::new(Bytes::from_static(b"404 Not Found")))
+        .expect("valid response")
+}
+
+fn forbidden_response(reason: &'static str) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .body(Full::new(Bytes::from_static(reason.as_bytes())))
         .expect("valid response")
 }
 
@@ -1100,5 +1282,218 @@ mod tests {
                 "query unexpectedly accepted: {query}"
             );
         }
+    }
+
+    #[test]
+    fn host_header_validation_blocks_dns_rebinding_and_allows_loopback() {
+        for valid in [
+            "127.0.0.1",
+            "127.0.0.1:6060",
+            "127.0.0.2:8080",
+            "localhost",
+            "LOCALHOST:6060",
+            "[::1]",
+            "[::1]:6060",
+            "::1",
+        ] {
+            let req = Request::builder()
+                .uri("/api/metrics")
+                .header(header::HOST, valid)
+                .body(())
+                .unwrap();
+            assert!(
+                validate_request_headers(&req, true).is_ok(),
+                "loopback Host {valid:?} should be allowed"
+            );
+        }
+
+        for rejected in [
+            "evil.com",
+            "evil.com:6060",
+            "localhost.evil.com:6060",
+            "0.0.0.0:6060",
+            "192.168.1.10:6060",
+            "127.0.0.1@evil.com",
+            "localhost:abc",
+            "",
+        ] {
+            let req = Request::builder()
+                .uri("/api/metrics")
+                .header(header::HOST, rejected)
+                .body(())
+                .unwrap();
+            let err = validate_request_headers(&req, true)
+                .expect_err(&format!("Host {rejected:?} should be rejected on loopback"));
+            assert!(!err.is_empty());
+        }
+
+        // Missing Host header on loopback is rejected.
+        let missing_host = Request::builder().uri("/api/metrics").body(()).unwrap();
+        assert_eq!(
+            validate_request_headers(&missing_host, true).unwrap_err(),
+            "missing Host header"
+        );
+
+        // Duplicate Host header is rejected.
+        let dup_host = Request::builder()
+            .uri("/api/metrics")
+            .header(header::HOST, "127.0.0.1:6060")
+            .header(header::HOST, "127.0.0.1:6060")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            validate_request_headers(&dup_host, true).unwrap_err(),
+            "invalid Host header"
+        );
+
+        // Non-loopback-bound server allows non-loopback Host (e.g. explicit 0.0.0.0 bind).
+        let remote_req = Request::builder()
+            .uri("/api/metrics")
+            .header(header::HOST, "metrics.internal:6060")
+            .body(())
+            .unwrap();
+        assert!(validate_request_headers(&remote_req, false).is_ok());
+    }
+
+    #[test]
+    fn origin_header_validation_rejects_cross_origin_and_allows_same_origin() {
+        let same_origin = Request::builder()
+            .uri("/api/metrics")
+            .header(header::HOST, "127.0.0.1:6060")
+            .header(header::ORIGIN, "http://127.0.0.1:6060")
+            .body(())
+            .unwrap();
+        assert!(validate_request_headers(&same_origin, true).is_ok());
+
+        for bad_origin in [
+            "http://evil.com",
+            "https://evil.com",
+            "http://localhost:3000",
+            "http://127.0.0.1:9999",
+            "null",
+            "file://",
+            "http://127.0.0.1:6060/path",
+        ] {
+            let req = Request::builder()
+                .uri("/api/metrics")
+                .header(header::HOST, "127.0.0.1:6060")
+                .header(header::ORIGIN, bad_origin)
+                .body(())
+                .unwrap();
+            let err = validate_request_headers(&req, true)
+                .expect_err(&format!("Origin {bad_origin:?} should be rejected"));
+            assert_eq!(err, "cross-origin request rejected");
+        }
+
+        // Cross-origin requests are also rejected when bound to non-loopback.
+        let remote_cross = Request::builder()
+            .uri("/api/metrics")
+            .header(header::HOST, "metrics.internal:6060")
+            .header(header::ORIGIN, "http://evil.com")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            validate_request_headers(&remote_cross, false).unwrap_err(),
+            "cross-origin request rejected"
+        );
+    }
+
+    #[test]
+    fn slowloris_timeout_and_connection_cap_are_enforced() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+        let addr = std_listener.local_addr().expect("local addr");
+        std_listener.set_nonblocking(true).expect("nonblocking");
+
+        let ctx = Arc::new(ProfilerContext {
+            ring: Arc::new(Mutex::new(MetricsRing::new())),
+        });
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let rt = build_runtime().expect("tokio runtime");
+        let limits = ServerLimits {
+            max_connections: 2,
+            header_read_timeout: Duration::from_millis(80),
+        };
+
+        let server_thread = std::thread::spawn(move || {
+            rt.block_on(async move {
+                let listener = TcpListener::from_std(std_listener).expect("tokio listener");
+                serve_loop_with_limits(Listener::Tcp(listener), ctx, shutdown_rx, limits).await;
+            });
+        });
+
+        // Hold both connection slots with incomplete HTTP headers (Slowloris).
+        let mut slow_one = TcpStream::connect(addr).expect("connect slow 1");
+        slow_one
+            .write_all(b"GET /api/metrics HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .expect("write partial headers 1");
+        let mut slow_two = TcpStream::connect(addr).expect("connect slow 2");
+        slow_two
+            .write_all(b"GET /api/metrics HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .expect("write partial headers 2");
+
+        // Give the accept loop a moment to admit the two connections and exhaust
+        // the 2-slot semaphore, then verify the 3rd connection is dropped or
+        // fails while the 2 Slowloris sockets are open, and succeeds once they
+        // time out.
+        std::thread::sleep(Duration::from_millis(20));
+        if let Ok(mut extra) = TcpStream::connect(addr) {
+            let _ = extra.set_read_timeout(Some(Duration::from_millis(200)));
+            let _ = extra.write_all(
+                b"GET /api/metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            );
+            let mut buf = Vec::new();
+            let read_res = extra.read_to_end(&mut buf);
+            assert!(
+                read_res.is_err() || buf.is_empty(),
+                "3rd connection must not be served while cap=2 is saturated, got {buf:?}"
+            );
+        }
+
+        // Wait past the 80ms header_read_timeout: both Slowloris sockets must be
+        // closed by the server and their permits released.
+        slow_one
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut slow_buf = Vec::new();
+        let _ = slow_one.read_to_end(&mut slow_buf);
+        assert!(
+            slow_buf.is_empty(),
+            "timed-out Slowloris connection must not get a 200 response"
+        );
+        drop(slow_two);
+
+        // Now a normal request succeeds, and a non-loopback Host gets 403.
+        let mut valid_conn = TcpStream::connect(addr).expect("connect after timeout");
+        write!(
+            valid_conn,
+            "GET /api/actors HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write valid request");
+        let mut valid_resp = String::new();
+        valid_conn
+            .read_to_string(&mut valid_resp)
+            .expect("read valid response");
+        assert!(valid_resp.starts_with("HTTP/1.1 200 OK"), "{valid_resp}");
+
+        let mut rebind_conn = TcpStream::connect(addr).expect("connect rebind");
+        write!(
+            rebind_conn,
+            "GET /api/actors HTTP/1.1\r\nHost: evil.example:6060\r\nConnection: close\r\n\r\n"
+        )
+        .expect("write rebind request");
+        let mut rebind_resp = String::new();
+        rebind_conn
+            .read_to_string(&mut rebind_resp)
+            .expect("read rebind response");
+        assert!(
+            rebind_resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "{rebind_resp}"
+        );
+
+        let _ = shutdown_tx.send(());
+        server_thread.join().expect("server thread exits cleanly");
     }
 }

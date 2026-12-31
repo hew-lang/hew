@@ -2260,7 +2260,13 @@ fn repeated_cross_node_monitor_close_keeps_tables_empty() {
 /// through would emit `FAIL quarantine_rejoin resurrected-by-stale`.
 #[test]
 fn quarantine_rejoin_stale_rejected_higher_readmitted() {
-    let stdout = run_two_process_scenario("quarantine_rejoin");
+    let scene = SecureScenario::new();
+    let scenario = "quarantine_rejoin";
+    let mut server = scene.spawn_server(scenario);
+    let client = scene.spawn_client(scenario, &[("HEW_DIST_TEST_PROBE", "1")]);
+    let _server_stdout = wait_for_server_ready(&mut server);
+    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+    drop(server);
     assert!(
         stdout.contains("PASS quarantine_rejoin stale-rejected"),
         "a stale (<=-incarnation) ALIVE gossip must NOT resurrect a buried peer; \

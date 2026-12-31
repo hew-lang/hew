@@ -1091,22 +1091,41 @@ fn every_malformed_native_manifest_carries_the_native_code() {
 fn a_read_only_package_directory_still_builds_its_native_code() {
     use std::os::unix::fs::PermissionsExt as _;
 
+    struct UnlockOnDrop<'a>(&'a Path, std::fs::Permissions);
+    impl Drop for UnlockOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(self.0, self.1.clone());
+        }
+    }
+
+    let snapshot_entries = |root: &Path| {
+        let mut names: Vec<_> = std::fs::read_dir(root)
+            .expect("read package entries")
+            .map(|entry| entry.expect("package entry").file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
     require_codegen();
     let dir = workspace();
     write_c_package(dir.path());
+    let before = snapshot_entries(dir.path());
     let locked = std::fs::Permissions::from_mode(0o555);
     let open = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(dir.path(), locked).expect("lock the package");
-    if std::fs::create_dir(dir.path().join("probe")).is_ok() {
-        // Running as a user the mode does not bind (root): nothing to test.
-        std::fs::set_permissions(dir.path(), open).expect("unlock the package");
-        return;
-    }
+    let unlock = UnlockOnDrop(dir.path(), open);
+
     let run = hew(dir.path(), &["run", "main.hew"]);
-    std::fs::set_permissions(dir.path(), open).expect("unlock the package");
+    drop(unlock);
     assert_ok(&run, "hew run in a read-only package");
     assert_eq!(stdout(&run), "42\n");
     assert!(!dir.path().join("target").exists());
+    assert_eq!(
+        snapshot_entries(dir.path()),
+        before,
+        "building a read-only package must not create entries inside the package directory"
+    );
 }
 
 /// A staticlib crate exporting `hew_rust_value`.

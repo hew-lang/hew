@@ -211,7 +211,48 @@ fn start_repair_registry(tarball: Vec<u8>, checksum: String) -> RepairRegistry {
     }])
 }
 
+fn write_json_response(stream: &mut TcpStream, status: &str, body: &str) {
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("write JSON registry response");
+}
+
+fn serve_repair_key_request(
+    stream: &mut TcpStream,
+    path: &str,
+    publisher: &hew_pkg::signing::KeyPair,
+    registry_key: &hew_pkg::signing::KeyPair,
+) -> bool {
+    if path.ends_with("/registry-key") {
+        let body = serde_json::json!({
+            "key_id": "fixture-registry",
+            "public_key": registry_key.public_key_base64(),
+            "algorithm": "ed25519",
+        })
+        .to_string();
+        write_json_response(stream, "200 OK", &body);
+        return true;
+    }
+    if path.contains("/keys/") {
+        let body = serde_json::json!({
+            "fingerprint": publisher.fingerprint(),
+            "public_key": publisher.public_key_base64(),
+            "key_type": "ed25519",
+            "github_user": "fixture",
+            "github_id": 1,
+        })
+        .to_string();
+        write_json_response(stream, "200 OK", &body);
+        return true;
+    }
+    false
+}
+
 fn start_repair_registry_packages(mut packages: Vec<RepairPackage>) -> RepairRegistry {
+    const PUBLISHED_AT: &str = "2026-01-02T03:04:05Z";
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock registry");
     let address = listener.local_addr().expect("mock registry address");
     let api_url = format!("http://{address}/api/v1");
@@ -222,8 +263,11 @@ fn start_repair_registry_packages(mut packages: Vec<RepairPackage>) -> RepairReg
     let thread_package_requests = Arc::clone(&package_requests);
     let thread_download_requests = Arc::clone(&download_requests);
     let thread_stop = Arc::clone(&stop);
+    let publisher = hew_pkg::signing::KeyPair::generate();
+    let registry_key = hew_pkg::signing::KeyPair::generate();
 
     let handle = std::thread::spawn(move || {
+        let publisher_fp = publisher.fingerprint();
         while !thread_stop.load(Ordering::Relaxed) {
             let (mut stream, _) = listener.accept().expect("accept registry request");
             if thread_stop.load(Ordering::Relaxed) {
@@ -238,18 +282,16 @@ fn start_repair_registry_packages(mut packages: Vec<RepairPackage>) -> RepairReg
                 .and_then(|line| line.split_whitespace().nth(1))
                 .expect("request path");
 
+            if serve_repair_key_request(&mut stream, path, &publisher, &registry_key) {
+                continue;
+            }
+
             let package = packages.iter_mut().find(|package| {
                 path == format!("/api/v1/packages/{}", package.name)
                     || path == format!("/packages/{}/0.2.1.tar.zst", package.name)
             });
             let Some(package) = package else {
-                let body = r#"{"error":"not found"}"#;
-                write!(
-                    stream,
-                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .expect("write not-found response");
+                write_json_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
                 continue;
             };
 
@@ -260,23 +302,27 @@ fn start_repair_registry_packages(mut packages: Vec<RepairPackage>) -> RepairReg
                 thread_package_requests.fetch_add(1, Ordering::Relaxed);
                 let download_url =
                     format!("http://{address}/packages/{}/0.2.1.tar.zst", package.name);
+                let sig = publisher.sign(package.checksum.as_bytes());
+                let canonical = format!(
+                    "registry:v1:{}@0.2.1:{}:{sig}:{PUBLISHED_AT}",
+                    package.name, package.checksum
+                );
+                let registry_sig = registry_key.sign(canonical.as_bytes());
                 let body = serde_json::json!({
                     "versions": [{
                         "name": package.name,
                         "vers": "0.2.1",
                         "cksum": package.checksum,
-                        "sig": "",
-                        "key_fp": "",
+                        "sig": sig,
+                        "key_fp": publisher_fp,
+                        "registry_sig": registry_sig,
+                        "registry_key_fp": "fixture-registry",
+                        "published_at": PUBLISHED_AT,
                         "dl": download_url,
                     }]
                 })
                 .to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .expect("write package response");
+                write_json_response(&mut stream, "200 OK", &body);
             } else {
                 thread_download_requests.fetch_add(1, Ordering::Relaxed);
                 write!(

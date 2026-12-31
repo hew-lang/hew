@@ -134,7 +134,7 @@ jobs:
           minimal: "true"
 
       - name: Install ShellCheck
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: shellcheck@${{ env.SHELLCHECK_VERSION }}
 
@@ -183,11 +183,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      # A squash merge keeps every commit message, and takes the pull request
-      # title as its header when there is more than one commit, so both land in
-      # main's history. COMMIT_STYLE.md governs them. The title is read from
-      # the API rather than the event, so re-running this job after renaming
-      # the pull request checks the new title.
+      # A squash merge keeps every commit message, takes the pull request
+      # title as its header when there is more than one commit, and adds a
+      # Co-authored-by trailer for any commit author distinct from the merger.
+      # Check every paginated commit (message + author/committer identity), the
+      # PR title, and the PR body against COMMIT_STYLE.md.
       - name: Commit messages follow COMMIT_STYLE.md
         if: ${{ github.event_name == 'pull_request' }}
         env:
@@ -195,15 +195,20 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           commits="$RUNNER_TEMP/pr-commits.json"
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" >"$commits"
-          title="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .title)"
+          pr_json="$RUNNER_TEMP/pr.json"
+          pr_body="$RUNNER_TEMP/pr-body.txt"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" >"$commits"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" >"$pr_json"
+          title="$(python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("title") or "")' "$pr_json")"
+          python -c 'import json, sys; open(sys.argv[2], "w", encoding="utf-8").write(json.load(open(sys.argv[1], encoding="utf-8")).get("body") or "")' "$pr_json" "$pr_body"
           status=0
           python scripts/check-commit-msg.py --title "$title" || status=1
           python scripts/check-commit-msg.py --pr-commits "$commits" || status=1
+          python scripts/check-commit-msg.py --pr-body "$pr_body" || status=1
           exit "$status"
 
       - name: Install ShellCheck
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: shellcheck@${{ env.SHELLCHECK_VERSION }}
 

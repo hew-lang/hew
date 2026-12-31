@@ -19125,8 +19125,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, ) -> i32",
-        "wasm32-wasip1": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, ) -> i32"
+        "native": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, *mut HewCoroState, ) -> i32",
+        "wasm32-wasip1": "fn hew_stream_read_ready_native( *mut HewStream, *const HewValueLayout, *mut c_void, *mut *mut HewFault, *mut HewCoroState, ) -> i32"
       },
       "symbol": "hew_stream_read_ready_native"
     },
@@ -20919,31 +20919,6 @@
         "native": "fn hew_tcp_accept( c_int) -> c_int"
       },
       "symbol": "hew_tcp_accept"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "none",
-        "params": [
-          "borrow",
-          "borrow"
-        ],
-        "release_symbol": "",
-        "resource_param_types": [
-          "std.net.Connection",
-          ""
-        ],
-        "result": "none"
-      },
-      "signature": {
-        "native": "fn hew_tcp_broadcast_except( c_int, *const BytesTriple, ) -> c_int"
-      },
-      "symbol": "hew_tcp_broadcast_except"
     },
     {
       "availability": [

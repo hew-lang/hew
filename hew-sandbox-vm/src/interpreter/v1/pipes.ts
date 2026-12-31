@@ -130,6 +130,10 @@ export class Pipes {
     if (pair.kind === "channel") this.pairs.delete(pair.id);
   }
 
+  hasPair(pair: VmValue): boolean {
+    return pair.kind === "channel" && this.pairs.has(pair.id);
+  }
+
   extract(pair: VmValue, kind: "sink" | "stream"): VmValue {
     if (pair.kind !== "channel") throw new Error("pipe pair is not a channel");
     const pipe = this.pairs.get(pair.id);

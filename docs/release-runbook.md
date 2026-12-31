@@ -98,11 +98,11 @@ Release artefacts on the GitHub Release:
 The `release` environment gates npm, GitHub Packages, GHCR and Homebrew. An
 environment a workflow names but nobody configured is created unprotected and
 would publish without a click, so create it with a required reviewer and a
-`v*` tag policy (`bash npm-user-steps.sh env` does the same):
+`v*` tag policy:
 
 ```bash
 gh api -X PUT "repos/hew-lang/hew/environments/release" --input - <<JSON
-{"reviewers":[{"type":"User","id":37180}],"prevent_self_review":false,
+{"reviewers":[{"type":"User","id":<GITHUB_USER_ID>}],"prevent_self_review":false,
  "deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
 gh api -X POST "repos/hew-lang/hew/environments/release/deployment-branch-policies" \
@@ -609,7 +609,7 @@ make pre-release PLATFORMS="linux linux-aarch64"
 make pre-release
 ```
 
-If your only local arm64 hardware is Debian bookworm (for example pirea51),
+If your only local arm64 hardware is Debian bookworm,
 do not treat LLVM apt failures there as a repo regression:
 `apt.llvm.org/bookworm` arm64 may not publish the development packages of the
 LLVM major in `llvm-version.env` that `llvm-sys` needs (`llvm-<major>-dev`,

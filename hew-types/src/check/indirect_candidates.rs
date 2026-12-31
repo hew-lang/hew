@@ -969,10 +969,10 @@ impl Checker {
     }
 
     pub(super) fn finish_callable_argument_flows(
-        &mut self,
+        &self,
     ) -> std::collections::HashMap<SpanKey, Vec<CallableArgumentFlow>> {
         let mut flows = std::collections::HashMap::new();
-        for (site, pending) in self.pending_callable_arguments.clone() {
+        for (site, pending) in &self.pending_callable_arguments {
             let PendingCallableTarget::Declaration(callee) = pending.callee else {
                 continue;
             };
@@ -995,10 +995,12 @@ impl Checker {
                     formal: formals[0],
                     candidates: pending
                         .receiver
-                        .expect("receiver offset requires a receiver"),
+                        .as_ref()
+                        .expect("receiver offset requires a receiver")
+                        .clone(),
                 });
             }
-            for (index, candidates) in pending.arguments.into_iter().enumerate() {
+            for (index, candidates) in pending.arguments.iter().enumerate() {
                 let slot = index + receiver_offset;
                 let Some(formal) = formals.get(slot) else {
                     actuals.clear();
@@ -1007,11 +1009,11 @@ impl Checker {
                 actuals.push(CallableArgumentFlow {
                     callee,
                     formal: *formal,
-                    candidates,
+                    candidates: candidates.clone(),
                 });
             }
             if !actuals.is_empty() {
-                flows.insert(site, actuals);
+                flows.insert(site.clone(), actuals);
             }
         }
         flows

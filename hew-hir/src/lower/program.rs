@@ -173,8 +173,6 @@ pub fn lower_program(
         }
     }
 
-    let mut builtin_callable_impl_method_symbols: HashSet<String> = HashSet::new();
-
     // First pass: collect function signatures so forward and mutual references
     // resolve. Its diagnostics are discarded; the second pass re-lowers the
     // same types and reports them.
@@ -279,6 +277,7 @@ pub fn lower_program(
     // Register imported modules' `pub fn`s under their qualified,
     // symbol-safe key (`greeting$hello`) for module-qualified calls.
     let preferred_modules = preferred_package_module_ids(program);
+    let mut private_functions = HashMap::new();
     if let Some(ref mg) = program.module_graph {
         for mod_id in &mg.topo_order {
             if *mod_id == mg.root || selected_builtin_graph_module == Some(mod_id) {
@@ -290,13 +289,15 @@ pub fn lower_program(
                 // member types and attaching source diagnostics.
                 let saved_module_name = ctx.current_module_name.replace(module_full_path.clone());
                 let saved_module_idx = ctx.current_module_idx;
-                let private_closure = collect_imported_private_fn_closure(
-                    &ctx,
-                    module,
-                    span_indices,
-                    &type_check_output.test_entry_plans,
-                    &declaration_uses,
-                );
+                let private_closure = private_functions.entry(mod_id).or_insert_with(|| {
+                    collect_imported_private_fn_closure(
+                        &ctx,
+                        module,
+                        span_indices,
+                        &type_check_output.test_entry_plans,
+                        &declaration_uses,
+                    )
+                });
                 for (item_idx, (item, item_span)) in module.items.iter().enumerate() {
                     ctx.current_item_ordinal = item_idx;
                     ctx.current_module_idx = span_indices
@@ -329,7 +330,6 @@ pub fn lower_program(
                                 || (decl.kind == TypeDeclKind::Struct
                                     && decl.type_params.is_none()) =>
                         {
-                            let id = ctx.ids.item();
                             let kind = match decl.origin {
                                 hew_parser::ast::DeclarationOrigin::MachineState => {
                                     hew_types::DeclarationKind::Machine
@@ -343,6 +343,9 @@ pub fn lower_program(
                             else {
                                 continue;
                             };
+                            let id = ctx
+                                .library_item_id(declaration)
+                                .unwrap_or_else(|| ctx.ids.item());
                             let Some(definition) =
                                 ctx.checked_member_definition(declaration, item_span)
                             else {
@@ -370,7 +373,6 @@ pub fn lower_program(
                                 });
                         }
                         Item::Record(decl) => {
-                            let id = ctx.ids.item();
                             let Some(declaration) = ctx.source_declaration(
                                 item_span,
                                 hew_types::DeclarationKind::Record,
@@ -378,6 +380,9 @@ pub fn lower_program(
                             ) else {
                                 continue;
                             };
+                            let id = ctx
+                                .library_item_id(declaration)
+                                .unwrap_or_else(|| ctx.ids.item());
                             let Some(definition) =
                                 ctx.checked_member_definition(declaration, item_span)
                             else {
@@ -1173,6 +1178,9 @@ pub fn lower_program(
         .map(|declaration| declaration.declaration)
         .collect();
     let builtin_method_demands = BuiltinMethodDemands::for_program(type_check_output);
+    // Only reached impls need a symbol owner and a body emission plan.
+    // Carry that decision by source ordinal, independent of linker spelling.
+    let mut builtin_impls = HashMap::new();
     // Register executable std builtins.hew impl methods only after all user
     // item IDs have been preallocated. This makes builtin bodies visible to
     // source-body lowering without perturbing stable user `ItemId`s. Ordinary
@@ -1196,11 +1204,13 @@ pub fn lower_program(
                     if let Some(declaration) = ctx.defs.lookup_path(&path).filter(|declaration| {
                         ctx.defs.kind(*declaration) == hew_types::DeclarationKind::ExternFunction
                     }) {
-                        if let Some(entry) =
-                            ctx.fn_registry.get(function.name.name.as_str()).cloned()
-                        {
+                        let stable = ctx.library_item_id(declaration);
+                        if let Some(entry) = ctx.fn_registry.get_mut(function.name.name.as_str()) {
+                            if let Some(id) = stable {
+                                entry.id = id;
+                            }
                             ctx.source_fn_entries
-                                .insert(declaration, (function.name.to_string(), entry));
+                                .insert(declaration, (function.name.to_string(), entry.clone()));
                         }
                     }
                 }
@@ -1212,7 +1222,8 @@ pub fn lower_program(
                 if let Some((symbol_owner, receiver_specific)) =
                     ctx.injected_impl_symbol_owner(item, &impl_decl.target_type)
                 {
-                    let impl_type_params = impl_type_parameters(&mut ctx, impl_decl);
+                    let mut parameters = None;
+                    let mut skipped = Vec::new();
                     for method in &impl_decl.methods {
                         let declaration = ctx.source_declaration(
                             &method.fn_span,
@@ -1222,21 +1233,27 @@ pub fn lower_program(
                         let Some(declaration) = declaration else {
                             continue;
                         };
+                        if !receiver_specific
+                            && !type_check_output
+                                .fn_sigs
+                                .get(&declaration)
+                                .is_some_and(|signature| builtin_method_demands.selects(signature))
+                        {
+                            skipped.push(declaration);
+                            continue;
+                        }
                         let emitted_symbol = ctx.emitted_impl_method_symbol(
                             declaration,
                             &symbol_owner,
                             method.name.name.as_str(),
                         );
-                        let selected_by_checker = type_check_output
-                            .fn_sigs
-                            .get(&declaration)
-                            .is_some_and(|signature| builtin_method_demands.selects(signature));
-                        if (!receiver_specific && !selected_by_checker)
-                            || ctx.fn_registry.contains_key(&emitted_symbol)
-                        {
+                        if ctx.fn_registry.contains_key(&emitted_symbol) {
+                            skipped.push(declaration);
                             continue;
                         }
-                        ctx.register_impl_method_fn_entry(&symbol_owner, method, &impl_type_params);
+                        let impl_type_params = parameters
+                            .get_or_insert_with(|| impl_type_parameters(&mut ctx, impl_decl));
+                        ctx.register_impl_method_fn_entry(&symbol_owner, method, impl_type_params);
                         // Plan the builtin body now: user bodies (third pass)
                         // call `x.fmt()` before the fourth pass emits it, and
                         // `plan_imported_impl_bodies` does not see the
@@ -1245,8 +1262,10 @@ pub fn lower_program(
                         ctx.impl_body_plan
                             .symbols
                             .entry(declaration)
-                            .or_insert_with(|| emitted_symbol.clone());
-                        builtin_callable_impl_method_symbols.insert(emitted_symbol);
+                            .or_insert(emitted_symbol);
+                    }
+                    if parameters.is_some() {
+                        builtin_impls.insert(ordinal, (symbol_owner, receiver_specific, skipped));
                     }
                 }
             }
@@ -1387,7 +1406,7 @@ pub fn lower_program(
                     // source `main` displaced by a selected test stays callable
                     // under an internal symbol; calls reach it by `DefId`.
                     if let Some(symbol) = ctx.fn_symbol_overrides.get(&hir_fn.id) {
-                        hir_fn.name.clone_from(symbol);
+                        Arc::make_mut(&mut hir_fn).name.clone_from(symbol);
                     }
                     // Injected items are lowered at index 0 but their spans
                     // index a library file.
@@ -1521,13 +1540,7 @@ pub fn lower_program(
                 let source_module = mod_id.dotted();
                 // Keep source attribution under the checker's full module owner.
                 ctx.current_module_name = Some(source_module.clone());
-                let imported_private_closure = collect_imported_private_fn_closure(
-                    &ctx,
-                    module,
-                    span_indices,
-                    &type_check_output.test_entry_plans,
-                    &declaration_uses,
-                );
+                let imported_private_closure = &private_functions[mod_id];
                 let same_module_actor_rewrites: HashMap<String, String> = module
                     .items
                     .iter()
@@ -1647,24 +1660,6 @@ pub fn lower_program(
                         }
                         Item::ExternBlock(block) => {
                             for (func_index, func) in block.functions.iter().enumerate() {
-                                let params = func
-                                    .params
-                                    .iter()
-                                    .map(|p| hew_types::CallableParameter {
-                                        ty: ctx.lower_type(&p.ty),
-                                        ownership: hew_types::ParameterOwnership::from_consume(
-                                            p.is_consume,
-                                        ),
-                                    })
-                                    .collect::<Vec<_>>();
-                                let return_ty = func
-                                    .return_type
-                                    .as_ref()
-                                    .map_or(ResolvedTy::Unit, |ret| ctx.lower_type(ret));
-                                let provenance =
-                                    extern_provenance(ctx.current_module_name.as_deref());
-                                let runtime_capability =
-                                    extern_runtime_capability(&provenance, func.name.name.as_str());
                                 let Some(declaration) = ctx.source_declaration(
                                     span,
                                     hew_types::DeclarationKind::ExternFunction,
@@ -1672,32 +1667,67 @@ pub fn lower_program(
                                 ) else {
                                     continue;
                                 };
-                                items.push(HirItem::ExternFn(crate::node::HirExternFn {
-                                    failure_domain: hew_types::CallableFailureDomain::Abort,
-                                    id: ctx.ids.item(),
-                                    node: ctx.ids.node(),
+                                let lowered = ctx.lower_item(
                                     declaration,
-                                    name: type_check_output
-                                        .extern_contracts
-                                        .contract_for_declaration(declaration)
-                                        .map_or_else(
-                                            || func.name.to_string(),
-                                            |contract| contract.symbol.clone(),
-                                        ),
-                                    abi: block.abi.clone(),
-                                    params,
-                                    return_ty,
-                                    provenance,
-                                    runtime_capability,
-                                    offload: type_check_output
-                                        .extern_contracts
-                                        .offload(declaration)
-                                        .cloned(),
-                                    is_variadic: func.is_variadic,
-                                    span: func.span.clone(),
-                                    param_sites: extern_param_sites(&func.params),
-                                    return_site: func.return_type.as_ref().map(|ty| ty.1.clone()),
-                                }));
+                                    |items| &items.externs,
+                                    |ctx| {
+                                        let params = func
+                                            .params
+                                            .iter()
+                                            .map(|p| hew_types::CallableParameter {
+                                                ty: ctx.lower_type(&p.ty),
+                                                ownership:
+                                                    hew_types::ParameterOwnership::from_consume(
+                                                        p.is_consume,
+                                                    ),
+                                            })
+                                            .collect::<Vec<_>>();
+                                        let return_ty = func
+                                            .return_type
+                                            .as_ref()
+                                            .map_or(ResolvedTy::Unit, |ret| ctx.lower_type(ret));
+                                        let provenance =
+                                            extern_provenance(ctx.current_module_name.as_deref());
+                                        let runtime_capability = extern_runtime_capability(
+                                            &provenance,
+                                            func.name.name.as_str(),
+                                        );
+                                        Some(crate::node::HirExternFn {
+                                            failure_domain: hew_types::CallableFailureDomain::Abort,
+                                            id: ctx
+                                                .library_item_id(declaration)
+                                                .unwrap_or_else(|| ctx.ids.item()),
+                                            node: ctx.ids.node(),
+                                            declaration,
+                                            name: type_check_output
+                                                .extern_contracts
+                                                .contract_for_declaration(declaration)
+                                                .map_or_else(
+                                                    || func.name.to_string(),
+                                                    |contract| contract.symbol.clone(),
+                                                ),
+                                            abi: block.abi.clone(),
+                                            params,
+                                            return_ty,
+                                            provenance,
+                                            runtime_capability,
+                                            offload: type_check_output
+                                                .extern_contracts
+                                                .offload(declaration)
+                                                .cloned(),
+                                            is_variadic: func.is_variadic,
+                                            span: func.span.clone(),
+                                            param_sites: extern_param_sites(&func.params),
+                                            return_site: func
+                                                .return_type
+                                                .as_ref()
+                                                .map(|ty| ty.1.clone()),
+                                        })
+                                    },
+                                );
+                                if let Some(item) = lowered {
+                                    items.push(HirItem::ExternFn(item));
+                                }
                             }
                         }
                         // A declaration without a checked body is skipped; a
@@ -1719,7 +1749,11 @@ pub fn lower_program(
                                     .unwrap_or_else(|| "<unresolved>".to_string());
                                 // The pre-lowering plan and this emitter share
                                 // the same exact declaration eligibility set.
-                                let skip_methods = ctx.imported_impl_skip_methods(impl_decl);
+                                let skip_methods = ctx
+                                    .impl_body_plan
+                                    .skipped
+                                    .remove(&std::ptr::from_ref(impl_decl))
+                                    .unwrap_or_default();
                                 // Take the owner from the declaration plan,
                                 // not from the source spelling.
                                 let planned_symbol_self_name = ctx
@@ -1826,6 +1860,7 @@ pub fn lower_program(
     items.extend(
         std::mem::take(&mut ctx.snapshot_methods)
             .into_iter()
+            .map(Arc::new)
             .map(HirItem::Function),
     );
 
@@ -1885,7 +1920,9 @@ pub fn lower_program(
                     let provenance = extern_provenance(Some("std.builtins"));
                     items.push(HirItem::ExternFn(crate::node::HirExternFn {
                         failure_domain: hew_types::CallableFailureDomain::Abort,
-                        id: ctx.ids.item(),
+                        id: ctx
+                            .library_item_id(declaration)
+                            .unwrap_or_else(|| ctx.ids.item()),
                         node: ctx.ids.node(),
                         declaration,
                         name: function.name.to_string(),
@@ -1918,48 +1955,25 @@ pub fn lower_program(
                 }
             }
             if let Item::Impl(impl_decl) = item {
-                if is_builtin_callable_impl(item) {
-                    let Some((symbol_owner, receiver_specific)) =
-                        ctx.injected_impl_symbol_owner(item, &impl_decl.target_type)
-                    else {
-                        continue;
+                let Some((symbol_owner, receiver_specific, skipped)) =
+                    builtin_impls.remove(&ordinal)
+                else {
+                    continue;
+                };
+                if receiver_specific {
+                    ctx.lower_impl_block(impl_decl, span.clone(), &mut items, false, None);
+                } else {
+                    let imported = ImportedImplLowering {
+                        skip_methods: &skipped.into_iter().collect(),
+                        symbol_self_name: Some(&symbol_owner),
                     };
-                    let skipped_methods: HashSet<hew_types::DefId> = impl_decl
-                        .methods
-                        .iter()
-                        .filter_map(|method| {
-                            let declaration = ctx.source_declaration(
-                                &method.fn_span,
-                                hew_types::DeclarationKind::ImplMethod,
-                                0,
-                            )?;
-                            let symbol = ctx.emitted_impl_method_symbol(
-                                declaration,
-                                &symbol_owner,
-                                method.name.name.as_str(),
-                            );
-                            (!builtin_callable_impl_method_symbols.contains(&symbol))
-                                .then_some(declaration)
-                        })
-                        .collect();
-                    if skipped_methods.len() == impl_decl.methods.len() {
-                        continue;
-                    }
-                    if receiver_specific {
-                        ctx.lower_impl_block(impl_decl, span.clone(), &mut items, false, None);
-                    } else {
-                        let imported = ImportedImplLowering {
-                            skip_methods: &skipped_methods,
-                            symbol_self_name: Some(&symbol_owner),
-                        };
-                        ctx.lower_impl_block(
-                            impl_decl,
-                            span.clone(),
-                            &mut items,
-                            false,
-                            Some(&imported),
-                        );
-                    }
+                    ctx.lower_impl_block(
+                        impl_decl,
+                        span.clone(),
+                        &mut items,
+                        false,
+                        Some(&imported),
+                    );
                 }
             }
         }
@@ -2096,6 +2110,7 @@ pub fn lower_program(
     );
 
     let module = HirModule {
+        function_proofs: ctx.function_proofs,
         first_synthetic_binding: ctx.ids.binding(),
         session_entry: None,
         source_origins: type_check_output

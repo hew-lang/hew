@@ -21,6 +21,17 @@ use hew_parser::ast::{Ident, Symbol};
 use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+// Moving the products out leaves a clean writer for the next body. Only
+// tables keyed by sites, local bindings or body declarations belong here.
+macro_rules! take_body_rows {
+    ($source:ident; $($field:ident),+ $(,)?) => {{
+        $(let $field = std::mem::take(&mut $source.$field);)+
+        move |to: &mut Self| {
+            $(if !$field.is_empty() { to.$field.extend($field.clone()); })+
+        }
+    }};
+}
+
 mod actor_callbacks;
 mod actor_codec;
 mod actor_delivery;
@@ -43,10 +54,12 @@ mod compile_time_checks;
 pub mod const_eval;
 mod constants;
 mod default_arguments;
-mod dependency_analysis;
+mod library;
+pub use library::{Library, LoweringSlot};
 mod diagnostics;
+mod library_facts;
 mod macro_templates;
-pub use dependency_analysis::{DependencyAnalysisCache, FinalizationReuse};
+
 pub mod dispatch;
 pub mod dispatch_table;
 pub use dyn_layout::{DynReceiver, DynSlot, SlotEffect, TraitObjectLayout};
@@ -95,6 +108,8 @@ pub use self::methods::{collection_dispatch_registry_for_tests, compiler_methods
 use self::nominal_identity::NominalOrigin;
 mod implicit_variant_fields;
 mod patterns;
+mod prelude_declarations;
+pub use prelude_declarations::{ModuleDeclarations, PreludeDeclarations};
 mod registration;
 pub use registration::{intrinsic_floor_modules, EmbeddedPrelude};
 mod regex_patterns;
@@ -682,7 +697,7 @@ impl Checker {
     /// per declaration.
     fn build_type_facts(
         &mut self,
-        resolved: &HashMap<SpanKey, ResolvedTy>,
+        resolved: &crate::LayeredMap<SpanKey, ResolvedTy>,
     ) -> (
         TypeFactContext,
         BTreeMap<TypeInstanceKey, TypeFacts>,
@@ -691,53 +706,56 @@ impl Checker {
         let fact_context = self.type_fact_context();
         // Visited is tracked separately from the table: a type §1.1 refuses
         // gets no row, and keying the walk on the table alone would revisit it
-        // for ever through a recursive declaration. A checkpoint root starts
+        // for ever through a recursive declaration. A program starts
         // from the dependencies' closed walk: their types and every component
-        // already have their rows, and a root declares no type to change them.
+        // already have their rows.
         // A receiver the root's generic discharge proved can change the row of
         // a type the dependencies already reached; such a root walks them all.
-        let memo_rows = self
-            .finalization_memo
-            .reuse()
-            .filter(|memo| {
-                let settled: usize = memo
-                    .generics
-                    .checked_receivers
-                    .iter()
-                    .map(|(_, receivers)| receivers.len())
-                    .sum();
-                let checked: usize = self
-                    .impl_method_binders
-                    .values()
-                    .map(|binders| binders.checked_receivers.len())
-                    .sum();
-                settled == checked
-            })
-            .map(|memo| (memo.type_fact_visited.clone(), memo.type_fact_rows.clone()));
-        if memo_rows.is_some() {
-            self.finalization_memo
-                .reused(|reused| reused.type_facts += 1);
-        }
-        let (mut visited, rows) = memo_rows.unwrap_or_default();
+        let memo_rows = self.finalization_memo.reuse().filter(|memo| {
+            let settled: usize = memo
+                .generics
+                .checked_receivers
+                .iter()
+                .map(|(_, receivers)| receivers.len())
+                .sum();
+            let checked: usize = self
+                .impl_method_binders
+                .values()
+                .map(|binders| binders.checked_receivers.len())
+                .sum();
+            settled == checked
+        });
+        let mut visited = std::collections::BTreeSet::new();
+        let rows = memo_rows
+            .map(|memo| memo.type_fact_rows.clone())
+            .unwrap_or_default();
         let mut service = TypeFactService::new(fact_context, rows);
         // Each pending type carries the span of the accepted expression it came
         // from, so a refusal names a place in the user's program rather than
         // the start of the file. A component inherits its container's span.
         let mut refusals: BTreeMap<String, TypeError> = BTreeMap::new();
-        let mut pending: Vec<(ResolvedTy, Span)> = resolved
-            .iter()
-            .filter(|(_, ty)| !visited.contains(*ty))
-            .map(|(key, ty)| (ty.clone(), key.start..key.end))
+        // Many sites share a type. Keep the earliest site and copy the type
+        // once per distinct root, in the same order as the diagnostic walk.
+        let mut roots = BTreeMap::<&ResolvedTy, Span>::new();
+        let pending_rows: Box<dyn Iterator<Item = _>> = if memo_rows.is_some() {
+            Box::new(resolved.local().iter())
+        } else {
+            Box::new(resolved.iter())
+        };
+        for (key, ty) in pending_rows {
+            let span = roots.entry(ty).or_insert(key.start..key.end);
+            if key.start < span.start {
+                *span = key.start..key.end;
+            }
+        }
+        let mut pending: Vec<_> = roots
+            .into_iter()
+            .map(|(ty, span)| (ty.clone(), span))
             .collect();
-        pending.sort_by(|left, right| {
-            left.0
-                .cmp(&right.0)
-                .then_with(|| left.1.start.cmp(&right.1.start))
-        });
-        pending.dedup_by(|left, right| left.0 == right.0);
         while let Some((ty, span)) = pending.pop() {
-            let key = TypeInstanceKey(ty.clone());
-            if !visited.insert(key.clone()) {
+            if memo_rows.is_some_and(|memo| memo.type_fact_visited.contains(&ty))
+                || !visited.insert(TypeInstanceKey(ty.clone()))
+            {
                 continue;
             }
             match service.require(&ty) {
@@ -774,7 +792,10 @@ impl Checker {
                 // substitutes first, a name genuinely outside `type_defs`
                 // (a checker-internal state), or a compiler-internal carrier
                 // that is never the type of a value.
-                Ok(_) | Err(_) => {}
+                // require has already closed a successful row over every
+                // component. A refusal can leave unvisited siblings.
+                Ok(_) => continue,
+                Err(_) => {}
             }
             let mut components = Vec::new();
             crate::type_facts::push_type_components(&ty, &mut components);
@@ -785,6 +806,11 @@ impl Checker {
             );
         }
         let (fact_context, facts) = service.into_parts();
+        if self.finalization_memo.is_recording() {
+            if let Some(base) = memo_rows {
+                visited.extend(base.type_fact_visited.iter().cloned());
+            }
+        }
         if let Some(memo) = self.finalization_memo.record() {
             memo.type_fact_visited = visited;
             memo.type_fact_rows.clone_from(&facts);
@@ -1115,7 +1141,7 @@ impl Checker {
     /// paths) receive the reserved synthetic occurrence authority rather than
     /// borrowing a display-name namespace.
     fn mint_module_identities(&mut self, program: &Program) {
-        self.defs = self.seed_defs.take().unwrap_or_default();
+        self.defs = self.start_declarations();
         self.defs.source_namespace = self.module_registry.source_namespace();
         let Some(module_graph) = &program.module_graph else {
             self.defs.mint_synthetic_root();
@@ -1123,7 +1149,7 @@ impl Checker {
         };
         // Deterministic mint order: the topo order, root last.
         for mod_id in &module_graph.topo_order {
-            if *mod_id == module_graph.root {
+            if *mod_id == module_graph.root || self.checked_library.contains(mod_id) {
                 continue;
             }
             let Some(module) = module_graph.modules.get(mod_id) else {
@@ -1148,7 +1174,7 @@ impl Checker {
         // AFTER every graph module minted its primary source, so a peer
         // mint can never claim (and mis-render) another module's primary.
         for mod_id in &module_graph.topo_order {
-            if *mod_id == module_graph.root {
+            if *mod_id == module_graph.root || self.checked_library.contains(mod_id) {
                 continue;
             }
             let Some(module) = module_graph.modules.get(mod_id) else {
@@ -1182,6 +1208,9 @@ impl Checker {
     fn mint_source_declaration_identities(&mut self, program: &Program) {
         if let Some(graph) = &program.module_graph {
             for module_id in &graph.topo_order {
+                if self.checked_library.contains(module_id) {
+                    continue;
+                }
                 let Some(module) = graph.modules.get(module_id) else {
                     continue;
                 };
@@ -1201,6 +1230,9 @@ impl Checker {
                             .then(|| self.defs.root_module())
                             .flatten()
                     });
+                if let Some(file) = assembler {
+                    self.attach_library_file(file);
+                }
                 for (item_index, (item, span)) in module.items.iter().enumerate() {
                     let source = graph
                         .item_source(module_id, item_index)
@@ -1278,7 +1310,11 @@ impl Checker {
         files: &[crate::ModuleId],
         namespace: crate::ModuleId,
     ) {
-        for &file in files {
+        // Item provenance repeats the same file for every item. Test
+        // each source once per contiguous run when collecting declarations.
+        let mut files = files.to_vec();
+        files.dedup();
+        for &file in &files {
             if file != namespace {
                 self.scopes.join_namespace(file, namespace);
             }
@@ -1411,6 +1447,9 @@ impl Checker {
         };
         let site = scope::ImportSite::new(file, span.unwrap_or(&(0..0)));
         let namespace = self.scopes.namespace_of(target);
+        self.scopes
+            .imported_modules
+            .insert((self.scopes.namespace_of(file), namespace));
         if decl.publishes_file_items() {
             self.scopes.record_file_import(file, namespace);
             for (name, binding) in self.scopes.items(namespace) {
@@ -1484,7 +1523,7 @@ impl Checker {
         let source = self
             .current_item_source
             .as_deref()
-            .and_then(|source| self.defs.module_for_source(source));
+            .and_then(|source| self.defs.module_at_source(self.current_module_idx, source));
         let namespace = self
             .current_module
             .as_deref()
@@ -1733,7 +1772,7 @@ impl Checker {
         &mut self,
         return_type: Ty,
         span: &std::ops::Range<usize>,
-        resolved_fn_sigs: &HashMap<crate::DefId, FnSig>,
+        resolved_fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     ) -> Option<EntryExitAction> {
         let resolved_return_type = ResolvedTy::from_ty(&return_type).ok();
         match return_type {
@@ -1833,7 +1872,10 @@ impl Checker {
     /// handler's `Err(e)` into the actor's own fault, and the fault carries
     /// the error's text; a handler whose error the checker cannot render is
     /// refused at the submission rather than faulting with nothing to say.
-    fn attach_receive_failure_displays(&mut self, resolved_fn_sigs: &HashMap<crate::DefId, FnSig>) {
+    fn attach_receive_failure_displays(
+        &mut self,
+        resolved_fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
+    ) {
         let mut targets: HashMap<crate::DefId, crate::actor_protocol::ReceiveFailureDisplay> =
             HashMap::new();
         for handler in self.receive_fails_methods.clone() {
@@ -1876,7 +1918,7 @@ impl Checker {
     fn receive_failure_display(
         &mut self,
         error_ty: &Ty,
-        resolved_fn_sigs: &HashMap<crate::DefId, FnSig>,
+        resolved_fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     ) -> Option<crate::actor_protocol::ReceiveFailureDisplay> {
         if matches!(error_ty, Ty::String) {
             return Some(crate::actor_protocol::ReceiveFailureDisplay::Identity);
@@ -1901,7 +1943,7 @@ impl Checker {
     fn classify_entry_exit_plan(
         &mut self,
         program: &Program,
-        resolved_fn_sigs: &HashMap<crate::DefId, FnSig>,
+        resolved_fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     ) -> Option<EntryExitPlan> {
         let (occurrence, span) =
             if let Some(selection) = self.entry_selection {
@@ -1973,7 +2015,7 @@ impl Checker {
     fn classify_test_entry_plans(
         &mut self,
         program: &Program,
-        resolved_fn_sigs: &HashMap<crate::DefId, FnSig>,
+        resolved_fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
     ) -> Vec<TestEntryPlan> {
         let Some(selections) = self.test_entry_selections.clone() else {
             return Vec::new();
@@ -2016,7 +2058,7 @@ impl Checker {
         occurrence: crate::DeclarationOccurrence,
         declaration: &FnDecl,
         span: &Span,
-        resolved_fn_sigs: &HashMap<crate::DefId, FnSig>,
+        resolved_fn_sigs: &crate::LayeredMap<crate::DefId, FnSig>,
         seen: &mut HashSet<crate::DeclarationOccurrence>,
     ) -> Option<TestEntryPlan> {
         if !seen.insert(occurrence) {
@@ -2175,6 +2217,15 @@ impl Checker {
     ) {
         use crate::{DeclarationKind as Kind, DeclarationOccurrence as Occurrence};
 
+        if self.inventoried(module, span) {
+            // Default argument providers added to an impl by normalization
+            // still need the enclosing binders at their own fresh spans.
+            if matches!(item, Item::Impl(block) if block.methods.iter().any(|method| method.fn_span.start < span.start || method.fn_span.end > span.end))
+            {
+                self.declare_item_type_parameter_scopes(module, item_ordinal, item, span);
+            }
+            return;
+        }
         let namespace_module = owner.or(module);
         if let (Some(file), Some(namespace_module)) = (module, namespace_module) {
             if file != namespace_module {
@@ -2859,6 +2910,7 @@ impl Checker {
         let Some(module) = module else {
             return;
         };
+        let authored_impl = matches!(item, Item::Impl(_)) && self.inventoried(Some(module), span);
         let mut declare =
             |kind, ordinal, region: &Span, parameters: &[hew_parser::ast::TypeParam]| {
                 let occurrence = DeclarationOccurrence::new_with_synthetic_ordinal(
@@ -2893,7 +2945,9 @@ impl Checker {
             }
             Item::Impl(block) => {
                 let parameters = block.type_params.as_deref().unwrap_or_default();
-                declare(Kind::ImplBlock, 0, span, parameters);
+                if !authored_impl {
+                    declare(Kind::ImplBlock, 0, span, parameters);
+                }
                 // Normalization gives generated machine methods their own spans.
                 // Their enclosing impl still owns the receiver's binders.
                 for method in &block.methods {
@@ -3060,6 +3114,8 @@ impl Checker {
         let mut defs = (*seed.definitions).clone();
         // A session retains identities, not the previous request's body selection.
         defs.std_bodies.clear();
+        self.prelude_declarations = None;
+        self.library_declarations.clear();
         self.seed_defs = Some(defs);
         self.session_type_seed = Some(seed);
     }
@@ -3071,10 +3127,10 @@ impl Checker {
         } else {
             self.has_checked_program = true;
         }
-        let initial = self.fork_input_state();
+        let initial = self.clone();
         let mut previous = Vec::new();
         loop {
-            let normalized = self.check_program_bodies(program);
+            let normalized = self.check_program_bodies(program, false, None);
             let Some(inputs) = self.revised_actor_callback_inputs() else {
                 return self.finish_program(program, normalized);
             };
@@ -3087,7 +3143,7 @@ impl Checker {
                 return self.finish_program(program, normalized);
             }
             previous.push(inputs.clone());
-            *self = initial.fork_input_state();
+            *self = initial.clone();
             self.actor_callbacks.inferred_inputs = inputs;
         }
     }
@@ -3095,10 +3151,16 @@ impl Checker {
     fn check_program_bodies(
         &mut self,
         program: &Program,
+        library: bool,
+        base: Option<std::sync::Arc<machine_normalize::NormalizedProgram>>,
     ) -> Option<std::sync::Arc<machine_normalize::NormalizedProgram>> {
+        let base = base.or_else(|| self.start_library(program));
         let preparing = crate::timing::Phase::start("declarations");
-        let (normalized_program, normalization_errors) = match machine_normalize::normalize(program)
-        {
+        let (normalized_program, normalization_errors) = match machine_normalize::normalize_over(
+            program,
+            base.as_deref(),
+            library.then(|| self.library_files()).as_ref(),
+        ) {
             Ok(normalized) => (normalized, Vec::new()),
             Err(errors) => (None, errors),
         };
@@ -3109,7 +3171,11 @@ impl Checker {
         let checked = normalized_program
             .as_ref()
             .map_or(program, |normalized| &normalized.program);
-        self.prepare_program(checked, false);
+        self.prepare_program(checked, library);
+        if !library {
+            self.suggest_client_extensions();
+            self.warn_shadowing_extensions();
+        }
         let normalized_program =
             self.prepare_implied_error_displays(checked, normalized_program.clone());
         let program = normalized_program
@@ -3124,10 +3190,14 @@ impl Checker {
         {
             let _phase = crate::timing::Phase::start("imported bodies");
             self.check_dependency_bodies(program);
-            self.check_embedded_builtin_impl_bodies(program);
+            if self.checked_library.is_empty() {
+                self.check_embedded_builtin_impl_bodies(program);
+            }
         }
-        let _phase = crate::timing::Phase::start("program bodies");
-        self.check_root_bodies(program);
+        if !library {
+            let _phase = crate::timing::Phase::start("program bodies");
+            self.check_root_bodies(program);
+        }
         self.settle_body_constraints(program);
         normalized_program
     }
@@ -3233,378 +3303,24 @@ impl Checker {
         self.current_module = saved_module;
     }
 
-    /// Fork the checker for another root or an isolated inference probe.
-    /// Mutable inference, scope, effect and diagnostic tables remain branch-owned.
-    /// Shared declaration IDs refer to the identical immutable prefix.
-    #[allow(
-        clippy::clone_on_copy,
-        reason = "the complete sealed checkpoint forks every field explicitly"
-    )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one explicit deep fork prevents omitted mutable checker tables"
-    )]
-    fn fork_input_state(&self) -> Self {
-        Self {
-            file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
-            expansions: self.expansions.clone(),
-            input_provider: self.input_provider.clone(),
-            input_references: self.input_references.clone(),
-            compile_time_values: self.compile_time_values.clone(),
-            must_use_types: self.must_use_types.clone(),
-            env: self.env.clone(),
-            subst: self.subst.clone(),
-            registry: self.registry.clone(),
-            module_registry: self.module_registry.clone(),
-            errors: self.errors.clone(),
-            warnings: self.warnings.clone(),
-            user_clone_record_seeds: self.user_clone_record_seeds.clone(),
-            expr_types: self.expr_types.clone(),
-            binding_types: self.binding_types.clone(),
-            annotation_types: self.annotation_types.clone(),
-            interpolation_display_types: self.interpolation_display_types.clone(),
-            unrendered_assertion_operands: self.unrendered_assertion_operands.clone(),
-            structurally_rendered: self.structurally_rendered.clone(),
-            structural_render_visits: self.structural_render_visits,
-            unbounded_stops: self.unbounded_stops.clone(),
-            user_comparison_dispatch: self.user_comparison_dispatch.clone(),
-            arithmetic_dispatch: self.arithmetic_dispatch.clone(),
-            numeric_operand_coercions: self.numeric_operand_coercions.clone(),
-            extern_method_origins: self.extern_method_origins.clone(),
-            extern_method_signatures: self.extern_method_signatures.clone(),
-            registration_origin_module: self.registration_origin_module.clone(),
-            canonical_std_module_sources: self.canonical_std_module_sources.clone(),
-            embedded_std_files: self.embedded_std_files.clone(),
-            canonical_std_graph_modules: self.canonical_std_graph_modules.clone(),
-            current_module_is_canonical_std: self.current_module_is_canonical_std,
-            module_source_paths: self.module_source_paths.clone(),
-            module_item_sources: self.module_item_sources.clone(),
-            current_item_source: self.current_item_source.clone(),
-            current_item_ordinal: self.current_item_ordinal.clone(),
-            entry_selection: self.entry_selection.clone(),
-            test_entry_selections: self.test_entry_selections.clone(),
-            test_entry_module: self.test_entry_module.clone(),
-            file_type_decls: self.file_type_decls.clone(),
-            canonical_std_root_sources: self.canonical_std_root_sources.clone(),
-            protected_prelude_declaration_collisions: self
-                .protected_prelude_declaration_collisions
-                .clone(),
-            actor_self_state_fields: self.actor_self_state_fields.clone(),
-            moves_after_arguments: self.moves_after_arguments.clone(),
-            actor_deferred_field_decls: self.actor_deferred_field_decls.clone(),
-            first_stores: self.first_stores.clone(),
-            actor_deferred_fields: self.actor_deferred_fields.clone(),
-            checking_actor_init: self.checking_actor_init.clone(),
-            for_loop_plans: self.for_loop_plans.clone(),
-            borrowed_element_index_reads: self.borrowed_element_index_reads.clone(),
-            borrowed_element_option_reads: self.borrowed_element_option_reads.clone(),
-            is_type_patterns: self.is_type_patterns.clone(),
-            expr_type_source_modules: self.expr_type_source_modules.clone(),
-            method_call_receiver_kinds: self.method_call_receiver_kinds.clone(),
-            method_call_discharges_receiver: self.method_call_discharges_receiver.clone(),
-            trait_qualified_calls: self.trait_qualified_calls.clone(),
-            resource_close: self.resource_close.clone(),
-            linear_abandon: self.linear_abandon.clone(),
-            source_extern_declarations: self.source_extern_declarations.clone(),
-            pending_offloads: self.pending_offloads.clone(),
-            current_module_direct_imports: self.current_module_direct_imports.clone(),
-            current_module_direct_import_bindings: self
-                .current_module_direct_import_bindings
-                .clone(),
-            actor_handler_state_guards: self.actor_handler_state_guards.clone(),
-            pending_lowering_facts: self.pending_lowering_facts.clone(),
-            deferred_hashmap_admission: self.deferred_hashmap_admission.clone(),
-            deferred_collection_value_copy: self.deferred_collection_value_copy.clone(),
-            deferred_hashset_admission: self.deferred_hashset_admission.clone(),
-            deferred_vec_admission: self.deferred_vec_admission.clone(),
-            deferred_builtin_clone_admission: self.deferred_builtin_clone_admission.clone(),
-            shadowed_method_type_param_reports: self.shadowed_method_type_param_reports.clone(),
-            generic_requirements: self.generic_requirements.clone(),
-            generic_fn_instantiation_sites: self.generic_fn_instantiation_sites.clone(),
-            unbounded_instantiations: self.unbounded_instantiations.clone(),
-            method_call_rewrites: self.method_call_rewrites.clone(),
-            serial_layouts: self.serial_layouts.clone(),
-            resolved_calls: self.resolved_calls.clone(),
-            width_casts: self.width_casts.clone(),
-            try_width_casts: self.try_width_casts.clone(),
-            actor_method_dispatch: self.actor_method_dispatch.clone(),
-            actor_delivery_calls: self.actor_delivery_calls.clone(),
-            machine_method_dispatch: self.machine_method_dispatch.clone(),
-            tail_ok_coercions: self.tail_ok_coercions.clone(),
-            result_return_coercions: self.result_return_coercions.clone(),
-            field_shorthand_values: self.field_shorthand_values.clone(),
-            yield_ok_coercions: self.yield_ok_coercions.clone(),
-            failing_generators: self.failing_generators.clone(),
-            assign_target_kinds: self.assign_target_kinds.clone(),
-            assign_target_shapes: self.assign_target_shapes.clone(),
-            indexed_place_operations: self.indexed_place_operations.clone(),
-            stack_hints: self.stack_hints.clone(),
-            type_defs: self.type_defs.clone(),
-            fn_sigs: self.fn_sigs.clone(),
-            builtin_call_targets: self.builtin_call_targets.clone(),
-            import_fn_name_aliases: self.import_fn_name_aliases.clone(),
-            published_bare_function_owners: self.published_bare_function_owners.clone(),
-            published_bare_const_owners: self.published_bare_const_owners.clone(),
-            file_import_const_exports: self.file_import_const_exports.clone(),
-            recovery_kinds: self.recovery_kinds.clone(),
-            chain_values: self.chain_values.clone(),
-            call_result_expectations: self.call_result_expectations.clone(),
-            deferred_argument_projections: self.deferred_argument_projections.clone(),
-            probing_projection_arguments: self.probing_projection_arguments,
-            call_argument_slots: self.call_argument_slots.clone(),
-            io_timeouts: self.io_timeouts.clone(),
-            call_default_arguments: self.call_default_arguments.clone(),
-            next_default_span: self.next_default_span,
-            spawn_argument_slots: self.spawn_argument_slots.clone(),
-            supervisor_wiring: self.supervisor_wiring.clone(),
-            supervisor_startup_order: self.supervisor_startup_order.clone(),
-            supervisor_restart_budgets: self.supervisor_restart_budgets.clone(),
-            supervisor_child_edges: self.supervisor_child_edges.clone(),
-            named_argument_calls: self.named_argument_calls.clone(),
-            argument_labels: self.argument_labels.clone(),
-            effect_graph: self.effect_graph.clone(),
-            direct_call_targets: self.direct_call_targets.clone(),
-            indirect_call_candidates: self.indirect_call_candidates.clone(),
-            expression_value_candidates: self.expression_value_candidates.clone(),
-            callable_formals: self.callable_formals.clone(),
-            generic_trait_call_arguments: self.generic_trait_call_arguments.clone(),
-            pending_callable_arguments: self.pending_callable_arguments.clone(),
-            aggregate_field_candidates: self.aggregate_field_candidates.clone(),
-            loop_value_candidates: self.loop_value_candidates.clone(),
-            callable_return_candidates: self.callable_return_candidates.clone(),
-            callable_receiver_outputs: self.callable_receiver_outputs.clone(),
-            trait_method_ids: self.trait_method_ids.clone(),
-            impl_method_declaration_ids: self.impl_method_declaration_ids.clone(),
-            consuming_methods: self.consuming_methods.clone(),
-            root_value_bindings: self.root_value_bindings.clone(),
-            handle_bearing_structs: self.handle_bearing_structs.clone(),
-            c_abi: self.c_abi.clone(),
-            open_enums: self.open_enums.clone(),
-            opaque_type_ids: self.opaque_type_ids.clone(),
-            handle_bearing_dirty: self.handle_bearing_dirty.clone(),
-            refresh_call_count: self.refresh_call_count.clone(),
-            receive_generator_methods: self.receive_generator_methods.clone(),
-            receive_fails_methods: self.receive_fails_methods.clone(),
-            view_submitted_fails_methods: self.view_submitted_fails_methods.clone(),
-            completion_call_edges: self.completion_call_edges.clone(),
-            actor_receive_methods: self.actor_receive_methods.clone(),
-            type_def_inference_holes: self.type_def_inference_holes.clone(),
-            fn_sig_inference_holes: self.fn_sig_inference_holes.clone(),
-            deferred_inference_holes: self.deferred_inference_holes.clone(),
-            deferred_call_returns: self.deferred_call_returns.clone(),
-            deferred_cast_checks: self.deferred_cast_checks.clone(),
-            deferred_negate_checks: self.deferred_negate_checks.clone(),
-            deferred_range_bound_checks: self.deferred_range_bound_checks.clone(),
-            deferred_is_checks: self.deferred_is_checks.clone(),
-            deferred_monomorphic_sites: self.deferred_monomorphic_sites.clone(),
-            reported_inference_vars: self.reported_inference_vars.clone(),
-            fn_def_spans: self.fn_def_spans.clone(),
-            fn_visibility: self.fn_visibility.clone(),
-            test_fn_names: self.test_fn_names.clone(),
-            type_def_spans: self.type_def_spans.clone(),
-            type_visibility: self.type_visibility.clone(),
-            type_namespace_owners: self.type_namespace_owners.clone(),
-            flat_file_import_pub_spans: self.flat_file_import_pub_spans.clone(),
-            registered_flat_file_import_sources: self.registered_flat_file_import_sources.clone(),
-            registered_stdlib_hew_sources: self.registered_stdlib_hew_sources.clone(),
-            generic_ctx: self.generic_ctx.clone(),
-            current_type_param_bounds: self.current_type_param_bounds.clone(),
-            machine_const_params: self.machine_const_params.clone(),
-            reported_type_def_bound_violations: self.reported_type_def_bound_violations.clone(),
-            reported_actor_handle_type_spans: self.reported_actor_handle_type_spans.clone(),
-            reported_unknown_dyn_traits: self.reported_unknown_dyn_traits.clone(),
-            refused_import_names: self.refused_import_names.clone(),
-            diagnostic_sites: self.diagnostic_sites.clone(),
-            impl_target: self.impl_target.clone(),
-            undeclared_machine_names: self.undeclared_machine_names.clone(),
-            current_return_type: self.current_return_type.clone(),
-            inferred_lambda: self.inferred_lambda.clone(),
-            current_failure_edge: self.current_failure_edge.clone(),
-            failure_edge_inferred: self.failure_edge_inferred.clone(),
-            in_generator: self.in_generator.clone(),
-            suspension_operands: self.suspension_operands.clone(),
-            prepared_inputs: self.prepared_inputs.clone(),
-            loop_depth: self.loop_depth.clone(),
-            deferred_body: self.deferred_body.clone(),
-            loop_labels: self.loop_labels.clone(),
-            modules: self.modules.clone(),
-            known_types: self.known_types.clone(),
-            type_aliases: self.type_aliases.clone(),
-            dispatch: self.dispatch.clone(),
-            checking_declaration: self.checking_declaration.clone(),
-            enclosing_bodies: self.enclosing_bodies.clone(),
-            trait_defs: self.trait_defs.clone(),
-            trait_super: self.trait_super.clone(),
-            trait_impls: self.trait_impls.clone(),
-            trait_selection: None,
-            trait_method_selections: None,
-            active_trait_proofs: self.active_trait_proofs.clone(),
-            conformance: self.conformance.clone(),
-            proven_capabilities: std::sync::Mutex::default(),
-            provisional_trait_proofs: 0,
-            trait_proof_limit_reached: self.trait_proof_limit_reached,
-            assumed_facts: None,
-            trait_proof_site: self.trait_proof_site.clone(),
-            source_impl_declarations: self.source_impl_declarations.clone(),
-            rejected_impl_declarations: self.rejected_impl_declarations.clone(),
-            reported_unknown_bounds: self.reported_unknown_bounds.clone(),
-            trait_impl_method_names: self.trait_impl_method_names.clone(),
-            impl_method_binders: self.impl_method_binders.clone(),
-            impl_bounds: self.impl_bounds.clone(),
-            primitive_trait_impls: self.primitive_trait_impls.clone(),
-            supervisor_children: self.supervisor_children.clone(),
-            supervisor_child_slots: self.supervisor_child_slots.clone(),
-            children_sites: self.children_sites.clone(),
-            dyn_trait_coercions: self.dyn_trait_coercions.clone(),
-            omitted_methods: self.omitted_methods.clone(),
-            own_method_slots: self.own_method_slots.clone(),
-            trait_object_layouts: self.trait_object_layouts.clone(),
-            error_conversions: self.error_conversions.clone(),
-            from_impls: self.from_impls.clone(),
-            deferred_literal_conversions: self.deferred_literal_conversions.clone(),
-            deferred_variadic_arguments: self.deferred_variadic_arguments.clone(),
-            dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
-            closure_capture_facts: self.closure_capture_facts.clone(),
-            generator_capture_facts: self.generator_capture_facts.clone(),
-            generator_frame_sources: self.generator_frame_sources.clone(),
-            generator_alive_values: self.generator_alive_values.clone(),
-            refused_generator_captures: self.refused_generator_captures.clone(),
-            generator_frame: self.generator_frame.clone(),
-            select_sources: self.select_sources.clone(),
-            task_lifetimes: self.task_lifetimes.clone(),
-            closure_escape_facts: self.closure_escape_facts.clone(),
-            constructor_signatures: self.constructor_signatures.clone(),
-            actor_spawn_args: self.actor_spawn_args.clone(),
-            lambda_capture_depth: self.lambda_capture_depth.clone(),
-            var_self_receiver: self.var_self_receiver.clone(),
-            machine_body_owner: self.machine_body_owner.clone(),
-            lambda_captures: self.lambda_captures.clone(),
-            lambda_capture_facts: self.lambda_capture_facts.clone(),
-            capture_takes: self.capture_takes.clone(),
-            lent_payloads: self.lent_payloads.clone(),
-            reportable_imports: self.reportable_imports.clone(),
-            protected_prelude_bindings: self.protected_prelude_bindings.clone(),
-            import_binding_spans: self.import_binding_spans.clone(),
-            user_modules: self.user_modules.clone(),
-            module_fn_exports: self.module_fn_exports.clone(),
-            module_type_exports: self.module_type_exports.clone(),
-            module_import_bindings: self.module_import_bindings.clone(),
-            canonical_lifecycle_import_authority: self.canonical_lifecycle_import_authority.clone(),
-            reported_type_visibility_violations: self.reported_type_visibility_violations.clone(),
-            reported_undefined_named_types: self.reported_undefined_named_types.clone(),
-            reported_borrow_types_outside_extern: self.reported_borrow_types_outside_extern.clone(),
-            reported_gen_return_spellings: self.reported_gen_return_spellings.clone(),
-            impls_registered: self.impls_registered.clone(),
-            declared_type_param_names: self.declared_type_param_names.clone(),
-            scope_local_type_params_only: self.scope_local_type_params_only.clone(),
-            declared_nominal_type_names: self.declared_nominal_type_names.clone(),
-            unqualified_to_module: self.unqualified_to_module.clone(),
-            published_bare_type_owners: self.published_bare_type_owners.clone(),
-            call_graph: self.call_graph.clone(),
-            current_function: self.current_function.clone(),
-            in_for_binding: self.in_for_binding.clone(),
-            direct_for_iterable: self.direct_for_iterable.clone(),
-            pending_pattern_plans: self.pending_pattern_plans.clone(),
-            invalid_pattern_plan_spans: self.invalid_pattern_plan_spans.clone(),
-            in_receive_fn: self.in_receive_fn.clone(),
-            in_actor_handler_context: self.in_actor_handler_context.clone(),
-            in_lambda_actor_body: self.in_lambda_actor_body.clone(),
-            in_unsafe: self.in_unsafe.clone(),
-            task_scope_depth: self.task_scope_depth.clone(),
-            current_module: self.current_module.clone(),
-            defs: self.defs.clone(),
-            scopes: self.scopes.clone(),
-            seed_defs: self.seed_defs.clone(),
-            session_type_seed: self.session_type_seed.clone(),
-            extern_table: self.extern_table.clone(),
-            contractless_extern_occurrences: self.contractless_extern_occurrences.clone(),
-            reported_declaration_collisions: self.reported_declaration_collisions.clone(),
-            nominal_namespace_claims: self.nominal_namespace_claims.clone(),
-            machine_variant_ids: self.machine_variant_ids.clone(),
-            cross_module_colliding_record_names: self.cross_module_colliding_record_names.clone(),
-            current_module_idx: self.current_module_idx.clone(),
-            local_type_defs: self.local_type_defs.clone(),
-            source_type_defs: self.source_type_defs.clone(),
-            current_self_type: self.current_self_type.clone(),
-            current_actor_type: self.current_actor_type.clone(),
-            actor_field_binding_ids: self.actor_field_binding_ids.clone(),
-            actor_callbacks: self.actor_callbacks.clone(),
-            callback_lifetimes: self.callback_lifetimes.clone(),
-            current_actor_fields: self.current_actor_fields.clone(),
-            actor_consumed_state: self.actor_consumed_state.clone(),
-            crash_hook_consumed_fields: self.crash_hook_consumed_fields.clone(),
-            place_base_depth: self.place_base_depth.clone(),
-            place_write_depth: self.place_write_depth.clone(),
-            pattern_reads: self.pattern_reads.clone(),
-            pattern_place: self.pattern_place.clone(),
-            opened_owner: self.opened_owner.clone(),
-            actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
-            lambda_actor_declarations: self.lambda_actor_declarations.clone(),
-            checking_trait_default: self.checking_trait_default,
-            bound_argument_spans: self.bound_argument_spans.clone(),
-            unavailable_default_bodies: self.unavailable_default_bodies.clone(),
-            impl_alias_scopes: self.impl_alias_scopes.clone(),
-            current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
-            wasm_target: self.wasm_target,
-            sandbox_target: self.sandbox_target,
-            pointer_width: self.pointer_width,
-            repl_fragment: self.repl_fragment,
-            is_stdlib_source: self.is_stdlib_source.clone(),
-            in_stdlib_registration: self.in_stdlib_registration.clone(),
-            allow_prelude_redeclaration: self.allow_prelude_redeclaration,
-            embedded_prelude: self.embedded_prelude.clone(),
-            selected_builtin_items: self.selected_builtin_items.clone(),
-            selected_receiver_modules: self.selected_receiver_modules.clone(),
-            has_checked_program: self.has_checked_program.clone(),
-            finalization_memo: self.finalization_memo.fork(),
-            wasm_reject_spans: self.wasm_reject_spans.clone(),
-            open_rewrites: self.open_rewrites.clone(),
-            literal_inference: self.literal_inference.clone(),
-            deferred_literal_patterns: self.deferred_literal_patterns.clone(),
-            open_literals: self.open_literals.clone(),
-            source_constants: self.source_constants.clone(),
-            typed_constants: self.typed_constants.clone(),
-            in_metadata_scope: self.in_metadata_scope,
-            metadata_keys: self.metadata_keys.clone(),
-            deferred_constants: self.deferred_constants.clone(),
-            deferred_mailbox_bounds: self.deferred_mailbox_bounds.clone(),
-            deferred_supervisor_bounds: self.deferred_supervisor_bounds.clone(),
-            evaluating_constants: Vec::new(),
-            checked_constants: self.checked_constants.clone(),
-            failed_constants: self.failed_constants.clone(),
-            call_type_args: self.call_type_args.clone(),
-            callable_value_specializations: self.callable_value_specializations.clone(),
-            record_init_type_args: self.record_init_type_args.clone(),
-            builtin_result_output_type_args: self.builtin_result_output_type_args.clone(),
-            deferred_bound_checks: self.deferred_bound_checks.clone(),
-            qualified_projection_checks: self.qualified_projection_checks.clone(),
-            deferred_wire_codecs: self.deferred_wire_codecs.clone(),
-            intrinsic_declarations: self.intrinsic_declarations.clone(),
-            pending_pattern_resolutions: self.pending_pattern_resolutions.clone(),
-            variant_constructor_plans: self.variant_constructor_plans.clone(),
-            lang_items: self.lang_items.clone(),
-            lang_item_spans: self.lang_item_spans.clone(),
-            pending_let_closure_name: self.pending_let_closure_name.clone(),
-            builtin_result_option_method_sigs: self.builtin_result_option_method_sigs.clone(),
-            builtin_vec_method_sigs: self.builtin_vec_method_sigs.clone(),
-            lint_levels: self.lint_levels.clone(),
-            lint_sources: self.lint_sources.clone(),
-            import_type_name_aliases: self.import_type_name_aliases.clone(),
-            implied_display_context: self.implied_display_context,
-        }
-    }
-
     fn admit_file_span_indices(&mut self, program: &Program) {
-        self.file_span_indices = std::sync::Arc::new(
-            program
-                .module_graph
-                .as_ref()
-                .map(hew_parser::module::ModuleGraph::file_span_indices)
-                .unwrap_or_default(),
-        );
+        let mut indices = program
+            .module_graph
+            .as_ref()
+            .map(|graph| graph.file_span_indices_with_library(&self.library_files()))
+            .unwrap_or_default();
+        // A second pass after implied Display expansion has consumed the
+        // seed, but its embedded receiver files still own their spans.
+        let table = self.seed_defs.as_ref().unwrap_or(&self.defs);
+        for (_, name) in table.modules() {
+            if let Some(slot) = table.embedded_slot(name) {
+                indices.use_embedded_slot(name, slot);
+            }
+        }
+        self.file_span_indices = std::sync::Arc::new(indices);
     }
 
-    fn prepare_program(&mut self, program: &Program, dependency_bootstrap: bool) {
+    fn prepare_program(&mut self, program: &Program, building_library: bool) {
         self.admit_file_span_indices(program);
         // Mint the compile's module identities FIRST: every
         // registration pass below resolves declaration identity through this
@@ -3623,23 +3339,10 @@ impl Checker {
             *self.scopes.contexts_mut() = contexts;
         }
         self.assign_module_packages();
-        // Fresh extern authority per compile: contracts are
-        // minted by the registration passes below; a stale table would leak
-        // symbol ownership across `check_program` runs.
-        self.extern_table = crate::extern_table::ExternTable::new();
-        // Record concrete stdlib source provenance once, before registration
-        // manufactures any compiler-recognized carrier signatures. Module
-        // spelling is not authority: only the source selected by the stdlib
-        // search-path resolver may receive Stream/Sink runtime identity.
-        self.canonical_std_module_sources.clear();
-        self.canonical_std_graph_modules.clear();
+        // Registration extends the library's extern contracts and provenance.
         self.current_module_is_canonical_std = false;
-        self.canonical_std_root_sources.clear();
-        self.module_source_paths.clear();
-        self.module_item_sources.clear();
         self.current_item_source = None;
         self.current_item_ordinal = 0;
-        self.file_type_decls.clear();
         if let Some(module_graph) = &program.module_graph {
             self.module_item_sources
                 .clone_from(&module_graph.item_sources);
@@ -3648,12 +3351,15 @@ impl Checker {
             // canonical `std.foo` identity. In a normal user program the root
             // always owns source paths, so this distinguishes direct shipped
             // compilation from merely importing a stdlib module.
-            let directly_checked_stdlib = !dependency_bootstrap
+            let directly_checked_stdlib = !building_library
                 && module_graph
                     .modules
                     .get(&module_graph.root)
                     .is_some_and(|root| root.source_paths.is_empty());
             for (module_id, module) in &module_graph.modules {
+                if self.checked_library.contains(module_id) {
+                    continue;
+                }
                 let module_full_path = module_id.dotted();
                 if !module.source_paths.is_empty() {
                     self.module_source_paths
@@ -3682,12 +3388,16 @@ impl Checker {
                 }
             }
         }
-        self.select_builtin_items(program);
+        if self.checked_library.is_empty() {
+            self.select_builtin_items(program);
+        }
         self.mint_source_declaration_identities(program);
-        self.register_builtins();
-        self.register_embedded_builtin_function_signatures(program);
-        self.capture_protected_prelude_bindings();
-        self.bind_builtins_prelude_in_scope();
+        if self.checked_library.is_empty() {
+            self.register_builtins();
+            self.register_embedded_builtin_function_signatures(program);
+            self.capture_protected_prelude_bindings();
+            self.bind_builtins_prelude_in_scope();
+        }
         self.reject_non_root_protected_prelude_declarations(program);
         // Builtin registration consumes the selected canonical source, using
         // embedded source only when the graph has none. Record that producer
@@ -3731,6 +3441,7 @@ impl Checker {
     fn intern_member_projections(&mut self) {
         let mut members: Vec<_> = self
             .type_defs
+            .local_mut()
             .iter()
             .flat_map(|(id, definition)| {
                 let fields = definition.fields.iter().map(|(name, ty)| (name, 0, ty));
@@ -3788,7 +3499,7 @@ impl Checker {
         if let Some(ref mg) = program.module_graph {
             let span_indices = std::sync::Arc::clone(&self.file_span_indices);
             for mod_id in &mg.topo_order {
-                if *mod_id == mg.root {
+                if *mod_id == mg.root || self.checked_library.contains(mod_id) {
                     continue;
                 }
                 if let Some(module) = mg.modules.get(mod_id) {
@@ -3818,6 +3529,46 @@ impl Checker {
         // index lets two peers with same-offset expressions
         // overwrite each other in `expr_types`.
         self.current_module_idx = span_indices.module_base(mod_id).unwrap_or_default();
+        // File zero belongs to compiler-provided declarations. A module's
+        // mandatory bodies use its file slot, even if the importer visits
+        // siblings in a different order. Deferred bodies have their own range.
+        let reserved = requests.is_none()
+            && self.current_module_idx != 0
+            && self.current_module_idx as usize <= self.defs.library_files.reserved();
+        let binding_range = reserved.then(|| {
+            let file = self.current_module_idx;
+            assert!(
+                file < (1 << 14),
+                "library module exceeds reserved checker binding slots"
+            );
+            let first = file << 16;
+            let last = first + (1 << 16);
+            let old = self.env.use_binding_range(first..last);
+            let span = std::mem::replace(
+                &mut self.next_default_span,
+                (1_usize << 30) + first as usize,
+            );
+            (old, span, last)
+        });
+        self.check_module_items(mod_id, module, span_indices, requests, &module_name);
+        if let Some((old, span, last)) = binding_range {
+            assert!(
+                self.next_default_span <= (1_usize << 30) + last as usize,
+                "library module exhausted its default spans"
+            );
+            self.next_default_span = span;
+            let _ = self.env.use_binding_range(old);
+        }
+    }
+
+    fn check_module_items(
+        &mut self,
+        mod_id: &hew_parser::module::ModulePath,
+        module: &hew_parser::module::Module,
+        span_indices: &hew_parser::module::FileSpanIndices,
+        requests: Option<&body_demand::Requests>,
+        module_name: &str,
+    ) {
         // Keep type resolution local to this module's declarations.
         let saved_local_type_defs = std::mem::take(&mut self.local_type_defs);
         let saved_source_type_defs = std::mem::take(&mut self.source_type_defs);
@@ -3870,7 +3621,7 @@ impl Checker {
             let (item, span) = &module.items[item_idx];
             checker.current_item_source = checker
                 .module_item_sources
-                .get(&module_name)
+                .get(module_name)
                 .and_then(|sources| sources.get(item_idx))
                 .or_else(|| module.source_paths.first())
                 .cloned();
@@ -3878,8 +3629,8 @@ impl Checker {
                 .item_index(mod_id, item_idx)
                 .unwrap_or(checker.current_module_idx);
             let diagnostic_source = checker
-                .item_file_routing_token(Some(&module_name), checker.current_item_source.as_ref())
-                .unwrap_or_else(|| module_name.clone());
+                .item_file_routing_token(Some(module_name), checker.current_item_source.as_ref())
+                .unwrap_or_else(|| module_name.to_owned());
             let err_before = checker.errors.len();
             let warn_before = checker.warnings.len();
             checker.check_dependency_item_body(item, span, item_idx, requests);
@@ -4097,7 +3848,15 @@ impl Checker {
         let has_type_aliases = !self.type_aliases.is_empty();
         let mut resolved_expr_types: HashMap<SpanKey, Ty> =
             HashMap::with_capacity(self.expr_types.len());
+        let library = self.finalization_memo.shared();
         for (k, v) in &self.expr_types {
+            if library
+                .as_ref()
+                .is_some_and(|facts| facts.expressions.contains_key(k))
+            {
+                resolved_expr_types.insert(k.clone(), v.clone());
+                continue;
+            }
             let mut resolved = self.finalize_type_for_handoff(v);
             if let Some((ok_ty, err_ty)) = resolved_builtin_result_output_type_args.get(k) {
                 resolved = patch_builtin_result_output_type(resolved, ok_ty, err_ty);
@@ -4193,22 +3952,35 @@ impl Checker {
         } else {
             HashMap::new()
         };
-        let mut resolved_type_defs: HashMap<crate::NominalId, TypeDef> = self
-            .type_defs
-            .iter()
-            .map(|(id, type_def)| (*id, self.resolve_type_def(type_def)))
-            .collect();
-
         let resolved_type_aliases = self.resolved_type_aliases();
         let trait_defaults = self.resolved_trait_defaults();
-
-        let mut resolved_fn_sigs: HashMap<crate::DefId, FnSig> = std::mem::take(&mut self.fn_sigs)
-            .into_iter()
-            .map(|(id, sig)| {
-                let resolved = self.resolve_source_fn_sig(id, &sig);
-                (id, resolved)
-            })
-            .collect();
+        // A module first solved through another import path already owns
+        // its handoff rows. Keep the original projections for body checks.
+        let signatures = std::mem::take(&mut self.fn_sigs);
+        let mut frozen_sigs = library
+            .as_ref()
+            .map(|base| base.signatures.clone())
+            .unwrap_or_default();
+        let mut frozen_defs = library
+            .as_ref()
+            .map(|base| base.definitions.clone())
+            .unwrap_or_default();
+        if let Some(extra) = self.finalization_memo.record() {
+            frozen_sigs.attach_index(&extra.signatures);
+            frozen_defs.attach_index(&extra.definitions);
+        }
+        let additional = self.finalization_memo.additions.take();
+        let mut resolved_type_defs = self.type_defs.map_local(
+            frozen_defs,
+            additional.as_ref().map(|facts| &facts.definitions),
+            |_, def| self.resolve_type_def(def),
+        );
+        let mut resolved_fn_sigs = signatures.map_local(
+            frozen_sigs,
+            additional.as_ref().map(|facts| &facts.signatures),
+            |id, sig| self.resolve_source_fn_sig(*id, sig),
+        );
+        self.finalization_memo.additions = additional;
         self.validate_intrinsic_function_values(&resolved_expr_types);
         self.validate_checker_output_contract(
             &mut resolved_expr_types,
@@ -4220,12 +3992,12 @@ impl Checker {
         let mut dispatch = self.dispatch.clone();
         dispatch.retain_declarations(|declaration| resolved_fn_sigs.contains_key(&declaration));
         if has_type_aliases {
-            for (declaration, sig) in &mut resolved_fn_sigs {
+            for (declaration, sig) in resolved_fn_sigs.local_mut() {
                 if fn_sig_needs_repass(sig) {
                     *sig = self.resolve_source_fn_sig(*declaration, sig);
                 }
             }
-            for type_def in resolved_type_defs.values_mut() {
+            for type_def in resolved_type_defs.local_mut().values_mut() {
                 if type_def_needs_repass(type_def) {
                     *type_def = self.resolve_type_def(type_def);
                 }
@@ -4324,14 +4096,21 @@ impl Checker {
         // failure is legitimate only for a covered generic position that
         // monomorphization resolves later; the `debug_assert!` below catches
         // any other inadmissible type that survived the output contract.
-        let resolved_expr_types_typed: HashMap<SpanKey, ResolvedTy> = {
+        let resolved_expr_types_typed: crate::LayeredMap<SpanKey, ResolvedTy> = {
             // The totality invariant holds for *accepted* programs only: "every
             // accepted expression span has a concrete ResolvedTy, OR the program
             // was rejected." A rejected program hands off no CheckedProgram, so
             // error-recovery placeholders legitimately survive in it.
             let program_accepted = self.errors.is_empty();
-            let mut typed = HashMap::with_capacity(resolved_expr_types.len());
+            let mut typed = library
+                .as_ref()
+                .map_or_else(crate::LayeredMap::default, |facts| {
+                    facts.expressions.clone()
+                });
             for (key, ty) in &resolved_expr_types {
+                if typed.contains_key(key) {
+                    continue;
+                }
                 match ResolvedTy::from_ty(ty) {
                     Ok(resolved) => {
                         typed.insert(key.clone(), resolved);
@@ -4370,7 +4149,10 @@ impl Checker {
         };
         self.check_vector_reads(&resolved_expr_types_typed);
 
-        let mut resolved_annotation_types = HashMap::new();
+        let mut resolved_annotation_types = library
+            .as_ref()
+            .map(|facts| facts.annotations.clone())
+            .unwrap_or_default();
         let saved_module = self.current_module.clone();
         for (site, (ty, module)) in std::mem::take(&mut self.annotation_types) {
             self.current_module = module;
@@ -4382,7 +4164,10 @@ impl Checker {
                 resolved_annotation_types.insert(site, ty);
             }
         }
-        let mut resolved_binding_types = HashMap::new();
+        let mut resolved_binding_types = library
+            .as_ref()
+            .map(|facts| facts.bindings.clone())
+            .unwrap_or_default();
         for (binding, (ty, module)) in std::mem::take(&mut self.binding_types) {
             self.current_module = module;
             let ty = self.finalize_type_for_handoff(&ty);
@@ -4498,18 +4283,23 @@ impl Checker {
             HashMap::new()
         };
         let opaque_resource_candidates = self.derive_opaque_resource_candidate_graph(&self.fn_sigs);
-        let source_function_targets = if program_accepted {
-            self.fn_sigs
-                .keys()
-                .filter(|&&declaration| {
-                    self.defs.kind(declaration) == crate::DeclarationKind::Function
-                        && !self.defs.is_builtin_callable(declaration)
-                })
-                .map(|declaration| (*declaration, self.call_target_for_callable(*declaration)))
-                .collect()
-        } else {
-            HashMap::new()
-        };
+        let mut source_function_targets = crate::LayeredMap::default();
+        if program_accepted {
+            if let Some(base) = &library {
+                source_function_targets = base.targets.clone();
+            }
+            if let Some(extra) = &self.finalization_memo.additions {
+                source_function_targets.attach_index(&extra.targets);
+            }
+            for &declaration in self.fn_sigs.local().keys() {
+                if self.defs.kind(declaration) == crate::DeclarationKind::Function
+                    && !self.defs.is_builtin_callable(declaration)
+                {
+                    source_function_targets
+                        .insert(declaration, self.call_target_for_callable(declaration));
+                }
+            }
+        }
         for (source, span, name) in &self.expansions.used_imports {
             if let Some(module) = self.defs.module_for_source(source) {
                 self.scopes
@@ -4519,6 +4309,7 @@ impl Checker {
         self.scopes.credit_impl_imports(&self.defs);
         self.credit_public_impl_provider_imports();
         let mut output = TypeCheckOutput {
+            library_lowering: std::mem::take(&mut self.library_lowering),
             pointer_width: self.pointer_width,
             file_span_indices: std::sync::Arc::clone(&self.file_span_indices),
             embedded_prelude: self.embedded_prelude.clone(),
@@ -4706,7 +4497,9 @@ impl Checker {
                         pb.ty = self.finalize_type_for_handoff(&pb.ty);
                     }
                     for nested in &mut arm.payload_variant_patterns {
-                        self.finalize_payload_variant_pattern(nested);
+                        Self::resolve_payload_types(nested, &|ty| {
+                            *ty = self.finalize_type_for_handoff(ty);
+                        });
                     }
                     (k, arm)
                 })
@@ -4757,9 +4550,7 @@ impl Checker {
                 .push(TypeError::strong_rc_cycle(span, &cycle.join(" -> ")));
         }
         output.cycle_capable_actors = cycle_capable;
-        // A checkpoint root declares no machine, and its dependencies' machines
-        // were proved pure when the checkpoint was finalized.
-        if output.errors.is_empty() && self.finalization_memo.reuse().is_none() {
+        if output.errors.is_empty() {
             let machine_errors = machine_effects::validate(&output, &output.resource_close);
             output.errors.extend(machine_errors);
         }
@@ -4783,7 +4574,12 @@ impl Checker {
                     diagnostic.fixes.clear();
                 }
             }
-            Self::project_machine_expr_types(normalized, &mut output.expr_types);
+            // Authored spans are an editor projection of the finished program.
+            // Recording them as input would turn them into extra typed rows
+            // when the client finalizes a second time.
+            if !self.finalization_memo.is_recording() {
+                Self::project_machine_expr_types(normalized, &mut output.expr_types);
+            }
         }
 
         if output.errors.is_empty() && !self.repl_fragment {
@@ -6054,7 +5850,7 @@ impl Checker {
 fn publish_authored_payloads(
     authored: &HashMap<Span, Span>,
     resolutions: &mut HashMap<SpanKey, scope::Resolution>,
-    annotations: &mut HashMap<SpanKey, ResolvedTy>,
+    annotations: &mut crate::LayeredMap<SpanKey, ResolvedTy>,
 ) {
     let written = |key: &SpanKey| {
         authored
@@ -6070,5 +5866,5 @@ fn publish_authored_payloads(
         .iter()
         .filter_map(|(key, ty)| Some((written(key)?, ty.clone())))
         .collect();
-    annotations.extend(copied);
+    annotations.local_mut().extend(copied);
 }

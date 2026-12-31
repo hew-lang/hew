@@ -72,7 +72,11 @@ fn invalid_bodies(source: &str, names: &[&str]) -> (HirModule, hew_types::TypeCh
             continue;
         };
         if names.contains(&function.name.as_str()) {
-            let tail = function.body.tail.as_mut().expect("fixture tail");
+            let tail = std::sync::Arc::make_mut(function)
+                .body
+                .tail
+                .as_mut()
+                .expect("fixture tail");
             tail.kind = hew_hir::HirExprKind::BindingRef {
                 name: "missing".into(),
                 resolved: hew_hir::ResolvedRef::Binding(hew_hir::BindingId(u32::MAX)),
@@ -88,7 +92,9 @@ fn invalidate_header(hir: &mut HirModule, name: &str) {
         .items
         .iter_mut()
         .find_map(|item| match item {
-            HirItem::Function(function) if function.name == name => Some(function),
+            HirItem::Function(function) if function.name == name => {
+                Some(std::sync::Arc::make_mut(function))
+            }
             _ => None,
         })
         .expect("fixture declares the requested header");

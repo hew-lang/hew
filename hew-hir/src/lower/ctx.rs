@@ -30,13 +30,26 @@ impl<'checked> LowerCtx<'checked> {
         let mut type_classes = crate::value_class::TypeClassTable::default();
         // Compiler-known types (`Sink`, `Stream`, …) have no `TypeDecl`.
         seed_builtin_type_classes(&mut type_classes);
-        let mut ids = IdGen::default();
+        let mut ids = IdGen::program(!tc_output.library_lowering.is_empty());
         let extern_method_signatures = tc_output
             .extern_method_signatures
             .iter()
-            .map(|(key, signature)| (key.clone(), (ids.item(), signature.clone())))
+            .map(|(key, signature)| {
+                let stable = key
+                    .0
+                    .library_row()
+                    .and_then(|(owner, _)| tc_output.library_lowering.get(&owner))
+                    .and_then(|_| tc_output.defs.library_body_range(key.0))
+                    .map(|range| ItemId(range.start));
+                (
+                    key.clone(),
+                    (stable.unwrap_or_else(|| ids.item()), signature.clone()),
+                )
+            })
             .collect();
         let mut context = Self {
+            library: &tc_output.library_lowering,
+            function_proofs: crate::verify::FunctionProofs::default(),
             source_origins: tc_output
                 .normalized_program
                 .as_ref()

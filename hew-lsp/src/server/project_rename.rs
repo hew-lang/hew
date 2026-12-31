@@ -1633,7 +1633,6 @@ mod tests {
         let mut proof = reused.checkpoint.unwrap().for_edits(overlay);
         let result = proof.run_source_frontend(&edited, &label);
         assert!(result.stopped.is_none(), "{:?}", result.diagnostics);
-        assert_eq!(proof.dependency_cache_hits(), 1);
 
         std::fs::write(
             project.0.join("freight_units.hew"),

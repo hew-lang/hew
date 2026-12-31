@@ -604,7 +604,9 @@ impl Builder<'_, '_> {
             // `re"..."` in value position. Native module initialization owns
             // the checked literal; this call clones its handle into a value
             // whose ordinary lifetime ends independently of the module.
-            HirExprKind::RegexLiteralRef { literal_id, .. } => {
+            HirExprKind::RegexLiteralRef { literal_id, pattern, .. } => {
+                let slot_id = self.service.module.regex_slot(*literal_id,pattern)
+                    .ok_or_else(|| SirLoweringError::from("missing regex literal slot".to_owned()))?;
                 let pattern_ty = self.ty(&expr.ty);
                 let shape = self.service.require_aggregate_shape(&pattern_ty)?;
                 let AggregateShapeRef::Record(id) = shape else {
@@ -623,7 +625,7 @@ impl Builder<'_, '_> {
                 let handle_ty = field.ty.clone();
                 let mut slot = expr.clone();
                 slot.ty = ResolvedTy::I64;
-                slot.kind = HirExprKind::Literal(HirLiteral::Integer(i128::from(*literal_id)));
+                slot.kind = HirExprKind::Literal(HirLiteral::Integer(i128::from(slot_id)));
                 let mut handle = expr.clone();
                 handle.ty = handle_ty;
                 let handle = self

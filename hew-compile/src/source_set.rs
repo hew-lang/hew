@@ -20,6 +20,7 @@ pub struct SourceSet {
     // the matching library after applying the root document override.
     pub(crate) embedded: Option<Arc<crate::checked_std::Embedded>>,
     pub(crate) retained_std: Option<Arc<crate::CheckedStd>>,
+    pub(crate) std_reads: Arc<[std::sync::OnceLock<Option<Arc<crate::checked_std::StdFile>>>]>,
     pub(crate) standard: Option<Arc<crate::CheckedStd>>,
     /// One context world for compiler-prepared syntax retained across live inputs.
     pub(crate) prepared_expansions: Arc<hew_parser::macro_syntax::ExpansionMap>,
@@ -37,6 +38,7 @@ impl Default for SourceSet {
             embedded: None,
             retained_std: None,
             standard: None,
+            std_reads: Arc::default(),
             prepared_expansions: Arc::default(),
             filesystem: true,
             reads: Arc::default(),
@@ -102,6 +104,7 @@ impl SourceSet {
             embedded: self.embedded.clone(),
             retained_std: None,
             standard: None,
+            std_reads: Arc::default(),
             prepared_expansions: Arc::clone(&self.prepared_expansions),
             filesystem: self.filesystem,
             reads: Arc::default(),
@@ -119,15 +122,17 @@ impl SourceSet {
     }
 
     fn read_content(&self, path: &Path, text: bool) -> std::io::Result<SourceContent> {
-        let identity = self.input_identity(path);
         let mut admitted = self
             .admitted
             .as_ref()
             .map(|table| table.lock().expect("source admission table poisoned"));
-        if let Some(content) = admitted
-            .as_ref()
-            .and_then(|table| table.get(path).or_else(|| table.get(&identity)))
-        {
+        // The spelling and canonical identity are both pinned on the
+        // first read. Reopening a module for its externs needs no stat.
+        if let Some(content) = admitted.as_ref().and_then(|table| table.get(path)) {
+            return Ok(content.clone());
+        }
+        let identity = self.input_identity(path);
+        if let Some(content) = admitted.as_ref().and_then(|table| table.get(&identity)) {
             return Ok(content.clone());
         }
         self.reads

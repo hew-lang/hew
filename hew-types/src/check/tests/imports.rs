@@ -502,7 +502,7 @@ pub fn score() -> i64 {
             .sigs()
             .test_entry("hew.deepalias.make")
             .map(|sig| &sig.return_type),
-        Some(&Ty::named_for_test("hew.aliassrc.Color", vec![]))
+        Some(&Ty::named_in(&output.defs, "hew.aliassrc.Color", vec![]))
     );
 }
 
@@ -674,7 +674,7 @@ fn qualified_nested_trait_signature_uses_source_owner_and_credits_module_binding
             .map(|sig| &sig.return_type),
         Some(&Ty::result(
             Ty::Unit,
-            Ty::named_for_test("hew.closableerr.CloseError", vec![]),
+            Ty::named_in(&output.defs, "hew.closableerr.CloseError", vec![]),
         )),
         "the nested impl return must retain the exact source owner"
     );
@@ -712,7 +712,7 @@ fn selective_trait_import_keeps_module_qualifier_for_exact_sibling_identity() {
             .map(|sig| &sig.return_type),
         Some(&Ty::result(
             Ty::Unit,
-            Ty::named_for_test("hew.closableerr.CloseError", vec![]),
+            Ty::named_in(&output.defs, "hew.closableerr.CloseError", vec![]),
         )),
         "the qualified sibling must resolve through its source owner"
     );

@@ -14,7 +14,8 @@ static KEPT_STD: Mutex<Vec<Arc<CheckedStd>>> = Mutex::new(Vec::new());
 impl FrontendOptions {
     /// Compile with the standard library that an earlier compile in this
     /// process with the same sources and target left, or leave this one's for
-    /// the next. It reads the library's files, so call it once for each program.
+    /// the next. Each request reads the files it reaches, even when the
+    /// inventory is unchanged.
     pub fn share_std(&mut self) {
         self.use_std(|key| take(&KEPT_STD, key));
     }
@@ -44,8 +45,12 @@ mod tests {
     fn a_library_is_shared_by_key_and_the_oldest_goes_first() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("std")).unwrap();
-        let key = |text: &str| {
-            std::fs::write(dir.path().join("std/probe.hew"), text).unwrap();
+        let key = |index: usize| {
+            std::fs::write(
+                dir.path().join(format!("std/probe{index}.hew")),
+                "pub fn value() -> i64 { 1 }",
+            )
+            .unwrap();
             FrontendOptions {
                 module_search_paths: Some(vec![dir.path().to_owned()]),
                 ..FrontendOptions::default()
@@ -53,9 +58,7 @@ mod tests {
             .std_key()
         };
         let kept = Mutex::default();
-        let keys: Vec<_> = (0..=KEPT)
-            .map(|value| key(&format!("pub fn value() -> i64 {{ {value} }}")))
-            .collect();
+        let keys: Vec<_> = (0..=KEPT).map(key).collect();
         let first = take(&kept, &keys[0]);
         assert!(Arc::ptr_eq(&first, &take(&kept, &keys[0])));
         for key in &keys[1..] {

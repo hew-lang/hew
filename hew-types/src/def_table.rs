@@ -12,7 +12,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crate::layered::{LayeredMap, Rows};
 use crate::ReceiverInstance;
 use hew_parser::ast::{Ident, Symbol, SyntaxContext};
 
@@ -232,7 +234,7 @@ pub fn lambda_actor_handler_path(actor_path: &str) -> String {
     format!("{actor_path}::call")
 }
 
-/// Identity of one declared definition: a row index into the compilation's
+/// Identity of one declared definition in the compilation's
 /// [`DefTable`].
 ///
 /// A `DefId` is meaningful only against the table that minted it. It carries
@@ -268,6 +270,21 @@ pub fn lambda_actor_handler_path(actor_path: &str) -> String {
 pub struct DefId(u32);
 
 impl DefId {
+    /// Library file and row within it. The compiler catalogue and
+    /// program declarations have no library allocation.
+    #[must_use]
+    pub fn library_row(self) -> Option<(ModuleId, u32)> {
+        let owner = self.library_owner()?;
+        let offset = self.0 % SLOT_SIZE;
+        (offset < MIRROR_START).then_some((owner, offset))
+    }
+
+    pub(crate) fn library_owner(self) -> Option<ModuleId> {
+        (SLOT_SIZE..PROGRAM_START)
+            .contains(&self.0)
+            .then(|| ModuleId(self.0 / SLOT_SIZE - 1))
+    }
+
     fn index(self) -> usize {
         self.0 as usize
     }
@@ -708,6 +725,12 @@ impl KnownDecl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModuleId(u32);
 
+impl ModuleId {
+    pub(crate) fn library_slot(slot: usize) -> Self {
+        Self(u32::try_from(slot).expect("library module slot fits u32"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PackageOrigin {
     Compilation,
@@ -753,6 +776,133 @@ struct DefRow {
     path: String,
 }
 
+/// Keep the four-byte identity used throughout the compiler. The low half
+/// of the address space holds the compiler catalogue (slot zero) followed
+/// by one slot per library file. The upper half belongs to the program.
+/// Only rows actually minted occupy storage.
+const PROGRAM_START: u32 = 1 << 31;
+const SLOT_SIZE: u32 = 1 << 16;
+// Imports may need extra names for foreign symbols. They must not shift
+// the file's own later declarations, including generated Display methods.
+const MIRROR_START: u32 = SLOT_SIZE / 2;
+
+#[derive(Clone, PartialEq, Eq, Default)]
+struct Definitions {
+    catalogue: Rows<DefRow>,
+    library: Vec<Rows<DefRow>>,
+    mirrors: std::collections::HashMap<u32, Rows<DefRow>>,
+    program: Rows<DefRow>,
+    order: Rows<DefId>,
+}
+
+impl Definitions {
+    fn reserve(&mut self, files: usize) {
+        assert!(
+            files < (PROGRAM_START / SLOT_SIZE) as usize,
+            "standard library exceeds the limit of 32,767 source files"
+        );
+        self.library.resize_with(files, Rows::default);
+    }
+
+    fn freeze(&mut self) {
+        self.catalogue.freeze();
+        for rows in self.library.iter_mut().chain(self.mirrors.values_mut()) {
+            if rows.len() != 0 {
+                rows.freeze();
+            }
+        }
+        self.order.freeze();
+    }
+
+    fn push(&mut self, module: Option<ModuleId>, row: DefRow) -> DefId {
+        let (base, rows, capacity) = match module {
+            None => (0, &mut self.catalogue, SLOT_SIZE),
+            Some(ModuleId(slot)) if (slot as usize) < self.library.len() => {
+                let base = (slot + 1) * SLOT_SIZE;
+                if row.kind == DeclarationKind::ExternFunction
+                    && row.site.is_some_and(|site| site.span().is_empty())
+                {
+                    (
+                        base + MIRROR_START,
+                        self.mirrors.entry(slot).or_default(),
+                        SLOT_SIZE - MIRROR_START,
+                    )
+                } else {
+                    (base, &mut self.library[slot as usize], MIRROR_START)
+                }
+            }
+            Some(_) => (PROGRAM_START, &mut self.program, PROGRAM_START),
+        };
+        let offset = u32::try_from(rows.len()).expect("declaration count exceeds u32");
+        assert!(
+            offset < capacity,
+            "declaration limit of {capacity} exceeded in {module:?} at {}",
+            row.path
+        );
+        let id = DefId(base + offset);
+        rows.push(row);
+        self.order.push(id);
+        id
+    }
+
+    fn locate(&self, id: DefId) -> Option<(&Rows<DefRow>, usize)> {
+        if id.0 >= PROGRAM_START {
+            return Some((&self.program, (id.0 - PROGRAM_START) as usize));
+        }
+        let slot = id.0 / SLOT_SIZE;
+        let offset = id.0 % SLOT_SIZE;
+        if slot != 0 && offset >= MIRROR_START {
+            return Some((
+                self.mirrors.get(&(slot - 1))?,
+                (offset - MIRROR_START) as usize,
+            ));
+        }
+        let rows = if slot == 0 {
+            &self.catalogue
+        } else {
+            self.library.get((slot - 1) as usize)?
+        };
+        Some((rows, (id.0 % SLOT_SIZE) as usize))
+    }
+
+    fn row(&self, id: DefId) -> &DefRow {
+        let (rows, index) = self
+            .locate(id)
+            .expect("declaration outside the library inventory");
+        &rows[index]
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &DefRow> {
+        self.order.iter().map(|&id| self.row(id))
+    }
+}
+
+impl std::fmt::Debug for Definitions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+/// A source file contributes a contiguous group of authored rows and the
+/// indexes used to find them. Generated declarations follow in the same slot.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct SourceRows {
+    rows: Rows<DefRow>,
+    known: Vec<(DefId, Arc<DefRow>)>,
+    by_occurrence: LayeredMap<DeclarationOccurrence, DefId>,
+    by_path: LayeredMap<String, DefId>,
+    members: LayeredMap<(DefId, Symbol), Vec<DefId>>,
+    restricted: LayeredMap<DefId, hew_parser::ast::Visibility>,
+    private_record_fields: LayeredMap<NominalId, PrivateRecordFields>,
+    builtins: LayeredMap<crate::BuiltinType, DefId>,
+}
+
+impl SourceRows {
+    pub(crate) fn known_ids(&self) -> impl Iterator<Item = DefId> + '_ {
+        self.known.iter().map(|(id, _)| *id)
+    }
+}
+
 /// Source impl block and trait method slot of a materialized default.
 type DefaultBodyKey = (DefId, DefId);
 
@@ -773,17 +923,19 @@ pub enum StdBody {
 #[derive(Clone, PartialEq, Eq)]
 pub struct DefTable {
     pub(crate) std_bodies: HashMap<DefId, StdBody>,
-    modules: Vec<ModuleEntry>,
+    pub(crate) library_files: hew_parser::module::LibraryFiles,
+    modules: Rows<Option<ModuleEntry>>,
     pub(crate) source_namespace: crate::module_registry::SourceNamespace,
-    module_by_source: HashMap<PathBuf, ModuleId>,
-    module_by_path: HashMap<String, ModuleId>,
+    module_by_source: LayeredMap<PathBuf, ModuleId>,
+    module_by_path: LayeredMap<String, ModuleId>,
     root: Option<ModuleId>,
-    defs: Vec<DefRow>,
-    by_occurrence: HashMap<DeclarationOccurrence, DefId>,
+    defs: Definitions,
+    sources: HashMap<ModuleId, Arc<SourceRows>>,
+    by_occurrence: LayeredMap<DeclarationOccurrence, DefId>,
     /// TRANSITION: WHY string-keyed lookups still query by rendered path.
     /// WHEN every consumer resolves through `Scope::resolve` IDs. WHAT delete
     /// `by_path` and key every consumer by `DefId`.
-    by_path: HashMap<String, DefId>,
+    by_path: LayeredMap<String, DefId>,
     builtin_callables: HashMap<Symbol, DefId>,
     /// The compiler callable each `std.builtins` declaration documents.
     documented_callables: HashMap<DefId, DefId>,
@@ -793,14 +945,14 @@ pub struct DefTable {
     /// The std declaration each compiler builtin with a source declaration
     /// is (`CrashInfo` is `std.failure.CrashInfo`), bound when that
     /// declaration is established.
-    builtin_declarations: HashMap<crate::BuiltinType, DefId>,
+    builtin_declarations: LayeredMap<crate::BuiltinType, DefId>,
     /// Each owner's members by declared name; the first declaration of a
     /// name wins, and a duplicate is reported by the checker.
-    members: HashMap<(DefId, Symbol), Vec<DefId>>,
+    members: LayeredMap<(DefId, Symbol), Vec<DefId>>,
     /// The declared visibility of source items that are not `pub`.
-    restricted: HashMap<DefId, hew_parser::ast::Visibility>,
+    restricted: LayeredMap<DefId, hew_parser::ast::Visibility>,
     /// Module namespace and declaration spans for explicitly private record fields.
-    private_record_fields: HashMap<NominalId, PrivateRecordFields>,
+    private_record_fields: LayeredMap<NominalId, PrivateRecordFields>,
 }
 
 impl std::fmt::Debug for DefTable {
@@ -841,6 +993,151 @@ const _: () = {
 };
 
 impl DefTable {
+    /// Checked range for the local IDs of a library body. The upper
+    /// half of the address space belongs to program and synthetic items.
+    ///
+    /// # Panics
+    /// Panics when a file exceeds the number of supported HIR body slots.
+    #[must_use]
+    pub fn library_body_range(&self, id: DefId) -> Option<std::ops::Range<u32>> {
+        const ROWS: u32 = 4096;
+        let (file, row) = id.library_row()?;
+        assert!(
+            row < ROWS,
+            "library file exceeds {ROWS} HIR body slots at {}",
+            self.path(id)
+        );
+        let files =
+            u32::try_from(self.library_files.reserved()).expect("reserved library count fits u32");
+        let width = PROGRAM_START / files.next_power_of_two() / ROWS;
+        let start = (file.0 * ROWS + row) * width;
+        Some(start..start + width)
+    }
+
+    pub(crate) fn reserve_library(&mut self, files: hew_parser::module::LibraryFiles) {
+        self.defs.reserve(files.reserved());
+        for _ in 0..files.reserved() {
+            self.modules.push(None);
+        }
+        self.library_files = files;
+    }
+
+    pub(crate) fn into_source_rows(mut self, module: ModuleId) -> SourceRows {
+        let mut rows = std::mem::take(&mut self.defs.library[module.0 as usize]);
+        rows.freeze();
+        let known = self
+            .defs
+            .catalogue
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.module == Some(module))
+            .map(|(index, row)| {
+                (
+                    DefId(u32::try_from(index).expect("catalogue slot")),
+                    Arc::new(row.clone()),
+                )
+            })
+            .collect();
+        SourceRows {
+            rows,
+            known,
+            by_occurrence: self.by_occurrence,
+            by_path: self.by_path,
+            members: self.members,
+            restricted: self.restricted,
+            private_record_fields: self.private_record_fields,
+            builtins: self.builtin_declarations,
+        }
+    }
+
+    pub(crate) fn has_embedded_rows(&self, file: ModuleId) -> bool {
+        self.defs
+            .library
+            .get(file.0 as usize)
+            .is_some_and(|rows| rows.len() != 0)
+            && !self.has_source_rows(file)
+    }
+
+    pub(crate) fn has_source_rows(&self, module: ModuleId) -> bool {
+        self.sources.contains_key(&module)
+    }
+
+    pub(crate) fn attach_source(&mut self, module: ModuleId, source: &Arc<SourceRows>) {
+        let rows = &mut self.defs.library[module.0 as usize];
+        assert_eq!(
+            rows.len(),
+            0,
+            "source inventory precedes generated declarations"
+        );
+        *rows = source.rows.clone();
+        let base = (module.0 + 1) * SLOT_SIZE;
+        for index in 0..u32::try_from(rows.len()).expect("module slot") {
+            self.defs.order.push(DefId(base + index));
+        }
+        for (id, row) in &source.known {
+            self.defs.catalogue.adopt_shared(id.index(), row);
+        }
+        for (&builtin, &id) in source.builtins.iter() {
+            self.bind_builtin_declaration(builtin, id);
+        }
+        self.sources.insert(module, Arc::clone(source));
+    }
+
+    fn source_rows(&self, id: DefId) -> Option<&SourceRows> {
+        let module = id
+            .library_owner()
+            .or_else(|| (id.0 < SLOT_SIZE).then(|| self.module(id)).flatten())?;
+        self.sources.get(&module).map(AsRef::as_ref)
+    }
+
+    fn module_entry(&self, id: ModuleId) -> &ModuleEntry {
+        self.modules[id.0 as usize]
+            .as_ref()
+            .expect("a minted module has a source slot")
+    }
+
+    fn module_entry_mut(&mut self, id: ModuleId) -> &mut ModuleEntry {
+        self.modules
+            .adopt(id.0 as usize)
+            .as_mut()
+            .expect("a minted module has a source slot")
+    }
+
+    /// Span files start at one and library slots at zero. Generated items
+    /// and directory peers can have a different lexical owner, so only use
+    /// the shortcut when the exact canonical source matches the active file.
+    pub(crate) fn module_at_source(&self, index: u32, path: &Path) -> Option<ModuleId> {
+        if let Some(slot) = index
+            .checked_sub(1)
+            .filter(|&i| (i as usize) < self.defs.library.len())
+        {
+            if let Some(entry) = &self.modules[slot as usize] {
+                if entry
+                    .canonical_source
+                    .as_ref()
+                    .is_some_and(|p| p.as_os_str() == path.as_os_str())
+                {
+                    return Some(ModuleId(slot));
+                }
+            }
+        }
+        self.module_for_source(path)
+    }
+
+    /// Seal the source inventory before any request owns a root or body.
+    pub(crate) fn freeze(&mut self) {
+        self.modules.freeze();
+        self.defs.freeze();
+        self.module_by_source.freeze();
+        self.module_by_path.freeze();
+        self.by_occurrence.freeze();
+        self.by_path.freeze();
+        self.members.freeze();
+        self.restricted.freeze();
+        self.private_record_fields.freeze();
+        self.builtin_declarations.freeze();
+    }
+
     /// A body-dependent query on a declaration outside the checked graph
     /// means its consumer failed to record a demand.
     ///
@@ -865,22 +1162,24 @@ impl DefTable {
     pub fn new() -> Self {
         let mut table = Self {
             std_bodies: HashMap::new(),
-            modules: Vec::new(),
+            library_files: hew_parser::module::LibraryFiles::default(),
+            modules: Rows::default(),
             source_namespace: crate::module_registry::SourceNamespace::Filesystem,
-            module_by_source: HashMap::new(),
-            module_by_path: HashMap::new(),
+            module_by_source: LayeredMap::default(),
+            module_by_path: LayeredMap::default(),
             root: None,
-            defs: Vec::new(),
-            by_occurrence: HashMap::new(),
-            restricted: HashMap::new(),
-            private_record_fields: HashMap::new(),
-            by_path: HashMap::new(),
+            defs: Definitions::default(),
+            sources: HashMap::new(),
+            by_occurrence: LayeredMap::default(),
+            restricted: LayeredMap::default(),
+            private_record_fields: LayeredMap::default(),
+            by_path: LayeredMap::default(),
             builtin_callables: HashMap::new(),
             documented_callables: HashMap::new(),
             default_bodies: HashMap::new(),
             lambda_actor_protocol: None,
-            builtin_declarations: HashMap::new(),
-            members: HashMap::new(),
+            builtin_declarations: LayeredMap::default(),
+            members: LayeredMap::default(),
         };
         for predicate in Predicate::ALL {
             table.push_row(DefRow {
@@ -988,9 +1287,9 @@ impl DefTable {
     }
 
     pub(crate) fn is_builtin_callable(&self, id: DefId) -> bool {
-        self.defs.get(id.0 as usize).is_some_and(|row| {
-            row.module.is_none() && self.lookup_builtin_callable(row.name.name) == Some(id)
-        })
+        self.contains(id)
+            && self.module(id).is_none()
+            && self.lookup_builtin_callable(self.name(id)) == Some(id)
     }
 
     /// The row of a known `std.builtins` declaration: known rows follow the
@@ -1022,16 +1321,15 @@ impl DefTable {
     }
 
     fn push_row(&mut self, row: DefRow) -> DefId {
-        let id = DefId(
-            u32::try_from(self.defs.len()).expect("more than u32::MAX declarations in one compile"),
-        );
-        if let Some(owner) = row.owner {
-            self.members
-                .entry((owner, row.name.name))
-                .or_default()
-                .push(id);
+        self.push_in(row.module, row)
+    }
+
+    fn push_in(&mut self, module: Option<ModuleId>, row: DefRow) -> DefId {
+        let member = row.owner.map(|owner| (owner, row.name.name));
+        let id = self.defs.push(module, row);
+        if let Some(key) = member {
+            self.members.extend_value(key).push(id);
         }
-        self.defs.push(row);
         id
     }
 
@@ -1039,7 +1337,7 @@ impl DefTable {
     /// handler, a machine state.
     #[must_use]
     pub fn member(&self, owner: DefId, name: Symbol) -> Option<DefId> {
-        self.members.get(&(owner, name))?.first().copied()
+        self.named_members(owner, name).next()
     }
 
     /// The member of `owner` declared as `name` with `kind`.
@@ -1050,11 +1348,18 @@ impl DefTable {
         name: Symbol,
         kind: DeclarationKind,
     ) -> Option<DefId> {
-        self.members
-            .get(&(owner, name))?
-            .iter()
-            .copied()
+        self.named_members(owner, name)
             .find(|member| self.kind(*member) == kind)
+    }
+
+    fn named_members(&self, owner: DefId, name: Symbol) -> impl Iterator<Item = DefId> + '_ {
+        let key = (owner, name);
+        self.source_rows(owner)
+            .and_then(|unit| unit.members.get(&key))
+            .into_iter()
+            .chain(self.members.get(&key))
+            .flatten()
+            .copied()
     }
 
     /// Every member of `owner` declared with `kind`, in no fixed order.
@@ -1063,22 +1368,22 @@ impl DefTable {
         owner: DefId,
         kind: DeclarationKind,
     ) -> impl Iterator<Item = DefId> + '_ {
-        self.members
-            .iter()
+        self.source_rows(owner)
+            .into_iter()
+            .flat_map(|unit| unit.members.iter())
+            .chain(self.members.iter())
             .filter(move |((member_owner, _), _)| *member_owner == owner)
             .flat_map(|(_, members)| members.iter().copied())
             .filter(move |member| self.kind(*member) == kind)
     }
 
     fn row(&self, id: DefId) -> &DefRow {
-        &self.defs[id.index()]
+        self.defs.row(id)
     }
 
     /// Record a source item's declared visibility.
     pub(crate) fn set_visibility(&mut self, id: DefId, visibility: hew_parser::ast::Visibility) {
-        if visibility == hew_parser::ast::Visibility::Pub {
-            self.restricted.remove(&id);
-        } else {
+        if self.visibility(id) != visibility {
             self.restricted.insert(id, visibility);
         }
     }
@@ -1088,6 +1393,7 @@ impl DefTable {
     pub fn visibility(&self, id: DefId) -> hew_parser::ast::Visibility {
         self.restricted
             .get(&id)
+            .or_else(|| self.source_rows(id)?.restricted.get(&id))
             .copied()
             .unwrap_or(hew_parser::ast::Visibility::Pub)
     }
@@ -1126,7 +1432,11 @@ impl DefTable {
         name: &str,
         accessor: Option<ModuleId>,
     ) -> Option<&hew_parser::ast::Span> {
-        let private = self.private_record_fields.get(&nominal)?;
+        let private = self.private_record_fields.get(&nominal).or_else(|| {
+            self.source_rows(nominal.declaration())?
+                .private_record_fields
+                .get(&nominal)
+        })?;
         if self.visibility_access_allowed(
             private.namespace,
             accessor,
@@ -1171,11 +1481,13 @@ impl DefTable {
     }
 
     pub(crate) fn module_package(&self, module: ModuleId) -> &PackageOrigin {
-        &self.modules[module.0 as usize].package
+        &self.module_entry(module).package
     }
 
     pub(crate) fn set_module_package(&mut self, module: ModuleId, package: PackageOrigin) {
-        self.modules[module.0 as usize].package = package;
+        if self.module_package(module) != &package {
+            self.module_entry_mut(module).package = package;
+        }
     }
 
     /// The declared spelling of a definition, for display.
@@ -1221,7 +1533,7 @@ impl DefTable {
             return format!("{}.{}", self.dotted_declaration_path(owner), self.name(id));
         }
         match self.module(id) {
-            Some(module) if self.modules[module.0 as usize].portable => {
+            Some(module) if self.module_entry(module).portable => {
                 format!("{}.{}", self.module_path(module), self.name(id))
             }
             _ => self.name(id).to_string(),
@@ -1278,13 +1590,13 @@ impl DefTable {
     /// The number of rows.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.defs.len()
+        self.defs.order.len()
     }
 
     /// Whether the table holds only the fixed predicate and known rows.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.defs.len() == Predicate::ALL.len() + KnownDecl::ALL.len()
+        self.defs.order.len() == Predicate::ALL.len() + KnownDecl::ALL.len()
     }
 
     /// Whether `self` holds every row of `base` and only appended rows. A
@@ -1292,26 +1604,36 @@ impl DefTable {
     /// by its source; it keeps its identity and path.
     #[must_use]
     pub fn extends(&self, base: &DefTable) -> bool {
-        self.defs.get(..base.defs.len()).is_some_and(|prefix| {
-            prefix.iter().zip(&base.defs).all(|(row, base_row)| {
-                row == base_row
-                    || (base_row.site.is_none()
-                        && row.name == base_row.name
-                        && row.kind == base_row.kind
-                        && row.owner == base_row.owner
-                        && row.path == base_row.path)
-            })
-        })
+        self.len() >= base.len()
+            && self
+                .ids()
+                .zip(base.ids())
+                .all(|(id, original)| id == original)
+            && self
+                .defs
+                .iter()
+                .zip(base.defs.iter())
+                .all(|(row, base_row)| {
+                    row == base_row
+                        || (base_row.site.is_none()
+                            && row.name == base_row.name
+                            && row.kind == base_row.kind
+                            && row.owner == base_row.owner
+                            && row.path == base_row.path)
+                })
     }
 
-    /// Every definition in mint order.
-    ///
-    /// # Panics
-    ///
-    /// Never: `push_row` refuses a table past `u32::MAX` rows.
+    /// Every definition in mint order, skipping unimported library ranges.
     pub fn ids(&self) -> impl Iterator<Item = DefId> + '_ {
-        (0..self.defs.len())
-            .map(|index| DefId(u32::try_from(index).expect("row count fits the minted id range")))
+        self.defs.order.iter().copied()
+    }
+
+    /// Whether this table has a row at this identity.
+    #[must_use]
+    pub fn contains(&self, id: DefId) -> bool {
+        self.defs
+            .locate(id)
+            .is_some_and(|(rows, index)| index < rows.len())
     }
 
     /// Mint (or resolve) the identity of a graph module with canonical dotted
@@ -1326,6 +1648,14 @@ impl DefTable {
     /// mints (compiler-owned surfaces such as `std.builtins`) keep the path as
     /// their only dedupe axis.
     pub(crate) fn mint_module(&mut self, canonical_path: &str, sources: &[PathBuf]) -> ModuleId {
+        // Resolved imports revisit the same graph path on every edge.
+        // Only a new spelling needs filesystem canonicalization.
+        if let Some(id) = sources
+            .first()
+            .and_then(|path| self.module_by_source.get(path))
+        {
+            return *id;
+        }
         let source_key = sources.first().map(|s| self.source_namespace.key(s));
         let Some(key) = source_key else {
             if let Some(existing) = self.module_by_path.get(canonical_path) {
@@ -1340,12 +1670,9 @@ impl DefTable {
         while let Some(established) = self.module_by_path.get(&render) {
             // A path minted without a source is a placeholder for this very
             // module; adopt it rather than splitting the render.
-            if self.modules[established.0 as usize]
-                .canonical_source
-                .is_none()
-            {
+            if self.module_entry(*established).canonical_source.is_none() {
                 let id = *established;
-                self.modules[id.0 as usize].canonical_source = Some(key.clone());
+                self.module_entry_mut(id).canonical_source = Some(key.clone());
                 self.module_by_source.insert(key, id);
                 return id;
             }
@@ -1393,7 +1720,7 @@ impl DefTable {
                 }
             })
             .collect();
-        let render = if self.module_by_path.contains_key(&render) {
+        let render = if self.module_by_path.get(&render).is_some() {
             format!("{render}#root")
         } else {
             render
@@ -1421,19 +1748,62 @@ impl DefTable {
         canonical_source: Option<PathBuf>,
         portable: bool,
     ) -> ModuleId {
-        let id = ModuleId(
-            u32::try_from(self.modules.len()).expect("more than u32::MAX modules in one compile"),
-        );
+        let slot = canonical_source
+            .as_deref()
+            .and_then(|path| self.library_files.slot(path))
+            .unwrap_or(self.modules.len());
+        self.insert_module_at(canonical_path, canonical_source, portable, slot)
+    }
+
+    /// The compiler can supply methods before an import supplies the rest of
+    /// their file. The placeholder must already have the file's reserved ID.
+    pub(crate) fn embedded_slot(&self, name: &str) -> Option<usize> {
+        let id = self.module_for_path(name)?;
+        let slot = id.0 as usize;
+        (slot < self.library_files.reserved() && self.module_source(id).is_none()).then_some(slot)
+    }
+
+    pub(crate) fn mint_embedded_module(
+        &mut self,
+        path: &str,
+        roots: &[PathBuf],
+        relative: &Path,
+    ) -> ModuleId {
+        if let Some(existing) = self.module_for_path(path) {
+            return existing;
+        }
+        let slot = roots
+            .iter()
+            .find_map(|root| self.library_files.slot(&root.join(relative)))
+            .or_else(|| self.library_files.slot(relative))
+            .unwrap_or(self.modules.len());
+        self.insert_module_at(path.to_owned(), None, true, slot)
+    }
+
+    fn insert_module_at(
+        &mut self,
+        canonical_path: String,
+        canonical_source: Option<PathBuf>,
+        portable: bool,
+        slot: usize,
+    ) -> ModuleId {
+        let id = ModuleId(u32::try_from(slot).expect("more than u32::MAX modules in one compile"));
         if let Some(key) = canonical_source.clone() {
             self.module_by_source.insert(key, id);
         }
         self.module_by_path.insert(canonical_path.clone(), id);
-        self.modules.push(ModuleEntry {
+        let entry = Some(ModuleEntry {
             portable,
             canonical_path,
             canonical_source,
             package: PackageOrigin::Compilation,
         });
+        if slot == self.modules.len() {
+            self.modules.push(entry);
+        } else {
+            debug_assert!(self.modules[slot].is_none());
+            *self.modules.adopt(slot) = entry;
+        }
         id
     }
 
@@ -1469,7 +1839,7 @@ impl DefTable {
             })
             .collect();
         let mut render = format!("{assembler}.{stem}");
-        while self.module_by_path.contains_key(&render) {
+        while self.module_by_path.get(&render).is_some() {
             render.push_str("#file");
         }
         self.insert_module(render, Some(source_key), true)
@@ -1511,24 +1881,27 @@ impl DefTable {
             .map(|id| self.module_path(id))
     }
 
-    /// Every module with its canonical render, in mint order.
+    /// Every admitted module with its canonical render, in identity order.
     ///
     /// # Panics
     ///
     /// Never: `insert_module` refuses a table past `u32::MAX` modules.
     pub fn modules(&self) -> impl Iterator<Item = (ModuleId, &str)> + '_ {
-        self.modules.iter().enumerate().map(|(index, entry)| {
-            (
-                ModuleId(u32::try_from(index).expect("module count fits the minted id range")),
-                entry.canonical_path.as_str(),
-            )
-        })
+        self.modules
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                Some((
+                    ModuleId(u32::try_from(index).expect("module count fits the minted id range")),
+                    entry.as_ref()?.canonical_path.as_str(),
+                ))
+            })
     }
 
     /// Canonical dotted render of a minted module.
     #[must_use]
     pub fn module_path(&self, id: ModuleId) -> &str {
-        &self.modules[id.0 as usize].canonical_path
+        &self.module_entry(id).canonical_path
     }
 
     /// The root compilation unit's identity, when one was minted.
@@ -1548,7 +1921,7 @@ impl DefTable {
     /// The source file a minted module identity was established from.
     #[must_use]
     pub fn module_source(&self, id: ModuleId) -> Option<&Path> {
-        self.modules[id.0 as usize].canonical_source.as_deref()
+        self.module_entry(id).canonical_source.as_deref()
     }
 
     /// The canonical render of a declaration in a syntax context.
@@ -1606,7 +1979,7 @@ impl DefTable {
         } else {
             Self::contextual_path(source_path, name.ctx)
         };
-        if let Some(&established) = self.by_occurrence.get(&occurrence) {
+        if let Some(established) = self.declaration(occurrence) {
             if self.path(established) == path {
                 return Ok(established);
             }
@@ -1615,7 +1988,7 @@ impl DefTable {
                 conflicting: path,
             });
         }
-        if let Some(&established) = self.by_path.get(&path) {
+        if let Some(established) = self.lookup_path(&path) {
             // A known declaration's pre-minted row is adopted by its source.
             let reserved_for_std = KnownDecl::of(NominalId::from_minted_declaration(established))
                 .is_some_and(KnownDecl::requires_std_package)
@@ -1623,7 +1996,7 @@ impl DefTable {
                     .module()
                     .is_some_and(|module| self.is_standard_library(module));
             if self.row(established).site.is_none() && !reserved_for_std {
-                let row = &mut self.defs[established.index()];
+                let row = self.defs.catalogue.adopt(established.index());
                 row.name = name;
                 row.kind = occurrence.kind();
                 row.module = occurrence.module();
@@ -1631,8 +2004,7 @@ impl DefTable {
                 row.site = Some(occurrence);
                 if let Some(owner) = owner {
                     self.members
-                        .entry((owner, name.name))
-                        .or_default()
+                        .extend_value((owner, name.name))
                         .push(established);
                 }
                 self.by_occurrence.insert(occurrence, established);
@@ -1701,7 +2073,11 @@ impl DefTable {
         occurrence: DeclarationOccurrence,
         established: DefId,
     ) -> DefId {
-        *self.by_occurrence.entry(occurrence).or_insert(established)
+        if let Some(id) = self.declaration(occurrence) {
+            return id;
+        }
+        self.by_occurrence.insert(occurrence, established);
+        established
     }
 
     /// Mint one body for the trait slot in this exact source impl block.
@@ -1756,14 +2132,17 @@ impl DefTable {
         let path = format!(
             "{receiver_path}::<default impl {applied_trait} for {rendered_receiver}>::{method}",
         );
-        let id = self.push_row(DefRow {
-            name,
-            kind: DeclarationKind::DefaultImplMethod,
-            module: None,
-            owner,
-            site: None,
-            path,
-        });
+        let id = self.push_in(
+            self.module(implementation),
+            DefRow {
+                name,
+                kind: DeclarationKind::DefaultImplMethod,
+                module: None,
+                owner,
+                site: None,
+                path,
+            },
+        );
         self.default_bodies.insert(key, id);
         id
     }
@@ -1836,7 +2215,15 @@ impl DefTable {
     /// Resolve an exact source occurrence.
     #[must_use]
     pub fn declaration(&self, occurrence: DeclarationOccurrence) -> Option<DefId> {
-        self.by_occurrence.get(&occurrence).copied()
+        self.by_occurrence
+            .get(&occurrence)
+            .or_else(|| {
+                self.sources
+                    .get(&occurrence.module()?)?
+                    .by_occurrence
+                    .get(&occurrence)
+            })
+            .copied()
     }
 
     /// The nominal identity established for a source occurrence.
@@ -1849,9 +2236,8 @@ impl DefTable {
     /// The source occurrence that established a canonical path.
     #[must_use]
     pub(crate) fn occurrence_by_path(&self, canonical_path: &str) -> Option<DeclarationOccurrence> {
-        self.by_path
-            .get(canonical_path)
-            .and_then(|&id| self.site(id))
+        self.lookup_path(canonical_path)
+            .and_then(|id| self.site(id))
     }
 
     /// Resolve a canonical declaration path established by the checker.
@@ -1862,7 +2248,19 @@ impl DefTable {
     /// `by_path`.
     #[must_use]
     pub fn lookup_path(&self, canonical_path: &str) -> Option<DefId> {
-        self.by_path.get(canonical_path).copied()
+        self.by_path.get(canonical_path).copied().or_else(|| {
+            if !canonical_path.starts_with("std.") {
+                return None;
+            }
+            canonical_path.rmatch_indices('.').find_map(|(end, _)| {
+                let owner = self.module_for_path(&canonical_path[..end])?;
+                self.sources
+                    .get(&owner)?
+                    .by_path
+                    .get(canonical_path)
+                    .copied()
+            })
+        })
     }
 
     /// The declaration kind established for a canonical path.

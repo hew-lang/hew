@@ -14,7 +14,8 @@
   verification functions have changed. See
   [BREAKING.md](BREAKING.md).
 - Cluster nodes and authorities sign with ML-DSA-65 and Ed25519 together. The
-  node protocol is version 16, and every node needs a new key and enrolment.
+  node and wire protocol is version 16, and every node needs a new key and
+  enrolment. Peers on protocol 15, as 0.15.0-rc1 to rc4 speak, are refused.
   See [BREAKING.md](BREAKING.md).
 - The first Ctrl-C or SIGTERM now ends `main` in a program with actors. In
   0.14.0 it closed listeners and refused new calls from `main`, but `main`
@@ -251,12 +252,43 @@
 
 ### Known issues
 
+- `std.net.http.codec` still reads a message's head again after each read.
+  A client that sends 64 KB of headers and then single bytes can cost a
+  server seconds of CPU time. Give a read loop that serves untrusted clients
+  a deadline.
 - `restarted(sup.child)` can return although failures of other children are
   about to end that supervisor, so the next call can fail. For a nested
   supervisor, wait with `restarted(sup.nested)` instead.
-- A `#[max_heap]` actor that takes a TLS or WebSocket connection in active
-  mode traps with `HeapExceeded` if the peer sends faster than its handler
-  drains the messages. For an untrusted peer, pull data with `read` instead.
+- A crash hook must not wait for `restarted` on its own role or on a
+  supervisor above it, directly or through other actors. The program then
+  ends with "program cannot finish".
+- A request to an actor that is being terminated can be answered `Dead`
+  instead of with its reply when a resource's `close` runs a very long loop.
+- When thousands of dynamic children crash and are all stopped while a slow
+  `init` holds up their restarts, stopping them takes time that grows with
+  the square of their number: about 35 s for 4,000.
+- A SIGTERM or `shutdown()` that arrives while a supervisor restarts its
+  group and a supervisor below it restarts its own can leave the program
+  running until it is killed with SIGKILL.
+- When two restarts of one supervisor overlap with a stop, a crash can be
+  counted wrongly, so that the program exits with the wrong status, or a
+  sibling can stay down after another child's delayed restart is declined.
+- When a supervisor is stopped while it rebuilds a nested supervisor that
+  failed, children still starting in the rebuild are cut without their stop
+  hooks, though they report `Stopped`.
+- A stop of a supervisor whose children keep crashing can wait until its
+  restart budget runs out.
+- A generator stays tied to the cancellation of whoever read it first. If the
+  first read is inside `scope within 10ms { ... }` and that time later runs
+  out, the next read outside the scope fails with a Deadline fault: in an
+  actor it crashes the handler, in `main` it ends the program. Read the
+  generator once outside the scope before using it inside. When an actor
+  keeps a generator between messages and the generator computes without
+  yielding, `terminate` can't end it, so the program never ends.
+- A bounded actor (`#[max_heap]`) attached to a TLS or WebSocket connection
+  with `attach` traps with `HeapExceeded` if the peer sends faster than its
+  handler drains the messages. For a peer you do not trust, read with
+  `conn.read(size)` or `recv()` instead of attaching.
 - On a machine without the Rust version Hew pins, `hew test` over several
   packages with Rust code can fail with `E_NATIVE_TOOLCHAIN`, because each
   package starts its own `rustup toolchain install` at the same time.
@@ -442,10 +474,6 @@
   longer stops the whole supervisor. When the restart was still waiting for
   the supervisor, for example behind a sibling's restart, the supervisor took
   it anyway, found the role gone and gave up, stopping its healthy children.
-- `stop(member)` of a `transient` member that waits out its restart delay
-  always ends it at once. When a sibling's restart was about to take the member
-  along and waited for a slow `init`, the member's own restart stayed armed. It
-  was charged for a member that was gone, and the supervisor could give up.
 - A group restart that replaces a role whose restart delay passes before the
   supervisor takes that restart, for example while the group waits on a
   sibling's stop hook, charges the restart budget once. The waiting restart

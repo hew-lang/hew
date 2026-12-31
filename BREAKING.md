@@ -1095,6 +1095,10 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   5. Install the files, rebuild every program with this release and start the
      nodes.
 
+  A program built with an older Hew that is given a new enrolment stops with
+  `Node.start: cannot load cluster enrolment: identity file exceeds its format
+bound`. Rebuild it with this release.
+
   With SPIFFE admission there is no authority or enrolment: move each node's key
   and `.hew-state` journal away, and the node creates a new key when it starts.
 

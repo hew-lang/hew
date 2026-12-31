@@ -69,6 +69,7 @@ use crate::trap_code::write_stderr;
 ///
 /// `v` must point to a uniquely owned `HewVec` from the sized-block allocator.
 /// Callers must have already validated any layout descriptor semantics.
+#[inline]
 unsafe fn ensure_cap_raw(v: *mut HewVec, needed: usize) {
     // SAFETY: caller guarantees `v` is valid.
     unsafe {
@@ -1157,9 +1158,23 @@ pub(crate) unsafe fn release_element_chunk(
 ///
 /// `v` must be a Vec allocation whose live elements are already released.
 pub(crate) unsafe fn free_vector_storage(v: *mut HewVec) {
+    let owner = crate::owned_value_budget::current_owner();
+    // SAFETY: caller guarantees the allocation contract.
+    unsafe { free_vector_storage_with_owner(v, owner.as_ref()) };
+}
+
+/// Release the Vec's element buffer and header using a pre-fetched budget owner.
+///
+/// # Safety
+///
+/// `v` must be a Vec allocation whose live elements are already released.
+unsafe fn free_vector_storage_with_owner(
+    v: *mut HewVec,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) {
     // SAFETY: caller guarantees the allocation contract.
     unsafe {
-        if let Some(owner) = crate::owned_value_budget::current_owner() {
+        if let Some(owner) = owner {
             if !(*v).data.is_null() {
                 let layout = owned_descriptor(v);
                 if let Some(managed) = layout.managed.as_ref() {
@@ -1180,6 +1195,87 @@ pub(crate) unsafe fn free_vector_storage(v: *mut HewVec) {
             release_buffer(v);
         }
         crate::mem::buf_free(v.cast()); // ALLOCATOR-PAIRING: GlobalAlloc
+    }
+}
+
+/// Leaf element kinds whose vector teardown can loop directly without the
+/// release walker's worklist.
+#[derive(Clone, Copy)]
+enum LeafVecKind {
+    String,
+    Bytes,
+}
+
+/// Classify a vector whose elements are leaf `string` or `bytes` handles that
+/// run no user code, cannot suspend and never recurse into nested containers.
+///
+/// Only descriptors certified with [`HewValueLayout::DIRECT_DROP`] (or legacy
+/// null-layout `ElemKind::String` vectors) qualify, so custom drop thunks with
+/// `release_flags == 0` continue through the walker.
+///
+/// # Safety
+///
+/// `v` must be a live `HewVec` pointer.
+unsafe fn leaf_vector_kind(v: *const HewVec) -> Option<LeafVecKind> {
+    // SAFETY: caller guarantees `v` is live.
+    unsafe {
+        let vec = &*v;
+        let Some(layout) = vec.layout.as_ref() else {
+            return (vec.elem_kind == ElemKind::String).then_some(LeafVecKind::String);
+        };
+        if !layout.can_direct_drop() {
+            return None;
+        }
+        if layout.ownership_kind == HewTypeOwnershipKind::String
+            && layout.size == core::mem::size_of::<*mut HewString>()
+        {
+            return Some(LeafVecKind::String);
+        }
+        let is_bytes_layout = layout.ownership_kind == HewTypeOwnershipKind::Bytes
+            || matches!(
+                (
+                    layout.drop_fn,
+                    crate::layout_intrinsics::hew_layout_val_bytes.drop_fn,
+                ),
+                (Some(actual), Some(expected)) if core::ptr::fn_addr_eq(actual, expected)
+            );
+        if is_bytes_layout && layout.size == core::mem::size_of::<crate::bytes::BytesTriple>() {
+            return Some(LeafVecKind::Bytes);
+        }
+        None
+    }
+}
+
+/// Release a flat leaf `string` or `bytes` vector directly in forward element
+/// order, preserving budget accounting and observe counters, then free storage.
+///
+/// # Safety
+///
+/// `v` must be a uniquely owned (`last_vector` returned `true`) vector whose
+/// elements match `kind`.
+unsafe fn release_leaf_vector(v: *mut HewVec, kind: LeafVecKind) {
+    // SAFETY: caller exclusively owns `v` and its initialized elements.
+    unsafe {
+        let owner = crate::owned_value_budget::current_owner();
+        if !(*v).data.is_null() {
+            let len = (*v).len;
+            match kind {
+                LeafVecKind::String => {
+                    let slots = (*v).data.cast::<*mut HewString>();
+                    for index in 0..len {
+                        crate::string::release_owned(slots.add(index).read(), owner.as_ref());
+                    }
+                }
+                LeafVecKind::Bytes => {
+                    let slots = (*v).data.cast::<crate::bytes::BytesTriple>();
+                    for index in 0..len {
+                        let triple = slots.add(index).read();
+                        crate::bytes::release_owned(triple.ptr, owner.as_ref());
+                    }
+                }
+            }
+        }
+        free_vector_storage_with_owner(v, owner.as_ref());
     }
 }
 
@@ -1226,6 +1322,10 @@ unsafe fn release_vector(v: *mut HewVec, deferred: bool) {
         if (*v).len == 0 || !element_needs_drop(v) {
             // Nothing below owns anything: skip the worklist entirely.
             free_vector_storage(v);
+            return;
+        }
+        if let Some(kind) = leaf_vector_kind(v) {
+            release_leaf_vector(v, kind);
             return;
         }
         let item = ReleaseItem::Vector { vec: v };
@@ -2785,7 +2885,7 @@ mod tests {
     /// # Safety
     /// `data` must be a live header-aware element produced by the `hew-cabi`
     /// allocator (every string vec element is, post-copy-in).
-    unsafe fn element_refcount(data: *const HewString) -> u32 {
+    pub(super) unsafe fn element_refcount(data: *const HewString) -> u32 {
         use core::sync::atomic::AtomicU32;
         // SAFETY: the live header contains the atomic field at its declared offset.
         let rc = unsafe {
@@ -4395,5 +4495,139 @@ mod vec_owned_tests {
             crate::supervisor::hew_supervisor_stop(sup);
             while scheduler.activate_one_global() {}
         }
+    }
+
+    #[test]
+    fn flat_leaf_string_and_bytes_vector_release_preserves_budget_and_sharing() {
+        use crate::owned_value_budget::{with_value_owner, ValueOwner};
+        use hew_cabi::managed::HewManagedValueDescriptor;
+
+        static VEC_MANAGED: HewManagedValueDescriptor = HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: Some(crate::owned_value_budget::visit::hew_managed_visit_vector),
+        };
+        let vec_layout = HewValueLayout {
+            size: core::mem::size_of::<*mut c_void>(),
+            align: core::mem::align_of::<*mut c_void>(),
+            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
+            release_flags: 0,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: ptr::null(),
+            managed: &raw const VEC_MANAGED,
+        };
+
+        let owner = ValueOwner::new(Some(1024 * 1024));
+        with_value_owner(&Some(owner.clone()), || {
+            // SAFETY: every vector and element is owned by this test.
+            unsafe {
+                // 1. Leaf Vec<string>: unique + shared retain/release returns budget to 0.
+                let vec_str = hew_vec_new_str();
+                let mut kept_text = ptr::null_mut();
+                for text in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {
+                    let s = hew_cabi::string::string_from_str(text);
+                    kept_text = s;
+                    vec_push_str_owned(vec_str, s);
+                }
+                assert!(matches!(
+                    leaf_vector_kind(vec_str),
+                    Some(LeafVecKind::String)
+                ));
+                let shared = hew_vec_clone(vec_str);
+                for value in [vec_str, shared] {
+                    owner
+                        .acquire_value(&vec_layout, (&raw const value).cast())
+                        .unwrap()
+                        .commit();
+                }
+                let live_after_acquire = owner.live_bytes();
+                assert!(live_after_acquire > 0);
+
+                // Releasing one owner leaves elements, storage and accounting live.
+                assert_eq!((*vec_str).owners.load(Ordering::Acquire), 2);
+                hew_vec_free(vec_str);
+                assert_eq!((*shared).owners.load(Ordering::Acquire), 1);
+                assert_eq!(owner.live_bytes(), live_after_acquire);
+                assert_eq!(hew_vec_len(shared), 6);
+                assert_eq!(
+                    hew_cabi::string::string_as_str(vec_as_str_slice(shared)[5]),
+                    "zeta"
+                );
+                // Releasing the final owner runs the direct leaf loop and refunds every byte.
+                let kept_text = hew_cabi::string::string_retain(kept_text);
+                hew_array_free_walk(shared);
+                assert_eq!(owner.live_bytes(), 0);
+                assert_eq!(super::tests::element_refcount(kept_text), 1);
+                hew_cabi::string::string_release(kept_text);
+
+                // 2. Leaf Vec<bytes>: unique + shared retain/release returns budget to 0.
+                let bytes_layout = &raw const crate::layout_intrinsics::hew_layout_val_bytes;
+                let mut vec_bytes = hew_vec_new_with_elem_layout(bytes_layout);
+                let mut kept_bytes = ptr::null_mut();
+                for payload in [&b"hello"[..], &b"world!"[..], &b""[..], &b"0123456789"[..]] {
+                    let triple = crate::bytes::hew_bytes_from_static(
+                        payload.as_ptr(),
+                        u32::try_from(payload.len()).unwrap(),
+                    );
+                    hew_vec_push_owned(&raw mut vec_bytes, (&raw const triple).cast());
+                    crate::bytes::hew_bytes_drop(kept_bytes);
+                    kept_bytes = triple.ptr;
+                }
+                assert!(matches!(
+                    leaf_vector_kind(vec_bytes),
+                    Some(LeafVecKind::Bytes)
+                ));
+                let shared_bytes = hew_vec_clone(vec_bytes);
+                for value in [vec_bytes, shared_bytes] {
+                    owner
+                        .acquire_value(&vec_layout, (&raw const value).cast())
+                        .unwrap()
+                        .commit();
+                }
+                let live_bytes = owner.live_bytes();
+                assert!(live_bytes > 0);
+                hew_vec_free(vec_bytes);
+                assert_eq!(owner.live_bytes(), live_bytes);
+                assert_eq!(hew_vec_len(shared_bytes), 4);
+                hew_array_free_walk(shared_bytes);
+                assert_eq!(owner.live_bytes(), 0);
+                assert_eq!(crate::bytes::owner_count(kept_bytes), 1);
+                crate::bytes::hew_bytes_drop(kept_bytes);
+            }
+        });
+    }
+
+    #[test]
+    fn custom_string_descriptor_without_direct_drop_uses_walker() {
+        static CUSTOM_DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C-unwind" fn custom_drop(slot: *mut c_void) {
+            CUSTOM_DROPS.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: slot holds an owned managed string handle.
+            let value = unsafe { slot.cast::<*mut HewString>().read() };
+            // SAFETY: transfers the slot's string owner.
+            unsafe { crate::string::hew_string_drop_managed(value) };
+        }
+        static CUSTOM_STR_LAYOUT: HewValueLayout = HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: core::mem::size_of::<*mut HewString>(),
+            align: core::mem::align_of::<*mut HewString>(),
+            ownership_kind: HewTypeOwnershipKind::String,
+            release_flags: 0,
+            clone_fn: crate::layout_intrinsics::hew_layout_val_string.clone_fn,
+            drop_fn: Some(custom_drop),
+        };
+        CUSTOM_DROPS.store(0, Ordering::SeqCst);
+        // SAFETY: vector and pushed string are owned by this test.
+        unsafe {
+            let mut custom = hew_vec_new_with_elem_layout(&raw const CUSTOM_STR_LAYOUT);
+            assert!(leaf_vector_kind(custom).is_none());
+            let s = hew_cabi::string::string_from_str("spy");
+            hew_vec_push_owned(&raw mut custom, (&raw const s).cast());
+            hew_vec_free(custom);
+        }
+        assert_eq!(CUSTOM_DROPS.load(Ordering::SeqCst), 1);
     }
 }

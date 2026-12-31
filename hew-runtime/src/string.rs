@@ -696,6 +696,9 @@ pub unsafe extern "C" fn hew_string_split(
         }
     } else if let [byte] = separator.as_bytes() {
         let bytes = text.as_bytes();
+        let count = memchr::memchr_iter(*byte, bytes).count() + 1;
+        // SAFETY: `v` is uniquely owned.
+        unsafe { crate::vec::vec_reserve_unique(v, count) };
         let mut start = 0;
         for pos in memchr::memchr_iter(*byte, bytes) {
             push(&text[start..pos]);
@@ -1239,9 +1242,24 @@ pub unsafe extern "C" fn hew_string_drop(s: *mut HewString) {
 /// `s` is an initialized owned string charged to the current incarnation.
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_drop_managed(s: *mut HewString) {
-    // SAFETY: the caller transfers a live string; an immortal one is uncharged.
-    if !s.is_null() && !unsafe { hew_cabi::string::string_is_immortal(s) } {
-        if let Some(owner) = crate::owned_value_budget::current_owner() {
+    let owner = crate::owned_value_budget::current_owner();
+    // SAFETY: forwarded from this function's contract.
+    unsafe { release_owned(s, owner.as_ref()) };
+}
+
+/// Release a language string charged to `owner`, the current account.
+///
+/// # Safety
+/// As [`hew_string_drop_managed`].
+#[inline]
+pub(crate) unsafe fn release_owned(
+    s: *mut HewString,
+    owner: Option<&crate::owned_value_budget::ValueOwner>,
+) {
+    if let Some(owner) = owner {
+        // SAFETY: the caller transfers a live string; an immortal one is
+        // uncharged.
+        if !s.is_null() && !unsafe { hew_cabi::string::string_is_immortal(s) } {
             // SAFETY: the source owner retains this exact string backing.
             let bytes = unsafe { hew_cabi::string::string_payload_capacity(s) } as u64;
             owner.release_backing(s.cast(), bytes);

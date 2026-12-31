@@ -1,15 +1,15 @@
 import std.net.quic;
 
 fn main() {
-    match quic.new_server("not-an-address") {
+    match quic.new_server("not-an-address", .SelfSigned) {
         .Err(.InvalidArgument(detail)) => assert(!detail.is_empty()),
         _ => panic("invalid listener address must fail construction"),
     }
-    match quic.new_client_with_ca("not a certificate") {
+    match quic.new_client(.Pem(b"not a certificate")) {
         .Err(.InvalidArgument(detail)) => assert(!detail.is_empty()),
         _ => panic("invalid trust must fail construction"),
     }
-    let endpoint = quic.new_client().expect("client endpoint");
+    let endpoint = quic.new_insecure_client().expect("client endpoint");
     match endpoint.connect("not-an-address", "localhost") {
         .Err(.InvalidArgument(detail)) => assert(detail.contains("parse failure")),
         _ => panic("invalid connection address must not produce a handle"),

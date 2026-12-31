@@ -235,7 +235,7 @@ pub actor Queue {
         });
         let checksum = portable.digest(payload.to_bytes());
         let data = json.encode(Checkpoint { payload, checksum });
-        fs.write_atomic(f"{directory}/queue.json", data.to_bytes()).expect("commit queue");
+        fs.write_atomic(f"{directory}/queue.json", data).expect("commit queue");
         for digest in retained {
             if !needed.contains(digest) && digest.byte_len() == 64 && valid_name(digest) {
                 let _ = fs.delete(f"{directory}/components/{digest}");

@@ -64,15 +64,15 @@ fn http_client_run(url: string) -> i64 {
     let headers = response.headers().expect("response headers");
     response.close();
     assert(body == "reply\0雪");
-    assert(content_type == .Some("text/plain"));
-    assert(contains_header(headers, "content-type", "text/plain"));
+    assert(content_type == .Some("text/plain; charset=utf-8"));
+    assert(contains_header(headers, "content-type", "text/plain; charset=utf-8"));
     0
 }
 
 fn websocket_client_run(url: string) -> i64 {
     let connection = websocket.connect(url, websocket.options()).expect("WebSocket client connects");
-    connection.send_text("café\0雪").expect("WebSocket send");
-    let text = match connection.recv_timeout(5s) {
+    connection.send(.Text("café\0雪")).expect("WebSocket send");
+    let text = match connection.recv(timeout: 5s) {
         .Ok(.Some(websocket.Message.Text(text))) => text,
         _ => panic("WebSocket reply arrives as text"),
     };
@@ -90,8 +90,8 @@ fn http_exchange(executable: string) -> string {
     let path = request.path();
     let header = request.header("x-managed").expect("request header");
     let headers = request.headers().expect("request headers");
-    let body = request.body("utf-8").expect("request body");
-    request.respond(201, "text/plain", "reply\0雪").expect("HTTP response succeeds");
+    let body = request.body().expect("request body");
+    request.respond(201, "reply\0雪").expect("HTTP response succeeds");
     assert(method == "POST");
     assert(path == "/managed");
     assert(header == .Some("header value"));
@@ -112,7 +112,7 @@ fn websocket_exchange(executable: string) -> string {
         _ => panic("WebSocket request arrives as text"),
     };
     assert(text == "café\0雪");
-    connection.send_text("reply\0雪").expect("WebSocket reply");
+    connection.send(.Text("reply\0雪")).expect("WebSocket reply");
     connection.close();
     assert(child.wait().expect("client exits") == process.ExitStatus.Exited(0));
     // Connection and listener cleanup also compose with early return.

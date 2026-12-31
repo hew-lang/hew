@@ -2954,7 +2954,7 @@ import std.process as child;
 
 #[test]
 fn launch() {
-    let _ = child.start_with_options(
+    let _ = child.start(
         child.command("unused", []),
         child.inherited_options(),
     );

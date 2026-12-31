@@ -31,7 +31,7 @@
 //! import std.net.quic;
 //!
 //! fn main() {
-//!     let ep = quic.new_server(":4433").expect("QUIC operation succeeds");
+//!     let ep = quic.new_server(":4433", .SelfSigned).expect("QUIC operation succeeds");
 //!     let conn = ep.accept().expect("QUIC operation succeeds");
 //!     let stream = conn.accept_stream().expect("QUIC operation succeeds");
 //!     let data = stream.recv().expect("QUIC operation succeeds");
@@ -63,7 +63,8 @@
 //! import std.net.quic;
 //!
 //! fn main() {
-//!     let ep = quic.new_client().expect("QUIC operation succeeds");
+//!     // The development server above has a certificate of its own making.
+//!     let ep = quic.new_insecure_client().expect("QUIC operation succeeds");
 //!     let conn = ep.connect("127.0.0.1:4433", "localhost").expect("QUIC connection");
 //!     let stream = conn.open_stream().expect("QUIC operation succeeds");
 //!     match stream.send(b"hello quic") {
@@ -87,7 +88,7 @@
 
 import std.net;
 
-import std.encoding.utf8;
+import std.net.tls;
 
 /// A QUIC endpoint bound to a local UDP address.
 ///
@@ -165,15 +166,6 @@ pub type QUICStreamObservation {
     recv_closed: bool;
     last_error: string;
 }
-
-/// A receive failure or malformed UTF-8 in a received buffer.
-#[open]
-pub enum ReadError {
-    Network(net.NetError);
-    Decode(utf8.Utf8Error);
-}
-
-impl Error for ReadError {}
 
 // ── QUICEndpoint methods ──────────────────────────────────────────────
 /// Methods available on a `QUICEndpoint`.
@@ -367,22 +359,12 @@ pub trait QUICStreamMethods {
     /// the peer sees the reset rather than a truncated item.
     fn send(self, data: bytes) -> Result<(), net.NetError>;
 
-    /// Block until data arrives and return the received bytes.
+    /// Wait until data arrives and return the received bytes.
     ///
     /// Returns an empty buffer on stream EOF and an error on transport failure.
+    /// A buffer can end inside a UTF-8 character, so keep the bytes until the
+    /// text is complete before decoding them.
     fn recv(self) -> bytes fails net.NetError;
-
-    /// Receive bytes with a per-call deadline.
-    ///
-    /// `timeout <= 0ns` disables the deadline. On deadline expiry returns
-    /// `Err(net.NetError.TimedOut(0))`. On stream EOF returns `Ok(empty)`.
-    fn recv_timeout(self, timeout: duration) -> bytes fails net.NetError;
-
-    /// Send bytes with a per-call deadline.
-    ///
-    /// `timeout <= 0ns` disables the deadline. On deadline expiry returns
-    /// `Err(net.NetError.TimedOut(0))` and resets the send side, as for `send`.
-    fn send_timeout(self, data: bytes, timeout: duration) fails net.NetError;
 
     /// Signal that no more data will be sent on this stream.
     ///
@@ -398,19 +380,6 @@ pub trait QUICStreamMethods {
     /// release the local stream handle. Returns `Ok(())` on success or
     /// `Err(net.NetError)` on failure.
     fn stop(self, error_code: i64) -> Result<(), net.NetError>;
-
-    /// Send a UTF-8 string on this stream.
-    ///
-    /// Convenience wrapper around `send` that converts `msg` to bytes first.
-    /// Returns `Ok(())` on success or `Err(net.NetError)` on failure.
-    fn send_string(self, msg: string) -> Result<(), net.NetError>;
-
-    /// Block until data arrives and return it as a UTF-8 string.
-    ///
-    /// Validates one received buffer; malformed or incomplete UTF-8 is an
-    /// error. An empty buffer represents stream EOF.
-    /// Retain raw bytes across reads when decoding streaming text.
-    fn recv_string(self) -> string fails ReadError;
 
     /// Return a non-destructive snapshot of stream state.
     fn observe(self) -> QUICStreamObservation;
@@ -435,12 +404,8 @@ impl QUICStreamMethods for QUICStream {
     }
     #[io_timeout]
     fn recv(self) -> bytes fails net.NetError {
-        self.recv_timeout(0ms)?
-    }
-    fn recv_timeout(self, timeout: duration) -> bytes fails net.NetError {
-        let deadline = quic_deadline_ms("quic.stream_recv_timeout", timeout)?;
-        let payload: bytes = unsafe { // INTERNAL-ABI: deadline range-checked above
-            hew_quic_stream_recv_timeout_hew(self, deadline as i32)
+        let payload: bytes = unsafe {
+            hew_quic_stream_recv_timeout_hew(self, 0)
         };
         let status = unsafe { // INTERNAL-ABI: 0=ok-or-EOF, -1=transport error, -2=timeout, -3=absent handle, -4=cancelled
             hew_quic_stream_last_recv_status()
@@ -449,31 +414,12 @@ impl QUICStreamMethods for QUICStream {
             return error net.NetError.InvalidArgument("this QUIC stream was never opened");
         } else if status == QUIC_CANCELLED {
             return error net.net_error_cancelled();
-        } else if status == -2 {
-            return error net.net_error_timed_out();
         } else if status < 0 {
             return error quic_net_error(unsafe {
                 hew_quic_stream_last_error(self)
             });
         } else {
             payload
-        }
-    }
-    fn send_timeout(self, data: bytes, timeout: duration) fails net.NetError {
-        let deadline = quic_deadline_ms("quic.stream_send_timeout", timeout)?;
-        let status = unsafe { // INTERNAL-ABI: 0=ok, -1=error, -2=timeout, -3=absent handle, -4=cancelled; deadline range-checked above
-            hew_quic_stream_send_timeout_hew(self, data, deadline as i32)
-        } as i64;
-        if status == QUIC_ABSENT_HANDLE {
-            return error net.NetError.InvalidArgument("this QUIC stream was never opened");
-        } else if status == QUIC_CANCELLED {
-            return error net.net_error_cancelled();
-        } else if status == -2 {
-            return error net.net_error_timed_out();
-        } else if status < 0 {
-            return error quic_net_error(unsafe {
-                hew_quic_stream_last_error(self)
-            });
         }
     }
     fn finish(self) -> Result<(), net.NetError> {
@@ -500,24 +446,6 @@ impl QUICStreamMethods for QUICStream {
             } else {
                 .Ok(())
             }
-        }
-    }
-    #[io_timeout]
-    fn send_string(self, msg: string) -> Result<(), net.NetError> {
-        unsafe {
-            let payload = hew_string_to_bytes(msg);
-            self.send(payload)
-        }
-    }
-    #[io_timeout]
-    fn recv_string(self) -> string fails ReadError {
-        let payload = match self.recv() {
-            .Ok(payload) => payload,
-            .Err(error) => return error ReadError.Network(error),
-        };
-        match utf8.decode(payload) {
-            .Ok(text) => text,
-            .Err(error) => return error ReadError.Decode(error),
         }
     }
     fn observe(self) -> QUICStreamObservation {
@@ -572,10 +500,17 @@ impl QUICEvent {
 }
 
 // ── Module-level constructors ─────────────────────────────────────────
-/// Create a QUIC client endpoint bound to an ephemeral local port.
-///
-/// The endpoint is configured with a permissive TLS verifier suitable
-/// for development. Pass TLS configuration explicitly for production use.
+/// The certificate a server presents.
+pub enum Identity {
+    /// A certificate made for this endpoint, for development. Only a client
+    /// from `new_insecure_client` accepts it.
+    SelfSigned;
+    /// A PEM certificate chain and its matching PEM private key.
+    Pem(string, string);
+}
+
+/// Create a QUIC client endpoint bound to an ephemeral local port. It verifies
+/// the server's certificate against `trust`.
 ///
 /// # Examples
 ///
@@ -587,77 +522,53 @@ impl QUICEvent {
 ///     let conn = ep.connect("node2.example.com:4433", "node2.example.com").expect("QUIC operation succeeds");
 /// }
 /// ```
-pub fn new_client() -> QUICEndpoint fails net.NetError {
-    let endpoint = unsafe {
-        hew_quic_new_client()
+pub fn new_client(trust: tls.Trust = .Bundled) -> QUICEndpoint fails net.NetError {
+    let (code, pem): (i32, bytes) = match trust {
+        .Bundled => (0, b""),
+        .Pem(document) => (1, document),
     };
-    if unsafe {
-        hew_quic_endpoint_is_valid(endpoint)
-    } {
-        endpoint
-    } else {
-        return error quic_net_error(unsafe {
-            hew_quic_last_error()
-        });
-    }
+    opened(unsafe {
+        hew_quic_new_client(code, pem)
+    })?
 }
 
-/// Create a QUIC client endpoint that trusts the given CA bundle.
-///
-/// `ca_pem` must contain one or more PEM-encoded certificates.
-pub fn new_client_with_ca(ca_pem: string) -> QUICEndpoint fails net.NetError {
-    let endpoint = unsafe {
-        hew_quic_new_client_with_ca(ca_pem)
-    };
-    if unsafe {
-        hew_quic_endpoint_is_valid(endpoint)
-    } {
-        endpoint
-    } else {
-        return error quic_net_error(unsafe {
-            hew_quic_last_error()
-        });
-    }
+/// Create a QUIC client endpoint that accepts any certificate, so that a
+/// development client reaches a server with `Identity.SelfSigned`. Anyone on
+/// the network path can impersonate the server.
+pub fn new_insecure_client() -> QUICEndpoint fails net.NetError {
+    opened(unsafe {
+        hew_quic_new_insecure_client()
+    })?
 }
 
-/// Bind a QUIC server endpoint on `addr`.
-///
-/// `addr` uses `"host:port"` or `":port"` notation.  A self-signed
-/// certificate is generated automatically for development use.
+/// Bind a QUIC server endpoint on `addr`, which uses `"host:port"` or
+/// `":port"` notation, and present `identity` to clients.
 ///
 /// # Examples
 ///
 /// ```hew,no_run
+/// import std.fs;
 /// import std.net.quic;
 ///
 /// fn main() {
-///     let ep = quic.new_server(":4433").expect("QUIC operation succeeds");
+///     let certificate = fs.read("cert.pem").expect("certificate");
+///     let key = fs.read("key.pem").expect("private key");
+///     let ep = quic.new_server(":4433", .Pem(certificate, key)).expect("QUIC operation succeeds");
 ///     let conn = ep.accept().expect("QUIC operation succeeds");
 /// }
 /// ```
-pub fn new_server(addr: string) -> QUICEndpoint fails net.NetError {
-    let endpoint = unsafe {
-        hew_quic_new_server(addr)
-    };
-    if unsafe {
-        hew_quic_endpoint_is_valid(endpoint)
-    } {
-        endpoint
-    } else {
-        return error quic_net_error(unsafe {
-            hew_quic_last_error()
-        });
-    }
+pub fn new_server(addr: string, identity: Identity) -> QUICEndpoint fails net.NetError {
+    opened(match identity {
+        .SelfSigned => unsafe {
+            hew_quic_new_server(addr)
+        }
+        .Pem(certificate, key) => unsafe {
+            hew_quic_new_server_with_tls(addr, certificate, key)
+        }
+    })?
 }
 
-/// Bind a QUIC server endpoint on `addr` with explicit TLS material.
-///
-/// `cert_pem` may contain a PEM-encoded certificate chain; `key_pem` must
-/// contain the matching PEM-encoded private key.
-pub fn new_server_with_tls(addr: string, cert_pem: string, key_pem: string) -> QUICEndpoint fails net.NetError {
-    let endpoint = unsafe {
-        hew_quic_new_server_with_tls(addr, cert_pem, key_pem)
-    };
+fn opened(consume endpoint: QUICEndpoint) -> QUICEndpoint fails net.NetError {
     if unsafe {
         hew_quic_endpoint_is_valid(endpoint)
     } {
@@ -726,26 +637,14 @@ fn admission_closed() -> bool {
     }
 }
 
-/// Validate a QUIC per-call deadline before the C ABI narrows it to `i32`.
-///
-/// A non-positive deadline disables the deadline and is normalized to zero;
-/// a positive one must be representable, so `2^32 + 500` is rejected rather
-/// than narrowed into a 500 ms deadline.
-fn quic_deadline_ms(context: string, timeout: duration) -> Result<i64, net.NetError> {
-    if timeout <= 0ns {
-        return .Ok(0);
-    }
-    net.duration_ms(context, timeout)
-}
-
 // ── FFI bindings ──────────────────────────────────────────────────────
 extern "C" {
     fn hew_quic_endpoint_is_valid(endpoint: QUICEndpoint) -> bool;
     fn hew_quic_conn_is_valid(connection: QUICConnection) -> bool;
     fn hew_quic_stream_is_valid(stream: QUICStream) -> bool;
     // Endpoint constructors
-    fn hew_quic_new_client() -> QUICEndpoint;
-    fn hew_quic_new_client_with_ca(ca_pem: string) -> QUICEndpoint;
+    fn hew_quic_new_client(trust: i32, pem: bytes) -> QUICEndpoint;
+    fn hew_quic_new_insecure_client() -> QUICEndpoint;
     fn hew_quic_new_server(addr: string) -> QUICEndpoint;
     fn hew_quic_new_server_with_tls(addr: string, cert_pem: string, key_pem: string) -> QUICEndpoint;
     fn hew_quic_last_error() -> string;
@@ -795,5 +694,4 @@ extern "C" {
     fn hew_quic_event_free(event: QUICEventHandle);
 
     // string conversion helpers (shared runtime builtins)
-    fn hew_string_to_bytes(s: string) -> bytes;
 }

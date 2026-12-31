@@ -751,7 +751,6 @@
         "TcpWrite",
         "TcpAccept",
         "TcpConnect",
-        "TcpConnectTimeout",
         "StdinReadLine",
         "WaitForShutdown",
         "SinkFinish",
@@ -783,11 +782,7 @@
         "QuicSend",
         "QuicRecv",
         "SmtpConnect",
-        "SmtpConnectTls",
-        "SmtpSend",
-        "SmtpSendHtml",
-        "SmtpSendOnce",
-        "SmtpSendHtmlOnce"
+        "SmtpSend"
       ],
       "type": "string"
     },

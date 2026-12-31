@@ -79,7 +79,7 @@ fn terminate_child(env: Vec<process.EnvVar>) {
         stderr: .Piped,
     };
     let options = process.SpawnOptions { environment: .Inherit(env), cwd: .None };
-    let child = process.start_with_options(command, options).expect("start child");
+    let child = process.start(command, options).expect("start child");
     let input = child.stdin().expect("child stdin");
     let out = child.stdout().expect("child stdout").lines();
     let err = child.stderr().expect("child stderr").lines();

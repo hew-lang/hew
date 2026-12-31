@@ -22,7 +22,6 @@ fn test_unsupported_method_returns_invalid_request_error() {
         .Err(client.HttpError.InvalidRequest(detail)) => assert(detail.contains("unsupported HTTP method")),
         _ => panic("unsupported method must return an InvalidRequest error"),
     }
-    assert(client.request_string("TRACE", "http://127.0.0.1/", "", []).is_err());
     match client.get("://not-a-valid-url") {
         .Err(client.HttpError.InvalidRequest(detail)) => assert(!detail.is_empty()),
         _ => panic("malformed URL must return an InvalidRequest error"),
@@ -33,7 +32,7 @@ fn test_unsupported_method_returns_invalid_request_error() {
 #[real_time]
 fn test_transport_failure_returns_connect_error() {
     // Nothing listens on port 1.
-    match client.get_string("http://127.0.0.1:1/") {
+    match client.get("http://127.0.0.1:1/") {
         .Err(client.HttpError.Connect(detail)) => assert(!detail.is_empty()),
         _ => panic("closed port must return a Connect error"),
     }
@@ -46,7 +45,7 @@ fn test_malformed_response_returns_protocol_error() {
     let port = listener.local_port();
     let peer = spawn RawPeer { listener, response: b"NOT-HTTP GARBAGE\r\n\r\n" };
     let serving = fork peer.serve();
-    match client.get_string(f"http://127.0.0.1:{port}/") {
+    match client.get(f"http://127.0.0.1:{port}/") {
         .Err(client.HttpError.Protocol(detail)) => assert(!detail.is_empty()),
         _ => panic("malformed HTTP reply must return a Protocol error"),
     }
@@ -88,7 +87,7 @@ fn test_invalid_utf8_body_returns_invalid_utf8_error() {
     let port = listener.local_port();
     let peer = spawn RawPeer { listener, response: b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n\xff" };
     let serving = fork peer.serve();
-    match client.get_string(f"http://127.0.0.1:{port}/") {
+    match client.get(f"http://127.0.0.1:{port}/") {
         .Err(client.HttpError.InvalidUtf8(detail)) => assert(detail.contains("UTF-8")),
         _ => panic("invalid UTF-8 must return InvalidUtf8"),
     }

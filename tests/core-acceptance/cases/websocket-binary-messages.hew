@@ -7,8 +7,8 @@ fn peer(url: string) {
     let conn = websocket.connect(url, websocket.options()).expect("connect");
     for _ in 0..4 {
         match conn.recv() {
-            .Ok(.Some(websocket.Message.Binary(data))) => conn.send_binary(data).expect("echo binary"),
-            .Ok(.Some(websocket.Message.Text(text))) => conn.send_text(text).expect("echo text"),
+            .Ok(.Some(websocket.Message.Binary(data))) => conn.send(.Binary(data)).expect("echo binary"),
+            .Ok(.Some(websocket.Message.Text(text))) => conn.send(.Text(text)).expect("echo text"),
             _ => panic("peer expected a message"),
         }
     }
@@ -25,16 +25,16 @@ fn main() {
         let _client = fork peer(f"ws://127.0.0.1:{server.port()}/");
         let conn = server.accept().expect("accept connection");
         println(f"subprotocol: {conn.subprotocol():?}");
-        match conn.recv_timeout(50ms) {
+        match conn.recv(timeout: 50ms) {
             .Err(e) => println(f"silent: {e}"),
             .Ok(_) => println("silent: unexpected message"),
         }
-        conn.send_binary(bytes.new()).expect("send empty");
-        conn.send_binary(big).expect("send 1 MiB");
-        conn.send_text("hello\0text").expect("send text");
-        conn.send_binary("tail".to_bytes()).expect("send tail");
+        conn.send(.Binary(bytes.new())).expect("send empty");
+        conn.send(.Binary(big)).expect("send 1 MiB");
+        conn.send(.Text("hello\0text")).expect("send text");
+        conn.send(.Binary("tail".to_bytes())).expect("send tail");
         for _ in 0..4 {
-            match conn.recv_timeout(5s) {
+            match conn.recv(timeout: 5s) {
                 .Ok(.Some(websocket.Message.Binary(data))) => {
                     println(f"binary {data.len()} {data == big || data.len() < 1048576}");
                 }
@@ -43,7 +43,7 @@ fn main() {
                 .Err(e) => println(f"error {e}"),
             }
         }
-        match conn.recv_timeout(5s) {
+        match conn.recv(timeout: 5s) {
             .Ok(.None) => println("peer closed"),
             _ => println("expected the peer's close"),
         }

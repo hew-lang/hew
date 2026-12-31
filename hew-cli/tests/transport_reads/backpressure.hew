@@ -45,7 +45,7 @@ fn check_response() {
     let client = net.connect(f"127.0.0.1:{server.port()}").expect("connect");
     client.send(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
     let request = server.accept().expect("accept");
-    let body = request.respond_stream(200, "text/plain").expect("respond");
+    let body = request.respond_stream(200).expect("respond");
     let responder = spawn Responder { body: body };
     scope within 200ms {
         let _ = responder.write();

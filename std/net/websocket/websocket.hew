@@ -15,8 +15,8 @@
 //!     var options = websocket.options();
 //!     options.subprotocols = ["chat"];
 //!     let ws = websocket.connect("ws://localhost:8080/ws", options).expect("connect");
-//!     ws.send_text("hello").expect("send");
-//!     match ws.recv_timeout(3s) {
+//!     ws.send(.Text("hello")).expect("send");
+//!     match ws.recv(timeout: 3s) {
 //!         .Ok(.Some(websocket.Message.Text(text))) => println(text),
 //!         .Ok(.Some(websocket.Message.Binary(data))) => println(f"{data.len()} bytes"),
 //!         .Ok(.None) => println("closed"),
@@ -35,8 +35,8 @@
 //!     let conn = server.accept().expect("accept connection");
 //!     if let .Ok(.Some(message)) = conn.recv() {
 //!         match message {
-//!             websocket.Message.Text(text) => conn.send_text(f"got {text}").expect("send"),
-//!             websocket.Message.Binary(data) => conn.send_binary(data).expect("send"),
+//!             websocket.Message.Text(text) => conn.send(.Text(f"got {text}")).expect("send"),
+//!             websocket.Message.Binary(data) => conn.send(.Binary(data)).expect("send"),
 //!         }
 //!     }
 //! }
@@ -80,8 +80,6 @@ const RECV_BINARY: i32 = 1;
 
 const RECV_CLOSED: i32 = 2;
 
-const RECV_TIMED_OUT: i32 = 3;
-
 /// The `NetError` for this actor's last WebSocket failure.
 fn last_net_error() -> net.NetError {
     let errno = unsafe {
@@ -113,26 +111,53 @@ pub type Conn {
 }
 
 // ── Conn methods ──────────────────────────────────────────────────────
-/// Methods available on a WebSocket `Conn`.
-pub trait ConnMethods {
-    /// The subprotocol the server selected, or `.None` when none was offered
-    /// or the connection was accepted by a server.
-    fn subprotocol(self) -> Option<string>;
+impl Conn {
+    /// The subprotocol the server selected, if any.
+    pub fn subprotocol(self) -> Option<string> {
+        let selected = unsafe {
+            hew_ws_subprotocol(self)
+        };
+        if selected.is_empty() { .None } else { .Some(selected) }
+    }
 
-    /// Send a text message. After an error the connection is unusable.
-    fn send_text(self, text: string) -> Result<(), net.NetError>;
-
-    /// Send a binary message. After an error the connection is unusable.
-    fn send_binary(self, data: bytes) -> Result<(), net.NetError>;
+    /// Send a message. After an error the connection is unusable.
+    #[io_timeout]
+    pub fn send(self, message: Message) fails net.NetError {
+        let status = match message {
+            .Text(text) => unsafe {
+                hew_ws_send_text(self, text)
+            }
+            .Binary(data) => unsafe {
+                hew_ws_send_binary(self, data)
+            }
+        };
+        if status != 0 {
+            return error last_net_error();
+        }
+    }
 
     /// Wait for the next message. An accepted server session finishes its
     /// current message at shutdown, starts the closing handshake and returns
     /// `.None` on the next receive. A peer close also returns `.None`.
-    fn recv(self) -> Result<Option<Message>, net.NetError>;
-
-    /// Wait at most `timeout` for the next message: `Err(TimedOut(0))` when
-    /// it passes, `.None` once the peer has closed.
-    fn recv_timeout(self, timeout: duration) -> Result<Option<Message>, net.NetError>;
+    #[io_timeout]
+    pub fn recv(self) -> Option<Message> fails net.NetError {
+        let status = unsafe {
+            hew_ws_recv_next(self, -1)
+        };
+        if status == RECV_TEXT {
+            .Some(Message.Text(unsafe {
+                hew_ws_take_text(self)
+            }))
+        } else if status == RECV_BINARY {
+            .Some(Message.Binary(unsafe {
+                hew_ws_take_binary(self)
+            }))
+        } else if status == RECV_CLOSED {
+            .None
+        } else {
+            return error last_net_error();
+        }
+    }
 
     /// Attach this connection to an actor (Erlang-style active mode).
     /// The runtime reads frames in a background thread and delivers each
@@ -144,74 +169,9 @@ pub trait ConnMethods {
     /// `handler` is the actor that will receive `on_message` and `on_close`.
     /// The compiler synthesizes both protocol message IDs from the concrete
     /// actor type behind the handle.
-    fn attach(self, handler: WebSocketHandler);
-}
-
-impl ConnMethods for Conn {
-    fn subprotocol(self) -> Option<string> {
-        let selected = unsafe {
-            hew_ws_subprotocol(self)
-        };
-        if selected.is_empty() { .None } else { .Some(selected) }
-    }
-    #[io_timeout]
-    fn send_text(self, text: string) -> Result<(), net.NetError> {
-        if unsafe {
-            hew_ws_send_text(self, text)
-        } == 0 {
-            .Ok(())
-        } else {
-            .Err(last_net_error())
-        }
-    }
-    #[io_timeout]
-    fn send_binary(self, data: bytes) -> Result<(), net.NetError> {
-        if unsafe {
-            hew_ws_send_binary(self, data)
-        } == 0 {
-            .Ok(())
-        } else {
-            .Err(last_net_error())
-        }
-    }
-    #[io_timeout]
-    fn recv(self) -> Result<Option<Message>, net.NetError> {
-        next_message(self, -1)
-    }
-    fn recv_timeout(self, timeout: duration) -> Option<Message> fails net.NetError {
-        let ms = net.duration_ms("websocket.Conn.recv_timeout", timeout)?;
-        next_message(self, ms)?
-    }
-    /// Compiler-lowered active-mode attach.
-    ///
-    /// The runtime delivers owned messages using the selected actor handlers.
     #[runtime(family = WebSocketAttachLocal, authority = Service, symbol = hew_ws_attach_native, lowering = actor_ingress, target = native, classification = "non-declarable-stdlib", receiver = opaque, data = on_message, close = on_close)]
-    fn attach(self, handler: WebSocketHandler) {}
-}
+    pub fn attach(self, handler: WebSocketHandler) {}
 
-/// Receive one message, waiting at most `deadline_ms` (negative: no limit).
-fn next_message(conn: Conn, deadline_ms: i64) -> Result<Option<Message>, net.NetError> {
-    let status = unsafe {
-        hew_ws_recv_next(conn, deadline_ms)
-    };
-    if status == RECV_TEXT {
-        .Ok(.Some(Message.Text(unsafe {
-            hew_ws_take_text(conn)
-        })))
-    } else if status == RECV_BINARY {
-        .Ok(.Some(Message.Binary(unsafe {
-            hew_ws_take_binary(conn)
-        })))
-    } else if status == RECV_CLOSED {
-        .Ok(.None)
-    } else if status == RECV_TIMED_OUT {
-        .Err(net.NetError.TimedOut(0))
-    } else {
-        .Err(last_net_error())
-    }
-}
-
-impl Conn {
     /// Release this connection early. Scope exit performs the same release.
     pub fn close(consume self) {
         unsafe {
@@ -286,7 +246,7 @@ impl Server {
 /// actor Echo {
 ///     let conn: websocket.Conn;
 ///     receive fn on_message(text: string) {
-///         let _ = conn.send_text("echo: " + text);
+///         let _ = conn.send(.Text("echo: " + text));
 ///     }
 ///     receive fn on_close() {
 ///         println("disconnected");

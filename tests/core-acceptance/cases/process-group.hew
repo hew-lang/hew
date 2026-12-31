@@ -5,7 +5,7 @@ import std.stream;
 // therefore finishes only once the whole group has gone.
 fn shell(script: string) -> process.Child fails process.ProcessError {
     let command = process.Command { program: "sh", args: ["-c", script], stdin: .Null, stdout: .Piped, stderr: .Inherit };
-    process.start_group(command, process.inherited_options())?
+    process.start(command, group: true)?
 }
 
 fn main() fails process.ProcessError {

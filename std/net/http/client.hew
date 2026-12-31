@@ -7,27 +7,29 @@
 //!
 //! Response accessors: `status()`, `body()`, `header(name)`, `content_type()`,
 //! `headers()` (all headers as `Vec<(string, string)>`), and `close()`.
-//! The `_string` convenience helpers (`request_string`, `get_string`,
-//! `post_string`) return checked results, preserving transport and decoding errors.
 //!
 //! # Examples
 //!
 //! ```hew,no_run
 //! import std.net.http.client;
 //!
+//! fn page(url: string) -> string fails client.HttpError {
+//!     let response = client.get(url)?;
+//!     response.body()?
+//! }
+//!
 //! fn main() {
-//!     match client.get_string("https://example.com") {
+//!     match page("https://example.com") {
 //!         .Ok(body) => println(body),
 //!         .Err(err) => println(f"request failed: {err}"),
 //!     }
 //!
-//!     var headers: Vec<(string, string)> = Vec.new();
-//!     headers.push(("Accept", "application/json"));
-//!     let resp = client.request("GET", "https://api.example.com/data", "", headers).expect("request succeeds");
+//!     let resp = client.request("GET", "https://api.example.com/data", headers: [("Accept", "application/json")]).expect("request succeeds");
 //!     println(resp.status());
-//!     resp.close();
 //! }
 //! ```
+
+import std.net.mime;
 
 /// An opaque HTTP response handle.
 ///
@@ -232,18 +234,6 @@ impl Response {
     }
 }
 
-// ── Module-level helpers ──────────────────────────────────────────────
-fn empty_headers() -> Vec<(string, string)> {
-    var headers: Vec<(string, string)> = Vec.new();
-    headers
-}
-
-fn content_type_headers(content_type: string) -> Vec<(string, string)> {
-    var headers: Vec<(string, string)> = Vec.new();
-    headers.push(("Content-Type", content_type));
-    headers
-}
-
 // ── Module-level functions ────────────────────────────────────────────
 /// Perform an HTTP request and return a `Response` handle.
 ///
@@ -257,15 +247,12 @@ fn content_type_headers(content_type: string) -> Vec<(string, string)> {
 /// import std.net.http.client;
 ///
 /// fn main() {
-///     var headers: Vec<(string, string)> = Vec.new();
-///     headers.push(("Accept", "application/json"));
-///     let resp = client.request("GET", "https://example.com", "", headers).expect("request succeeds");
+///     let resp = client.request("GET", "https://example.com", headers: [("Accept", "application/json")]).expect("request succeeds");
 ///     println(resp.status());
-///     resp.close();
 /// }
 /// ```
 #[io_timeout]
-pub fn request(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response fails HttpError {
+pub fn request(method: string, url: string, body: string = "", headers: Vec<(string, string)> = []) -> Response fails HttpError {
     let response = unsafe {
         hew_http_request_hew(method, url, body, headers)
     };
@@ -294,32 +281,6 @@ pub fn request(method: string, url: string, body: string, headers: Vec<(string, 
     response
 }
 
-/// Perform an HTTP request and return the response body as a string.
-///
-/// Each header entry is a `(name, value)` pair, e.g. `("Accept", "application/json")`.
-/// Returns an error on transport or network failure. Non-2xx HTTP responses
-/// still return `Ok` (the body may be empty); use `client.request`
-/// to inspect the status code.
-///
-/// # Examples
-///
-/// ```hew,no_run
-/// import std.net.http.client;
-///
-/// fn main() {
-///     var headers: Vec<(string, string)> = Vec.new();
-///     match client.request_string("GET", "https://example.com", "", headers) {
-///         .Ok(body) => println(body),
-///         .Err(err) => println(f"request failed: {err}"),
-///     }
-/// }
-/// ```
-#[io_timeout]
-pub fn request_string(method: string, url: string, body: string, headers: Vec<(string, string)>) -> string fails HttpError {
-    let response = request(method, url, body, headers)?;
-    response.body()?
-}
-
 /// Perform an HTTP GET request and return a `Response` handle.
 ///
 /// # Examples
@@ -335,7 +296,7 @@ pub fn request_string(method: string, url: string, body: string, headers: Vec<(s
 /// ```
 #[io_timeout]
 pub fn get(url: string) -> Response fails HttpError {
-    request("GET", url, "", empty_headers())?
+    request("GET", url)?
 }
 
 /// Perform an HTTP POST request and return a `Response` handle.
@@ -346,66 +307,13 @@ pub fn get(url: string) -> Response fails HttpError {
 /// import std.net.http.client;
 ///
 /// fn main() {
-///     let resp = client.post("https://api.example.com/data", "application/json", "{}").expect("request succeeds");
+///     let resp = client.post("https://api.example.com/data", "{}", .Json).expect("request succeeds");
 ///     resp.close();
 /// }
 /// ```
 #[io_timeout]
-pub fn post(url: string, content_type: string, body: string) -> Response fails HttpError {
-    request("POST", url, body, content_type_headers(content_type))?
-}
-
-/// Perform an HTTP GET request and return the response body as a string.
-///
-/// This is a convenience function that combines the request and body
-/// extraction in a single call.
-///
-/// Returns an error on transport or network failure. Non-2xx HTTP responses
-/// still return `Ok` (the body may be empty); use `client.get`
-/// to inspect the status code.
-///
-/// # Examples
-///
-/// ```hew,no_run
-/// import std.net.http.client;
-///
-/// fn main() {
-///     match client.get_string("https://example.com") {
-///         .Ok(body) => println(body),
-///         .Err(err) => println(f"request failed: {err}"),
-///     }
-/// }
-/// ```
-#[io_timeout]
-pub fn get_string(url: string) -> string fails HttpError {
-    request_string("GET", url, "", empty_headers())?
-}
-
-/// Perform an HTTP POST request and return the response body as a string.
-///
-/// Returns an error on transport or network failure. Non-2xx HTTP responses
-/// still return `Ok` (the body may be empty); use `client.post`
-/// to inspect the status code.
-///
-/// # Examples
-///
-/// ```hew,no_run
-/// import std.net.http.client;
-///
-/// fn main() {
-///     match client.post_string(
-///         "https://api.example.com/submit",
-///         "application/json",
-///         "{\"key\": \"value\"}",
-///     ) {
-///         .Ok(body) => println(body),
-///         .Err(err) => println(f"request failed: {err}"),
-///     }
-/// }
-/// ```
-#[io_timeout]
-pub fn post_string(url: string, content_type: string, body: string) -> string fails HttpError {
-    request_string("POST", url, body, content_type_headers(content_type))?
+pub fn post(url: string, body: string, content_type: mime.ContentType) -> Response fails HttpError {
+    request("POST", url, body, [("Content-Type", f"{content_type}")])?
 }
 
 // ── FFI bindings (implementation detail) ──────────────────────────────

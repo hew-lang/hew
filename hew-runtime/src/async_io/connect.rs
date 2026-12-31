@@ -1,8 +1,7 @@
 //! Connection producers own the address, DNS work and any undelivered socket.
 
-use crate::request_deadline::RequestDeadline;
 use std::ffi::c_void;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,24 +11,8 @@ use super::{HewAsyncIo, IoFailure, IoProducer, IoValue};
 use crate::blocking_pool::{shared_blocking_pool_opt, submit_waiting_owned, HewBlockingPool};
 use crate::wake::HewWaker;
 
-enum Address {
-    Endpoint(String),
-    Host(String, u16),
-}
-
-impl Address {
-    fn resolve(&self) -> std::io::Result<Vec<SocketAddr>> {
-        match self {
-            Self::Endpoint(address) => address.to_socket_addrs().map(Iterator::collect),
-            Self::Host(host, port) => (host.as_str(), *port)
-                .to_socket_addrs()
-                .map(Iterator::collect),
-        }
-    }
-}
-
 struct ConnectJob {
-    address: Address,
+    address: String,
     operation: IoProducer,
 }
 
@@ -37,7 +20,7 @@ impl ConnectJob {
     fn run(&self) -> Result<IoValue, IoFailure> {
         let addresses = self
             .address
-            .resolve()
+            .to_socket_addrs()
             .map_err(|error| IoFailure::from_io("resolve TCP address", &error))?;
         let mut last_error = std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
@@ -91,13 +74,10 @@ unsafe extern "C" fn run_connect_job(context: *mut c_void) {
 unsafe fn submit(
     pool: Option<*mut HewBlockingPool>,
     waker: *const HewWaker,
-    address: Result<Address, IoFailure>,
-    timeout: RequestDeadline,
+    address: Result<String, IoFailure>,
 ) -> *const HewAsyncIo {
     // SAFETY: the entrypoint lends its descriptor through this call.
-    let mut initial = unsafe { HewAsyncIo::pending(waker, None) };
-    initial.cap = initial.cap.earlier(timeout);
-    let operation = Arc::new(initial);
+    let operation = Arc::new(unsafe { HewAsyncIo::pending(waker, None) });
     if !operation.admit() {
         return Arc::into_raw(operation);
     }
@@ -150,41 +130,5 @@ pub unsafe extern "C" fn hew_async_tcp_connect(
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: submission copies the address and retains the borrowed waker.
-    unsafe {
-        submit(
-            shared_blocking_pool_opt(),
-            waker,
-            owned_address(address).map(Address::Endpoint),
-            RequestDeadline::default(),
-        )
-    }
-}
-
-/// Start a connection with one deadline covering queueing, DNS and handshakes.
-///
-/// # Safety
-/// `host` and `waker` obey the same borrowing contract as `hew_async_tcp_connect`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_tcp_connect_timeout(
-    host: *const HewString,
-    port: i32,
-    timeout_ms: i32,
-    waker: *const HewWaker,
-) -> *const HewAsyncIo {
-    let timeout = if timeout_ms < 0 {
-        RequestDeadline::default()
-    } else {
-        RequestDeadline::after(i64::from(timeout_ms) * 1_000_000)
-    };
-    // SAFETY: copy the borrowed host before producer admission.
-    let address = unsafe { owned_address(host) }.and_then(|host| {
-        let port =
-            u16::try_from(port).map_err(|_| IoFailure::invalid("TCP port is outside 0..65535"))?;
-        if timeout_ms < 0 {
-            return Err(IoFailure::invalid("TCP connection timeout is negative"));
-        }
-        Ok(Address::Host(host, port))
-    });
-    // SAFETY: the request owns its host and submission retains the waker.
-    unsafe { submit(shared_blocking_pool_opt(), waker, address, timeout) }
+    unsafe { submit(shared_blocking_pool_opt(), waker, owned_address(address)) }
 }

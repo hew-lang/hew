@@ -16,7 +16,7 @@ fn files(path: string, bytes: bytes) {
     let _ = fs.read(path);
     let _ = fs.read_bytes(path);
     let _ = fs.write(path, "text");
-    let _ = fs.write_bytes(path, bytes);
+    let _ = fs.write(path, bytes);
     let _ = fs.exists(path);
 }
 fn sockets(listener: net.Listener, conn: net.Connection, bytes: bytes) {
@@ -80,7 +80,7 @@ fn canonical_io_wrappers_propagate_checked_native_operation_effects() {
         "fs.read(path)",
         "fs.read_bytes(path)",
         "fs.write(path, \"text\")",
-        "fs.write_bytes(path, bytes)",
+        "fs.write(path, bytes)",
         "listener.accept()",
         "conn.recv()",
         "conn.send(bytes)",

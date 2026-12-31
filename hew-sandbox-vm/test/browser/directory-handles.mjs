@@ -94,7 +94,7 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
         assert(fs.read("../outside/value").is_err());
         assert(fs.write("../outside/value", "escape").is_err());
         fs.write("text", "雪\\0🍁").expect("write text");
-        fs.write_bytes("binary", b"A\\xffB").expect("write bytes");
+        fs.write("binary", b"A\\xffB").expect("write bytes");
       }`);
     for (const access of ["read", "write"]) {
       const denied = await vm.runBytecode(direct, {
@@ -221,10 +221,10 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
     );
     const paths = compile(`import std.path;
       fn main() {
-        assert(path.is_dir("child"));
-        assert(!path.is_dir("child/value"));
-        assert(!path.is_file("child"));
-        assert(!path.exists("missing"));
+        assert(fs.is_dir("child"));
+        assert(!fs.is_dir("child/value"));
+        assert(!fs.is_file("child"));
+        assert(!fs.exists("missing"));
         assert(path.absolute("child/../value") == "/child/../value");
         let matches = path.glob("**/item-[αβ]?.txt").expect("recursive walk");
         assert(matches.len() == 2);

@@ -120,7 +120,6 @@ export type AsyncIoOp =
   | "TcpWrite"
   | "TcpAccept"
   | "TcpConnect"
-  | "TcpConnectTimeout"
   | "StdinReadLine"
   | "WaitForShutdown"
   | "SinkFinish"
@@ -152,11 +151,7 @@ export type AsyncIoOp =
   | "QuicSend"
   | "QuicRecv"
   | "SmtpConnect"
-  | "SmtpConnectTls"
-  | "SmtpSend"
-  | "SmtpSendHtml"
-  | "SmtpSendOnce"
-  | "SmtpSendHtmlOnce";
+  | "SmtpSend";
 export type BlockV1 = {
   id: number;
   params: Array<ValueDef>;

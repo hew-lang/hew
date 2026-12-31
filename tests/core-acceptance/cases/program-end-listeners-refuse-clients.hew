@@ -28,7 +28,7 @@ actor Worker {
         let plain = net.listen("127.0.0.1:0").expect("listen");
         let web = server.listen("127.0.0.1:0").expect("http");
         let socket = websocket.listen("127.0.0.1:0").expect("websocket");
-        let datagram = quic.new_server("127.0.0.1:0").expect("quic");
+        let datagram = quic.new_server("127.0.0.1:0", .SelfSigned).expect("quic");
         let port = plain.local_port();
         let queued = net.connect(f"127.0.0.1:{port}").expect("connect");
         shutdown();
@@ -45,7 +45,7 @@ actor Worker {
         println(f"late listener refuses: {refuses(late.local_port())}");
         println(f"http refuses: {refuses(web.port())}");
         println(f"websocket refuses: {refuses(socket.port())}");
-        let caller = quic.new_client().expect("quic client");
+        let caller = quic.new_insecure_client().expect("quic client");
         let answer = select {
             result from fork caller.connect(datagram.observe().local_addr, "localhost") => match result {
                 .Ok(_) => "accepted",

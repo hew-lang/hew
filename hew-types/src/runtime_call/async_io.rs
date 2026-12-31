@@ -129,7 +129,6 @@ pub enum AsyncIoOp {
     TcpWrite,
     TcpAccept,
     TcpConnect,
-    TcpConnectTimeout,
     StdinReadLine,
     WaitForShutdown,
     SinkFinish,
@@ -161,11 +160,7 @@ pub enum AsyncIoOp {
     QuicSend,
     QuicRecv,
     SmtpConnect,
-    SmtpConnectTls,
     SmtpSend,
-    SmtpSendHtml,
-    SmtpSendOnce,
-    SmtpSendHtmlOnce,
 }
 
 impl AsyncIoOp {
@@ -175,17 +170,13 @@ impl AsyncIoOp {
             Self::WaitForShutdown
             | Self::StdinReadLine
             | Self::TcpConnect
-            | Self::TcpConnectTimeout
             | Self::FileOpenRead
             | Self::FileOpenWrite
             | Self::StreamOpenFile
             | Self::TlsConnect
             | Self::WebSocketConnect
             | Self::HttpSend
-            | Self::SmtpConnect
-            | Self::SmtpConnectTls
-            | Self::SmtpSendOnce
-            | Self::SmtpSendHtmlOnce => crate::runtime_call::RuntimeAuthority::Ambient,
+            | Self::SmtpConnect => crate::runtime_call::RuntimeAuthority::Ambient,
             Self::TcpRead
             | Self::TcpWrite
             | Self::TcpAccept
@@ -211,8 +202,7 @@ impl AsyncIoOp {
             | Self::QuicConnectionEvent
             | Self::QuicSend
             | Self::QuicRecv
-            | Self::SmtpSend
-            | Self::SmtpSendHtml => crate::runtime_call::RuntimeAuthority::Service,
+            | Self::SmtpSend => crate::runtime_call::RuntimeAuthority::Service,
         }
     }
 
@@ -220,7 +210,6 @@ impl AsyncIoOp {
     pub const fn argument_loan(self) -> AsyncIoLoan {
         match self {
             Self::TcpConnect
-            | Self::TcpConnectTimeout
             | Self::StdinReadLine
             | Self::WaitForShutdown
             | Self::DirectoryOpenReadFile
@@ -241,11 +230,7 @@ impl AsyncIoOp {
             | Self::HttpRespond
             | Self::HttpSend
             | Self::SmtpConnect
-            | Self::SmtpConnectTls
-            | Self::SmtpSend
-            | Self::SmtpSendHtml
-            | Self::SmtpSendOnce
-            | Self::SmtpSendHtmlOnce => AsyncIoLoan::UntilSubmitReturns,
+            | Self::SmtpSend => AsyncIoLoan::UntilSubmitReturns,
             Self::TcpRead
             | Self::TcpWrite
             | Self::TcpAccept
@@ -280,7 +265,6 @@ impl AsyncIoOp {
             Self::TcpWrite => "hew_tcp_write",
             Self::TcpAccept => "hew_tcp_accept",
             Self::TcpConnect => "hew_tcp_connect",
-            Self::TcpConnectTimeout => "hew_tcp_connect_timeout",
             Self::WaitForShutdown => "hew_wait_for_shutdown",
             Self::StdinReadLine => "hew_stdin_read_line",
             Self::WebSocketAccept => "hew_ws_server_accept",
@@ -301,11 +285,7 @@ impl AsyncIoOp {
             Self::QuicSend => "hew_quic_stream_send_timeout_hew",
             Self::QuicRecv => "hew_quic_stream_recv_timeout_hew",
             Self::SmtpConnect => "hew_smtp_connect",
-            Self::SmtpConnectTls => "hew_smtp_connect_tls",
             Self::SmtpSend => "hew_smtp_send",
-            Self::SmtpSendHtml => "hew_smtp_send_html",
-            Self::SmtpSendOnce => "hew_smtp_send_once",
-            Self::SmtpSendHtmlOnce => "hew_smtp_send_html_once",
         }
     }
 
@@ -329,7 +309,6 @@ impl AsyncIoOp {
             Self::TcpWrite => "hew_async_tcp_write",
             Self::TcpAccept => "hew_async_tcp_accept",
             Self::TcpConnect => "hew_async_tcp_connect",
-            Self::TcpConnectTimeout => "hew_async_tcp_connect_timeout",
             Self::WaitForShutdown => "hew_async_wait_for_shutdown",
             Self::StdinReadLine => "hew_async_stdin_read_line",
             Self::WebSocketAccept => "hew_async_ws_server_accept",
@@ -350,11 +329,7 @@ impl AsyncIoOp {
             Self::QuicSend => "hew_async_quic_send",
             Self::QuicRecv => "hew_async_quic_recv",
             Self::SmtpConnect => "hew_async_smtp_connect",
-            Self::SmtpConnectTls => "hew_async_smtp_connect_tls",
             Self::SmtpSend => "hew_async_smtp_send",
-            Self::SmtpSendHtml => "hew_async_smtp_send_html",
-            Self::SmtpSendOnce => "hew_async_smtp_send_once",
-            Self::SmtpSendHtmlOnce => "hew_async_smtp_send_html_once",
         }
     }
 
@@ -362,9 +337,7 @@ impl AsyncIoOp {
     pub const fn resume(self) -> AsyncIoResume {
         match self {
             Self::TcpRead | Self::StdinReadLine | Self::FileRead => AsyncIoResume::Bytes,
-            Self::TcpAccept | Self::TcpConnect | Self::TcpConnectTimeout => {
-                AsyncIoResume::Connection
-            }
+            Self::TcpAccept | Self::TcpConnect => AsyncIoResume::Connection,
             Self::FileOpenRead | Self::DirectoryOpenReadFile => {
                 AsyncIoResume::Library("hew_async_take_read_file")
             }
@@ -398,12 +371,8 @@ impl AsyncIoOp {
             }
             Self::QuicSend => AsyncIoResume::Library("hew_async_quic_take_send"),
             Self::QuicRecv => AsyncIoResume::Library("hew_async_quic_take_recv"),
-            Self::SmtpConnect | Self::SmtpConnectTls => {
-                AsyncIoResume::Library("hew_async_smtp_take_connect")
-            }
-            Self::SmtpSend | Self::SmtpSendHtml | Self::SmtpSendOnce | Self::SmtpSendHtmlOnce => {
-                AsyncIoResume::Library("hew_async_smtp_take_send")
-            }
+            Self::SmtpConnect => AsyncIoResume::Library("hew_async_smtp_take_connect"),
+            Self::SmtpSend => AsyncIoResume::Library("hew_async_smtp_take_send"),
         }
     }
 
@@ -556,14 +525,13 @@ impl AsyncIoOp {
             Self::QuicRecv => {
                 runtime_semantic_contract(&[QUIC_STREAM, INTEGER], FreshOwned(Bytes), &[])
             }
-            Self::SmtpConnect | Self::SmtpConnectTls => {
-                runtime_semantic_contract(&[PATH, TIMEOUT, PATH, PATH], FreshOwned(SMTP.ty), &[])
-            }
-            Self::SmtpSend | Self::SmtpSendHtml => {
-                runtime_semantic_contract(&[SMTP, PATH, PATH, PATH, PATH], BitCopy(I32), &[])
-            }
-            Self::SmtpSendOnce | Self::SmtpSendHtmlOnce => runtime_semantic_contract(
-                &[PATH, TIMEOUT, PATH, PATH, PATH, PATH, PATH, PATH],
+            Self::SmtpConnect => runtime_semantic_contract(
+                &[PATH, TIMEOUT, PATH, PATH, INTEGER],
+                FreshOwned(SMTP.ty),
+                &[],
+            ),
+            Self::SmtpSend => runtime_semantic_contract(
+                &[SMTP, PATH, PATH, PATH, PATH, INTEGER],
                 BitCopy(I32),
                 &[],
             ),
@@ -630,11 +598,6 @@ impl AsyncIoOp {
             Self::StdinReadLine => runtime_semantic_contract(&[], FreshOwned(Bytes), &[]),
             Self::TcpConnect => runtime_semantic_contract(
                 &[PATH],
-                FreshOwned(IoHandle(IoHandleKind::Connection)),
-                &[],
-            ),
-            Self::TcpConnectTimeout => runtime_semantic_contract(
-                &[PATH, INTEGER, INTEGER],
                 FreshOwned(IoHandle(IoHandleKind::Connection)),
                 &[],
             ),

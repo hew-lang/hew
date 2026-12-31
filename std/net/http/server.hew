@@ -14,7 +14,7 @@
 //!     match http.listen(":8080") {
 //!         .Ok(server) => {
 //!             for req in server.incoming() {
-//!                 let _ = req.respond_text(200, "Hello from Hew!");
+//!                 let _ = req.respond(200, "Hello from Hew!");
 //!             }
 //!         }
 //!         .Err(err) => {
@@ -25,6 +25,8 @@
 //! ```
 
 import std.net;
+
+import std.net.mime;
 
 import std.stream;
 
@@ -168,7 +170,7 @@ impl Server {
     /// fn main() fails net.NetError {
     ///     let server = http.listen("127.0.0.1:8080")?;
     ///     for req in server.incoming() {
-    ///         let _ = req.respond_text(200, f"you asked for {req.path()}");
+    ///         let _ = req.respond(200, f"you asked for {req.path()}");
     ///     }
     /// }
     /// ```
@@ -188,63 +190,95 @@ gen fn accepted_requests(consume server: Server) -> Request {
 }
 
 // ── Request methods ───────────────────────────────────────────────────
-/// Methods available on an HTTP `Request`.
-pub trait RequestMethods {
+impl Request {
     /// Return the HTTP method (e.g. `"GET"`, `"POST"`).
-    fn method(self) -> string;
+    pub fn method(self) -> string {
+        unsafe {
+            hew_http_request_method(self)
+        }
+    }
 
     /// Return the request path (e.g. `"/api/users"`).
-    fn path(self) -> string;
+    pub fn path(self) -> string {
+        unsafe {
+            hew_http_request_path(self)
+        }
+    }
 
     /// Return the named header, or `None` when absent.
-    fn header(self, name: string) -> Option<string> fails net.NetError;
+    pub fn header(self, name: string) -> Option<string> fails net.NetError {
+        let value = unsafe {
+            hew_http_request_header(self, name)
+        };
+        let detail = unsafe {
+            hew_http_last_error()
+        };
+        if !detail.is_empty() {
+            return error last_error();
+        }
+        if unsafe {
+            hew_http_request_has_header(self, name)
+        } {
+            .Some(value)
+        } else {
+            .None
+        }
+    }
 
     /// Return all request headers as a list of `(name, value)` pairs.
     ///
     /// The returned vector is owned by the caller; Hew frees it automatically
     /// when it goes out of scope. Returns an error if the request handle is
     /// invalid or has already been responded to.
-    fn headers(self) -> Vec<(string, string)> fails net.NetError;
+    pub fn headers(self) -> Vec<(string, string)> fails net.NetError {
+        let pairs = unsafe {
+            hew_http_request_headers(self)
+        };
+        let detail = unsafe {
+            hew_http_last_error()
+        };
+        if !detail.is_empty() {
+            return error last_error();
+        }
+        pairs
+    }
 
-    /// Return the request body, decoded according to `encoding`.
-    ///
-    /// Text is decoded as UTF-8. An empty encoding selects UTF-8; other
-    /// encodings and invalid UTF-8 bytes return errors.
+    /// Return the request body as text. Invalid UTF-8 returns an error.
     ///
     /// The server answers a request whose body it cannot take, and this call
     /// then returns an error: 413 over the size limit (at once when the
     /// declared length is over it), 408 past the deadline, and 400 for a body
     /// that is malformed or ends early.
-    fn body(self, encoding: string) -> string fails net.NetError;
+    #[io_timeout]
+    pub fn body(self) -> string fails net.NetError {
+        let value = unsafe {
+            hew_http_request_body(self)
+        };
+        let failed = unsafe {
+            !hew_http_last_error().is_empty()
+        };
+        if failed {
+            return error last_error();
+        }
+        value
+    }
 
     /// Consume this request and send a full HTTP response.
     ///
     /// The `Content-Length` header is derived from `body` automatically. Waits
     /// until the client's connection has taken the response.
-    fn respond(consume self, status: i64, content_type: string, body: string) -> Result<(), net.NetError>;
-
-    /// Send a plain-text HTTP response.
-    ///
-    /// # Examples
-    ///
-    /// ```hew,no_run
-    /// import std.net.http.server as http;
-    ///
-    /// fn main() {
-    ///     match http.listen(":8080") {
-    ///         .Ok(server) => {
-    ///             let req = server.accept().expect("accept request");
-    ///             req.respond_text(200, "OK").expect("respond_text succeeds");
-    ///             server.close();
-    ///         }
-    ///         .Err(err) => println(f"{err}"),
-    ///     }
-    /// }
-    /// ```
-    fn respond_text(consume self, status: i64, body: string) -> Result<(), net.NetError>;
-
-    /// Send a JSON HTTP response with `Content-Type: application/json`.
-    fn respond_json(consume self, status: i64, json: string) -> Result<(), net.NetError>;
+    #[io_timeout]
+    pub fn respond(consume self, status: i64, body: string, content_type: mime.ContentType = .Text) fails net.NetError {
+        if !valid_response_status(status) {
+            return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");
+        }
+        let result = unsafe {
+            hew_http_respond(self, status as i32, f"{content_type}", body)
+        };
+        if result < 0 {
+            return error last_error();
+        }
+    }
 
     /// Consume this request and return a `Sink` for chunked response output.
     ///
@@ -264,7 +298,7 @@ pub trait RequestMethods {
     ///     match http.listen(":8080") {
     ///         .Ok(server) => {
     ///             let req = server.accept().expect("accept request");
-    ///             let body = req.respond_stream(200, "text/plain").expect("begin response");
+    ///             let body = req.respond_stream(200).expect("begin response");
     ///             body.send("chunk 1").expect("send");
     ///             body.send("chunk 2").expect("send");
     ///             body.close();
@@ -274,102 +308,13 @@ pub trait RequestMethods {
     ///     }
     /// }
     /// ```
-    fn respond_stream(consume self, status: i64, content_type: string) -> Result<Sink<string>, net.NetError>;
-}
-
-impl RequestMethods for Request {
-    /// Return the HTTP method (e.g. `"GET"`, `"POST"`).
-    fn method(self) -> string {
-        unsafe {
-            hew_http_request_method(self)
-        }
-    }
-    /// Return the request path (e.g. `"/api/users"`).
-    fn path(self) -> string {
-        unsafe {
-            hew_http_request_path(self)
-        }
-    }
-    /// Return the named header, or `None` when absent.
-    fn header(self, name: string) -> Option<string> fails net.NetError {
-        let value = unsafe {
-            hew_http_request_header(self, name)
-        };
-        let detail = unsafe {
-            hew_http_last_error()
-        };
-        if !detail.is_empty() {
-            return error last_error();
-        }
-        if unsafe {
-            hew_http_request_has_header(self, name)
-        } {
-            .Some(value)
-        } else {
-            .None
-        }
-    }
-    /// Return all request headers as a list of `(name, value)` pairs.
-    fn headers(self) -> Vec<(string, string)> fails net.NetError {
-        let pairs = unsafe {
-            hew_http_request_headers(self)
-        };
-        let detail = unsafe {
-            hew_http_last_error()
-        };
-        if !detail.is_empty() {
-            return error last_error();
-        }
-        pairs
-    }
-    /// Return the request body decoded according to `encoding`.
     #[io_timeout]
-    fn body(self, encoding: string) -> string fails net.NetError {
-        if !encoding.is_empty() && encoding.to_lower() != "utf-8" {
-            return error net.NetError.InvalidArgument(f"unsupported HTTP body encoding: {encoding}");
-        }
-        let value = unsafe {
-            hew_http_request_body(self)
-        };
-        let failed = unsafe {
-            !hew_http_last_error().is_empty()
-        };
-        if failed {
-            return error last_error();
-        }
-        value
-    }
-    /// Consume this request and send a full HTTP response.
-    #[io_timeout]
-    fn respond(consume self, status: i64, content_type: string, body: string) fails net.NetError {
-        if !valid_response_status(status) {
-            return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");
-        }
-        let result = unsafe {
-            hew_http_respond(self, status as i32, content_type, body)
-        };
-        if result < 0 {
-            return error last_error();
-        }
-    }
-    /// Send a plain-text HTTP response.
-    #[io_timeout]
-    fn respond_text(consume self, status: i64, body: string) fails net.NetError {
-        self.respond(status, "text/plain; charset=utf-8", body)?;
-    }
-    /// Send a JSON HTTP response.
-    #[io_timeout]
-    fn respond_json(consume self, status: i64, json: string) fails net.NetError {
-        self.respond(status, "application/json", json)?;
-    }
-    /// Begin a streaming response.
-    #[io_timeout]
-    fn respond_stream(consume self, status: i64, content_type: string) -> Sink<string> fails net.NetError {
+    pub fn respond_stream(consume self, status: i64, content_type: mime.ContentType = .Text) -> Sink<string> fails net.NetError {
         if !valid_response_status(status) {
             return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");
         }
         let sink = unsafe {
-            hew_http_respond_stream(self, status as i32, content_type)
+            hew_http_respond_stream(self, status as i32, f"{content_type}")
         };
         if unsafe {
             hew_sink_is_valid(sink) != 0
@@ -424,18 +369,18 @@ impl Request {
 ///     }
 /// }
 /// ```
-pub fn listen(addr: string) -> Result<Server, net.NetError> {
-    let server = unsafe {
-        hew_http_server_new(addr)
+///
+/// Without `limits`, the server has up to 1024 connections at once and later
+/// clients wait. With them, the limits hold from the first connection and an
+/// excess connection is closed at once. Durations round up to whole
+/// milliseconds.
+pub fn listen(addr: string, limits: Option<Limits> = .None) -> Result<Server, net.NetError> {
+    let .Some(bounds) = limits else {
+        return listen_result(unsafe {
+            hew_http_server_new(addr)
+        });
     };
-    listen_result(server)
-}
-
-/// Listen with limits in effect from the first connection. Excess connections
-/// are closed immediately. Pass `.None` to allow reuse without a fixed age.
-/// Durations round up to whole milliseconds.
-pub fn listen_with(addr: string, limits: Limits) -> Result<Server, net.NetError> {
-    let age = match limits.max_connection_age {
+    let age = match bounds.max_connection_age {
         .Some(value) => {
             if value <= 0ns {
                 return .Err(net.NetError.InvalidArgument("HTTP connection age must be positive"));
@@ -445,7 +390,7 @@ pub fn listen_with(addr: string, limits: Limits) -> Result<Server, net.NetError>
         .None => 0,
     };
     let server = unsafe {
-        hew_http_server_new_with_limits(addr, limits.max_connections, limits.request_timeout.millis_ceil(), age)
+        hew_http_server_new_with_limits(addr, bounds.max_connections, bounds.request_timeout.millis_ceil(), age)
     };
     listen_result(server)
 }

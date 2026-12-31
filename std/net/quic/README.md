@@ -26,7 +26,7 @@ and the last observed error without consuming anything.
 import std.net.quic;
 
 fn main() {
-    let ep = quic.new_server(":4433").expect("bind server");
+    let ep = quic.new_server(":4433", .SelfSigned).expect("bind server");
     let conn = ep.accept().expect("accept connection");
     let stream = conn.accept_stream().expect("accept stream");
     let data = stream.recv().expect("receive request");
@@ -44,7 +44,7 @@ fn main() {
 import std.net.quic;
 
 fn main() {
-    let ep = quic.new_client().expect("create client");
+    let ep = quic.new_insecure_client().expect("create client");
     let conn = ep.connect("127.0.0.1:4433", "localhost").expect("connect to server");
     let stream = conn.open_stream().expect("open stream");
     stream.send(b"hello quic").expect("send succeeds");
@@ -71,17 +71,17 @@ fn main() {
 | `QUICStreamObservation`     | Snapshot of stream state                            |
 | `QUICEvent`                 | An observed connection or stream state-change event |
 
-`new_client()` and `new_server()` are development helpers. For deployed systems,
-prefer the explicit TLS constructors shown in the API table below.
+`new_insecure_client()` and a server with `.SelfSigned` are for development. A
+deployed client uses `new_client()`, which verifies the server's certificate.
 
 ### Module Functions
 
-| Function                                            | Description                               |
-| --------------------------------------------------- | ----------------------------------------- |
-| `quic.new_client()`                                 | Create a development client endpoint      |
-| `quic.new_client_with_ca(ca_pem)`                   | Create a client endpoint with trusted CAs |
-| `quic.new_server(addr)`                             | Bind a development server endpoint        |
-| `quic.new_server_with_tls(addr, cert_pem, key_pem)` | Bind a server endpoint with explicit TLS  |
+| Function                                         | Description                                                                            |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `quic.new_client(trust)`                         | Create a client that verifies servers; `trust` is a `tls.Trust`, `.Bundled` by default |
+| `quic.new_insecure_client()`                     | Create a development client that accepts any certificate                               |
+| `quic.new_server(addr, .Pem(cert_pem, key_pem))` | Bind a server endpoint with your certificate                                           |
+| `quic.new_server(addr, .SelfSigned)`             | Bind a development server endpoint                                                     |
 
 ### QUICEndpoint Methods
 

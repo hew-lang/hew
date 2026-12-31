@@ -269,6 +269,7 @@ unsafe extern "C" fn block_worker(context: *mut c_void) {
 
 #[test]
 fn queued_connection_deadline_wakes_before_producer_admission() {
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
     let _runtime = crate::runtime_test_guard();
     let pool = crate::blocking_pool::shared_blocking_pool_opt().unwrap();
     let gate: WorkerGate = Arc::new((Mutex::new(false), Condvar::new()));
@@ -288,18 +289,17 @@ fn queued_connection_deadline_wakes_before_producer_admission() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let signal = Arc::new(ReadySignal::default());
-    let host = string_from_str("127.0.0.1");
+    let address = string_from_str(&listener.local_addr().unwrap().to_string());
     // A deadline no run reaches on its own: a short real one can pass before
     // the job queues, and the connection then times out without a producer.
-    // SAFETY: the operation copies host and retains the descriptor before return.
+    let _context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: RequestDeadline::after(3_600_000_000_000),
+        ..HewExecutionContext::default()
+    });
+    // SAFETY: the operation copies address and retains the descriptor before return.
     let operation = unsafe {
-        let operation = hew_async_tcp_connect_timeout(
-            host,
-            i32::from(listener.local_addr().unwrap().port()),
-            3_600_000,
-            &descriptor(&signal),
-        );
-        string_release(host);
+        let operation = hew_async_tcp_connect(address, &descriptor(&signal));
+        string_release(address);
         operation
     };
     // SAFETY: operation is live; the queued job holds the only producer.

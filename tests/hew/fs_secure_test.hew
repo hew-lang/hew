@@ -56,15 +56,15 @@ fn create_private_is_exclusive_and_private() {
     let key = f"{scratch("create")}/key";
     let _ = fs.delete(key);
     if !unix() {
-        assert(is_unsupported(fs.create_private(key, b"\x01")));
+        assert(is_unsupported(fs.create_new(key, b"\x01")));
         return;
     }
-    fs.create_private(key, b"\x01\x02\x03").expect("first create");
-    match fs.create_private(key, b"\x09") {
+    fs.create_new(key, b"\x01\x02\x03").expect("first create");
+    match fs.create_new(key, b"\x09") {
         .Err(fs.IoError.AlreadyExists(_)) => {}
         _ => panic("a second create must refuse the existing file"),
     }
-    let found = fs.symlink_metadata(key).expect("metadata");
+    let found = fs.metadata(key, follow_links: false).expect("metadata");
     assert(found.size == 3);
     assert((found.mode ?? -1) == 0o600);
     assert(found.owner == fs.current_owner());
@@ -97,10 +97,10 @@ fn create_new_applies_the_exact_mode() {
 fn mkdir_private_overrides_the_umask() {
     let dir = f"{scratch("mkdir")}/private";
     if !unix() {
-        assert(is_unsupported(fs.mkdir_private(dir)));
+        assert(is_unsupported(fs.mkdir(dir, .Some(0o700))));
         return;
     }
-    fs.mkdir_private(dir).expect("mkdir");
+    fs.mkdir(dir, .Some(0o700)).expect("mkdir");
     let found = fs.metadata(dir).expect("metadata");
     match found.kind {
         fs.FileKind.Directory => {}
@@ -108,7 +108,7 @@ fn mkdir_private_overrides_the_umask() {
     }
     assert((found.mode ?? -1) == 0o700);
     assert(found.is_private());
-    match fs.mkdir_private(dir) {
+    match fs.mkdir(dir, .Some(0o700)) {
         .Err(fs.IoError.AlreadyExists(_)) => {}
         _ => panic("a second mkdir must refuse the existing directory"),
     }
@@ -118,7 +118,7 @@ fn mkdir_private_overrides_the_umask() {
 fn read_nofollow_refuses_a_directory_and_an_oversized_file() {
     let root = scratch("read");
     let file = f"{root}/data";
-    fs.write_bytes(file, b"0123456789").expect("write");
+    fs.write(file, b"0123456789").expect("write");
     assert(fs.read_nofollow(file, 10).expect("read at the limit").len() == 10);
     assert(fs.read_nofollow(file, 9).is_err());
     assert(fs.read_nofollow(root, 16).is_err());
@@ -161,7 +161,7 @@ fn create_new_keeps_set_user_id_after_writing() {
 fn metadata_reports_kind_and_platform_fields() {
     let root = scratch("meta");
     let file = f"{root}/data";
-    fs.write_bytes(file, b"abc").expect("write");
+    fs.write(file, b"abc").expect("write");
     let found = fs.metadata(file).expect("metadata");
     match found.kind {
         fs.FileKind.File => {}
@@ -170,7 +170,7 @@ fn metadata_reports_kind_and_platform_fields() {
     assert(found.size == 3);
     assert(found.mode.is_some() == unix());
     assert(found.owner.is_some() == unix());
-    match fs.symlink_metadata(f"{root}/absent") {
+    match fs.metadata(f"{root}/absent", follow_links: false) {
         .Err(fs.IoError.NotFound(_)) => {}
         _ => panic("an absent path is NotFound"),
     }
@@ -203,6 +203,6 @@ fn space_reports_consistent_capacity() {
     assert(space.available <= space.free);
     assert(fs.space(f"{root}/absent").is_err());
     let file = f"{root}/data";
-    fs.write_bytes(file, b"x").expect("write");
+    fs.write(file, b"x").expect("write");
     assert(fs.space(file).expect("space of a file").total == space.total);
 }

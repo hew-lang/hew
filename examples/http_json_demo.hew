@@ -29,8 +29,9 @@ import std.net.http.client;
 import std.encoding.json.{self, Value};
 
 // Fetch a URL and preserve transport or body-decoding errors.
-fn fetch(url: string) -> Result<string, client.HttpError> {
-    client.get_string(url)
+fn fetch(url: string) -> string fails client.HttpError {
+    let response = client.get(url)?;
+    response.body()?
 }
 
 // Distinguish a missing field from a value of the wrong kind.

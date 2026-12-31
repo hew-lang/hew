@@ -330,7 +330,7 @@ fn main() {
         println("REQUEST");
         store.hold().expect("hold");
         let body = store.get().expect("get");
-        request.respond_text(200, body).expect("respond");
+        request.respond(200, body).expect("respond");
     }
     println(f"SAVED {store.save().expect("save")}");
 }
@@ -372,7 +372,7 @@ actor Responder {
         let server = http.listen("127.0.0.1:0").expect("listen");
         println(f"PORT {server.port()}");
         let request = server.accept().expect("accept");
-        let body = request.respond_stream(200, "text/plain").expect("respond");
+        let body = request.respond_stream(200).expect("respond");
         body.try_send("begun").expect("there is room for a first chunk");
         loop {
             match body.send("chunk") {
@@ -512,7 +512,7 @@ actor Responder {
         let server = http.listen("127.0.0.1:0").expect("listen");
         println(f"PORT {server.port()}");
         let request = server.accept().expect("accept");
-        let body = request.respond_stream(200, "text/plain").expect("respond");
+        let body = request.respond_stream(200).expect("respond");
         send_all(body);
         println("sent");
         body.finish();
@@ -534,7 +534,7 @@ fn main() {
     println(f"PORT {server.port()}");
     let request = server.accept().expect("accept");
     defer println("delivered");
-    let body = request.respond_stream(200, "text/plain").expect("respond");
+    let body = request.respond_stream(200).expect("respond");
     send_all(body);
     println("sent");
 }
@@ -547,7 +547,7 @@ fn main() {
     let server = http.listen("127.0.0.1:0").expect("listen");
     println(f"PORT {server.port()}");
     let request = server.accept().expect("accept");
-    let body = request.respond_stream(200, "text/plain").expect("respond");
+    let body = request.respond_stream(200).expect("respond");
     server.close();
     send_all(body);
     println("sent");
@@ -564,7 +564,7 @@ actor Responder {
         let server = http.listen("127.0.0.1:0").expect("listen");
         println(f"PORT {server.port()}");
         let request = server.accept().expect("accept");
-        let body = request.respond_stream(200, "text/plain").expect("respond");
+        let body = request.respond_stream(200).expect("respond");
         send_all(body);
         shutdown();
         println("sent");
@@ -610,7 +610,7 @@ actor Responder {{
         let server = http.listen("127.0.0.1:0").expect("listen");
         println(f"PORT {{server.port()}}");
         let request = server.accept().expect("accept");
-        let body = request.respond_stream(200, "text/plain").expect("respond");
+        let body = request.respond_stream(200).expect("respond");
         let (items, source): (Sink<string>, Stream<string>) = stream.pipe(4 * CHUNKS).expect("pipe");
         for i in 0..4 {{
             send_all(items);
@@ -696,7 +696,7 @@ actor Responder {{
         let server = http.listen("127.0.0.1:0").expect("listen");
         println(f"PORT {{server.port()}}");
         let request = server.accept().expect("accept");
-        let body = request.respond_stream(200, "text/plain").expect("respond");
+        let body = request.respond_stream(200).expect("respond");
         body.send("begun").expect("send");
         println("begun");
         io.read_line().expect("go");
@@ -758,7 +758,7 @@ fn main() {
     let server = http.listen("127.0.0.1:0").expect("listen");
     println(f"PORT {server.port()}");
     let request = server.accept().expect("accept");
-    let body = request.respond_stream(200, "text/plain").expect("respond");
+    let body = request.respond_stream(200).expect("respond");
     body.send("begun").expect("send");
     println("begun");
     io.read_line().expect("go");
@@ -785,9 +785,9 @@ actor Reader {
         println(f"PORT {server.port()}");
         let request = server.accept().expect("accept");
         println("reading");
-        let text = request.body("").expect("whole body");
+        let text = request.body().expect("whole body");
         assert(text == "abcdef");
-        request.respond_text(200, text).expect("respond");
+        request.respond(200, text).expect("respond");
         match server.accept() {
             .Err(.Cancelled(_)) => println("no more requests"),
             _ => panic("admitted another request"),
@@ -842,7 +842,7 @@ fn main() {
     let listener = http.listen("127.0.0.1:0").expect("listen");
     println(f"PORT {listener.port()}");
     let request = listener.accept().expect("request");
-    request.respond_text(200, "ok").expect("response");
+    request.respond(200, "ok").expect("response");
     os.wait_for_shutdown();
     println("closed");
     io.read_line().expect("release");
@@ -1014,7 +1014,8 @@ fn announce() {
 fn main() {
     fork announce();
     let url = os.args()[1];
-    println(client.get_string(url).expect("response"));
+    let response = client.get(url).expect("response");
+    println(response.body().expect("body"));
 }
 "#,
     )
@@ -1065,7 +1066,7 @@ const LIBRARY_WAITS: [(&str, &str, &str, &str); 2] = [
         println(f"PORT {server.port()}");
         let request = server.accept().expect("accept");
 "#,
-        r#"let _ = request.body("");"#,
+        r"let _ = request.body();",
     ),
     (
         "http.client",

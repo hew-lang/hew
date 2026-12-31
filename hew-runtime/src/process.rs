@@ -278,41 +278,6 @@ fn stdio(code: i32, context: &str) -> Option<Stdio> {
 /// Start `program` with `args` (never through a shell) and the given stdio
 /// modes: 0 inherit, 1 null, 2 piped.
 ///
-/// Returns a heap-allocated [`HewProcess`], or null with the failure in the
-/// last-error slot. The caller releases it with [`hew_process_drop`].
-///
-/// # Safety
-///
-/// `program` must be a live managed handle, or null (empty). `args` must be
-/// null or a valid `Vec<String>`-backed [`HewVec`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_process_start(
-    program: *const HewString,
-    args: *mut HewVec,
-    stdin: i32,
-    stdout: i32,
-    stderr: i32,
-) -> *mut HewProcess {
-    const CONTEXT: &str = "hew_process_start";
-    crate::file_io::clear_file_io_error();
-    if refused_for_shutdown(CONTEXT) {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: program is a borrowed managed handle at this ABI boundary.
-    let Some(program) = (unsafe { process_input(program, CONTEXT) }) else {
-        return std::ptr::null_mut();
-    };
-    // SAFETY: args is either null or a valid Vec<String>-backed HewVec.
-    let Some(args) = (unsafe { hewvec_string_args(args, CONTEXT) }) else {
-        return std::ptr::null_mut();
-    };
-    let mut command = Command::new(&program);
-    command.args(args);
-    spawn_child(command, &program, stdin, stdout, stderr, false, CONTEXT)
-}
-
-/// Start a child with per-child environment and working-directory options.
-///
 /// `inherit` preserves the parent's environment when true; otherwise the child
 /// starts with an empty environment. Parallel `names` and `values` vectors apply
 /// bindings in order (last wins, using the host's name comparison). `has_cwd`
@@ -321,15 +286,15 @@ pub unsafe extern "C" fn hew_process_start(
 /// it. No parent state changes.
 /// Validation diagnostics never include environment values.
 ///
-/// Returns the same owned handle as [`hew_process_start`], or null with a
-/// diagnostic. Stdio, exit watching, cancellation and reaping are unchanged.
+/// Returns a heap-allocated [`HewProcess`], or null with the failure in the
+/// last-error slot. The caller releases it with [`hew_process_drop`].
 ///
 /// # Safety
 ///
 /// `program` and `cwd` must be live managed handles or null (empty). `args`,
 /// `names` and `values` must be null or valid string-backed [`HewVec`] pointers.
 #[no_mangle]
-pub unsafe extern "C" fn hew_process_start_with_options(
+pub unsafe extern "C" fn hew_process_start(
     program: *const HewString,
     args: *mut HewVec,
     stdin: i32,
@@ -342,7 +307,7 @@ pub unsafe extern "C" fn hew_process_start_with_options(
     cwd: *const HewString,
     group: bool,
 ) -> *mut HewProcess {
-    const CONTEXT: &str = "hew_process_start_with_options";
+    const CONTEXT: &str = "hew_process_start";
     crate::file_io::clear_file_io_error();
     if refused_for_shutdown(CONTEXT) {
         return std::ptr::null_mut();
@@ -834,13 +799,37 @@ mod tests {
         }
     }
 
+    /// Start `program` in this process's environment and directory.
+    unsafe fn start_plain(
+        program: *const HewString,
+        args: *mut HewVec,
+        [stdin, stdout, stderr]: [i32; 3],
+    ) -> *mut HewProcess {
+        // SAFETY: the caller lends live inputs; null spells an empty one.
+        unsafe {
+            hew_process_start(
+                program,
+                args,
+                stdin,
+                stdout,
+                stderr,
+                true,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                false,
+                std::ptr::null(),
+                false,
+            )
+        }
+    }
+
     /// Start `program` with every stdio mode set to `mode`.
     fn start(program: &str, args: &[&str], mode: i32) -> *mut HewProcess {
         let program = ManagedString::new(program);
         let args = string_vec(args);
         // SAFETY: the program and argv stay live through the call.
         unsafe {
-            let child = hew_process_start(program.as_ptr(), args, mode, mode, mode);
+            let child = start_plain(program.as_ptr(), args, [mode, mode, mode]);
             crate::vec::hew_vec_free(args);
             child
         }
@@ -874,7 +863,7 @@ mod tests {
         let values = string_vec(&bindings.iter().map(|(_, value)| *value).collect::<Vec<_>>());
         // SAFETY: all managed inputs remain live until the call returns.
         unsafe {
-            let child = hew_process_start_with_options(
+            let child = hew_process_start(
                 program.as_ptr(),
                 args,
                 1,
@@ -917,7 +906,7 @@ mod tests {
         let names = string_vec(&["NAME"]);
         // SAFETY: a valid name vector with mismatched empty values is refused.
         unsafe {
-            assert!(hew_process_start_with_options(
+            assert!(hew_process_start(
                 program.as_ptr(),
                 std::ptr::null_mut(),
                 1,
@@ -1102,10 +1091,10 @@ mod tests {
             assert!(hew_process_start_shell(nul.as_ptr()).is_null());
             assert!(read_last_error().contains("interior NUL"));
             let args = string_vec(&["prefix\0suffix"]);
-            assert!(hew_process_start(cmd.as_ptr(), args, 0, 0, 0).is_null());
+            assert!(start_plain(cmd.as_ptr(), args, [0, 0, 0]).is_null());
             assert!(read_last_error().contains("interior NUL"));
             crate::vec::hew_vec_free(args);
-            assert!(hew_process_start(nul.as_ptr(), std::ptr::null_mut(), 0, 0, 0).is_null());
+            assert!(start_plain(nul.as_ptr(), std::ptr::null_mut(), [0, 0, 0]).is_null());
             assert!(read_last_error().contains("interior NUL"));
         }
     }
@@ -1149,7 +1138,7 @@ mod tests {
         unsafe {
             let mut args = crate::vec::hew_vec_new();
             crate::vec::hew_vec_push_i32(&raw mut args, 7);
-            assert!(hew_process_start(cmd.as_ptr(), args, 0, 0, 0).is_null());
+            assert!(start_plain(cmd.as_ptr(), args, [0, 0, 0]).is_null());
             assert!(read_last_error().contains("Vec<String>"));
             crate::vec::hew_vec_free(args);
             crate::hew_clear_error();
@@ -1178,7 +1167,7 @@ mod tests {
         let program = ManagedString::new("unused");
         // SAFETY: the program is live; no OS call may run.
         unsafe {
-            assert!(hew_process_start(program.as_ptr(), std::ptr::null_mut(), 0, 3, 0).is_null());
+            assert!(start_plain(program.as_ptr(), std::ptr::null_mut(), [0, 3, 0]).is_null());
             assert!(read_last_error().contains("unknown stdio mode 3"));
             crate::hew_clear_error();
         }

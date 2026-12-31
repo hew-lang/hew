@@ -18,7 +18,7 @@ fn dependency(body: string) -> Result<string, string> {
         .Some(value) => value,
         .None => return .Err("BENCH_BACKEND is required for /io"),
     };
-    let connection = match net.connect_timeout(address, 10s) {
+    let connection = match net.connect(address, timeout: 10s) {
         .Ok(value) => value,
         .Err(error) => return .Err(f"dependency connect failed: {error}"),
     };
@@ -28,7 +28,7 @@ fn dependency(body: string) -> Result<string, string> {
     if let .Err(error) = connection.set_write_timeout(10s) {
         return .Err(f"dependency write timeout setup failed: {error}");
     }
-    let request = match codec.build_request("POST", address, "/echo", body, "application/octet-stream") {
+    let request = match codec.build_request("POST", address, "/echo", body, .Bytes) {
         .Ok(value) => value,
         .Err(error) => return .Err(f"dependency request build failed: {error}"),
     };
@@ -59,7 +59,7 @@ fn dependency(body: string) -> Result<string, string> {
 }
 
 fn reply(consume connection: net.Connection, status: i64, body: string) {
-    let response = match codec.response_text(status, body) {
+    let response = match codec.build_response(status, body) {
         .Ok(value) => value,
         .Err(_) => {
             connection.close();

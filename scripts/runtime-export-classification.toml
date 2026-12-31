@@ -153,11 +153,7 @@ non-declarable-stdlib = [
   "hew_async_quic_take_send",
   "hew_async_quic_take_stream",
   "hew_async_smtp_connect",
-  "hew_async_smtp_connect_tls",
   "hew_async_smtp_send",
-  "hew_async_smtp_send_html",
-  "hew_async_smtp_send_html_once",
-  "hew_async_smtp_send_once",
   "hew_async_smtp_take_connect",
   "hew_async_smtp_take_send",
   "hew_async_tls_connect",
@@ -299,6 +295,7 @@ stable = [
   "hew_fs_create_new",
   "hew_fs_current_owner",
   "hew_fs_is_dir",
+  "hew_fs_is_file",
   "hew_fs_list_dir",
   "hew_fs_lock_is_valid",
   "hew_fs_metadata",
@@ -405,9 +402,6 @@ stable = [
   "hew_panic",
   "hew_panic_msg",
   "hew_path_absolute",
-  "hew_path_exists",
-  "hew_path_is_dir",
-  "hew_path_is_file",
   "hew_path_separator",
   "hew_pid",
   "hew_print_value",
@@ -421,7 +415,6 @@ stable = [
   "hew_process_signalled",
   "hew_process_start",
   "hew_process_start_shell",
-  "hew_process_start_with_options",
   "hew_process_status",
   "hew_process_take_pipe",
   "hew_process_wait_error",
@@ -543,7 +536,6 @@ stable = [
   "hew_tcp_broadcast_except",
   "hew_tcp_close",
   "hew_tcp_connect",
-  "hew_tcp_connect_timeout",
   "hew_tcp_incoming",
   "hew_tcp_listen",
   "hew_tcp_listener_close",
@@ -729,7 +721,7 @@ stable-stdlib = [
   "hew_quic_last_error",
   "hew_quic_last_error_kind",
   "hew_quic_new_client",
-  "hew_quic_new_client_with_ca",
+  "hew_quic_new_insecure_client",
   "hew_quic_new_server",
   "hew_quic_new_server_with_tls",
   "hew_quic_stream_bytes_received",
@@ -950,7 +942,6 @@ non-declarable = [
   "hew_async_take_write_file",
   "hew_async_tcp_accept",
   "hew_async_tcp_connect",
-  "hew_async_tcp_connect_timeout",
   "hew_async_tcp_read",
   "hew_async_tcp_write",
   "hew_async_wait_for_shutdown",
@@ -3138,13 +3129,6 @@ discharge-depth = "shallow"
 [[ownership.contracts]]
 symbol = "hew_process_start"
 result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-release-symbol = "hew_process_drop"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_process_start_with_options"
-result = "fresh"
 params = [
   "borrow",
   "borrow",
@@ -3391,13 +3375,6 @@ params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-[[ownership.contracts]]
-symbol = "hew_path_exists"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
 # path / glob — hew-runtime/src/path.rs. hew_glob returns a Box'd
 # HewGlobResult (freed by hew_glob_free); hew_glob_get and hew_path_absolute
 # return str_to_malloc strings (fresh). The getter/error/path copies are
@@ -3473,14 +3450,7 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_path_is_dir"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_path_is_file"
+symbol = "hew_fs_is_file"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
@@ -3544,16 +3514,6 @@ release-symbol = "hew_tcp_close"
 discharge-depth = "shallow"
 result-retention = "resource-transfer"
 result-retention-basis = "delegates to timed connect, whose success inserts the new TcpStream under a fresh table handle returned as the sole close token"
-
-[[ownership.contracts]]
-symbol = "hew_tcp_connect_timeout"
-result = "fresh"
-params = ["borrow", "borrow", "borrow"]
-resource-result-type = "std.net.Connection"
-release-symbol = "hew_tcp_close"
-discharge-depth = "shallow"
-result-retention = "resource-transfer"
-result-retention-basis = "success inserts the newly connected TcpStream under a fresh table handle returned as the sole hew_tcp_close token"
 
 [[ownership.contracts]]
 symbol = "hew_tcp_listen"
@@ -4478,8 +4438,8 @@ resource-param-types = ["std.net.tls.TlsStream", ""]
 release-symbol = ""
 discharge-depth = "none"
 
-# SMTP — hew-std/src/smtp.rs. connect(_tls) return Box'd HewSmtpConn handles
-# consumed by hew_smtp_close; all send entries borrow their string params.
+# SMTP — hew-std/src/smtp.rs. connect returns a Box'd HewSmtpConn handle
+# consumed by hew_smtp_close; send borrows its string params.
 [[ownership.contracts]]
 symbol = "hew_smtp_close"
 result = "none"
@@ -4491,22 +4451,12 @@ discharge-depth = "none"
 [[ownership.contracts]]
 symbol = "hew_smtp_connect"
 result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow"]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
 resource-result-type = "std.net.smtp.Conn"
 release-symbol = "hew_smtp_close"
 discharge-depth = "shallow"
 result-retention = "resource-transfer"
 result-retention-basis = "after the transport probe succeeds, returns one fresh Box::into_raw(HewSmtpConn), reclaimed by hew_smtp_close"
-
-[[ownership.contracts]]
-symbol = "hew_smtp_connect_tls"
-result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow"]
-resource-result-type = "std.net.smtp.Conn"
-release-symbol = "hew_smtp_close"
-discharge-depth = "shallow"
-result-retention = "resource-transfer"
-result-retention-basis = "after the implicit-TLS transport probe succeeds, returns one fresh Box::into_raw(HewSmtpConn), reclaimed by hew_smtp_close"
 
 [[ownership.contracts]]
 symbol = "hew_smtp_was_cancelled"
@@ -4526,48 +4476,8 @@ result-retention = "transferred"
 [[ownership.contracts]]
 symbol = "hew_smtp_send"
 result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-resource-param-types = ["std.net.smtp.Conn", "", "", "", ""]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_smtp_send_html"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-resource-param-types = ["std.net.smtp.Conn", "", "", "", ""]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_smtp_send_html_once"
-result = "none"
-params = [
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_smtp_send_once"
-result = "none"
-params = [
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-  "borrow",
-]
+params = ["borrow", "borrow", "borrow", "borrow", "borrow", "borrow"]
+resource-param-types = ["std.net.smtp.Conn", "", "", "", "", ""]
 release-symbol = ""
 discharge-depth = "none"
 
@@ -4803,7 +4713,7 @@ discharge-depth = "none"
 [[ownership.contracts]]
 symbol = "hew_quic_new_client"
 result = "fresh"
-params = []
+params = ["borrow", "borrow"]
 resource-result-type = "std.net.quic.QUICEndpoint"
 release-symbol = "hew_quic_endpoint_close"
 discharge-depth = "shallow"
@@ -4811,9 +4721,9 @@ result-retention = "resource-transfer"
 result-retention-basis = "build_client_endpoint returns one fresh Box::into_raw(HewQuicEndpoint), reclaimed by hew_quic_endpoint_close"
 
 [[ownership.contracts]]
-symbol = "hew_quic_new_client_with_ca"
+symbol = "hew_quic_new_insecure_client"
 result = "fresh"
-params = ["borrow"]
+params = []
 resource-result-type = "std.net.quic.QUICEndpoint"
 release-symbol = "hew_quic_endpoint_close"
 discharge-depth = "shallow"

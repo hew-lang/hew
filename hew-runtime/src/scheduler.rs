@@ -5817,6 +5817,8 @@ mod tests {
             "a queued message after a completed resume re-enqueues the actor"
         );
 
+        // The queued turns refer to the actor.
+        release_queue_for_test();
         // Teardown: drain the queued message + free the mailbox safely.
         // SAFETY: single-threaded test; nothing else references the mailbox.
         unsafe {

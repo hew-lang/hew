@@ -1752,6 +1752,8 @@ mod tests {
                 "the crash was recorded as a clean stop"
             );
             assert_eq!(actor.error_code.load(Ordering::Acquire), 91);
+            // The queued turns refer to the actor.
+            crate::scheduler::release_queue_for_test();
             crate::mailbox::hew_mailbox_free(mailbox);
         }
     }
@@ -1852,6 +1854,8 @@ mod tests {
             );
             super::finish_native_terminal(&actor);
             assert_eq!((hooks.calls, hooks.drops), (1, 1));
+            // The queued turns refer to the actor.
+            crate::scheduler::release_queue_for_test();
             crate::mailbox::hew_mailbox_free(mailbox);
         }
     }

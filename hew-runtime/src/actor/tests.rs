@@ -2883,6 +2883,8 @@ fn injected_drop_fault_reports_loss_not_delivery() {
     );
 
     crate::deterministic::hew_deterministic_reset();
+    // The queued turns refer to the actor.
+    crate::scheduler::release_queue_for_test();
     // SAFETY: the test fully owns the actor and its mailbox.
     unsafe {
         assert!(live_actors::untrack_actor(actor));

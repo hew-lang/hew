@@ -4,7 +4,7 @@ intent = "An element read out of a container is still whole after the container 
 source = "cases/element-read-then-move.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.env]
 HEW_OBSERVE = "hot"

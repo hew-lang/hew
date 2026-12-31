@@ -4,7 +4,7 @@ intent = "A crash that widens a pending group restart to a role it had not taken
 source = "cases/supervisor-group-restart-new-failure-charged.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4, 8]
 
 [case.expected]

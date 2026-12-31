@@ -4,7 +4,7 @@ intent = "A propagated error takes the declared edge, explicit Result data conti
 source = "cases/actor-stream-split.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

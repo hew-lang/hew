@@ -1,0 +1,11 @@
+[[case]]
+id = "math-function-results"
+intent = "The std.math functions return their exact results."
+source = "cases/math-function-results.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "4\n2\n3\n3\n1024\n7\n3\n9\n"
+exit = 0

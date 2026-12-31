@@ -4,7 +4,7 @@ intent = "A supervisor starts when something waits on an actor spawned for a chi
 source = "cases/supervisor-child-argument-actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

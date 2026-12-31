@@ -59,7 +59,7 @@ def npm_integrity(spec: str, registry: str) -> str | None:
 
 def publish_npm() -> None:
     version, registry = os.environ["VERSION"], os.environ["REGISTRY"]
-    for package in ("wasm", "sandbox-vm", "wasm-host", "browser-compiler"):
+    for package in ("wasm", "wasm-host", "browser-compiler"):
         archive = Path(f"packages/hew-lang-{package}-{version}.tgz")
         with tarfile.open(archive) as tar:
             manifest_file = tar.extractfile("package/package.json")

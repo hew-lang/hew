@@ -228,7 +228,7 @@ fn user_hash() {
     println(f"tags {tags.len()} {urgent}");
 }
 
-// Slot order follows the hash that native and the sandbox share, so these
+// Slot order follows the hash that every target shares, so these
 // lines fail if the two backends ever hash an enum differently.
 fn shared_order() {
     var colors: HashSet<Color> = HashSet.new();

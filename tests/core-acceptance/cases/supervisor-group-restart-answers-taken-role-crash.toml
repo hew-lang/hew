@@ -4,7 +4,7 @@ intent = "A role a one-for-all restart took live crashes while the group waits o
 source = "cases/supervisor-group-restart-answers-taken-role-crash.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4, 8]
 
 [case.expected]

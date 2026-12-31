@@ -4,14 +4,12 @@
 ///
 /// This is distinct from both the host compiler's own memory layout
 /// (`cfg!(target_pointer_width)`) and any target ABI/data layout chosen for
-/// LLVM codegen. For example, the browser sandbox VM runs inside a 32-bit
-/// WebAssembly host yet executes Hew `isize` and `usize` at 64 bits with no
-/// target triple.
+/// LLVM codegen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PointerWidth {
     /// 32-bit `isize` and `usize` (e.g. `wasm32` codegen targets).
     Bits32,
-    /// 64-bit `isize` and `usize` (64-bit native targets and the browser VM).
+    /// 64-bit `isize` and `usize` (64-bit native targets).
     #[default]
     Bits64,
 }

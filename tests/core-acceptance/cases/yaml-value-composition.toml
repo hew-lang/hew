@@ -4,7 +4,7 @@ intent = "YAML scalars resolve to the kind the text says, a tag that no value ca
 source = "cases/yaml-value-composition.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "build\n"

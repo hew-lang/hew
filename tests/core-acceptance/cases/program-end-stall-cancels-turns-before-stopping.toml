@@ -4,7 +4,7 @@ intent = "A stall cancels a stuck turn and the message queued behind it but keep
 source = "cases/program-end-stall-cancels-turns-before-stopping.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "main done\nreporter stop begins\nreporter saw 3\nconsumer stop\n"

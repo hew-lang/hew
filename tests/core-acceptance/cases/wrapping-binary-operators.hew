@@ -1,0 +1,18 @@
+fn main() {
+    let a = 10;
+    let b = 3;
+    println(f"wadd: {a &+ b}");
+    println(f"wsub: {a &- b}");
+    println(f"wmul: {a &* b}");
+
+    // 3037000500^2 = 9223372037000250000 > i64.MAX, so the wrapping multiply
+    // overflows and wraps to a two's-complement negative.
+    let base = 3037000500;
+    let sq = base &* base;
+    println(f"wmul_of: {sq}");
+
+    // Feed the wrapped (large-magnitude) value back through wrapping add/sub so
+    // both start from an operand that needs all 64 bits.
+    println(f"wadd_of: {sq &+ sq}");
+    println(f"wsub_of: {sq &- base}");
+}

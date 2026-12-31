@@ -4,7 +4,7 @@ intent = "`restarted` on a role that is not coming back returns at its ruling, a
 source = "cases/supervisor-role-restarted-after-final-end.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

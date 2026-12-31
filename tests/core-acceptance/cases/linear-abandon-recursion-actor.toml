@@ -5,7 +5,7 @@ source = "cases/linear-abandon-recursion-actor.hew"
 suites = ["acceptance", "safety"]
 not_races = "ThreadSanitizer records at most some hundred thousand nested calls and crashes before the program's own stack runs out."
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "crashed\nend\n"

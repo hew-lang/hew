@@ -4,7 +4,7 @@ intent = "A terminate of the root, or of a nested supervisor itself, once that s
 source = "cases/supervisor-restart-init-self-start-late-terminate.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver"]
 deterministic = "schedule=fifo"
 
 [case.env]

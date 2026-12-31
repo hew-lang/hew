@@ -4,7 +4,7 @@ intent = "A child that crashes while a one_for_all group restart stops a tempora
 source = "cases/supervisor-group-temporary-subtree-late-crash.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 4, 8]
 deterministic = "schedule=fifo"
 

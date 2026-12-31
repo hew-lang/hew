@@ -4,7 +4,7 @@ intent = "A shutdown deadline cuts a restart armed an hour away: the report name
 source = "cases/program-end-cut-ends-an-armed-restart.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

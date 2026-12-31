@@ -4,7 +4,7 @@ intent = "A record literal evaluates its base before its fields, wherever the ba
 source = "cases/record-update-base-order.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

@@ -4,7 +4,7 @@ intent = "A fresh Rc yielded to the consumer does not prevent sending an unstart
 source = "cases/generator-send-yield.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

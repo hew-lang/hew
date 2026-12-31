@@ -19,13 +19,9 @@ test = []
 # Development-only translation validation of generated machine selection.
 # Requires a Z3 executable; absent from normal compiler and runtime builds.
 verify-machines = []
-# Wire schema generation uses the existing runtime identities.
-sandbox-schema = ["dep:schemars", "dep:ts-rs"]
 
 [dependencies]
 rustc-hash = { workspace = true }
-schemars = { version = "1.2", optional = true }
-ts-rs = { version = "12", features = ["no-serde-warnings"], optional = true }
 heck = "0.5"
 # Member flag bits of serialization tables, and the decoder `embed!` shares.
 hew-codec = { path = "../hew-codec" }

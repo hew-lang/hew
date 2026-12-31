@@ -4,7 +4,7 @@ intent = "A terminate of a wired supervisor while the prerequisite's init is sus
 source = "cases/supervisor-wired-terminate-during-reconstruction.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "terminate cut the reconstruction\n"

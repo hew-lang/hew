@@ -81,10 +81,10 @@ staged_files pretty_files '*.yml' '*.yaml' '*.json' '*.md' '*.js' '*.jsx' '*.ts'
 # shellcheck disable=SC2154 # pretty_files set by staged_files via eval
 if ((${#pretty_files[@]} > 0)); then
     # Prettier releases format differently, so only the pinned one may write.
-    pinned="$(sed -n 's/.*"prettier": "\(.*\)".*/\1/p' hew-sandbox-vm/package.json)"
+    pinned="$(sed -n 's/.*"prettier": "\(.*\)".*/\1/p' hew-wasm-host/package.json)"
     prettier=""
-    for candidate in hew-sandbox-vm/node_modules/.bin/prettier \
-        "$(git rev-parse --git-common-dir)/../hew-sandbox-vm/node_modules/.bin/prettier" \
+    for candidate in hew-wasm-host/node_modules/.bin/prettier \
+        "$(git rev-parse --git-common-dir)/../hew-wasm-host/node_modules/.bin/prettier" \
         prettier; do
         if [ -n "$pinned" ] && [ "$("$candidate" --version 2>/dev/null)" = "$pinned" ]; then
             prettier="$candidate"
@@ -94,7 +94,7 @@ if ((${#pretty_files[@]} > 0)); then
     if [ -n "$prettier" ]; then
         fmt_and_restage pretty_files "$prettier" --write --log-level silent
     else
-        say "prettier $pinned is not installed (\`make sandbox-vm-deps\` installs it);" \
+        say "prettier $pinned is not installed (\`npm --prefix hew-wasm-host ci\` installs it);" \
             "left ${#pretty_files[@]} staged file(s) unformatted."
     fi
 fi

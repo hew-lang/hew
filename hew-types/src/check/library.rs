@@ -248,7 +248,6 @@ impl Checker {
             ))
         };
         state.wasm_target = self.wasm_target;
-        state.sandbox_target = self.sandbox_target;
         state.pointer_width = self.pointer_width;
         state.embedded_prelude = Arc::clone(&self.embedded_prelude);
         state

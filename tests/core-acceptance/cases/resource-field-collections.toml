@@ -1,0 +1,11 @@
+[[case]]
+id = "resource-field-collections"
+intent = "A resource record's collection fields change in place, in a variable or a closure's capture, and each record closes once with its final contents."
+source = "cases/resource-field-collections.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "edited second\ntally a 2\ntally b 3\nclose tally b 3 start\nclose log 2 edited\n"
+exit = 0

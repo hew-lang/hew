@@ -2,7 +2,7 @@
 id = "example-value_tools-preview"
 intent = "A trial reservation reports its next state without moving the original seat."
 source = "../../examples/value_tools/preview.hew"
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 suites = ["acceptance"]
 timeout_seconds = 30
 

@@ -4,7 +4,7 @@ intent = "A lambda actor in a trait default bounded by Send calls the associated
 source = "cases/lambda-actor-default-send-bound.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 exit = 0

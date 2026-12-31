@@ -4,7 +4,7 @@ intent = "A declared error already delivered ends the stream. A fault during pro
 source = "cases/actor-stream-cleanup-failure.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

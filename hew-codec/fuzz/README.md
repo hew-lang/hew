@@ -1,8 +1,8 @@
 # Codec fuzz testing
 
 cargo-fuzz targets for `hew-codec`: the document parsers and typed walks
-behind `std.encoding.wire`, and the ordinary YAML values `std.encoding.yaml`
-and the sandbox share. This crate builds without the runtime, so it is the
+behind `std.encoding.wire`, and the ordinary YAML values of
+`std.encoding.yaml`. This crate builds without the runtime, so it is the
 light half of the standard-library fuzzing; the rest is in `hew-std/fuzz`.
 
 | Target               | Input                                                              | Properties beyond "never panics"                                                        |

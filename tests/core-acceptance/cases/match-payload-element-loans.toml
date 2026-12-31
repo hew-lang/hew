@@ -4,7 +4,7 @@ intent = "A match on a borrowed enum or Option whose payload is a collection of 
 source = "cases/match-payload-element-loans.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

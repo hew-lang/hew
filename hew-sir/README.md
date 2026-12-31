@@ -9,6 +9,6 @@ facts to LLVM emission.
 source → parser → type checker → HIR → SIR → physical MIR → LLVM → object
 ```
 
-This is the native compiler body path. Unsupported language behaviour is an
-implementation gap; it does not select a legacy lowering fallback. Sandbox
-execution remains a parity goal using the same language semantics.
+This is the native compiler body path; a web page replaces the LLVM stage with
+`hew-codegen-wasm`. Unsupported language behaviour is an
+implementation gap; it does not select a legacy lowering fallback.

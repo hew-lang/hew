@@ -1,8 +1,0 @@
-import std.fs;
-
-fn main() {
-    match fs.read("secret.txt") {
-        .Ok(contents) => println(contents),
-        .Err(_) => println("read failed"),
-    }
-}

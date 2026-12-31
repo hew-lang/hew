@@ -4,7 +4,7 @@ intent = "A termination at the top of a deep nest of scopes wakes the waits in e
 source = "cases/scope-deep-nest-terminate.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "err Dead: the destination actor is gone and will not come back\ndown Terminated\n"

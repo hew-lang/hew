@@ -1,0 +1,11 @@
+[[case]]
+id = "f32-arithmetic-precision"
+intent = "f32 arithmetic rounds to single precision after each operation."
+source = "cases/f32-arithmetic-precision.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "16777216\n"
+exit = 0

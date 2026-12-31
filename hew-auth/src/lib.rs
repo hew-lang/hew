@@ -1,4 +1,4 @@
-//! Authentication primitives shared by the standard library and browser VM.
+//! Authentication primitives used by the standard library.
 //! Hosts supply fresh password salts. JWT verification reads the host clock.
 
 #![forbid(unsafe_code)]

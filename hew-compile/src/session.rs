@@ -15,20 +15,15 @@ use crate::source_paths::{display_source_path, table_source_path};
 /// 2. **Language pointer width** ([`Self::pointer_width`]): the width of Hew
 ///    `isize` and `usize` for type-checking, literal range validation, and HIR
 ///    constant folding. Derived solely from `hir_arch` (`Wasm32` -> 32-bit;
-///    every other architecture, including the browser VM's pinned `X86_64`,
-///    -> 64-bit).
+///    every other architecture -> 64-bit).
 /// 3. **Target ABI layout** (`codegen_triple`): the LLVM target triple from
 ///    which backend `TargetData` and physical layouts are chosen. `None` for
-///    non-codegen hosts such as the browser sandbox VM ([`Self::browser`]),
-///    which interprets verified semantics with no machine ABI at all.
+///    check-only sessions, which have no machine ABI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTarget {
     pub hir_arch: hew_hir::TargetArch,
-    /// Interpreter admission is independent of the language pointer width.
-    pub sandbox: bool,
     /// Optional LLVM target triple from which backend `TargetData` is chosen.
-    /// `None` for non-codegen hosts (such as [`Self::browser`]) and check-only
-    /// sessions that never enter code generation.
+    /// `None` for check-only sessions that never enter code generation.
     pub codegen_triple: Option<String>,
 }
 
@@ -43,27 +38,15 @@ impl SessionTarget {
     pub fn native() -> Self {
         Self {
             hir_arch: hew_hir::TargetArch::host(),
-            sandbox: false,
             codegen_triple: None,
         }
     }
 
-    /// The browser sandbox VM.
-    ///
-    /// The VM interprets verified semantics with its own deterministic
-    /// scheduler and has no machine layout at all, so this is not a codegen
-    /// target and carries no triple. It is pinned to a 64-bit architecture
-    /// because `isize` and `usize` are 64-bit in the VM, matching the native
-    /// execution the parity oracle compares against, and pinned to one exact
-    /// architecture so a browser result does not vary with the host that built
-    /// the wasm package.
+    /// Programs that run in a web page. The editor and the browser compiler
+    /// both use this target, so a page reports what its compiler reports.
     #[must_use]
     pub fn browser() -> Self {
-        Self {
-            hir_arch: hew_hir::TargetArch::X86_64,
-            sandbox: true,
-            codegen_triple: None,
-        }
+        Self::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasip1")
     }
 
     /// Construct a codegen target with its HIR architecture and LLVM triple.
@@ -72,16 +55,14 @@ impl SessionTarget {
         Self {
             hir_arch,
             codegen_triple: Some(codegen_triple.into()),
-            sandbox: false,
         }
     }
 
     /// The single authority mapping a session target to its language pointer
     /// width (`isize` and `usize`).
     ///
-    /// `wasm32` codegen targets use 32-bit pointers; every other target,
-    /// including the browser sandbox VM ([`Self::browser`], whose `hir_arch`
-    /// is pinned to `X86_64`), uses 64-bit pointers.
+    /// `wasm32` targets use 32-bit pointers; every other target uses 64-bit
+    /// pointers.
     #[must_use]
     pub const fn pointer_width(&self) -> hew_types::PointerWidth {
         match self.hir_arch {
@@ -93,10 +74,6 @@ impl SessionTarget {
     }
 
     /// Whether wasm32 capability gates apply to this compilation target.
-    ///
-    /// Distinct from [`Self::pointer_width`]: the browser sandbox VM
-    /// ([`Self::browser`]) runs inside a wasm32 host but executes 64-bit Hew
-    /// semantics without wasm32 codegen gates.
     #[must_use]
     pub const fn is_wasm_target(&self) -> bool {
         matches!(self.hir_arch, hew_hir::TargetArch::Wasm32)
@@ -1025,14 +1002,13 @@ mod session_completion_tests {
     }
 
     #[test]
-    fn browser_and_wasm32_targets_preserve_distinct_pointer_widths_and_triples() {
-        let browser = SessionTarget::browser();
-        assert_eq!(browser.hir_arch, hew_hir::TargetArch::X86_64);
-        assert_eq!(browser.pointer_width(), hew_types::PointerWidth::Bits64);
-        assert_eq!(browser.pointer_width().bits(), 64);
-        assert_eq!(browser.pointer_width().bytes(), 8);
-        assert!(!browser.is_wasm_target());
-        assert_eq!(browser.codegen_triple(), None);
+    fn wasm32_and_x86_64_targets_preserve_distinct_pointer_widths_and_triples() {
+        let wide = SessionTarget::for_codegen(hew_hir::TargetArch::X86_64, "x86_64-linux-gnu");
+        assert_eq!(wide.pointer_width(), hew_types::PointerWidth::Bits64);
+        assert_eq!(wide.pointer_width().bits(), 64);
+        assert_eq!(wide.pointer_width().bytes(), 8);
+        assert!(!wide.is_wasm_target());
+        assert_eq!(wide.codegen_triple(), Some("x86_64-linux-gnu"));
 
         let wasm32 = SessionTarget::for_codegen(hew_hir::TargetArch::Wasm32, "wasm32-wasip1");
         assert_eq!(wasm32.hir_arch, hew_hir::TargetArch::Wasm32);
@@ -1059,28 +1035,28 @@ mod session_completion_tests {
     fn frontend_usize_literal_range_follows_session_target_width() {
         let over_u32_source = "const BIG: usize = 4294967296;\nfn main() -> usize { BIG }\n";
 
-        let browser_options = FrontendOptions {
-            target: SessionTarget::browser(),
+        let wide_options = FrontendOptions {
+            target: SessionTarget::for_codegen(hew_hir::TargetArch::X86_64, "x86_64-linux-gnu"),
             ..Default::default()
         };
-        let browser_state =
-            crate::run_source_frontend(over_u32_source, "browser_width.hew", &browser_options);
+        let wide_state =
+            crate::run_source_frontend(over_u32_source, "wide_width.hew", &wide_options);
         assert!(
-            browser_state.stopped.is_none(),
-            "browser target (64-bit) must accept 4294967296 as usize: {:?}",
-            browser_state.diagnostics
+            wide_state.stopped.is_none(),
+            "a 64-bit target must accept 4294967296 as usize: {:?}",
+            wide_state.diagnostics
         );
-        let browser_tco = browser_state
+        let wide_tco = wide_state
             .typecheck_result
             .as_ref()
             .and_then(|res| res.tco.as_ref())
-            .expect("browser typecheck output");
-        assert_eq!(browser_tco.pointer_width, hew_types::PointerWidth::Bits64);
-        let browser_hir = Session::from_frontend_options(&browser_options)
-            .lower_hir_program(&browser_state.program, browser_tco);
+            .expect("64-bit typecheck output");
+        assert_eq!(wide_tco.pointer_width, hew_types::PointerWidth::Bits64);
+        let wide_hir = Session::from_frontend_options(&wide_options)
+            .lower_hir_program(&wide_state.program, wide_tco);
         assert!(
-            browser_hir.is_ok(),
-            "browser HIR lowering must fold 64-bit usize const cleanly: {browser_hir:?}"
+            wide_hir.is_ok(),
+            "64-bit HIR lowering must fold 64-bit usize const cleanly: {wide_hir:?}"
         );
 
         let wasm32_options = FrontendOptions {

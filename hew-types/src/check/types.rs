@@ -4943,7 +4943,6 @@ pub struct Checker {
     /// Independent of [`Self::pointer_width`]: `wasm_target` governs only
     /// wasm32 capability gates, not the width of `isize`/`usize`.
     pub(super) wasm_target: bool,
-    pub(super) sandbox_target: bool,
     /// Language pointer width governing `isize` and `usize`.
     pub(super) pointer_width: crate::PointerWidth,
     /// Whether the program under check is a synthetic `hew eval` REPL fragment.
@@ -5511,7 +5510,6 @@ impl Checker {
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             wasm_target: false,
-            sandbox_target: false,
             pointer_width: crate::PointerWidth::Bits64,
             repl_fragment: false,
             is_stdlib_source: false,
@@ -5557,11 +5555,6 @@ impl Checker {
             lint_sources: super::LintSources::new(),
             import_type_name_aliases: HashMap::default(),
         }
-    }
-
-    /// Refuse distributed operations before generating interpreter bytecode.
-    pub fn enable_sandbox_target(&mut self) {
-        self.sandbox_target = true;
     }
 
     /// Enable WASM32 capability gates (validation errors and warnings).
@@ -5610,7 +5603,7 @@ impl Checker {
     /// Derived from the compilation session's target rather than host
     /// `cfg!(target_pointer_width)` or `wasm_target`, keeping `isize`/`usize`
     /// classification, literal-fit ranges, and constant evaluation consistent
-    /// across cross-compilation and the 64-bit browser VM.
+    /// across cross-compilation.
     #[must_use]
     pub(super) fn pointer_width(&self) -> u8 {
         self.pointer_width.bits()

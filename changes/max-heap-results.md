@@ -40,6 +40,3 @@
 - `pad_left` and `pad_right` write their result once, so a `#[max_heap]`
   actor needs room only for the padded string, as with `repeat`. They needed
   room for the padding twice over.
-- In the browser sandbox, a pending `mailbox(self, after:)` message counts
-  against a `#[max_heap]` actor's budget from when it is armed, as it does
-  natively, so an actor that keeps arming timers traps at the same point.

@@ -4,7 +4,7 @@ intent = "A refused send ends a main that has no part in the shutdown."
 source = "cases/program-end-refused-send-ends-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "main cleaned up\n"

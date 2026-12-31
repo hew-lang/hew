@@ -1,5 +1,5 @@
 // Single-byte ASCII strings produced at run time share immortal storage on
-// both native and sandbox VM: zero heap charge, copy-on-write on `+=`/`push`,
+// both native and WASI: zero heap charge, copy-on-write on `+=`/`push`,
 // safe actor transfer, and normal heap charging for multi-byte or >1-byte text.
 
 fn ch_str(c: char) -> string {
@@ -154,7 +154,7 @@ fn main() {
     stop(echo);
     stopped(echo);
 
-    // Zero-string-budget and exact-grow-budget parity across native and VM.
+    // Zero-string-budget and exact-grow-budget parity across native and WASI.
     let z = spawn ZeroStringBudget;
     println(f"zero_ok {z.ascii_producers().expect("zero")}");
     println(f"zero_utf8 {trap_name(z.non_ascii_traps())}");

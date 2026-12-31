@@ -400,7 +400,7 @@ intent = "{intent}"
 source = "cases/{case}.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "{stdout.encode("unicode_escape").decode()}"

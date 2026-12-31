@@ -29,19 +29,9 @@ name = "Tier 1"
 crate = "hew-wasm"
 target = "wasm32-unknown-unknown"
 toolchain = "wasm-bindgen"
-use_case = "Browser analysis and verified SIR compilation for the sandbox VM"
+use_case = "Editor analysis in a web page"
 runnable = false
-capability = "analysis-and-sandbox-compilation"
-
-[[tier]]
-id = "sandbox-vm"
-name = "sandbox-vm"
-crate = "hew-sandbox-vm"
-target = "browser-worker"
-toolchain = "typescript"
-use_case = "Browser educational sandbox execution of verified SIR bytecode"
-runnable = true
-capability = "sandbox-vm"
+capability = "analysis"
 
 [[tier]]
 id = "tier2"
@@ -49,7 +39,7 @@ name = "Tier 2"
 crate = "hew-runtime"
 target = "wasm32-wasip1"
 target_alias = "wasm32-wasi"
-use_case = "WASI execution — `hew build --target=wasm32-wasi`"
+use_case = "WASI and web page execution — `hew build --target=wasm32-wasi` and `@hew-lang/browser-compiler`"
 runnable = true
 
 # ---------------------------------------------------------------------------
@@ -86,7 +76,7 @@ id = "observe-counters"
 label = "Runtime counters and in-process scrapes (`std.observe`)"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "WASI and the browser VM measure live storage, actors, ready work and mailbox depth. The VM counts compiler-described guest storage. HEW_OBSERVE=hot enables heap byte totals, turns, mailbox losses by actor and retirement by type on both WASI and the browser VM; WASI also counts allocation/free events and turn duration. The profiler HTTP server, and the message edges that only it and HEW_OBSERVE_RECORD report, require native execution."
+runtime_status = "WASI measures live storage, actors, ready work and mailbox depth. HEW_OBSERVE=hot enables heap byte totals, turns, mailbox losses by actor, retirement by type, allocation/free events and turn duration. The profiler HTTP server, and the message edges that only it and HEW_OBSERVE_RECORD report, require native execution."
 categories = ["runtime"]
 
 [[feature]]
@@ -230,7 +220,7 @@ label = "Ambient I/O deadlines"
 prose_label = "`deadline_remaining()` and per-operation `timeout:`"
 checker = "pass"
 runtime = "cooperative"
-runtime_status = "Files and standard I/O use the earlier of the request deadline, the enclosing scope and the operation timeout. The browser VM uses virtual time. WASI checks expiry before synchronous host I/O and polls stdin readiness against the deadline; preview1 cannot interrupt a host file syscall already in progress. The native-only network and readiness operations below retain their capability refusals with a timeout."
+runtime_status = "Files and standard I/O use the earlier of the request deadline, the enclosing scope and the operation timeout. WASI checks expiry before synchronous host I/O and polls stdin readiness against the deadline; preview1 cannot interrupt a host file syscall already in progress. The native-only network and readiness operations below retain their capability refusals with a timeout."
 categories = ["runtime", "io"]
 
 [[feature]]
@@ -239,7 +229,7 @@ label = "Blocking calls on borrowed resources"
 prose_label = "`#[blocking_on]`"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "WASI executes linked C functions synchronously after checking the deadline. The browser VM runs registered synchronous operations and refuses the blocking-on capability for other endpoints before execution."
+runtime_status = "WASI executes linked C functions synchronously after checking the deadline."
 categories = ["runtime", "io"]
 
 [[feature]]
@@ -248,7 +238,7 @@ label = "Timer operations"
 prose_label = "`#[every(duration)]` periodic handlers"
 checker = "pass"
 runtime = "cooperative"
-runtime_status = "Cooperative periodic dispatch on WASI and checked periodic handlers in the browser VM"
+runtime_status = "Cooperative periodic dispatch"
 categories = ["runtime", "scheduler"]
 
 [[feature]]
@@ -275,10 +265,10 @@ generate_endpoints = [
 ]
 label = "Files and file-backed streams"
 prose_label = "`std.fs.read`, `std.stream.open`, `std.fs.open_read`, `std.fs.open_write`"
-reason = "the WASI host must preopen a directory containing the guest path. The CLI and browser supply no ambient filesystem access"
+reason = "the WASI host must preopen a directory containing the guest path. The CLI supplies no ambient filesystem access, and a web page supplies the files its host options list"
 checker = "pass"
 runtime = "host-dependent"
-runtime_status = "Browser file opens, whole-file reads and writes, file streams and directory creation use the OPFS directory supplied for that direction. File deletion requires removal through a file handle. WASI preview1 reads and writes regular files under explicit directory grants. On WASI, stream reads, line adapters, EOF and select use the same managed results as native execution. Atomic replacement reports uncertain durability when the host cannot sync the directory after a rename. Metadata and bounded reads without following the final symlink use the same grants. WASI preview1 lacks numeric owners, Unix modes, file locks and filesystem capacity queries."
+runtime_status = "WASI preview1 reads and writes regular files under explicit directory grants. On WASI, stream reads, line adapters, EOF and select use the same managed results as native execution. Atomic replacement reports uncertain durability when the host cannot sync the directory after a rename. Metadata and bounded reads without following the final symlink use the same grants. WASI preview1 lacks numeric owners, Unix modes, file locks and filesystem capacity queries."
 categories = ["stdlib", "filesystem"]
 
 [[feature]]
@@ -286,8 +276,8 @@ id = "directory-resources"
 label = "Host-supplied directory resources"
 checker = "pass"
 runtime = "host-dependent"
-runtime_status = "WASI preview1 uses explicitly preopened directories; the browser VM uses explicitly supplied OPFS descendant handles with existing directional directory/file owners and asynchronous host completion; external picker handles are refused"
-reason = "the host must explicitly supply directory authority; no ambient directory is granted by default; browser cancellation drains or aborts pending file operations, while synchronous WASI host syscalls cannot be interrupted after entry"
+runtime_status = "WASI preview1 uses explicitly preopened directories"
+reason = "the host must explicitly supply directory authority; no ambient directory is granted by default; synchronous WASI host syscalls cannot be interrupted after entry"
 generate = "refuse"
 generate_functions = ["std.fs.open_read_dir", "std.fs.open_write_dir"]
 generate_endpoints = ["hew_dir_open_read", "hew_dir_open_write"]
@@ -299,7 +289,7 @@ label = "Shutdown observation"
 prose_label = "`std.os.wait_for_shutdown`"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "Waits for Close on the WASI driver and sandbox VM. A program can request shutdown on either engine."
+runtime_status = "Waits for Close on the WASI driver. A program can request its own shutdown."
 categories = ["stdlib", "os"]
 
 [[feature]]
@@ -802,7 +792,7 @@ prose_label = "`Node.*` (`start`, `shutdown`, `connect`, `identity_key`, `id`, `
 reason = "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
-runtime_status = "Node signing identities, hybrid TLS connections, cluster admission, registry/SWIM, structural service acquisition, cross-node lifecycle and metadata transport between nodes are native-only. WASI and the sandbox VM retain ordinary data codecs, including open enums, and support local metadata, deadlines and trace context."
+runtime_status = "Node signing identities, hybrid TLS connections, cluster admission, registry/SWIM, structural service acquisition, cross-node lifecycle and metadata transport between nodes are native-only. WASI retains ordinary data codecs, including open enums, and supports local metadata, deadlines and trace context."
 categories = ["stdlib", "distributed", "actor"]
 native_only_receivers = [
   "std.builtins.Publication",
@@ -913,7 +903,7 @@ id = "filesystem-inspection"
 label = "Filesystem inspection outside std.fs"
 checker = "pass"
 runtime = "host-dependent"
-runtime_status = "Lexical path operations use the target separator. Path metadata and glob expansion require a preopened directory on WASI or a supplied OPFS read root in the browser. Browser glob matching uses the Wasm compiler module."
+runtime_status = "Lexical path operations use the target separator. Path metadata and glob expansion require a preopened directory."
 categories = ["stdlib", "filesystem"]
 generate = "refuse"
 generate_functions = ["std.path.glob"]

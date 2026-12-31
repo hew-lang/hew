@@ -4,7 +4,7 @@ intent = "A failure names the role of the actor it ends, including a spawner who
 source = "cases/crash-report-names-supervised-role.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

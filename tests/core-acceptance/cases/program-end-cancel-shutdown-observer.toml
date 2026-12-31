@@ -4,7 +4,7 @@ intent = "A scope deadline disarms a select on Close and a later observer still 
 source = "cases/program-end-cancel-shutdown-observer.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = ""
 
 [case.expected]

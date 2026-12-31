@@ -4,7 +4,7 @@ intent = "Owned elements read through an indexed place with a side-effecting ind
 source = "cases/indexed-place-operand-single-eval-owned.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "idx\nwords=2:abab\nidx\nnone=0\nidx\ncopies=3,2,2\nidx\nspliced=2:pqrs:3,2\nidx\nwalked=3\nsource=abcd:xy\nidx\nborrowed=2\n"

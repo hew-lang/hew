@@ -4,7 +4,7 @@ intent = "A `Stream` has the methods of every iterator: `map`, `filter` and `tak
 source = "cases/stream-iterator-methods.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = "A\nC\n"

@@ -11,15 +11,11 @@ fn distance_from_origin(p: Point) -> i64 {
 }
 
 fn quadrant(p: Point) -> string {
-    // Nested single-condition ifs: a guarded match (or a && chain) reads
-    // better, but neither is sandbox-profile-admitted yet, and this example
-    // runs in the browser playground.
-    let x = p.x;
-    let y = p.y;
-    if x > 0 {
-        if y > 0 { "Q1" } else { "Q4" }
-    } else {
-        if y > 0 { "Q2" } else { "Q3" }
+    match p {
+        Point { x, y } if x > 0 && y > 0 => "Q1",
+        Point { x, y } if x > 0 => "Q4",
+        Point { x, y } if y > 0 => "Q2",
+        _ => "Q3",
     }
 }
 

@@ -13,8 +13,7 @@
 //!
 //! A participant that becomes ready joins the back of one ready list; the list
 //! order is the ticket order. `fifo` always takes the front, `random` takes
-//! `splitmix64(seed) % len` (the sandbox VM's pick, so a seed names the same
-//! schedule on both engines). Under a deterministic configuration the clock is
+//! `splitmix64(seed) % len` (so a seed names the same schedule on every target). Under a deterministic configuration the clock is
 //! virtual: it starts at 0, advances a millisecond per spent compute budget,
 //! and jumps to the earliest pending timer when nothing is ready. Nothing ready,
 //! no timer pending and no host operation in flight is a deadlock, reported at once.
@@ -285,7 +284,7 @@ impl Participant {
     }
 }
 
-/// splitmix64, bit-for-bit the sandbox VM's `SeededPrng`.
+/// splitmix64.
 struct SplitMix64(u64);
 
 impl SplitMix64 {
@@ -505,7 +504,7 @@ fn pick() -> Option<Participant> {
     let steps = STEPS.fetch_add(1, Ordering::Relaxed) + 1;
     if steps > config.step_budget {
         // A run that never ends on its own: say what keeps it going, and end
-        // unfinished, as the sandbox VM does (D631(4)).
+        // unfinished.
         crate::program_end::write_held_open_report();
         crate::program_end::exit_stalled();
     }
@@ -978,9 +977,7 @@ mod tests {
     }
 
     #[test]
-    fn splitmix_matches_the_sandbox_vm_sequence() {
-        // Reference values from `hew-sandbox-vm/src/scheduler/prng.ts` with
-        // seed 42: `new SeededPrng(42).nextUint32()` three times.
+    fn a_seed_draws_a_fixed_sequence() {
         let mut prng = SplitMix64::new(42);
         let drawn: Vec<u32> = (0..3).map(|_| prng.next_u32()).collect();
         assert_eq!(drawn, [686_809_907, 1_196_582_743, 1_478_287_871]);

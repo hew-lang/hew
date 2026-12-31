@@ -4,7 +4,7 @@ intent = "A fault in an authored Eq method inside a recursive comparison release
 source = "cases/recursive-equality-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

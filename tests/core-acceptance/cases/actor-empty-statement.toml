@@ -4,7 +4,7 @@ intent = "A zero-argument actor expression can end a statement at its closing br
 source = "cases/actor-empty-statement.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "called\n"

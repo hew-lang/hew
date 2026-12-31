@@ -1,7 +1,7 @@
 [[case]]
 id = "failing-generators"
 intent = "A `gen fn .. fails E` yields `Result<Y, E>` items: `yield y` is `Ok(y)`, `return error` and a failing `?` yield `Err(e)` last and complete, and a consumer takes each item with `?` or `handle`."
-source = "../../examples/sandbox-graduation/failing_generators.hew"
+source = "cases/failing-generators.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 

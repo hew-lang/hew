@@ -4,7 +4,7 @@ intent = "Indexed addition borrows the old resource once and closes each owned v
 source = "cases/arithmetic-resource-vector.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "index\nclose 10\nclose 5\n15\nclose 15\n"

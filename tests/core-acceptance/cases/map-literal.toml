@@ -1,0 +1,11 @@
+[[case]]
+id = "map-literal"
+intent = "A map literal builds its entries."
+source = "cases/map-literal.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "2\n"
+exit = 0

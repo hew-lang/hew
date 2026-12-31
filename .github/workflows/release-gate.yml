@@ -10,7 +10,7 @@
 # The same push starts two other workflows, and this one repeats neither:
 #   - ci.yml runs its complete suite, which is the Linux x86_64 qualification:
 #     workspace tests, native and WASM programs, C ABI, documentation examples,
-#     the browser compiler and native-to-sandbox parity.
+#     the browser compiler.
 #   - release.yml's dry run builds the archives that will ship, links a
 #     consumer against each release library and tests each packaged SDK.
 # scripts/check-release-qualification.py requires all three runs to have

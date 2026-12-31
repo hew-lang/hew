@@ -26,7 +26,6 @@ pub(crate) fn check(args: &[String]) -> super::Result<()> {
             "wasm32-unknown-unknown",
             SessionTarget::for_codegen(TargetArch::Wasm32, "wasm32-unknown-unknown"),
         ),
-        ("sandbox VM", SessionTarget::browser()),
     ] {
         let options = FrontendOptions {
             target,

@@ -4,7 +4,7 @@ intent = "On the deterministic driver, a forked call in a wait cycle is reported
 source = "cases/wait-cycle-fork-timed-sibling.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

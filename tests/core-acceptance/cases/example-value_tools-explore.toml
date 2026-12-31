@@ -2,7 +2,7 @@
 id = "example-value_tools-explore"
 intent = "Bounded search finds the shortest path to a machine invariant violation."
 source = "../../examples/value_tools/explore.hew"
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 suites = ["acceptance"]
 timeout_seconds = 30
 

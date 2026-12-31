@@ -4,7 +4,7 @@ intent = "A chain of 257 generic functions passing one associated type along com
 source = "cases/projection-long-chain.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "7\n"

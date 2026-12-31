@@ -9,8 +9,6 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SANDBOX_VM_PACKAGE = ROOT / "hew-sandbox-vm" / "package.json"
-SANDBOX_VM_LOCK = ROOT / "hew-sandbox-vm" / "package-lock.json"
 BROWSER_COMPILER_PACKAGE = ROOT / "hew-browser-compiler" / "package.json"
 WASM_HOST_PACKAGE = ROOT / "hew-wasm-host" / "package.json"
 BROWSER_COMPILER_LOCK = ROOT / "hew-browser-compiler" / "package-lock.json"
@@ -70,8 +68,6 @@ def main() -> None:
             [
                 "git",
                 "ls-files",
-                "hew-sandbox-vm/package.json",
-                "hew-sandbox-vm/package-lock.json",
                 "hew-browser-compiler/package.json",
                 "hew-wasm-host/package.json",
                 "hew-browser-compiler/package-lock.json",
@@ -82,8 +78,6 @@ def main() -> None:
         ).splitlines()
     )
     for rel, path, check_root_package in (
-        ("hew-sandbox-vm/package.json", SANDBOX_VM_PACKAGE, False),
-        ("hew-sandbox-vm/package-lock.json", SANDBOX_VM_LOCK, True),
         ("hew-browser-compiler/package.json", BROWSER_COMPILER_PACKAGE, False),
         ("hew-wasm-host/package.json", WASM_HOST_PACKAGE, False),
         ("hew-browser-compiler/package-lock.json", BROWSER_COMPILER_LOCK, True),

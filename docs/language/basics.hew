@@ -80,8 +80,8 @@
 //!
 //! ## Numbers, characters and bytes
 //!
-//! `isize` and `usize` are 64 bits natively and in the sandbox, and 32 bits on
-//! `wasm32-wasi`. A number keeps its type when it is bound, passed or
+//! `isize` and `usize` are 64 bits on 64-bit native targets, and 32 bits
+//! on `wasm32-wasi` and in the browser. A number keeps its type when it is bound, passed or
 //! returned, so passing an `i32` where an `i64` is expected is an error until
 //! it is converted with `as`. An operator's operands meet at the wider type
 //! when both are signed fixed-width integers, both unsigned, or both floats:

@@ -9,7 +9,7 @@ is admitted up to its limit plus the reserve while a failure is being settled.
 
 Run `make prove-linear-cleanup` for the Lean proof; it needs Lean 4.19 and
 nothing else. Run `make prove-linear-conformance` to run the rules as programs;
-it builds the compiler and the sandbox VM. Both run in the daily/manual
+it builds the compiler. Both run in the daily/manual
 advisory workflow; normal PRs run neither. `make proof-status` reports the
 Lean proof only; the conformance run has no recorded evidence.
 
@@ -84,10 +84,10 @@ the lowering or the runtime follow the rules in general.
 ## Checked against the implementation
 
 `make prove-linear-conformance` runs `run.py`, which builds each accepted case and
-runs it natively at O0 and O2 and on the sandbox VM. Its stdout must equal the
-trace in its header, and, read on its own, every `new N` must be followed by
-exactly one `commit N` or `rollback N`. Each refused case must be rejected by
-`hew check` and by the sandbox compiler with the code its header names.
+runs it natively at O0 and O2. Its stdout must equal the trace in its header,
+and, read on its own, every `new N` must be followed by exactly one `commit N`
+or `rollback N`. Each refused case must be rejected by `hew check` with the code
+its header names.
 
 | Case                              | Model rule                                                                                                                           |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -132,8 +132,8 @@ exactly one `commit N` or `rollback N`. Each refused case must be rejected by
 
 These cases cover shapes the model has no rule for. Their headers read
 `// Rule: unmodelled: <shape>`, and `run.py` checks them as it checks the
-others: the expected trace and exactly-once finalization on native O0, O2
-and the sandbox VM, or the named refusal from both compilers.
+others: the expected trace and exactly-once finalization on native O0 and O2,
+or the named refusal.
 `send-stop-race.hew` is marked `// Order: not fixed`: which sends are
 delivered varies by run, so only its untraced output and exactly-once
 finalization are checked.

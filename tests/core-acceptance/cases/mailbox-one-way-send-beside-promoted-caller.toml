@@ -4,7 +4,7 @@ intent = "A one-way send to a full drop_old or coalesce mailbox that meets a par
 source = "cases/mailbox-one-way-send-beside-promoted-caller.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2, 8]
 
 [case.expected]

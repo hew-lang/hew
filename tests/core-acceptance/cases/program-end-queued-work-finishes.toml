@@ -4,7 +4,7 @@ intent = "Returning from main keeps the program running until every accepted one
 source = "cases/program-end-queued-work-finishes.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi", "vm"]
+engines = ["driver", "wasi"]
 deterministic = ""
 
 [case.expected]

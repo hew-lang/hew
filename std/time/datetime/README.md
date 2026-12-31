@@ -1,7 +1,7 @@
 # std.time.datetime
 
 Checked UTC parsing, formatting and calendar components for `timestamp`.
-Native and sandbox execution use the same UTC calendar engine. Unix seconds and the
+Every target uses the same UTC calendar engine. Unix seconds and the
 nanosecond fraction retain their precision; explicit offsets normalize to UTC
 and leap seconds return a parse error.
 

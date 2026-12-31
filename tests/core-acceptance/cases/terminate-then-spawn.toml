@@ -4,7 +4,7 @@ intent = "A handler that terminates its own actor and then spawns ends cancelled
 source = "cases/terminate-then-spawn.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 deterministic = "schedule=fifo"
 
 [case.expected]

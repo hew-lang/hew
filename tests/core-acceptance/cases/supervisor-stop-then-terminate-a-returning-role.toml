@@ -4,7 +4,7 @@ intent = "A stop and then a terminate of a role that is coming back end its next
 source = "cases/supervisor-stop-then-terminate-a-returning-role.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 
 [case.expected]
 stdout = """

@@ -4,7 +4,7 @@ intent = "A direct or supervised child start fault after suspension releases unp
 source = "cases/actor-start-fault-contained.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "startup fault contained\nstartup fault contained\ncaller survived startup rollback\n"

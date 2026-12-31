@@ -1130,7 +1130,6 @@ pub fn sequence_element_type(ty: &ResolvedTy) -> Option<&ResolvedTy> {
 
 /// Ordinary vector value operations, independent of element representation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum VecValueOp {
     Swap,
     #[default]
@@ -1199,7 +1198,6 @@ impl VecValueOp {
 
 /// Ordinary map operations with independently owned keys and values.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum MapValueOp {
     #[default]
     New,
@@ -1255,7 +1253,6 @@ impl MapValueOp {
 
 /// Ordinary set operations using the same element and receiver type templates.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum SetValueOp {
     #[default]
     New,
@@ -1288,7 +1285,6 @@ impl SetValueOp {
 macro_rules! encoding_operations {
     ($($(#[$attr:meta])* $op:ident => $suffix:literal),+ $(,)?) => {
         #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
-        #[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum EncodingOp { $($(#[$attr])* $op),+ }
 
         impl EncodingOp {
@@ -1417,7 +1413,6 @@ impl ConsumeVerdict {
 /// `RuntimeCallFamily::MathIntrinsic(...)`; MIR carries that family on the
 /// call so codegen never re-derives the intrinsic from the callee string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum MathIntrinsic {
     #[default]
     Sqrt,
@@ -1477,7 +1472,6 @@ impl MathIntrinsic {}
 /// `bswap`, `bitreverse`, `fshl`/`fshr`) parameterized on the receiver's
 /// width, carried separately as [`IntMethodWidth`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum IntBitOp {
     #[default]
     CountOnes,
@@ -1498,7 +1492,6 @@ pub enum IntBitOp {
 /// value's own bit width (`llvm.ctpop.i8`, `llvm.sadd.sat.i16`, …) and needs
 /// no runtime symbol per width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum IntMethodWidth {
     I8,
     I16,
@@ -1517,7 +1510,6 @@ pub enum IntMethodWidth {
 /// Scoped to `f64`: `RuntimeValueKind` has no `F32` kind yet, matching the
 /// `IntMethodWidth` gap for the narrower integer widths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum FloatMethodOp {
     #[default]
     ToBits,
@@ -1533,7 +1525,6 @@ pub enum FloatMethodOp {
 /// select onto the saturated bound. `Checked*` results are `Option<T>`
 /// through the ordinary `VariantResult` physical form (see the row table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum IntArithKind {
     #[default]
     WrappingAdd,
@@ -1554,7 +1545,6 @@ pub enum IntArithKind {
 /// Selected primitive print representation. Physical lowering carries this
 /// choice and the newline flag to the runtime's tagged print ABI.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum PrintKind {
     I32,
     #[default]

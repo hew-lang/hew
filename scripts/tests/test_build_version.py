@@ -290,13 +290,6 @@ class VersionBump(unittest.TestCase):
             (base / "scripts/version-locks.py").write_text("raise SystemExit(0)\n")
             inputs = {
                 "Cargo.toml": '[workspace.package]\nversion = "0.6.5"\n',
-                "hew-sandbox-vm/package.json": '{"version": "0.6.5"}\n',
-                "hew-sandbox-vm/package-lock.json": '{"version": "0.6.5"}\n',
-                "hew-sandbox-vm/bytecode/package-v1.md": "Hew 0.6.5\n",
-                "hew-sandbox-vm/test/bounds.mjs": (
-                    'const version = "0.6.5";\n'
-                    "const bounds = [-9223372036854775808n, 9223372036854775807n];\n"
-                ),
                 "hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
                 "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
                 "hew-browser-compiler/package-lock.json": '{"version": "0.6.5"}\n',
@@ -355,9 +348,6 @@ class VersionBump(unittest.TestCase):
             }
             inputs = {
                 "Cargo.toml": '[workspace]\nmembers = []\n[workspace.package]\nversion = "0.6.5"\n',
-                "hew-sandbox-vm/package.json": '{"version": "0.6.5"}\n',
-                "hew-sandbox-vm/bytecode/package-v1.md": "Hew 0.6.5\n",
-                "hew-sandbox-vm/test/bounds.mjs": 'const version = "0.6.5";\n',
                 "hew-browser-compiler/package.json": '{"version": "0.6.5"}\n',
                 "hew-wasm-host/package.json": '{"version": "0.6.5"}\n',
                 "hew-browser-compiler/package-lock.json": '{"version": "0.6.5", "packages": {"": {"version": "0.6.5"}}}\n',
@@ -441,38 +431,6 @@ class VersionLocks(unittest.TestCase):
             self.assertIn("nested/Cargo.lock", result.stderr)
             (base / "nested/Cargo.lock").write_text(
                 '[[package]]\nname = "hew-example-compiler"\nversion = "0.11.0-rc1"\n'
-            )
-            result = subprocess.run(command, cwd=base, text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-            (base / "hew-sandbox-vm").mkdir()
-            (base / "hew-sandbox-vm/package.json").write_text(
-                '{"name": "@hew-lang/sandbox-vm", "version": "0.10.0"}\n'
-            )
-            (base / "hew-sandbox-vm/package-lock.json").write_text(
-                '{"name": "@hew-lang/sandbox-vm", "version": "0.11.0-rc1", '
-                '"packages": {"": {"version": "0.10.0"}}}\n'
-            )
-            subprocess.run(
-                [
-                    "git",
-                    "add",
-                    "hew-sandbox-vm/package.json",
-                    "hew-sandbox-vm/package-lock.json",
-                ],
-                cwd=base,
-                check=True,
-            )
-            result = subprocess.run(command, cwd=base, text=True, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("hew-sandbox-vm/package.json", result.stderr)
-            self.assertIn("hew-sandbox-vm/package-lock.json", result.stderr)
-            (base / "hew-sandbox-vm/package.json").write_text(
-                '{"name": "@hew-lang/sandbox-vm", "version": "0.11.0-rc1"}\n'
-            )
-            (base / "hew-sandbox-vm/package-lock.json").write_text(
-                '{"name": "@hew-lang/sandbox-vm", "version": "0.11.0-rc1", '
-                '"packages": {"": {"version": "0.11.0-rc1"}}}\n'
             )
             result = subprocess.run(command, cwd=base, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)

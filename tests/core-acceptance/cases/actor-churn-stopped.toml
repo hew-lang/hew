@@ -5,7 +5,7 @@ source = "cases/actor-churn-stopped.hew"
 suites = ["acceptance"]
 not_races = "Twenty thousand rounds take ThreadSanitizer over twenty minutes; actor-stopped-waits runs the same waits."
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi", "vm"]
+engines = ["threads", "driver", "wasi"]
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

@@ -24,7 +24,6 @@ use strum::EnumIter;
 /// is fail-closed exhaustiveness across consumer match sites: every
 /// consumer must add an arm for a new variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
-#[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum RuntimeCallFamily {
     AsyncIo(AsyncIoOp),
     Semaphore(super::SemaphoreOp),

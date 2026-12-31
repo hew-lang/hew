@@ -4,7 +4,7 @@ intent = "A generic call chain runs with a type at the deepest nesting a trait c
 source = "cases/trait-nesting-depth-limit.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 exit = 0

@@ -4,7 +4,7 @@ intent = "Field replacement preserves previously returned strings. A missing or 
 source = "cases/protobuf-fields.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

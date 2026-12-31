@@ -1232,7 +1232,7 @@ struct MpscQueue<const GAP: usize> {
     head: AtomicPtr<HewMsgNode>,
     /// The link of a node that is never a message. A producer writes it right
     /// after `head`, so the two share a cache line.
-    stub: crate::mpsc::MpscNode,
+    stub: AtomicPtr<HewMsgNode>,
     _gap: [u8; GAP],
     tail: UnsafeCell<*mut HewMsgNode>,
 }
@@ -1270,7 +1270,7 @@ impl<const GAP: usize> MpscQueue<GAP> {
     fn unbound() -> Self {
         Self {
             head: AtomicPtr::new(ptr::null_mut()),
-            stub: crate::mpsc::MpscNode::new(),
+            stub: AtomicPtr::new(ptr::null_mut()),
             _gap: [0; GAP],
             tail: UnsafeCell::new(ptr::null_mut()),
         }

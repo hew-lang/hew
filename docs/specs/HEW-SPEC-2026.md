@@ -4609,6 +4609,23 @@ list the type arguments come first and the `Name = Type` bindings after them:
 `Convert<Text, Output = i64>` is accepted and `Convert<Output = i64, Text>` is
 an error.
 
+**Bounds on types.** Every place that names a generic type owes its bounds: a
+signature, a field, a variant payload, a type alias and an associated type. The
+bound is proven from the arguments or from the enclosing declaration's own
+bounds, and is otherwise `E_TRAIT_BOUND` where the type is written:
+
+```hew
+type Table<K: Hash + Eq> { rows: HashMap<K, i64>; }
+type Names<K: Hash + Eq> { by_name: Table<K>; }
+
+fn main() {
+    let names: Names<string> = Names { by_name: Table { rows: {} } };
+    println(names.by_name.rows.len());
+}
+```
+
+`Names<K>` without its bound is refused.
+
 #### 3.8.4 Associated Types in Traits
 
 Traits can declare associated types that implementors must specify:

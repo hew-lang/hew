@@ -1,0 +1,23 @@
+[package]
+name = "hew-pkg-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+hew-pkg = { path = ".." }
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+zstd = { version = "0.14", default-features = false }
+
+[[bin]]
+name = "fuzz_unpack"
+path = "fuzz_targets/fuzz_unpack.rs"
+test = false
+doc = false

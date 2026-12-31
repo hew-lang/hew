@@ -34,7 +34,15 @@ jobs:
       fail-fast: false
       matrix:
         crate:
-          [hew-parser, hew-codec, hew-runtime, hew-std, hew-cli, hew-oracle]
+          [
+            hew-parser,
+            hew-codec,
+            hew-runtime,
+            hew-std,
+            hew-pkg,
+            hew-cli,
+            hew-oracle,
+          ]
         include:
           # Built with the compiler from hew-oracle.
           - crate: hew-oracle

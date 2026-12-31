@@ -61,10 +61,6 @@
 - A program that exits 1 because of a crash nobody recovered always says so, with
   the number of crashes. The last line was missing when `terminate` or the
   program's end cut a restart, and when a stop hook failed.
-- `restarted(sup.child)` now also waits when failures of other children already
-  exceed the supervisor's restart budget. It used to return for a child that
-  the supervisor was about to stop, and the next call to it failed. A
-  `stop` that waits for a child's replacement counts as well.
 - A supervisor that gives up always says so, on stderr and in traces. When a
   `terminate` arrived at the same moment, the report could be missing.
   A nested supervisor that its parent leaves down also has its
@@ -232,6 +228,9 @@
 
 ### Known issues
 
+- `restarted(sup.child)` can return although failures of other children are
+  about to end that supervisor, so the next call can fail. For a nested
+  supervisor, wait with `restarted(sup.nested)` instead.
 - A `#[max_heap]` actor that takes a TLS or WebSocket connection in active
   mode traps with `HeapExceeded` if the peer sends faster than its handler
   drains the messages. For an untrusted peer, pull data with `read` instead.

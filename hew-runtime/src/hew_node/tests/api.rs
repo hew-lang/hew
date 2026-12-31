@@ -93,10 +93,16 @@ fn next_local_route_slot_never_yields_zero_sentinel() {
 fn local_route_slot_selection_skips_peer_pins() {
     let mut config = crate::peer_binding::PeerAuthConfig::default();
     config
-        .pin_peer(100, PeerCredential::Signer([0x10; 32]))
+        .pin_peer(
+            100,
+            PeerCredential::Signer(crate::node_signer::test_public(0x10)),
+        )
         .unwrap();
     config
-        .pin_peer(101, PeerCredential::Signer([0x11; 32]))
+        .pin_peer(
+            101,
+            PeerCredential::Signer(crate::node_signer::test_public(0x11)),
+        )
         .unwrap();
 
     assert_eq!(
@@ -127,7 +133,7 @@ fn public_start_rejects_replacement_and_releases_identity_on_shutdown() {
     with_current_node_read(|current| assert_eq!(*current, active));
     assert_eq!(
         identity_key(),
-        crate::peer_binding::hex_lower(&signer.public())
+        crate::peer_binding::hex_lower(signer.public().as_bytes())
     );
     let mut out = HewNodeId::default();
     // SAFETY: out remains writable for the call.
@@ -183,7 +189,7 @@ fn concurrent_start_config_keeps_transactions_atomic() {
     let signer = NodeSigner::load_or_create(&keys[winner]).unwrap();
     assert_eq!(
         identity_key(),
-        crate::peer_binding::hex_lower(&signer.public())
+        crate::peer_binding::hex_lower(signer.public().as_bytes())
     );
     // SAFETY: the winning transaction owns this node.
     assert_eq!(unsafe { hew_node_api_shutdown() }, 0);
@@ -397,7 +403,7 @@ fn mixed_node_dials_distinct_peers_over_both_carriers() {
     let mut local_config = signed_node_config(1, local_key, &local_path);
     local_config.transport = Some(PeerTransport::Unix);
     local_config
-        .pin_peer(3, PeerCredential::Signer(mixed_pin))
+        .pin_peer(3, PeerCredential::Signer(mixed_pin.clone()))
         .unwrap();
     let (network, port) = start_tcp_node_pinning(2, network_key, &network_path, &[(3, mixed_pin)]);
     let network_addr = CString::new(format!("tcp://127.0.0.1:{port}")).unwrap();
@@ -603,7 +609,7 @@ fn dial_only_nodes_reach_one_three_transport_listener() {
             )
             .unwrap();
         config
-            .pin_peer(4, PeerCredential::Signer(server_pin))
+            .pin_peer(4, PeerCredential::Signer(server_pin.clone()))
             .unwrap();
         config
     });

@@ -11672,8 +11672,9 @@ in the type system:
   `NodeConfig { listen: Vec<string>, key: string, cluster: string,
   seeds: Vec<string> }` is a prelude record, and
   `NodeConfig.at(uri)` creates a single listener. Set `key`
-  before starting. A file path loads or creates the node's stable Ed25519
-  signing key. Its public key determines `Node.id()` across transport changes
+  before starting. A file path loads or creates the node's stable signing key,
+  which signs with [ML-DSA-65 and Ed25519 together](HEW-DIST-SPEC.md#25-node-signatures).
+  Its public key determines `Node.id()` across transport changes
   and TLS certificate renewals. `Node.identity_key()` returns that public key
   in lowercase hexadecimal.
 - An empty `cluster` isolates the node. An enrolment file binds the local

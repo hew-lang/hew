@@ -573,13 +573,13 @@ fn start_tcp_node_pinning(
     node_id: u16,
     identity: crate::node_signer::NodeSigner,
     identity_path: &std::path::Path,
-    pins: &[(u16, [u8; 32])],
+    pins: &[(u16, crate::node_signer::PublicKey)],
 ) -> (TestNode, u16) {
     let mut config = signed_node_config(node_id, identity, identity_path);
     config.transport = Some(PeerTransport::Tcp);
-    for &(peer_id, peer_pub) in pins {
+    for (peer_id, peer_pub) in pins {
         config
-            .pin_peer(peer_id, PeerCredential::Signer(peer_pub))
+            .pin_peer(*peer_id, PeerCredential::Signer(peer_pub.clone()))
             .expect("distinct authorized TCP peer pin");
     }
     let snapshot = config
@@ -686,7 +686,7 @@ fn start_authorized_quic_mesh_node(
     signer: crate::node_signer::NodeSigner,
     path: &std::path::Path,
     peer_id: u16,
-    peer_signer: [u8; 32],
+    peer_signer: crate::node_signer::PublicKey,
 ) -> (TestNode, u16) {
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string for the duration of this helper.

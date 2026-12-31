@@ -3913,22 +3913,22 @@ fn wasm_admits_crypto_encrypt_module_calls() {
     );
 }
 
-/// `std::crypto::sign` module calls are admitted on wasm32 now that Ed25519
-/// runs on pure-Rust crates across native and `wasm32-wasip1`.
+/// `std.crypto.sign` module calls are admitted on wasm32: both of its
+/// algorithms run on `wasm32-wasip1`.
 #[test]
 fn wasm_admits_crypto_sign_module_calls() {
     let output = typecheck_inline_wasm(
-        r#"
+        r"
         import std.crypto.sign;
 
         fn main() {
-            let key = sign.from_seed(sign.generate_seed()).expect("seed");
+            let key = sign.generate(sign.Algorithm.MlDsa65Ed25519);
             let msg = bytes [0x01, 0x02, 0x03];
             let sig = key.sign(msg);
-            let _ = sign.verify(msg, sig, key.public_key());
+            let _ = key.public_key().verify(msg, sig);
             key.close();
         }
-        "#,
+        ",
     );
     assert!(
         output.errors.is_empty(),
@@ -3959,9 +3959,9 @@ fn native_allows_crypto_encrypt_and_sign_module_calls() {
         import std.crypto.sign;
 
         fn main() {
-            let key = sign.from_seed(sign.generate_seed());
+            let key = sign.generate(sign.Algorithm.MlDsa65Ed25519);
             let msg = bytes [0x01, 0x02, 0x03];
-            let _ = sign.verify(msg, msg, msg);
+            let _ = key.public_key().verify(msg, key.sign(msg));
         }
         ",
     );

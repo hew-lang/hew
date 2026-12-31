@@ -626,16 +626,6 @@ stable-stdlib = [
   "hew_dns_last_error_kind",
   "hew_dns_lookup_host",
   "hew_dns_resolve",
-  "hew_ed25519_expanded_check",
-  "hew_ed25519_key_expanded",
-  "hew_ed25519_key_free",
-  "hew_ed25519_key_from_expanded",
-  "hew_ed25519_key_from_pkcs8",
-  "hew_ed25519_key_from_seed",
-  "hew_ed25519_key_is_valid",
-  "hew_ed25519_key_public",
-  "hew_ed25519_key_sign",
-  "hew_ed25519_verify_hew",
   "hew_encrypt_last_open_error_code",
   "hew_encrypt_last_seal_error_code",
   "hew_encrypt_try_open_hew",
@@ -768,6 +758,18 @@ stable-stdlib = [
   "hew_sha256_hew",
   "hew_sha384_hew",
   "hew_sha512_hew",
+  "hew_sign_key_algorithm",
+  "hew_sign_key_free",
+  "hew_sign_key_from_pkcs8",
+  "hew_sign_key_from_secret",
+  "hew_sign_key_generate",
+  "hew_sign_key_is_valid",
+  "hew_sign_key_public",
+  "hew_sign_key_secret",
+  "hew_sign_key_sign",
+  "hew_sign_public_check",
+  "hew_sign_secret_check",
+  "hew_sign_verify",
   "hew_smtp_close",
   "hew_smtp_conn_is_valid",
   "hew_smtp_last_error",
@@ -3776,46 +3778,52 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# ed25519 signing — hew-std/src/sign.rs. Key material is a runtime-owned
-# handle released by hew_ed25519_key_free; bytes params are borrowed and bytes
-# results (public keys, expanded material, signatures) are fresh.
+# signing — hew-std/src/sign.rs. Keys are runtime-owned handles released by
+# hew_sign_key_free; bytes params are borrowed and bytes results are fresh.
 [[ownership.contracts]]
-symbol = "hew_ed25519_key_from_seed"
+symbol = "hew_sign_key_generate"
 result = "fresh"
 params = ["borrow"]
-release-symbol = "hew_ed25519_key_free"
+release-symbol = "hew_sign_key_free"
 discharge-depth = "shallow"
 
 [[ownership.contracts]]
-symbol = "hew_ed25519_expanded_check"
+symbol = "hew_sign_secret_check"
+result = "none"
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_sign_key_from_secret"
+result = "fresh"
+params = ["borrow", "borrow"]
+release-symbol = "hew_sign_key_free"
+discharge-depth = "shallow"
+
+[[ownership.contracts]]
+symbol = "hew_sign_key_from_pkcs8"
+result = "fresh"
+params = ["borrow"]
+release-symbol = "hew_sign_key_free"
+discharge-depth = "shallow"
+
+[[ownership.contracts]]
+symbol = "hew_sign_key_is_valid"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_ed25519_key_from_expanded"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_ed25519_key_free"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_ed25519_key_from_pkcs8"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_ed25519_key_free"
-discharge-depth = "shallow"
-
-[[ownership.contracts]]
-symbol = "hew_ed25519_key_is_valid"
+symbol = "hew_sign_key_algorithm"
 result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_ed25519_key_sign"
+symbol = "hew_sign_key_sign"
 result = "fresh"
 params = ["borrow", "borrow"]
 release-symbol = "hew_bytes_drop"
@@ -3823,7 +3831,7 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_ed25519_key_public"
+symbol = "hew_sign_key_public"
 result = "fresh"
 params = ["borrow"]
 release-symbol = "hew_bytes_drop"
@@ -3831,7 +3839,7 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_ed25519_key_expanded"
+symbol = "hew_sign_key_secret"
 result = "fresh"
 params = ["borrow"]
 release-symbol = "hew_bytes_drop"
@@ -3839,16 +3847,23 @@ discharge-depth = "shallow"
 result-retention = "transferred"
 
 [[ownership.contracts]]
-symbol = "hew_ed25519_key_free"
+symbol = "hew_sign_key_free"
 result = "none"
 params = ["consume"]
 release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_ed25519_verify_hew"
+symbol = "hew_sign_public_check"
 result = "none"
-params = ["borrow", "borrow", "borrow"]
+params = ["borrow", "borrow"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_sign_verify"
+result = "none"
+params = ["borrow", "borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

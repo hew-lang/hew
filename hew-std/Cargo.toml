@@ -19,7 +19,7 @@ fuzzing = []
 
 # Wasm + native deps. The wasm32-wasip1 build compiles the wire codecs,
 # dependency-free modules, and pure-Rust cryptography (`sha2`, `hmac`,
-# `aes-gcm`, `ed25519-dalek`, `subtle`, `getrandom`, `zeroize`). Native
+# `aes-gcm`, `ed25519-dalek`, `ml-dsa`, `subtle`, `getrandom`, `zeroize`). Native
 # networking and TLS crates live in the cfg(not(wasm)) block below because
 # several of them (`aws-lc-rs`, `socket2`, …) do not target wasm32.
 
@@ -50,6 +50,7 @@ aes-gcm = { version = "0.10.3", default-features = false, features = [
   "zeroize",
 ] }
 hew-auth = { path = "../hew-auth" }
+hew-signature = { path = "../hew-signature" }
 ed25519-dalek = { version = "3", default-features = false, features = [
   "digest",
   "fast",
@@ -107,7 +108,7 @@ webpki-roots = "1.0.10"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # The independent implementation that the pure-Rust ciphers are checked against.
-aws-lc-rs = "1.18.2"
+aws-lc-rs = "1.20"
 # Quinn exposes the negotiated group for its handshake tests behind this feature.
 quinn = { version = "0.11", default-features = false, features = [
   "__rustls-post-quantum-test",

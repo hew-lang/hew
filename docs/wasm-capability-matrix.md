@@ -95,7 +95,7 @@ is identified directly; its runtime-status cell states the current behaviour.
 | `stdin-input` | Standard input reads | Standard input reads | Pass | — | Native and WASI standard input is host-provided |
 | `crypto-random` | `std.crypto.hash.random_bytes` | std.crypto.hash.random_bytes operations | Pass | — | Implemented via OS entropy on native targets and WASI `random_get` (`getrandom`) on `wasm32-wasip1`; fails closed when entropy is unavailable |
 | `crypto-encrypt` | `std.crypto.encrypt.*` | std.crypto.encrypt operations | Pass | — | Implemented in pure Rust (`aes-gcm` + `getrandom`) across native and `wasm32-wasip1` |
-| `crypto-sign` | `std.crypto.sign.*` | std.crypto.sign operations | Pass | — | Implemented in pure Rust (`ed25519-dalek` + `getrandom`) across native and `wasm32-wasip1` |
+| `crypto-sign` | `std.crypto.sign.*` | std.crypto.sign operations | Pass | — | ML-DSA-65 and Ed25519 (RFC 10073). ML-DSA comes from AWS-LC on native targets and from pure Rust (`ml-dsa`) on `wasm32-wasip1` |
 | `jwt` | `std.crypto.jwt` | JSON Web Tokens | Pass | — | Native and WASI programs share JWT claim validation and support HS256, HS384 and HS512. |
 | `unseeded-random` | Unseeded UUID and password-salt generation | Unseeded UUID and password-salt generation | Pass | — | Native and WASI programs use host entropy for UUIDs and Argon2id salts. The seeded program PRNG does not supply either. |
 | `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Lexical path operations use the target separator. Path metadata and glob expansion require a preopened directory on WASI or a supplied OPFS read root in the browser. Browser glob matching uses the Wasm compiler module. |

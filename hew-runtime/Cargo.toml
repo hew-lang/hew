@@ -99,7 +99,7 @@ finl_unicode = { version = "=1.5.0", default-features = false, features = [
 cap-std = "4.0.3"
 crossbeam-deque = "0.8"
 socket2 = "0.6.4"
-aws-lc-rs = { version = "1.18.2", features = ["prebuilt-nasm"] }
+aws-lc-rs = { version = "1.20", features = ["prebuilt-nasm"] }
 # The typed FetchX509SVID stream includes revocation lists, which the
 # higher-level X509Source currently discards.
 spiffe = { version = "0.19.0", features = ["x509"] }
@@ -113,7 +113,7 @@ tonic = { version = "0.14", default-features = false, features = [
 ] }
 tonic-prost = "0.14"
 x509-parser = "0.18.1"
-ed25519-dalek = "3"
+hew-signature = { path = "../hew-signature" }
 tempfile.workspace = true
 
 # Optional ecosystem dependencies

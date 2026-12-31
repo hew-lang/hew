@@ -1,15 +1,19 @@
-//! Ed25519 signing keys and signature verification (RFC 8032).
+//! Signatures: signing keys, public keys and verification.
 //!
-//! A `SigningKey` comes from a 32-byte seed, a 64-byte expanded key (the
-//! clamped scalar followed by the nonce prefix, the form RFC 8032 derives
-//! from a seed) or a PKCS#8 document. Every constructor normalizes to the
-//! expanded form, so a key signs the same way however it was loaded. A key is
-//! opaque: it exists only once its material checked out, so signing never
-//! meets a malformed key. Keys persist as their seed or `expanded()`
-//! material.
+//! A key signs with the `Algorithm` it was made for. The default,
+//! `MlDsa65Ed25519`, signs with two algorithms at once: ML-DSA-65, designed to
+//! resist quantum computers, and Ed25519, long proven against today's. Such a
+//! signature is valid only when both parts are. `Ed25519` alone is for
+//! exchanging signatures with systems that expect it; a large quantum computer
+//! could forge those.
 //!
-//! - **Public key**: 32 bytes, the encoded curve point `verify` takes.
-//! - **Signature**: 64 bytes (R ‖ S).
+//! | Algorithm        | Standard | Secret | Public key | Signature |
+//! | ---------------- | -------- | -----: | ---------: | --------: |
+//! | `MlDsa65Ed25519` | RFC 10073 | 64 | 1984 | 3373 |
+//! | `Ed25519`        | RFC 8032 | 32 | 32 | 64 |
+//!
+//! Sizes are in bytes. Signing one message twice with `MlDsa65Ed25519` gives
+//! two different, equally valid signatures.
 //!
 //! # Examples
 //!
@@ -17,28 +21,97 @@
 //! import std.crypto.sign;
 //!
 //! fn main() {
-//!     let key = sign.from_seed(sign.generate_seed()).expect("32-byte seed");
+//!     let key = sign.generate();
 //!     let message = "hew".to_bytes();
 //!     let signature = key.sign(message);
-//!     println(sign.verify(message, signature, key.public_key()));
+//!
+//!     // The receiver has the sender's public key as bytes.
+//!     let sent = key.public_key().to_bytes();
+//!     let sender = sign.public_key(sent).expect("a public key");
+//!     println(sender.verify(message, signature));
+//! }
+//! ```
+//!
+//! # Choosing the algorithm while a program runs
+//!
+//! The algorithm is an ordinary value, so it can come from configuration. The
+//! verifier names the algorithm it accepts from a sender. Take that from your
+//! own configuration, never from the message, or a forger could pick the
+//! weaker one.
+//!
+//! ```
+//! import std.crypto.sign;
+//! import std.os;
+//!
+//! fn main() {
+//!     let name = os.env("SIGN_ALGORITHM") ?? "ml-dsa-65+ed25519";
+//!     let algorithm = sign.Algorithm.from_name(name).expect("a signature algorithm");
+//!     let key = sign.generate(algorithm);
+//!     let sender = sign.public_key(key.public_key().to_bytes(), algorithm).expect("a public key");
+//!     let message = "hew".to_bytes();
+//!     println(sender.verify(message, key.sign(message)));
 //! }
 //! ```
 
-import std.crypto.hash;
+/// How a key signs.
+#[open]
+pub enum Algorithm {
+    /// ML-DSA-65 and Ed25519 together, `id-MLDSA65-Ed25519-SHA512` in
+    /// RFC 10073. Both parts of a signature must be valid.
+    MlDsa65Ed25519;
+    /// Ed25519 alone, for systems that expect it.
+    Ed25519;
+}
+
+/// Print the name `from_name` reads.
+impl Display for Algorithm {
+    fn fmt(self) -> string {
+        match self {
+            Algorithm.MlDsa65Ed25519 => "ml-dsa-65+ed25519",
+            Algorithm.Ed25519 => "ed25519",
+        }
+    }
+}
+
+impl Algorithm {
+    /// The algorithm with this name, `ml-dsa-65+ed25519` or `ed25519`, such as
+    /// one read from configuration.
+    pub fn from_name(name: string) -> Option<Algorithm> {
+        match name {
+            "ml-dsa-65+ed25519" => .Some(Algorithm.MlDsa65Ed25519),
+            "ed25519" => .Some(Algorithm.Ed25519),
+            _ => .None,
+        }
+    }
+
+    fn code(self) -> i32 {
+        match self {
+            Algorithm.MlDsa65Ed25519 => 0,
+            Algorithm.Ed25519 => 1,
+        }
+    }
+
+    fn from_code(code: i32) -> Algorithm {
+        if code == 1 { Algorithm.Ed25519 } else { Algorithm.MlDsa65Ed25519 }
+    }
+}
 
 /// Why key material was refused.
 #[open]
 pub enum KeyError {
-    /// The material has this many bytes, not the 32 or 64 required.
+    /// The material has this many bytes, which is not a length the algorithm
+    /// uses.
     InvalidLength(i64);
-    /// The PKCS#8 document does not hold an Ed25519 key, or its embedded
-    /// public key does not match.
+    /// The material has the length of a key for this other algorithm.
+    WrongAlgorithm(Algorithm);
+    /// The bytes are not a valid key, or a PKCS#8 document holds no supported
+    /// key or a public key that does not match.
     InvalidEncoding;
-    /// The expanded key's scalar is not RFC 8032 clamped.
+    /// The scalar of an expanded Ed25519 key is not RFC 8032 clamped.
     NotClamped;
-    /// The 64 bytes are a seed followed by its public key, as Go's
-    /// `crypto/ed25519` and libsodium store a private key, not an expanded
-    /// key. Load the first 32 bytes with `from_seed`.
+    /// The 64 bytes are an Ed25519 seed followed by its public key, as Go's
+    /// `crypto/ed25519` and libsodium store a private key. Load the first 32
+    /// bytes.
     SeedAndPublic;
 }
 
@@ -47,9 +120,10 @@ impl Display for KeyError {
     fn fmt(self) -> string {
         match self {
             KeyError.InvalidLength(length) => f"InvalidLength({length})",
+            KeyError.WrongAlgorithm(algorithm) => f"WrongAlgorithm: this is an {algorithm} key",
             KeyError.InvalidEncoding => "InvalidEncoding",
             KeyError.NotClamped => "NotClamped",
-            KeyError.SeedAndPublic => "SeedAndPublic: a seed followed by its public key; load the seed with from_seed",
+            KeyError.SeedAndPublic => "SeedAndPublic: a seed followed by its public key; load the first 32 bytes",
         }
     }
 }
@@ -61,126 +135,165 @@ impl Error for KeyError {}
 type KeyHandle {
 }
 
-/// An Ed25519 signing key. Build one with `from_seed`, `from_expanded` or
-/// `from_pkcs8`; it holds checked secret material and the public key derived
-/// from it, and zeroes the material when it is released.
+/// A signing key for one algorithm. Build one with `generate`, `from_secret`
+/// or `from_pkcs8`; it zeroes its secret material when it is released.
 #[resource]
 pub type SigningKey {
     handle: KeyHandle;
 }
 
+/// A checked public key for one algorithm. Build one with `public_key`, or
+/// take it from a `SigningKey`.
+pub type PublicKey {
+    algorithm: Algorithm;
+    encoded: bytes;
+}
+
 impl SigningKey {
-    /// Sign `message`, returning the 64-byte signature.
+    /// Sign `message` with this key's algorithm.
     pub fn sign(self, message: bytes) -> bytes {
-        unsafe {
-            hew_ed25519_key_sign(self.handle, message)
+        let signature = unsafe {
+            hew_sign_key_sign(self.handle, message)
+        };
+        if signature.is_empty() {
+            panic("sign: the system random source is unavailable");
         }
+        signature
     }
 
-    /// The 32-byte public key that verifies this key's signatures.
-    pub fn public_key(self) -> bytes {
-        unsafe {
-            hew_ed25519_key_public(self.handle)
-        }
+    /// The algorithm this key signs with.
+    pub fn algorithm(self) -> Algorithm {
+        Algorithm.from_code(unsafe {
+            hew_sign_key_algorithm(self.handle)
+        })
     }
 
-    /// The 64-byte expanded secret material, for storing the key; load it
-    /// again with `from_expanded`.
-    pub fn expanded(self) -> bytes {
+    /// The public key that verifies this key's signatures.
+    pub fn public_key(self) -> PublicKey {
+        PublicKey { algorithm: self.algorithm(), encoded: unsafe {
+            hew_sign_key_public(self.handle)
+        } }
+    }
+
+    /// The secret bytes, for storing the key; load them again with
+    /// `from_secret` and the same algorithm. Anyone who has them can sign as
+    /// this key.
+    ///
+    /// An Ed25519 key gives its 32-byte seed, or its 64-byte expanded form
+    /// when it was loaded from that.
+    pub fn secret(self) -> bytes {
         unsafe {
-            hew_ed25519_key_expanded(self.handle)
+            hew_sign_key_secret(self.handle)
         }
     }
 
     /// Release the key, zeroing its secret material.
     pub fn close(consume self) {
         unsafe {
-            hew_ed25519_key_free(self.handle)
+            hew_sign_key_free(self.handle)
         };
     }
 }
 
-fn checked_key(consume handle: KeyHandle, refusal: KeyError) -> Result<SigningKey, KeyError> {
+impl PublicKey {
+    /// Whether this key signed `message` with `signature`, by this key's
+    /// algorithm alone. A malformed signature is `false`.
+    pub fn verify(self, message: bytes, signature: bytes) -> bool {
+        (unsafe {
+            hew_sign_verify(self.algorithm.code(), message, signature, self.encoded)
+        }) == 1
+    }
+
+    /// The algorithm this key verifies.
+    pub fn algorithm(self) -> Algorithm {
+        self.algorithm
+    }
+
+    /// The encoded key, for sending or storing it. The bytes do not name the
+    /// algorithm.
+    pub fn to_bytes(self) -> bytes {
+        self.encoded
+    }
+}
+
+/// Create a signing key from the operating system's random source.
+pub fn generate(algorithm: Algorithm = Algorithm.MlDsa65Ed25519) -> SigningKey {
+    checked_key(unsafe {
+        hew_sign_key_generate(algorithm.code())
+    }).expect("the system random source")
+}
+
+/// Load a signing key from the bytes `secret` returned.
+///
+/// For `Ed25519` the secret is a 32-byte seed or a 64-byte expanded key: the
+/// clamped scalar followed by the nonce prefix, the form RFC 8032 derives from
+/// a seed. An expanded key has as many bytes as a combined secret, and nothing
+/// in them tells the two apart, so always name `Ed25519` when you load one.
+pub fn from_secret(secret: bytes, algorithm: Algorithm = Algorithm.MlDsa65Ed25519) -> Result<SigningKey, KeyError> {
+    match unsafe {
+        hew_sign_secret_check(algorithm.code(), secret)
+    } {
+        0 => checked_key(unsafe {
+            hew_sign_key_from_secret(algorithm.code(), secret)
+        }),
+        1 if secret.len() == 32 => .Err(KeyError.WrongAlgorithm(Algorithm.Ed25519)),
+        1 => .Err(KeyError.InvalidLength(secret.len())),
+        3 => .Err(KeyError.NotClamped),
+        4 => .Err(KeyError.SeedAndPublic),
+        _ => .Err(KeyError.InvalidEncoding),
+    }
+}
+
+/// Load a signing key from a PKCS#8 document, such as one OpenSSL wrote. The
+/// document names its algorithm, which `SigningKey.algorithm` returns.
+pub fn from_pkcs8(document: bytes) -> Result<SigningKey, KeyError> {
+    checked_key(unsafe {
+        hew_sign_key_from_pkcs8(document)
+    })
+}
+
+/// Load a public key that verifies `algorithm` and nothing else.
+///
+/// `WrongAlgorithm` when the bytes have the length of a key for another one.
+pub fn public_key(encoded: bytes, algorithm: Algorithm = Algorithm.MlDsa65Ed25519) -> Result<PublicKey, KeyError> {
+    match unsafe {
+        hew_sign_public_check(algorithm.code(), encoded)
+    } {
+        0 => .Ok(PublicKey { algorithm: algorithm, encoded: encoded }),
+        1 => match encoded.len() {
+            32 => .Err(KeyError.WrongAlgorithm(Algorithm.Ed25519)),
+            1984 => .Err(KeyError.WrongAlgorithm(Algorithm.MlDsa65Ed25519)),
+            length => .Err(KeyError.InvalidLength(length)),
+        }
+        _ => .Err(KeyError.InvalidEncoding),
+    }
+}
+
+fn checked_key(consume handle: KeyHandle) -> Result<SigningKey, KeyError> {
     if unsafe {
-        hew_ed25519_key_is_valid(handle)
+        hew_sign_key_is_valid(handle)
     } {
         .Ok(SigningKey { handle: handle })
     } else {
         unsafe {
-            hew_ed25519_key_free(handle)
+            hew_sign_key_free(handle)
         };
-        .Err(refusal)
+        .Err(KeyError.InvalidEncoding)
     }
-}
-
-/// Draw a fresh 32-byte seed from the operating system's random source.
-pub fn generate_seed() -> bytes {
-    hash.random_bytes(32).expect("the system random source")
-}
-
-/// Build a signing key from a 32-byte seed (RFC 8032 private key).
-pub fn from_seed(seed: bytes) -> Result<SigningKey, KeyError> {
-    if seed.len() != 32 {
-        return .Err(KeyError.InvalidLength(seed.len()));
-    }
-    checked_key(unsafe {
-        hew_ed25519_key_from_seed(seed)
-    }, KeyError.InvalidLength(seed.len()))
-}
-
-/// Build a signing key from 64 bytes of expanded material: a clamped scalar
-/// followed by the nonce prefix.
-///
-/// `NotClamped` when the scalar's low three bits are set, bit 255 is set or
-/// bit 254 is clear. `SeedAndPublic` when the bytes are a seed followed by
-/// its own public key, the 64-byte private key Go and libsodium write.
-pub fn from_expanded(expanded: bytes) -> Result<SigningKey, KeyError> {
-    let verdict = unsafe {
-        hew_ed25519_expanded_check(expanded)
-    };
-    if verdict == 1 {
-        return .Err(KeyError.InvalidLength(expanded.len()));
-    }
-    if verdict == 2 {
-        return .Err(KeyError.NotClamped);
-    }
-    if verdict == 3 {
-        return .Err(KeyError.SeedAndPublic);
-    }
-    checked_key(unsafe {
-        hew_ed25519_key_from_expanded(expanded)
-    }, KeyError.NotClamped)
-}
-
-/// Build a signing key from a PKCS#8 v1 or v2 Ed25519 document, such as
-/// one `ring` or OpenSSL wrote.
-pub fn from_pkcs8(document: bytes) -> Result<SigningKey, KeyError> {
-    checked_key(unsafe {
-        hew_ed25519_key_from_pkcs8(document)
-    }, KeyError.InvalidEncoding)
-}
-
-/// Verify that `signature` is a valid Ed25519 signature over `message`
-/// under `public_key` (32 bytes).
-///
-/// Any malformed input (wrong key or signature length, non-canonical `S`)
-/// returns `false`.
-pub fn verify(message: bytes, signature: bytes, public_key: bytes) -> bool {
-    (unsafe {
-        hew_ed25519_verify_hew(message, signature, public_key)
-    }) == 1
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────────
 extern "C" {
-    fn hew_ed25519_key_from_seed(seed: bytes) -> KeyHandle;
-    fn hew_ed25519_expanded_check(material: bytes) -> i32;
-    fn hew_ed25519_key_from_expanded(expanded: bytes) -> KeyHandle;
-    fn hew_ed25519_key_from_pkcs8(document: bytes) -> KeyHandle;
-    fn hew_ed25519_key_is_valid(key: KeyHandle) -> bool;
-    fn hew_ed25519_key_sign(key: KeyHandle, message: bytes) -> bytes;
-    fn hew_ed25519_key_public(key: KeyHandle) -> bytes;
-    fn hew_ed25519_key_expanded(key: KeyHandle) -> bytes;
-    fn hew_ed25519_key_free(consume key: KeyHandle);
-    fn hew_ed25519_verify_hew(message: bytes, signature: bytes, public_key: bytes) -> i32;
+    fn hew_sign_key_generate(algorithm: i32) -> KeyHandle;
+    fn hew_sign_secret_check(algorithm: i32, secret: bytes) -> i32;
+    fn hew_sign_key_from_secret(algorithm: i32, secret: bytes) -> KeyHandle;
+    fn hew_sign_key_from_pkcs8(document: bytes) -> KeyHandle;
+    fn hew_sign_key_is_valid(key: KeyHandle) -> bool;
+    fn hew_sign_key_algorithm(key: KeyHandle) -> i32;
+    fn hew_sign_key_sign(key: KeyHandle, message: bytes) -> bytes;
+    fn hew_sign_key_public(key: KeyHandle) -> bytes;
+    fn hew_sign_key_secret(key: KeyHandle) -> bytes;
+    fn hew_sign_key_free(consume key: KeyHandle);
+    fn hew_sign_public_check(algorithm: i32, public: bytes) -> i32;
+    fn hew_sign_verify(algorithm: i32, message: bytes, signature: bytes, public: bytes) -> i32;
 }

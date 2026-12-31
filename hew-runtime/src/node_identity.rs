@@ -26,13 +26,14 @@ pub struct HewNodeId {
 pub struct NodeId(HewNodeId);
 
 impl NodeId {
-    /// Derive a node identity from the stable Ed25519 signing public key.
+    /// Derive a node identity from both halves of the stable signing key.
     /// Rotating a TLS certificate or changing transport leaves this value intact.
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
-    pub fn from_signer(public_key: &[u8; 32]) -> Self {
+    pub fn from_signer(public_key: &hew_signature::PublicKey) -> Self {
         let digest = Sha256::new()
-            .chain_update(b"hew-node-id-ed25519-v1\0")
-            .chain_update(public_key)
+            .chain_update(b"hew-node-id-mldsa65-ed25519-v1\0")
+            .chain_update(public_key.as_bytes())
             .finalize();
         let mut bytes = [0_u8; NODE_ID_BYTES];
         bytes.copy_from_slice(&digest[..NODE_ID_BYTES]);
@@ -571,7 +572,8 @@ mod session_journal {
                     found,
                 } => write!(
                     formatter,
-                    "node session journal identity mismatch at {}: expected {expected}, found {found}",
+                    "node session journal {} belongs to node {found}, not {expected}: \
+                     when you replace a node key, move its journal away with it",
                     path.display()
                 ),
                 Self::ConflictingRecords(path) => write!(
@@ -1032,9 +1034,9 @@ mod tests {
 
     #[test]
     fn fixed_signer_derivation_vector() {
-        let key = std::array::from_fn(|index| u8::try_from(index).unwrap());
+        let key = crate::node_signer::test_public(1);
         let id = NodeId::from_signer(&key);
-        assert_eq!(id.to_string(), "58c0f9c8df2d44dcb6cd0cc21c7490c1");
+        assert_eq!(id.to_string(), "9c463b79df82e77df2db93bc5f1b246a");
     }
 
     #[test]

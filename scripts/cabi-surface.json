@@ -9531,6 +9531,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_hashmap_probe_ready( *mut HewLayoutHashMap, *const c_void, i32, i32, ) -> *mut HewLayoutMapProbe",
+        "wasm32-wasip1": "fn hew_hashmap_probe_ready( *mut HewLayoutHashMap, *const c_void, i32, i32, ) -> *mut HewLayoutMapProbe"
+      },
+      "symbol": "hew_hashmap_probe_ready"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool",
         "wasm32-wasip1": "fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, *mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) -> bool"
       },

@@ -2,7 +2,8 @@
 //! an actor worker. Borrowed operands stay in the caller's verified storage.
 
 use super::*;
-use hew_cabi::map::HewMapProbeStatus;
+use hew_cabi::map::{HewMapDirectKeyKind, HewMapProbeStatus};
+use hew_mir::physical::PhysicalValueMethod;
 
 pub(super) struct CollectionProbe<'a, 'ctx> {
     pub key: &'a ResolvedTy,
@@ -86,12 +87,58 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
         Ok(slot)
     }
 
-    /// Probe borrows the caller's owners until every callback has succeeded.
-    /// Cancellation frees only the cursor before the ordinary move cleanup.
-    pub(super) fn probe(
+    /// Built-in synchronous key kind eligible for a single-call ready probe.
+    ///
+    /// Returns `None` for user-authored `Hash`/`Eq`, composite keys, floats,
+    /// and any resumable key capability so they remain on the callback loop.
+    fn direct_key_kind(&self, key: &ResolvedTy) -> Option<HewMapDirectKeyKind> {
+        let caps = &self.values.module.value_capabilities;
+        let hash = caps.get(&(key.clone(), ValueCapability::Hash))?;
+        let eq = caps.get(&(key.clone(), ValueCapability::Eq))?;
+        if hash.is_resumable || eq.is_resumable {
+            return None;
+        }
+        match (hash.method, eq.method) {
+            (PhysicalValueMethod::String, PhysicalValueMethod::String) => {
+                Some(HewMapDirectKeyKind::String)
+            }
+            (PhysicalValueMethod::Bytes, PhysicalValueMethod::Bytes) => {
+                Some(HewMapDirectKeyKind::Bytes)
+            }
+            (PhysicalValueMethod::Scalar, PhysicalValueMethod::Scalar) => match key {
+                ResolvedTy::Unit => Some(HewMapDirectKeyKind::Unit),
+                ResolvedTy::Bool => Some(HewMapDirectKeyKind::Bool),
+                ResolvedTy::I8 | ResolvedTy::U8 => Some(HewMapDirectKeyKind::Scalar1),
+                ResolvedTy::I16 | ResolvedTy::U16 => Some(HewMapDirectKeyKind::Scalar2),
+                ResolvedTy::I32 | ResolvedTy::U32 | ResolvedTy::Char => {
+                    Some(HewMapDirectKeyKind::Scalar4)
+                }
+                ResolvedTy::I64 | ResolvedTy::U64 | ResolvedTy::Duration | ResolvedTy::Instant => {
+                    Some(HewMapDirectKeyKind::Scalar8)
+                }
+                ResolvedTy::Isize | ResolvedTy::Usize => {
+                    match self.values.module.target.layout(key)?.size {
+                        4 => Some(HewMapDirectKeyKind::Scalar4),
+                        8 => Some(HewMapDirectKeyKind::Scalar8),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Drive the general callback-based probe loop for keys that can run user
+    /// code or suspend, positioning the builder at the ready commit block.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "callback probe trampoline emits step, hash, eq and submit blocks together"
+    )]
+    fn drive_callback_probe(
         &self,
-        operation: CollectionProbe<'_, 'ctx>,
-    ) -> CodegenResult<(IntValue<'ctx>, Option<PointerValue<'ctx>>)> {
+        operation: &CollectionProbe<'_, 'ctx>,
+    ) -> CodegenResult<(BasicValueEnum<'ctx>, BasicBlock<'ctx>)> {
         let pointer = self.values.ctx.ptr_type(AddressSpace::default());
         let i32_ty = self.values.ctx.i32_type();
         let begin = get_or_declare_external(
@@ -292,6 +339,60 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
             .build_unconditional_branch(self.failure)
             .llvm_ctx("enter collection callback cleanup")?;
         self.values.builder.position_at_end(ready);
+        Ok((probe, failed))
+    }
+
+    /// Probe borrows the caller's owners until every callback has succeeded.
+    /// Cancellation frees only the cursor before the ordinary move cleanup.
+    pub(super) fn probe(
+        &self,
+        operation: CollectionProbe<'_, 'ctx>,
+    ) -> CodegenResult<(IntValue<'ctx>, Option<PointerValue<'ctx>>)> {
+        let pointer = self.values.ctx.ptr_type(AddressSpace::default());
+        let i32_ty = self.values.ctx.i32_type();
+        let (probe, failed) = if let Some(kind) = self.direct_key_kind(operation.key) {
+            let ready_fn =
+                runtime_abi::declare(self.values.ctx, self.values.llvm, "hew_hashmap_probe_ready")?;
+            let probe = self.call_value(
+                ready_fn,
+                &[
+                    operation.receiver.into(),
+                    operation.input.into(),
+                    i32_ty.const_int(kind as u64, false).into(),
+                    i32_ty
+                        .const_int(u64::from(operation.inserting), false)
+                        .into(),
+                ],
+                "collection.probe",
+            )?;
+            let failed = if operation.budget_checked {
+                let current = self
+                    .values
+                    .builder
+                    .get_insert_block()
+                    .expect("direct probe has a block");
+                let failed = self
+                    .values
+                    .ctx
+                    .append_basic_block(self.values.value, "collection.probe.failed");
+                self.values.builder.position_at_end(failed);
+                let free =
+                    external_drop(self.values.ctx, self.values.llvm, "hew_hashmap_probe_free")?;
+                self.call_void(free, &[probe.into()], "collection.probe.free")?;
+                self.values
+                    .builder
+                    .build_unconditional_branch(self.failure)
+                    .llvm_ctx("enter collection callback cleanup")?;
+                self.values.builder.position_at_end(current);
+                Some(failed)
+            } else {
+                None
+            };
+            (probe, failed)
+        } else {
+            let (probe, failed) = self.drive_callback_probe(&operation)?;
+            (probe, Some(failed))
+        };
         let mut arguments = vec![probe.into()];
         arguments.extend_from_slice(operation.commit_args);
         let release_out = if operation.releases {
@@ -330,6 +431,7 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
             .build_int_z_extend(result, self.values.ctx.i8_type(), "collection.probe.result")
             .llvm_ctx("store the C Boolean in a Hew value")?;
         if let Some(status) = budget_status {
+            let failed = failed.expect("budget-checked probe emits a failure cleanup block");
             let status = self
                 .values
                 .builder

@@ -3418,6 +3418,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[] = {
      "-> bool\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_hashmap_probe_ready",
+     "{\"native\": \"fn hew_hashmap_probe_ready( *mut HewLayoutHashMap, *const "
+     "c_void, i32, i32, ) -> *mut HewLayoutMapProbe\", \"wasm32-wasip1\": \"fn "
+     "hew_hashmap_probe_ready( *mut HewLayoutHashMap, *const c_void, i32, i32, "
+     ") -> *mut HewLayoutMapProbe\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_hashmap_probe_remove_take",
      "{\"native\": \"fn hew_hashmap_probe_remove_take( *mut HewLayoutMapProbe, "
      "*mut *mut HewLayoutHashMap, *mut c_void, *mut *mut HewReleaseCursor, ) "

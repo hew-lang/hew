@@ -34,6 +34,41 @@ pub enum HewMapProbeStatus {
     NeedEq = 2,
 }
 
+/// Built-in synchronous key representation for `hew_hashmap_probe_ready`.
+///
+/// The direct probe hashes and compares keys with the exact same semantics as
+/// the compiler's built-in `Scalar`, `String`, and `Bytes` key callbacks.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HewMapDirectKeyKind {
+    Unit = 0,
+    Bool = 1,
+    Scalar1 = 2,
+    Scalar2 = 3,
+    Scalar4 = 4,
+    Scalar8 = 5,
+    String = 6,
+    Bytes = 7,
+}
+
+impl HewMapDirectKeyKind {
+    /// Decode a C ABI key-kind tag.
+    #[must_use]
+    pub const fn from_i32(raw: i32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Unit),
+            1 => Some(Self::Bool),
+            2 => Some(Self::Scalar1),
+            3 => Some(Self::Scalar2),
+            4 => Some(Self::Scalar4),
+            5 => Some(Self::Scalar8),
+            6 => Some(Self::String),
+            7 => Some(Self::Bytes),
+            _ => None,
+        }
+    }
+}
+
 /// Hash a borrowed key's typed values, excluding padding bytes.
 ///
 /// On entry `out` holds the state the hash starts from, normally

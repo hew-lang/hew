@@ -565,6 +565,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_hashmap_probe_insert_take_entry", Some(Abi::Scalar("ppppb", "u")), Some(Abi::Scalar("ppppb", "u"))),
     ("hew_hashmap_probe_left", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_hashmap_probe_open_slot_checked_layout", Some(Abi::Scalar("ppppppb", "")), Some(Abi::Scalar("ppppppb", ""))),
+    ("hew_hashmap_probe_ready", Some(Abi::Scalar("ppiip", "")), Some(Abi::Scalar("ppiip", ""))),
     ("hew_hashmap_probe_remove_take", Some(Abi::Scalar("ppppb", "u")), Some(Abi::Scalar("ppppb", "u"))),
     ("hew_hashmap_probe_remove_take_checked", Some(Abi::Scalar("pppppb", "u")), Some(Abi::Scalar("pppppb", "u"))),
     ("hew_hashmap_probe_right", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),

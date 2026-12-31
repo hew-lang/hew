@@ -12,8 +12,10 @@ use crate::owned_value_budget::{self, BackingChange, DetachPermit, ManagedStorag
 use crate::release_walker::{hew_release_sync, HewReleaseCursor};
 use crate::vec::release_abandoned_value;
 use core::{ffi::c_void, ptr};
-use hew_cabi::hash_policy::{home_slot, insertion_plan, next_slot, InsertionPlan, HASH_STATE};
-use hew_cabi::map::{HewMapProbeStatus, HewValueLayout};
+use hew_cabi::hash_policy::{
+    hash_bytes, home_slot, insertion_plan, next_slot, InsertionPlan, HASH_STATE,
+};
+use hew_cabi::map::{HewMapDirectKeyKind, HewMapProbeStatus, HewValueLayout};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
@@ -140,16 +142,8 @@ impl HewLayoutMapProbe {
         if !self.inserting || self.cap <= CROWDED || self.hash_state != HASH_STATE {
             return false;
         }
-        let mut run = 1;
-        for step in [1, self.cap - 1] {
-            let mut at = (slot + step) & (self.cap - 1);
-            // SAFETY: the mask keeps `at` inside this power-of-two table.
-            while run <= CROWDED && unsafe { *slot_state(self.entries, at, self.stride) } != EMPTY {
-                run += 1;
-                at = (at + step) & (self.cap - 1);
-            }
-        }
-        run > CROWDED
+        // SAFETY: `self.entries` holds `self.cap` slots of `self.stride` bytes.
+        unsafe { run_exceeds_crowded(self.entries, self.cap, self.stride, slot) }
     }
 
     /// Start over in a fresh buffer of the same size whose hashes nobody
@@ -250,31 +244,17 @@ unsafe fn free_probe(probe: *mut HewLayoutMapProbe) {
     drop(unsafe { take_probe(probe) });
 }
 
-/// Begin a lookup or insertion without invoking a user callback. An insertion
-/// stages any required resize; all original owners remain in the old map.
-///
-/// # Panics
-/// Panics if doubling the table capacity overflows.
+/// Build an initial probe over a validated non-null `map` and `key`, staging
+/// any required resize buffer without mutating the map.
 ///
 /// # Safety
-/// Map and key are live, match the map's descriptors, and remain exclusively
-/// borrowed until commit/free. Drain any pending callback before ending that
-/// loan. `inserting` is zero for lookup/removal and nonzero for insertion.
-#[no_mangle]
-pub unsafe extern "C" fn hew_hashmap_probe_begin(
+/// `map` and `key` are non-null, live, and match the map's key descriptor.
+unsafe fn probe_new(
     map: *mut HewLayoutHashMap,
     key: *const c_void,
     inserting: i32,
-) -> *mut HewLayoutMapProbe {
-    if map.is_null() {
-        crate::set_last_error("hew_hashmap_probe_begin: map is null");
-        return ptr::null_mut();
-    }
-    if key.is_null() {
-        crate::set_last_error("hew_hashmap_probe_begin: key is null");
-        return ptr::null_mut();
-    }
-    // SAFETY: the gate established a live map. Copy geometry before allocating.
+) -> HewLayoutMapProbe {
+    // SAFETY: caller established a live map. Copy geometry before allocating.
     let (old_entries, old_cap, len, tombstones, stride, alignment, hash_state) = unsafe {
         (
             (*map).entries,
@@ -312,7 +292,7 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
     } else {
         Phase::Hash { old_slot: None }
     };
-    alloc_probe(HewLayoutMapProbe {
+    HewLayoutMapProbe {
         map,
         key,
         entries,
@@ -328,6 +308,363 @@ pub unsafe extern "C" fn hew_hashmap_probe_begin(
         index: 0,
         tombstone: None,
         found: false,
+    }
+}
+
+const fn direct_key_size(kind: HewMapDirectKeyKind) -> usize {
+    match kind {
+        HewMapDirectKeyKind::Unit => 0,
+        HewMapDirectKeyKind::Bool | HewMapDirectKeyKind::Scalar1 => 1,
+        HewMapDirectKeyKind::Scalar2 => 2,
+        HewMapDirectKeyKind::Scalar4 => 4,
+        HewMapDirectKeyKind::Scalar8 => 8,
+        HewMapDirectKeyKind::String => core::mem::size_of::<*const hew_cabi::string::HewString>(),
+        HewMapDirectKeyKind::Bytes => core::mem::size_of::<crate::bytes::BytesTriple>(),
+    }
+}
+
+/// Hash a built-in synchronous key using the exact same definition as the
+/// compiler's `Scalar`, `String`, and `Bytes` key callbacks.
+///
+/// # Safety
+/// `key` must point to a readable value matching `kind`.
+#[inline]
+unsafe fn direct_key_hash(kind: HewMapDirectKeyKind, state: u64, key: *const c_void) -> u64 {
+    // SAFETY: caller guarantees `key` holds a live value of `kind`.
+    unsafe {
+        match kind {
+            HewMapDirectKeyKind::Unit => 0,
+            HewMapDirectKeyKind::Bool => u64::from(key.cast::<u8>().read_unaligned() != 0),
+            HewMapDirectKeyKind::Scalar1 => u64::from(key.cast::<u8>().read_unaligned()),
+            HewMapDirectKeyKind::Scalar2 => u64::from(key.cast::<u16>().read_unaligned()),
+            HewMapDirectKeyKind::Scalar4 => u64::from(key.cast::<u32>().read_unaligned()),
+            HewMapDirectKeyKind::Scalar8 => key.cast::<u64>().read_unaligned(),
+            HewMapDirectKeyKind::String => {
+                let s = key
+                    .cast::<*const hew_cabi::string::HewString>()
+                    .read_unaligned();
+                hash_bytes(state, hew_cabi::string::string_as_bytes(s))
+            }
+            HewMapDirectKeyKind::Bytes => {
+                let b = key.cast::<crate::bytes::BytesTriple>().read_unaligned();
+                crate::bytes::hew_bytes_hash(state, b.ptr, b.offset, b.len)
+            }
+        }
+    }
+}
+
+/// Compare two built-in synchronous keys using the exact same definition as
+/// the compiler's `Scalar`, `String`, and `Bytes` key callbacks.
+///
+/// # Safety
+/// `lhs` and `rhs` must point to readable values matching `kind`.
+#[inline]
+unsafe fn direct_key_eq(kind: HewMapDirectKeyKind, lhs: *const c_void, rhs: *const c_void) -> bool {
+    // SAFETY: caller guarantees both pointers hold live values of `kind`.
+    unsafe {
+        match kind {
+            HewMapDirectKeyKind::Unit => true,
+            HewMapDirectKeyKind::Bool => {
+                (lhs.cast::<u8>().read_unaligned() != 0) == (rhs.cast::<u8>().read_unaligned() != 0)
+            }
+            HewMapDirectKeyKind::Scalar1 => {
+                lhs.cast::<u8>().read_unaligned() == rhs.cast::<u8>().read_unaligned()
+            }
+            HewMapDirectKeyKind::Scalar2 => {
+                lhs.cast::<u16>().read_unaligned() == rhs.cast::<u16>().read_unaligned()
+            }
+            HewMapDirectKeyKind::Scalar4 => {
+                lhs.cast::<u32>().read_unaligned() == rhs.cast::<u32>().read_unaligned()
+            }
+            HewMapDirectKeyKind::Scalar8 => {
+                lhs.cast::<u64>().read_unaligned() == rhs.cast::<u64>().read_unaligned()
+            }
+            HewMapDirectKeyKind::String => {
+                let a = lhs
+                    .cast::<*const hew_cabi::string::HewString>()
+                    .read_unaligned();
+                let b = rhs
+                    .cast::<*const hew_cabi::string::HewString>()
+                    .read_unaligned();
+                a == b
+                    || hew_cabi::string::string_as_bytes(a) == hew_cabi::string::string_as_bytes(b)
+            }
+            HewMapDirectKeyKind::Bytes => {
+                let a = lhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
+                let b = rhs.cast::<crate::bytes::BytesTriple>().read_unaligned();
+                crate::bytes::hew_bytes_eq(a.ptr, a.offset, a.len, b.ptr, b.offset, b.len)
+            }
+        }
+    }
+}
+
+/// Begin a lookup or insertion without invoking a user callback. An insertion
+/// stages any required resize; all original owners remain in the old map.
+///
+/// # Panics
+/// Panics if doubling the table capacity overflows.
+///
+/// # Safety
+/// Map and key are live, match the map's descriptors, and remain exclusively
+/// borrowed until commit/free. Drain any pending callback before ending that
+/// loan. `inserting` is zero for lookup/removal and nonzero for insertion.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_probe_begin(
+    map: *mut HewLayoutHashMap,
+    key: *const c_void,
+    inserting: i32,
+) -> *mut HewLayoutMapProbe {
+    if map.is_null() {
+        crate::set_last_error("hew_hashmap_probe_begin: map is null");
+        return ptr::null_mut();
+    }
+    if key.is_null() {
+        crate::set_last_error("hew_hashmap_probe_begin: key is null");
+        return ptr::null_mut();
+    }
+    // SAFETY: null checks passed; caller guarantees live map and key.
+    alloc_probe(unsafe { probe_new(map, key, inserting) })
+}
+
+/// Drive a staged or secret-rehashed probe through the exact `advance` state
+/// machine using built-in synchronous hashing and equality.
+///
+/// # Safety
+/// `probe` borrows a live map and key matching `kind`.
+unsafe fn resolve_probe_slow(probe: &mut HewLayoutMapProbe, kind: HewMapDirectKeyKind) {
+    // SAFETY: `probe` borrows `map` and `key`, driving the exact `advance`
+    // state machine to `Phase::Ready` without mutating the map's ownership.
+    unsafe {
+        let map_ref = &*probe.map;
+        loop {
+            match probe.advance() {
+                HewMapProbeStatus::Ready => break,
+                HewMapProbeStatus::NeedHash => {
+                    let operand: *const c_void = match probe.phase {
+                        Phase::Hash {
+                            old_slot: Some(index),
+                        } => slot_key(map_ref.entries, index, map_ref.stride, map_ref.key_offset)
+                            .cast(),
+                        Phase::Hash { old_slot: None } => probe.key,
+                        _ => unreachable!("NeedHash implies Phase::Hash"),
+                    };
+                    let hash = direct_key_hash(kind, probe.hash_state, operand);
+                    probe.accept_hash(hash);
+                }
+                HewMapProbeStatus::NeedEq => {
+                    let left = slot_key(
+                        probe.entries,
+                        probe.index,
+                        map_ref.stride,
+                        map_ref.key_offset,
+                    )
+                    .cast();
+                    if direct_key_eq(kind, left, probe.key) {
+                        probe.found = true;
+                        probe.phase = Phase::Ready;
+                    } else {
+                        probe.next_slot();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether placing a new entry at `slot` in an uncrowded table under
+/// `HASH_STATE` would create a contiguous non-empty run longer than `CROWDED`.
+///
+/// # Safety
+/// `entries` holds `cap` slots of `stride` bytes (`cap` a power of two) and
+/// `slot < cap`.
+#[inline]
+unsafe fn run_exceeds_crowded(entries: *const u8, cap: usize, stride: usize, slot: usize) -> bool {
+    let mut run = 1;
+    for step in [1, cap - 1] {
+        let mut at = (slot + step) & (cap - 1);
+        // SAFETY: the mask keeps `at` inside this power-of-two table.
+        while run <= CROWDED && unsafe { *slot_state(entries.cast_mut(), at, stride) } != EMPTY {
+            run += 1;
+            at = (at + step) & (cap - 1);
+        }
+    }
+    run > CROWDED
+}
+
+/// Resolve an in-place (non-staged) probe directly without phase-enum dispatch,
+/// returning `None` only when a crowded run (>1024 contiguous slots) actually
+/// triggers `rehash_in_secret`.
+///
+/// # Safety
+/// `map` and `key` are live and match `kind`.
+#[inline]
+unsafe fn probe_in_place(
+    map: &HewLayoutHashMap,
+    key: *const c_void,
+    kind: HewMapDirectKeyKind,
+    inserting: bool,
+) -> Option<(usize, usize, Option<usize>, bool)> {
+    let entries = map.entries;
+    let cap = map.cap;
+    let stride = map.stride;
+    let key_offset = map.key_offset;
+    let hash_state = map.hash_state;
+
+    // SAFETY: `key` matches `kind` and `entries` holds `cap` slots of `stride` bytes.
+    let hash = unsafe { direct_key_hash(kind, hash_state, key) };
+    let start = home_slot(hash_state, hash, cap);
+    let mut index = start;
+    let mut tombstone: Option<usize> = None;
+    loop {
+        // SAFETY: `index < cap` is maintained by `home_slot` and `next_slot`.
+        match unsafe { *slot_state(entries, index, stride) } {
+            EMPTY => {
+                if tombstone.is_none()
+                    && inserting
+                    && cap > CROWDED
+                    && hash_state == HASH_STATE
+                    // SAFETY: `entries` holds `cap` slots and `index < cap`.
+                    && unsafe { run_exceeds_crowded(entries, cap, stride, index) }
+                {
+                    return None;
+                }
+                return Some((start, tombstone.unwrap_or(index), tombstone, false));
+            }
+            OCCUPIED => {
+                // SAFETY: slot is OCCUPIED and holds a live key matching `kind`.
+                let left = unsafe { slot_key(entries, index, stride, key_offset).cast() };
+                // SAFETY: both operands are live keys matching `kind`.
+                if unsafe { direct_key_eq(kind, left, key) } {
+                    return Some((start, index, tombstone, true));
+                }
+                index = next_slot(index, cap);
+                if index == start {
+                    return Some((
+                        start,
+                        tombstone.expect("a full probe must contain a tombstone"),
+                        tombstone,
+                        false,
+                    ));
+                }
+            }
+            TOMBSTONE => {
+                tombstone.get_or_insert(index);
+                index = next_slot(index, cap);
+                if index == start {
+                    return Some((
+                        start,
+                        tombstone.expect("a full probe must contain a tombstone"),
+                        tombstone,
+                        false,
+                    ));
+                }
+            }
+            _ => unreachable!("map probe encountered an invalid slot state"),
+        }
+    }
+}
+
+/// Begin and resolve a lookup or insertion probe for a built-in synchronous
+/// key in one call, returning an already-ready [`HewLayoutMapProbe`] for the
+/// existing commit endpoints (or null on invalid input).
+///
+/// # Panics
+/// Panics if doubling the table capacity overflows.
+///
+/// # Safety
+/// `map` and `key` are live, match the map's key descriptor and `kind`, and
+/// remain exclusively borrowed until commit or [`hew_hashmap_probe_free`].
+/// `inserting` is zero for lookup/removal and nonzero for insertion.
+#[no_mangle]
+pub unsafe extern "C" fn hew_hashmap_probe_ready(
+    map: *mut HewLayoutHashMap,
+    key: *const c_void,
+    kind: i32,
+    inserting: i32,
+) -> *mut HewLayoutMapProbe {
+    if map.is_null() {
+        crate::set_last_error("hew_hashmap_probe_ready: map is null");
+        return ptr::null_mut();
+    }
+    if key.is_null() {
+        crate::set_last_error("hew_hashmap_probe_ready: key is null");
+        return ptr::null_mut();
+    }
+    let Some(kind) = HewMapDirectKeyKind::from_i32(kind) else {
+        crate::set_last_error("hew_hashmap_probe_ready: unknown direct key kind");
+        return ptr::null_mut();
+    };
+    // SAFETY: `map` is non-null and live per contract.
+    let map_ref = unsafe { &*map };
+    if map_ref.key_layout.value.size != direct_key_size(kind) {
+        crate::set_last_error("hew_hashmap_probe_ready: key size does not match direct key kind");
+        return ptr::null_mut();
+    }
+
+    let is_inserting = inserting != 0;
+    if is_inserting
+        && !matches!(
+            insertion_plan(map_ref.cap, map_ref.len, map_ref.tombstones),
+            Some(InsertionPlan::Keep)
+        )
+    {
+        // SAFETY: `map` and `key` are validated live values matching `kind`.
+        let mut probe = unsafe { probe_new(map, key, inserting) };
+        // SAFETY: `probe` borrows `map` and `key`.
+        unsafe { resolve_probe_slow(&mut probe, kind) };
+        return alloc_probe(probe);
+    }
+
+    let alignment = map_ref.key_layout.value.align.max(map_ref.val_layout.align);
+    if !is_inserting && map_ref.len == 0 {
+        return alloc_probe(HewLayoutMapProbe {
+            map,
+            key,
+            entries: map_ref.entries,
+            cap: map_ref.cap,
+            stride: map_ref.stride,
+            alignment,
+            staged: false,
+            inserting: false,
+            hash_state: map_ref.hash_state,
+            rehash_next: 0,
+            phase: Phase::Ready,
+            start: 0,
+            index: 0,
+            tombstone: None,
+            found: false,
+        });
+    }
+
+    // SAFETY: `map_ref` and `key` are live values matching `kind`.
+    let Some((start, index, tombstone, found)) =
+        (unsafe { probe_in_place(map_ref, key, kind, is_inserting) })
+    else {
+        // Rare path: large table under HASH_STATE hit an empty slot while
+        // inserting; run the full `advance` state machine to check `crowds`.
+        // SAFETY: `map` and `key` are validated live values matching `kind`.
+        let mut probe = unsafe { probe_new(map, key, inserting) };
+        // SAFETY: `probe` borrows `map` and `key`.
+        unsafe { resolve_probe_slow(&mut probe, kind) };
+        return alloc_probe(probe);
+    };
+
+    alloc_probe(HewLayoutMapProbe {
+        map,
+        key,
+        entries: map_ref.entries,
+        cap: map_ref.cap,
+        stride: map_ref.stride,
+        alignment,
+        staged: false,
+        inserting: is_inserting,
+        hash_state: map_ref.hash_state,
+        rehash_next: 0,
+        phase: Phase::Ready,
+        start,
+        index,
+        tombstone,
+        found,
     })
 }
 
@@ -2280,5 +2617,395 @@ mod tests {
         handle
             .join()
             .expect("probe pool worker thread must exit cleanly");
+    }
+
+    /// Drive the general callback trampoline using the exact built-in hash/eq
+    /// semantics (`direct_key_hash` / `direct_key_eq`, matching `physical_key.rs`).
+    unsafe fn drive_trampoline_for_kind(
+        probe: *mut HewLayoutMapProbe,
+        kind: HewMapDirectKeyKind,
+    ) -> *mut HewLayoutMapProbe {
+        // SAFETY: caller passes a live probe whose key descriptor matches `kind`.
+        unsafe {
+            loop {
+                match hew_hashmap_probe_step(probe) {
+                    x if x == HewMapProbeStatus::Ready as i32 => return probe,
+                    x if x == HewMapProbeStatus::NeedHash as i32 => {
+                        let key = hew_hashmap_probe_left(probe);
+                        let state = hew_hashmap_probe_hash_state(probe);
+                        hew_hashmap_probe_submit_hash(probe, direct_key_hash(kind, state, key));
+                    }
+                    x if x == HewMapProbeStatus::NeedEq as i32 => {
+                        let lhs = hew_hashmap_probe_left(probe);
+                        let rhs = hew_hashmap_probe_right(probe);
+                        hew_hashmap_probe_submit_eq(probe, direct_key_eq(kind, lhs, rhs));
+                    }
+                    other => panic!("unexpected probe status {other}"),
+                }
+            }
+        }
+    }
+
+    /// Assert that `hew_hashmap_probe_ready` and the general trampoline produce
+    /// the exact same probe state (`found`, `index`, `staged`, `cap`, `hash_state`)
+    /// on identical maps.
+    unsafe fn assert_probe_parity(
+        direct_map: *mut HewLayoutHashMap,
+        trampoline_map: *mut HewLayoutHashMap,
+        key: *const c_void,
+        kind: HewMapDirectKeyKind,
+        inserting: i32,
+    ) -> (*mut HewLayoutMapProbe, *mut HewLayoutMapProbe) {
+        // SAFETY: caller guarantees both maps and `key` are live and match `kind`.
+        unsafe {
+            let dp = hew_hashmap_probe_ready(direct_map, key, kind as i32, inserting);
+            let tp = drive_trampoline_for_kind(
+                hew_hashmap_probe_begin(trampoline_map, key, inserting),
+                kind,
+            );
+            assert!(!dp.is_null() && !tp.is_null());
+            assert_eq!((*dp).found, (*tp).found, "found mismatch for {kind:?}");
+            assert_eq!((*dp).index, (*tp).index, "slot index mismatch for {kind:?}");
+            assert_eq!((*dp).staged, (*tp).staged, "staged mismatch for {kind:?}");
+            assert_eq!((*dp).cap, (*tp).cap, "cap mismatch for {kind:?}");
+            assert_eq!(
+                (*dp).hash_state,
+                (*tp).hash_state,
+                "hash_state mismatch for {kind:?}"
+            );
+            (dp, tp)
+        }
+    }
+
+    /// Return the exact slot indices and `i64` values of occupied entries in
+    /// table iteration order.
+    unsafe fn slot_order_i64_values(map: *const HewLayoutHashMap) -> Vec<(usize, i64)> {
+        // SAFETY: `map` is live with `i64` values.
+        unsafe {
+            let m = &*map;
+            (0..m.cap)
+                .filter(|&i| *slot_state(m.entries, i, m.stride) == OCCUPIED)
+                .map(|i| {
+                    let val = ptr::read_unaligned(
+                        slot_val(m.entries, i, m.stride, m.val_offset).cast::<i64>(),
+                    );
+                    (i, val)
+                })
+                .collect()
+        }
+    }
+
+    /// Insert `(key, value)` into both maps and assert probe and return parity.
+    unsafe fn insert_i64_parity(
+        dm: &mut *mut HewLayoutHashMap,
+        tm: &mut *mut HewLayoutHashMap,
+        key: *const c_void,
+        kind: HewMapDirectKeyKind,
+        value: i64,
+    ) {
+        // SAFETY: caller owns both maps and lends a live key of `kind`.
+        unsafe {
+            let (dp, tp) = assert_probe_parity(*dm, *tm, key, kind, 1);
+            let (mut dr, mut tr, mut ds, mut ts) = (ptr::null_mut(), ptr::null_mut(), 0, 0);
+            let di = hew_hashmap_probe_insert_clone_checked(
+                dp,
+                dm,
+                (&raw const value).cast(),
+                &raw mut dr,
+                &raw mut ds,
+            );
+            let ti = hew_hashmap_probe_insert_clone_checked(
+                tp,
+                tm,
+                (&raw const value).cast(),
+                &raw mut tr,
+                &raw mut ts,
+            );
+            assert_eq!((di, ds, ts), (ti, 0, 0));
+            hew_release_sync(dr);
+            hew_release_sync(tr);
+        }
+    }
+
+    #[test]
+    fn probe_ready_matches_general_trampoline_on_i64_resizes_and_tombstones() {
+        use crate::layout_intrinsics::{hew_layout_key_i64, hew_layout_val_i64};
+
+        // SAFETY: maps and keys are owned by this test.
+        unsafe {
+            let mut dm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i64,
+                &raw const hew_layout_val_i64,
+            );
+            let mut tm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i64,
+                &raw const hew_layout_val_i64,
+            );
+
+            let zero = 0_i64;
+            let (dp, tp) = assert_probe_parity(
+                dm,
+                tm,
+                (&raw const zero).cast(),
+                HewMapDirectKeyKind::Scalar8,
+                0,
+            );
+            assert!(!hew_hashmap_probe_contains(dp));
+            assert!(!hew_hashmap_probe_contains(tp));
+
+            for k in 0_i64..40 {
+                insert_i64_parity(
+                    &mut dm,
+                    &mut tm,
+                    (&raw const k).cast(),
+                    HewMapDirectKeyKind::Scalar8,
+                    k * 10,
+                );
+            }
+            assert_eq!(slot_order_i64_values(dm), slot_order_i64_values(tm));
+
+            for k in (0_i64..40).step_by(2) {
+                let (dp, tp) = assert_probe_parity(
+                    dm,
+                    tm,
+                    (&raw const k).cast(),
+                    HewMapDirectKeyKind::Scalar8,
+                    0,
+                );
+                let (mut dv, mut tv, mut dr, mut tr, mut ds, mut ts) =
+                    (0_i64, 0_i64, ptr::null_mut(), ptr::null_mut(), 0, 0);
+                assert_eq!(
+                    hew_hashmap_probe_remove_take_checked(
+                        dp,
+                        &raw mut dm,
+                        (&raw mut dv).cast(),
+                        &raw mut dr,
+                        &raw mut ds,
+                    ),
+                    hew_hashmap_probe_remove_take_checked(
+                        tp,
+                        &raw mut tm,
+                        (&raw mut tv).cast(),
+                        &raw mut tr,
+                        &raw mut ts,
+                    ),
+                );
+                assert_eq!((dv, tv, ds, ts), (k * 10, k * 10, 0, 0));
+                hew_release_sync(dr);
+                hew_release_sync(tr);
+            }
+            assert_eq!(slot_order_i64_values(dm), slot_order_i64_values(tm));
+
+            for k in 100_i64..150 {
+                insert_i64_parity(
+                    &mut dm,
+                    &mut tm,
+                    (&raw const k).cast(),
+                    HewMapDirectKeyKind::Scalar8,
+                    k + 1,
+                );
+            }
+            assert_eq!(slot_order_i64_values(dm), slot_order_i64_values(tm));
+            hew_hashmap_free_layout(dm);
+            hew_hashmap_free_layout(tm);
+        }
+    }
+
+    #[test]
+    fn probe_ready_matches_general_trampoline_on_string_and_bytes_keys() {
+        use crate::layout_intrinsics::{
+            hew_layout_key_bytes, hew_layout_key_string, hew_layout_val_i64,
+        };
+        use hew_cabi::string::{string_from_str, HewString};
+
+        // SAFETY: maps and keys are owned by this test.
+        unsafe {
+            let mut dm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_string,
+                &raw const hew_layout_val_i64,
+            );
+            let mut tm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_string,
+                &raw const hew_layout_val_i64,
+            );
+            let strings: Vec<*mut HewString> = (0..32)
+                .map(|i| match i {
+                    0 => ptr::null_mut(),
+                    1 => string_from_str("auth"),
+                    2 => string_from_str("a\0b"),
+                    3 => string_from_str("🌍-key"),
+                    _ => string_from_str(&format!("service-{i}")),
+                })
+                .collect();
+            for (idx, &s) in strings.iter().enumerate() {
+                insert_i64_parity(
+                    &mut dm,
+                    &mut tm,
+                    (&raw const s).cast(),
+                    HewMapDirectKeyKind::String,
+                    i64::try_from(idx).unwrap(),
+                );
+            }
+            assert_eq!(slot_order_i64_values(dm), slot_order_i64_values(tm));
+            for &s in &strings {
+                let (dp, tp) = assert_probe_parity(
+                    dm,
+                    tm,
+                    (&raw const s).cast(),
+                    HewMapDirectKeyKind::String,
+                    0,
+                );
+                assert!(hew_hashmap_probe_contains(dp));
+                assert!(hew_hashmap_probe_contains(tp));
+                crate::string::hew_string_drop(s);
+            }
+            hew_hashmap_free_layout(dm);
+            hew_hashmap_free_layout(tm);
+
+            let mut dm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_bytes,
+                &raw const hew_layout_val_i64,
+            );
+            let mut tm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_bytes,
+                &raw const hew_layout_val_i64,
+            );
+            for i in 0_u32..24 {
+                let payload = format!("bytes-{i}");
+                let b = crate::bytes::hew_bytes_from_static(
+                    payload.as_ptr(),
+                    u32::try_from(payload.len()).unwrap(),
+                );
+                insert_i64_parity(
+                    &mut dm,
+                    &mut tm,
+                    (&raw const b).cast(),
+                    HewMapDirectKeyKind::Bytes,
+                    i64::from(i),
+                );
+                crate::bytes::hew_bytes_drop(b.ptr);
+            }
+            assert_eq!(slot_order_i64_values(dm), slot_order_i64_values(tm));
+            hew_hashmap_free_layout(dm);
+            hew_hashmap_free_layout(tm);
+        }
+    }
+
+    #[test]
+    fn probe_ready_rejects_invalid_inputs_fail_closed() {
+        use crate::layout_intrinsics::{hew_layout_key_i32, hew_layout_val_i64};
+
+        // SAFETY: map and key are owned by this test; null/invalid inputs are
+        // explicitly tested under the fail-closed contract.
+        unsafe {
+            let m32 = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i32,
+                &raw const hew_layout_val_i64,
+            );
+            let k32 = 7_i32;
+            assert!(hew_hashmap_probe_ready(
+                ptr::null_mut(),
+                (&raw const k32).cast(),
+                HewMapDirectKeyKind::Scalar4 as i32,
+                0,
+            )
+            .is_null());
+            assert!(hew_hashmap_probe_ready(
+                m32,
+                ptr::null(),
+                HewMapDirectKeyKind::Scalar4 as i32,
+                0,
+            )
+            .is_null());
+            assert!(hew_hashmap_probe_ready(m32, (&raw const k32).cast(), 99, 0).is_null());
+            assert!(hew_hashmap_probe_ready(
+                m32,
+                (&raw const k32).cast(),
+                HewMapDirectKeyKind::Scalar8 as i32,
+                0,
+            )
+            .is_null());
+            hew_hashmap_free_layout(m32);
+        }
+    }
+
+    #[test]
+    fn probe_ready_matches_general_trampoline_on_crowded_secret_rehash() {
+        use crate::layout_intrinsics::{hew_layout_key_i64, hew_layout_val_i64};
+
+        // Pick keys whose home slot under HASH_STATE at cap=2048 falls inside
+        // [0..256], so inserting CROWDED + 16 keys packs a gap-free contiguous
+        // run > CROWDED (1024) and triggers `rehash_in_secret` in both maps.
+        let mut crowded_keys = Vec::with_capacity(CROWDED + 16);
+        let mut candidate: u64 = 1;
+        while crowded_keys.len() < CROWDED + 16 {
+            if home_slot(HASH_STATE, candidate, 2048) < 256 {
+                crowded_keys.push(candidate.cast_signed());
+            }
+            candidate += 1;
+        }
+
+        // SAFETY: maps and keys are owned by this test.
+        unsafe {
+            let mut dm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i64,
+                &raw const hew_layout_val_i64,
+            );
+            let mut tm = hew_hashmap_new_with_layout(
+                &raw const hew_layout_key_i64,
+                &raw const hew_layout_val_i64,
+            );
+
+            for (idx, &k) in crowded_keys.iter().enumerate() {
+                let v = idx as i64;
+                let (dp, tp) = assert_probe_parity(
+                    dm,
+                    tm,
+                    (&raw const k).cast(),
+                    HewMapDirectKeyKind::Scalar8,
+                    1,
+                );
+                let (mut dr, mut tr, mut ds, mut ts) = (ptr::null_mut(), ptr::null_mut(), 0, 0);
+                hew_hashmap_probe_insert_clone_checked(
+                    dp,
+                    &raw mut dm,
+                    (&raw const v).cast(),
+                    &raw mut dr,
+                    &raw mut ds,
+                );
+                hew_hashmap_probe_insert_clone_checked(
+                    tp,
+                    &raw mut tm,
+                    (&raw const v).cast(),
+                    &raw mut tr,
+                    &raw mut ts,
+                );
+                assert_eq!((ds, ts), (0, 0));
+                hew_release_sync(dr);
+                hew_release_sync(tr);
+            }
+
+            assert_ne!(
+                (*dm).hash_state,
+                HASH_STATE,
+                "crowded insertions must have triggered secret rehash"
+            );
+            assert_eq!((*dm).hash_state, (*tm).hash_state);
+            assert_eq!(slot_order_i64_values(dm), slot_order_i64_values(tm));
+
+            for &k in &crowded_keys {
+                let (dp, tp) = assert_probe_parity(
+                    dm,
+                    tm,
+                    (&raw const k).cast(),
+                    HewMapDirectKeyKind::Scalar8,
+                    0,
+                );
+                assert!(hew_hashmap_probe_contains(dp));
+                assert!(hew_hashmap_probe_contains(tp));
+            }
+            hew_hashmap_free_layout(dm);
+            hew_hashmap_free_layout(tm);
+        }
     }
 }

@@ -427,11 +427,12 @@ fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
     if !stackful_host() {
         return;
     }
-    // Starting, failing and stopping an actor boxes 20 std mutexes on Apple
-    // targets. Each task scope's child list is a std mutex too, boxed there
-    // on its first lock, and a `within` ask builds two scopes: its own and
-    // its body's.
-    let actor_mutexes = if cfg!(target_vendor = "apple") { 20 } else { 0 };
+    // Starting, failing and stopping an actor boxes 21 std mutexes on Apple
+    // targets; the 21st is the stop-bound mutex every native actor holds for
+    // a graceful stop. Each task scope's child list is a std mutex too, boxed
+    // there on its first lock, and a `within` ask builds two scopes: its own
+    // and its body's.
+    let actor_mutexes = if cfg!(target_vendor = "apple") { 21 } else { 0 };
     let scope_mutexes = if cfg!(target_vendor = "apple") { 2 } else { 0 };
     for opt_level in ["0", "2"] {
         // A program whose actors crashed exits with 1.

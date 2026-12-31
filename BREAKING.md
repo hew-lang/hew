@@ -825,6 +825,7 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
   restarted(app.inner.worker);
   stop(app);
   ```
+
 - **A panic in a replacement's `init` after `stop(child)` counts as a crash.** The
   program can exit with status 1 where it used to exit with 0. Handle the failure
   inside `init`, or make the replacement's `init` unable to fail.

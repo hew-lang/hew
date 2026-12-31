@@ -155,6 +155,28 @@
   `hew-live-node`, so its advisories went unreported and its licence notices
   were missing from the release archive.
 
+### Known issues
+
+- A `#[max_heap]` actor that takes a TLS or WebSocket connection in active
+  mode traps with `HeapExceeded` if the peer sends faster than its handler
+  drains the messages. For an untrusted peer, pull data with `read` instead.
+- On a machine without the Rust version Hew pins, `hew test` over several
+  packages with Rust code can fail with `E_NATIVE_TOOLCHAIN`, because each
+  package starts its own `rustup toolchain install` at the same time.
+  Install that toolchain once first, then run the tests again.
+- Filling a large `HashMap` or `HashSet` from a loop over another one takes
+  quadratic time: copying 350,000 integer entries takes about 4 s, and
+  1.4 million about 68 s. To copy a map, use `clone()`; to build another map
+  from one, insert from its sorted keys instead of looping over the map
+  itself. Sets and maps keyed by whole numbers stored as `f64` are also slow
+  to fill, and these workarounds don't help them.
+- A recursive generic function with four or more type parameters, a
+  generator in its body, and two recursive calls that pass its arguments in
+  different orders can make the compiler run out of memory when an argument
+  is a copy, such as `a.clone()`. Pass the arguments in the same order at
+  both calls, or pass the parameters themselves (`drain(b, c, d, a, n - 1)`)
+  with no copies.
+
 ## [0.15.0-rc2] - 2026-12-29
 
 ### Changed (breaking)

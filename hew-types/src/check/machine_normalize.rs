@@ -4,9 +4,12 @@
 //! operations. The generated step's provenance requests staged receiver
 //! replacement through the ordinary checked method-call contract.
 
-#![expect(
-    clippy::result_large_err,
-    reason = "normalization uses the shared checker diagnostic value"
+#![cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "normalization uses the shared checker diagnostic value"
+    )
 )]
 
 use std::collections::HashMap;

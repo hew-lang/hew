@@ -3,15 +3,32 @@
 use super::suspend::call_value;
 use super::*;
 use inkwell::attributes::{Attribute, AttributeLoc};
+#[cfg(not(feature = "llvm"))]
+use inkwell::builder::{token_call, token_none};
+#[cfg(feature = "llvm")]
 use inkwell::context::AsContextRef;
 use inkwell::intrinsics::Intrinsic;
+#[cfg(feature = "llvm")]
 use inkwell::llvm_sys::{core::LLVMBuildCall2, prelude::LLVMValueRef};
+#[cfg(feature = "llvm")]
 use inkwell::types::AsTypeRef;
-use inkwell::values::{AsValueRef, BasicValue, CallSiteValue};
+use inkwell::values::AsValueRef;
+#[cfg(feature = "llvm")]
+use inkwell::values::{BasicValue, CallSiteValue};
 use runtime_abi::{
     coro_invocation, managed_frame, managed_frame_operation, managed_frame_slot, poll,
 };
 use std::cell::Cell;
+
+#[cfg(feature = "llvm")]
+fn token_none(ctx: &Context) -> LLVMValueRef {
+    // SAFETY: the token constant belongs to this context.
+    unsafe {
+        inkwell::llvm_sys::core::LLVMConstNull(inkwell::llvm_sys::core::LLVMTokenTypeInContext(
+            ctx.as_ctx_ref(),
+        ))
+    }
+}
 
 /// What a turn parked at a suspension waits on, as the reports name it.
 #[derive(Clone, Copy)]
@@ -63,6 +80,7 @@ fn intrinsic<'ctx>(
 
 // Inkwell's basic values exclude tokens. Confine the raw API to calls carrying
 // coroutine identity and suspension tokens.
+#[cfg(feature = "llvm")]
 fn token_call<'ctx>(
     builder: &Builder<'ctx>,
     function: FunctionValue<'ctx>,
@@ -651,12 +669,7 @@ pub(super) fn begin<'ctx>(
     let exit = ctx.append_basic_block(function, "coro.exit");
     let invalid_destroy = ctx.append_basic_block(function, "coro.invalid.destroy");
     let suspend = intrinsic(module, "llvm.coro.suspend", &[])?;
-    // SAFETY: the token constant belongs to this context.
-    let none = unsafe {
-        inkwell::llvm_sys::core::LLVMConstNull(inkwell::llvm_sys::core::LLVMTokenTypeInContext(
-            ctx.as_ctx_ref(),
-        ))
-    };
+    let none = token_none(ctx);
     builder.position_at_end(finish);
     builder
         .build_unconditional_branch(final_block)
@@ -1259,12 +1272,7 @@ impl<'ctx> Frame<'ctx> {
     }
 
     fn nonfinal_suspend(&self, ctx: &'ctx Context, builder: &Builder<'ctx>) -> IntValue<'ctx> {
-        // SAFETY: the token constant belongs to this context.
-        let none = unsafe {
-            inkwell::llvm_sys::core::LLVMConstNull(inkwell::llvm_sys::core::LLVMTokenTypeInContext(
-                ctx.as_ctx_ref(),
-            ))
-        };
+        let none = token_none(ctx);
         token_call(
             builder,
             self.suspend,

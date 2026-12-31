@@ -3,6 +3,7 @@
 use super::*;
 use hew_mir::physical::SemActorHandler;
 use inkwell::types::StructType;
+#[cfg(feature = "llvm")]
 use inkwell::values::AsValueRef;
 
 /// One immutable byte range serves both registration and acquisition.
@@ -309,34 +310,39 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .llvm_ctx("finish explicit codec retirement")?;
             return Ok(());
         }
-        let initializer = ptr.const_array(&[init.as_global_value().as_pointer_value()]);
-        let global = self
-            .llvm
-            .add_global(initializer.get_type(), None, "hew.actor.codec.init");
-        global.set_initializer(&initializer);
-        global.set_linkage(Linkage::Internal);
-        let section = if self.module.target.triple.contains("apple") {
-            "__DATA,__mod_init_func,mod_init_funcs"
-        } else if self.module.target.triple.contains("windows") {
-            ".CRT$XCU"
-        } else {
-            ".init_array"
-        };
-        let section = std::ffi::CString::new(section).expect("static section has no NUL");
-        // Inkwell's set_section applies host-specific Mach-O rewriting. Section
-        // spelling must follow this module's target when cross-compiling.
-        // SAFETY: the global and NUL-terminated section name remain live for this call.
-        unsafe {
-            inkwell::llvm_sys::core::LLVMSetSection(global.as_value_ref(), section.as_ptr());
-        }
-        let used = ptr.const_array(&[global.as_pointer_value()]);
-        let retained = self.llvm.add_global(used.get_type(), None, "llvm.used");
-        retained.set_initializer(&used);
-        retained.set_linkage(Linkage::Appending);
-        let metadata = c"llvm.metadata";
-        // SAFETY: both the LLVM global and static section string are live.
-        unsafe {
-            inkwell::llvm_sys::core::LLVMSetSection(retained.as_value_ref(), metadata.as_ptr());
+        #[cfg(not(feature = "llvm"))]
+        self.llvm.register_ctor(init);
+        #[cfg(feature = "llvm")]
+        {
+            let initializer = ptr.const_array(&[init.as_global_value().as_pointer_value()]);
+            let global = self
+                .llvm
+                .add_global(initializer.get_type(), None, "hew.actor.codec.init");
+            global.set_initializer(&initializer);
+            global.set_linkage(Linkage::Internal);
+            let section = if self.module.target.triple.contains("apple") {
+                "__DATA,__mod_init_func,mod_init_funcs"
+            } else if self.module.target.triple.contains("windows") {
+                ".CRT$XCU"
+            } else {
+                ".init_array"
+            };
+            let section = std::ffi::CString::new(section).expect("static section has no NUL");
+            // Inkwell's set_section applies host-specific Mach-O rewriting. Section
+            // spelling must follow this module's target when cross-compiling.
+            // SAFETY: the global and NUL-terminated section name remain live for this call.
+            unsafe {
+                inkwell::llvm_sys::core::LLVMSetSection(global.as_value_ref(), section.as_ptr());
+            }
+            let used = ptr.const_array(&[global.as_pointer_value()]);
+            let retained = self.llvm.add_global(used.get_type(), None, "llvm.used");
+            retained.set_initializer(&used);
+            retained.set_linkage(Linkage::Appending);
+            let metadata = c"llvm.metadata";
+            // SAFETY: both the LLVM global and static section string are live.
+            unsafe {
+                inkwell::llvm_sys::core::LLVMSetSection(retained.as_value_ref(), metadata.as_ptr());
+            }
         }
         Ok(())
     }

@@ -1,0 +1,19 @@
+{
+  "name": "@hew-lang/browser-compiler",
+  "version": "0.15.0-rc3",
+  "description": "Experimental: compile Hew to a WASI side module in a browser",
+  "type": "module",
+  "files": [
+    "*.js",
+    "*.wasm",
+    "*.d.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./hew_browser_compiler.d.ts",
+      "import": "./hew_browser_compiler.js"
+    },
+    "./compiler.wasm": "./hew_browser_compiler_bg.wasm"
+  },
+  "license": "MIT OR Apache-2.0"
+}

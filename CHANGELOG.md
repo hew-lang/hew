@@ -26,6 +26,21 @@
   restarts after a `terminate`. See
   [BREAKING.md](BREAKING.md#behaviour-changes).
 
+### Added
+
+- Experimental: Hew compiles and runs inside a web page, with no server and no
+  LLVM. `@hew-lang/browser-compiler` turns source into a WebAssembly module and
+  returns the checker's diagnostics. The module runs with `@hew-lang/wasm-host`
+  and the `hew_runtime.wasm` it was compiled against, actors and supervisors
+  included. The code it writes is not optimized, so a program that spends its
+  time in tight loops runs several times slower than one built with
+  `hew build --target wasm32-wasi`, or worse. Sockets, HTTP, processes,
+  distributed nodes and C code are refused with an error.
+  Browsers give WebAssembly about 1 MB of stack, so very deep recursion ends
+  the program with the browser's own error, `Maximum call stack size exceeded`
+  in Chromium, where a native build reports `StackOverflow`. Node runs the same
+  module normally with `hew-wasm-run`.
+
 ### Fixed
 
 - A program that is stopping now refuses new network clients at once, over TCP,

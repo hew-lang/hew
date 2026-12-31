@@ -1,0 +1,28 @@
+[package]
+name = "hew-codegen-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+inkwell = { package = "hew-wasm-ir", path = "../hew-wasm-ir" }
+
+hew-cabi = { path = "../hew-cabi" }
+hew-codec = { path = "../hew-codec" }
+hew-debug-abi = { path = "../hew-debug-abi" }
+hew-mir = { path = "../hew-mir" }
+hew-types = { path = "../hew-types" }
+hew-parser = { path = "../hew-parser" }
+
+[lib]
+test = false
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(feature, values("llvm"))',
+] }
+
+[build-dependencies]
+hew-runtime = { path = "../hew-runtime", default-features = false }

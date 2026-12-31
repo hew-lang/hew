@@ -9,7 +9,7 @@
 #        dry runs of the release machinery from an ordinary branch.
 #
 # The checked identities are the workspace version in Cargo.toml, the
-# hew-sandbox-vm and hew-wasm-host package versions, docs/syntax-data.json and
+# tracked npm package versions, docs/syntax-data.json and
 # the curated notes at docs/releases/<tag>.md. Release validation runs this
 # before building and the release gate runs it on the release branch, so a
 # mismatch fails before a tag exists.
@@ -43,7 +43,9 @@ fi
 sandbox_version="$(json_version hew-sandbox-vm/package.json)"
 [[ "${sandbox_version}" == "${version}" ]] || fail "hew-sandbox-vm/package.json version ${sandbox_version} does not match ${version}"
 
+browser_version="$(json_version hew-browser-compiler/package.json)"
 wasm_host_version="$(json_version hew-wasm-host/package.json)"
+[[ "${browser_version}" == "${version}" ]] || fail "hew-browser-compiler/package.json version ${browser_version} does not match ${version}"
 [[ "${wasm_host_version}" == "${version}" ]] || fail "hew-wasm-host/package.json version ${wasm_host_version} does not match ${version}"
 
 syntax_version="$(json_version docs/syntax-data.json)"

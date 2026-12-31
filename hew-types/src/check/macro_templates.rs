@@ -61,6 +61,13 @@ impl TemplateNames<'_> {
         matches!(self.template.origin(span), Some(Origin::Caller { .. }))
     }
 
+    #[cfg_attr(
+        target_pointer_width = "32",
+        expect(
+            clippy::unnecessary_box_returns,
+            reason = "the recursive template visitors share a boxed diagnostic on every target"
+        )
+    )]
     fn fail(&self, message: String, span: &Span) -> Box<TypeError> {
         let original = match self.template.origin(span) {
             Some(Origin::Template { span, .. } | Origin::Caller { span, .. }) => span.clone(),

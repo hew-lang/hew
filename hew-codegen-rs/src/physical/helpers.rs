@@ -264,6 +264,7 @@ pub(super) const TRAP_BRANCH_WEIGHT_HOT: u32 = 2000;
 
 /// Attach LLVM `!prof` `branch_weights` metadata `(true_weight, false_weight)`
 /// to a conditional branch instruction.
+#[cfg(feature = "llvm")]
 pub(super) fn attach_branch_weights<'ctx>(
     ctx: &'ctx Context,
     branch: inkwell::values::InstructionValue<'ctx>,
@@ -488,4 +489,15 @@ pub(super) fn c_string_literal<'ctx>(
     global.set_constant(true);
     global.set_initializer(&data);
     global.as_pointer_value()
+}
+
+// Branch probabilities are hints to the LLVM optimizer.
+#[cfg(not(feature = "llvm"))]
+pub(super) fn attach_branch_weights(
+    _: &Context,
+    _: inkwell::values::InstructionValue<'_>,
+    _: u32,
+    _: u32,
+) -> CodegenResult<()> {
+    Ok(())
 }

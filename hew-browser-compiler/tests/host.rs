@@ -90,7 +90,7 @@ fn compile_and_compare_with_native() {
         && d.message.contains("missing")
         && d.start_offset == 20
         && d.end_offset == 27));
-    for (name, expected) in [("milestone", 0), ("overflow", 1)] {
+    for (name, expected) in [("milestone", 0), ("overflow", 1), ("loops", 0)] {
         let path = std::path::PathBuf::from(format!("test/{name}.hew"));
         let bytes = compiler
             .compile(&fs::read_to_string(&path).unwrap())

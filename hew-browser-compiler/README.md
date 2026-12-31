@@ -1,9 +1,8 @@
 # Compile Hew in a browser
 
-**Experimental.** The interface can change in any release. The generated code is
-not optimized: a program that spends its time in tight loops can take several
-times as long as the module `hew build --target wasm32-wasi` produces, and some
-take far longer. Sockets, HTTP, processes, distributed nodes and C code are
+**Experimental.** The interface can change in any release. The compiler
+does few optimizations: in four benchmarks, programs took 1.2 to 2.1 times as
+long as the module LLVM makes at `--opt-level 2`. Sockets, HTTP, processes, distributed nodes and C code are
 refused with a diagnostic.
 
 **Deep recursion.** Browsers give WebAssembly about 1 MB of native stack, and a
@@ -87,11 +86,13 @@ both compiles the lowering twice. A build script reads ABI constants from the
 host runtime so the web compiler can use them without linking the runtime into
 the compiler.
 
-`hew-wasm-ir` implements the builder API, wasm32 layout and indexed SSA. Its
-emitter uses a block dispatcher with parallel phi transfers. A coroutine keeps
-addressable storage and values used across blocks in its heap frame. The first
-two words hold resume and destroy table indices. Each callback re-enters the
-body at the corresponding successor of the last suspension.
+`hew-wasm-ir` implements the builder API, wasm32 layout and indexed SSA. The
+emitter groups single-entry cycles into wasm loops. Multi-entry cycles and
+coroutine re-entry use a dispatcher. Each edge transfers phi values in parallel.
+Scalar storage with no escaping address can become a local. Coroutines keep
+addressable storage and values that may survive suspension in their heap frame.
+The first two words hold resume and destroy table indices. Each callback
+re-enters the body at the corresponding successor of the last suspension.
 
 ## Tests
 

@@ -6,6 +6,7 @@ use wasm_encoder::{self as w, Encode, Instruction as I, ValType as W};
 use W::{F32, F64, I32, I64};
 mod arithmetic;
 mod body;
+mod control;
 type EmitResult<T> = Result<T, String>;
 type Signature = (Vec<W>, Vec<W>);
 pub struct Runtime {
@@ -269,6 +270,9 @@ struct ValueSlot {
     // as crossing a block, even on a self-edge, to prevent early local reuse.
     cross: bool,
     uses: u32,
+    promoted: bool,
+    stacked: bool,
+    live_across_suspend: bool,
 }
 struct ModulePlan<'a> {
     context: &'a Context,
@@ -648,6 +652,132 @@ mod tests {
             .unwrap_err()
             .contains("missing_runtime_symbol"));
         assert!(Intrinsic::find("llvm.unknown.with.overflow").is_none());
+    }
+
+    #[test]
+    fn back_edge_swaps_both_phi_values_before_the_next_iteration() {
+        let ctx = Context::create();
+        let module = ctx.create_module("swap");
+        let f = module.add_function("_start", ctx.void_type().fn_type(&[], false), None);
+        let b = ctx.create_builder();
+        // Deliberately place the exit ahead of the loop in block order.
+        let [entry, exit, header] =
+            ["entry", "exit", "header"].map(|name| ctx.append_basic_block(f, name));
+        let t = ctx.i64_type();
+        let one = t.const_int(1, false);
+        let two = t.const_int(2, false);
+        b.position_at_end(entry);
+        b.build_unconditional_branch(header).unwrap();
+        b.position_at_end(header);
+        let x = b.build_phi(t, "x").unwrap();
+        let y = b.build_phi(t, "y").unwrap();
+        let turn = b.build_phi(t, "turn").unwrap();
+        let next = b
+            .build_int_add(turn.as_basic_value().into_int_value(), one, "next")
+            .unwrap();
+        x.add_incoming(&[(&one, entry), (&y.as_basic_value(), header)]);
+        y.add_incoming(&[(&two, entry), (&x.as_basic_value(), header)]);
+        turn.add_incoming(&[(&t.const_zero(), entry), (&next, header)]);
+        let again = b
+            .build_int_compare(IntPredicate::ULT, next, t.const_int(4, false), "again")
+            .unwrap();
+        b.build_conditional_branch(again, header, exit).unwrap();
+        b.position_at_end(exit);
+        for (name, value) in [("x", x), ("y", y)] {
+            let g = module.add_global(t, None, name);
+            g.set_initializer(&t.const_zero());
+            b.build_store(g.as_pointer_value(), value.as_basic_value())
+                .unwrap();
+        }
+        b.build_return(None).unwrap();
+        check_memory(&module, &[2, 1]);
+        // A correct result from the fallback alone would miss a regression
+        // in how the single-entry cycle is compiled.
+        let mut saw_loop = false;
+        for part in wasmparser::Parser::new(0).parse_all(&module.emit(&runtime()).unwrap()) {
+            if let wasmparser::Payload::CodeSectionEntry(body) = part.unwrap() {
+                for op in body.get_operators_reader().unwrap() {
+                    match op.unwrap() {
+                        wasmparser::Operator::Loop { .. } => saw_loop = true,
+                        wasmparser::Operator::BrTable { .. } => {
+                            panic!("dispatcher in a natural loop")
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(saw_loop);
+    }
+
+    #[test]
+    fn entry_paths_through_interlocking_cycles_match_a_bounded_walk() {
+        // Each pair gives the destinations on even and odd visits. Keep a
+        // history in base eight so taking a wrong edge cannot pass unnoticed.
+        let ctx = Context::create();
+        let m = ctx.create_module("walk");
+        let f = m.add_function("_start", ctx.void_type().fn_type(&[], false), None);
+        let b = ctx.create_builder();
+        let t = ctx.i64_type();
+        let int = |x| t.const_int(x, false);
+        b.position_at_end(ctx.append_basic_block(f, "entry"));
+        let step = b.build_alloca(t, "step").unwrap();
+        let trace = b.build_alloca(t, "trace").unwrap();
+        let mut expected = vec![];
+        // The fixed sequence covers disconnected blocks, self-edges and
+        // a multi-entry cycle nested in a loop with a single entry.
+        let mut rand = 12_345_u32;
+        for _ in 0..100 {
+            let mut graph = [[0usize; 2]; 5];
+            for edge in graph.iter_mut().flatten() {
+                rand = rand.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *edge = ((rand >> 16) % 5) as usize;
+            }
+            let blocks = graph.map(|_| ctx.append_basic_block(f, "step"));
+            let exit = ctx.append_basic_block(f, "exit");
+            b.build_store(step, int(0)).unwrap();
+            b.build_store(trace, int(0)).unwrap();
+            b.build_unconditional_branch(blocks[0]).unwrap();
+            for (i, [even, odd]) in graph.iter().copied().enumerate() {
+                b.position_at_end(blocks[i]);
+                let old = b.build_load(t, trace, "trace").unwrap().into_int_value();
+                let shifted = b.build_int_mul(old, int(8), "shift").unwrap();
+                let updated = b.build_int_add(shifted, int(i as u64), "record").unwrap();
+                b.build_store(trace, updated).unwrap();
+                let count = b.build_load(t, step, "step").unwrap().into_int_value();
+                let next = b.build_int_add(count, int(1), "next").unwrap();
+                b.build_store(step, next).unwrap();
+                let done = b
+                    .build_int_compare(IntPredicate::EQ, next, int(20), "done")
+                    .unwrap();
+                let fork = ctx.append_basic_block(f, "fork");
+                b.build_conditional_branch(done, exit, fork).unwrap();
+                b.position_at_end(fork);
+                let bit = b.build_and(count, int(1), "bit").unwrap();
+                let test = b
+                    .build_int_compare(IntPredicate::EQ, bit, int(0), "even")
+                    .unwrap();
+                b.build_conditional_branch(test, blocks[even], blocks[odd])
+                    .unwrap();
+            }
+            b.position_at_end(exit);
+            let result = m.add_global(t, None, &format!("trace{}", expected.len()));
+            result.set_initializer(&int(0));
+            b.build_store(
+                result.as_pointer_value(),
+                b.build_load(t, trace, "path").unwrap(),
+            )
+            .unwrap();
+            let mut node = 0;
+            let mut path = 0;
+            for i in 0..20 {
+                path = path * 8 + node as u64;
+                node = graph[node][i % 2];
+            }
+            expected.push(path);
+        }
+        b.build_return(None).unwrap();
+        check_memory(&m, &expected);
     }
 
     #[test]

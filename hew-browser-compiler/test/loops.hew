@@ -1,0 +1,21 @@
+// A suspension on only one arm must preserve the outer loop's state.
+// The deferred prints distinguish continue, break and return cleanups.
+fn walk(limit: i64) -> i64 {
+    var total: i64 = 0;
+    @outer: for i in 0..5 {
+        defer { println(i); }
+        for j in 0..4 {
+            if i == 1 && j == 1 { continue @outer; }
+            if i == 3 && j == 2 { break @outer; }
+            if i == 2 && j == 0 { sleep(1ms); }
+            total += i * 10 + j;
+            if total >= limit { return total; }
+        }
+    }
+    total
+}
+
+fn main() {
+    println(walk(30));
+    println(walk(1000));
+}

@@ -1,5 +1,7 @@
 //! Shared integration-test helpers.
 
+pub mod compiler_batch;
+pub mod core_cases;
 pub mod exit;
 pub mod port;
 pub mod push_plan;

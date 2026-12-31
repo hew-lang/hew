@@ -815,7 +815,10 @@ endef
 
 .PHONY: wasm-runtime-debug wasm-runtime-release stage-portable-release-libs
 wasm-runtime-debug: $(XTASK_PREREQ)
-	$(WASM_UNINSTRUMENTED_ENV) cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features
+	@# Every test program links a copy of these archives, and its engine
+	@# compiles that copy anew. Nothing reads their debug information.
+	$(WASM_UNINSTRUMENTED_ENV) CARGO_PROFILE_DEV_DEBUG=0 cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features \
+		--config 'profile.dev.package.hew-runtime.opt-level="s"'
 	$(call stage_wasi_libc,$(WASM_DEBUG_DIR))
 	"$(XTASK)" wasm-runtime-module --lib-dir "$(WASM_DEBUG_DIR)"
 

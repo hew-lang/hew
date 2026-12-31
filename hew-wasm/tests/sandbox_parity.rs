@@ -10,11 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
+#[cfg(unix)]
+use hew_testutil::compiler_batch::{CompilerBatch, Ended};
 use hew_wasm::sandbox::{compile_to_sandbox_bytecode_with_inputs, Diagnostic};
 
 const SANDBOX_PROFILE: &str = "sandbox-vm-export";
 #[cfg(unix)]
 const HEW_SEED: &str = "42";
+#[cfg(unix)]
+const COMPILE_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(2);
 
 const PARITY_CASES: &[ParityCase] = &[
     ParityCase {
@@ -1091,29 +1095,14 @@ fn match_reads_match_native() {
 #[cfg(unix)]
 fn vm_cases() -> Vec<VmCase> {
     let root = repo_root().join("tests/core-acceptance");
-    let mut paths: Vec<_> = std::fs::read_dir(root.join("cases"))
-        .expect("read core acceptance manifests")
-        .map(|entry| entry.expect("core acceptance manifest entry").path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "toml")
-        })
-        .collect();
-    paths.sort();
     let mut cases = Vec::new();
-    for path in paths {
+    for id in hew_testutil::core_cases::engine_cases(repo_root(), "vm") {
+        let path = root.join("cases").join(id).with_extension("toml");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
         let manifest: toml::Value =
             toml::from_str(&text).unwrap_or_else(|err| panic!("parse {}: {err}", path.display()));
         let case = &manifest["case"][0];
-        let names_vm = case
-            .get("engines")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|engines| engines.iter().any(|engine| engine.as_str() == Some("vm")));
-        if !names_vm {
-            continue;
-        }
         let environment: CaseEnvironment = case
             .clone()
             .try_into()
@@ -1200,31 +1189,19 @@ fn vm_case_inputs(case: &ParityCase) -> hew_compile::SourceSet {
 
 /// Run every case of one shard natively and in the sandbox VM: the two agree
 /// on exit, stdout and stderr, and the native run is what the manifest says.
-/// Distribute extended runs in sorted manifest order so the largest cases
-/// do not share one deadline. Ordinary cases stay on their stable hash.
+/// The few cases with a step budget of their own take as long as all the others
+/// together, so they have shards of their own, which pull requests leave to
+/// main unless they change the VM.
 #[cfg(unix)]
-fn assert_vm_shard(shard: u64, shards: u64) {
+fn assert_vm_shard(long: bool, shard: usize, shards: usize) {
     set_test_hewpath();
     ensure_native_toolchain();
     let mut failures = Vec::new();
     let mut ran = 0;
-    let mut extended = 0;
-    for case in vm_cases() {
-        let assignment = if case.limits.step_budget.is_some() {
-            let index = extended;
-            extended += 1;
-            index
-        } else {
-            case.parity
-                .test_name
-                .bytes()
-                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-                })
-        };
-        if assignment % shards != shard {
-            continue;
-        }
+    let cases = vm_cases()
+        .into_iter()
+        .filter(|case| case.limits.step_budget.is_some() == long);
+    for case in cases.skip(shard).step_by(shards) {
         ran += 1;
         let outcome = std::panic::catch_unwind(|| {
             let (native, sandbox) = case_outputs_in(
@@ -1273,11 +1250,11 @@ fn assert_vm_shard(shard: u64, shards: u64) {
 
 #[cfg(unix)]
 macro_rules! vm_shards {
-    ($($name:ident = $index:literal),* $(,)?) => {
+    ($long:literal, $shards:literal: $($name:ident = $index:literal),* $(,)?) => {
         $(
             #[test]
             fn $name() {
-                assert_vm_shard($index, 8);
+                assert_vm_shard($long, $index, $shards);
             }
         )*
     };
@@ -1286,6 +1263,7 @@ macro_rules! vm_shards {
 // Every core-acceptance case that names the `vm` engine runs in one of these.
 #[cfg(unix)]
 vm_shards!(
+    false, 8:
     vm_manifest_shard_0 = 0,
     vm_manifest_shard_1 = 1,
     vm_manifest_shard_2 = 2,
@@ -1294,6 +1272,17 @@ vm_shards!(
     vm_manifest_shard_5 = 5,
     vm_manifest_shard_6 = 6,
     vm_manifest_shard_7 = 7,
+);
+
+#[cfg(unix)]
+vm_shards!(
+    true, 6:
+    vm_long_shard_0 = 0,
+    vm_long_shard_1 = 1,
+    vm_long_shard_2 = 2,
+    vm_long_shard_3 = 3,
+    vm_long_shard_4 = 4,
+    vm_long_shard_5 = 5,
 );
 
 #[cfg(unix)]
@@ -2378,6 +2367,23 @@ fn run_native(
     )
 }
 
+/// Compile in one process for all the programs of a test, which saves starting
+/// a compiler for each.
+#[cfg(unix)]
+fn compile(build: &Command) -> Output {
+    thread_local! {
+        static BATCH: CompilerBatch = CompilerBatch::start(&hew_binary(), repo_root(), 1)
+            .expect("start the compiler");
+    }
+    match BATCH
+        .with(|batch| batch.run(build, COMPILE_TIMEOUT))
+        .unwrap_or_else(|err| panic!("failed to compile native parity source: {err}"))
+    {
+        Ended::Completed(output) => output,
+        Ended::TimedOut { stderr, .. } => panic!("native compilation timed out\n{stderr}"),
+    }
+}
+
 #[cfg(unix)]
 fn run_native_within(
     source_path: &Path,
@@ -2390,18 +2396,13 @@ fn run_native_within(
     // Compare execution output on both paths. The sandbox API returns frontend
     // warnings as diagnostics, so native compiler warnings are separate too.
     let binary = output_dir.path().join("program");
-    let compiled = Command::new(hew_binary())
-        .args(["build", "-o"])
+    let mut build = Command::new(hew_binary());
+    build
+        .args(["build", "--link=dynamic", "--opt-level", "0"])
+        .arg("-o")
         .arg(&binary)
-        .arg("--opt-level")
-        .arg("0")
-        .arg(source_path)
-        .current_dir(repo_root())
-        .env("HEW_STD", repo_root().join("std"))
-        .env("HEW_SEED", HEW_SEED)
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap_or_else(|err| panic!("failed to compile native parity source: {err}"));
+        .arg(source_path);
+    let compiled = compile(&build);
     assert!(
         compiled.status.success(),
         "native compilation failed for {}: {}",

@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use hew_testutil::compiler_batch::{CompilerBatch, Ended};
+use hew_testutil::core_cases::{engine_cases, WASI_SHARDS as WASI_SHARD_COUNT};
 use serde::Deserialize;
 use support::{hew_binary, repo_root, require_codegen, require_wasi_runner, run_hew_in, tempdir};
 
@@ -1071,27 +1073,12 @@ struct WasiCase {
 
 fn wasi_cases() -> Vec<WasiCase> {
     let root = repo_root().join("tests/core-acceptance");
-    let mut paths: Vec<PathBuf> = fs::read_dir(root.join("cases"))
-        .expect("core-acceptance cases")
-        .map(|entry| entry.expect("case entry").path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "toml")
-        })
-        .collect();
-    paths.sort();
     let mut cases = Vec::new();
-    for path in paths {
+    for id in engine_cases(repo_root(), "wasi") {
+        let path = root.join("cases").join(id).with_extension("toml");
         let text = fs::read_to_string(&path).expect("read case manifest");
         let manifest: toml::Value = toml::from_str(&text).expect("valid case manifest");
         let case = &manifest["case"][0];
-        let names_wasi = case
-            .get("engines")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|engines| engines.iter().any(|engine| engine.as_str() == Some("wasi")));
-        if !names_wasi {
-            continue;
-        }
         let expected = &case["expected"];
         let stdout = match expected.get("stdout_file") {
             Some(file) => fs::read_to_string(root.join(file.as_str().expect("stdout_file path")))
@@ -1199,6 +1186,41 @@ fn host_command(runtime: &Path) -> Command {
     command
 }
 
+/// Compile a case through `batch` as `hew build` would.
+fn build_wasi_case(
+    batch: &CompilerBatch,
+    case: &WasiCase,
+    level: &str,
+    engine: WasiEngine,
+    binary: &Path,
+    label: &str,
+) {
+    let mut build = support::hew_command();
+    build.args([
+        "build",
+        case.source.to_str().expect("source path"),
+        "--opt-level",
+        level,
+        "--target",
+        "wasm32-wasi",
+        "-o",
+        binary.to_str().expect("binary path"),
+    ]);
+    if engine == WasiEngine::Host {
+        build.arg("--link=dynamic");
+    }
+    let timeout = support::command_timeout(&build);
+    match batch
+        .run(&build, timeout)
+        .expect("answer from the compiler")
+    {
+        Ended::Completed(output) => {
+            support::assert_success(&output, &format!("build {label}"));
+        }
+        Ended::TimedOut { stderr, .. } => panic!("build {label} timed out\n{stderr}"),
+    }
+}
+
 /// Check stdout, exit status and program-end reports for one shard at one
 /// optimization level. Report all mismatches together.
 fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngine) {
@@ -1206,6 +1228,7 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
     require_wasi_runner();
     let runtime = (engine == WasiEngine::Host).then(shared_runtime_module);
     let output_dir = tempdir();
+    let batch = CompilerBatch::start(&hew_binary(), repo_root(), 1).expect("start the compiler");
     let mut failures = Vec::new();
     let mut ran = 0;
     // Deal the cases out in manifest order so every shard holds the same
@@ -1230,22 +1253,7 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
                 continue;
             }
         } else {
-            let mut build = support::hew_command();
-            build.current_dir(repo_root()).args([
-                "build",
-                case.source.to_str().expect("source path"),
-                "--opt-level",
-                level,
-                "--target",
-                "wasm32-wasi",
-                "-o",
-                binary.to_str().expect("binary path"),
-            ]);
-            if engine == WasiEngine::Host {
-                build.arg("--link=dynamic");
-            }
-            let compiled = support::run_bounded_command(build, format!("build {label}"));
-            support::assert_success(&compiled, &format!("build {label}"));
+            build_wasi_case(&batch, &case, level, engine, &binary, &label);
         }
         let mut run = match &runtime {
             Some(runtime) => host_command(runtime),
@@ -1313,7 +1321,8 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
 
 macro_rules! wasi_shards {
     ($($name:ident),* $(,)?) => {
-        const WASI_SHARDS: &[&str] = &[$(stringify!($name)),*];
+        const WASI_SHARDS: &[&str; WASI_SHARD_COUNT] =
+            &[$(stringify!($name)),*];
         $(
             mod $name {
                 use super::WasiEngine::{Host, Wasmtime};

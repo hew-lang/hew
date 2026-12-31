@@ -1,0 +1,14 @@
+[[case]]
+id = "supervisor-stop-waits-for-an-init-fault"
+intent = "A stop of a supervisor waits for the restart that answers a fault in a replacement's init, also when a stop caused that replacement."
+source = "cases/supervisor-stop-waits-for-an-init-fault.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+Stopped
+leaves: 3
+"""
+exit = 0

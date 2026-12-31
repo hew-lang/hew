@@ -516,6 +516,8 @@ pub(crate) fn stop_remaining_actors() -> bool {
     if rt_default().is_none() {
         return true;
     }
+    // The runtime ends with these stops, so none of them is a role to refill.
+    crate::supervisor::cut_restarts();
     crate::program_end::ProgramStop::begin(StopSelection::All).run()
 }
 
@@ -655,8 +657,8 @@ mod tests {
         // SAFETY: mock_supervisor is a valid pointer, unregistering is safe.
         unsafe { hew_shutdown_unregister_supervisor(mock_supervisor) };
 
-        // SAFETY: mock_supervisor is a valid pointer that we own.
-        unsafe { crate::supervisor::hew_supervisor_stop(mock_supervisor) };
+        // SAFETY: this test owns the supervisor, which never started.
+        assert!(unsafe { crate::supervisor::free_supervisor_resources(mock_supervisor) });
     }
 
     // ---------------------------------------------------------------------------
@@ -731,9 +733,8 @@ mod tests {
             "unregister must succeed even after mutex poison"
         );
 
-        // sup is no longer in the list; free its resources directly.
-        // SAFETY: sup is a valid pointer we own.
-        unsafe { crate::supervisor::hew_supervisor_stop(sup) };
+        // SAFETY: this test owns the unlisted supervisor, which never started.
+        assert!(unsafe { crate::supervisor::free_supervisor_resources(sup) });
 
         reset_shutdown_state();
     }

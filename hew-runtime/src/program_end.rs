@@ -311,7 +311,14 @@ pub(crate) trait EdgeWaiter: Send + Sync {
 /// The parked waits, each with the progress stamp it parked on.
 #[cfg(feature = "stall-dump")]
 pub(crate) fn describe_parked(out: &mut String) {
-    let Ok(parked) = PARKED.try_lock() else {
+    // Copied out first: a waiter takes its own locks to describe itself.
+    let copied = PARKED.try_lock().map(|parked| {
+        parked
+            .iter()
+            .map(|entry| (entry.stamp, std::sync::Arc::clone(&entry.waiter)))
+            .collect::<Vec<_>>()
+    });
+    let Ok(parked) = copied else {
         out.push_str("parked waits: locked\n");
         return;
     };
@@ -325,13 +332,8 @@ pub(crate) fn describe_parked(out: &mut String) {
         EDGES.load(Ordering::SeqCst),
         EDGE_WAITERS.load(Ordering::SeqCst),
     );
-    for entry in parked.iter() {
-        let _ = writeln!(
-            out,
-            "  parked at progress={} {}",
-            entry.stamp,
-            entry.waiter.describe()
-        );
+    for (stamp, waiter) in parked {
+        let _ = writeln!(out, "  parked at progress={stamp} {}", waiter.describe());
     }
 }
 
@@ -415,10 +417,14 @@ impl Drop for WakingParkedGuard {
 /// [`EdgeWaiter::ends_by_itself`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parked_wait_ends_by_itself() -> bool {
-    PARKED
+    // A waiter takes its own locks to answer, and code that holds those locks
+    // can raise an edge, which takes this one.
+    let parked: Vec<_> = PARKED
         .lock_or_recover()
         .iter()
-        .any(|entry| entry.waiter.ends_by_itself())
+        .map(|entry| std::sync::Arc::clone(&entry.waiter))
+        .collect();
+    parked.iter().any(|waiter| waiter.ends_by_itself())
 }
 
 /// Wake the parked work: all of it on an idle edge, and at an idle point only
@@ -459,6 +465,12 @@ fn wake_parked(stale_only: bool) -> bool {
         entry.waiter.wake();
     }
     any
+}
+
+/// How much work is parked until the program moves.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn parked_for_test() -> usize {
+    PARKED.lock_or_recover().len()
 }
 
 /// The driver found nothing ready: work parked since the program last moved
@@ -582,6 +594,7 @@ pub(crate) fn reset() {
     STOP_ENDED_MAIN.store(false, Ordering::SeqCst);
     MAIN_ENDS_NEXT.store(false, Ordering::SeqCst);
     observer::reset();
+    crate::supervisor::reset_trees();
     if let Some(handle) = previous.deadline_timer {
         remove_deadline_timer(handle);
     }
@@ -789,28 +802,10 @@ pub(crate) fn is_ending() -> bool {
     state.admission != Admission::Open || !matches!(state.stage, Stage::Running | Stage::Closed)
 }
 
-/// Counts each arrival of the program's end: each shutdown request and each
-/// termination signal. `main` returning is not one (spec 5.3).
-static END_EPOCH: AtomicU64 = AtomicU64::new(0);
-
-/// How often the program's end has arrived. A restart construction or a held
-/// stop that began before the latest arrival does not hold the program
-/// (spec 5.3).
-pub(crate) fn end_epoch() -> u64 {
-    END_EPOCH.load(Ordering::SeqCst)
-}
-
 /// The program's end arrived: a restart still in its replacement's `init` is
 /// cancelled and a stop held behind a restart applies now.
 fn end_arrived() {
-    END_EPOCH.fetch_add(1, Ordering::SeqCst);
-    crate::supervisor::cut_for_program_end();
-}
-
-/// A supervisor may replace children while accepted work finishes. Once a cut
-/// begins, termination notifications belong to cleanup, even for permanent roles.
-pub(crate) fn permits_restart() -> bool {
-    lock().stage == Stage::Running
+    crate::supervisor::program_end();
 }
 
 /// Whether runtime cleanup has begun and requests are refused.
@@ -828,6 +823,8 @@ pub(crate) fn close_for_cleanup() -> bool {
         return false;
     }
     state.stage = Stage::Closed;
+    drop(state);
+    crate::supervisor::cut_restarts();
     true
 }
 
@@ -1138,20 +1135,23 @@ fn announce_if_the_stop_lingers() {
 #[cfg(target_arch = "wasm32")]
 fn announce_if_the_stop_lingers() {}
 
+/// Whether a cut or a stall says how the stop ends, in a report of its own. A
+/// cut that is due can begin before the signal that asked for it is announced.
+fn ends_with_its_own_report(state: &State) -> bool {
+    match state.stage {
+        Stage::Running => state
+            .deadline
+            .is_some_and(|deadline| now_ns() >= deadline.at_ns),
+        Stage::Cutting | Stage::Ended | Stage::Closed => true,
+        Stage::Stopping => state.cut || state.stall_reported,
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn announce_slow_stop() {
     let (main, bound) = {
         let state = lock();
-        let due = state
-            .deadline
-            .is_some_and(|deadline| now_ns() >= deadline.at_ns);
-        // A cut or a stall writes its own report, which says how this ends.
-        let reported = match state.stage {
-            Stage::Running => due,
-            Stage::Cutting | Stage::Ended | Stage::Closed => true,
-            Stage::Stopping => state.cut || state.stall_reported,
-        };
-        if reported {
+        if ends_with_its_own_report(&state) {
             return;
         }
         // The deadline bounds only the work before Stop.
@@ -1194,7 +1194,7 @@ fn write_stopping_report(bound: &str, main: Option<&str>, work: &Census) {
 fn announce_signal_stop() -> bool {
     let (main, bound) = {
         let state = lock();
-        if matches!(state.stage, Stage::Stopping | Stage::Closed) {
+        if state.stage == Stage::Stopping || ends_with_its_own_report(&state) {
             return false;
         }
         // One the stop ended has only its cleanup left.
@@ -1525,6 +1525,7 @@ pub(crate) fn settle() {
     if let Some(handle) = timer {
         remove_deadline_timer(handle);
     }
+    crate::supervisor::cut_restarts();
     crate::platform::executor::publish_shutdown_phase(Phase::Stopping);
 }
 
@@ -1572,12 +1573,13 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
     if main && crate::actor_native::wait_graph::join::report_cycle(true) {
         return Recovery::Changed;
     }
-    end_running_stage();
+    // Reported first: ending the stage gives up the restarts it names.
     if !stdin_released() {
         write_stall_report();
     }
     // Taken before `main` runs its cleanup: what that starts has not stalled.
     let stalled = stalled_turns();
+    end_running_stage();
     if main {
         cancel_main();
     }
@@ -1606,10 +1608,14 @@ fn main_waits_while_running() -> bool {
 
 /// A stall ends what was running.
 fn end_running_stage() {
-    let mut state = lock();
-    if state.stage == Stage::Running {
+    {
+        let mut state = lock();
+        if state.stage != Stage::Running {
+            return;
+        }
         state.stage = Stage::Ended;
     }
+    crate::supervisor::cut_restarts();
 }
 
 /// Write the stall report, once for the program. The caller holds [`STALL`].
@@ -1868,6 +1874,9 @@ fn cut() -> bool {
     if main.is_none() && work.is_empty() {
         return false;
     }
+    // After the census, which names the restarts this gives up, and before
+    // anything ends: a role that ends now is not brought back.
+    crate::supervisor::cut_restarts();
     crate::profiler::record();
     // On the driver one thread runs every turn and `main`: a cut takes its
     // turn between them, so none is undecided.
@@ -1902,6 +1911,7 @@ fn cut() -> bool {
     }
     let main = main.filter(|_| main_unresponsive || !main_returned());
     if main.is_none() && work.is_empty() {
+        crate::supervisor::resume_restarts();
         return false;
     }
     write_report(
@@ -2538,6 +2548,18 @@ mod tests {
             within: Duration::ZERO,
         });
         state.stage = Stage::Cutting;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_signal_whose_deadline_already_cuts_leaves_the_report_to_the_cut() {
+        let _runtime = crate::runtime_test_guard();
+        reset();
+        lock().main = MainTask::Unreachable;
+        assert!(announce_signal_stop(), "a running main is announced");
+        claim_for_test();
+        assert!(!announce_signal_stop(), "the cut writes its own report");
+        reset();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

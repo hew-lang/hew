@@ -1364,7 +1364,7 @@ impl FunctionCostCtx<'_> {
                         None,
                         "await restarted".into(),
                     ),
-                    ActorOperation::SupervisorSpawn(_) => {
+                    ActorOperation::SupervisorSpawn { .. } => {
                         (CostAction::SupervisorWait, None, "supervisor spawn".into())
                     }
                     ActorOperation::SupervisorStart { .. } => (

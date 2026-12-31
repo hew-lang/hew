@@ -256,6 +256,8 @@ pub(crate) struct RetainedCancellation {
 
 // SAFETY: the retained token and readiness descriptor support concurrent requests.
 unsafe impl Send for RetainedCancellation {}
+// SAFETY: as above.
+unsafe impl Sync for RetainedCancellation {}
 
 impl RetainedCancellation {
     pub(crate) fn new(state: &HewCoroState) -> Self {

@@ -193,6 +193,30 @@ pub(crate) unsafe fn release_scheduler_queue_ref(actor: *mut HewActor) {
         unsafe { crate::actor::reclaim_retired_actor(actor) };
     }
 }
+
+/// Take an entry off a queue that no worker will serve again: give up the turn
+/// it stood for, then its reference. The actor is idle again, so that cleanup
+/// can end and free it.
+///
+/// # Safety
+///
+/// As for [`release_scheduler_queue_ref`].
+pub(crate) unsafe fn abandon_queued_turn(actor: *mut HewActor) {
+    // SAFETY: the entry's reference keeps the allocation live until its
+    // release, the last use here.
+    unsafe {
+        // An actor in any other state has ended, or its turn ran through
+        // another entry.
+        let _ = (*actor).actor_state.compare_exchange(
+            HewActorState::Runnable as i32,
+            HewActorState::Idle as i32,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        release_scheduler_queue_ref(actor);
+    }
+}
+
 /// The suspend edge: park the actor's current continuation against a readiness
 /// source and return to the worker without re-enqueuing.
 ///
@@ -2001,6 +2025,11 @@ impl Drop for ActivationOwnership<'_> {
     fn drop(&mut self) {
         #[cfg(test)]
         run_activation_pre_terminal_lock_hook(self.actor);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        crate::supervisor::order_hooks::hit(
+            crate::supervisor::order_hooks::Point::TurnOver,
+            usize::try_from(self.actor.id).expect("an actor id fits"),
+        );
 
         // The activation's lifetime reference outlives this guard, so the
         // allocation stays live past `dispatch_active = false` for the
@@ -2046,6 +2075,17 @@ impl Drop for ActivationOwnership<'_> {
             // ownership release. All mailbox locks have been released before
             // invoking destructors.
             unsafe { crate::actor_native::finish_native_terminal(actor) };
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if actor.native.is_none() {
+            // A supervisor's own actor: its teardown waits for this turn to be
+            // over, and nothing after this says that it is. The fence pairs
+            // with the one in `actor_is_supervisor_quiescent`: either that
+            // finds the ownership released, or this finds the actor stopped.
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if actor.actor_state.load(Ordering::Acquire) == HewActorState::Stopped as i32 {
+                crate::program_end::idle_edge();
+            }
         }
     }
 }

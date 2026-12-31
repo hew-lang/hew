@@ -42,7 +42,7 @@
 .PHONY: hew-check-all
 .PHONY: downstream-check
 .PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-linear-cleanup prove-linear-conformance prove-evidence prove-llvm-frames proof-status
-.PHONY: prove-tla prove-tla-checks prove-supervision prove-distributed-reconnect
+.PHONY: prove-tla prove-tla-checks prove-role-calls prove-distributed-reconnect
 .PHONY: prove-pipeline prove-periodic prove-reactor prove-one-shot prove-machines prove-machine-codegen check-vector-widths
 
 check-vector-widths: ## Prove: execute actual vector runtime and compiled Hew on native and wasm32
@@ -67,10 +67,10 @@ TLA2TOOLS ?= $(HOME)/.local/share/tlaplus/tla2tools.jar
 prove-tla: ## Prove: model-check the TLA+ protocols and record evidence for this source tree
 	@python3 proofs/coverage.py --run tla
 
-prove-tla-checks: prove-supervision prove-distributed-reconnect
+prove-tla-checks: prove-role-calls prove-distributed-reconnect
 
-prove-supervision: ## Prove: model-check supervision, restart budgets, shutdown and role calls with TLC
-	@TLA2TOOLS="$(TLA2TOOLS)" python3 proofs/tla_check.py proofs/supervision/checks.json
+prove-role-calls: ## Prove: model-check calls through a restarting role with TLC
+	@TLA2TOOLS="$(TLA2TOOLS)" python3 proofs/tla_check.py proofs/role_calls/checks.json
 
 prove-distributed-reconnect: ## Prove: model-check remote calls across reconnects and node restarts with TLC
 	@TLA2TOOLS="$(TLA2TOOLS)" python3 proofs/tla_check.py proofs/distributed_reconnect/checks.json

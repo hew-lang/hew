@@ -1,0 +1,16 @@
+[[case]]
+id = "supervisor-stop-then-terminate-a-returning-role"
+intent = "A stop and then a terminate of a role that is coming back end its next incarnation at once, and the stop decides that it stays down."
+source = "cases/supervisor-stop-then-terminate-a-returning-role.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+Terminated
+Err(Dead: the destination actor is gone and will not come back)
+leaves: 2
+Stopped
+"""
+exit = 0

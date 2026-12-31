@@ -1,0 +1,27 @@
+import std.restart;
+
+// A restart delay below a nested supervisor does not hold the stop of the
+// tree (HEW-SPEC-2026 §5.3).
+actor Worker {
+    receive fn fail() {
+        panic("worker failed");
+    }
+}
+
+supervisor Inner {
+    intensity: 5 within 60s;
+    child worker: Worker backoff: restart.exponential(initial: 1h, maximum: 1h);
+}
+
+supervisor Outer {
+    child inner: Inner;
+}
+
+fn main() {
+    let outer = spawn Outer;
+    println(outer.inner.worker.fail().is_err());
+    let began = instant.now();
+    stop(outer);
+    stopped(outer);
+    println(began.elapsed() < 30m);
+}

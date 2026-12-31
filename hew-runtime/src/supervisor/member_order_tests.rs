@@ -7,13 +7,14 @@
 //! temporary set. A gated member's `init` returns only once its test opens
 //! the gate; a quick member's returns at once.
 
-use super::escalation_order_tests::is_idle;
 use super::order_hooks::{self as order, Point};
+use super::test_tree::build_native;
 use super::*;
 use crate::coro_state::{self, HewCoroState};
 use crate::fault::HewFault;
 use crate::lifetime::local_handles::{self, HewLocalPidId};
 use crate::wake::blocking::Readiness;
+use std::sync::atomic::AtomicUsize;
 
 const NAMED: usize = 0;
 const MEMBER: usize = 1;
@@ -26,6 +27,8 @@ const FAIL: i32 = 1;
 /// Every incarnation built for each role, the latest last.
 static BUILT: Mutex<[Vec<HewLocalPidId>; 2]> = Mutex::new([const { Vec::new() }; 2]);
 static BUILT_MOVED: Condvar = Condvar::new();
+/// How many counters were constructed, also those refused publication.
+static CONSTRUCTED: AtomicUsize = AtomicUsize::new(0);
 /// How many counter states were released.
 static RELEASED: AtomicUsize = AtomicUsize::new(0);
 /// Whether a gated member's `init` may return.
@@ -74,58 +77,42 @@ unsafe extern "C" fn release_state(_state: *mut c_void) {
     RELEASED.fetch_add(1, Ordering::AcqRel);
 }
 
-unsafe extern "C-unwind" fn clone_state(_state: *const c_void) -> *mut c_void {
-    crate::mem::buf_alloc(1)
-}
-
 /// Build one published native counter, as a compiled constructor does,
-/// within the construction `state` that runs it.
+/// within the construction `state` that runs it. `None` when that was
+/// cancelled before the publication, which rolls the actor back.
 ///
 /// # Safety
 /// `state` is the invocation's live state.
-unsafe fn build_counter(state: *mut HewCoroState) -> HewLocalPidId {
-    let mut fault = ptr::null_mut();
+unsafe fn build_counter(state: *mut HewCoroState) -> Option<HewLocalPidId> {
     // SAFETY: the callbacks and the fresh one-byte state obey the native
     // construction ABI, and the invocation keeps `state` live.
     unsafe {
-        let mut construction = std::mem::MaybeUninit::uninit();
-        coro_state::hew_coro_state_init_construction(construction.as_mut_ptr(), state);
-        let construction = construction.as_mut_ptr();
-        let token = crate::actor::hew_actor_construct_native(
-            crate::mem::buf_alloc(1),
-            1,
-            counter_dispatch,
-            release_state,
-            clone_state,
-            None,
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            &raw mut fault,
-            None,
-            0,
-            None,
-            ptr::null_mut(),
-            construction,
-            0,
-            ptr::null(),
-        );
-        assert_eq!(
-            crate::actor::hew_actor_publish_native(
-                token,
-                ptr::null(),
-                0,
-                construction,
-                &raw mut fault
-            ),
-            0
-        );
-        coro_state::hew_coro_state_free(construction);
-        assert!(fault.is_null());
+        let token = build_native(state, counter_dispatch, release_state, |_| {
+            CONSTRUCTED.fetch_add(1, Ordering::AcqRel);
+        });
+        if token.is_none() {
+            assert_ne!(coro_state::hew_coro_state_is_cancelled(state), 0);
+        }
         token
+    }
+}
+
+/// Build a counter for `role` and end the construction with it, or with the
+/// cancellation that refused it.
+///
+/// # Safety
+/// `state` and `result` are the invocation's live state and output slot.
+unsafe fn finish_counter(role: usize, result: *mut HewLocalPidId, state: *mut HewCoroState) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        let code = if let Some(token) = build_counter(state) {
+            record(role, token);
+            *result = token;
+            0
+        } else {
+            coro_state::hew_coro_state_cancel_code(state)
+        };
+        coro_state::hew_coro_state_finish(state, code);
     }
 }
 
@@ -140,11 +127,8 @@ unsafe extern "C-unwind" fn spawn_named(
     // SAFETY: the invocation lends its output slot and state, and transfers
     // one owner handle.
     unsafe {
-        let token = build_counter(state);
-        record(NAMED, token);
-        *result = token;
+        finish_counter(NAMED, result, state);
         local_handles::hew_actor_handle_release(owner);
-        coro_state::hew_coro_state_finish(state, 0);
     }
     ptr::null_mut()
 }
@@ -159,11 +143,8 @@ unsafe extern "C-unwind" fn spawn_quick(
 ) -> *mut c_void {
     // SAFETY: as for `spawn_named`.
     unsafe {
-        let token = build_counter(state);
-        record(MEMBER, token);
-        *result = token;
+        finish_counter(MEMBER, result, state);
         local_handles::hew_actor_handle_release(owner);
-        coro_state::hew_coro_state_finish(state, 0);
     }
     ptr::null_mut()
 }
@@ -191,11 +172,8 @@ unsafe extern "C-unwind" fn resume_gated(frame: *mut c_void) {
         if !OPEN.load(Ordering::Acquire) {
             return;
         }
-        let token = build_counter(frame.state);
-        record(MEMBER, token);
-        *frame.result = token;
         frame.prefix.resume = None;
-        coro_state::hew_coro_state_finish(frame.state, 0);
+        finish_counter(MEMBER, frame.result, frame.state);
     }
 }
 
@@ -351,6 +329,7 @@ impl Tree {
     fn spawn_with(strategy: c_int, named: HewNativeChildSpawnFn) -> Self {
         *BUILT.lock_or_recover() = [const { Vec::new() }; 2];
         RELEASED.store(0, Ordering::Release);
+        CONSTRUCTED.store(0, Ordering::Release);
         OPEN.store(false, Ordering::Release);
         let roles = [
             role_of(ROLE_KIND_ACTOR, 0, Some(named)),
@@ -401,9 +380,14 @@ impl Tree {
     }
 
     fn stop(self) {
-        // SAFETY: the tree is live and this test owns its stop.
-        unsafe { hew_supervisor_stop(self.sup) };
-        crate::supervisor::lifecycle::tests::wait_for_published_stops();
+        let ended = local_handles::current_supervisor_completion(self.owner);
+        // A stop the test began can have freed the tree already.
+        hew_supervisor_stop_native(self.owner);
+        // A restart under way finishes before the stop takes effect.
+        spin_until("the tree stops", || {
+            ended.as_ref().is_none_or(|ended| ended.is_finished())
+        });
+        local_handles::wait_for_current_supervisor_teardowns();
         local_handles::hew_actor_handle_release(self.owner);
     }
 }
@@ -435,9 +419,9 @@ fn spin_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Wait until every counter built so far has been released.
+/// Wait until every counter constructed so far has been released.
 fn wait_all_released() {
-    let all = built(NAMED) + built(MEMBER);
+    let all = CONSTRUCTED.load(Ordering::Acquire);
     while RELEASED.load(Ordering::Acquire) < all {
         std::thread::yield_now();
     }
@@ -761,13 +745,6 @@ fn a_start_parked_behind_a_group_restart(end: ParkedEnd) {
         Some(crate::actor_native::EndCause::Stop),
         "{end:?}: the built member ran its own stop"
     );
-    if matches!(end, ParkedEnd::Cancel) {
-        // A stop that meets the rebuild refuses the replacement of `named`.
-        spin_until("the group restart ends", || {
-            // SAFETY: the tree runs until its stop below.
-            built(NAMED) == 2 && unsafe { is_idle(tree.sup) }
-        });
-    }
     local_handles::hew_actor_handle_release(sibling_token);
     tree.stop();
     wait_all_released();
@@ -789,16 +766,14 @@ fn a_cancelled_caller_answers_a_start_parked_behind_a_group_restart() {
     a_start_parked_behind_a_group_restart(ParkedEnd::Cancel);
 }
 
-/// A stop held behind a group restart refuses a parked start. The refusal
-/// stands when the group ends and the held stop begins before the start has
-/// answered: the member never joins the set.
+/// A stop held behind a group restart refuses a start that waits behind the
+/// same restart: the member never joins a set whose supervisor is stopping.
 #[test]
-fn a_start_refused_by_a_held_stop_is_not_published_as_the_stop_begins() {
+fn a_held_stop_refuses_the_start_parked_behind_the_same_restart() {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
     let _hooks = order::Reset::install();
     let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
-    let who = tree.sup as usize;
     let published = tree.start(spawn_quick);
     published.finish();
     let (outcome, sibling_token) = published.take();
@@ -815,173 +790,61 @@ fn a_start_refused_by_a_held_stop_is_not_published_as_the_stop_begins() {
     assert!(!parked.poll(), "publication waits for the group restart");
 
     hew_supervisor_stop_native(tree.owner);
-    order::hold(Point::StartRefused, who);
-    order::hold(Point::HeldStopTaken, who);
-    std::thread::scope(|scope| {
-        let poller = scope.spawn(|| {
-            parked.finish();
-            parked
-        });
-        order::wait_held(Point::StartRefused);
-        order::release(Point::ActorEnd);
-        order::wait_held(Point::HeldStopTaken);
-        order::release(Point::StartRefused);
-        let (outcome, token) = poller.join().expect("poller").take();
-        order::release(Point::HeldStopTaken);
-        assert_eq!(outcome, 5, "the start reports Stopping(None)");
-        assert_eq!(token, HewLocalPidId::INVALID);
-    });
+    order::release(Point::ActorEnd);
+    parked.finish();
+    let (outcome, token) = parked.take();
+    assert_eq!(outcome, 5, "the start reports Stopping(None)");
+    assert_eq!(token, HewLocalPidId::INVALID);
     local_handles::hew_actor_handle_release(sibling_token);
-    crate::supervisor::lifecycle::tests::wait_for_published_stops();
-    local_handles::hew_actor_handle_release(tree.owner);
+    tree.stop();
     wait_all_released();
     crate::exit_status::reset_process_exit_status();
 }
 
-/// The member start a replacement `named`'s `init` waits on, and how many
-/// times that `init` found it still waiting.
-static SELF_START: Mutex<Option<Start>> = Mutex::new(None);
-static SELF_START_WAITS: AtomicUsize = AtomicUsize::new(0);
-
-/// A replacement `named`'s suspended `init`, waiting on a member start of
-/// its own supervisor.
-#[repr(C)]
-struct SelfStarting {
-    prefix: crate::cont::CoroFramePrefix,
-    owner: HewLocalPidId,
-    result: *mut HewLocalPidId,
-    state: *mut HewCoroState,
-}
-
-unsafe extern "C-unwind" fn resume_self_starting(frame: *mut c_void) {
-    // SAFETY: the invocation exclusively resumes this frame and keeps its
-    // state and output slot live.
-    unsafe {
-        let frame = &mut *frame.cast::<SelfStarting>();
-        let mut start = SELF_START.lock_or_recover();
-        let inner = start.as_ref().expect("the self-start exists");
-        if coro_state::hew_coro_state_is_cancelled(frame.state) != 0 {
-            assert!(
-                inner.poll_cancelled(),
-                "a cancelled init's start ends at once"
-            );
-            let (outcome, token) = start.take().expect("the self-start").take();
-            assert_eq!(outcome, 4, "the self-start answers Cancelled");
-            assert_eq!(token, HewLocalPidId::INVALID);
-            frame.prefix.resume = None;
-            let code = coro_state::hew_coro_state_cancel_code(frame.state);
-            coro_state::hew_coro_state_finish(frame.state, code);
-            return;
-        }
-        assert!(
-            !inner.poll(),
-            "a start from its own supervisor's restart cannot publish"
-        );
-        SELF_START_WAITS.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
-unsafe extern "C-unwind" fn destroy_self_starting(frame: *mut c_void) {
-    // SAFETY: final suspension transferred the unique frame here.
-    let frame = unsafe { Box::from_raw(frame.cast::<SelfStarting>()) };
-    local_handles::hew_actor_handle_release(frame.owner);
-}
-
-/// `named`'s constructor: the first build is quick; a replacement's `init`
-/// starts a member of its own supervisor and waits for it.
-unsafe extern "C-unwind" fn spawn_named_self_starting(
-    owner: HewLocalPidId,
-    config: *const c_void,
-    result: *mut HewLocalPidId,
-    fault: *mut *mut HewFault,
-    state: *mut HewCoroState,
-) -> *mut c_void {
-    if built(NAMED) == 0 {
-        // SAFETY: forwarded from this constructor's contract.
-        return unsafe { spawn_named(owner, config, result, fault, state) };
-    }
-    *SELF_START.lock_or_recover() = Some(Start::new(
-        local_handles::hew_actor_handle_retain(owner),
-        spawn_quick,
-    ));
-    let frame = Box::into_raw(Box::new(SelfStarting {
-        prefix: crate::cont::CoroFramePrefix {
-            resume: Some(resume_self_starting),
-            destroy: Some(destroy_self_starting),
-        },
-        owner,
-        result,
-        state,
-    }))
-    .cast();
-    // SAFETY: the frame is fresh and the invocation keeps its slots live.
-    unsafe { resume_self_starting(frame) };
-    frame
-}
-
-/// A stop that arrives after a replacement's self-start has begun waiting
-/// does not wake it: the stop is held behind the restart, the restart waits
-/// on the `init`, and the program's end counts the pending restart as able
-/// to wake nothing, so it reports the stall. A terminate then cancels the
-/// `init` and ends the wait.
+/// An embedder tears its runtime down without the program's end: it stops
+/// each actor itself. A `permanent` child stopped that way is not built again.
 #[test]
-fn a_stop_after_a_restarts_self_start_waits_leaves_it_waiting() {
+fn a_runtime_torn_down_by_its_embedder_restarts_nothing() {
     let _rt = crate::runtime_test_guard();
     let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
-    SELF_START_WAITS.store(0, Ordering::Release);
-    let tree = Tree::spawn_with(STRATEGY_ONE_FOR_ONE, spawn_named_self_starting);
-    fail(latest(NAMED));
-    spin_until("the replacement's self-start waits", || {
-        SELF_START_WAITS.load(Ordering::Acquire) > 0
-    });
-    // The init's first poll counts before its turn ends and marks the
-    // restart as waiting in that turn.
-    spin_until("the pending restart waits on the program", || {
-        group_waits_on_program(tree.sup) && !crate::exit_status::has_waking_armed_restarts()
-    });
-    let woken_before = SELF_START
-        .lock_or_recover()
-        .as_ref()
-        .expect("the self-start exists")
-        .ready
-        .is_pending();
-    assert!(!woken_before, "nothing has woken the waiting self-start");
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ONE);
 
-    hew_supervisor_stop_native(tree.owner);
-    // SAFETY: the tree is live until it is terminated below.
-    let held = unsafe { &(*tree.sup).roster }.lock_or_recover().stop_held;
-    assert!(held.is_some(), "the stop is held behind the restart");
-    spin_until("the stop's work runs", crate::scheduler::drain_is_idle);
-    assert_eq!(
-        SELF_START_WAITS.load(Ordering::Acquire),
-        1,
-        "the stop does not resume the waiting init"
-    );
-    let woken = SELF_START
-        .lock_or_recover()
-        .as_ref()
-        .expect("the self-start still waits")
-        .ready
-        .is_pending();
-    assert!(!woken, "the stop does not wake the waiting self-start");
-    assert!(
-        group_waits_on_program(tree.sup),
-        "the supervisor's restart waits on the program"
-    );
-    assert!(
-        !crate::exit_status::has_waking_armed_restarts(),
-        "the program's end reports the pending restart as a stall"
-    );
+    assert!(crate::shutdown::stop_remaining_actors());
+    spin_until("the program is quiet", crate::scheduler::drain_is_idle);
+    assert_eq!(built(NAMED), 1, "nothing builds a stopped child again");
 
-    // A terminate cuts the held stop's restart.
-    hew_supervisor_terminate_native(tree.owner);
-    spin_until("the terminate cancels the self-start", || {
-        SELF_START.lock_or_recover().is_none()
-    });
-    crate::supervisor::lifecycle::tests::wait_for_published_stops();
-    local_handles::hew_actor_handle_release(tree.owner);
+    tree.stop();
     wait_all_released();
-    crate::exit_status::reset_process_exit_status();
+}
+
+/// A stop waits on a held reservation and on a runtime call's pin. While the
+/// call holds its pin the program is not stuck; the pin's release leaves only
+/// the reservation, so whatever judges the stall has to look again.
+#[test]
+fn a_calls_pin_released_beside_a_held_reservation_raises_an_edge() {
+    let _rt = crate::runtime_test_guard();
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
+    let _hooks = order::Reset::install();
+    let tree = Tree::spawn(STRATEGY_ONE_FOR_ALL);
+    let control = local_handles::current_supervisor_control_for_raw(tree.owner, tree.sup)
+        .expect("the tree has a control");
+    let held = tree.start(spawn_gated);
+    assert!(!held.poll(), "the gated init waits");
+    let call = local_handles::pin_current_supervisor(tree.owner).expect("a live tree");
+
+    crate::supervisor::hew_supervisor_stop_native(tree.owner);
+    spin_until("the stop waits on both pins", || {
+        control.is_closing() && crate::scheduler::drain_is_idle()
+    });
+    let edge = crate::program_end::EdgeSample::take();
+    drop(call);
+    assert!(!edge.is_current(), "the release raises an edge");
+    drop(edge);
+
+    held.finish();
+    let _ = held.take();
+    local_handles::wait_for_current_supervisor_teardowns();
+    local_handles::hew_actor_handle_release(tree.owner);
 }
 
 /// A start whose poller does not come back keeps its set's reservation, and
@@ -999,22 +862,16 @@ fn a_stop_waiting_on_a_held_reservation_is_not_progress() {
     let held = tree.start(spawn_gated);
     assert!(!held.poll(), "the gated init waits");
 
-    let _ = crate::supervisor::lifecycle::hew_local_pid_supervisor_stop(tree.owner);
-    spin_until("a stop waiting on the reservation", || {
-        control.is_closing()
-            && control.has_pins()
-            && !crate::scheduler::worker_awake()
-            && !crate::scheduler::has_runnable_work()
-            && !crate::program_end::waking_parked()
+    crate::supervisor::hew_supervisor_stop_native(tree.owner);
+    // Only the start's poller releases its reservation, so once the stop has
+    // come to wait for it nothing can move.
+    spin_until("a stop stuck on the reservation", || {
+        control.is_closing() && control.has_pins() && !crate::shutdown::can_progress()
     });
-    assert!(
-        !crate::shutdown::can_progress(),
-        "only the start's poller releases its reservation"
-    );
 
     // The poller comes back: the cancelled init ends and the stop goes on.
     held.finish();
     let _ = held.take();
-    crate::supervisor::lifecycle::tests::wait_for_published_stops();
+    local_handles::wait_for_current_supervisor_teardowns();
     local_handles::hew_actor_handle_release(tree.owner);
 }

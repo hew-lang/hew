@@ -131,12 +131,18 @@ impl Drop for SupervisorName {
     }
 }
 
+/// The type name of the live supervisor whose own actor is `actor_id`.
+#[must_use]
+pub(crate) fn supervisor_name(actor_id: u64) -> Option<String> {
+    SUPERVISOR_NAMES.access(|guard| guard.as_ref()?.get(&actor_id).cloned())
+}
+
 /// The type name of `actor`: its actor type, or its supervisor's.
 #[must_use]
 pub(crate) fn type_of(actor: &crate::actor::HewActor) -> Option<String> {
     match actor.dispatch {
         Some(dispatch) => registered_type(dispatch as usize),
-        None => SUPERVISOR_NAMES.access(|guard| guard.as_ref()?.get(&actor.id).cloned()),
+        None => supervisor_name(actor.id),
     }
 }
 

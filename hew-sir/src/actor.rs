@@ -939,8 +939,12 @@ pub enum ActorOperation {
     },
     /// Construct the supervisor from its config, spawn every declared child
     /// through its spawn callable and start supervising. The result is the
-    /// supervisor's handle.
-    SupervisorSpawn(crate::SupervisorId),
+    /// supervisor's handle. `nested` says that a supervisor's child body makes
+    /// the supervisor its role holds.
+    SupervisorSpawn {
+        supervisor: crate::SupervisorId,
+        nested: bool,
+    },
     /// Produce one declared child's stable role, composing the owner role
     /// when the supervisor is itself a nested child.
     SupervisorChild {
@@ -982,7 +986,7 @@ impl ActorOperation {
         match self {
             Self::AwaitStopped(..)
             | Self::AwaitRestarted(_)
-            | Self::SupervisorSpawn(_)
+            | Self::SupervisorSpawn { .. }
             | Self::SupervisorStart { .. }
             | Self::RetryStart { .. }
             | Self::LocalObservation {
@@ -1012,7 +1016,7 @@ impl ActorOperation {
         actors: &[SemActor],
         supervisors: &[crate::SemSupervisor],
     ) -> Result<crate::SemSignature, String> {
-        let (Self::SupervisorSpawn(id)
+        let (Self::SupervisorSpawn { supervisor: id, .. }
         | Self::SupervisorChild { supervisor: id, .. }
         | Self::SupervisorChildren { supervisor: id, .. }) = self
         else {
@@ -1035,7 +1039,7 @@ impl ActorOperation {
             return_ty,
         };
         Ok(match self {
-            Self::SupervisorSpawn(_) => {
+            Self::SupervisorSpawn { .. } => {
                 let mut arguments = supervisor.config.clone();
                 for _ in supervisor.backoff_children() {
                     arguments.extend([ResolvedTy::Duration, ResolvedTy::Duration]);
@@ -1312,7 +1316,7 @@ impl ActorOperation {
             | Self::StreamStart { actor: id, .. }
             | Self::Submit { actor: id, .. }
             | Self::TimerSchedule { actor: id, .. } => *id,
-            Self::SupervisorSpawn(_)
+            Self::SupervisorSpawn { .. }
             | Self::SupervisorChild { .. }
             | Self::SupervisorChildren { .. } => {
                 return self.supervisor_signature(actors, supervisors)
@@ -1353,7 +1357,7 @@ impl ActorOperation {
                     ResolvedTy::Unit,
                 )
             }
-            Self::SupervisorSpawn(_)
+            Self::SupervisorSpawn { .. }
             | Self::SupervisorChild { .. }
             | Self::SupervisorChildren { .. } => unreachable!("supervisor boundaries return above"),
             Self::SelfHandle(_) => (Vec::new(), actor.handle_ty.clone()),

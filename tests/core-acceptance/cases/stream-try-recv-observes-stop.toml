@@ -1,0 +1,13 @@
+[[case]]
+id = "stream-try-recv-observes-stop"
+intent = "A termination reaches a generator body that computes behind a stream's try_recv."
+source = "cases/stream-try-recv-observes-stop.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+# The browser VM's try_recv doesn't run the generator behind a stream.
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "tries: 1\ntries: closed\ntries: no reply\n"
+exit = 0

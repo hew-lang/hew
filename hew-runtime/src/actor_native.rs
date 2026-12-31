@@ -478,8 +478,7 @@ pub(crate) unsafe fn poll_turn_stop(running: *const crate::coro_state::HewCoroSt
     }
 }
 
-/// Whether `running` is the turn's own code, not its cleanup: a deferred region
-/// or a release, which runs under a token of its own.
+/// Whether `running` is the turn's own code, not its cleanup.
 ///
 /// # Safety
 /// The caller owns the activation, which keeps the checked invocation live, and
@@ -495,13 +494,9 @@ pub(crate) unsafe fn runs_turn_body(
     if running.is_null() || turn.is_null() || ptr::eq(running, turn) {
         return true;
     }
-    // SAFETY: both invocations are live and retain their tokens' ancestry.
-    unsafe {
-        crate::cancel_token::descends_from(
-            crate::coro_state::hew_coro_state_token(running),
-            crate::coro_state::hew_coro_state_token(turn),
-        )
-    }
+    // A terminal hook is a turn of its own, inside the actor's release.
+    // SAFETY: both invocations are live.
+    unsafe { (*running).execution().cleanup_level <= (*turn).execution().cleanup_level }
 }
 
 /// Record, as the code in `running` gives way at a safepoint, whether the turn

@@ -141,6 +141,15 @@ pub(crate) fn suppressed() -> bool {
     slots.suppressed != 0 || !state.is_null() && unsafe { crate::coro_state::suppressed(state) }
 }
 
+/// The cleanup level of the code running on this thread, for an invocation it
+/// starts without a parent.
+pub(crate) fn cleanup_level() -> u32 {
+    // SAFETY: a published invocation is live while its body runs.
+    let level = unsafe { published_invocation().as_ref() }
+        .map_or(0, |state| state.execution().cleanup_level);
+    level + u32::from(suppressed())
+}
+
 /// Clear the poll state a nested root left behind, and give the code that
 /// entered the root its own back.
 pub(crate) fn leave_root(outer: (u32, *mut HewCoroState)) {
@@ -1248,17 +1257,25 @@ pub(crate) fn cancelled_through(token: *const crate::cancel_token::HewCancellati
     if suppressed() {
         return false;
     }
+    // SAFETY: the running code holds its token.
+    unsafe { crate::cancel_token::descends_from(running_token(), token) }
+}
+
+/// The token through which a request cancels the running code, null in a
+/// deferred region.
+pub(crate) fn running_token() -> *mut crate::cancel_token::HewCancellationToken {
+    if suppressed() {
+        return std::ptr::null_mut();
+    }
     let state = published_invocation();
-    let running = if state.is_null() {
+    if state.is_null() {
         let context = crate::execution_context::current_context();
         // SAFETY: an installed context is live for the dispatch.
         unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
     } else {
         // SAFETY: a published invocation is live while its body runs.
         unsafe { crate::coro_state::hew_coro_state_token(state) }
-    };
-    // SAFETY: the running code holds its token, which retains its ancestry.
-    unsafe { crate::cancel_token::descends_from(running, token) }
+    }
 }
 
 /// The fault code of a cancellation the running code observes, or 0.

@@ -491,7 +491,8 @@ impl ValueOwner {
                 .expect("unowned managed mutation");
             assert_eq!(held.bytes, interests.bytes);
             assert!(interests.references <= held.references);
-            if interests.references != held.references {
+            // A change in place replaces the size for every holder.
+            if !in_place && interests.references != held.references {
                 continue;
             }
             if retired

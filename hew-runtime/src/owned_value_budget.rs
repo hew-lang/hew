@@ -458,7 +458,7 @@ mod tests {
         owner.acquire(&[old]).unwrap().commit();
         owner.release(&[old]);
         assert_eq!(owner.live_bytes(), 8);
-        owner.release(&[storage(1, 8)]);
+        owner.release(&[old]);
         assert_eq!(owner.live_bytes(), 0);
     }
 

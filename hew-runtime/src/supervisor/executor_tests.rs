@@ -605,6 +605,35 @@ unsafe extern "C-unwind" fn spawn_self_starting(
     }
 }
 
+/// A child crashes after a shutdown request reached the supervisors and before
+/// the request has closed admission: its restart runs as usual.
+#[test]
+fn a_restart_that_begins_as_a_shutdown_closes_admission_runs() {
+    reset();
+    with_idle_tree(
+        &[role(ROLE_KIND_ACTOR, RESTART_PERMANENT, 0, spawn_plain)],
+        |sup| {
+            let child = first_child(sup);
+            order::hold(Point::AdmissionClosing, 0);
+            order::hold(Point::Constructing, sup as usize);
+            let request = std::thread::spawn(|| {
+                crate::program_end::request(crate::program_end::Origin::Program, None);
+            });
+            order::wait_held(Point::AdmissionClosing);
+            crash(child);
+            order::wait_held(Point::Constructing);
+            order::release(Point::AdmissionClosing);
+            request.join().unwrap();
+            order::release(Point::Constructing);
+            wait_until(nothing_moves);
+            // SAFETY: the test keeps the tree live.
+            let now = unsafe { (*sup).roster.lock_or_recover().children[0] };
+            assert!(!now.is_null(), "the replacement runs");
+        },
+    );
+    crate::program_end::reset();
+}
+
 /// A child's turn crashes, and its supervisor restarts it after a delay. The
 /// test stops a thread at each step between the message that fails and the
 /// replacement's first turn.
@@ -663,6 +692,42 @@ fn a_crash_is_work_at_every_step_to_the_replacements_first_turn() {
         passes(Point::Replaced);
         meets("its replacement's first turn");
         timer.join().unwrap();
+    });
+}
+
+/// A look for ordinary work finds no restart while a child is in its turn.
+/// Before it looks at the actors, the child crashes and is gone, and its
+/// restart waits out a delay.
+#[test]
+fn a_turn_that_becomes_a_restart_is_not_overlooked() {
+    let gate = reset();
+    let child = HewNativeChildSpec {
+        spawn: Some(spawn_self_starting),
+        ..delayed_child(RESTART_PERMANENT)
+    };
+    with_idle_tree(&[child], |sup| {
+        let child = first_child(sup);
+        let pin = crate::lifetime::live_actors::pin_incarnation(child).expect("a live child");
+        // SAFETY: the pin keeps the child live.
+        unsafe { actor::hew_actor_send(pin.as_ptr(), FAIL, ptr::null_mut(), 0) };
+        drop(pin);
+        gate.wait();
+        order::hold(Point::TurnsSought, 0);
+        let look = std::thread::spawn(crate::program_end::foreground_work_remains);
+        order::wait_held(Point::TurnsSought);
+        gate.wait();
+        // SAFETY: the test keeps the tree live.
+        let book = unsafe { &(*sup).book };
+        wait_until(|| book.tree.has_armed() && nothing_moves());
+        order::release(Point::TurnsSought);
+        assert!(look.join().unwrap(), "the child waits to return");
+        let at = sup as usize;
+        // SAFETY: as above.
+        unsafe { super::test_tree::end_delays(at as *mut HewSupervisor) };
+        gate.wait();
+        gate.wait();
+        gate.wait();
+        gate.wait();
     });
 }
 
@@ -848,6 +913,12 @@ fn a_background_restart_is_no_work_unless_it_takes_another_child() {
             order::wait_held(Point::Constructing);
             assert_eq!(
                 crate::supervisor::orders_issued(true) != foreground,
+                holds,
+                "{strategy}"
+            );
+            // The background child is under construction, the other still gone.
+            assert_eq!(
+                crate::program_end::foreground_work_remains(),
                 holds,
                 "{strategy}"
             );

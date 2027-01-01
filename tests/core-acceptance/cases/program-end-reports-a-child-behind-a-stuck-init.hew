@@ -1,0 +1,46 @@
+// `terminate` ends the worker, whose supervisor restarts the whole group. The
+// `#[background]` sibling goes first, and the `init` of its replacement waits
+// for what cannot come. The worker is an ordinary child that is still to come
+// back, so the program cannot finish, and says what it waits for.
+
+actor Idle {
+    receive fn tick() {}
+}
+
+actor Count {
+    var n: i64 = 0;
+
+    receive fn next() -> i64 {
+        n += 1;
+        n
+    }
+}
+
+#[background]
+actor Helper {
+    init(count: Count) {
+        if count.next().expect("the count answers") > 1 {
+            let idle = spawn Idle;
+            let _ = stopped(idle);
+        }
+    }
+}
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+}
+
+supervisor App(count: Count) {
+    strategy: one_for_all;
+    child helper: Helper { count: count };
+    child worker: Worker;
+}
+
+fn main() {
+    let count = spawn Count;
+    let app = spawn App { count: count };
+    terminate(app.worker);
+    println("main is done");
+}

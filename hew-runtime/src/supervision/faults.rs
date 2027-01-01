@@ -12,6 +12,8 @@ pub(super) struct Fault {
     pub(super) role: RoleIx,
     /// The incarnation that crashed; none for one that never finished `init`.
     pub(super) occupant: Option<Occupant>,
+    /// The actor that crashed is `#[background]`.
+    pub(super) background: bool,
     /// The restart answering it; none until its supervisor rules.
     pub(super) owner: Option<RecoveryId>,
 }

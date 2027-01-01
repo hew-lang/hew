@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-finishes-a-group-restart-behind-a-failed-init"
+intent = "A group restart whose background child fails in its init brings the others back after the delay."
+source = "cases/program-end-finishes-a-group-restart-behind-a-failed-init.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "worker starts\nmain is done\nworker starts\n"
+exit = 0
+reports = ""

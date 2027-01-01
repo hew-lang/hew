@@ -76,6 +76,7 @@ import type {
   CoalesceEquality,
   ReleaseDirection,
   SendPolicy,
+  SupervisedRole,
 } from "./instructions.generated.js";
 import type {
   ActorShape,
@@ -536,6 +537,8 @@ interface SupervisorInstance {
   /// While a group restart is still stopping its siblings, adds another
   /// crash's roles and faults to it, as natively.
   joinRestart: ((child: number, debts: number[]) => void) | null;
+  /// The roles the restart under way has yet to bring back.
+  returning: Set<number>;
   /// The roles a group restart still stopping its siblings has taken.
   groupRoles: Set<number> | null;
   constructor: FrameContext | null;
@@ -1059,6 +1062,8 @@ class ExecutorV1 {
   private readonly faultDebts = new Map<
     number,
     {
+      /// The actor that crashed is `#[background]`.
+      background: boolean;
       path: string | null;
       fault: Fault;
       chain: SupervisorInstance[];
@@ -8770,6 +8775,7 @@ class ExecutorV1 {
           pendingRestarts: [],
           joinRestart: null,
           groupRoles: null,
+          returning: new Set(),
           spent: new Set(),
           crashedIncarnations: new Map(),
           completed: false,
@@ -12263,8 +12269,10 @@ class ExecutorV1 {
     const mark = ++this.nextFaultDebt;
     const marks: Array<[SupervisorInstance, number]> = [];
     this.faultMarks.set(mark, marks);
+    owner.returning.clear();
     const takes = (index: number) => {
       affected.add(index);
+      owner.returning.add(index);
       marks.push([owner, index]);
       this.rule(owner, index, {
         kind: "marked",
@@ -12424,6 +12432,7 @@ class ExecutorV1 {
         index,
         () => {
           owner.endCut = false;
+          owner.returning.delete(index);
           const delay = owner.restartDelays.get(index);
           if (delay) delay.publishedAt = this.host.monotonicTimeNanos();
           start();
@@ -12452,6 +12461,8 @@ class ExecutorV1 {
             for (const failure of failures)
               for (const debt of failure.debts) this.settleFault(debt);
             this.settleFault(mark);
+            // A crash that waited for this restart gets its own.
+            this.resumeConstruction(owner);
             return;
           }
           owner.restarting = null;
@@ -13127,8 +13138,8 @@ class ExecutorV1 {
   }
 
   /// `main` still running, an actor with work, or a supervisor stopping,
-  /// restarting or waiting on an armed restart backoff. A `#[background]`
-  /// child's backoff is not work.
+  /// starting its children or with a child to bring back that is not
+  /// `#[background]`.
   private workRemains(excludePeriodic = false): boolean {
     if (!this.rootComplete) return true;
     for (const actor of this.actors.live.values())
@@ -13137,24 +13148,28 @@ class ExecutorV1 {
       if (
         !owner.completed &&
         (!owner.alive ||
-          owner.restarting !== null ||
-          [...owner.restartTimers.keys()].some(
-            (child) => !this.backgroundChild(owner, child),
-          ) ||
-          owner.constructor !== null ||
+          (owner.constructor !== null && owner.restarting === null) ||
           owner.startsUnderway > 0)
       )
         return true;
-    return false;
+    return this.pendingRestartRoles().length > 0;
   }
 
   /// Whether the actor type a supervisor's child slot declares is
-  /// `#[background]`.
+  /// `#[background]`, or that of every child of a nested supervisor.
   private backgroundChild(owner: SupervisorInstance, child: number): boolean {
     const role = owner.book[child]?.declaration.spec.role;
-    if (!role || !("actor" in role)) return false;
-    return !!this.pkg.actors?.find((actor) => actor.id === role.actor)
-      ?.background;
+    return !!role && this.backgroundRole(role);
+  }
+
+  private backgroundRole(role: SupervisedRole): boolean {
+    if ("actor" in role)
+      return !!this.pkg.actors?.find((actor) => actor.id === role.actor)
+        ?.background;
+    const nested = this.pkg.supervisors?.find(
+      (layout) => layout.id === role.supervisor,
+    );
+    return !!nested?.children.every((child) => this.backgroundRole(child.role));
   }
 
   private actorsWithWork(): ActorInstance[] {
@@ -13428,31 +13443,50 @@ class ExecutorV1 {
       chain.push(owner);
     this.faultDebts.set(debt, {
       path: role ? this.rolePath(role.owner, role.child) : null,
+      background: !!role && this.backgroundChild(role.owner, role.child),
       fault,
       chain,
     });
     return debt;
   }
 
-  /// The role path of each crash whose restart is armed: behind its backoff,
-  /// or in a group restart still stopping its siblings; except a
-  /// `#[background]` child's (matching native).
+  /// The role path of each child that a restart has yet to bring back, except
+  /// a `#[background]` one (matching native). An ordinary crash that a restart
+  /// answers stands for everything that restart takes. During its delay a
+  /// restart owes what failed and what it has already stopped.
   private pendingRestartRoles(): string[] {
-    return [...this.supervisors.values()]
-      .flatMap((owner) => [
-        ...[...owner.restartTimers]
-          .filter(([child]) => !this.backgroundChild(owner, child))
-          .flatMap(([, { debts }]) => debts),
-        ...(owner.alive ? (owner.restarting ?? []) : []),
-      ])
-      .flatMap((debt) => this.faultDebts.get(debt)?.path ?? [])
-      .sort();
+    const crashed: string[] = [];
+    const returning = new Set<string>();
+    const add = (
+      owner: SupervisorInstance,
+      debts: number[],
+      roles: Iterable<number>,
+    ) => {
+      const paths = debts.flatMap((id) => {
+        const debt = this.faultDebts.get(id);
+        return debt?.path && !debt.background ? [debt.path] : [];
+      });
+      crashed.push(...paths);
+      if (paths.length > 0) return;
+      for (const role of roles)
+        if (!this.backgroundChild(owner, role))
+          returning.add(this.rolePath(owner, role));
+    };
+    for (const owner of this.supervisors.values()) {
+      for (const [child, { debts, unstarted }] of owner.restartTimers)
+        add(owner, debts, [child, ...unstarted]);
+      for (const { child, debts } of owner.pendingRestarts)
+        add(owner, debts, this.restartGroup(owner, child));
+      if (owner.alive && owner.restarting)
+        add(owner, owner.restarting, owner.returning);
+    }
+    for (const path of crashed) returning.delete(path);
+    return [...crashed, ...returning].sort();
   }
 
   /// `Cache#4/cache`, the outermost supervisor first.
   private rolePath(owner: SupervisorInstance, child: number): string {
-    const spec = owner.book[child]!.declaration.spec;
-    let path = spec.set_limit ? this.roleName(owner, child) : spec.name;
+    let path = this.roleName(owner, child);
     for (
       let current: SupervisorInstance | undefined = owner;
       current;

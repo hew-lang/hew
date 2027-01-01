@@ -347,7 +347,12 @@ fn finish(
             // A cancelled construction did not fail. One that failed on its
             // own is a crash of the role (spec 5.5), which nothing else tells.
             let built = if sup.book.tree.read(|forest| forest.builds(recovery, role)) {
-                let label = lifecycle::role_label(ptr::from_ref(sup).cast_mut(), berth.slot);
+                let mut label = lifecycle::role_label(ptr::from_ref(sup).cast_mut(), berth.slot);
+                let node = sup.book.node;
+                label.background = sup
+                    .book
+                    .tree
+                    .read(|forest| forest.is_background(node, role));
                 fault.report_role_crash(&label.path);
                 let record = open_supervised_fault(label);
                 Built::Faulted(FaultId::new(record.as_raw()))

@@ -1121,7 +1121,15 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         // would let `main` run on.
         signal_ends_main();
     }
+    // At once: a restart that begins from here on runs as usual, and one that
+    // begins before this is cancelled.
+    end_arrived();
     if first {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        crate::supervisor::order_hooks::hit(
+            crate::supervisor::order_hooks::Point::AdmissionClosing,
+            0,
+        );
         crate::platform::executor::publish_shutdown_phase(Phase::Requested);
         crate::platform::executor::close_admission_for_shutdown();
         close_observers();
@@ -1130,7 +1138,6 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         // turn's call parks once more.
         crate::lifetime::live_actors::wake_capacity_waits();
     }
-    end_arrived();
     if origin == Origin::Signal && !announce_signal_stop() {
         announce_if_the_stop_lingers();
     }
@@ -2259,10 +2266,6 @@ pub(crate) fn periodic_work_remains() -> bool {
     {
         return true;
     }
-    #[cfg(target_arch = "wasm32")]
-    if crate::supervisor::roots::has_pending_guest_transition() {
-        return true;
-    }
     foreground_work(true)
 }
 
@@ -2279,6 +2282,14 @@ fn foreground_work(exclude_periodic: bool) -> bool {
     std::sync::atomic::fence(Ordering::SeqCst);
     let held = crate::exit_status::has_foreground_armed_restarts()
         || crate::supervisor::orders_under_way(true)
+        || {
+            #[cfg(test)]
+            crate::supervisor::order_hooks::hit(
+                crate::supervisor::order_hooks::Point::TurnsSought,
+                0,
+            );
+            false
+        }
         || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
             .any(|live| {

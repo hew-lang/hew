@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-waits-for-a-queued-group-restart"
+intent = "A group restart queued behind a background child still brings back the others it takes."
+source = "cases/program-end-waits-for-a-queued-group-restart.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "worker starts\nmain is done\nworker starts\n"
+exit = 0
+reports = ""

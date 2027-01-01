@@ -73,7 +73,10 @@ impl Program {
                 occupant,
             });
         }
-        program.event(Event::Started { node: ROOT });
+        program.event(Event::Started {
+            node: ROOT,
+            background_sets: true,
+        });
         program
     }
 

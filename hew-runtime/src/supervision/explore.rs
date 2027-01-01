@@ -1293,7 +1293,13 @@ impl World {
                 } else {
                     step(true, format!("{node:?} is constructed"), &|w| {
                         w.sups.get_mut(&node).unwrap().building = None;
-                        w.event(case, Event::Started { node });
+                        w.event(
+                            case,
+                            Event::Started {
+                                node,
+                                background_sets: true,
+                            },
+                        );
                     });
                 }
                 continue;

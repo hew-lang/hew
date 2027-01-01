@@ -1053,7 +1053,7 @@ pub(crate) use seat::{
 use tree::Orders;
 pub(crate) use tree::Tree;
 pub(crate) use tree::{
-    cut_restarts, delayed_returns, orders_issued, orders_under_way, program_end,
+    any_restart, cut_restarts, foreground_returns, orders_issued, orders_under_way, program_end,
     reset as reset_trees, restarting_faults, resume_restarts, write_reports, CutRestarts,
     Membership,
 };

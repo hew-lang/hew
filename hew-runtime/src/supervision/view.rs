@@ -1,5 +1,7 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
+use std::collections::BTreeSet;
+
 use super::roles::Role;
 use super::{
     ArmingId, Command, End, Event, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, RoleIx,
@@ -142,9 +144,29 @@ impl Forest {
         self.recoveries.delayed_by(node, arming).is_some()
     }
 
-    pub(super) fn is_background(&self, node: NodeId, role: RoleIx) -> bool {
+    pub(crate) fn is_background(&self, node: NodeId, role: RoleIx) -> bool {
         self.role(node, role)
             .is_some_and(|slot| slot.declared.background)
+    }
+
+    /// The supervisor `node` has started: the role it was made for is
+    /// `#[background]` if every child it declares is. The role stays so while
+    /// nothing is in it.
+    pub(super) fn mark_background(&mut self, node: NodeId, background_sets: bool) {
+        let Some(state) = self.nodes.get(&node) else {
+            return;
+        };
+        let background = background_sets
+            && state
+                .roles
+                .own()
+                .iter()
+                .all(|role| self.is_background(node, *role));
+        if let Some((parent, role)) = state.parent {
+            if let Some(above) = self.nodes.get_mut(&parent) {
+                above.roles.set_background(role, background);
+            }
+        }
     }
 
     /// Whether `event`, not applied yet, is about `#[background]` children
@@ -200,24 +222,46 @@ impl Forest {
         })
     }
 
-    /// The roles that wait out a delay after an end that was no crash.
-    pub(crate) fn delayed_returns(&self) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
-        self.recoveries.walk().filter_map(|(id, recovery)| {
-            let Phase::Delayed { role, .. } = recovery.phase else {
-                return None;
-            };
-            let answers = self.faults.answered_by(id).next().is_some();
-            (!answers).then_some((recovery.node, role))
-        })
-    }
-
-    /// Whether a restart is under way: any, or one that is not waiting out a
-    /// delay.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn is_restarting(&self, delayed: bool) -> bool {
+    /// The roles that a restart has yet to bring back, each once, except
+    /// `#[background]` ones and those an ordinary crash stands for: such a
+    /// crash, which a restart answers, stands for everything that restart
+    /// takes. During its delay a restart owes what failed and what it has
+    /// already stopped.
+    pub(crate) fn foreground_returns(&self) -> BTreeSet<(NodeId, RoleIx)> {
+        let ordinary = |id| {
+            let crashes = self.faults.answered_by(id).map(|id| &self.faults[&id]);
+            crashes.filter(|crash| !crash.background)
+        };
         self.recoveries
             .walk()
-            .any(|(_, recovery)| delayed || !matches!(recovery.phase, Phase::Delayed { .. }))
+            .filter(|(id, _)| ordinary(*id).next().is_none())
+            .flat_map(|(_, recovery)| {
+                let delayed = matches!(recovery.phase, Phase::Delayed { .. });
+                let down = |role: &RoleIx| {
+                    let slot = self.role(recovery.node, *role);
+                    slot.is_some_and(|slot| slot.state == State::Vacant)
+                };
+                let taken = recovery.taken.iter();
+                let taken = taken.filter(move |role| !delayed || down(role));
+                let roles = recovery.failed.iter().chain(taken);
+                roles
+                    .filter(|role| !recovery.back.contains(role))
+                    .map(|role| (recovery.node, *role))
+            })
+            .filter(|(node, role)| {
+                let mut restarts = self.recoveries.of(*node, *role);
+                !self.is_background(*node, *role)
+                    && !restarts.any(|(id, _)| {
+                        ordinary(id).any(|crash| (crash.node, crash.role) == (*node, *role))
+                    })
+            })
+            .collect()
+    }
+
+    /// Each restart under way: whether it waits out a delay.
+    pub(crate) fn restarts(&self) -> impl Iterator<Item = bool> + '_ {
+        let all = self.recoveries.walk();
+        all.map(|(_, recovery)| matches!(recovery.phase, Phase::Delayed { .. }))
     }
 
     /// Whether the occupant of `waiter`, or a supervisor above it, is being

@@ -1,0 +1,50 @@
+// Two `#[background]` children are ended. The replacement of the last one is
+// still in its `init`, so the restart of the first one waits for it. That
+// restart also takes the worker, so the program waits until the worker is back.
+
+actor Count {
+    var n: i64 = 0;
+
+    receive fn next() -> i64 {
+        n += 1;
+        n
+    }
+}
+
+#[background]
+actor First {
+    receive fn tick() {}
+}
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+}
+
+#[background]
+actor Last {
+    init(count: Count) {
+        if count.next().expect("the count answers") == 2 {
+            sleep(200ms);
+        }
+    }
+}
+
+supervisor App(count: Count) {
+    strategy: rest_for_one;
+    intensity: 5 within 60s;
+    child first: First;
+    child worker: Worker;
+    child last: Last { count: count };
+}
+
+fn main() {
+    let count = spawn Count;
+    let app = spawn App { count: count };
+    terminate(app.last);
+    sleep(20ms);
+    terminate(app.first);
+    sleep(20ms);
+    println("main is done");
+}

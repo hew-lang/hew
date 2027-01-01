@@ -68,6 +68,11 @@ pub(crate) enum Point {
     /// A look for the program's work found no turn, and has yet to look at the
     /// timers and trees. `who` is zero.
     WorkSought,
+    /// A look for ordinary work found nothing in the trees, and has yet to look
+    /// at the actors. `who` is zero.
+    TurnsSought,
+    /// A shutdown request is about to close admission. `who` is zero.
+    AdmissionClosing,
     /// This actor's turn is over and its worker is about to release it.
     TurnOver,
 }

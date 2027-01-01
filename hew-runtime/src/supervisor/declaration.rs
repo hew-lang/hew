@@ -98,10 +98,14 @@ impl HewNativeChildSpec {
             set,
             start: self.startup_rank,
             backoff,
-            background: self
-                .dispatch
-                .is_some_and(|dispatch| crate::actor_names::is_background(dispatch as usize)),
+            background: self.is_background(),
         }
+    }
+
+    /// Whether this child's actor type is `#[background]`.
+    pub(super) fn is_background(&self) -> bool {
+        self.dispatch
+            .is_some_and(|dispatch| crate::actor_names::is_background(dispatch as usize))
     }
 }
 

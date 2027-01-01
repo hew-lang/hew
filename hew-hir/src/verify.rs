@@ -942,6 +942,9 @@ impl Verifier {
                             self.expr(duration);
                         }
                     }
+                    if let Some(binding) = arm.binding_id {
+                        self.binding(binding, arm.body.span.clone());
+                    }
                     self.expr(&arm.body);
                 }
             }
@@ -1178,8 +1181,10 @@ impl Verifier {
                                 arm.span.clone(),
                             );
                         }
+                        HirMatchArmPredicate::Binding { binding_id, .. } => {
+                            self.binding(*binding_id, arm.span.clone());
+                        }
                         HirMatchArmPredicate::Wildcard
-                        | HirMatchArmPredicate::Binding { .. }
                         | HirMatchArmPredicate::EnumVariant { .. }
                         | HirMatchArmPredicate::Regex { .. } => {}
                     }

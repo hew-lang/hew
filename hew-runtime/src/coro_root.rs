@@ -114,6 +114,13 @@ impl RootExecution {
         };
         // SAFETY: this execution owns its token and retains the wake descriptor.
         let state = unsafe { hew_coro_state_new(waker, token) };
+        if previous.is_null() {
+            // SAFETY: the state is new, and nothing has read its account.
+            unsafe {
+                (*state).execution_mut().value_owner =
+                    crate::owned_value_budget::ValueOwner::for_root();
+            }
+        }
         Self {
             context,
             state,

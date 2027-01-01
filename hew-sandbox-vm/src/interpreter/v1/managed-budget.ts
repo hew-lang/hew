@@ -547,8 +547,9 @@ export class ManagedLayouts {
         case "shared": {
           if (value.kind !== "rc" && value.kind !== "weak")
             throw new Error("managed shared value has no cell");
-          if (value.closed || !value.cell || row.weak) return;
+          if (value.closed || !value.cell) return;
           retained?.(value, type);
+          if (row.weak) return;
           allocation(value.cell, this.width(row.payload), () =>
             visit(value.cell!.value, row.payload),
           );

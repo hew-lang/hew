@@ -798,8 +798,9 @@ pub unsafe extern "C" fn hew_actor_construct_native(
     {
         native.cleanup.rc = owner;
     }
-    native.cleanup.value_owner = (has_heap_limit != 0)
-        .then(|| crate::owned_value_budget::ValueOwner::new(Some(max_heap_bytes)));
+    native.cleanup.value_owner = crate::owned_value_budget::ValueOwner::for_actor(
+        (has_heap_limit != 0).then_some(max_heap_bytes),
+    );
     native
         .cleanup
         .state_layout

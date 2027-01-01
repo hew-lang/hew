@@ -1,0 +1,42 @@
+//! A closure uses the value that a `match` or `select` arm binds.
+
+actor Counter {
+    receive fn next(from: i64) -> i64 {
+        from + 1
+    }
+}
+
+fn add_matched(items: Vec<i64>, amount: i64) -> Vec<i64> {
+    match amount {
+        0 => items,
+        other => items.map(|item| item + other),
+    }
+}
+
+fn join_matched(items: Vec<string>, mark: string) -> string {
+    match mark {
+        "" => "none",
+        text if items.iter().any(|item| item == text) => f"has {text}",
+        text => items.map(|item| item + text).join(" "),
+    }
+}
+
+#[test]
+fn a_closure_uses_the_value_a_catch_all_arm_binds() {
+    assert(add_matched([1, 2], 0) == [1, 2]);
+    assert(add_matched([1, 2], 5) == [6, 7]);
+    assert(join_matched(["a", "b"], "") == "none");
+    assert(join_matched(["a", "b"], "b") == "has b");
+    assert(join_matched(["a", "b"], "!") == "a! b!");
+}
+
+#[test]
+fn a_closure_uses_the_value_a_select_arm_binds() {
+    let counter = spawn Counter;
+    let sums = select {
+        found from counter.next(4) => [1, 2].map(|item| item + found.expect("answer")),
+        after 10s => [],
+    };
+    assert(sums == [6, 7]);
+    stop(counter);
+}

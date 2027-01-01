@@ -30,6 +30,11 @@ export interface DeliveryContext {
 export interface RcOwner {
   blocks: Set<RcCell>;
   closed: boolean;
+  /** The actor whose code is building these cells for an actor it starts.
+   * They don't become its own. */
+  builder?: object | null;
+  /** While a new actor takes its state: the cells its starter still pays for. */
+  arriving?: Set<RcCell>;
 }
 export interface RcCell {
   managedLease?: import("./v1/managed-budget.js").ManagedLease;

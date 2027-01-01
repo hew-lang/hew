@@ -1,0 +1,57 @@
+// A `Display` that panics while a value, an option, a list or a map is formatted
+// crashes its actor, which has a limit. The partial text belongs to no account.
+
+type Reading {
+    label: string;
+    mode: i64;
+}
+
+impl Display for Reading {
+    fn fmt(self) -> string {
+        if self.mode == 1 {
+            panic("formatter failed");
+        }
+        self.label
+    }
+}
+
+#[max_heap(100000)]
+actor R {
+    receive fn vec(mode: i64) -> string {
+        let v = [Reading { label: "one".repeat(20), mode: 0 }, Reading { label: "two".repeat(20), mode }];
+        f"{v:?}"
+    }
+    receive fn map(mode: i64) -> string {
+        var m: HashMap<string, Vec<Reading>> = HashMap.new();
+        m.insert("west", [Reading { label: "one".repeat(20), mode }]);
+        f"{m:?}"
+    }
+    receive fn plain(mode: i64) -> string {
+        let r = Reading { label: "one".repeat(20), mode };
+        f"a {mode} {r} b"
+    }
+    receive fn opt(mode: i64) -> string {
+        let r: Option<Reading> = .Some(Reading { label: "one".repeat(20), mode });
+        f"{r:?}"
+    }
+}
+
+fn main() {
+    for k in 0..4 {
+        let r = spawn R;
+        for mode in 0..2 {
+            let x = match k {
+                0 => r.plain(mode),
+                1 => r.opt(mode),
+                2 => r.vec(mode),
+                _ => r.map(mode),
+            };
+            match x {
+                .Ok(s) => println(f"{k} {s.len()}"),
+                .Err(_) => println(f"{k} fault"),
+            }
+        }
+        stopped(r);
+    }
+    println("end");
+}

@@ -95,6 +95,14 @@
   field or as an argument for `init`. The program ended without a message, or
   the new actor was refused with `HeapExceeded`. Its queue is foreign state,
   which the limit doesn't count.
+- A supervisor's arguments, and the keys of its members, no longer count
+  against the `#[max_heap]` limit of the actor that started it. Starting
+  several supervisors could end that actor with `HeapExceeded`, or stop the
+  program when a child changed an argument.
+- Decoding into an actor with `#[max_heap]` keeps its memory account right when
+  an element is left out of the result, and so does an `Rc` cycle made by the
+  initializer of a field, an error that a one-way message leaves to its actor,
+  and the partial text of a list or map whose element panics in its `Display`.
 - An actor with a `#[max_heap]` limit can read the headers of an HTTP request or
   response again. It always failed with `HeapExceeded`.
 - A generator passed to `init` keeps working after the actor that spawned the
@@ -366,6 +374,11 @@
   collection no longer stops the program with an internal error when another
   copy of that character is in use. A bounds fault now names an index beyond
   2^53 exactly.
+- In the browser playground, an `Rc` cycle left by the initializer of an
+  actor's field is released when that actor ends, as in a native program. It
+  waited for the actor that started the new one. An actor whose first state is
+  over its `#[max_heap]` limit is refused. The program stopped there with an
+  internal error.
 - `hew fmt` formats a file with a `///` comment inside the attribute of a macro
   call. It refused the file, because the comment swallowed the rest of the
   attribute.
@@ -375,6 +388,9 @@
   after it, and `82 .e7`, a field named like an exponent. It refused these files.
 - A constant can use `%` on floats, and a `<<` in a constant drops the bits
   that leave the type, as it does elsewhere. Both were refused.
+- A closure can use the value that a catch-all arm of a `match` or an arm of a
+  `select` binds, as in `other => items.map(|item| item + other)`. The compiler
+  stopped with an internal error.
 - A pattern can name the enum of a case inside a named field, as in
   `Cell { held: Shape.Sized(size), .. }`. The compiler stopped with an internal
   error unless the case was written `.Sized(size)`.

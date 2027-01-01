@@ -167,6 +167,17 @@ impl Drop for Account {
 #[derive(Clone, Debug)]
 pub struct ValueOwner(pub(super) Arc<Account>);
 
+/// Whether every actor and `main` has an account.
+///
+/// A debug runtime does that under `HEW_ACCOUNT_EVERYTHING`, so that any
+/// program shows a value that changes its owner, or enters from outside Hew,
+/// without changing or joining an account.
+fn account_everything() -> bool {
+    static EVERYTHING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(debug_assertions)
+        && *EVERYTHING.get_or_init(|| std::env::var_os("HEW_ACCOUNT_EVERYTHING").is_some())
+}
+
 impl ValueOwner {
     #[must_use]
     pub fn new(limit: Option<u64>) -> Self {
@@ -175,6 +186,21 @@ impl ValueOwner {
             ledger: Mutex::new(Ledger::default()),
             incarnation: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// The account of a new actor, when it has a limit.
+    pub(crate) fn for_actor(limit: Option<u64>) -> Option<Self> {
+        if account_everything() {
+            return Some(Self::new(limit));
+        }
+        limit.map(|limit| Self::new(Some(limit)))
+    }
+
+    /// The account of code that no actor runs, such as `main`: none, but
+    /// under `HEW_ACCOUNT_EVERYTHING`.
+    pub(crate) fn for_root() -> Option<Self> {
+        static ROOT: std::sync::OnceLock<ValueOwner> = std::sync::OnceLock::new();
+        account_everything().then(|| ROOT.get_or_init(|| Self::new(None)).clone())
     }
 
     pub(super) fn ledger(&self) -> MutexGuard<'_, Ledger> {

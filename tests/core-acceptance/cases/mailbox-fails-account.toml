@@ -1,0 +1,21 @@
+[[case]]
+id = "mailbox-fails-account"
+intent = "The rendered text of an error that a one-way message leaves to its actor leaves the actor's account with the fault."
+source = "cases/mailbox-fails-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+problem 2000
+3000
+problem 2000
+3000
+problem 2000
+3000
+problem 2000
+3000
+end
+"""
+exit = 0

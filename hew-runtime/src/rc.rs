@@ -241,6 +241,67 @@ impl RcAllocations {
     }
 }
 
+/// A strong handle on each cell of a list. An actor's field initializers run
+/// before it has an account, and can leave cells that its state reaches only
+/// through a `Weak` or not at all. Holding them makes them part of what moves
+/// to the actor.
+#[derive(Debug)]
+pub(crate) struct HeldCells(Vec<*mut u8>);
+
+impl RcAllocations {
+    /// # Safety
+    /// No code that owns a cell of this list runs until the handles are gone.
+    pub(crate) unsafe fn hold_all(&self) -> HeldCells {
+        let mut cells = Vec::new();
+        let allocations = self.inner.lock();
+        let mut header = allocations.blocks.head;
+        while !header.is_null() {
+            // SAFETY: the lock pins every member, and each has a strong owner.
+            unsafe {
+                cells.push(hew_rc_clone(header.cast::<u8>().add((*header).data_offset)));
+                header = (*header).next.get();
+            }
+        }
+        drop(allocations);
+        for cell in &cells {
+            // SAFETY: the handle just taken pins the cell.
+            unsafe { retain_managed_edge(*cell) };
+        }
+        HeldCells(cells)
+    }
+}
+
+impl HeldCells {
+    /// # Safety
+    /// As [`visit_managed`], for every held cell.
+    pub(crate) unsafe fn visit(
+        &self,
+        visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
+    ) -> i32 {
+        for cell in &self.0 {
+            // SAFETY: the held handle retains the cell.
+            let status = unsafe { visit_managed(*cell, visitor) };
+            if status != 0 {
+                return status;
+            }
+        }
+        0
+    }
+}
+
+impl Drop for HeldCells {
+    fn drop(&mut self) {
+        for cell in &self.0 {
+            // SAFETY: this consumes the handle that `hold_all` took.
+            let last = unsafe {
+                release_managed_edge(*cell);
+                release_strong(*cell)
+            };
+            assert!(last.is_none(), "an Rc cell lost its owner while it moved");
+        }
+    }
+}
+
 /// Retained terminal sweep. Preparation, release and header reclamation are
 /// cursor steps over the detached intrusive chain; every wave is fully pinned
 /// and marked before payload cleanup, with zero intermediate `Vec` allocation.

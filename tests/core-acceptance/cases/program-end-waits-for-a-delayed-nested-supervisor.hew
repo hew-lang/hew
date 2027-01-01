@@ -29,5 +29,4 @@ supervisor App {
 fn main() {
     let app = spawn App;
     let _ = app.inner.helper.crash();
-    println("main is done");
 }

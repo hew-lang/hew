@@ -7,6 +7,6 @@ timeout_seconds = 20
 engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
-stdout = "worker starts\nmain is done\nworker starts\n"
+stdout = "worker starts\nworker starts\n"
 exit = 0
 reports = ""

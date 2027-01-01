@@ -851,9 +851,19 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             {
                 match self.binding_target(*binding)? {
                     BindingTarget::Place(place) => {
-                        let mut take = movable
-                            || binding_use == OwnedBindingUse::Move
-                            || (binding_use == OwnedBindingUse::Return && self.defers.is_empty());
+                        let ends = match binding_use {
+                            OwnedBindingUse::Move => true,
+                            OwnedBindingUse::Return => self.defers.is_empty(),
+                            OwnedBindingUse::ScopeResult => {
+                                self.defers.is_empty()
+                                    && self
+                                        .scopes
+                                        .last()
+                                        .is_some_and(|scope| scope.contains(binding))
+                            }
+                            OwnedBindingUse::Copy | OwnedBindingUse::Probe => false,
+                        };
+                        let mut take = movable || ends;
                         if take {
                             if let Some((_, field)) = self.capture_field(*binding) {
                                 if field.consumption

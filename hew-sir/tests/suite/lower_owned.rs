@@ -1174,3 +1174,45 @@ fn reading_a_mutable_parameter_does_not_create_a_private_owner() {
         .flat_map(hew_sir::SemBlock::operations)
         .any(|op| matches!(op.kind, SemOpKind::CopyValue { .. })));
 }
+
+#[test]
+fn a_scope_result_moves_its_own_local_and_copies_an_outer_one() {
+    let lowered = lower_source(
+        r#"
+        fn own() -> string {
+            let got = scope { let inner = "inner".repeat(2); inner };
+            got
+        }
+        fn outer() -> string {
+            let kept = "kept".repeat(2);
+            let got = scope { kept };
+            println(got.len());
+            kept
+        }
+        fn recovered() -> string {
+            let kept = "kept".repeat(2);
+            let got = scope { "fresh".repeat(2) } handle failure { kept };
+            println(got.len());
+            kept
+        }
+        fn main() { println(own().len() + outer().len() + recovered().len()); }
+        "#,
+    );
+    let diagnostics = verify_module(&lowered.module);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    for (name, expected) in [("own", 0), ("outer", 1), ("recovered", 1)] {
+        let function = lowered
+            .module
+            .functions
+            .iter()
+            .find(|function| lowered.module.defs.path(function.declaration) == name)
+            .unwrap();
+        let copies = function
+            .blocks
+            .iter()
+            .flat_map(hew_sir::SemBlock::operations)
+            .filter(|op| matches!(op.kind, SemOpKind::LoadCopy { .. }))
+            .count();
+        assert_eq!(copies, expected, "{name}");
+    }
+}

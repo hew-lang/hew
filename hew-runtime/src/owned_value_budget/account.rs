@@ -190,7 +190,7 @@ pub struct ValueOwner(pub(super) Arc<Account>);
 /// A debug runtime does that under `HEW_ACCOUNT_EVERYTHING`, so that any
 /// program shows a value that changes its owner, or enters from outside Hew,
 /// without changing or joining an account.
-fn account_everything() -> bool {
+pub(crate) fn account_everything() -> bool {
     static EVERYTHING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     cfg!(debug_assertions)
         && *EVERYTHING.get_or_init(|| std::env::var_os("HEW_ACCOUNT_EVERYTHING").is_some())

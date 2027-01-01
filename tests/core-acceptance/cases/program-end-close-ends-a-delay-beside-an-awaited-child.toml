@@ -1,0 +1,11 @@
+[[case]]
+id = "program-end-close-ends-a-delay-beside-an-awaited-child"
+intent = "After a shutdown request a wait for one child does not keep the restart delay of another running."
+source = "cases/program-end-close-ends-a-delay-beside-an-awaited-child.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nthe hook waits\n"
+exit = 1

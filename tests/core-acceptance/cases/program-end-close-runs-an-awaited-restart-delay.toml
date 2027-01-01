@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-close-runs-an-awaited-restart-delay"
+intent = "A restart delay runs on after a shutdown request while an accepted turn waits for the child, and the restart recovers the crash."
+source = "cases/program-end-close-runs-an-awaited-restart-delay.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "saved\n"
+exit = 0
+reports = ""

@@ -52,6 +52,8 @@ pub(crate) struct Tree {
     ending: AtomicBool,
     /// The restart delays on the process wheel. Taken before the state.
     delays: Mutex<HashMap<ArmingId, Armed>>,
+    /// The `restarted` waits on roles of the tree.
+    awaited: Mutex<Vec<AwaitedRole>>,
     /// What was decided and has yet to be reported, in that order. Filled
     /// under the state's lock.
     reports: Mutex<VecDeque<Report>>,
@@ -287,9 +289,20 @@ impl Tree {
     }
 
     /// Whether a restart delay is on the wheel.
-    #[cfg(test)]
     pub(super) fn has_armed(&self) -> bool {
         !self.delays.lock_or_recover().is_empty()
+    }
+
+    /// Whether a restart delay can end a `restarted` wait.
+    fn awaits_delay(&self) -> bool {
+        if !self.has_armed() {
+            return false;
+        }
+        let roles = self.awaited.lock_or_recover().clone();
+        roles.into_iter().any(|(owner, slot)| {
+            super::role::role_view(owner, slot, None)
+                .is_some_and(|view| self.read(|forest| forest.waits_on_delay(&view.address)))
+        })
     }
 
     /// End every restart delay on the wheel now, as if its time had come.
@@ -521,6 +534,45 @@ fn trees() -> Vec<Arc<Tree>> {
         .collect()
 }
 
+/// A role as an actor handle names it: its supervisor and the slot there.
+type AwaitedRole = (crate::lifetime::local_handles::HewLocalPidId, super::Slot);
+
+/// A `restarted` wait on a role of the tree, which a restart delay can end.
+#[derive(Debug)]
+pub(super) struct Awaited {
+    tree: Arc<Tree>,
+    role: AwaitedRole,
+}
+
+impl Awaited {
+    pub(super) fn new(tree: &Arc<Tree>, role: AwaitedRole) -> Self {
+        tree.awaited.lock_or_recover().push(role);
+        let tree = Arc::clone(tree);
+        Self { tree, role }
+    }
+}
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        let mut roles = self.tree.awaited.lock_or_recover();
+        if let Some(at) = roles.iter().position(|role| *role == self.role) {
+            roles.swap_remove(at);
+        }
+    }
+}
+
+/// Whether the restart delays wake nothing by themselves. After a shutdown
+/// request one is there only for other work, and of that it can end only a
+/// `restarted` wait (HEW-SPEC-2026 §5.9.3).
+pub(crate) fn delays_yield() -> bool {
+    crate::program_end::is_requested() && !trees().iter().any(|tree| tree.awaits_delay())
+}
+
+/// Whether `callback` ends a restart delay.
+pub(crate) fn ends_a_delay(callback: crate::timer_wheel::HewTimerCb) -> bool {
+    std::ptr::fn_addr_eq(callback, delay_elapsed as crate::timer_wheel::HewTimerCb)
+}
+
 /// Write what every supervisor has decided so far, for an ending of the process
 /// that doesn't wait for the threads that decided it.
 pub(crate) fn write_reports() {
@@ -590,11 +642,12 @@ pub(crate) fn restarting_faults() -> Vec<(FaultId, bool)> {
 }
 
 /// The roles that a restart has yet to bring back, except `#[background]` ones
-/// and those an ordinary crash stands for.
-pub(crate) fn foreground_returns() -> Vec<crate::exit_status::RoleLabel> {
+/// and those an ordinary crash stands for. One that waits out its delay counts
+/// if `delays` do.
+pub(crate) fn foreground_returns(delays: bool) -> Vec<crate::exit_status::RoleLabel> {
     trees()
         .iter()
-        .flat_map(|tree| tree.read(Forest::foreground_returns))
+        .flat_map(|tree| tree.read(|forest| forest.foreground_returns(delays)))
         .filter_map(|(node, role)| {
             let pin = pin_current_supervisor(token_of(node.0))?;
             super::lifecycle::label_of(pin.supervisor(), role)

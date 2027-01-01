@@ -481,9 +481,7 @@ fn timer_armed() -> bool {
     let wheel = crate::timer_periodic::process_wheel();
     // SAFETY: the process wheel lives for the process once created.
     !wheel.is_null()
-        && (unsafe { crate::timer_wheel::timer_wheel_next_deadline(wheel) }
-            .is_some_and(|next| !crate::program_end::is_moot_deadline(next))
-            || reactor::fires_timers())
+        && (unsafe { crate::program_end::has_waking_timer(wheel) } || reactor::fires_timers())
 }
 
 /// Whether nothing but a wait for standard input holds the program open.

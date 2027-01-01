@@ -95,6 +95,9 @@
   extensions in any case, `std.encoding.csv` takes time in proportion to its
   input, and closing a QUIC endpoint no longer waits for its peers.
 - `hew fmt` replaces a file in one step, so an interrupted run leaves it whole.
+- `hew test`, `hew run --deterministic` and `hew generate` no longer use all of
+  the memory on a generic function that calls itself with its arguments in
+  other orders, or on callbacks that a chain of functions wraps more than once.
 - A generator that waits at a `yield` follows the cancellation of whoever reads
   it next. One first read inside a `scope within` failed with a deadline fault
   at every read after that scope's time had run out, also outside the scope.

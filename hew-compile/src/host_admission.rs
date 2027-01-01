@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use hew_parser::ast::Program;
+use hew_types::check::cleanup_effects::CleanupTarget;
 use hew_types::check::dispatch::CallTarget;
 use hew_types::check::SpanKey;
 use hew_types::env::TypeBindingId;
@@ -108,7 +109,41 @@ struct ResolvedContext {
     values: Vec<(TypeBindingId, Vec<ResolvedValue>)>,
     types: Vec<(hew_types::ParamHead, Ty)>,
 }
+/// How much of its callers' environments one root's walk keeps, counted in
+/// value origins. Each further environment for the same instance of a body
+/// counts as [`REVISIT_COST`] more.
+///
+/// A closure keeps the environment that made it, so a function that wraps its
+/// callbacks on two paths doubles the environments of its callee, or the size
+/// of one. Past the budget, a body is checked with unknown values, which
+/// reaches no less than any of its callers' values.
+const CONTEXT_BUDGET: usize = 1 << 16;
+const REVISIT_COST: usize = 8;
+
 impl ResolvedContext {
+    /// How many value origins the context holds.
+    fn origins(&self) -> usize {
+        let mut size = 0;
+        let mut pending = vec![self];
+        while let Some(context) = pending.pop() {
+            for value in context.values.iter().flat_map(|(_, values)| values) {
+                size += 1;
+                match value {
+                    ResolvedValue::Closure { captures, .. }
+                    | ResolvedValue::Aggregate { captures, .. }
+                    | ResolvedValue::Erasure { captures, .. }
+                    | ResolvedValue::Generator { captures, .. }
+                    | ResolvedValue::Source { captures, .. } => pending.push(captures),
+                    ResolvedValue::Declaration(_)
+                    | ResolvedValue::Unknown
+                    | ResolvedValue::EmptyIteration
+                    | ResolvedValue::Parameter(_) => {}
+                }
+            }
+        }
+        size
+    }
+
     fn env(&self) -> CandidateEnv {
         CandidateEnv {
             values: self.values.iter().cloned().collect(),
@@ -621,7 +656,7 @@ fn callee_env(
         .get(span)
         .into_iter()
         .flatten()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     bind_type_context(output, &CallableNode::Declaration(callee), &args, &mut env);
     env
@@ -808,6 +843,46 @@ fn unbound_parameter(ty: &Ty, substitutions: &HashMap<hew_types::ParamHead, Ty>)
     }
 }
 
+/// Whether `ty` is made of scalars, text and builtin collections alone, so that
+/// no value of it holds a function.
+fn is_plain_data(ty: &Ty) -> bool {
+    use hew_types::BuiltinType;
+    match ty {
+        Ty::Tuple(parts) => parts.iter().all(is_plain_data),
+        Ty::Array(element, _) => is_plain_data(element),
+        Ty::Named { head, args } => {
+            matches!(
+                head.builtin(),
+                Some(
+                    BuiltinType::Vec
+                        | BuiltinType::HashMap
+                        | BuiltinType::HashSet
+                        | BuiltinType::Option
+                        | BuiltinType::Result
+                )
+            ) && args.iter().all(is_plain_data)
+        }
+        Ty::String | Ty::Bytes => true,
+        _ => ty.is_primitive(),
+    }
+}
+
+fn is_parameter(ty: &Ty) -> bool {
+    matches!(ty, Ty::Named { head, .. } if head.is_param())
+}
+
+fn is_projection(ty: &Ty) -> bool {
+    matches!(ty, Ty::AssocType { .. })
+}
+
+/// The `close` of a resource, whatever its type arguments are.
+fn declared_close(output: &TypeCheckOutput, ty: &Ty) -> Option<DefId> {
+    let Ty::Named { head, .. } = ty else {
+        return None;
+    };
+    output.resource_close.get(&head.nominal()?).copied()
+}
+
 /// Instantiate the ordinary loop protocol selected by the checker.
 fn iteration_calls(
     output: &TypeCheckOutput,
@@ -825,7 +900,7 @@ fn iteration_calls(
         let trait_args = call
             .trait_args
             .iter()
-            .map(|arg| arg.substitute_type_params_parallel(substitutions))
+            .map(|arg| output.instantiate_type(arg, substitutions))
             .collect::<Vec<_>>();
         match call.target {
             CallTarget::ImplMethod(method) => {
@@ -861,9 +936,7 @@ fn iteration_calls(
             .zip(args.iter().cloned())
             .collect();
         calls.push((method, args));
-        signature
-            .return_type
-            .substitute_type_params_parallel(&bindings)
+        output.instantiate_type(&signature.return_type, &bindings)
     } else {
         iterable.clone()
     };
@@ -908,7 +981,7 @@ fn actual_type(output: &TypeCheckOutput, value: &ResolvedValue) -> Option<Ty> {
         ),
         _ => return None,
     };
-    Some(ty.substitute_type_params_parallel(&captures.types.iter().cloned().collect()))
+    Some(output.instantiate_type(ty, &captures.types.iter().cloned().collect()))
 }
 
 fn trait_method_arguments(
@@ -928,14 +1001,14 @@ fn trait_method_arguments(
             hew_types::MethodCallRewrite::BinderStaticCall(call) => call.trait_args.as_slice(),
             _ => &[],
         })
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     let method_args = output
         .call_type_args
         .get(site)
         .into_iter()
         .flatten()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     (trait_args, method_args)
 }
@@ -987,7 +1060,7 @@ fn selected_dynamic_call(
     let trait_args: Vec<_> = slot
         .trait_args
         .iter()
-        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+        .map(|ty| output.instantiate_type(ty, &substitutions))
         .collect();
     let receiver = ResolvedTy::from_ty(&actual_type(output, receiver)?).ok()?;
     selected_trait_call(
@@ -1044,6 +1117,43 @@ fn module_index(output: &TypeCheckOutput, id: DefId) -> Option<u32> {
     output.file_span_indices.path_index(path)
 }
 
+/// For each generic type on the way to a held type, the size of its largest
+/// instance so far and how often it grew.
+///
+/// The checker refuses a type that holds ever larger instances of itself, but
+/// not one that names them only in an argument that no member holds.
+#[derive(Clone, Default)]
+struct HeldGrowth(Vec<(NominalId, usize, usize)>);
+
+/// How often a generic type may lead to a larger instance of itself before
+/// the rest counts as having no exact form.
+const MAX_HELD_GROWTH: usize = 4;
+
+impl HeldGrowth {
+    /// Record `ty`, and say whether its chain of larger instances has no end.
+    fn endless(&mut self, output: &TypeCheckOutput, ty: &ResolvedTy) -> bool {
+        let ResolvedTy::Named { head, args, .. } = ty else {
+            return false;
+        };
+        let Some(id) = head.declaration(&output.defs).filter(|_| !args.is_empty()) else {
+            return false;
+        };
+        let size = type_size(ty);
+        match self.0.iter_mut().find(|(known, ..)| *known == id) {
+            Some((_, largest, grew)) if size > *largest => {
+                *largest = size;
+                *grew += 1;
+                *grew > MAX_HELD_GROWTH
+            }
+            Some(_) => false,
+            None => {
+                self.0.push((id, size, 0));
+                false
+            }
+        }
+    }
+}
+
 /// The bodies that run without a call in the source because a program handles
 /// a value of some type: its operators, copies, conversions and rendering, and
 /// a linear value's `#[on(abandon)]` hook.
@@ -1074,14 +1184,16 @@ impl TypeBodies<'_> {
             return self.every_body();
         };
         let mut bodies = Vec::new();
-        let mut pending = vec![ty];
-        while let Some(ty) = pending.pop() {
+        let mut pending = vec![(ty, HeldGrowth::default())];
+        while let Some((ty, mut growth)) = pending.pop() {
             if seen.contains(&ty) {
                 continue;
             }
-            if !self.push_components(&ty, &mut pending) {
+            let mut components = Vec::new();
+            if growth.endless(self.output, &ty) || !self.push_components(&ty, &mut components) {
                 bodies.extend(self.every_body());
             }
+            pending.extend(components.into_iter().map(|ty| (ty, growth.clone())));
             let output = self.output;
             bodies.extend(
                 self.found
@@ -1137,7 +1249,22 @@ impl TypeBodies<'_> {
     fn push_components(&self, ty: &ResolvedTy, pending: &mut Vec<ResolvedTy>) -> bool {
         let mut exact = true;
         let facts = &self.output.type_fact_context;
-        hew_types::type_facts::push_type_components(ty.callable_body(), pending);
+        // A declaration that lists what it holds may also have a type argument
+        // that it doesn't hold. Only a handle has no list.
+        let listed = match ty {
+            ResolvedTy::Named { head, .. } if !head.is_actor() => head
+                .declaration(&self.output.defs)
+                .and_then(|id| facts.declarations().get(&id))
+                .is_some_and(|declaration| {
+                    declaration.builtin.is_none()
+                        && !declaration.is_opaque
+                        && !declaration.members.is_empty()
+                }),
+            _ => false,
+        };
+        if !listed {
+            hew_types::type_facts::push_type_components(ty.callable_body(), pending);
+        }
         match ty {
             ResolvedTy::Named { head, args, .. } if !head.is_actor() => {
                 let Some(declaration) = head
@@ -1786,17 +1913,44 @@ fn body_site(
 fn endless_type_diagnostic(
     output: &TypeCheckOutput,
     root: DefId,
-    body: &TypeBody,
+    method: DefId,
     site: SourceSite,
     source: &std::sync::Arc<str>,
     filename: &str,
     code: &'static str,
 ) -> FrontendDiagnostic {
     let root = output.defs.name(root);
-    let method = output.defs.name(body.method);
+    let method = output.defs.name(method);
     FrontendDiagnostic::coded_message_at(
         code,
         format!("`{root}` reaches `{method}`, which handles a larger type each time it runs, so its calls have no end"),
+        site.span,
+        source.clone(),
+        filename,
+    )
+}
+
+/// A release whose code the check can't name may reach anything.
+fn unknown_release_diagnostic(
+    output: &TypeCheckOutput,
+    root: DefId,
+    ty: &Ty,
+    site: SourceSite,
+    source: &std::sync::Arc<str>,
+    filename: &str,
+    generating: bool,
+) -> FrontendDiagnostic {
+    FrontendDiagnostic::coded_message_at(
+        if generating {
+            "E_GENERATE_INDIRECT_CALL"
+        } else {
+            "E_DETERMINISTIC_INDIRECT_CALL"
+        },
+        format!(
+            "`{}` releases a value of type `{}`, and the code that releases it isn't known here",
+            output.defs.name(root),
+            ty.user_facing()
+        ),
         site.span,
         source.clone(),
         filename,
@@ -1858,9 +2012,9 @@ struct AdmissionPath {
     /// Whether the path passed a call that the source doesn't show. The values
     /// its methods work on have no call site to read their origins from.
     implicit: bool,
-    /// For each generic method entered through a value's type, the size of the
-    /// largest receiver so far and how often it grew. Only a generic method
-    /// can reach ever larger instances of itself.
+    /// For each generic method entered without a call in the source, the size
+    /// of its largest arguments so far and how often they grew. Only a generic
+    /// method can reach ever larger instances of itself.
     growth: Vec<(DefId, usize, usize)>,
     /// The last body entered through a value's type, for a diagnostic about a
     /// call the source doesn't show.
@@ -1870,6 +2024,44 @@ struct AdmissionPath {
 /// How often one path may enter a generic method at a larger type than before.
 /// A type that grows with each call has no finite instance.
 const MAX_TYPE_GROWTH: usize = 12;
+
+/// How many larger instances all the paths from one root may enter. A method
+/// that needs two of them doubles the paths at every step. Lowering makes at
+/// most this many versions of a method too.
+const MAX_GROWN_INSTANCES: usize = 1024;
+
+/// The larger instances that one root's walk has entered.
+#[derive(Default)]
+struct GrownInstances(HashSet<(DefId, Vec<Ty>)>);
+
+impl GrownInstances {
+    /// Record on `path` that it enters `method` at `args`, and say whether the
+    /// instances still have an end in sight.
+    fn enter(&mut self, path: &mut AdmissionPath, method: DefId, args: &[Ty]) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let size = args
+            .iter()
+            .map(|ty| ResolvedTy::from_ty(ty).map_or(1, |ty| type_size(&ty)))
+            .sum();
+        let Some((_, largest, grew)) = path.growth.iter_mut().find(|(known, ..)| *known == method)
+        else {
+            path.growth.push((method, size, 0));
+            return true;
+        };
+        if size <= *largest {
+            return true;
+        }
+        *largest = size;
+        *grew += 1;
+        if *grew > MAX_TYPE_GROWTH {
+            return false;
+        }
+        let grown = (method, args.to_vec());
+        self.0.contains(&grown) || self.0.len() < MAX_GROWN_INSTANCES && self.0.insert(grown)
+    }
+}
 
 /// How many types `ty` is written with.
 fn type_size(ty: &ResolvedTy) -> usize {
@@ -1883,33 +2075,14 @@ fn type_size(ty: &ResolvedTy) -> usize {
 }
 
 impl AdmissionPath {
-    /// The body's caller is unknown, so it starts a path of its own. `None`
-    /// when its type grows without end.
-    fn entering_type_body(&self, body: &TypeBody) -> Option<Self> {
-        let mut growth = self.growth.clone();
-        if let Some(receiver) = body.receiver.as_ref().filter(|_| !body.args.is_empty()) {
-            let size = type_size(receiver);
-            match growth
-                .iter_mut()
-                .find(|(method, ..)| *method == body.method)
-            {
-                Some((_, largest, grew)) if size > *largest => {
-                    *largest = size;
-                    *grew += 1;
-                    if *grew > MAX_TYPE_GROWTH {
-                        return None;
-                    }
-                }
-                Some(_) => {}
-                None => growth.push((body.method, size, 0)),
-            }
-        }
-        Some(Self {
+    /// The body's caller is unknown, so it starts a path of its own.
+    fn entering_type_body(&self, body: &TypeBody) -> Self {
+        Self {
             implicit: true,
-            growth,
+            growth: self.growth.clone(),
             type_body: Some(body.clone()),
             ..Self::default()
-        })
+        }
     }
 
     fn entering_implicit_call(&self) -> Self {
@@ -2049,9 +2222,12 @@ impl MadeFunctions {
     fn add_call(
         &mut self,
         output: &TypeCheckOutput,
-        call: UnknownCall,
+        mut call: UnknownCall,
         queue: &mut VecDeque<Visit>,
     ) {
+        // One record stands for the call in every environment, so it can't
+        // keep the argument origins of the first.
+        call.env.values.clear();
         if !self
             .seen_calls
             .insert((call.span.clone(), call.type_args.clone(), call.boundary))
@@ -2062,6 +2238,37 @@ impl MadeFunctions {
             queue.extend(call.reaching(output, value));
         }
         self.calls.push(call);
+    }
+}
+
+/// The resources in the types that the reached bodies handle. A body can
+/// release a value whose type isn't known there, and that may close any of
+/// them.
+#[derive(Default)]
+struct HandledResources {
+    closes: Vec<Visit>,
+    seen: HashSet<(CallableNode, Vec<Ty>, Option<DefId>)>,
+    /// The boundaries that release a value of an unknown type.
+    released: HashSet<Option<DefId>>,
+}
+
+impl HandledResources {
+    fn add(&mut self, close: Visit, queue: &mut VecDeque<Visit>) {
+        let (body, _, args, _, _, boundary) = &close;
+        if !self.seen.insert((body.clone(), args.clone(), *boundary)) {
+            return;
+        }
+        if self.released.contains(boundary) {
+            queue.push_back(close);
+        } else {
+            self.closes.push(close);
+        }
+    }
+
+    fn release_any(&mut self, boundary: Option<DefId>, queue: &mut VecDeque<Visit>) {
+        if self.released.insert(boundary) {
+            queue.extend(self.closes.extract_if(.., |close| close.5 == boundary));
+        }
     }
 }
 
@@ -2242,6 +2449,8 @@ fn check_profile(
     let mut reported = HashSet::new();
     let mut reported_confined = HashSet::new();
     let mut reported_indirect = HashSet::new();
+    let mut reported_releases = HashSet::new();
+    let mut reported_endless = HashSet::new();
     let mut reported_extern = HashSet::new();
     let mut value_facts = hew_types::TypeFactService::new(
         output.type_fact_context.clone(),
@@ -2316,6 +2525,13 @@ fn check_profile(
             })
             .flatten()
     }) {
+        // Where nothing outside can hand a function to an entry, every function
+        // it can call is one that a reached body makes.
+        let closed_program = !confined
+            && output
+                .fn_sigs
+                .get(&root)
+                .is_some_and(|sig| sig.params.iter().all(|param| is_plain_data(&param.ty)));
         let mut queue: VecDeque<Visit> = VecDeque::from([(
             CallableNode::Declaration(root),
             None,
@@ -2337,6 +2553,11 @@ fn check_profile(
             made.add_value(output, value.clone(), &mut queue);
         }
         let mut visited = HashSet::new();
+        let mut entered = HashSet::new();
+        let mut context_cost = 0;
+        let mut grown = GrownInstances::default();
+        let mut resources = HandledResources::default();
+        let mut handled_resources = HashSet::new();
         let mut handled_types: HashMap<Option<DefId>, HashSet<ResolvedTy>> = HashMap::new();
         while let Some((
             caller,
@@ -2432,13 +2653,18 @@ fn check_profile(
                     *values = vec![ResolvedValue::Unknown];
                 }
             }
-            if !visited.insert((
-                caller.clone(),
-                type_args.clone(),
-                env_key(&caller_env),
-                boundary,
-            )) {
+            let past_budget = context_cost > CONTEXT_BUDGET;
+            if past_budget {
+                caller_env.values.clear();
+            }
+            let context = env_key(&caller_env);
+            let origins = context.origins();
+            if !visited.insert((caller.clone(), type_args.clone(), context, boundary)) {
                 continue;
+            }
+            context_cost += origins;
+            if !entered.insert((caller.clone(), type_args.clone(), boundary)) {
+                context_cost += REVISIT_COST;
             }
             ancestors.bodies.push((caller.clone(), type_args.clone()));
             for span in exprs_by_owner.get(&caller).into_iter().flatten() {
@@ -2498,7 +2724,7 @@ fn check_profile(
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
                     }
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = output.instantiate_type(ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2551,7 +2777,7 @@ fn check_profile(
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
                     }
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = output.instantiate_type(ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2636,7 +2862,7 @@ fn check_profile(
                     }
                 }
                 for (span, ty, capability) in value_demands {
-                    let ty = ty.substitute_type_params_parallel(&substitutions);
+                    let ty = output.instantiate_type(&ty, &substitutions);
                     if unbound_parameter(&ty, &substitutions) {
                         continue;
                     }
@@ -2673,6 +2899,7 @@ fn check_profile(
                     }
                 }
             }
+            let mut unseen_calls = Vec::new();
             for (span, method, args) in implicit {
                 let site = site_for_call(
                     program,
@@ -2683,14 +2910,9 @@ fn check_profile(
                     &span,
                 )
                 .or_else(|| user_site.clone());
-                queue.push_back((
-                    CallableNode::Declaration(method),
-                    site,
-                    args,
-                    callee_env(output, &span, method, &caller_env),
-                    ancestors.entering_implicit_call(),
-                    boundary,
-                ));
+                let env = callee_env(output, &span, method, &caller_env);
+                let path = ancestors.entering_implicit_call();
+                unseen_calls.push((method, site, args, env, path));
             }
             if checking {
                 let declared = match &caller {
@@ -2717,9 +2939,41 @@ fn check_profile(
                     .filter_map(|span| Some((Some(span), output.expr_types.get(span)?)))
                     .chain(declared.into_iter().map(|ty| (None, ty)));
                 for (span, ty) in handled {
-                    let ty = ty
-                        .substitute_type_params_parallel(&substitutions)
+                    let ty = output
+                        .instantiate_type(ty, &substitutions)
                         .materialize_literal_defaults();
+                    if handled_resources.insert((ty.clone(), boundary)) {
+                        for release in output.owned_release_targets(
+                            &value_facts,
+                            &ty,
+                            &HashMap::new(),
+                            &IndirectCallCandidates::unknown(),
+                        ) {
+                            let (body, args) = match release {
+                                CleanupTarget::Body {
+                                    body, type_args, ..
+                                } => (body, type_args),
+                                CleanupTarget::Unknown(ty) => match declared_close(output, &ty) {
+                                    Some(close) => (CallableNode::Declaration(close), Vec::new()),
+                                    None => continue,
+                                },
+                                CleanupTarget::Callable { .. } | CleanupTarget::Suspends => {
+                                    continue
+                                }
+                            };
+                            resources.add(
+                                (
+                                    body,
+                                    user_site.clone(),
+                                    args,
+                                    CandidateEnv::new(),
+                                    ancestors.clone(),
+                                    boundary,
+                                ),
+                                &mut queue,
+                            );
+                        }
+                    }
                     let bodies = type_bodies.handle(
                         ResolvedTy::from_ty(&ty).ok(),
                         handled_types.entry(boundary).or_default(),
@@ -2739,46 +2993,58 @@ fn check_profile(
                             )
                         })
                         .or_else(|| user_site.clone());
-                    for body in bodies {
-                        let Some(path) = ancestors.entering_type_body(&body) else {
-                            if let Some((site, source, filename)) = site.clone().or_else(|| {
-                                body_site(
-                                    program,
-                                    output,
-                                    diagnostic_root,
-                                    root_source,
-                                    root_label,
-                                    options,
-                                )
-                            }) {
-                                diagnostics.push(endless_type_diagnostic(
-                                    output,
-                                    diagnostic_root,
-                                    &body,
-                                    site,
-                                    &source,
-                                    &filename,
-                                    if confined {
-                                        "E_CONFINED_INDIRECT_CALL"
-                                    } else if generating {
-                                        "E_GENERATE_INDIRECT_CALL"
-                                    } else {
-                                        "E_DETERMINISTIC_INDIRECT_CALL"
-                                    },
-                                ));
-                            }
-                            continue;
-                        };
-                        queue.push_back((
-                            CallableNode::Declaration(body.method),
+                    unseen_calls.extend(bodies.into_iter().map(|body| {
+                        let path = ancestors.entering_type_body(&body);
+                        (
+                            body.method,
                             site.clone(),
                             body.args,
                             CandidateEnv::new(),
                             path,
-                            boundary,
+                        )
+                    }));
+                }
+            }
+            for (method, site, args, env, mut path) in unseen_calls {
+                if grown.enter(&mut path, method, &args) {
+                    queue.push_back((
+                        CallableNode::Declaration(method),
+                        site,
+                        args,
+                        env,
+                        path,
+                        boundary,
+                    ));
+                } else if reported_endless.insert((diagnostic_root, method)) {
+                    if let Some((site, source, filename)) = site.or_else(|| {
+                        body_site(
+                            program,
+                            output,
+                            diagnostic_root,
+                            root_source,
+                            root_label,
+                            options,
+                        )
+                    }) {
+                        diagnostics.push(endless_type_diagnostic(
+                            output,
+                            diagnostic_root,
+                            method,
+                            site,
+                            &source,
+                            &filename,
+                            if confined {
+                                "E_CONFINED_INDIRECT_CALL"
+                            } else if generating {
+                                "E_GENERATE_INDIRECT_CALL"
+                            } else {
+                                "E_DETERMINISTIC_INDIRECT_CALL"
+                            },
                         ));
                     }
                 }
+            }
+            if checking {
                 let mut releases: VecDeque<_> = output
                     .suspension_effects
                     .releases
@@ -2795,7 +3061,6 @@ fn check_profile(
                 let mut released_callables = HashSet::new();
                 let mut released_erased_targets = HashSet::new();
                 while let Some((release, release_env)) = releases.pop_front() {
-                    use hew_types::check::cleanup_effects::CleanupTarget;
                     match release {
                         CleanupTarget::Body {
                             body,
@@ -2978,14 +3243,40 @@ fn check_profile(
                                                     );
                                                 }
                                             }
+                                        } else {
+                                            // What an unknown function captured
+                                            // is one of the handled resources.
+                                            resources.release_any(boundary, &mut queue);
                                         }
                                     }
                                 }
                             }
                         }
                         CleanupTarget::Unknown(ty) => {
-                            if !confined || unbound_parameter(&ty, &substitutions) {
+                            if is_projection(&ty) || (!confined && is_parameter(&ty)) {
+                                resources.release_any(boundary, &mut queue);
                                 continue;
+                            }
+                            if confined && unbound_parameter(&ty, &substitutions) {
+                                continue;
+                            }
+                            if !confined {
+                                if let Some(close) = declared_close(output, &ty) {
+                                    queue.push_back((
+                                        CallableNode::Declaration(close),
+                                        user_site.clone(),
+                                        Vec::new(),
+                                        CandidateEnv::new(),
+                                        ancestors.clone(),
+                                        boundary,
+                                    ));
+                                    continue;
+                                }
+                                if !reported_releases
+                                    .insert((diagnostic_root, ty.user_facing().to_string()))
+                                {
+                                    continue;
+                                }
                             }
                             if let Some((site, source, filename)) =
                                 user_site.clone().or_else(|| {
@@ -2999,17 +3290,29 @@ fn check_profile(
                                     )
                                 })
                             {
-                                diagnostics.push(confinement_diagnostic(
-                                    output,
-                                    diagnostic_root,
-                                    site,
-                                    &source,
-                                    &filename,
-                                    &format!(
-                                        "cleanup of `{}` without a checked authority summary",
-                                        ty.user_facing()
-                                    ),
-                                ));
+                                diagnostics.push(if confined {
+                                    confinement_diagnostic(
+                                        output,
+                                        diagnostic_root,
+                                        site,
+                                        &source,
+                                        &filename,
+                                        &format!(
+                                            "cleanup of `{}` without a checked authority summary",
+                                            ty.user_facing()
+                                        ),
+                                    )
+                                } else {
+                                    unknown_release_diagnostic(
+                                        output,
+                                        diagnostic_root,
+                                        &ty,
+                                        site,
+                                        &source,
+                                        &filename,
+                                        generating,
+                                    )
+                                });
                             }
                         }
                         CleanupTarget::Suspends => {}
@@ -3164,7 +3467,7 @@ fn check_profile(
                         .get(&call.span)
                         .into_iter()
                         .flatten()
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| output.instantiate_type(ty, &substitutions))
                         .collect();
                     if checking
                         && values.as_ref().is_none_or(|values| {
@@ -3178,7 +3481,9 @@ fn check_profile(
                             })
                         })
                     {
-                        if (ancestors.implicit || runs_builtin_callback(output, &call.span))
+                        if (ancestors.implicit
+                            || runs_builtin_callback(output, &call.span)
+                            || past_budget && closed_program)
                             && !untraced_functions
                         {
                             made.add_call(
@@ -3269,7 +3574,7 @@ fn check_profile(
                         .get(&call.span)
                         .into_iter()
                         .flatten()
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| output.instantiate_type(ty, &substitutions))
                         .collect();
                     let next_args = if output.defs.kind(next) == DeclarationKind::Actor {
                         output
@@ -3278,7 +3583,7 @@ fn check_profile(
                             .and_then(Ty::actor_handle_identity)
                             .map_or(next_args, |(_, args)| {
                                 args.iter()
-                                    .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                                    .map(|ty| output.instantiate_type(ty, &substitutions))
                                     .collect()
                             })
                     } else if matches!(&caller, CallableNode::Declaration(id) if output.defs.kind(*id) == DeclarationKind::Actor)
@@ -3343,7 +3648,7 @@ fn check_profile(
                     let concrete = receiver_param
                         .and_then(|parameter| substitutions.get(parameter))
                         .or_else(|| output.suspension_effects.receivers.get(&call.span))
-                        .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+                        .map(|ty| output.instantiate_type(ty, &substitutions))
                         .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
                         .filter(|ty| !ty.to_ty().has_type_parameters());
                     let receivers = concrete.map_or_else(
@@ -4385,6 +4690,9 @@ fn main() {
         "erased to_string",
         "abandon",
         "operator returning a stored function",
+        "close in a close",
+        "default method",
+        "capture of a stored function",
     ];
 
     /// The implicit calls `attribute` admits in one program, each kind under
@@ -4396,7 +4704,7 @@ fn main() {
     ) -> String {
         const NAMES: &[&str] = &[
             "K", "E2", "Box2", "Low", "Named", "T1", "R", "A", "Holder", "sum", "take", "twice",
-            "low", "high", "show", "d", "e", "g", "make", "pass", "bad", "good", "S",
+            "low", "high", "show", "d", "e", "g", "make", "pass", "bad", "good", "S", "go", "Make",
         ];
         let mut source = String::from("import std.net;\n");
         let admitted = |kind| attribute.is_empty() || !NOT_CONFINED.contains(kind);
@@ -4407,6 +4715,14 @@ fn main() {
             let items = [
                 ("ADD", ADD),
                 ("CLONE", CLONE),
+                (
+                    "RELEASED",
+                    "#[resource] type R<T> { v: T; } impl<T> R<T> { fn close(consume self) { HOST } }",
+                ),
+                (
+                    "MADE",
+                    "#[resource] type R { v: i64; } impl R { fn close(consume self) { HOST } } trait Make { type Item; fn made(self) -> Self.Item; } type S { n: i64; } impl Make for S { type Item = R; fn made(self) -> R { R { v: self.n } } }",
+                ),
                 ("DISPLAY", DISPLAY),
                 ("ORD", ORD),
                 ("STORED", STORED),
@@ -4562,6 +4878,89 @@ fn main() {
         }
     }
 
+    /// Releases whose type the releasing body doesn't spell.
+    const GENERIC_RELEASES: &[(&str, &str, &str)] = &[
+        ("integer", "RELEASED", "let _n = R { v: 1 };"),
+        ("float", "RELEASED", "let _n = R { v: 1.5 };"),
+        ("array", "RELEASED", "let _n = R { v: [1, 2] };"),
+        ("option", "RELEASED", "let _n = R { v: Option.Some(1) };"),
+        ("tuple", "RELEASED", "let _n = R { v: (1, \"a\", 2.5) };"),
+        (
+            "close in a close",
+            "RELEASED",
+            "let _n = R { v: R { v: 1 } };",
+        ),
+        ("inside a tuple", "RELEASED", "let _n = (R { v: 1 }, 2);"),
+        ("inside a vector", "RELEASED", "let _n = [R { v: 1 }];"),
+        ("temporary", "RELEASED", "R { v: 1 };"),
+        ("discarded", "RELEASED", "let _ = R { v: 1 };"),
+        (
+            "replaced",
+            "RELEASED",
+            "var n = R { v: 1 }; n = R { v: 2 }; let _ = n.v;",
+        ),
+        (
+            "captured",
+            "RELEASED",
+            "let n = R { v: 1 }; let f = move || n.v + 1; let _ = f();",
+        ),
+        (
+            "generic argument",
+            "RELEASED fn take<T>(consume _v: T) {}",
+            "take(R { v: 1 });",
+        ),
+        (
+            "generic body",
+            "RELEASED fn make<T>(v: T) { let _n = R { v: v }; }",
+            "make(1);",
+        ),
+        (
+            "associated type",
+            "MADE fn go<W: Make>(w: W) { let _a = w.made(); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "associated type in an option",
+            "MADE fn go<W: Make>(w: W) { let _a = Option.Some(w.made()); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "associated type replaced",
+            "MADE fn go<W: Make>(w: W) { var a = w.made(); a = w.made(); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "associated type passed on",
+            "MADE fn take<T>(consume _v: T) {} fn go<W: Make>(w: W) { take(w.made()); }",
+            "go(S { n: 1 });",
+        ),
+        (
+            "item of a borrowed iterator",
+            "RELEASED type A { n: i64; } impl Iterator for A { type Item = R<i64>; fn next(var self) -> Option<R<i64>> { .None } } fn take<I: Iterator>(var i: I) { let _a = i.next(); }",
+            "take(A { n: 1 });",
+        ),
+        (
+            "capture of a stored function",
+            "RELEASED",
+            "let n = R { v: 1 }; let fs: Vec<fn() -> i64> = [move || n.v]; let _ = fs.len();",
+        ),
+        (
+            "iterator item",
+            "RELEASED type A { n: i64; } impl Iterator for A { type Item = R<i64>; fn next(var self) -> Option<R<i64>> { if self.n == 0 { return .None; } self.n -= 1; .Some(R { v: 1 }) } } fn take<I: Iterator>(consume i: I) { for _x in i {} }",
+            "take(A { n: 1 });",
+        ),
+        (
+            "default method",
+            "RELEASED trait Low { fn low(consume self) -> i64 { 1 } } impl Low for R<i64> {}",
+            "let _ = R { v: 1 }.low();",
+        ),
+    ];
+
+    #[test]
+    fn a_release_of_an_inferred_or_generic_type_is_followed() {
+        check_cases(GENERIC_RELEASES);
+    }
+
     #[test]
     fn a_type_that_grows_with_each_call_is_refused() {
         let source = "type G<T> { v: T; n: i64; }
@@ -4575,6 +4974,122 @@ fn main() { run(); }";
             let error = check_source(source, admission).expect_err("the types have no end");
             assert!(error.contains("have no end"), "{error}");
         }
+    }
+
+    #[test]
+    fn callbacks_wrapped_on_many_paths_stay_within_a_budget() {
+        // Two wrappings in each step double the callbacks of the next, and two
+        // captures in each closure double the environment it keeps.
+        let wrappings = [
+            (
+                "if n % 2 == 0 { NEXT(|| f() + 1, || g() + 2, n / 2) } else { NEXT(|| g() + 1, || f() + 2, n / 2) }",
+                16,
+            ),
+            ("NEXT(|| f() + g(), || g() - f(), n)", 40),
+        ];
+        for (wrapping, steps) in wrappings {
+            let steps_source = (1..=steps).fold(String::new(), |source, step| {
+                let body = wrapping.replace("NEXT", &format!("step{}", step - 1));
+                source
+                    + &format!("fn step{step}(f: fn[clone]() -> i64, g: fn[clone]() -> i64, n: i64) -> i64 {{ {body} }}\n")
+            });
+            let program = |last: &str, entry: &str| {
+                format!(
+                    "import std.net;
+fn listens() -> i64 {{ let _ = net.listen(\":0\"); 2 }}
+fn step0(f: fn[clone]() -> i64, g: fn[clone]() -> i64, n: i64) -> i64 {{ f() - g() + n }}
+{steps_source}{entry} {{ println(step{steps}(|| 1, || 2, 9)); println(step{steps}(|| 1, {last}, 9)); }}"
+                )
+            };
+            check_source(&program("|| 2", "fn main()"), HostAdmission::ProcessEntry).unwrap();
+            for admission in [HostAdmission::ProcessEntry, HostAdmission::Generate] {
+                let error = check_source(&program("|| listens()", "fn main()"), admission)
+                    .expect_err("the last callback listens");
+                assert!(error.contains("HOST_OPERATION"), "{error}");
+            }
+            let check_test = |last: &str| {
+                let source = program(last, "#[test] fn property(_values: Vec<i64>)");
+                let test = selected_test(&source, "property");
+                check_source(&source, HostAdmission::Tests(vec![test]))
+            };
+            check_test("|| 2").unwrap();
+            let error = check_test("|| listens()").expect_err("the last callback listens");
+            assert!(error.contains("HOST_OPERATION"), "{error}");
+            // A boundary can be handed any function, so an unknown one is
+            // refused there.
+            let confined = program("|| 2", "fn main() { run(); }\n#[confined] fn run()");
+            let error = check_source(&confined, HostAdmission::Off).expect_err("past the budget");
+            assert!(error.contains("CONFINED"), "{error}");
+        }
+    }
+
+    #[test]
+    fn recursion_that_reorders_its_arguments_ends() {
+        let program = |host: &str| {
+            format!(
+                "import std.net;
+fn drain<A: Clone, B: Clone, C: Clone, D: Clone>(a: A, b: B, c: C, d: D, n: i64) -> i64 {{
+    if n > 0 {{
+        return drain(b.clone(), c.clone(), d.clone(), a.clone(), n - 1)
+            + drain(b.clone(), a.clone(), c.clone(), d.clone(), n - 1);
+    }}
+    {host} 1
+}}
+#[test] fn drains() {{ assert(drain(1, \"x\", true, 2.5, 3) == 8); }}"
+            )
+        };
+        let check = |source: &str| {
+            let test = selected_test(source, "drains");
+            check_source(source, HostAdmission::Tests(vec![test]))
+        };
+        check(&program("")).unwrap();
+        let error = check(&program("let _ = net.listen(\":0\");")).expect_err("the end listens");
+        assert!(error.contains("HOST_OPERATION"), "{error}");
+    }
+
+    #[test]
+    fn a_type_that_names_larger_instances_of_itself_ends() {
+        for (ignored, value) in [
+            ("type Ignored<T> { stored: i64; }", "Ignored { stored: 2 }"),
+            ("type Ignored<T> {}", "Ignored {}"),
+        ] {
+            let program = |host: &str| {
+                format!(
+                    "import std.net;
+{ignored}
+type Node<T> {{ value: T; next: Ignored<Node<Vec<T>>>; }}
+impl<T: Display> Display for Node<T> {{ fn fmt(self) -> string {{ {host} f\"{{self.value}}\" }} }}
+fn run() {{ let node = Node {{ value: 1, next: {value} }}; let _ = node.value; }}
+fn main() {{ run(); }}"
+                )
+            };
+            for admission in [HostAdmission::ProcessEntry, HostAdmission::Generate] {
+                check_source(&program(""), admission.clone()).unwrap();
+                let error = check_source(&program("let _ = net.listen(\":0\");"), admission)
+                    .expect_err("printing a node listens");
+                assert!(error.contains("HOST_OPERATION"), "{error}");
+            }
+            let confined = program("").replace("fn run()", "#[confined] fn run()");
+            // A type with no list of what it holds can't be followed to an end,
+            // and a boundary refuses what it can't follow.
+            let accepted = check_source(&confined, HostAdmission::Off).is_ok();
+            assert_eq!(accepted, ignored.contains("stored"), "{ignored}");
+        }
+    }
+
+    #[test]
+    fn a_method_that_needs_two_larger_versions_of_itself_ends() {
+        let source = "type W<T> { t: Option<T>; n: i64; }
+impl<T> Display for W<T> { fn fmt(self) -> string {
+    if self.n == 0 { return \"x\"; }
+    let a: W<(T, i64)> = W { t: .None, n: self.n - 1 };
+    let b: W<(i64, T)> = W { t: .None, n: self.n - 1 };
+    let c = [a]; let d = [b];
+    f\"{c:?}{d:?}\"
+} }
+fn main() { let w: W<i64> = W { t: .None, n: 2 }; let v = [w]; println(f\"{v:?}\"); }";
+        let error = check_source(source, HostAdmission::ProcessEntry).expect_err("no end");
+        assert!(error.contains("have no end"), "{error}");
     }
 
     #[test]

@@ -1,0 +1,80 @@
+// What the initializers of an actor's fields leave behind, here `Rc` cycles
+// that nothing else names, stays charged to the code that started the actor,
+// and is released there when the new actor ends.
+#[resource]
+type Link {
+    label: string;
+    edge: Rc<Option<Link>>;
+}
+
+impl Link {
+    fn close(consume self) {
+        println(f"close {self.label}");
+    }
+}
+
+fn cycle(label: string) {
+    let empty: Option<Link> = .None;
+    let cell = Rc.new(empty);
+    let linked: Option<Link> = .Some(Link { label: label, edge: cell.clone() });
+    cell.set(linked);
+}
+
+fn first(label: string) -> string {
+    cycle("a field left " + label);
+    label + "!"
+}
+
+#[max_heap(20000)]
+actor Limited {
+    var text: string = first("this");
+
+    init() {
+        cycle("init left this");
+    }
+
+    receive fn change() -> i64 {
+        cycle("a message left this");
+        text += "?";
+        text.len()
+    }
+}
+
+actor Free {
+    var text: string = first("that");
+
+    receive fn change() -> i64 {
+        text += "?";
+        text.len()
+    }
+}
+
+#[max_heap(20000)]
+actor Starter {
+    receive fn limited() {
+        let actor_ = spawn Limited;
+        println(actor_.change().expect("change"));
+        stop(actor_);
+        stopped(actor_);
+    }
+
+    receive fn free() {
+        let actor_ = spawn Free;
+        println(actor_.change().expect("change"));
+        stop(actor_);
+        stopped(actor_);
+    }
+}
+
+fn main() {
+    let starter = spawn Starter;
+    starter.limited().expect("limited");
+    starter.free().expect("free");
+    stop(starter);
+    stopped(starter);
+    let alone = spawn Limited;
+    println(alone.change().expect("change"));
+    stop(alone);
+    stopped(alone);
+    println("end");
+}

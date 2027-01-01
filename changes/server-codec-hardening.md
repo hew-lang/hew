@@ -6,5 +6,4 @@
 
 ### Fixed
 
-- Reject empty gzip input (`&[]`) as `CorruptInput` in `gzip_decompress` instead of silently returning empty bytes.
 - Return null fail-closed from `hew_ser_finish_raw` when payload buffer allocation fails.

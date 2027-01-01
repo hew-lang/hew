@@ -1,0 +1,18 @@
+// Nothing requests the end of this program. A stop hook that reads the
+// termination signals finds the stream at its end.
+import std.os;
+
+actor Listener {
+    receive fn nop() {}
+
+    #[on(stop)]
+    fn leave() {
+        let signal = os.shutdown_signal().recv();
+        println(f"a signal came: {signal.is_some()}");
+    }
+}
+
+fn main() {
+    let listener = spawn Listener;
+    println("main returns");
+}

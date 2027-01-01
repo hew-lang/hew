@@ -1904,30 +1904,19 @@ unsafe fn register_local_monitor(
     0
 }
 
-/// Monitor the current actor's local target, including a retired incarnation.
-/// Status zero initializes the owned monitor ID; [`HEW_OBSERVATION_NO_CONTEXT`]
-/// means no current actor.
+/// Monitor a local target for `watcher`, including a retired incarnation.
+/// Status zero initializes the owned monitor ID.
 /// Negative statuses are logical fault codes, never `LinkError` discriminants.
-///
-/// # Safety
-/// `out_monitor_id` must be writable.
-pub unsafe extern "C" fn hew_native_actor_monitor(
+pub(crate) fn monitor_for_observation(
+    watcher: &HewActor,
     target: HewLocalPidId,
-    out_monitor_id: *mut u64,
+    out_monitor_id: &mut u64,
 ) -> i32 {
-    if out_monitor_id.is_null() {
-        return -crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED;
-    }
-    let watcher = crate::actor::hew_actor_self();
-    if watcher.is_null() {
-        return HEW_OBSERVATION_NO_CONTEXT;
-    }
     let Some(target) = crate::lifetime::local_handles::resolve_current_observed_target(target)
     else {
         return -crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED;
     };
-    // SAFETY: the current activation retains this non-null watcher actor.
-    let watcher_id = unsafe { (*watcher).id };
+    let watcher_id = watcher.id;
     match target {
         crate::lifetime::local_handles::ObservedActorTarget::Actor(observed) => {
             let target = pin_incarnation(observed);
@@ -1961,9 +1950,7 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
                     // role identity once with how its last occupant ended; a
                     // later replacement is a separate observation.
                     deliver_down_message(watcher_id, HewDownMessage::role(ref_id, token, last));
-                    // SAFETY: inherited from this function's writable output
-                    // pointer contract.
-                    unsafe { *out_monitor_id = ref_id };
+                    *out_monitor_id = ref_id;
                     return 0;
                 }
             };
@@ -2494,31 +2481,27 @@ mod tests {
             let token = (*target).local_pid_id;
             crate::lifetime::local_handles::hew_actor_handle_retain(token);
             let mut id = u64::MAX;
-            let previous = crate::execution_context::set_current_context(std::ptr::null_mut());
-            assert_eq!(
-                hew_native_actor_monitor(token, &raw mut id),
-                HEW_OBSERVATION_NO_CONTEXT
-            );
+            let (_, wake) = crate::wake::blocking::Readiness::new();
+            let state =
+                crate::coro_state::hew_coro_state_new(wake.descriptor(), std::ptr::null_mut());
+            for kind in 0..=2 {
+                let refused =
+                    crate::actor_observe::hew_native_actor_observe_new(token, kind, state);
+                assert_eq!(
+                    crate::actor_observe::hew_native_actor_observe_take(refused, &raw mut id),
+                    HEW_OBSERVATION_NO_CONTEXT
+                );
+                crate::actor_observe::hew_native_actor_observe_free(refused);
+            }
             assert_eq!(id, u64::MAX, "NoContext must not initialize an owner");
-            assert_eq!(
-                crate::link::hew_native_actor_link(token),
-                HEW_OBSERVATION_NO_CONTEXT
-            );
 
-            let mut context = crate::execution_context::HewExecutionContext {
-                actor: watcher,
-                actor_id: (*watcher).id,
-                ..Default::default()
-            };
-            let _ = crate::execution_context::set_current_context(&raw mut context);
-            assert_eq!(hew_native_actor_monitor(token, &raw mut id), 0);
+            (*state).execution_mut().actor_turn = ActorIncarnation::of(watcher);
+            assert_eq!(monitor_for_observation(&*watcher, token, &mut id), 0);
             assert!(has_monitor_ref_in_any_index(id));
             hew_actor_demonitor(id);
             hew_actor_demonitor(id);
             assert!(!has_monitor_ref_in_any_index(id));
-            let (_, wake) = crate::wake::blocking::Readiness::new();
-            let observation =
-                crate::actor_observe::hew_native_actor_observe_new(token, 1, wake.descriptor());
+            let observation = crate::actor_observe::hew_native_actor_observe_new(token, 1, state);
             assert_eq!(
                 crate::actor_observe::hew_native_actor_observe_poll(observation),
                 0
@@ -2526,15 +2509,14 @@ mod tests {
             assert!(crate::link::has_links_for_actor((*watcher).id, watcher));
             crate::actor_observe::hew_native_actor_observe_free(observation);
             assert!(!crate::link::has_links_for_actor((*watcher).id, watcher));
-            assert_eq!(crate::link::hew_native_actor_link(token), 0);
-            let duplicate =
-                crate::actor_observe::hew_native_actor_observe_new(token, 1, wake.descriptor());
+            assert_eq!(crate::link::link_for_observation(&*watcher, token).0, 0);
+            let duplicate = crate::actor_observe::hew_native_actor_observe_new(token, 1, state);
             crate::actor_observe::hew_native_actor_observe_free(duplicate);
             assert!(
                 crate::link::has_links_for_actor((*watcher).id, watcher),
                 "cancelling a duplicate setup removed an existing link"
             );
-            crate::link::hew_native_actor_unlink(token);
+            crate::link::hew_native_actor_unlink(state, token);
 
             let crash = crate::internal::types::HEW_TRAP_DIVIDE_BY_ZERO;
             let crash_kind = crate::internal::types::CrashKind::tag_from_error_code(crash);
@@ -2549,7 +2531,7 @@ mod tests {
                 .actor_state
                 .store(HewActorState::Runnable as i32, Ordering::Release);
             // Linking a retired incarnation succeeds and delivers its exit.
-            assert_eq!(crate::link::hew_native_actor_link(token), 0);
+            assert_eq!(crate::link::link_for_observation(&*watcher, token).0, 0);
             let mailbox = (*watcher).mailbox.cast::<mailbox::HewMailbox>();
             let exit = mailbox::hew_mailbox_try_recv_sys(mailbox);
             assert!(!exit.is_null(), "retired link target must deliver a crash");
@@ -2560,7 +2542,7 @@ mod tests {
             mailbox::hew_msg_node_free(exit);
             for _ in 0..2 {
                 let previous_id = id;
-                assert_eq!(hew_native_actor_monitor(token, &raw mut id), 0);
+                assert_eq!(monitor_for_observation(&*watcher, token, &mut id), 0);
                 assert_ne!(id, previous_id);
                 let node = mailbox::hew_mailbox_try_recv_sys(mailbox);
                 assert!(
@@ -2580,7 +2562,7 @@ mod tests {
             }
             assert!(mailbox::hew_mailbox_try_recv_sys(mailbox).is_null());
             crate::lifetime::local_handles::hew_actor_handle_release(token);
-            let _ = crate::execution_context::set_current_context(previous);
+            crate::coro_state::hew_coro_state_free(state);
             (*watcher)
                 .actor_state
                 .store(HewActorState::Idle as i32, Ordering::Release);
@@ -4090,10 +4072,6 @@ mod tests {
     fn wave4a_native_actor_monitor_null_out_fails_closed() {
         // SAFETY: explicit null `out_monitor_id` must return an error without dereferencing.
         unsafe {
-            assert_eq!(
-                hew_native_actor_monitor(HewLocalPidId::INVALID, std::ptr::null_mut()),
-                -crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED
-            );
             assert_eq!(register_local_monitor(1, 2, None, std::ptr::null_mut()), -1);
         }
     }

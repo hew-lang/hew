@@ -1134,8 +1134,10 @@ pub unsafe extern "C" fn hew_checked_scope_wait_pending(
 pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
     wait: *const HewCheckedScopeWait,
 ) -> i32 {
+    // A `close` the result drain runs may park the turn through this call.
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: forwarded from the caller.
-    let status = unsafe { drain_scope(wait) };
+    let status = unsafe { drain_scope(wait, &through) };
     // A drain that cancelled its scope has seen the cancellation, or reports
     // the failure it cancelled for.
     // SAFETY: the wait and its scope remain live.
@@ -1147,9 +1149,10 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
 
 /// # Safety
 /// As [`hew_checked_scope_wait_status`].
-unsafe fn drain_scope(wait: *const HewCheckedScopeWait) -> i32 {
-    // A `close` the result drain runs may park the turn through this call.
-    let through = crate::turn_poll::ParkThrough::open();
+unsafe fn drain_scope(
+    wait: *const HewCheckedScopeWait,
+    through: &crate::turn_poll::ParkThrough,
+) -> i32 {
     // SAFETY: caller retains the scope drain and its task references.
     let wait = unsafe { &*wait };
     let mut pending = false;
@@ -1200,7 +1203,7 @@ unsafe fn drain_scope(wait: *const HewCheckedScopeWait) -> i32 {
         drop(close);
         // SAFETY: the boxed driver stays in place until this wait completes,
         // and calls on one wait are serialized.
-        let done = (*driver).poll_through(parent, &through);
+        let done = (*driver).poll_through(parent, through);
         let mut close = wait.close.lock();
         if !done {
             return PENDING;
@@ -1225,8 +1228,9 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_take_fault(
     wait: *const HewCheckedScopeWait,
     fault: *mut *mut HewFault,
 ) -> i32 {
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: forward the retained wait and output slot without reading it.
-    unsafe { collect_scope_fault(wait, fault, false) }
+    unsafe { collect_scope_fault(wait, fault, false, &through) }
 }
 
 /// Join the body's optional fault with the faults of its children and cleanup.
@@ -1240,21 +1244,23 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_join_fault(
     wait: *const HewCheckedScopeWait,
     fault: *mut *mut HewFault,
 ) -> i32 {
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: the caller transfers its live body fault only once ready.
-    unsafe { collect_scope_fault(wait, fault, true) }
+    unsafe { collect_scope_fault(wait, fault, true, &through) }
 }
 
 unsafe fn collect_scope_fault(
     wait: *const HewCheckedScopeWait,
     fault: *mut *mut HewFault,
     join_body: bool,
+    through: &crate::turn_poll::ParkThrough,
 ) -> i32 {
     // SAFETY: caller retains this drain and its task references.
     let wait = unsafe { &*wait };
     // Completion is monotonic. Check every child before transferring any owner,
     // so a pending child cannot discard faults already removed from siblings.
     // SAFETY: this poll preserves fault ownership until result cleanup completes.
-    if unsafe { drain_scope(wait) } == PENDING {
+    if unsafe { drain_scope(wait, through) } == PENDING {
         return PENDING;
     }
     let mut body = if join_body {

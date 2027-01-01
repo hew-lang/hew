@@ -1,0 +1,47 @@
+// Each job crashes soon after it has started, and one is always on its way
+// back. A stop waits for the restarts it met and no later one, so at most one
+// more start of each job follows it (HEW-SPEC-2026 §5.3). Without that rule the
+// jobs keep the stop waiting until the restart budget is spent.
+actor Count {
+    var starts: i64 = 0;
+    receive fn start() {
+        starts += 1;
+    }
+    receive fn read() -> i64 {
+        starts
+    }
+}
+
+actor Job {
+    init(count: Count, wait: duration) {
+        let _ = count.start();
+        sleep(wait);
+    }
+    #[on(start)]
+    fn begin() {
+        let _ = mailbox(self, on_full: .Reject).work();
+    }
+    receive fn work() {
+        sleep(30ms);
+        panic("job");
+    }
+}
+
+supervisor Jobs(count: Count) {
+    intensity: 1000 within 60s;
+    child a: Job { count: count, wait: 100ms };
+    child b: Job { count: count, wait: 70ms };
+}
+
+fn main() {
+    let count = spawn Count;
+    let jobs = spawn Jobs { count: count };
+    while count.read().expect("count") < 8 {
+        sleep(1ms);
+    }
+    let before = count.read().expect("count");
+    stop(jobs);
+    println(f"{stopped(jobs):?}");
+    let after = count.read().expect("count");
+    println(f"at most one more start each: {after - before <= 2}");
+}

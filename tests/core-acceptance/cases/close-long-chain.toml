@@ -1,0 +1,21 @@
+[[case]]
+id = "close-long-chain"
+intent = "Releasing a chain of values that run a close takes no stack for each link, through Rc, lists, maps, dyn values and indirect enums."
+source = "cases/close-long-chain.hew"
+suites = ["acceptance", "safety"]
+not_races = "Tens of thousands of links built and released on one thread: nothing to race, and minutes under ThreadSanitizer."
+timeout_seconds = 180
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+99999 0 shared
+0 99999 unread
+99999 0 listed
+99999 0 erased
+0 99999 records
+99999 0 rows
+0 99999 entries
+0 99999 nodes
+"""
+exit = 0

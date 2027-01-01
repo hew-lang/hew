@@ -84,6 +84,7 @@ hew-observe-protocol = { path = "../hew-observe-protocol" }
 memchr = "2"
 url = "2"
 ipnet = "2"
+proptest.workspace = true
 hew-testutil = { path = "../hew-testutil" }
 finl_unicode = { version = "=1.5.0", default-features = false, features = [
   "categories",

@@ -537,25 +537,8 @@ impl SupervisorTeardown {
         // spec holds only a BORROW of this pointer, and the thunks only ever
         // read it. After every child actor and spec is released, no live
         // thunk can run, so the buffer has no remaining readers.
-        if !config_buf.is_null() {
-            // The config buffer is a flat snapshot of the moved-in config
-            // value, so it OWNS the config struct's inner owned fields
-            // (`string`/`bytes`/…) — the thunks only CLONE from them into actor
-            // state. Run the config struct's drop-inplace glue to release the
-            // buffer's own inner owned fields BEFORE the flat free; without it
-            // those fields leak. `None` for an all-scalar config.
-            if let Some(drop_fn) = config_drop_fn {
-                // SAFETY: drop_fn is the codegen-emitted
-                // `__hew_record_drop_inplace_<ConfigTy>` for this buffer's
-                // config struct; config_buf points at a fully-initialized
-                // instance of it. Runs exactly once (config_buf is freed below).
-                unsafe { drop_fn(config_buf) };
-            }
-            // SAFETY: config_buf was a sized-block allocation adopted from
-            // codegen. Inner owned fields were
-            // released above; this free reclaims the config wrapper itself.
-            unsafe { crate::mem::buf_free(config_buf) }; // ALLOCATOR-PAIRING: GlobalAlloc
-        }
+        // SAFETY: this teardown took the only config buffer and its release.
+        unsafe { super::declaration::release_config(config_buf, config_drop_fn) };
         drop(s);
         finish_supervisor_reclamation(&access);
         self.stage = Stage::Done;

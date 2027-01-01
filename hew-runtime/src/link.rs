@@ -204,30 +204,22 @@ fn register_link(
     result
 }
 
-/// Link the current actor to a local target. Status zero is `Ok`; a target
+/// Link `current` to a local target. Status zero is `Ok`; a target
 /// that already crashed, including a retired incarnation or the last occupant
 /// of a vacant role, answers with its crash at once, and one that ended
 /// cleanly answers with nothing, as if it had ended after the call.
-/// [`crate::monitor::HEW_OBSERVATION_NO_CONTEXT`] means no current actor; a
-/// negative status is a logical fault code.
-#[must_use]
-pub extern "C" fn hew_native_actor_link(target: HewLocalPidId) -> i32 {
-    link_actor_for_observation(target).0
-}
-
+/// a negative status is a logical fault code.
+///
 /// Return only a newly installed link's selected incarnation. Cancelling an
 /// untaken operation must not remove a link that already existed.
-pub(crate) fn link_actor_for_observation(target: HewLocalPidId) -> (i32, Option<u64>) {
-    let current = crate::actor::hew_actor_self();
-    if current.is_null() {
-        return (crate::monitor::HEW_OBSERVATION_NO_CONTEXT, None);
-    }
+pub(crate) fn link_for_observation(
+    current: &HewActor,
+    target: HewLocalPidId,
+) -> (i32, Option<u64>) {
     let Some(target) = crate::lifetime::local_handles::resolve_current_observed_target(target)
     else {
         return (-crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED, None);
     };
-    // SAFETY: the current activation owns its actor allocation.
-    let current = unsafe { &*current };
     match target {
         crate::lifetime::local_handles::ObservedActorTarget::Actor(target) => {
             let target_id = target.actor_id();
@@ -290,15 +282,20 @@ fn link_current_to(
     inserted.then_some(target.id)
 }
 
-/// Remove the current actor's local subscription; repeated removal is harmless.
+/// Remove the link of the actor `state` runs for; repeated removal is harmless.
+/// # Safety
+/// `state` is null or the live invocation making the call.
 #[no_mangle]
-pub extern "C" fn hew_native_actor_unlink(target: HewLocalPidId) {
-    let current = crate::actor::hew_actor_self();
-    if current.is_null() {
+pub unsafe extern "C" fn hew_native_actor_unlink(
+    state: *const crate::coro_state::HewCoroState,
+    target: HewLocalPidId,
+) {
+    // SAFETY: the caller lends its live invocation.
+    let Some(current) = unsafe { state.as_ref() }.and_then(crate::actor_observe::observing_actor)
+    else {
         return;
-    }
-    // SAFETY: the current activation owns its actor allocation.
-    let current = unsafe { (*current).id };
+    };
+    let current = current.actor().id;
     if crate::platform::host_io::unlink_imported_actor(current, target) {
         return;
     }

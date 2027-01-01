@@ -34,6 +34,8 @@ pub enum PublishError {
     Invalid(String),
     /// Acquiring or renewing upload credentials or a signing key failed.
     Auth(String),
+    /// The signing key is there but cannot be used.
+    Key(crate::signing::SignError),
     /// Reading the registry's copy failed, before upload or after a conflict.
     Query(String),
     /// The registry refused or failed the upload.
@@ -70,6 +72,7 @@ impl fmt::Display for PublishError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(message) | Self::Auth(message) => f.write_str(message),
+            Self::Key(error) => error.fmt(f),
             Self::Query(message) => write!(f, "registry query failed: {message}"),
             Self::Remote(error) => write!(f, "remote publish failed: {error}"),
             Self::Drift {

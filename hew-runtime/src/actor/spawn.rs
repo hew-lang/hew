@@ -677,8 +677,9 @@ pub unsafe extern "C" fn hew_actor_construct_native(
     {
         native.cleanup.rc = owner;
     }
-    native.cleanup.value_owner = (has_heap_limit != 0)
-        .then(|| crate::owned_value_budget::ValueOwner::new(Some(max_heap_bytes)));
+    native.cleanup.value_owner = crate::owned_value_budget::ValueOwner::for_actor(
+        (has_heap_limit != 0).then_some(max_heap_bytes),
+    );
     native
         .cleanup
         .state_layout
@@ -1004,12 +1005,17 @@ impl Drop for Adopting {
 }
 
 /// Return failed construction to the actor's ordinary terminal cleanup owner.
+/// `fault` holds what failed it, which the constructor keeps and raises. A
+/// failure is a crash to whoever links to or monitors the actor (spec 9.1.2);
+/// a cancelled construction is not.
 /// # Safety
 /// Init/start have finished and no frame still borrows the actor's state.
+/// `fault` is null or a readable slot holding null or a live fault.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_abort_construction(
     token: crate::lifetime::local_handles::HewLocalPidId,
     construction: *mut crate::coro_state::HewCoroState,
+    fault: *const *mut crate::fault::HewFault,
 ) {
     cabi_guard!(construction.is_null());
     let Some(pin) = live_actors::pin_actor(token) else {
@@ -1024,6 +1030,12 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
     native.construction.lock().take();
     native.construction_budget.lock().take();
     native.cleanup.set_stop_release(None);
+    // SAFETY: the constructor lends its slot and keeps the fault it holds.
+    let failure = unsafe { fault.as_ref().and_then(|fault| fault.as_ref()) }
+        .and_then(crate::fault::HewFault::failure_code);
+    if let Some(code) = failure {
+        native.defer_terminal_notification(crate::actor::TerminalNotification::crash(code));
+    }
     // SAFETY: construction relinquishes its Rc list and self identity before joining cleanup.
     unsafe {
         // Preserve crash disclosure for resources in the unpublished state.

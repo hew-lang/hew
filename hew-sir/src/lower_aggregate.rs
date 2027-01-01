@@ -26,20 +26,7 @@ impl Builder<'_, '_> {
         }
         let mut fields = Vec::with_capacity(elements.len());
         for element in elements {
-            if self.ty(&element.ty) != *element_ty {
-                return Err("fixed array literal element differs from its checked type".into());
-            }
-            self.service.require_type_facts(&element_ty)?;
-            let binding_use =
-                if self.service.checked_facts.rows()[&TypeInstanceKey((*element_ty).clone())].clone
-                    == hew_types::CloneKind::None
-                {
-                    OwnedBindingUse::Move
-                } else {
-                    OwnedBindingUse::Copy
-                };
-            let value =
-                lower_initial_value_transfer(self, element, "fixed array element", binding_use)?;
+            let value = self.lower_array_element(element, &element_ty, "fixed array element")?;
             fields.push(Operand { value });
         }
         let consumed = fields.iter().map(|field| field.value).collect::<Vec<_>>();
@@ -50,6 +37,27 @@ impl Builder<'_, '_> {
         Ok(result)
     }
 
+    /// Lower one element in its own type, then convert it to the array's: a
+    /// closure promises more than the function type an array holds.
+    fn lower_array_element(
+        &mut self,
+        element: &HirExpr,
+        element_ty: &ResolvedTy,
+        context: &str,
+    ) -> Result<ValueId, SirLoweringError> {
+        let source_ty = self.ty(&element.ty);
+        self.service.require_type_facts(&source_ty)?;
+        let binding_use = if self.service.checked_facts.rows()[&TypeInstanceKey(source_ty)].clone
+            == hew_types::CloneKind::None
+        {
+            OwnedBindingUse::Move
+        } else {
+            OwnedBindingUse::Copy
+        };
+        let value = lower_initial_value_transfer(self, element, context, binding_use)?;
+        self.coerce_value(value, element_ty, Provenance::Site(element.site))
+    }
+
     pub(super) fn lower_array_repeat(
         &mut self,
         expr: &HirExpr,
@@ -58,24 +66,12 @@ impl Builder<'_, '_> {
         let ResolvedTy::Array(element_ty, length) = self.ty(&expr.ty) else {
             return Err("fixed array repeat has no exact array type".into());
         };
-        if self.ty(&seed.ty) != *element_ty {
-            return Err("fixed array repeat seed differs from its checked element type".into());
-        }
         self.service.require_type_facts(&element_ty)?;
         let copy = self.service.checked_facts.rows()[&TypeInstanceKey((*element_ty).clone())].clone;
         if length > 1 && copy == hew_types::CloneKind::None {
             return Err("fixed array repeat requires Clone when its length exceeds one".into());
         }
-        let value = lower_initial_value_transfer(
-            self,
-            seed,
-            "fixed array repeat seed",
-            if copy == hew_types::CloneKind::None {
-                OwnedBindingUse::Move
-            } else {
-                OwnedBindingUse::Copy
-            },
-        )?;
+        let value = self.lower_array_element(seed, &element_ty, "fixed array repeat seed")?;
         if length == 0 {
             if self.owned_live.contains_key(&value) {
                 self.emit_destroy(value)?;

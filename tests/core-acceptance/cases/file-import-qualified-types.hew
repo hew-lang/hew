@@ -1,0 +1,21 @@
+// The types of an imported file are reached through the module named by its
+// file stem, as well as by their bare names.
+import "file_import_type_support/shapes.hew";
+
+fn describe(shape: shapes.Shape<i64>) -> string {
+    match shape {
+        .Empty => "empty",
+        .Full(n) => f"full {n}",
+    }
+}
+
+fn main() {
+    println(describe(shapes.Shape.Empty));
+    println(describe(shapes.Shape<i64>.Empty));
+    println(describe(shapes.Shape.Full(3)));
+    println(describe(shapes.Shape<i64>.Full(4)));
+    println(f"{shapes.Crate.make(5).value}");
+    let make = shapes.Crate<i64>.make;
+    println(f"{make(6).value}");
+    println(describe(Shape.Full(7)));
+}

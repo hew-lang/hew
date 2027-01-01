@@ -1,14 +1,36 @@
+// Unsupervised actors stop together, so their hooks report to a supervised
+// recorder, which stops after them and prints what it heard in name order.
+import std.sort;
 import std.stream;
+
+actor Recorder {
+    var heard: Vec<string> = [];
+    receive fn note(line: string) {
+        heard.push(line);
+    }
+    #[on(stop)]
+    fn finish() {
+        for line in sort.sort(heard) {
+            println(line);
+        }
+    }
+}
+
+supervisor Log {
+    child recorder: Recorder;
+}
 
 actor Producer {
     let out: Sink<i64>;
+    let recorder: Recorder;
     receive fn produce() { let _ = out.send(7); }
     #[on(stop)]
-    fn stopped() { println("producer stopped"); }
+    fn stopped() { let _ = recorder.note("producer stopped"); }
 }
 
 actor Consumer {
     let input: Stream<i64>;
+    let recorder: Recorder;
     receive fn drain() {
         match input.recv() {
             .Some(value) => println(f"got {value}"),
@@ -16,13 +38,14 @@ actor Consumer {
         }
     }
     #[on(stop)]
-    fn stopped() { println("consumer stopped"); }
+    fn stopped() { let _ = recorder.note("consumer stopped"); }
 }
 
 fn main() {
+    let log = spawn Log;
     let (out, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    let producer = spawn Producer { out: out };
-    let consumer = spawn Consumer { input: input };
+    let producer = spawn Producer { out: out, recorder: log.recorder };
+    let consumer = spawn Consumer { input: input, recorder: log.recorder };
     let _ = mailbox(consumer).drain();
     let _ = producer;
 }

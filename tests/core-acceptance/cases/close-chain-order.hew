@@ -1,0 +1,181 @@
+// Values that can hold another of their own kind and run a `close` are
+// released in the normative order, each with everything it holds.
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        print(f"t{self.id} ");
+    }
+}
+
+/// Releases its two links and a ticket after its own body, around locals.
+#[resource]
+type Link {
+    id: i64;
+    after: Ticket;
+    right: Option<Rc<Link>>;
+    between: Ticket;
+    left: Option<Rc<Link>>;
+}
+
+impl Link {
+    fn close(consume self) {
+        print(f"[{self.id} ");
+        let _local = Ticket { id: self.id * 100 };
+        defer print(f"{self.id}] ");
+        if self.id == 3 {
+            return;
+        }
+        let _second = Ticket { id: self.id * 100 + 1 };
+        print(f"{self.id}) ");
+    }
+}
+
+fn link(id: i64, left: Option<Rc<Link>>, right: Option<Rc<Link>>) -> Rc<Link> {
+    Rc.new(Link {
+        id: id,
+        after: Ticket { id: id * 10 },
+        right: right,
+        between: Ticket { id: id * 10 + 1 },
+        left: left,
+    })
+}
+
+fn links() {
+    let low = link(1, .Some(link(2, .None, .None)), .Some(link(3, .None, .None)));
+    let high = link(4, .Some(low.clone()), .Some(link(5, .Some(low), .None)));
+    print(f"{high.strong_count()} ");
+}
+
+/// Never reads its receiver.
+#[resource]
+type Quiet {
+    ticket: Ticket;
+    next: Vec<Quiet>;
+}
+
+impl Quiet {
+    fn close(consume self) {
+        print("quiet ");
+    }
+}
+
+fn quiet() {
+    let _root = Quiet {
+        ticket: Ticket { id: 1 },
+        next: [
+            Quiet { ticket: Ticket { id: 2 }, next: [] },
+            Quiet { ticket: Ticket { id: 3 }, next: [Quiet { ticket: Ticket { id: 4 }, next: [] }] },
+        ],
+    };
+}
+
+/// Releases what it holds before its body goes on.
+#[resource]
+type Eager {
+    id: i64;
+    held: Vec<Eager>;
+    seen: Rc<i64>;
+}
+
+impl Eager {
+    fn close(consume self) {
+        print(f"<{self.id} ");
+        {
+            let Eager { id, held, seen } = Eager { id: self.id + 50, held: [], seen: self.seen.clone() };
+            print(f"{id} {held.len()} {seen.strong_count()} ");
+        };
+        print(f"{self.seen.strong_count()}> ");
+    }
+}
+
+fn eager() {
+    let seen = Rc.new(1);
+    {
+        let _root = Eager { id: 1, seen: seen.clone(), held: [Eager { id: 2, held: [], seen: seen.clone() }] };
+    };
+    print(f"{seen.strong_count()} ");
+}
+
+/// No `close` of its own: a record of a ticket and the next record.
+type Plain {
+    after: Ticket;
+    next: Option<Rc<Plain>>;
+    before: Ticket;
+}
+
+fn plain() {
+    var next: Option<Rc<Plain>> = .None;
+    for id in 1..4 {
+        next = .Some(Rc.new(Plain { after: Ticket { id: id * 10 }, next: next, before: Ticket { id: id } }));
+    }
+    print(f"{next.is_some()} ");
+}
+
+indirect enum Row {
+    End;
+    Item(Ticket, Row, Ticket);
+}
+
+fn rows() {
+    var row = Row.End;
+    for id in 1..4 {
+        row = Row.Item(Ticket { id: id * 10 }, row, Ticket { id: id });
+    }
+    print("built ");
+    match row {
+        .End => print("end "),
+        .Item(_, _, last) => print(f"{last.id} "),
+    }
+}
+
+type Keyed {
+    ticket: Ticket;
+    map: HashMap<i64, Keyed>;
+}
+
+fn keyed() {
+    var map: HashMap<i64, Keyed> = HashMap.new();
+    for id in 1..4 {
+        var outer: HashMap<i64, Keyed> = HashMap.new();
+        outer.insert(id, Keyed { ticket: Ticket { id: id }, map: map });
+        map = outer;
+    }
+    print(f"{map.len()} ");
+}
+
+fn replaced() {
+    var root = link(7, .Some(link(8, .None, .None)), .None);
+    print("replace ");
+    root = link(9, .None, .None);
+    print(f"replaced {root.strong_count()} ");
+}
+
+fn explicit() {
+    let root = Quiet { ticket: Ticket { id: 1 }, next: [Quiet { ticket: Ticket { id: 2 }, next: [] }] };
+    root.close();
+    print("after ");
+}
+
+fn main() {
+    links();
+    println("links");
+    quiet();
+    println("quiet");
+    eager();
+    println("eager");
+    plain();
+    println("plain");
+    rows();
+    println("rows");
+    keyed();
+    println("keyed");
+    replaced();
+    println("replaced");
+    explicit();
+    println("explicit");
+}

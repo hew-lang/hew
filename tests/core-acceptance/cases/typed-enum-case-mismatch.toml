@@ -1,0 +1,25 @@
+[[case]]
+id = "typed-enum-case-mismatch"
+intent = "Type arguments written on an enum case without a value are checked, not dropped."
+source = "cases/typed-enum-case-mismatch.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_MISMATCH"
+line = 7
+column = 25
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ARGUMENT_COUNT"
+line = 8
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_MISMATCH"
+line = 9
+column = 26

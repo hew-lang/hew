@@ -1,0 +1,208 @@
+// `link`, `monitor`, `unlink` and `MonitorRef.close` act for the actor whose
+// code calls them, in every place its code can run. `init` and a start hook run
+// on the spawner's turn, and a forked task on one of its own.
+import std.failure.{CrashAction, CrashInfo, CrashNotification};
+import std.link_monitor.{DownNotification, MonitorRef};
+
+actor Target {
+    receive fn fail() {
+        panic("target failed");
+    }
+
+    receive fn answer() -> i64 {
+        1
+    }
+}
+
+// The calls are in a function, away from the actor's body. It links to and
+// monitors `kept`, and takes both back from `dropped`.
+fn observe(kept: Target, dropped: Target) -> MonitorRef {
+    link(dropped).expect("link, then unlink");
+    unlink(dropped);
+    monitor(dropped).expect("monitor, then close").close();
+    link(kept).expect("link");
+    monitor(kept).expect("monitor")
+}
+
+gen fn observations(kept: Target, dropped: Target) -> MonitorRef {
+    yield observe(kept, dropped);
+}
+
+actor Observer {
+    let place: string;
+    let kept: Target;
+    let dropped: Target;
+    let trigger: Target;
+    var watching: Vec<MonitorRef> = [];
+    var downs: i64 = 0;
+    var exits: i64 = 0;
+
+    init() {
+        if place == "init" {
+            watching.push(observe(kept, dropped));
+        }
+    }
+
+    #[on(start)]
+    fn begin() {
+        if place == "start" {
+            watching.push(observe(kept, dropped));
+        }
+        if place == "down" {
+            watching.push(monitor(trigger).expect("monitor the trigger"));
+        }
+        if place == "link" {
+            link(trigger).expect("link the trigger");
+        }
+    }
+
+    receive fn run() {
+        match place {
+            "handler" => watching.push(observe(kept, dropped)),
+            "task" => {
+                let (first, second) = (kept, dropped);
+                watching.push(scope {
+                    let made = fork {
+                        observe(first, second)
+                    };
+                    await made
+                });
+            }
+            "select" => {
+                select {
+                    _ from trigger.answer() => {
+                        watching.push(observe(kept, dropped));
+                    }
+                }
+            }
+            "generator" => {
+                for made in observations(kept, dropped) {
+                    watching.push(made);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[on(down)]
+    fn on_down(_note: DownNotification) {
+        if place == "down" && watching.len() == 1 {
+            watching.push(observe(kept, dropped));
+            return;
+        }
+        downs += 1;
+    }
+
+    #[on(link)]
+    fn on_exit(_note: CrashNotification) {
+        if place == "link" && watching.is_empty() {
+            watching.push(observe(kept, dropped));
+            return;
+        }
+        exits += 1;
+    }
+
+    receive fn seen() -> (i64, i64) {
+        (downs, exits)
+    }
+}
+
+// Whoever spawns an observer hears nothing and keeps its own link.
+actor Spawner {
+    var downs: i64 = 0;
+    var exits: i64 = 0;
+
+    receive fn start(place: string, kept: Target, dropped: Target, trigger: Target) -> Observer {
+        link(dropped).expect("the spawner's own link");
+        spawn Observer { place: place, kept: kept, dropped: dropped, trigger: trigger }
+    }
+
+    #[on(down)]
+    fn on_down(_note: DownNotification) {
+        downs += 1;
+    }
+
+    #[on(link)]
+    fn on_exit(_note: CrashNotification) {
+        exits += 1;
+    }
+
+    receive fn seen() -> (i64, i64) {
+        (downs, exits)
+    }
+}
+
+fn fail(target: Target) {
+    let _ = target.fail();
+    stopped(target);
+}
+
+fn report(from: string, place: string, observer: Observer, kept: Target, dropped: Target, trigger: Target) {
+    if place == "down" || place == "link" {
+        fail(trigger);
+    }
+    observer.run().expect("observer runs");
+    fail(kept);
+    fail(dropped);
+    // Every notice is queued before `stopped` returns, ahead of this call.
+    let (downs, exits) = observer.seen().expect("observer answers");
+    println(f"{from} {place}: {downs} down, {exits} exit");
+    stop(observer);
+    stop(trigger);
+}
+
+// A stop or crash hook is its actor's last code, so no notice can follow. The
+// calls succeed there, and the crash of the actor itself reaches its new link.
+actor Last {
+    let place: string;
+    let kept: Target;
+    let dropped: Target;
+    var watching: Vec<MonitorRef> = [];
+
+    receive fn fail() {
+        panic("observer failed");
+    }
+
+    #[on(stop)]
+    fn end() {
+        if place == "stop" {
+            watching.push(observe(kept, dropped));
+            println("stop hook: observed");
+        }
+    }
+
+    #[on(crash)]
+    fn crashed(_info: CrashInfo) -> CrashAction {
+        if place == "crash" {
+            watching.push(observe(kept, dropped));
+            println("crash hook: observed");
+        }
+        .Escalate
+    }
+}
+
+fn main() {
+    let spawner = spawn Spawner;
+    for place in ["init", "start", "handler", "task", "select", "generator", "down", "link"] {
+        let (kept, dropped, trigger) = (spawn Target, spawn Target, spawn Target);
+        let own = spawn Observer { place: place, kept: kept, dropped: dropped, trigger: trigger };
+        report("main", place, own, kept, dropped, trigger);
+        let (kept2, dropped2, trigger2) = (spawn Target, spawn Target, spawn Target);
+        let other = spawner.start(place, kept2, dropped2, trigger2).expect("spawned");
+        report("actor", place, other, kept2, dropped2, trigger2);
+    }
+    let (downs, exits) = spawner.seen().expect("spawner answers");
+    println(f"spawner: {downs} down, {exits} exit");
+    for place in ["stop", "crash"] {
+        let (kept, dropped) = (spawn Target, spawn Target);
+        let last = spawn Last { place: place, kept: kept, dropped: dropped };
+        if place == "crash" {
+            let _ = last.fail();
+        }
+        stop(last);
+        stopped(last);
+        println(f"{place}: dropped answers {dropped.answer().is_ok()}");
+        stop(kept);
+        stop(dropped);
+    }
+}

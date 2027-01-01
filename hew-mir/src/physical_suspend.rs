@@ -145,6 +145,29 @@ fn actor_release_types<'a>(
     }
 }
 
+/// What releasing the inputs a boundary consumes needs: whether one always
+/// takes a continuation, and the closes the releases call.
+fn moved_releases<'a>(
+    module: &hew_sir::SemModule,
+    types: &BTreeMap<hew_sir::ValueId, &hew_types::ResolvedTy>,
+    inputs: impl IntoIterator<Item = &'a hew_sir::BoundaryOperand>,
+) -> (bool, BTreeSet<CallableId>) {
+    let mut intrinsic = false;
+    let mut callees = BTreeSet::new();
+    for input in inputs {
+        if input.decision == hew_sir::BoundaryDecision::Move {
+            let (continuation, dependencies) = hew_sir::release_continuation(
+                module,
+                types[&input.operand.value],
+                ReleaseDisposition::Whole,
+            );
+            intrinsic |= continuation;
+            callees.extend(dependencies);
+        }
+    }
+    (intrinsic, callees)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one terminator dispatch closes direct and selected callback dependencies"
@@ -204,7 +227,7 @@ pub(super) fn semantic_callables(
                 }
                 lifetimes.visit_released_types(function, &types, operation, |ty, release| {
                     let (intrinsic, dependencies) =
-                        hew_sir::semantic_release_dependencies(module, ty, release);
+                        hew_sir::release_continuation(module, ty, release);
                     if intrinsic {
                         resumable.insert(function.callable);
                     }
@@ -221,6 +244,10 @@ pub(super) fn semantic_callables(
                     operation,
                     hew_sir::ActorOperation::SelfHandle(_)
                         | hew_sir::ActorOperation::MailboxLimits
+                        | hew_sir::ActorOperation::LocalObservation {
+                            kind: hew_sir::LocalObservationKind::Unlink,
+                            ..
+                        }
                         | hew_sir::ActorOperation::Submit { .. }
                         | hew_sir::ActorOperation::TimerSchedule { .. }
                 ) {
@@ -239,7 +266,7 @@ pub(super) fn semantic_callables(
                             .iter()
                             .skip(1)
                         {
-                            let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                            let (intrinsic, dependencies) = hew_sir::release_continuation(
                                 module,
                                 &param.ty,
                                 ReleaseDisposition::Whole,
@@ -256,11 +283,8 @@ pub(super) fn semantic_callables(
                     }
                 }
                 for ty in actor_release_types(&module.actors, operation) {
-                    let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
-                        module,
-                        ty,
-                        ReleaseDisposition::Whole,
-                    );
+                    let (intrinsic, dependencies) =
+                        hew_sir::release_continuation(module, ty, ReleaseDisposition::Whole);
                     // Actor payload/state cleanup uses the checked continuation
                     // ABI even for a pure close, so a retained fault cannot
                     // unwind through the scheduler's synchronous drop callback.
@@ -281,6 +305,23 @@ pub(super) fn semantic_callables(
             {
                 driven.insert(function.callable);
             }
+            // A refused request releases the arguments it would have sent.
+            if let hew_sir::SemTerminator::Suspend {
+                kind: hew_sir::SuspendKind::Ask { .. },
+                inputs,
+                ..
+            } = &block.terminator
+            {
+                let (intrinsic, dependencies) = moved_releases(module, &types, inputs);
+                if intrinsic {
+                    resumable.insert(function.callable);
+                }
+                calls
+                    .entry(function.callable)
+                    .or_default()
+                    .extend(dependencies.iter().copied());
+                driven.extend(dependencies);
+            }
             match &block.terminator {
                 hew_sir::SemTerminator::Suspend {
                     kind: hew_sir::SuspendKind::StreamSend { park: false },
@@ -290,7 +331,7 @@ pub(super) fn semantic_callables(
                     // A non-parking send can still yield while invoking an
                     // encoder. Its operation never waits for sink capacity.
                     resumable.insert(function.callable);
-                    let (_, dependencies) = hew_sir::semantic_release_dependencies(
+                    let (_, dependencies) = hew_sir::release_continuation(
                         module,
                         types[&inputs[1].operand.value],
                         ReleaseDisposition::Whole,
@@ -359,11 +400,8 @@ pub(super) fn semantic_callables(
                         (None, _) => None,
                     };
                     element.is_some_and(|ty| {
-                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
-                            module,
-                            ty,
-                            ReleaseDisposition::Whole,
-                        );
+                        let (intrinsic, dependencies) =
+                            hew_sir::release_continuation(module, ty, ReleaseDisposition::Whole);
                         !intrinsic && dependencies.is_empty()
                     })
                 } =>
@@ -412,11 +450,8 @@ pub(super) fn semantic_callables(
                 }
                 hew_sir::SemTerminator::WireCodec { codec, plan, .. } if !codec.is_serialize() => {
                     plan.visit_types(&mut |ty| {
-                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
-                            module,
-                            ty,
-                            ReleaseDisposition::Whole,
-                        );
+                        let (intrinsic, dependencies) =
+                            hew_sir::release_continuation(module, ty, ReleaseDisposition::Whole);
                         if intrinsic {
                             resumable.insert(function.callable);
                         }
@@ -434,7 +469,7 @@ pub(super) fn semantic_callables(
                 }
                 hew_sir::SemTerminator::RtCall { family, args, .. } => {
                     if family.releases_receiver_contents() {
-                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                        let (intrinsic, dependencies) = hew_sir::release_continuation(
                             module,
                             types[&args[0].operand.value],
                             ReleaseDisposition::Whole,
@@ -469,24 +504,16 @@ pub(super) fn semantic_callables(
                     if types[&receiver.operand.value].is_shared_trait_object()
                         && receiver.decision != hew_sir::BoundaryDecision::Borrow
                     {
-                        for input in std::iter::once(receiver).chain(args) {
-                            if input.decision == hew_sir::BoundaryDecision::Move {
-                                let (intrinsic, dependencies) =
-                                    hew_sir::semantic_release_dependencies(
-                                        module,
-                                        types[&input.operand.value],
-                                        ReleaseDisposition::Whole,
-                                    );
-                                if intrinsic {
-                                    resumable.insert(function.callable);
-                                }
-                                calls
-                                    .entry(function.callable)
-                                    .or_default()
-                                    .extend(dependencies.iter().copied());
-                                driven.extend(dependencies);
-                            }
+                        let (intrinsic, dependencies) =
+                            moved_releases(module, &types, std::iter::once(receiver).chain(args));
+                        if intrinsic {
+                            resumable.insert(function.callable);
                         }
+                        calls
+                            .entry(function.callable)
+                            .or_default()
+                            .extend(dependencies.iter().copied());
+                        driven.extend(dependencies);
                     }
                     calls.entry(function.callable).or_default().extend(
                         module
@@ -566,6 +593,20 @@ pub(super) struct SemanticCallables {
     pub(super) polled_entries: BTreeSet<CallableId>,
 }
 
+impl PhysicalModule {
+    /// Whether `operation` releases a value that can hold a chain of values
+    /// without a bound.
+    #[must_use]
+    pub fn releases_chain(
+        &self,
+        function: &super::PhysicalFunction,
+        operation: &super::PhysicalOp,
+    ) -> bool {
+        super::partial::release_actions(function, operation)
+            .any(|action| self.releases.may_chain(action))
+    }
+}
+
 pub(super) fn operation_suspends(
     module: &PhysicalModule,
     function: &super::PhysicalFunction,
@@ -597,6 +638,10 @@ pub(super) fn terminator_dependencies(
             operation,
             hew_sir::ActorOperation::SelfHandle(_)
                 | hew_sir::ActorOperation::MailboxLimits
+                | hew_sir::ActorOperation::LocalObservation {
+                    kind: hew_sir::LocalObservationKind::Unlink,
+                    ..
+                }
                 | hew_sir::ActorOperation::Submit { .. }
                 | hew_sir::ActorOperation::TimerSchedule { .. }
         ) {
@@ -628,6 +673,18 @@ pub(super) fn terminator_dependencies(
                 .is_some_and(|action| releases.suspends(action) || releases.raises_fault(action))
             {
                 direct = true;
+            }
+        }
+    }
+    if let PhysicalTerminator::ActorAsk { args, .. } = terminator {
+        // A refused request releases the arguments it would have sent.
+        for argument in args {
+            if let super::ArgumentTransfer::Move(source) = argument {
+                direct |= module
+                    .actor_recipes
+                    .get(&super::storage(function, *source)?.ty)
+                    .and_then(|recipe| recipe.destroy)
+                    .is_some_and(|action| releases.suspends(action));
             }
         }
     }

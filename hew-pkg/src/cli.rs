@@ -3169,13 +3169,11 @@ impl PublishTally {
 }
 
 fn load_publish_keypair() -> Result<signing::KeyPair, publish::PublishError> {
-    signing::load_keypair(&signing::default_key_dir()).map_err(|error| {
-        publish::PublishError::Auth(match error {
-            signing::SignError::NoKey => {
-                "no signing key found\nRun `hew pkg key generate` to create one.".to_string()
-            }
-            error => error.to_string(),
-        })
+    signing::load_keypair(&signing::default_key_dir()).map_err(|error| match error {
+        signing::SignError::NoKey => publish::PublishError::Auth(
+            "no signing key found\nRun `hew pkg key generate` to create one.".to_string(),
+        ),
+        error => publish::PublishError::Key(error),
     })
 }
 
@@ -4466,6 +4464,9 @@ fn replace_registry_package_copy_verified(
             format!("{} has no final path component", destination.display()),
         )
     })?;
+    if is_current_registry_copy(destination, source, expected_checksum) {
+        return Ok(LocalPackageMaterialization::Copied);
+    }
     let staged = unique_materialization_path(destination, "copy")?;
     if let Err(error) = copy_dir(source, &staged) {
         let _ = crate::atomic_fs::remove_entry(&staged);
@@ -4494,6 +4495,25 @@ fn replace_registry_package_copy_verified(
         ));
     }
     Ok(LocalPackageMaterialization::Copied)
+}
+
+/// Whether `destination` already holds the package at `source`. Replacing such
+/// a copy would only delete its `target` folder, and with it the Rust code that
+/// earlier builds compiled there.
+fn is_current_registry_copy(destination: &Path, source: &Path, expected_checksum: &str) -> bool {
+    // The checksum leaves out the registry's own files, which a build verifies.
+    let same_file = |name: &str| {
+        let read = |dir: &Path| match std::fs::read(dir.join(name)) {
+            Ok(bytes) => Some(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+            Err(_) => None,
+        };
+        read(source).is_some_and(|bytes| read(destination) == Some(bytes))
+    };
+    std::fs::symlink_metadata(destination).is_ok_and(|entry| entry.is_dir())
+        && checksum::compute_dir_checksum(destination).is_ok_and(|sum| sum == expected_checksum)
+        && same_file(crate::package_fs::CACHE_METADATA_FILE)
+        && same_file(crate::package_fs::CACHE_ARCHIVE_FILE)
 }
 
 fn unique_materialization_path(path: &Path, purpose: &str) -> std::io::Result<PathBuf> {
@@ -4927,6 +4947,102 @@ mod tests {
             expected
         );
         assert!(!destination.join("stale.hew").exists());
+    }
+
+    /// A package with a source file and the archive it came from, installed
+    /// and then built: the package, the project, and the installed copy.
+    fn built_registry_copy() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+        let src = local_package("0.2.0");
+        std::fs::write(src.path().join("x.hew"), "source").unwrap();
+        std::fs::write(
+            src.path().join(crate::package_fs::CACHE_ARCHIVE_FILE),
+            "archive",
+        )
+        .unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let destination = project.path().join(".hew/packages/x");
+        install_registry_copy(&destination, src.path());
+        std::fs::create_dir_all(destination.join("target")).unwrap();
+        std::fs::write(destination.join("target/compiled"), "library").unwrap();
+        (src, project, destination)
+    }
+
+    fn install_registry_copy(destination: &Path, source: &Path) {
+        let expected = checksum::compute_dir_checksum(source).unwrap();
+        replace_registry_package_copy_verified(destination, source, &expected).unwrap();
+        for name in ["hew.toml", "x.hew", crate::package_fs::CACHE_ARCHIVE_FILE] {
+            assert_eq!(
+                std::fs::read(destination.join(name)).unwrap(),
+                std::fs::read(source.join(name)).unwrap(),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            checksum::compute_dir_checksum(destination).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn an_unchanged_registry_copy_keeps_its_compiled_code() {
+        let (src, _project, destination) = built_registry_copy();
+        install_registry_copy(&destination, src.path());
+        assert!(destination.join("target/compiled").is_file());
+    }
+
+    #[test]
+    fn a_registry_copy_that_differs_is_replaced() {
+        type Difference = (&'static str, fn(&Path));
+        let differences: [Difference; 6] = [
+            ("a changed source", |copy| {
+                std::fs::write(copy.join("x.hew"), "edited").unwrap();
+            }),
+            ("a missing source", |copy| {
+                std::fs::remove_file(copy.join("x.hew")).unwrap();
+            }),
+            ("an extra source", |copy| {
+                std::fs::write(copy.join("extra.hew"), "extra").unwrap();
+            }),
+            ("a source only in the build's folder", |copy| {
+                std::fs::rename(copy.join("x.hew"), copy.join("target/x.hew")).unwrap();
+            }),
+            ("a changed archive", |copy| {
+                let archive = copy.join(crate::package_fs::CACHE_ARCHIVE_FILE);
+                std::fs::write(archive, "edited").unwrap();
+            }),
+            ("a missing archive", |copy| {
+                std::fs::remove_file(copy.join(crate::package_fs::CACHE_ARCHIVE_FILE)).unwrap();
+            }),
+        ];
+        for (difference, make) in differences {
+            let (src, _project, destination) = built_registry_copy();
+            make(&destination);
+            install_registry_copy(&destination, src.path());
+            assert!(!destination.join("target").exists(), "{difference}");
+            assert!(!destination.join("extra.hew").exists(), "{difference}");
+        }
+    }
+
+    #[test]
+    fn an_install_completes_one_that_was_interrupted() {
+        // Stopped while copying: the earlier copy is in place, and half of the
+        // new one is beside it.
+        let (src, project, destination) = built_registry_copy();
+        let packages = project.path().join(".hew/packages");
+        let half = packages.join(".x.copy-1-0");
+        std::fs::create_dir(&half).unwrap();
+        std::fs::copy(src.path().join("hew.toml"), half.join("hew.toml")).unwrap();
+        install_registry_copy(&destination, src.path());
+        assert!(destination.join("target/compiled").is_file());
+
+        // Stopped between the two renames: nothing is in place.
+        std::fs::rename(&destination, packages.join(".x.previous-1-0")).unwrap();
+        install_registry_copy(&destination, src.path());
+
+        // Half of the files are in place.
+        std::fs::remove_dir_all(&destination).unwrap();
+        std::fs::rename(&half, &destination).unwrap();
+        install_registry_copy(&destination, src.path());
     }
 
     #[test]

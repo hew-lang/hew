@@ -233,6 +233,11 @@ pub(crate) fn remote_crash_origin(
 
 #[inline]
 pub(crate) fn observe_barrier() -> i64 {
+    // The driver's one thread publishes attribution as each dispatch ends, and
+    // no dispatch could end while it waited here.
+    if crate::driver::active() {
+        return crate::observe::OBSERVE_BARRIER_OK;
+    }
     crate::observe::native_observe_barrier()
 }
 

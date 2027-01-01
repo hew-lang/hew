@@ -69,6 +69,8 @@ mod compile_wasm_parity;
 mod compiler_inspection_e2e;
 #[path = "suite/conditional_ask_return_ownership.rs"]
 mod conditional_ask_return_ownership;
+#[path = "suite/const_evaluation_e2e.rs"]
+mod const_evaluation_e2e;
 #[path = "suite/consuming_call_owner_transfer_e2e.rs"]
 mod consuming_call_owner_transfer_e2e;
 #[path = "suite/coro_thread_fence_e2e.rs"]

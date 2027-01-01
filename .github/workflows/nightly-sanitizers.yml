@@ -88,6 +88,8 @@ jobs:
           restore-keys: runtime-tsan-${{ runner.os }}-
 
       - name: Run hew-runtime TSan tests
+        # A test that hangs must not cost the rounds below their time.
+        timeout-minutes: 60
         # Make owns the instrumented std build, suppressions and serial test
         # execution; any report fails the job.
         run: make tsan SANITIZER_RUST_TARGET=x86_64-unknown-linux-gnu TSAN_TEST_ARGS="--tests --no-fail-fast --features full"
@@ -340,6 +342,12 @@ jobs:
         run: |
           make -o hew-native core-starved CORE_STARVED_SEED=${{ github.run_number }} \
             CORE_ACCEPTANCE_ARGS="--partition $(((${{ github.run_number }} * 2 + ${{ matrix.shard }}) % 8))/8"
+
+      # Every program again, with a memory account for each actor.
+      - name: Check the memory accounts of compiled programs
+        if: ${{ !cancelled() }}
+        run: |
+          make -o hew-native core-accounts CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/2"
 
   # macOS and Windows wait for sockets, timers and locks through code of their
   # own. A quarter of the programs runs there each night, chosen by the run's

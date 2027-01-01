@@ -1912,8 +1912,9 @@ change to the model that every match must see.
 value. Its initializer may contain scalar, record, enum, tuple, fixed array,
 vector and map literals with constant leaves, including constant references,
 record updates, vector spreads, fixed array repeats and compile-time inputs
-(§12.8). Integer arithmetic follows the declared integer type's range and
-overflow rules. Ordinary function calls are not evaluated at compile time.
+(§12.8). Each operation has the type, range and overflow rules that it has in
+a running program, and a constant is refused where the program would trap.
+Ordinary function calls are not evaluated at compile time.
 Constant references are independent of declaration order; cyclic initializers are rejected.
 Each use materializes an independent value; consuming or mutating one use
 does not change the declaration or another use.
@@ -4310,10 +4311,12 @@ order:
 
 The last strong owner of an `Rc` releases its payload in that owner's place in
 this order. Everything a `close` body drops is released before that body
-goes on. Because this order is observable, releasing values nested in one another
-may use stack for each level whose release runs a `close`. Vectors, maps, sets,
-`indirect enum` nodes, `Rc` payloads, `dyn` values and closures that run none
-may nest to any depth.
+goes on. What the body still owns when it ends is released next, in the same
+order. Records, enums, vectors, maps, sets, `Rc` payloads, `dyn` values and
+closures may nest to any depth, whether or not their release runs a `close`:
+releasing them takes no stack for each level. A `close` that drops or closes a
+nested value of its own kind before its body ends recurses like any other
+function, and uses stack for each level.
 
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
@@ -8027,10 +8030,42 @@ of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
 own bound (§5.5). A member start that a replacement's `init` waits on does not
 keep the restart from settling, because the held stop answers it `Stopping`
-(§5.1). A restart waiting out a backoff delay does not hold it. `terminate` is never held: it cuts the restart, the
-replacements that have not started never run, and the crash stays
-unrecovered. A replacement that a stop overtakes when no crash holds the stop,
-such as one that answers a requested end, stops like its siblings: once its
+(§5.1). A restart waiting out a backoff delay does not hold it.
+
+A held stop waits only for the crashes it met. A child that fails while the
+stop is held, at any depth below that supervisor, gets no restart of its own.
+Neither does a replacement that fails in its `init` when its restart answers
+none of those crashes. The child comes back only if a restart still under way
+takes it along: that of its group, or the replacement of a supervisor above it.
+That restart then recovers the crash, whatever the child's own hook answered:
+an `Escalate` that comes after the stop makes no supervisor give up.
+Otherwise the child stays down until the held stop applies. Its crash is then
+unrecovered, so the run exits 1, and the report on stderr says that a stop was
+requested before it crashed. The crash of a `temporary` child, whatever its hook
+answers, or one that its hook answers with `GiveUp`, is ruled as the program
+declared, as when the supervisor is already stopping.
+
+Which of these happens does not depend on whether the child's crash hook
+answers before or after the restarts it could join. Meanwhile its role reads as
+returning if something already under way is to bring it back: a restart that
+takes it, one that waits out a delay included, or the crash or requested end of
+a sibling, or of a child beside a supervisor above it, that is yet to be
+answered. Otherwise it reads as gone. It can then still return, but only
+through something that happens later, such as a supervisor beside or above it
+that gives up, or a replacement that fails in its `init` and has its group
+restarted again. If the stop applies first, the role is gone. A supervisor
+whose children crash again and again still stops.
+
+A restart that answers no crash does not hold the stop, such as that of a
+`permanent` child that was asked to end before the stop. Once the stop is
+requested, a child that is asked to end gets no restart of its own either, and
+comes back only if a restart under way takes it along. Its end is no failure,
+so it leaves the exit status alone.
+
+`terminate` is never held: it cuts the restart, the replacements that have not
+started never run, and the crash stays unrecovered. A replacement that a stop
+overtakes when no crash holds the stop, such as one that answers a requested
+end, stops like its siblings: once its
 `init` has finished, its stop hook runs unless a `terminate`, or a cut that
 ends the program's wait, leaves it out. An `init` that the cancellation finds
 still running, even in its last statement, is cancelled, and that child has no
@@ -8264,8 +8299,9 @@ fn main() {
   `rest_for_one`. A nested supervisor's role waits for every crash and restart
   below it to settle, because each can still replace that supervisor (§5.5).
   An `#[on(crash)]` hook must therefore not wait, itself or through another
-  actor, for `restarted` on its own role or on a supervisor above it: that wait
-  cannot end before the hook does.
+  actor, for `restarted` on its own role, on a supervisor above it, or on a role
+  that the same restart takes: that restart starts nothing before every child it
+  takes has ended, so the wait cannot end before the hook does.
   A crash the caller has already observed — its own completion
   call returned `Err` — is pending by then, so
   `let _ = child.fail(); restarted(sup.child);` waits for the ruling, and
@@ -8635,6 +8671,10 @@ returned and no work remains. While work remains, everything keeps running as
 it did before `main` returned: periodic handlers tick, listeners accept and
 supervisors restart children within their budgets. A restart under way when
 `main` returns finishes, and a stop held behind it then applies (§5.3).
+A restart is under way once the supervisor has the end that leads to it. Until
+then an ordinary child that ends is work, and a `#[background]` child is not,
+even if the restart would take other children (§5.3). While it waits out a delay,
+it is work only for the ordinary children that are already down.
 
 - An actor parked in `accept`, `recv`, `io.read_line` or on
   `os.shutdown_signal()` holds the program open with no limit. That is a
@@ -8780,7 +8820,8 @@ A request moves the program through three phases.
 
 When only shutdown observers remain after `main` returns, Close wakes them
 and Finish runs their continuations. A program with no work or observers
-goes straight to Stop.
+goes through Close to Stop, so a stop hook that waits for the shutdown
+returns at once.
 
 **Cut.** When a `within` deadline arrives with work remaining, the remaining
 work is cut. Each busy actor gets `terminate` semantics: its turn is cancelled
@@ -8883,10 +8924,10 @@ work. A `main` parked on this wait is still live: a daemon may wait this way
 until a handler or termination signal requests shutdown. This also applies
 while `main` is joining its own observer tasks before returning.
 
-A request made by `shutdown`, or by a signal with no subscriber, also ends
-every `os.shutdown_signal()` stream: a parked receive returns `None`, and a
-later receive returns `None` at once, because the request it waits for has
-been made. A `main` that ends with `let _ = os.shutdown_signal().recv();`
+Close also ends every `os.shutdown_signal()` stream, whether `shutdown`, a
+signal with no subscriber or the end of all work led to it: a parked receive
+returns `None`, and a later receive returns `None` at once, because the end it
+waits for has come. A `main` that ends with `let _ = os.shutdown_signal().recv();`
 therefore returns when a handler calls `shutdown`.
 
 A plain session read can hold the program open until its peer sends data or
@@ -9050,6 +9091,7 @@ hew: stopping; finishing main (no deadline). Signal again to end now.
 hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
 hew: program cannot finish: main waits on work that cannot arrive
+hew: program cannot finish: main waits on work that cannot arrive; time does not pass in a generator
 hew: shutdown deadline (25s) reached; cancelled 2 actors
 hew: Indexer#7 did not yield after cancellation (handler rebuild); exiting without its cleanup
 hew: main did not yield after cancellation; exiting without its cleanup
@@ -11911,7 +11953,9 @@ environment access. Runtime filesystem checks allow declared input reads and
 reads of the generator's package, with writes confined to its output directory.
 They resolve symlinks and map output paths to staging. Refused filesystem access
 returns `IoError.PermissionDenied`. Clocks return the Unix epoch, randomness is
-seeded, and actor work uses the deterministic driver. This is not an OS sandbox.
+seeded, and actor work uses the deterministic driver. Time does not pass, so no
+`sleep` ends and no timer fires: a generator left waiting for one fails with the
+stall report (§5.9.5). This is not an OS sandbox.
 
 Output files must be `.hew` source, parse successfully and start with
 `// @generated by hew generate (<step>) from <inputs>; do not edit`. The driver

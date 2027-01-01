@@ -1922,19 +1922,13 @@ impl Checker {
             md.where_clause.as_ref(),
             &mut Vec::new(),
         );
-        // Register const-generic parameter declarations
-        // into the side table so instantiation-site validation
-        // can recover arity, types, and
-        // defaults without re-walking the parser AST. We also enforce
-        // here that const-param names do not shadow type-param names.
+        // A const parameter must not share its name with another parameter.
         if !md.const_params.is_empty() {
             let type_param_names: rustc_hash::FxHashSet<&str> = md
                 .type_params
                 .iter()
                 .map(|p| p.name.name.as_str())
                 .collect();
-            let mut const_param_decls: Vec<super::types::MachineConstParamDecl> =
-                Vec::with_capacity(md.const_params.len());
             let mut seen_const_names: rustc_hash::FxHashSet<&str> =
                 rustc_hash::FxHashSet::default();
             for cp in &md.const_params {
@@ -1959,22 +1953,7 @@ impl Checker {
                             cp.name, md.name
                         ),
                     ));
-                    continue;
                 }
-                let ty = match cp.ty {
-                    hew_parser::ast::ConstParamTy::Usize => {
-                        super::types::MachineConstParamTy::Usize
-                    }
-                };
-                const_param_decls.push(super::types::MachineConstParamDecl {
-                    name: cp.name.to_string(),
-                    ty,
-                    default: cp.default,
-                });
-            }
-            if !const_param_decls.is_empty() {
-                self.machine_const_params
-                    .insert(md.name.to_string(), const_param_decls);
             }
         }
         let machine_generic_args: Vec<Ty> = type_param_names

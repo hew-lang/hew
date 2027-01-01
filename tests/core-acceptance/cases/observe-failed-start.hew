@@ -1,0 +1,87 @@
+// A panic in `init` or a start hook is an ordinary crash of that actor, so
+// whoever linked to or monitored it hears a crash, and the actor it linked to
+// does as well. A start that is cancelled is no crash.
+import std.failure.{CrashNotification};
+import std.link_monitor.{DownNotification, MonitorRef};
+
+actor Peer {
+    var watching: Vec<MonitorRef> = [];
+    var heard: Vec<string> = [];
+
+    receive fn watch(other: Starter) {
+        watching.push(monitor(other).expect("monitor a starting actor"));
+    }
+
+    #[on(down)]
+    fn on_down(note: DownNotification) {
+        heard.push(match note.reason {
+            .Crashed(_) => "down: crashed",
+            .Terminated => "down: terminated",
+            _ => "down: other",
+        });
+    }
+
+    #[on(link)]
+    fn on_exit(_note: CrashNotification) {
+        heard.push("link: crashed");
+    }
+
+    receive fn report() -> string {
+        var text = "";
+        for line in heard {
+            text = f"{text} [{line}]";
+        }
+        text
+    }
+}
+
+actor Starter {
+    let peer: Peer;
+    let place: string;
+
+    init() {
+        peer.watch(self).expect("peer watches");
+        link(peer).expect("link the peer");
+        if place == "init" {
+            panic("init failed");
+        }
+    }
+
+    #[on(start)]
+    fn begin() {
+        if place == "start" {
+            panic("start failed");
+        }
+        if place == "cancelled" {
+            sleep(1h);
+        }
+    }
+}
+
+// The failed spawn raises in the handler that makes it.
+actor Spawner {
+    receive fn spawn_one(peer: Peer, place: string) {
+        let _ = spawn Starter { peer: peer, place: place };
+    }
+}
+
+fn main() {
+    for place in ["init", "start"] {
+        let peer = spawn Peer;
+        let spawner = spawn Spawner;
+        let failed = spawner.spawn_one(peer, place).is_err();
+        println(f"{place}: spawn failed {failed},{peer.report().expect("peer runs")}");
+    }
+    let peer = spawn Peer;
+    let spawner = spawn Spawner;
+    scope {
+        let call = fork {
+            spawner.spawn_one(peer, "cancelled")
+        };
+        sleep(20ms);
+        terminate(spawner);
+        let _ = await call;
+    }
+    stopped(spawner);
+    println(f"cancelled:{peer.report().expect("peer runs")}");
+}

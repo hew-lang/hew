@@ -1764,6 +1764,7 @@ dependencies = [
  "mio",
  "notify",
  "object 0.40.0",
+ "proptest",
  "pulldown-cmark",
  "quinn",
  "rustc-hash",

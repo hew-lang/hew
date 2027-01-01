@@ -1,0 +1,16 @@
+[[case]]
+id = "close-long-chain-limit"
+intent = "An actor with a heap limit releases a chain of values that run a close without stack for each link, and gets all of its memory back."
+source = "cases/close-long-chain-limit.hew"
+suites = ["acceptance", "safety"]
+not_races = "Tens of thousands of links built and released on one actor at a time: nothing to race, and minutes under ThreadSanitizer."
+timeout_seconds = 120
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+closed 1
+closed 1
+closed 1
+"""
+exit = 0

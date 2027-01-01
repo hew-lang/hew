@@ -487,7 +487,6 @@ fn normalize_archive_path(path: &Path) -> Result<(PathBuf, String), TarballError
         return Err(TarballError::InvalidPath(path.to_path_buf()));
     }
 
-    let mut normalized = PathBuf::new();
     let mut canonical_components = Vec::new();
     for component in path.components() {
         match component {
@@ -498,7 +497,6 @@ fn normalize_archive_path(path: &Path) -> Result<(PathBuf, String), TarballError
                 if utf8.ends_with('.') || utf8.ends_with(' ') || is_windows_reserved_name(utf8) {
                     return Err(TarballError::InvalidPath(path.to_path_buf()));
                 }
-                normalized.push(part);
                 canonical_components.push(utf8);
             }
             Component::CurDir => {}
@@ -508,11 +506,14 @@ fn normalize_archive_path(path: &Path) -> Result<(PathBuf, String), TarballError
         }
     }
 
-    if normalized.as_os_str().is_empty() {
+    if canonical_components.is_empty() {
         return Err(TarballError::InvalidPath(path.to_path_buf()));
     }
 
-    Ok((normalized, canonical_components.join("/")))
+    // Both keep the archive's `/` on Windows, where a path joined from its
+    // parts would name an entry with a backslash in an error.
+    let canonical = canonical_components.join("/");
+    Ok((PathBuf::from(&canonical), canonical))
 }
 
 #[derive(Default)]

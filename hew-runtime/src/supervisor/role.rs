@@ -516,6 +516,13 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
 pub unsafe extern "C" fn hew_supervisor_native_restart_wait_poll(
     wait: *const HewNativeRestartWait,
 ) -> c_int {
+    // SAFETY: forwarded from the caller.
+    crate::program_end::wait_status(unsafe { poll_restart_wait(wait) }, 0)
+}
+
+/// # Safety
+/// As [`hew_supervisor_native_restart_wait_poll`].
+unsafe fn poll_restart_wait(wait: *const HewNativeRestartWait) -> c_int {
     cabi_guard!(wait.is_null(), 1);
     // SAFETY: the caller owns the wait until it is freed.
     let wait = unsafe { &*wait };

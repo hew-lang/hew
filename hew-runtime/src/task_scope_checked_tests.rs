@@ -741,6 +741,60 @@ fn pending_scope_drain_preserves_completed_child_faults() {
     }
 }
 
+/// A stop signal reaches a running `main` whose tasks the stop then finishes.
+/// The waits report no result until their caller has met the cancellation, and
+/// then report the finished tasks, so that the drain ends.
+#[test]
+fn a_task_that_finishes_after_the_signal_does_not_resume_main() {
+    use crate::program_end::tests::{poll_in_main, BeforePoll};
+    let _runtime = TaskRuntime::new();
+    let (readiness, waker) = Readiness::new();
+    for event in [BeforePoll::Nothing, BeforePoll::Signal] {
+        let (started, receive) = mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        poll_in_main(event, |main| {
+            // SAFETY: this test owns the scope, its task and both waits, and
+            // drains the scope before it closes it.
+            unsafe {
+                let scope = hew_checked_scope_new(main);
+                let task = spawn(
+                    scope,
+                    started,
+                    Arc::clone(&gate),
+                    Arc::clone(&drops),
+                    ResultValue::Owned,
+                );
+                receive.recv().unwrap();
+                let wait = hew_checked_task_wait_new(task, waker.descriptor());
+                let drain = hew_checked_scope_wait_new(scope, waker.descriptor(), ptr::null());
+                release(&gate);
+                while !checked(task).lock_or_recover().completed {
+                    readiness.wait();
+                }
+                if event == BeforePoll::Signal {
+                    assert_eq!(hew_checked_task_wait_status(wait), PENDING);
+                    hew_checked_task_wait_cancel(wait);
+                }
+                assert_eq!(hew_checked_task_wait_status(wait), 1);
+                hew_checked_task_wait_free(wait);
+                if event == BeforePoll::Signal {
+                    assert_eq!(hew_checked_scope_wait_status(drain), PENDING);
+                    hew_checked_scope_cancel(scope);
+                }
+                assert_eq!(hew_checked_scope_wait_status(drain), READY);
+                let mut fault = ptr::null_mut();
+                assert_eq!(hew_checked_scope_wait_take_fault(drain, &raw mut fault), 0);
+                assert!(fault.is_null());
+                hew_checked_scope_wait_free(drain);
+                hew_checked_scope_close(scope);
+            }
+        });
+        // The environment of the task, and the result nobody took.
+        assert_eq!(drops.load(Ordering::SeqCst), 11, "{event:?}");
+    }
+}
+
 #[test]
 fn cancellation_does_not_release_captures_before_the_child_stops() {
     check_pending_cancellation(false);

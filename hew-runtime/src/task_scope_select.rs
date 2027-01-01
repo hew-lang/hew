@@ -10,10 +10,8 @@ use crate::actor_native::wait_graph::{
     hew_actor_wait_edge_prepare, polled_in_turn, select_alternatives, Alternatives,
     HewActorWaitEdge,
 };
-use crate::async_io::{hew_async_io_free, hew_async_io_status, AsyncIoStatus, HewAsyncIo};
-use crate::coro_sleep::{
-    hew_coro_sleep_free, hew_coro_sleep_new, hew_coro_sleep_status, HewCoroSleep,
-};
+use crate::async_io::{hew_async_io_free, request_status, AsyncIoStatus, HewAsyncIo};
+use crate::coro_sleep::{hew_coro_sleep_free, hew_coro_sleep_new, timer_status, HewCoroSleep};
 use crate::coro_state::{hew_coro_state_is_cancelled, CoroStatus};
 use crate::lifetime::live_actors::ActorIncarnation;
 use crate::stream::{HewStream, SelectReadiness};
@@ -373,6 +371,10 @@ unsafe fn poll_selection(selection: *mut HewCheckedTaskSelect, first_completion:
     if selection.refusal.is_some() {
         return HEW_SELECT_POLL_CYCLE;
     }
+    // A source can take an item as it is polled. Leave it to other receivers.
+    if crate::program_end::main_ends_here() {
+        return HEW_SELECT_POLL_PENDING;
+    }
     let mut alternatives = selection.alternatives();
     loop {
         // SAFETY: the selection owns its wait; arming it precedes every
@@ -381,6 +383,9 @@ unsafe fn poll_selection(selection: *mut HewCheckedTaskSelect, first_completion:
         // SAFETY: the selection's invocation polls it.
         if let Some(index) = unsafe { selection.poll_sources(first_completion) } {
             if let Ok(arm) = usize::try_from(index) {
+                if crate::program_end::main_ends_here() {
+                    return HEW_SELECT_POLL_PENDING;
+                }
                 selection.notify_selected_winner(arm);
             }
             return index;
@@ -556,7 +561,7 @@ impl HewCheckedTaskSelect {
                             }
                             None => {
                                 // SAFETY: the selection owns this live watch.
-                                let status = unsafe { hew_async_io_status(*readable) };
+                                let status = unsafe { request_status(*readable) };
                                 status != AsyncIoStatus::Pending as i32
                             }
                         };
@@ -595,7 +600,7 @@ impl HewCheckedTaskSelect {
     fn poll_timer(&self) -> Option<i64> {
         if !self.timer.is_null() {
             // SAFETY: the selection owns its timer until detached.
-            let status = unsafe { hew_coro_sleep_status(self.timer) };
+            let status = unsafe { timer_status(self.timer) };
             if status == CoroStatus::Complete as i32 {
                 return Some(i64::try_from(self.sources.len()).unwrap_or(HEW_SELECT_POLL_ERROR));
             }

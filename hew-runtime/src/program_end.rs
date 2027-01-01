@@ -722,6 +722,35 @@ fn end_main_if_asked() {
     }
 }
 
+/// Whether the stop has ended the `main` whose wait just found its result
+/// ready. A wait asks this after it reads readiness: the signal ends `main`
+/// before the stop acts, so a result that the stop itself produced is never
+/// read without this being visible. The wait then reports that it is pending,
+/// and its caller withdraws it as it does any cancelled wait. A deadline that
+/// passes meanwhile does not count: a result that is ready wins against it.
+pub(crate) fn main_ends_here() -> bool {
+    if !STOP_ENDED_MAIN.load(Ordering::Acquire) || !is_main_work() {
+        return false;
+    }
+    // A signal that found `main` running left it a note. `main` reads it here,
+    // at a suspension. A task of `main` leaves it: `main` may still run, and
+    // take part in the stop.
+    if !crate::turn_poll::suppressed() && crate::coro_root::runs_in_process_root_body() {
+        end_main_if_asked();
+    }
+    STOP_ENDED_MAIN.load(Ordering::Acquire) && crate::turn_poll::cancellation_is_pending()
+}
+
+/// The status a wait reports: `status`, or `pending` if the stop ended the
+/// `main` that waits before it took the result.
+pub(crate) fn wait_status<T: PartialEq>(status: T, pending: T) -> T {
+    if status != pending && main_ends_here() {
+        pending
+    } else {
+        status
+    }
+}
+
 /// Held while the running code, if it is `main`, blocks its thread on a wait.
 pub(crate) struct MainBlocks(bool);
 
@@ -2678,6 +2707,107 @@ pub(crate) mod tests {
         reset();
         // SAFETY: the creator reference is consumed once.
         unsafe { hew_cancel_token_release(token) };
+    }
+
+    /// What reaches a `main` between its check for cancellation and the poll
+    /// of the operation it waits on.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub(crate) enum BeforePoll {
+        Nothing,
+        /// A termination signal, which finds `main` running.
+        Signal,
+        /// The same, in a `main` that decides for itself when to end.
+        SignalToMainThatTakesPart,
+        /// The same, while `main` runs a deferred block.
+        SignalInCleanup,
+        /// A deadline of an enclosing scope.
+        Deadline,
+    }
+
+    /// Run `poll` as the body of a `main` that `event` has just reached. It
+    /// gets the cancellation token of `main`.
+    pub(crate) fn poll_in_main<R>(
+        event: BeforePoll,
+        poll: impl FnOnce(*mut HewCancellationToken) -> R,
+    ) -> R {
+        // SAFETY: the token is owned here until released below.
+        let token =
+            unsafe { crate::cancel_token::hew_cancel_token_new_child(std::ptr::null_mut()) };
+        let (readiness, _waker) = Readiness::new();
+        let result = crate::coro_root::as_process_root_for_test(|| {
+            // SAFETY: the context of the root was just installed.
+            unsafe { (*crate::execution_context::current_context()).cancel_token = token };
+            // SAFETY: the token is live, and the latch outlives the root.
+            let main =
+                unsafe { MainRoot::enter(token, &readiness) }.expect("the outermost root is main");
+            if event == BeforePoll::SignalToMainThatTakesPart {
+                note_main_takes_part();
+            }
+            let cleanup = i32::from(event == BeforePoll::SignalInCleanup);
+            crate::turn_poll::suppress(cleanup);
+            match event {
+                BeforePoll::Nothing => {}
+                // SAFETY: the token is live.
+                BeforePoll::Deadline => unsafe {
+                    crate::cancel_token::hew_cancel_token_cancel(
+                        token,
+                        crate::fault::HEW_FAULT_DEADLINE,
+                    );
+                },
+                _ => signal_ends_main(),
+            }
+            // SAFETY: the token is live.
+            let cancelled =
+                unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) } != 0;
+            assert_eq!(
+                cancelled,
+                event == BeforePoll::Deadline,
+                "a signal leaves a running main to its next wait"
+            );
+            let result = poll(token);
+            crate::turn_poll::suppress(-cleanup);
+            main.finish(false);
+            result
+        });
+        finish_root();
+        reset();
+        // SAFETY: the creator reference is consumed once.
+        unsafe { hew_cancel_token_release(token) };
+        result
+    }
+
+    /// The stop can finish what `main` waits on before `main` has seen that
+    /// the signal ended it. The wait then ends `main`; it does not resume it.
+    #[test]
+    fn a_result_that_is_ready_after_the_signal_does_not_resume_main() {
+        let _runtime = crate::runtime_test_guard();
+        reset();
+        let (_readiness, waker) = Readiness::new();
+        for (event, resumes) in [
+            (BeforePoll::Nothing, true),
+            (BeforePoll::Signal, false),
+            (BeforePoll::SignalToMainThatTakesPart, true),
+            (BeforePoll::SignalInCleanup, true),
+            (BeforePoll::Deadline, true),
+        ] {
+            poll_in_main(event, |token| {
+                use crate::coro_sleep as sleep;
+                // SAFETY: the operation is owned here, and the token is live.
+                unsafe {
+                    let operation = sleep::hew_coro_sleep_new(0, waker.descriptor());
+                    let complete = crate::coro_state::CoroStatus::Complete as i32;
+                    assert_eq!(sleep::timer_status(operation), complete);
+                    assert_eq!(
+                        sleep::hew_coro_sleep_status(operation) == complete,
+                        resumes,
+                        "{event:?}"
+                    );
+                    sleep::hew_coro_sleep_free(operation);
+                    let cancelled = crate::cancel_token::hew_cancel_token_is_requested(token) != 0;
+                    assert_eq!(cancelled, !resumes || event == BeforePoll::Deadline);
+                }
+            });
+        }
     }
 
     /// A wake reaches `main`'s latch before `main` leaves its park. An idle

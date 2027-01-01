@@ -2967,6 +2967,35 @@ fn main() {
     }
 }
 
+/// A signal that finds `main` in a `spawn` whose `init` waits ends the
+/// `init`. `main` waits for the unfinished actor to go, and then ends too.
+#[test]
+fn signal_shutdown_ends_a_spawn_whose_init_waits() {
+    require_codegen();
+    let source = r#"
+actor Slow {
+    let ready: i64;
+    init() {
+        println("READY");
+        sleep(1h);
+        ready = 1;
+    }
+    receive fn get() -> i64 { ready }
+}
+
+fn main() {
+    defer println("cleanup");
+    let slow = spawn Slow;
+    println(f"UNREACHABLE {slow.get():?}");
+}
+"#;
+    for opt_level in [0, 2] {
+        let (status, stdout, stderr) = run_until_signalled(source, opt_level);
+        assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
+        assert_eq!(stdout, ["READY", "cleanup"], "O{opt_level} {stderr}");
+    }
+}
+
 /// More clients than the process has descriptors for: `incoming()` says so
 /// once, keeps its listener, and serves again when clients leave.
 #[test]

@@ -213,6 +213,29 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
         stream.is_null() || layout.is_null() || out.is_null() || fault_out.is_null(),
         2
     );
+    // The parked read that follows a pending answer meets the cancellation.
+    if crate::program_end::main_ends_here() {
+        return 0;
+    }
+    // SAFETY: forwarded from the caller, with every operand present.
+    let status = unsafe { read_ready(stream, layout, out, fault_out, parent) };
+    if status != 0 {
+        // The caller checks the cancellation this requests before it uses the
+        // result, and releases an element it does not use.
+        crate::program_end::main_ends_here();
+    }
+    status
+}
+
+/// # Safety
+/// As [`hew_stream_read_ready_native`], where only `parent` may be null.
+unsafe fn read_ready(
+    stream: *mut HewStream,
+    layout: *const HewValueLayout,
+    out: *mut c_void,
+    fault_out: *mut *mut crate::fault::HewFault,
+    parent: *mut crate::coro_state::HewCoroState,
+) -> i32 {
     // SAFETY: the caller supplies the same exact witness as a parked receive.
     let layout = unsafe { move_elem_layout_witness(layout, "ready native stream read") };
     // SAFETY: the exclusive loan and output slots survive this call.
@@ -400,10 +423,19 @@ pub unsafe extern "C" fn hew_stream_write_ready_native(
     if data.is_null() && unsafe { crate::vec::layout_needs_slot(&*layout) } {
         return 0;
     }
+    // The parked write that follows a refusal meets the cancellation.
+    if crate::program_end::main_ends_here() {
+        return 0;
+    }
     // SAFETY: the caller supplies the same static witness as a parked write.
     let layout = unsafe { *move_elem_layout_witness(layout, "ready native stream write") };
     // SAFETY: sink, data and parent remain live across this immediate attempt.
-    i32::from(unsafe { super::sender::try_write_typed_ready(sink, data, layout, parent) })
+    let sent = unsafe { super::sender::try_write_typed_ready(sink, data, layout, parent) };
+    if sent {
+        // The caller checks the cancellation this requests after a send.
+        crate::program_end::main_ends_here();
+    }
+    i32::from(sent)
 }
 
 /// Begin one write, taking the value before parking on bounded capacity.
@@ -630,6 +662,18 @@ pub(super) unsafe fn start_underlying(
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeStream) -> i32 {
     cabi_guard!(operation.is_null(), 2);
+    // A poll takes the item, which then leaves the pipe with this read. Leave
+    // it to other receivers if `main` already ends here.
+    if crate::program_end::main_ends_here() {
+        return 0;
+    }
+    // SAFETY: forwarded from the caller.
+    crate::program_end::wait_status(unsafe { poll_read(operation) }, 0)
+}
+
+/// # Safety
+/// As [`hew_stream_read_poll_native`], with a non-null operation.
+unsafe fn poll_read(operation: *mut HewNativeStream) -> i32 {
     // SAFETY: the creator reference remains live throughout this exclusive poll.
     let owner = unsafe { HewNativeStream::borrow(operation) };
     // SAFETY: the caller lends the live exclusive operation.
@@ -817,6 +861,17 @@ pub unsafe extern "C" fn hew_stream_read_take_native(
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_write_poll_native(operation: *mut HewNativeStream) -> i32 {
     cabi_guard!(operation.is_null(), 2);
+    // A poll sends the item. Do not send it for a `main` that already ends.
+    if crate::program_end::main_ends_here() {
+        return 0;
+    }
+    // SAFETY: forwarded from the caller.
+    crate::program_end::wait_status(unsafe { poll_write(operation) }, 0)
+}
+
+/// # Safety
+/// As [`hew_stream_write_poll_native`], with a non-null operation.
+pub(super) unsafe fn poll_write(operation: *mut HewNativeStream) -> i32 {
     // SAFETY: the creator reference remains live throughout this exclusive poll.
     let owner = unsafe { HewNativeStream::borrow(operation) };
     // SAFETY: the caller lends the live exclusive operation.
@@ -1118,7 +1173,7 @@ mod native_blocking {
         // SAFETY: the start closure transfers its live creator reference; the
         // blocking caller retains the backing until both readiness and quiescence.
         unsafe {
-            while async_io::hew_async_io_status(operation) == 0 {
+            while async_io::request_status(operation) == 0 {
                 std::thread::park();
             }
             while async_io::hew_async_io_cleanup_status(operation, &raw const waker) == 0 {
@@ -1597,6 +1652,103 @@ mod tests {
             assert_eq!(drops.load(Ordering::SeqCst), 1);
             super::super::hew_sink_close(sink);
             super::super::hew_stream_close(stream);
+        }
+    }
+
+    /// A stop signal can reach `main` while its send polls. The item then
+    /// belongs to the pipe or to the send, and is released once.
+    #[test]
+    fn a_send_that_a_signal_ends_releases_its_item_once() {
+        use crate::program_end::tests::{poll_in_main, BeforePoll};
+        let _runtime = crate::runtime_test_guard();
+        for sent_first in [true, false] {
+            let (signal, _) = mpsc::channel();
+            let signal = Arc::new(signal);
+            let wake = waker(&signal);
+            let drops = Arc::new(AtomicUsize::new(0));
+            let layout = owned_layout();
+            let sink_layout = sink_layout();
+            let mut sink = std::ptr::null_mut();
+            poll_in_main(BeforePoll::Signal, |_| {
+                // SAFETY: cancellation drains the operation before either
+                // endpoint closes.
+                unsafe {
+                    let stream =
+                        super::super::hew_stream_pipe_native(1, &raw const layout, &raw mut sink);
+                    let mut value = Box::into_raw(Box::new(Arc::clone(&drops)));
+                    let operation = hew_stream_write_start_native(
+                        sink,
+                        &raw const wake,
+                        (&raw mut value).cast(),
+                        &raw const layout,
+                        std::ptr::null(),
+                        true,
+                        &raw const sink_layout,
+                        &mut 0,
+                    );
+                    if sent_first {
+                        // The signal arrives after the poll has looked for it.
+                        assert_eq!(poll_write(operation), 1, "the pipe takes the item");
+                    }
+                    assert_eq!(hew_stream_write_poll_native(operation), 0);
+                    hew_stream_cancel_native(operation);
+                    assert_eq!(
+                        hew_stream_cleanup_status_native(operation, &raw const wake),
+                        1
+                    );
+                    crate::release_walker::hew_release_sync(hew_stream_operation_release_begin(
+                        operation,
+                    ));
+                    assert_eq!(drops.load(Ordering::SeqCst), usize::from(!sent_first));
+                    super::super::hew_sink_close(sink);
+                    super::super::hew_stream_close(stream);
+                }
+            });
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// A send into free space does not park either.
+    #[test]
+    fn a_ready_send_leaves_its_item_with_a_main_that_a_signal_ends() {
+        use crate::program_end::tests::{poll_in_main, BeforePoll};
+        let _runtime = crate::runtime_test_guard();
+        for (event, sent) in [(BeforePoll::Nothing, 1), (BeforePoll::Signal, 0)] {
+            let (signal, _) = mpsc::channel();
+            let signal = Arc::new(signal);
+            let wake = waker(&signal);
+            let drops = Arc::new(AtomicUsize::new(0));
+            let layout = owned_layout();
+            let mut sink = std::ptr::null_mut();
+            poll_in_main(event, |token| {
+                // SAFETY: the state and both endpoints stay live through the
+                // send, and an item that is not sent is released here.
+                unsafe {
+                    let state = crate::coro_state::hew_coro_state_new(&raw const wake, token);
+                    let stream =
+                        super::super::hew_stream_pipe_native(1, &raw const layout, &raw mut sink);
+                    let value = Box::into_raw(Box::new(Arc::clone(&drops)));
+                    let mut slot = value;
+                    assert_eq!(
+                        hew_stream_write_ready_native(
+                            sink,
+                            (&raw mut slot).cast(),
+                            &raw const layout,
+                            state,
+                        ),
+                        sent,
+                        "{event:?}"
+                    );
+                    super::super::hew_sink_close(sink);
+                    super::super::hew_stream_close(stream);
+                    assert_eq!(drops.load(Ordering::SeqCst), usize::try_from(sent).unwrap());
+                    if sent == 0 {
+                        assert_eq!(slot, value);
+                        drop(Box::from_raw(value));
+                    }
+                    crate::coro_state::hew_coro_state_free(state);
+                }
+            });
         }
     }
 

@@ -962,7 +962,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_wait(
     operation: i32,
 ) -> *mut HewActorWaitEdge {
     // SAFETY: the caller retains this wait until the edge is created.
-    new_edge(Some(unsafe { (*wait).target }), operation)
+    let wait = unsafe { &*wait };
+    wait.rolls_back.set(operation == MANDATORY_CLEANUP);
+    new_edge(Some(wait.target), operation)
 }
 
 /// Arm before checking the operation predicate, closing registration/wake races.

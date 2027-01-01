@@ -67,6 +67,13 @@ mod models;
 #[cfg(feature = "supervisor")]
 #[path = "../../../hew-runtime/src/lifetime/pin_state.rs"]
 mod pin_state;
+#[cfg(any(feature = "semaphore", feature = "sleep_teardown"))]
+mod program_end {
+    /// No stop ends a `main` in these models.
+    pub(crate) fn wait_status<T>(status: T, _pending: T) -> T {
+        status
+    }
+}
 #[cfg(feature = "cancellation_delivery")]
 #[path = "../../../hew-runtime/src/recycle.rs"]
 mod recycle;

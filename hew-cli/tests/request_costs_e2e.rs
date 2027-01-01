@@ -432,6 +432,8 @@ fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
     // a graceful stop. Each task scope's child list is a std mutex too, boxed
     // there on its first lock, and a `within` ask builds two scopes: its own
     // and its body's.
+    // Each actor also allocates the count of the scopes its turns open, because
+    // a generator's scope can outlive the actor.
     let actor_mutexes = if cfg!(target_vendor = "apple") { 21 } else { 0 };
     let scope_mutexes = if cfg!(target_vendor = "apple") { 2 } else { 0 };
     for opt_level in ["0", "2"] {
@@ -439,7 +441,7 @@ fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
         let measured = measure_until_exit("ask_endings", opt_level, 1);
         for (label, budget) in [
             ("deadline_met", 20 + scope_mutexes),
-            ("handler_trapped", 44 + actor_mutexes),
+            ("handler_trapped", 45 + actor_mutexes),
         ] {
             let counts = &measured[label];
             assert_eq!(counts["checksum"], 1, "{label} O{opt_level} outcome");

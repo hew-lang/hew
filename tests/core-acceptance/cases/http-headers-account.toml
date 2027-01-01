@@ -1,0 +1,14 @@
+[[case]]
+id = "http-headers-account"
+intent = "An actor with a memory limit reads, copies and keeps the headers of HTTP requests, round after round, and ends with nothing charged."
+source = "cases/http-headers-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+good 50 kept one more
+end
+"""
+exit = 0

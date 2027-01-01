@@ -73,8 +73,9 @@
 
 ### Fixed
 
-- A constant can use `%` on floats, and a `<<` in a constant drops the bits
-  that leave the type, as it does elsewhere. Both were refused.
+- A function that passes a closure or a `dyn` value to an actor and waits
+  nowhere else compiles. It stopped with "resumable destruction lacks caller
+  continuation".
 - `link`, `monitor` and `unlink` act for the actor whose code calls them in
   `init`, in an `#[on(start)]` hook and in a task the actor forks. They acted
   for the actor that spawned it, so that actor received the notice or the
@@ -344,6 +345,8 @@
   in `make<A, B>(x)`. It joined the list onto one line.
 - `hew fmt` formats a record whose `..base` has a comment beside it or fields
   after it, and `82 .e7`, a field named like an exponent. It refused these files.
+- A constant can use `%` on floats, and a `<<` in a constant drops the bits
+  that leave the type, as it does elsewhere. Both were refused.
 
 ### Removed
 

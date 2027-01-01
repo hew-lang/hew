@@ -64,12 +64,6 @@ filter = "test(=run_e2e::run_actor_sent_string_not_double_freed)"
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
-# Project rename cases launch checker processes over whole workspaces. Reserve
-# the pool so competing protocol sessions cannot exhaust their response deadline.
-filter = "package(hew-cli) and binary(lsp_protocol)"
-threads-required = "num-test-threads"
-
-[[profile.default.overrides]]
 # Twenty-four processes hold hundreds of encrypted sessions between them.
 # Reserve the pool: competing work would only stretch every handshake.
 filter = "test(/^cluster_scale_e2e::/)"

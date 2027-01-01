@@ -1,0 +1,11 @@
+[[case]]
+id = "generator-nested-select-under-deadline"
+intent = "The end of a scope that read a generator does not cut a generator that one polls."
+source = "cases/generator-nested-select-under-deadline.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver"]
+
+[case.expected]
+stdout = "1\n-1\n2\n3\n0\n1\n-1\n2\n3\nlate: closed\nouter: closed\n"
+exit = 0

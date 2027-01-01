@@ -54,8 +54,9 @@ impl fmt::Display for TarballError {
             Self::InvalidPath(path) => {
                 write!(
                     f,
-                    "tarball contains invalid entry path `{}`",
-                    path.display()
+                    "a package cannot hold `{}`: {}",
+                    path.display(),
+                    invalid_path_reason(path)
                 )
             }
             Self::UnsupportedEntryType { path, kind } => {
@@ -384,6 +385,26 @@ fn reject_reserved_package_path(path: &Path) -> Result<(), TarballError> {
         Err(TarballError::InvalidPath(path.to_path_buf()))
     } else {
         Ok(())
+    }
+}
+
+/// Why [`TarballError::InvalidPath`] refuses `path`.
+fn invalid_path_reason(path: &Path) -> &'static str {
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        "its path leads out of the package"
+    } else if normalize_archive_path(path).is_err() {
+        "some systems cannot store that name. A name may not contain a backslash, a control \
+         character or any of `:<>\"|?*`, end in a dot or a space, or be one that Windows \
+         reserves, such as `aux`, `nul` or `com1` with any extension"
+    } else if reject_reserved_package_path(path).is_err() {
+        "Hew keeps that name for its own files"
+    } else {
+        "another entry has the same path, apart from upper and lower case, or is a file where \
+         this one needs a directory"
     }
 }
 
@@ -1074,15 +1095,19 @@ mod tests {
             contents: Vec::new(),
         };
         assert!(pack_files(&[file("hew.toml"), file("src/lib.hew")]).is_ok());
-        for files in [
-            [file("hew.toml"), file("aux.hew")],
-            [file("hew.toml"), file("Hew.toml")],
-            [file("hew.toml"), file("Target/x.hew")],
+        for (refused, reason) in [
+            ("aux.hew", "Windows"),
+            ("Hew.toml", "upper and lower case"),
+            ("Target/x.hew", "its own files"),
+            ("../x.hew", "out of the package"),
         ] {
-            assert!(matches!(
-                pack_files(&files),
-                Err(TarballError::InvalidPath(_))
-            ));
+            let error = pack_files(&[file("hew.toml"), file(refused)]).unwrap_err();
+            assert!(matches!(error, TarballError::InvalidPath(_)));
+            let message = error.to_string();
+            assert!(
+                message.contains(refused) && message.contains(reason),
+                "{message}"
+            );
         }
     }
 

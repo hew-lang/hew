@@ -78,6 +78,11 @@ def check_linux(run_id, sha):
     )
     jobs, missing = check_run(run_id, sha, "ci", required)
     for job in jobs:
+        # A test report is a check, not a job. GitHub can list the report of
+        # another run of this commit here. The job that writes this run's report
+        # is required, and it fails when a test does.
+        if re.fullmatch(r"https://github\.com/hew-lang/hew/runs/\d+", job["html_url"]):
+            continue
         if job["name"] not in required and job["conclusion"] != "success":
             missing.append(f"{job['name']} ({job['conclusion'] or 'pending'})")
     # The suites accept the failures listed for their platform.

@@ -115,7 +115,7 @@ fn prepare_unix_listener() -> Result<(std::os::unix::net::UnixListener, PathBuf,
     // previous crashed run. An entry that `remove_file` cannot remove (for
     // example, a directory) makes the fail-closed bind below return an error.
     let _ = std::fs::remove_file(&sock_path);
-    let listener = crate::generator::host("use the network", || {
+    let listener = crate::generator::host_for_runtime("use the network", || {
         std::os::unix::net::UnixListener::bind(&sock_path)
     })
     .map_err(|error| {
@@ -202,7 +202,7 @@ pub fn maybe_start() {
         ListenMode::Tcp(bind_addr) => {
             // Bind before spawning so an invalid or unavailable address cannot
             // create a phantom enabled tracing epoch with no listening server.
-            let listener = match crate::generator::host("use the network", || {
+            let listener = match crate::generator::host_for_runtime("use the network", || {
                 std::net::TcpListener::bind(&bind_addr)
             }) {
                 Ok(listener) => listener,

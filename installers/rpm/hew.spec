@@ -124,9 +124,10 @@ cp -r hew-v%{version}-linux-%{hew_arch}-debug/.build-id %{buildroot}/usr/lib/deb
 install -Dm644 LICENSE-MIT    %{buildroot}%{_licensedir}/%{name}/LICENSE-MIT
 install -Dm644 LICENSE-APACHE %{buildroot}%{_licensedir}/%{name}/LICENSE-APACHE
 install -Dm644 NOTICE         %{buildroot}%{_licensedir}/%{name}/NOTICE
+install -Dm644 THIRD-PARTY-LICENSES %{buildroot}%{_licensedir}/%{name}/THIRD-PARTY-LICENSES
 
 %files -f %{_builddir}/completions.lst
-%license LICENSE-MIT LICENSE-APACHE NOTICE
+%license LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES
 %{_bindir}/hew
 %{_bindir}/hew-live-host
 %{_libdir}/hew/
@@ -135,7 +136,7 @@ install -Dm644 NOTICE         %{buildroot}%{_licensedir}/%{name}/NOTICE
 %{_includedir}/hew_host.h
 
 %files -n libhew%{version}
-%license LICENSE-MIT LICENSE-APACHE NOTICE
+%license LICENSE-MIT LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES
 %{_libdir}/libhew.so.%{version}
 
 %post -n libhew%{version} -p /sbin/ldconfig

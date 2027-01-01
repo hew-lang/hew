@@ -377,10 +377,9 @@ def disposition(case, result):
             d[0] == "E_TARGET_UNSUPPORTED" and d[4] in REFUSALS for d in errors
         ):
             return "capability refusal"
-        if (
-            name in ("int_negate_min_literal_no_trap", "pointer_width_native64")
-            and errors[0][0] == "E_LITERAL_OUT_OF_RANGE"
-            and "isize" in errors[0][4]
+        if all(
+            d[0] == "E_LITERAL_OUT_OF_RANGE" and POINTER_WIDTH_32.search(d[4])
+            for d in errors
         ):
             return "spec: pointer width"
         if case.id.startswith(
@@ -498,6 +497,11 @@ def disposition(case, result):
             return "platform: OS error numbers"
     return None
 
+
+# A literal that needs a 64-bit `isize` or `usize` cannot compile for wasm32.
+POINTER_WIDTH_32 = re.compile(
+    r"`isize` \(range -2147483648\.\.=2147483647\)|`usize` \(range 0\.\.=4294967295\)"
+)
 
 REFUSALS = {
     f"{label} are not supported on WASM32 — {reason}"

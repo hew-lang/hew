@@ -9,7 +9,7 @@ engines = ["threads", "driver", "wasi", "vm"]
 [case.expected]
 stdout = """
 second starts
-Err(Dead: the destination actor is gone and will not come back)
+Err(Dead: the destination actor is gone and will not come back) after 2 starts
 Err(Dead: the destination actor is gone and will not come back)
 Stopped
 """

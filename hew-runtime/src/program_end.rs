@@ -824,7 +824,7 @@ pub(crate) fn close_for_cleanup() -> bool {
     }
     state.stage = Stage::Closed;
     drop(state);
-    crate::supervisor::cut_restarts();
+    crate::supervisor::cut_restarts().carry_out();
     true
 }
 
@@ -1527,7 +1527,7 @@ pub(crate) fn settle() {
     if let Some(handle) = timer {
         remove_deadline_timer(handle);
     }
-    crate::supervisor::cut_restarts();
+    crate::supervisor::cut_restarts().carry_out();
     crate::platform::executor::publish_shutdown_phase(Phase::Stopping);
 }
 
@@ -1581,11 +1581,15 @@ pub(crate) fn recover_stall(stuck: impl Fn() -> bool) -> Recovery {
     }
     // Taken before `main` runs its cleanup: what that starts has not stalled.
     let stalled = stalled_turns();
-    end_running_stage();
+    let restarts = end_running_stage();
     if main {
         cancel_main();
     }
-    if cancel_turns(stalled) | main || cut_waiting_hooks() || leave_waiting_cleanups() {
+    let cancelled = cancel_turns(stalled) | main;
+    if let Some(restarts) = restarts {
+        restarts.carry_out();
+    }
+    if cancelled || cut_waiting_hooks() || leave_waiting_cleanups() {
         return Recovery::Changed;
     }
     Recovery::Stuck
@@ -1608,16 +1612,16 @@ fn main_waits_while_running() -> bool {
     state.stage == Stage::Running && matches!(state.main, MainTask::Live(main) if main.is_waiting())
 }
 
-/// A stall ends what was running.
-fn end_running_stage() {
+/// A stall ends what was running, and the restarts with it, once.
+fn end_running_stage() -> Option<crate::supervisor::CutRestarts> {
     {
         let mut state = lock();
         if state.stage != Stage::Running {
-            return;
+            return None;
         }
         state.stage = Stage::Ended;
     }
-    crate::supervisor::cut_restarts();
+    Some(crate::supervisor::cut_restarts())
 }
 
 /// Write the stall report, once for the program. The caller holds [`STALL`].
@@ -1878,7 +1882,7 @@ fn cut() -> bool {
     }
     // After the census, which names the restarts this gives up, and before
     // anything ends: a role that ends now is not brought back.
-    crate::supervisor::cut_restarts();
+    let restarts = crate::supervisor::cut_restarts();
     crate::profiler::record();
     // On the driver one thread runs every turn and `main`: a cut takes its
     // turn between them, so none is undecided.
@@ -1895,6 +1899,7 @@ fn cut() -> bool {
             terminate(line.id);
         }
     }
+    restarts.carry_out();
     let mut main_unresponsive = false;
     let mut unresponsive = Vec::new();
     if watches {
@@ -2481,7 +2486,7 @@ pub(crate) fn elapsed_duration(duration: Duration) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2543,7 +2548,7 @@ mod tests {
 
     /// A deadline that has arrived, claimed by the test's cut.
     #[cfg(not(target_arch = "wasm32"))]
-    fn claim_for_test() {
+    pub(crate) fn claim_for_test() {
         let mut state = lock();
         state.deadline = Some(Deadline {
             at_ns: 0,
@@ -2572,7 +2577,7 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn await_main_parked() {
+    pub(crate) fn await_main_parked() {
         while PROGRAM.main_wait.load(Ordering::Acquire).is_multiple_of(2) {
             std::thread::yield_now();
         }

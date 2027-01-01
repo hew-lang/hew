@@ -254,6 +254,13 @@ threads-required = "num-test-threads"
 # The four-minute compile and three two-minute view bounds fit inside this.
 slow-timeout = { period = "120s", terminate-after = 6 }
 
+[[profile.ci.overrides]]
+# FreeBSD x86_64 runs on an emulated machine. These tests visit every state of
+# small supervision trees in pure, unoptimized code: half a minute on Linux.
+platform = 'cfg(all(target_os = "freebsd", target_arch = "x86_64"))'
+filter = "test(/^supervision::explore::every_ordering/)"
+slow-timeout = { period = "300s", terminate-after = 3 }
+
 [profile.ci.junit]
 path = "junit.xml"
 

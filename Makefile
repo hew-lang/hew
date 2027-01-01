@@ -1993,7 +1993,7 @@ runtime-races: ## Test: the runtime's unit tests under TSan, several rounds with
 # processes, of about 1.5 GB each.
 MIRI_TOOLCHAIN ?= $(RUST_NIGHTLY)
 MIRI_JOBS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
-MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
+MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vec:: cont:: mailbox:: reply_channel:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
 	profiler::actor_registry::tests:: profiler::allocator::tests::zeroed_growth_shrink_and_same_size_reallocation_keep_accounting_balanced \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
 	channel_core::typed::tests::accepted_writes_wake_blocked_peers_but_not_their_own_next_wait \

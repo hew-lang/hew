@@ -27,10 +27,8 @@ REPLAY_SECONDS = 120
 KANI = [
     "waker",
     "cancellation",
-    "await",
     "timer",
     "heap",
-    "read_slot",
     "supervisor",
     "managed_budget",
     "root_driver",
@@ -42,7 +40,7 @@ KANI = [
     "one_shot",
 ]
 # Loom compositions run through the `protocols` binary.
-LIFECYCLE = {"semaphore", "read_slot", "supervisor", "managed_budget"}
+LIFECYCLE = {"semaphore", "supervisor", "managed_budget"}
 
 
 def cargo(*args):
@@ -85,8 +83,6 @@ FEATURES = KANI + sorted((set(MODELS) | LIFECYCLE) - set(KANI))
 
 def harness_filter(feature):
     """Return the substring filter applied to Kani harnesses for `feature`, or None."""
-    if feature == "read_slot":
-        return "read_slot_teardown"
     if feature in ("vector", "executor", "one_shot"):
         return feature + "_"
     return None

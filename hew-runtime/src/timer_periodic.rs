@@ -100,11 +100,8 @@ fn wheel_removed(wheel: *mut HewTimerWheel) {
 }
 
 /// Return the process-wide timer wheel, lazily creating it and ensuring the
-/// reactor ticks it. This is the deadline-schedule target for
-/// `await … | after d`: codegen passes the returned wheel to
-/// `hew_await_cancel_schedule_deadline_ms`. Returns null only if the wheel or
-/// the reactor could not be created (the caller then skips arming the
-/// deadline and the await behaves as an un-deadlined suspend).
+/// reactor ticks it. Returns null only if either could not be created; the
+/// caller then goes without a deadline.
 ///
 /// # Safety
 ///

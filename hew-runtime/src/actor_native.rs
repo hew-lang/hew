@@ -1394,10 +1394,7 @@ mod tests {
             assert_eq!(state, 7);
             assert!(!actor.state_drop_consumed.load(Ordering::Acquire));
             assert_eq!(crate::reply_channel::ref_count_for_test(channel), 1);
-            assert_eq!(
-                crate::reply_channel::hew_reply_channel_await_status(channel),
-                crate::await_cancel::AwaitCancelStatus::Completed as i32
-            );
+            assert!(crate::reply_channel::hew_reply_channel_is_ready(channel));
             crate::reply_channel::hew_reply_channel_free(channel);
             crate::mailbox::hew_mailbox_free(mailbox);
         }
@@ -1750,10 +1747,7 @@ mod tests {
                 crate::reply_channel::hew_reply_channel_failure_kind(channel),
                 crate::internal::types::HEW_REPLY_FAIL_HANDLER_TRAPPED
             );
-            assert_eq!(
-                crate::reply_channel::hew_reply_channel_await_status(channel),
-                crate::await_cancel::AwaitCancelStatus::Completed as i32
-            );
+            assert!(crate::reply_channel::hew_reply_channel_is_ready(channel));
             crate::reply_channel::hew_reply_channel_free(channel);
             crate::mailbox::hew_mailbox_free(mailbox);
         }

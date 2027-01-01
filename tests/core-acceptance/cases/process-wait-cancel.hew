@@ -1,4 +1,5 @@
 import std.fs;
+import std.net;
 import std.os;
 import std.process;
 
@@ -36,6 +37,15 @@ fn cancelled_waits(child: process.Child) -> i64 {
     deadlines
 }
 
+// The runtime starts its own I/O thread once, at the first wait for a socket or
+// a child. Start it with a listener, so that the count is the waits' alone.
+fn start_io_thread() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let _ = scope within 1ms {
+        listener.accept().is_ok()
+    } handle failure { false };
+}
+
 fn main() {
     let args = os.args();
     if args.len() > 1 {
@@ -45,9 +55,7 @@ fn main() {
         return;
     }
     let child = process.start(process.command(args[0], ["sleep"])).expect("sleeping child starts");
-    // The first round starts the runtime's own I/O thread. Waiting for a child
-    // that has already ended would not.
-    let _ = cancelled_waits(child);
+    start_io_thread();
     let before = threads();
     let deadlines = cancelled_waits(child);
     let kept = threads() - before;

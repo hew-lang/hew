@@ -80,6 +80,9 @@
   that spawned it, so the program aborted or stopped responding when `init` or
   a later handler changed or dropped them. An actor that can't hold the
   arguments is now refused with `HeapExceeded` before `init` runs.
+- An item from a byte stream that a package's C code makes counts against the
+  `#[max_heap]` limit of the actor that reads it. It didn't, and the program
+  ended when the actor released the item.
 - A cluster subscription can move to or from an actor with `#[max_heap]`, as a
   field or as an argument for `init`. The program ended without a message, or
   the new actor was refused with `HeapExceeded`. Its queue is foreign state,

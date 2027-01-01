@@ -2892,9 +2892,16 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
         (*stream).try_next(layout)
     };
     // SAFETY: out points to one writable element slot per caller contract.
-    unsafe {
-        crate::channel_common::decode_elem_envelope(item, out, layout, "hew_stream_try_next_layout")
-    }
+    let status = unsafe {
+        crate::channel_common::receive_elem_envelope(
+            item,
+            out,
+            layout,
+            "hew_stream_try_next_layout",
+            &mut *fault_out,
+        )
+    };
+    i32::from(status == 1)
 }
 
 /// Detach an abandoned suspending consumer (the codegen abandon edge). Releases

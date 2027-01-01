@@ -1,0 +1,21 @@
+[[case]]
+id = "foreign-stream-items-account"
+intent = "An item that a limited actor reads from a byte stream of a package counts against its limit, on the ready, the parked and the trying read, and an item it cannot hold crashes only that actor."
+source = "cases/foreign-stream-items-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+field 10804
+init 10804
+message 10804
+own 10804
+again 10804
+wait 10800
+keep HeapExceeded
+large HeapExceeded
+end
+"""
+exit = 1

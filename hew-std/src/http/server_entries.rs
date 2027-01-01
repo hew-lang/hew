@@ -3,14 +3,20 @@
 
 use std::ffi::c_void;
 
-use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
+use hew_cabi::string::{
+    string_as_str, string_from_str, string_from_utf8, string_release, HewString,
+};
 use hew_cabi::vec::HewVec;
+use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::bytes::BytesTriple;
 
 use super::client::{
-    clear_http_last_error as clear_listen_error, set_http_last_error_with_errno as set_listen_error,
+    clear_http_last_error as clear_listen_error, set_http_last_error,
+    set_http_last_error_with_errno as set_listen_error,
 };
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
-use super::server::{HewHttpRequest, HewHttpServer};
+use super::server::{take_body, HewHttpRequest, HewHttpServer};
+use crate::managed_bytes::bytes_of;
 
 /// The head of a request, kept as native `http` parts when available and
 /// projected to text on demand.
@@ -371,4 +377,50 @@ pub unsafe extern "C" fn hew_http_request_free(req: *mut HewHttpRequest) {
     }
     // SAFETY: req was allocated with Box::into_raw by its accept.
     drop(unsafe { Box::from_raw(req) });
+}
+
+/// Take the body as a managed string, or null with this actor's HTTP error set.
+///
+/// # Safety
+///
+/// `operation` is a live body read and `out` is writable pointer storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_http_take_body(
+    operation: *const HewAsyncIo,
+    out: *mut *mut HewString,
+) -> i32 {
+    // SAFETY: the caller owns the matching operation and its output storage.
+    unsafe {
+        *out = std::ptr::null_mut();
+        let Some(body) = take_body(operation) else {
+            return 0;
+        };
+        match body.map(|body| string_from_utf8(&body)) {
+            Some(Ok(text)) => *out = text,
+            Some(Err(_)) => set_http_last_error("http.request.body: body is not valid UTF-8"),
+            None => {}
+        }
+    }
+    1
+}
+
+/// Take the body as an owned `bytes` value, which is empty when this actor's
+/// HTTP error is set.
+///
+/// # Safety
+///
+/// `operation` is a live body read and `out` is writable `bytes` storage.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_http_take_body_bytes(
+    operation: *const HewAsyncIo,
+    out: *mut BytesTriple,
+) -> i32 {
+    // SAFETY: the caller owns the matching operation and its output storage.
+    unsafe {
+        let body = take_body(operation);
+        out.write(bytes_of(
+            body.as_ref().and_then(Option::as_deref).unwrap_or_default(),
+        ));
+        i32::from(body.is_some())
+    }
 }

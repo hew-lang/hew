@@ -82,15 +82,17 @@ fn test_absent_empty_and_invalid_headers_are_distinct() {
 
 #[test]
 #[real_time]
-fn test_invalid_utf8_body_returns_invalid_utf8_error() {
+fn test_invalid_utf8_body_is_an_error_as_text_and_readable_as_bytes() {
     let listener = net.listen("127.0.0.1:0").expect("listen");
     let port = listener.local_port();
     let peer = spawn RawPeer { listener, response: b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n\xff" };
     let serving = fork peer.serve();
-    match client.get(f"http://127.0.0.1:{port}/") {
+    let response = client.get(f"http://127.0.0.1:{port}/").expect("request");
+    match response.body() {
         .Err(client.HttpError.InvalidUtf8(detail)) => assert(detail.contains("UTF-8")),
         _ => panic("invalid UTF-8 must return InvalidUtf8"),
     }
+    assert(response.body_bytes().expect("body bytes") == b"\xff");
     assert((await serving).is_ok());
     stop(peer);
     stopped(peer);

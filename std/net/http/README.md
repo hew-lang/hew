@@ -32,6 +32,31 @@ Use `server.accept()` to take one request, or to keep the server value for
 `stop_accepting()`. A shutdown request makes `accept` return
 `NetError.Cancelled`.
 
+## Send and receive bytes
+
+A body is text or `bytes` in both directions. `body()` reads it as text and
+returns an error when it is not UTF-8. `body_bytes()` reads any body.
+
+```hew,no_run
+import std.fs;
+import std.net.http.client;
+
+fn resize(path: string) fails client.HttpError {
+    let image = fs.read_bytes(path).expect("read the image");
+    let reply = client.post("http://localhost:8080/resize", image, .Other("image/png"))?;
+    fs.write("small.png", reply.body_bytes()?).expect("save the image");
+}
+
+fn main() {
+    resize("photo.png").expect("resize the image");
+}
+```
+
+On the server, `request.body_bytes()` reads an upload, and
+`request.respond(200, image, .Other("image/png"))` sends one. A response is
+plain text unless you name its content type. The client and the server hold a
+whole body in memory and refuse one over 10 MiB.
+
 ## Bound a server and drain accepted requests
 
 `http.listen(addr)` serves up to 1024 connections and leaves extra clients in

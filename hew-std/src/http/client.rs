@@ -6,18 +6,17 @@
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::runtime::record_failure;
+use crate::managed_bytes::{bytes_of, bytes_view};
 #[cfg(not(target_family = "wasm"))]
 use crate::network_runtime::runtime;
 use hew_cabi::{
-    cabi::{free_cstring, str_to_malloc},
-    string::{
-        string_as_bytes, string_as_str, string_from_str, string_from_utf8, string_release,
-        HewString,
-    },
+    cabi::{free_cstring, malloc_cstring},
+    string::{string_as_str, string_from_str, string_from_utf8, string_release, HewString},
     vec::{ElemKind, HewVec},
 };
 use hew_runtime::async_io::library::{start_operation, take_library_result, OperationKind};
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::bytes::BytesTriple;
 use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::wake::HewWaker;
 #[cfg(not(target_family = "wasm"))]
@@ -119,11 +118,12 @@ fn http_allocation_failed(api: &str, detail: &str) {
     );
 }
 
-fn raw_http_str_to_malloc(s: &str) -> *mut c_char {
+fn raw_http_body_to_malloc(body: &[u8]) -> *mut c_char {
     if should_fail_http_allocation() {
         return std::ptr::null_mut();
     }
-    str_to_malloc(s)
+    // SAFETY: the slice is readable for its whole length.
+    unsafe { malloc_cstring(body.as_ptr(), body.len()) }
 }
 
 /// Return this actor's last HTTP client error.
@@ -157,8 +157,9 @@ pub extern "C" fn hew_http_last_error_limit() -> i64 {
 pub struct HewHttpResponse {
     /// HTTP status code, or -1 on network/transport error.
     pub status_code: i32,
-    /// Response body (NUL-terminated, allocated with `malloc`). Caller frees
-    /// the entire struct via `hew_http_response_free`.
+    /// Response body (NUL-terminated, allocated with `malloc`), which may hold
+    /// any bytes, NUL included. Caller frees the entire struct via
+    /// `hew_http_response_free`.
     pub body: *mut c_char,
     /// Length of body in bytes (not counting NUL terminator).
     pub body_len: usize,
@@ -210,7 +211,7 @@ impl HttpFailure {
         }
     }
 
-    pub fn invalid_utf8(msg: impl Into<String>) -> Self {
+    fn invalid_utf8(msg: impl Into<String>) -> Self {
         Self {
             kind: HTTP_ERR_INVALID_UTF8,
             limit: 0,
@@ -281,14 +282,14 @@ fn capture_headers(map: &reqwest::header::HeaderMap) -> Result<Vec<(String, Stri
     Ok(pairs)
 }
 
-/// Build a [`HewHttpResponse`] from a Rust string body and captured headers.
+/// Build a [`HewHttpResponse`] from a body and captured headers.
 fn build_response(
     status_code: i32,
-    body: &str,
+    body: &[u8],
     headers: *mut Vec<(String, String)>,
 ) -> *mut HewHttpResponse {
     let body_len = body.len();
-    let body_ptr = raw_http_str_to_malloc(body);
+    let body_ptr = raw_http_body_to_malloc(body);
     Box::into_raw(Box::new(HewHttpResponse {
         status_code,
         body: body_ptr,
@@ -300,7 +301,7 @@ fn build_response(
 
 /// Build an error response with `status_code = -1` and no headers.
 fn error_response(msg: &str) -> *mut HewHttpResponse {
-    build_response(-1, msg, std::ptr::null_mut())
+    build_response(-1, msg.as_bytes(), std::ptr::null_mut())
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -460,7 +461,7 @@ pub(super) struct Outbound {
 pub(super) struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -524,8 +525,6 @@ async fn execute_request(
         }
         body.extend_from_slice(&chunk);
     }
-    let body = String::from_utf8(body)
-        .map_err(|_| HttpFailure::invalid_utf8("failed to read response body: invalid UTF-8"))?;
     Ok(Reply {
         status,
         headers,
@@ -732,25 +731,20 @@ pub unsafe extern "C" fn hew_http_request(
 ///
 /// # Safety
 ///
-/// `method`, `url`, and `body` borrow managed strings (null means empty).
-/// `headers` must be null or a valid `Vec<(String, String)>` handle
+/// `method` and `url` borrow managed strings and `body` borrows a `bytes`
+/// value (null means empty). `headers` must be null or a valid `Vec<(String, String)>` handle
 /// (Plain-kind `HewVec` with element size matching two pointer-width fields).
 pub(super) unsafe fn outbound_from_hew(
     method: *const HewString,
     url: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     headers: *mut HewVec,
 ) -> Result<Outbound, HttpFailure> {
     // SAFETY: headers follows this function's documented tuple vector ABI.
     let headers = unsafe { parse_headers_from_hew_tuple_vec(headers) }?;
-    // SAFETY: the caller borrows managed strings throughout this call.
-    let (method, url, body) = unsafe {
-        (
-            string_as_str(method),
-            string_as_str(url),
-            string_as_bytes(body),
-        )
-    };
+    // SAFETY: the caller lends the strings and the body throughout this call.
+    let (method, url, body) =
+        unsafe { (string_as_str(method), string_as_str(url), bytes_view(body)) };
     if method.contains('\0') || url.contains('\0') {
         return Err(HttpFailure::invalid_request(
             "HTTP method or URL contains NUL",
@@ -770,14 +764,14 @@ pub(super) unsafe fn outbound_from_hew(
 ///
 /// # Safety
 ///
-/// `method`, `url`, and `body` borrow managed strings (null means empty), and
-/// `headers` is null or a valid `Vec<(String, String)>` handle, during
+/// `method` and `url` borrow managed strings and `body` borrows a `bytes`
+/// value (null means empty), and `headers` is null or a valid `Vec<(String, String)>` handle, during
 /// submission. `waker` is null or live.
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_http_send(
     method: *const HewString,
     url: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     headers: *mut HewVec,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
@@ -855,7 +849,7 @@ pub unsafe extern "C" fn hew_http_response_free(resp: *mut HewHttpResponse) {
     let response = unsafe { Box::from_raw(resp) };
     if !response.body.is_null() {
         // SAFETY: body came from str_to_malloc's header-aware C-string allocation.
-        unsafe { free_cstring(response.body) }; // CSTRING-FREE: str-open (response.body via raw_http_str_to_malloc)
+        unsafe { free_cstring(response.body) }; // CSTRING-FREE: str-open (response.body via raw_http_body_to_malloc)
     }
     if !response.headers.is_null() {
         // SAFETY: headers was allocated with Box::into_raw for this response.
@@ -882,6 +876,46 @@ pub unsafe extern "C" fn hew_http_response_status(resp: *const HewHttpResponse) 
     unsafe { (*resp).status_code }
 }
 
+/// Borrow the response's body, or record why it has none under `call`.
+///
+/// # Safety
+///
+/// `resp` is null or a [`HewHttpResponse`] that outlives the returned slice.
+unsafe fn response_body<'a>(resp: *const HewHttpResponse, call: &str) -> Option<&'a [u8]> {
+    clear_http_last_error();
+    // SAFETY: the caller passes null or a live response.
+    let Some(response) = (unsafe { resp.as_ref() }) else {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            format!("http.response.{call}: invalid response handle"),
+        );
+        return None;
+    };
+    if response.body_allocation_failed || response.body.is_null() {
+        http_allocation_failed(
+            &format!("hew_http_response_{call}"),
+            "reading response body",
+        );
+        return None;
+    }
+    // SAFETY: the raw response owns body_len bytes independently of C terminators.
+    Some(unsafe { std::slice::from_raw_parts(response.body.cast(), response.body_len) })
+}
+
+/// Get a copy of the response body as an owned `bytes` value, which is empty
+/// for an invalid response.
+///
+/// # Safety
+///
+/// `resp` must be a valid [`HewHttpResponse`] pointer, or null.
+#[no_mangle]
+pub unsafe extern "C" fn hew_http_response_body_bytes(resp: *const HewHttpResponse) -> BytesTriple {
+    // SAFETY: the caller lends the response for the call.
+    bytes_of(unsafe { response_body(resp, "body_bytes") }.unwrap_or_default())
+}
+
 /// Get a copy of the response body as an owned managed string.
 ///
 /// Release the returned owner with `string_release`. Null is the canonical
@@ -892,24 +926,10 @@ pub unsafe extern "C" fn hew_http_response_status(resp: *const HewHttpResponse) 
 /// `resp` must be a valid [`HewHttpResponse`] pointer, or null.
 #[no_mangle]
 pub unsafe extern "C" fn hew_http_response_body(resp: *const HewHttpResponse) -> *mut HewString {
-    clear_http_last_error();
-    if resp.is_null() {
-        set_http_last_error_classified(
-            HTTP_ERR_INVALID_REQUEST,
-            0,
-            0,
-            "http.response.body: invalid response handle",
-        );
+    // SAFETY: the caller lends the response for the call.
+    let Some(bytes) = (unsafe { response_body(resp, "body") }) else {
         return std::ptr::null_mut();
-    }
-    // SAFETY: resp is a live HewHttpResponse borrowed by this call.
-    let response = unsafe { &*resp };
-    if response.body_allocation_failed || response.body.is_null() {
-        http_allocation_failed("hew_http_response_body", "reading response body");
-        return std::ptr::null_mut();
-    }
-    // SAFETY: the raw response owns body_len bytes independently of C terminators.
-    let bytes = unsafe { std::slice::from_raw_parts(response.body.cast(), response.body_len) };
+    };
     if let Ok(text) = string_from_utf8(bytes) {
         text
     } else {
@@ -1123,7 +1143,7 @@ pub unsafe extern "C" fn hew_http_response_headers(resp: *const HewHttpResponse)
 mod tests {
     use super::*;
     use crate::test_operation::Pending;
-    use crate::test_string::ManagedString;
+    use crate::test_string::{ManagedBytes, ManagedString};
     use std::ffi::CString;
     use std::ptr;
 
@@ -1252,7 +1272,7 @@ mod tests {
 
     #[test]
     fn response_status_accessor_returns_code() {
-        let resp = build_response(201, "created", std::ptr::null_mut());
+        let resp = build_response(201, b"created", std::ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse from build_response.
         assert_eq!(unsafe { hew_http_response_status(resp) }, 201);
         // SAFETY: resp is a valid HewHttpResponse.
@@ -1268,7 +1288,7 @@ mod tests {
     #[test]
     fn response_body_accessor_returns_copy() {
         clear_http_last_error();
-        let resp = build_response(200, "hello", std::ptr::null_mut());
+        let resp = build_response(200, b"hello", std::ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse.
         let body_ptr = unsafe { hew_http_response_body(resp) };
         // SAFETY: body_ptr is an owned managed string.
@@ -1287,10 +1307,28 @@ mod tests {
     }
 
     #[test]
+    fn a_binary_body_is_read_as_bytes_and_refused_as_text() {
+        let resp = build_response(200, b"\xffa\0b", ptr::null_mut());
+        // SAFETY: resp is live and the test owns the value it returns.
+        let body = ManagedBytes::owning(unsafe { hew_http_response_body_bytes(resp) });
+        assert_eq!(body.as_slice(), b"\xffa\0b");
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_NONE);
+        // SAFETY: resp is live.
+        assert!(unsafe { hew_http_response_body(resp) }.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_UTF8);
+        // SAFETY: resp is freed exactly once.
+        unsafe { hew_http_response_free(resp) };
+        // SAFETY: null is the tested case.
+        let absent = ManagedBytes::owning(unsafe { hew_http_response_body_bytes(ptr::null()) });
+        assert_eq!(absent.as_slice(), b"");
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+    }
+
+    #[test]
     fn response_body_allocation_failure_sets_last_error() {
         clear_http_last_error();
         fail_http_allocations_after(0);
-        let resp = build_response(200, "hello", std::ptr::null_mut());
+        let resp = build_response(200, b"hello", std::ptr::null_mut());
         reset_http_allocation_failures();
         // SAFETY: the response is valid but its raw body allocation failed.
         let body_ptr = unsafe { hew_http_response_body(resp) };
@@ -1313,7 +1351,7 @@ mod tests {
             "Content-Type".to_string(),
             "application/json".to_string(),
         )]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         let name = ManagedString::new("content-type");
         // SAFETY: resp and name are valid.
         let h = unsafe { hew_http_response_header(resp, name.as_ptr()) };
@@ -1348,7 +1386,7 @@ mod tests {
                 hew_cabi::vec::hew_vec_free(headers);
             }
         }
-        let response = build_response(200, "", ptr::null_mut());
+        let response = build_response(200, b"", ptr::null_mut());
         let name = ManagedString::new("x-header\0suffix");
         // SAFETY: the response and managed name remain live through the lookup.
         let value = unsafe { hew_http_response_header(response, name.as_ptr()) };
@@ -1363,7 +1401,7 @@ mod tests {
 
     #[test]
     fn response_header_missing_returns_empty_string() {
-        let resp = build_response(200, "", std::ptr::null_mut());
+        let resp = build_response(200, b"", std::ptr::null_mut());
         let name = ManagedString::new("x-missing");
         // SAFETY: resp and name are valid.
         let h = unsafe { hew_http_response_header(resp, name.as_ptr()) };
@@ -1382,7 +1420,7 @@ mod tests {
             "content-type".to_string(),
             "text/plain".to_string(),
         )]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         // SAFETY: resp is a valid HewHttpResponse.
         let ct = unsafe { hew_http_response_content_type(resp) };
         // SAFETY: ct is an owned managed string.
@@ -1462,7 +1500,7 @@ mod tests {
 
     #[test]
     fn response_body_empty_returns_empty_string() {
-        let resp = build_response(204, "", ptr::null_mut());
+        let resp = build_response(204, b"", ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse.
         let body_ptr = unsafe { hew_http_response_body(resp) };
         // SAFETY: body_ptr is an owned managed string.
@@ -1478,7 +1516,7 @@ mod tests {
 
     #[test]
     fn response_header_null_name_returns_empty() {
-        let resp = build_response(200, "", ptr::null_mut());
+        let resp = build_response(200, b"", ptr::null_mut());
         // SAFETY: name is null (tested scenario); resp is valid.
         let h = unsafe { hew_http_response_header(resp, ptr::null()) };
         // SAFETY: h is an owned managed string.
@@ -1520,7 +1558,7 @@ mod tests {
             ("Content-Type".to_string(), "application/json".to_string()),
             ("X-Rate-Limit".to_string(), "100".to_string()),
         ]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         let name = ManagedString::new("X-RATE-LIMIT");
         // SAFETY: resp and name are valid.
         let h = unsafe { hew_http_response_header(resp, name.as_ptr()) };
@@ -1566,7 +1604,7 @@ mod tests {
 
     #[test]
     fn response_headers_no_headers_field_returns_empty_vec() {
-        let resp = build_response(200, "", ptr::null_mut());
+        let resp = build_response(200, b"", ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse with null headers.
         let vec = unsafe { hew_http_response_headers(resp) };
         assert!(!vec.is_null());
@@ -1586,7 +1624,7 @@ mod tests {
             ("content-type".to_string(), "application/json".to_string()),
             ("x-request-id".to_string(), "abc-123".to_string()),
         ]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         // SAFETY: resp is a valid HewHttpResponse.
         let vec = unsafe { hew_http_response_headers(resp) };
         assert!(!vec.is_null());
@@ -1623,7 +1661,7 @@ mod tests {
     #[test]
     fn response_headers_outlive_response_and_clone_release() {
         let headers = Box::into_raw(Box::new(vec![("x-owner".into(), "kept".into())]));
-        let response = build_response(200, "body", headers);
+        let response = build_response(200, b"body", headers);
         // SAFETY: the response owns its captured headers until release below.
         let values = unsafe { hew_http_response_headers(response) };
         // SAFETY: values is an owned descriptor-backed vector; the clone is independent.
@@ -1649,7 +1687,7 @@ mod tests {
             "x-custom".to_string(),
             "my-value".to_string(),
         )]));
-        let resp = build_response(200, "", headers);
+        let resp = build_response(200, b"", headers);
         // SAFETY: resp is a valid HewHttpResponse.
         let vec = unsafe { hew_http_response_headers(resp) };
         assert!(!vec.is_null());
@@ -1677,7 +1715,7 @@ mod tests {
 
     #[test]
     fn build_response_preserves_body_length() {
-        let resp = build_response(200, "hello world", ptr::null_mut());
+        let resp = build_response(200, b"hello world", ptr::null_mut());
         // SAFETY: resp is a valid HewHttpResponse from build_response.
         let r = unsafe { &*resp };
         assert_eq!(r.body_len, 11);
@@ -2363,7 +2401,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_invalid_utf8_body_error() {
+    fn a_binary_response_arrives_whole() {
         use std::io::{Read as _, Write as _};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2392,19 +2430,20 @@ mod tests {
         let resp = send(&method, &url, headers);
         server.join().unwrap();
 
-        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_UTF8);
-        assert!(get_http_last_error().contains("invalid UTF-8"));
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_NONE);
         // SAFETY: resp and headers are owned here.
         unsafe {
-            let (status, _) = take_response(resp);
-            assert_eq!(status, -1);
+            assert_eq!(hew_http_response_status(resp), 200);
+            let body = ManagedBytes::owning(hew_http_response_body_bytes(resp));
+            assert_eq!(body.as_slice(), b"\xff\xfe");
+            hew_http_response_free(resp);
             hew_cabi::vec::hew_vec_free(headers);
         }
     }
 
     #[test]
     fn response_header_validation_classifies_bad_names_and_null_handle() {
-        let resp = build_response(200, "", ptr::null_mut());
+        let resp = build_response(200, b"", ptr::null_mut());
         let bad = ManagedString::new("Bad Header");
         // SAFETY: resp and bad are valid.
         assert!(unsafe { hew_http_response_header(resp, bad.as_ptr()) }.is_null());

@@ -7,6 +7,7 @@ use hew_cabi::string::HewString;
 use hew_cabi::vec::HewVec;
 use hew_runtime::async_io::library::{start_operation, LibraryOperation, OperationKind};
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::bytes::BytesTriple;
 use hew_runtime::wake::HewWaker;
 use serde_json::{json, Value};
 
@@ -25,14 +26,14 @@ fn sent() -> MutexGuard<'static, Vec<(u32, Send)>> {
 ///
 /// # Safety
 ///
-/// `method`, `url`, and `body` borrow managed strings (null means empty), and
-/// `headers` is null or a valid `Vec<(String, String)>` handle, during
+/// `method` and `url` borrow managed strings and `body` borrows a `bytes`
+/// value (null means empty), and `headers` is null or a valid `Vec<(String, String)>` handle, during
 /// submission. `waker` is null or live.
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_http_send(
     method: *const HewString,
     url: *const HewString,
-    body: *const HewString,
+    body: *const BytesTriple,
     headers: *mut HewVec,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
@@ -103,15 +104,13 @@ pub(super) fn answered(header: &Value, body: &[u8]) {
             message: host::text(header, "message"),
         })
     } else {
-        String::from_utf8(body.to_vec())
-            .map_err(|_| HttpFailure::invalid_utf8("failed to read response body: invalid UTF-8"))
-            .map(|body| Reply {
-                status: header["status"]
-                    .as_u64()
-                    .and_then(|status| u16::try_from(status).ok())
-                    .unwrap_or(0),
-                headers: host::headers(header),
-                body,
-            })
+        Ok(Reply {
+            status: header["status"]
+                .as_u64()
+                .and_then(|status| u16::try_from(status).ok())
+                .unwrap_or(0),
+            headers: host::headers(header),
+            body: body.to_vec(),
+        })
     });
 }

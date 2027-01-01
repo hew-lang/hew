@@ -24,6 +24,8 @@
 //! }
 //! ```
 
+import std.fs;
+
 import std.net;
 
 import std.net.mime;
@@ -233,7 +235,11 @@ impl Request {
         pairs
     }
 
-    /// Return the request body as text. Invalid UTF-8 returns an error.
+    /// Return the request body as text. Invalid UTF-8 returns an error; use
+    /// `body_bytes()` for a body that may not be text.
+    ///
+    /// The first read takes the body, by either method, and a later one is
+    /// empty.
     ///
     /// The server answers a request whose body it cannot take, and this call
     /// then returns an error: 413 over the size limit (at once when the
@@ -253,17 +259,34 @@ impl Request {
         value
     }
 
-    /// Consume this request and send a full HTTP response.
+    /// Return the request body as it arrived. It fails as `body()` does, except
+    /// that any content is accepted.
+    #[io_timeout]
+    pub fn body_bytes(self) -> bytes fails net.NetError {
+        let value = unsafe {
+            hew_http_request_body_bytes(self)
+        };
+        let failed = unsafe {
+            !hew_http_last_error().is_empty()
+        };
+        if failed {
+            return error last_error();
+        }
+        value
+    }
+
+    /// Consume this request and send a full HTTP response, whose `body` is text
+    /// or `bytes`. Name the `content_type` of a body that is not plain text.
     ///
     /// The `Content-Length` header is derived from `body` automatically. Waits
     /// until the client's connection has taken the response.
     #[io_timeout]
-    pub fn respond(consume self, status: i64, body: string, content_type: mime.ContentType = .Text) fails net.NetError {
+    pub fn respond(consume self, status: i64, body: dyn fs.Contents, content_type: mime.ContentType = .Text) fails net.NetError {
         if !valid_response_status(status) {
             return error net.NetError.InvalidArgument(f"HTTP response status {status} must be in 100..=599");
         }
         let result = unsafe {
-            hew_http_respond(self, status as i32, f"{content_type}", body)
+            hew_http_respond(self, status as i32, f"{content_type}", body.contents())
         };
         if result < 0 {
             return error last_error();
@@ -426,9 +449,10 @@ extern "C" {
     fn hew_http_request_method(req: Request) -> string;
     fn hew_http_request_path(req: Request) -> string;
     fn hew_http_request_body(req: Request) -> string;
+    fn hew_http_request_body_bytes(req: Request) -> bytes;
     fn hew_http_request_header(req: Request, name: string) -> string;
     fn hew_http_request_headers(req: Request) -> Vec<(string, string)>;
-    fn hew_http_respond(req: Request, status: i32, content_type: string, body: string) -> i32;
+    fn hew_http_respond(req: Request, status: i32, content_type: string, body: bytes) -> i32;
     fn hew_http_respond_stream(req: Request, status: i32, content_type: string) -> Sink<string>;
     fn hew_http_server_close(consume server: Server);
     fn hew_http_request_free(consume req: Request);

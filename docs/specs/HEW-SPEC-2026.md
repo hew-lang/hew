@@ -8657,8 +8657,8 @@ default time limit.
 
 1. a handler turn that is queued, running or suspended, whether it waits on a
    sleep, an I/O operation, a call to another actor, a stream or a channel;
-2. a pending one-shot timer, `mailbox(self, after: d)`, and an armed restart
-   backoff (§5.4);
+2. a pending one-shot timer, `mailbox(self, after: d)`, and, until Close
+   (§5.9.3), an armed restart backoff (§5.4);
 3. a live task. Tasks belong to a turn or to `main`, so this follows from the
    first rule and from `main` itself;
 4. a supervisor stop already requested and not yet finished, such as one
@@ -8682,6 +8682,10 @@ it is work only for the ordinary children that are already down.
 - An actor parked in `accept`, `recv`, `io.read_line` or on
   `os.shutdown_signal()` holds the program open with no limit. That is a
   server.
+- A restart backoff holds the program after `main` returned. A server whose only
+  work is a supervised child parked in `accept` therefore survives that child's
+  crash: nothing else holds the program until the child is back. Close ends
+  this (§5.9.3).
 - A batch program ends when its actors have emptied their queues. It does not
   stop its actors by hand.
 - A program whose actors are all idle ends when `main` returns.
@@ -8810,15 +8814,21 @@ A request moves the program through three phases.
 1. **Close.** Listeners end admission, shutdown observers wake, and a `main`
    that has no part in the stop ends: at once when a signal made the request,
    and otherwise at the next new work it starts. Periodic ticks and one-shot
-   timers that are not yet due are cancelled. Armed restart backoffs run under their existing
-   policy, budget and deadline.
+   timers that are not yet due are cancelled. Armed restart backoffs are no
+   longer work.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
-   and can be retried. A restart whose replacement is still in its `init`
-   when the request arrives is cancelled, and a stop held behind it applies
-   (§5.3). Nothing bounds this phase unless a `within` was given;
-   the operator's kill timer and a second signal remain the outer bound.
+   and can be retried. A restart backoff, whether it was armed before the
+   request or after it, runs on while other work remains, such as a turn that
+   waits with `restarted(child)`. Once backoffs are all that is left, they end
+   and the program goes on to Stop: a crash that waited for one is unrecovered,
+   so the run exits 1 (§5.8). A turn that waits for anything else a restart
+   might bring, such as `stopped(sup)`, does not keep a backoff running: it is
+   stalled (§5.9.5), as it is when no child has crashed. A restart whose replacement is still in
+   its `init` when the request arrives is cancelled, and a stop held behind it
+   applies (§5.3). Nothing bounds this phase unless a `within` was given; the
+   operator's kill timer and a second signal remain the outer bound.
 3. **Stop.** The sequence in §5.9.4.
 
 When only shutdown observers remain after `main` returns, Close wakes them
@@ -8990,7 +9000,7 @@ failure: a server waiting on a socket is running, not stuck.
 
 | Condition | Detection | Outcome |
 | --- | --- | --- |
-| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
+| **Stalled**: work remains but nothing can ever wake it | no ready turn, no timer of any kind armed except a restart backoff that no `restarted` waits for after a shutdown request, no I/O wait, no host or blocking-pool operation and no signal that can wake the waiting work | the program reports it at once, recovers it as below, runs Stop and exits 1 |
 | **Cut**: a `within` deadline arrived with work remaining | the deadline is an ordinary runtime-clock timer | the cut report (§5.9.3), exit 1 |
 | **Unresponsive**: a cancelled turn never reaches a suspension or safepoint, which happens only inside foreign code | a fixed acknowledgement period of one second of wall-clock time after cancellation; it bounds noticing a cancellation, not doing work, and time inside a deferred action does not count | the program reports it and exits 1 without freeing that actor |
 

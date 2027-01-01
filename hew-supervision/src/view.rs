@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use super::roles::Role;
 use super::{
-    ArmingId, Command, End, Event, Fault, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId,
-    Request, RoleIx, State,
+    ArmingId, Command, End, Event, Fault, FaultId, Forest, NodeId, Occupant, Phase, Recovery,
+    RecoveryId, Request, RoleIx, State,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -309,18 +309,20 @@ impl Forest {
     /// `#[background]` ones and those an ordinary crash stands for: such a
     /// crash, which a restart answers, stands for everything that restart
     /// takes. During its delay a restart owes what failed and what it has
-    /// already stopped.
+    /// already stopped, and nothing unless `delays` count.
     #[must_use]
-    pub fn foreground_returns(&self) -> BTreeSet<(NodeId, RoleIx)> {
+    pub fn foreground_returns(&self, delays: bool) -> BTreeSet<(NodeId, RoleIx)> {
+        let is_delayed = |recovery: &Recovery| matches!(recovery.phase, Phase::Delayed { .. });
+        let counts = |recovery: &Recovery| delays || !is_delayed(recovery);
         let ordinary = |id| {
             let crashes = self.faults.answered_by(id).map(|id| &self.faults[&id]);
             crashes.filter(|crash| !crash.background)
         };
         self.recoveries
             .walk()
-            .filter(|(id, _)| ordinary(*id).next().is_none())
+            .filter(|(id, recovery)| counts(recovery) && ordinary(*id).next().is_none())
             .flat_map(|(_, recovery)| {
-                let delayed = matches!(recovery.phase, Phase::Delayed { .. });
+                let delayed = is_delayed(recovery);
                 let down = |role: &RoleIx| {
                     let slot = self.role(recovery.node, *role);
                     slot.is_some_and(|slot| slot.state == State::Vacant)
@@ -335,8 +337,9 @@ impl Forest {
             .filter(|(node, role)| {
                 let mut restarts = self.recoveries.of(*node, *role);
                 !self.is_background(*node, *role)
-                    && !restarts.any(|(id, _)| {
-                        ordinary(id).any(|crash| (crash.node, crash.role) == (*node, *role))
+                    && !restarts.any(|(id, recovery)| {
+                        counts(recovery)
+                            && ordinary(id).any(|crash| (crash.node, crash.role) == (*node, *role))
                     })
             })
             .collect()
@@ -352,7 +355,7 @@ impl Forest {
 
     /// Whether a restart past its delay takes `role` and owes an ordinary child.
     fn serves_ordinary(&self, (node, role): (NodeId, RoleIx)) -> bool {
-        let owed = self.foreground_returns();
+        let owed = self.foreground_returns(false);
         let mut restarts = self.recoveries.of(node, role);
         restarts.any(|(id, recovery)| {
             let mut crashes = self.faults.answered_by(id);
@@ -444,6 +447,19 @@ impl Forest {
         self.way(role)
             .into_iter()
             .any(|(node, role)| self.waits_for_delay(node, role))
+    }
+
+    /// Whether a restart that waits out a delay can settle `role`: it brings
+    /// back the role or one above it, or works below the supervisor in it.
+    #[must_use]
+    pub fn waits_on_delay(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
+        let delayed = |recovery: &Recovery| matches!(recovery.phase, Phase::Delayed { .. });
+        self.waits_for_group(role)
+            || self.supervisor_at(role).is_some_and(|within| {
+                let mut restarts = self.recoveries.walk();
+                restarts
+                    .any(|(_, recovery)| delayed(recovery) && self.is_below(recovery.node, within))
+            })
     }
 
     /// Whether a restart of `node` that waits out a delay will take `role`.

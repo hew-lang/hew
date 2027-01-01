@@ -700,9 +700,9 @@ pub(crate) fn safepoint_tick() {
     fire_due_timers();
 }
 
-/// The earliest pending timer, or none when no timer is pending or the clock
-/// cannot move: a generator's clock reads zero throughout, so none of its
-/// timers can come due.
+/// The earliest pending timer, or none when no pending timer can wake the
+/// program, or the clock cannot move: a generator's clock reads zero
+/// throughout, so none of its timers can come due.
 fn next_timer() -> Option<crate::timer_deadline::Deadline> {
     if crate::generator::enabled() {
         return None;
@@ -718,9 +718,8 @@ pub(crate) fn a_timer_cannot_come_due() -> bool {
 fn pending_timer() -> Option<crate::timer_deadline::Deadline> {
     // SAFETY: the live process-owned wheel; the query takes its own lock.
     let next = unsafe { crate::timer_wheel::timer_wheel_next_deadline(global_wheel()) };
-    #[cfg(not(target_arch = "wasm32"))]
-    let next = next.filter(|&next| !crate::program_end::is_moot_deadline(next));
-    next
+    // SAFETY: as above.
+    next.filter(|_| unsafe { crate::program_end::has_waking_timer(global_wheel()) })
 }
 
 /// Move the clock to the earliest pending timer and fire what is due there.
@@ -1019,7 +1018,7 @@ pub extern "C" fn hew_guest_is_drained() -> bool {
         && !crate::task_scope::checked::TaskExecution::has_live_tasks()
         && !crate::lifetime::live_actors::has_active_guest_actor()
         && !crate::timer_periodic::has_pending_one_shots()
-        && !crate::supervisor::roots::has_pending_guest_work()
+        && !crate::supervisor::roots::has_pending_guest_work(true)
 }
 
 /// Restore autonomous admission after a retained snapshot or aborted attempt.

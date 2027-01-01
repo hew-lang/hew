@@ -2638,7 +2638,7 @@ fn main() {{
 }
 
 /// What holds a program open is named even when no actor does: a crashed child
-/// whose restart is armed.
+/// whose restart is armed. It no longer does once a signal asks for the stop.
 #[test]
 fn a_report_names_the_restart_that_holds_the_program() {
     require_codegen();
@@ -2662,7 +2662,7 @@ fn main() {
 "#;
     let dir = tempfile::tempdir().expect("create backoff directory");
     let binary = compile_fixture(source, dir.path(), 0);
-    let fixture = spawn_fixture_with_env(&binary, &[("HEW_SHUTDOWN_WITHIN", "0s")]);
+    let fixture = spawn_fixture(&binary);
     wait_for_line(&fixture.lines, "MAIN_DONE");
     // The supervisor arms the restart on a turn of its own.
     loop {
@@ -2678,10 +2678,49 @@ fn main() {
     signal(&fixture, libc::SIGTERM);
     let (status, _stdout, stderr) = finish_fixture(fixture);
     assert_eq!(status.code(), Some(1), "{status} {stderr}");
-    assert!(
-        stderr.contains("shutdown deadline (0s) reached"),
-        "{stderr}"
-    );
+}
+
+/// A program that only reads standard input ends at a signal. A restart delay
+/// does not change that, whether or not the operator set a deadline.
+#[test]
+fn a_signal_ends_a_read_of_stdin_beside_a_restart_delay() {
+    require_codegen();
+    let source = r#"
+import std.io;
+import std.restart;
+
+actor Fragile {
+    receive fn crash() { panic("fragile"); }
+}
+
+actor Reader {
+    receive fn read() {
+        println("READING");
+        let _ = io.read_line();
+    }
+}
+
+supervisor Tree {
+    backoff: restart.exponential(initial: 1h, maximum: 2h);
+    child fragile: Fragile;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let reader = spawn Reader;
+    let _ = tree.fragile.crash();
+    let _ = mailbox(reader).read();
+}
+"#;
+    let dir = tempfile::tempdir().expect("create stdin directory");
+    let binary = compile_fixture(source, dir.path(), 0);
+    for env in [vec![], vec![("HEW_SHUTDOWN_WITHIN", "1h")]] {
+        let fixture = spawn_fixture_with_env(&binary, &env);
+        wait_for_line(&fixture.lines, "READING");
+        signal(&fixture, libc::SIGTERM);
+        let (status, _stdout, stderr) = finish_fixture(fixture);
+        assert_eq!(status.code(), Some(1), "{env:?} {status} {stderr}");
+    }
 }
 
 /// A cut cancels `main` while it waits for the children it started: they are

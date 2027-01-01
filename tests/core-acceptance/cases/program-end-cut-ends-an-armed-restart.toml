@@ -1,6 +1,6 @@
 [[case]]
 id = "program-end-cut-ends-an-armed-restart"
-intent = "A shutdown deadline cuts a restart armed an hour away: the report names it, the stop order stops its supervisor without waiting out the backoff, the other child's stop hook runs and the run exits 1."
+intent = "A shutdown deadline cuts a restart armed an hour away that an accepted turn waits for: the stop order stops its supervisor without waiting out the backoff, the other child's stop hook runs and the run exits 1."
 source = "cases/program-end-cut-ends-an-armed-restart.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
@@ -10,4 +10,4 @@ workers = [1, 2, 8]
 [case.expected]
 stdout = "shutdown requested\nsteady stop\n"
 exit = 1
-reports = "hew: shutdown deadline (1s) reached; cancelled 1 actor\nhew:   Tree#3/fragile: restart pending\n"
+reports = "hew: shutdown deadline (1s) reached; cancelled 1 actor\nhew:   Client#4 handler wait: suspended\n"

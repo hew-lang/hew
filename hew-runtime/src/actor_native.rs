@@ -265,12 +265,15 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
     unsafe { hew_actor_dispatch_set_fault(context, fault.map_or(ptr::null_mut(), Box::into_raw)) };
 }
 
-/// Counts a task scope that an actor's turn opened, until the scope closes or
-/// leaves the actor with its generator. A scope that one of the turn's tasks
-/// opens is that task's to close, and has no count.
+/// Counts a task scope that an actor's turn opened, until the scope closes. A
+/// scope that one of the turn's tasks opens is that task's to close, and has no
+/// count.
 ///
-/// The count is shared, because a generator's scope can outlive the actor.
-#[derive(Debug, Default)]
+/// The count is shared, because a generator's scope can outlive the actor. Such
+/// a scope may close on another thread while a trap ends the actor's turn. It
+/// leaves the count last, after its tasks have ended, so a turn that no longer
+/// sees it has no task of it left either.
+#[derive(Debug)]
 pub(crate) struct TurnScope(Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>);
 
 impl TurnScope {
@@ -294,7 +297,7 @@ impl TurnScope {
 impl Drop for TurnScope {
     fn drop(&mut self) {
         if let Some(open) = &self.0 {
-            open.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            open.fetch_sub(1, std::sync::atomic::Ordering::Release);
         }
     }
 }
@@ -325,7 +328,7 @@ pub(crate) unsafe fn retire_unwound_turn(actor: &crate::actor::HewActor) {
         native
             .cleanup
             .turn_scopes
-            .load(std::sync::atomic::Ordering::Relaxed)
+            .load(std::sync::atomic::Ordering::Acquire)
             != 0
     }) {
         crate::output::flush();

@@ -1147,61 +1147,35 @@ gen fn values(consume ready: Sink<i64>) -> i64 {
 }
 
 actor Holder {
-    receive fn start(send_on: bool, next: Holder) {
+    receive fn start() {
         let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
         let items = stream.from_generator(values(ready));
         println(items.recv() ?? -1);
         let _ = started.recv();
-        if send_on {
-            mailbox(next).finish(items).expect("sent");
-            unsafe { hew_panic(); }
-        } else {
-            unsafe { hew_panic(); }
-            println(items.recv() ?? -1);
-        }
-    }
-
-    receive fn finish(consume items: Stream<i64>) {
+        unsafe { hew_panic(); }
         println(items.recv() ?? -1);
-    }
-
-    receive fn ping() -> i64 {
-        3
     }
 }
 
 fn main() {
-    let first = spawn Holder;
-    let second = spawn Holder;
-    mailbox(first).start(SEND_ON, second).expect("start");
-    stopped(first);
+    let holder = spawn Holder;
+    mailbox(holder).start().expect("start");
+    stopped(holder);
     sleep(1s);
-    println(second.ping() handle _ { -1 });
+    println("went on");
 }
 "#;
 
 /// A trap that skips the handler's cleanup leaves the tasks of its generators
-/// running, and their `Rc` values are the crashed actor's to free. A generator
-/// that the handler has sent on is the receiver's, and goes on.
+/// running, and their `Rc` values are the crashed actor's to free.
 #[test]
-fn trap_ends_the_program_only_for_the_generators_the_handler_still_has() {
+fn trap_beside_a_generator_with_a_running_task_ends_the_program() {
     require_codegen();
     let dir = tempdir();
-    let run = |send_on: &str| {
-        let source = TRAP_BESIDE_A_GENERATOR.replace("SEND_ON", send_on);
-        let binary = compile_fixture(&source, dir.path(), &format!("trap-{send_on}"));
-        let output = run_fixture(&binary);
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
-    };
-    let (code, stdout, stderr) = run("false");
-    assert_ne!(code, Some(0), "{stderr}");
+    let binary = compile_fixture(TRAP_BESIDE_A_GENERATOR, dir.path(), "trap");
+    let output = run_fixture(&binary);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("whose tasks may still run"), "{stderr}");
-    assert_eq!(stdout, "1\n");
-    let (code, stdout, stderr) = run("true");
-    assert_eq!(code, Some(1), "{stderr}");
-    assert_eq!(stdout, "1\n7\n3\n", "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
 }

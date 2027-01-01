@@ -352,7 +352,7 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         actor_turn: crate::owned_value_budget::transfer::current_binding().actor_turn,
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
-        turn: crate::actor_native::TurnScope::open(),
+        _turn: crate::actor_native::TurnScope::open(),
         cancelled: AtomicBool::new(false),
     }))
 }
@@ -587,7 +587,6 @@ pub unsafe extern "C" fn hew_managed_visit_task_scope(
             return 0;
         }
         if (*visitor).kind == HewManagedWalkKind::CommitTransfer {
-            (*scope).turn = crate::actor_native::TurnScope::default();
             (*scope).value_owner = crate::owned_value_budget::transfer::destination_owner(visitor);
             if let Some(binding) = crate::owned_value_budget::transfer::destination_binding(visitor)
             {

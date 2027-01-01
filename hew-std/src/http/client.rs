@@ -439,12 +439,99 @@ fn http_client() -> Result<Client, String> {
     static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     HTTP_CLIENT
         .get_or_init(|| {
-            hew_runtime::generator::host("use the network", Client::builder)
-                .redirect(redirect_policy())
-                .build()
-                .map_err(|error| error.to_string())
+            build_client(|builder| {
+                builder.connector_layer(tower::util::MapRequestLayer::new(|target| {
+                    let _ = OPENED.try_with(|opened| opened.set(true));
+                    target
+                }))
+            })
         })
         .clone()
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// A client that opens a connection for each request.
+fn unpooled_client() -> Result<Client, String> {
+    static UNPOOLED_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    UNPOOLED_CLIENT
+        .get_or_init(|| build_client(|builder| builder.pool_max_idle_per_host(0)))
+        .clone()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn build_client(
+    configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> Result<Client, String> {
+    let builder = hew_runtime::generator::host("use the network", Client::builder);
+    configure(builder.redirect(redirect_policy()))
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_family = "wasm"))]
+tokio::task_local! {
+    /// Whether the request that this task sends opened a connection.
+    static OPENED: std::cell::Cell<bool>;
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Send a request. A server may close a kept connection just as the request
+/// goes out on it. A GET or HEAD asks for no change, so it goes out once more,
+/// on a connection of its own; any other request may have taken effect.
+async fn send(
+    client: &Client,
+    request: reqwest::Request,
+) -> Result<reqwest::Response, HttpFailure> {
+    let failure = |error: reqwest::Error| HttpFailure::from_reqwest(&error, error.to_string());
+    let started = std::time::Instant::now();
+    let again = if request.method().is_safe() {
+        request.try_clone()
+    } else {
+        None
+    };
+    let (answer, opened) = OPENED
+        .scope(std::cell::Cell::new(false), async {
+            let answer = client.execute(request).await;
+            (answer, OPENED.with(std::cell::Cell::get))
+        })
+        .await;
+    match (answer, again) {
+        (Err(error), Some(mut again)) if !opened && closed_unanswered(&error) => {
+            if let Some(timeout) = again.timeout_mut() {
+                *timeout = timeout.saturating_sub(started.elapsed());
+            }
+            let client = unpooled_client().map_err(HttpFailure::connect)?;
+            client.execute(again).await.map_err(failure)
+        }
+        (answer, _) => answer.map_err(failure),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// Whether the connection ended before any part of an answer arrived.
+fn closed_unanswered(error: &reqwest::Error) -> bool {
+    use std::io::ErrorKind;
+    if error.is_timeout() || error.is_connect() {
+        return false;
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(cause) = cause.downcast_ref::<hyper::Error>() {
+            if cause.is_incomplete_message() || cause.is_canceled() {
+                return true;
+            }
+        }
+        if let Some(cause) = cause.downcast_ref::<std::io::Error>() {
+            if matches!(
+                cause.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+            ) {
+                return true;
+            }
+        }
+        source = cause.source();
+    }
+    false
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -496,10 +583,10 @@ async fn execute_request(
     if let Some(timeout) = timeout {
         request = request.timeout(timeout);
     }
-    let mut response = request
-        .send()
-        .await
+    let request = request
+        .build()
         .map_err(|error| HttpFailure::from_reqwest(&error, error.to_string()))?;
+    let mut response = send(&client, request).await?;
     let status = response.status().as_u16();
     let headers = capture_headers(response.headers())?;
     let limit = i64::try_from(max_body_bytes).unwrap_or(i64::MAX);
@@ -2428,6 +2515,95 @@ mod tests {
         // SAFETY: null response handle is explicitly rejected with InvalidRequest.
         assert!(unsafe { hew_http_response_header(ptr::null(), missing.as_ptr()) }.is_null());
         assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+    }
+
+    /// Read one request head and return its method; `None` once the client
+    /// has left.
+    fn read_method(stream: &mut std::net::TcpStream) -> Option<String> {
+        use std::io::Read as _;
+        let mut received = Vec::new();
+        let mut byte = [0u8; 1];
+        while !received.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte) {
+                Ok(0) | Err(_) => return None,
+                Ok(_) => received.push(byte[0]),
+            }
+        }
+        let head = String::from_utf8(received).unwrap();
+        head.split(' ').next().map(str::to_owned)
+    }
+
+    #[test]
+    fn a_read_survives_a_kept_connection_that_closes_and_a_write_reports_it() {
+        use std::io::Write as _;
+
+        const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Each connection answers its first request, keeps the connection,
+        // and closes it on reading the next one.
+        let served = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&served);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, log) = (stream.unwrap(), Arc::clone(&log));
+                thread::spawn(move || {
+                    let mut kept = false;
+                    while let Some(method) = read_method(&mut stream) {
+                        log.lock().unwrap().push((method, kept));
+                        if kept {
+                            break;
+                        }
+                        stream.write_all(ANSWER).unwrap();
+                        kept = true;
+                    }
+                });
+            }
+        });
+        let rt = runtime().unwrap();
+        let ask = |method: &str| {
+            rt.block_on(execute_request(
+                Outbound {
+                    method: method.to_owned(),
+                    url: format!("http://{addr}/"),
+                    body: None,
+                    headers: Vec::new(),
+                },
+                16,
+                Some(Duration::from_secs(5)),
+            ))
+            .map(|reply| reply.body)
+            .map_err(|failure| failure.kind)
+        };
+
+        for _ in 0..20 {
+            assert_eq!(ask("GET"), Ok("ok".to_owned()));
+        }
+        let lost = (0..20)
+            .filter(|_| match ask("POST") {
+                Ok(body) => {
+                    assert_eq!(body, "ok");
+                    false
+                }
+                Err(kind) => {
+                    assert_eq!(kind, HTTP_ERR_PROTOCOL);
+                    true
+                }
+            })
+            .count();
+
+        // Each write reached the server once, and the caller heard of each
+        // one that went unanswered.
+        let served = served.lock().unwrap();
+        let posts: Vec<_> = served
+            .iter()
+            .filter(|(method, _)| method == "POST")
+            .collect();
+        assert_eq!(posts.len(), 20);
+        assert_eq!(posts.iter().filter(|(_, kept)| *kept).count(), lost);
+        // Both methods met a kept connection that closed.
+        assert!(served.iter().any(|(method, kept)| method == "GET" && *kept));
+        assert!(lost > 0);
     }
 
     #[test]

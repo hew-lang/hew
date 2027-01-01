@@ -1,0 +1,58 @@
+// An array holds closures as the function type it is written with.
+fn twice(consume f: fn[clone](i64) -> i64) -> [fn[clone](i64) -> i64; 2] {
+    [f; 2]
+}
+
+fn none(consume f: fn[once]() -> string) -> [fn[once]() -> string; 0] {
+    [f; 0]
+}
+
+fn one(consume f: fn[once]() -> string) -> [fn[once]() -> string; 1] {
+    [f]
+}
+
+type Table {
+    steps: [fn(i64) -> i64; 3];
+}
+
+#[resource]
+type Tag {
+    id: i64;
+}
+
+impl Tag {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
+fn double(x: i64) -> i64 {
+    x * 2
+}
+
+fn main() {
+    let base = 10;
+    let table = Table { steps: [|x| x + base, double, |x| x - 1] };
+    var value = 1;
+    for step in table.steps {
+        value = step(value);
+        println(value);
+    }
+    let label = "sum".to_upper();
+    let pair = twice(|x| x + label.len());
+    println(pair[0](1) + pair[1](2));
+    println(label);
+    let repeated: Vec<fn[clone](i64) -> i64> = [|x| x + base; 3];
+    println(repeated[2](1));
+    let add = |x| x + label.len();
+    let named: Vec<fn[clone](i64) -> i64> = [add; 2];
+    println(named[0](4) + named[1](5));
+    let small: Vec<u8> = [7; 2];
+    println(small[1]);
+    let tag = Tag { id: 1 };
+    let _none = none(move || f"tag {tag.id}");
+    println("none");
+    let other = Tag { id: 2 };
+    let _one = one(move || f"tag {other.id}");
+    println("one");
+}

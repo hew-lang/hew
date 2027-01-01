@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stall-in-a-forked-task"
+intent = "A forked task that waits on a pipe nothing reads is a stall on every engine, in a handler and in main."
+source = "cases/program-end-stall-in-a-forked-task.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+
+[case.expected]
+stdout = ""
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   main: suspended\nhew:   Worker#1 handler work: waiting for a task\n"

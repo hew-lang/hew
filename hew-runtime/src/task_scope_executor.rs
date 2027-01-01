@@ -27,6 +27,28 @@ thread_local! {
 
 static LIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
 
+/// Live tasks that are queued or run, as opposed to those only a wake can move.
+static ACTIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Grows whenever a task starts or a wake makes one active again.
+static TASKS_ACTIVATED: AtomicUsize = AtomicUsize::new(0);
+
+/// Count `task` as active, or as one that only a wake can move. Whoever wakes
+/// it calls this before it stops counting as a wake source itself, and the
+/// task's own executor before the task can be woken: see
+/// [`crate::shutdown::can_progress`].
+pub(crate) fn count_active(task: &TaskWait, active: bool) {
+    if !task.set_active(active) {
+        return;
+    }
+    if active {
+        ACTIVE_TASKS.fetch_add(1, Ordering::AcqRel);
+        TASKS_ACTIVATED.fetch_add(1, Ordering::Release);
+    } else {
+        ACTIVE_TASKS.fetch_sub(1, Ordering::Release);
+    }
+}
+
 /// Readiness owns this allocation independently of the generated frame.
 pub(crate) struct TaskExecution {
     phase: ReadyState,
@@ -34,6 +56,7 @@ pub(crate) struct TaskExecution {
     transfer: Mutex<Option<Box<TransferGate>>>,
     /// What this task waits on as part of its actor's turn.
     wait: Arc<TaskWait>,
+    identity: usize,
 }
 
 #[derive(Default)]
@@ -68,17 +91,21 @@ impl TaskExecution {
         (task != 0 && context == current_context() as usize).then_some(task)
     }
 
-    /// Whether nothing but a wake can move this task: its poll has returned
-    /// pending, or it waits in an ordinary function.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn parked(&self) -> bool {
-        self.phase.parked() || self.wait.stackful_waiting()
-    }
-
+    /// Whether a task is queued or runs. One that waits moves only when what it
+    /// waits on does, which [`crate::shutdown::can_progress`] looks for itself.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn can_progress() -> bool {
-        let live = Self::live_count();
-        live != 0 && live > crate::program_end::observer::passive_tasks()
+        ACTIVE_TASKS.load(Ordering::Acquire) != 0
+    }
+
+    /// Grows whenever a task becomes active.
+    pub(crate) fn activated() -> usize {
+        TASKS_ACTIVATED.load(Ordering::Acquire)
+    }
+
+    /// The address of its task, which joins and observers know it by.
+    pub(crate) fn identity(&self) -> usize {
+        self.identity
     }
 
     pub(crate) fn live_count() -> usize {
@@ -98,6 +125,7 @@ impl TaskExecution {
             phase: ReadyState::queued(),
             transfer: Mutex::new(None),
             wait: wait_graph::fork(actor_turn),
+            identity: task as usize,
             driver: UnsafeCell::new(Driver {
                 code: None,
                 task,
@@ -113,6 +141,7 @@ impl TaskExecution {
                 trace: crate::tracing::current_context(),
             }),
         });
+        count_active(&execution.wait, true);
         execution
             .wait
             .delivery
@@ -126,6 +155,7 @@ impl TaskExecution {
     pub(crate) fn notify(self: &Arc<Self>) {
         self.wait.wake();
         if self.phase.notify() {
+            count_active(&self.wait, true);
             enqueue(self.clone());
         }
         // A nested provider may become quiescent while this task's frame is
@@ -165,6 +195,7 @@ impl TaskExecution {
             (wakes, requeue)
         };
         if requeue {
+            count_active(&self.wait, true);
             enqueue(self.clone());
         }
         for (_, wake) in wakes {
@@ -267,14 +298,20 @@ impl ReadyWork for TaskExecution {
         });
         POLLING_TASK.set(previous_task);
         let _ = set_current_context(previous);
+        // Before a wake can find the task idle. This worker counts meanwhile.
+        count_active(&self.wait, false);
         let requeue = self.phase.finish(finished);
         self.wake_frozen_owner();
         if finished {
             wait_graph::finish(&self.wait);
             LIVE_TASKS.fetch_sub(1, Ordering::Release);
         } else if requeue {
+            count_active(&self.wait, true);
             enqueue(self.clone());
+            return;
         }
+        // No turn needs to follow: the one that started the task can be over.
+        crate::program_end::turn_left(false);
     }
 }
 

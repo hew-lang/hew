@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-stall-in-a-held-generators-task"
+intent = "A task that outlives its turn inside a generator counts for the actor that holds it: its wait on work that cannot arrive is reported and the program ends."
+source = "cases/program-end-stall-in-a-held-generators-task.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+
+[case.expected]
+stdout = "1\nmain returns\nholder stops\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Holder#1: waiting for a task\n"

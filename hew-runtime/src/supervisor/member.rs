@@ -6,8 +6,6 @@
     reason = "supervision shares one private contract"
 )]
 use super::*;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::actor_native::wait_graph::join::StartWait;
 use crate::failure_snapshot::FailureSnapshot;
 use crate::lifetime::local_handles::{self, HeldSupervisorPin, HewLocalPidId, SupervisorPin};
 use crate::wake::{HewWaker, OwnedWaker};
@@ -82,9 +80,6 @@ pub struct HewMemberStart {
     invocation: Option<Box<native::NativeInvocation>>,
     /// The actor `init` returned, held undispatched until publication.
     built: Option<HewLocalPidId>,
-    /// A task's wait for a construction or restart to end.
-    #[cfg(not(target_arch = "wasm32"))]
-    waiting: Option<StartWait>,
     result: HewLocalPidId,
     failure: Option<Arc<FailureSnapshot>>,
     outcome: Option<Outcome>,
@@ -189,8 +184,6 @@ pub unsafe extern "C" fn hew_supervisor_member_new(
         reservation: None,
         invocation: None,
         built: None,
-        #[cfg(not(target_arch = "wasm32"))]
-        waiting: None,
         result: HewLocalPidId::INVALID,
         failure: None,
         outcome: None,
@@ -438,17 +431,8 @@ impl HewMemberStart {
         let published = if cancelled {
             Err(())
         } else {
-            let Some(published) = self.publish(sup, token) else {
-                #[cfg(not(target_arch = "wasm32"))]
-                if self.waiting.is_none() {
-                    self.waiting = StartWait::enter();
-                }
-                return None;
-            };
-            published
+            self.publish(sup, token)?
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        self.waiting.take();
         self.built = None;
         // Either way its first turn begins here, never before its supervisor
         // could hold it.

@@ -17,7 +17,7 @@ use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
 use crate::runtime_sync::InlineMutex;
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
-pub(crate) use executor::TaskExecution;
+pub(crate) use executor::{count_active, TaskExecution};
 use hew_cabi::value::HewValueLayout;
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::ffi::c_void;

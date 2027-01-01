@@ -378,15 +378,15 @@ fn child_exit_awaited() -> bool {
 }
 
 /// Whether anything could still wake the program's remaining work on the
-/// threaded runtime: runnable or running turns, a worker that has not parked,
-/// live tasks, any armed timer (periodic ones included), an armed restart,
+/// threaded runtime: runnable or running turns and tasks, a worker that has not
+/// parked, any armed timer (periodic ones included), an armed restart,
 /// which waits on a thread of its own, a producer mid-publication, or the host.
 ///
 /// The sources are read one at a time, while a turn moves between them: its
 /// wake leaves one, and its run parks it on another. Every wake schedules an
-/// actor before its source stops counting, and every run parks or finishes a
-/// turn, so a scan that found nothing holds only if none of that happened
-/// while it looked.
+/// actor or counts a task as active before its source stops counting, and every
+/// run parks or finishes a turn, so a scan that found nothing holds only if none
+/// of that happened while it looked.
 pub(crate) fn can_progress() -> bool {
     scan_finds(has_wake_source)
 }
@@ -397,6 +397,7 @@ fn scan_finds(look: impl Fn() -> bool) -> bool {
         (
             turns_moved(),
             crate::activation::STACKS_PARKED.load(Ordering::Acquire),
+            crate::task_scope::checked::TaskExecution::activated(),
             crate::supervisor::orders_issued(false),
         )
     };

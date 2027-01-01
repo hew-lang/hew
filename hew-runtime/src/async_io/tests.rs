@@ -341,6 +341,48 @@ fn queued_connection_deadline_wakes_before_producer_admission() {
     unsafe { hew_async_io_free(operation) };
 }
 
+/// A cancelled job can stay in a call that no interrupt reaches, such as a name
+/// lookup. Its caller waits for it, so the program hasn't stalled.
+#[test]
+fn a_cancelled_job_that_its_caller_waits_for_can_wake_the_program() {
+    let _runtime = crate::runtime_test_guard();
+    let (started, running) = std::sync::mpsc::channel();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let signal = Arc::new(ReadySignal::default());
+    // SAFETY: submission retains the descriptor; the job owns its inputs.
+    let operation = unsafe {
+        library::submit_socket_job(&descriptor(&signal), move |_| {
+            started.send(()).unwrap();
+            let _ = finished.recv();
+        })
+    };
+    running.recv_timeout(Duration::from_secs(5)).unwrap();
+    // SAFETY: the operation is live until its free below.
+    unsafe {
+        assert_eq!(hew_async_io_cancel(operation), 1);
+    }
+    // The pool doesn't count a job whose caller gave up.
+    while crate::shutdown::host_can_wake() {
+        std::thread::yield_now();
+    }
+    let cleanup = Arc::new(ReadySignal::default());
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(
+            hew_async_io_cleanup_status(operation, &descriptor(&cleanup)),
+            0
+        );
+    }
+    assert!(crate::shutdown::host_can_wake());
+    drop(finish);
+    await_ready(&cleanup);
+    while crate::shutdown::host_can_wake() {
+        std::thread::yield_now();
+    }
+    // SAFETY: release the sole creator reference after the job drained.
+    unsafe { hew_async_io_free(operation) };
+}
+
 #[test]
 fn unobserved_connected_socket_closes_when_operation_is_abandoned() {
     let _runtime = crate::runtime_test_guard();

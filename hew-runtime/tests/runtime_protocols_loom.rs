@@ -1,4 +1,6 @@
-#![cfg(not(target_arch = "wasm32"))]
+// Loom runs its threads as stack-switching coroutines, which ThreadSanitizer
+// cannot follow.
+#![cfg(not(any(target_arch = "wasm32", hew_tsan)))]
 
 #[test]
 fn resume_destroy() {

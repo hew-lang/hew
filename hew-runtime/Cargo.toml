@@ -144,8 +144,8 @@ rustls.workspace = true
 # Require rejection of distrusted intermediate certificate public keys.
 rustls-webpki = "0.103.16"
 # Its default backend, ring, would be a second crypto library beside AWS-LC.
-rcgen = { version = "0.14.8", default-features = false, features = [
-  "aws_lc_rs",
+rcgen = { version = "0.14.12", default-features = false, features = [
+  "aws_lc_rs_unstable", # ML-DSA
 ] }
 tokio = { version = "1", default-features = false, features = [
   "rt-multi-thread",

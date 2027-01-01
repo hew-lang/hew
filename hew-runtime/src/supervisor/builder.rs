@@ -332,6 +332,11 @@ fn finish(
                 role,
                 built: Built::Up(occupant),
             });
+            #[cfg(test)]
+            super::order_hooks::hit(
+                super::order_hooks::Point::Replaced,
+                ptr::from_ref(sup) as usize,
+            );
             invocation.release_member();
             orders.carry_out();
         }
@@ -345,7 +350,12 @@ fn finish(
             let failed = fault.code() != crate::fault::HEW_FAULT_CANCELLED
                 || sup.book.tree.read(|forest| forest.builds(recovery, role));
             let built = if failed {
-                let label = lifecycle::role_label(ptr::from_ref(sup).cast_mut(), berth.slot);
+                let mut label = lifecycle::role_label(ptr::from_ref(sup).cast_mut(), berth.slot);
+                let node = sup.book.node;
+                label.background = sup
+                    .book
+                    .tree
+                    .read(|forest| forest.is_background(node, role));
                 fault.report_role_crash(&label.path);
                 let record = open_supervised_fault(label);
                 Built::Faulted(FaultId::new(record.as_raw()))

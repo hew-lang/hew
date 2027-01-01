@@ -457,6 +457,7 @@ pub struct HewNativeRestartWait {
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: Slot,
     waker: Arc<crate::wake::OwnedWaker>,
+    _awaited: Option<super::tree::Awaited>,
 }
 
 impl std::fmt::Debug for HewNativeRestartWait {
@@ -478,8 +479,15 @@ pub(super) unsafe fn restart_wait(
     let waker = Arc::new(unsafe { crate::wake::OwnedWaker::retain(&*waker) });
     // Register before the first readiness check: every book on the role's
     // path wakes it.
-    let _ = read_role(owner, slot, Some(&waker));
-    Box::into_raw(Box::new(HewNativeRestartWait { owner, slot, waker }))
+    let view = read_role(owner, slot, Some(&waker));
+    Box::into_raw(Box::new(HewNativeRestartWait {
+        owner,
+        slot,
+        waker,
+        _awaited: view
+            .ok()
+            .map(|view| super::tree::Awaited::new(&view.book.tree, (owner, slot))),
+    }))
 }
 
 /// Wait for the stable role carried by an ordinary actor handle.

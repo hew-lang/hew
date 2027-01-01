@@ -51,6 +51,7 @@ struct Effects {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Held {
     suspends: bool,
+    chain: bool,
     observable: bool,
 }
 
@@ -60,6 +61,7 @@ impl std::ops::BitOr for Held {
     fn bitor(self, other: Self) -> Self {
         Self {
             suspends: self.suspends || other.suspends,
+            chain: self.chain || other.chain,
             observable: self.observable || other.observable,
         }
     }
@@ -108,12 +110,15 @@ impl ReleaseEffects {
                     semantic: required(&resource.ty)?.whole,
                     held: Held {
                         suspends,
+                        chain: required(&resource.ty)?.chains,
                         observable: true,
                     },
                 })
             })
             .collect::<Result<_, PhysicalError>>()?;
-        let mut table = Tables::compute(module, resources);
+        let mut table = Tables::compute(module, resources, &|ty| {
+            semantic.get(ty).is_some_and(|effects| effects.chains)
+        });
         macro_rules! project {
             ($table:ident, $glue:ident, $disposition:ident, $required:expr) => {
                 for (row, glue) in table.$table.iter_mut().zip(&module.$glue) {
@@ -163,6 +168,14 @@ impl ReleaseEffects {
         self.table.holds(action).held.suspends
     }
 
+    /// Whether a value released through `action` can hold a chain of values
+    /// without a bound: one of a type that can hold its own kind, or an erased
+    /// value, which can hold any.
+    #[must_use]
+    pub fn may_chain(&self, action: DestroyAction) -> bool {
+        self.table.holds(action).held.chain
+    }
+
     /// Whether releasing a value through `action` runs no user code, raises no
     /// fault and never waits, so it can finish in place.
     #[must_use]
@@ -180,15 +193,34 @@ impl ReleaseEffects {
 }
 
 impl Tables {
-    fn compute(module: &PhysicalModule, resource: Vec<Effects>) -> Self {
+    /// A chain of unbounded length that runs user code takes a continuation,
+    /// so that releasing it needs no native stack for each link.
+    fn compute(
+        module: &PhysicalModule,
+        resource: Vec<Effects>,
+        chains: &dyn Fn(&ResolvedTy) -> bool,
+    ) -> Self {
+        let seed = |ty: &ResolvedTy| Effects {
+            semantic: ReleaseProperties::default(),
+            held: Held {
+                suspends: chains(ty),
+                chain: chains(ty),
+                observable: false,
+            },
+        };
+        macro_rules! seeds {
+            ($glue:ident) => {
+                module.$glue.iter().map(|glue| seed(&glue.ty)).collect()
+            };
+        }
         let mut table = Self {
             resource,
-            aggregate: vec![Effects::default(); module.aggregate_glue.len()],
-            variant: vec![Effects::default(); module.variant_glue.len()],
-            vector: vec![Effects::default(); module.vector_glue.len()],
-            map: vec![Effects::default(); module.map_glue.len()],
-            set: vec![Effects::default(); module.set_glue.len()],
-            shared: vec![Effects::default(); module.shared_glue.len()],
+            aggregate: seeds!(aggregate_glue),
+            variant: seeds!(variant_glue),
+            vector: seeds!(vector_glue),
+            map: seeds!(map_glue),
+            set: seeds!(set_glue),
+            shared: seeds!(shared_glue),
         };
         let mut settled = false;
         while !settled {
@@ -244,12 +276,12 @@ impl Tables {
             | DestroyAction::StartKeysRelease | DestroyAction::ChildrenRelease
             // A weak handle owns no payload; dropping one only decrements.
             | DestroyAction::WeakRelease => Effects {
-                held: Held { suspends: false, observable: true },
+                held: Held { suspends: false, chain: false, observable: true },
                 ..Effects::default()
             },
             DestroyAction::Callable | DestroyAction::TraitObject | DestroyAction::SharedTraitObject => Effects {
                 semantic: ReleaseProperties::ERASED,
-                held: Held { suspends: true, observable: true },
+                held: Held { suspends: true, chain: true, observable: true },
             },
             DestroyAction::Resource(id) => self.resource[id.0 as usize],
             DestroyAction::Aggregate(id) => self.aggregate[id.0 as usize],

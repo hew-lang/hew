@@ -1,0 +1,10 @@
+enum Shape<T> {
+    Empty;
+    Full(T);
+}
+
+fn main() {
+    let a: Shape<i64> = Shape<string>.Empty;
+    let b = Shape<i64, i64>.Empty;
+    let c: Option<i64> = Option<string>.None;
+}

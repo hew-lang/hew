@@ -289,9 +289,26 @@ fn emit_live(
     code_owner: bool,
     optimizations: &[(&str, OptLevel)],
 ) {
-    let triple = native_emission_triple();
+    emit_live_for(
+        &native_emission_triple(),
+        directory,
+        name,
+        live,
+        code_owner,
+        optimizations,
+    );
+}
+
+fn emit_live_for(
+    triple: &str,
+    directory: &Path,
+    name: &str,
+    live: &hew_compile::live::LiveSubmission,
+    code_owner: bool,
+    optimizations: &[(&str, OptLevel)],
+) {
     let target = physical_target_for_inventory(
-        &triple,
+        triple,
         &hew_mir::physical::physical_type_inventory(&live.output.semantics().module),
     )
     .unwrap();
@@ -313,7 +330,7 @@ fn emit_live(
             &PhysicalEmitOptions {
                 module_name: &format!("{name}{suffix}"),
                 out_dir: directory,
-                target_triple: Some(&triple),
+                target_triple: Some(triple),
                 opt_level,
                 emit_llvm: true,
                 sanitizer: None,
@@ -324,6 +341,68 @@ fn emit_live(
             },
         )
         .unwrap();
+    }
+}
+
+/// A Windows DLL cannot import another DLL's data, so a generation reaches
+/// everything it shares with the runtime through functions.
+#[test]
+fn windows_generations_import_only_functions() {
+    use hew_compile::live::frontend::{InputKind, LiveFrontend};
+    use hew_types::session::SessionContents;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut frontend = LiveFrontend::new(
+        directory.path().to_path_buf(),
+        hew_compile::FrontendOptions::default(),
+    );
+    let compiler = hew_compile::Session::new(
+        hew_compile::SessionTarget::native(),
+        hew_compile::DiagnosticPolicy::default(),
+    );
+    for (name, kind, input) in [
+        (
+            "declarations",
+            InputKind::Declarations,
+            "#[wire] type Point { x: i64 @1; } \
+             supervisor Tree { child counter: Counter { total: 1 }; } \
+             actor Counter { var total: i64; receive fn add(by: i64) -> i64 { total += by; total } } \
+             fn deep(n: i64) -> i64 { if n == 0 { 0 } else { deep(n - 1) + 1 } } \
+             fn count() -> Generator<i64, ()> { gen { defer println(\"end\"); for i in 0..3 { yield i; } } }",
+        ),
+        (
+            "statements",
+            InputKind::Statements,
+            "let counter = spawn Counter { total: 40 }; \
+             let names: HashMap<string, Vec<f64>> = HashMap.new(); \
+             println(counter.add(2).expect(\"counter\")); println(deep(9)); let tree = spawn Tree; println(f\"{names:?}\"); \
+             for i in count() { println(i); }",
+        ),
+    ] {
+        let prepared = frontend.prepare(&compiler, input, kind).unwrap();
+        emit_live_for(
+            "x86_64-pc-windows-msvc",
+            directory.path(),
+            name,
+            &prepared.live,
+            true,
+            &[("", OptLevel::O0), ("_o2", OptLevel::O2)],
+        );
+        for suffix in ["", "_o2"] {
+            let ir = std::fs::read_to_string(directory.path().join(format!("{name}{suffix}.ll")))
+                .unwrap();
+            let imported: Vec<_> = ir
+                .lines()
+                .filter(|line| line.starts_with('@') && line.contains(" = external "))
+                .collect();
+            assert!(imported.is_empty(), "{name}{suffix}: {imported:#?}");
+            if name == "statements" {
+                let accessor = format!("call ptr @{}()", hew_cabi::STACK_LIMIT_ACCESSOR);
+                assert!(ir.contains(&accessor), "{suffix}");
+            }
+        }
+        let contents = vec![SessionContents::Full; prepared.slot_count() as usize];
+        frontend.commit(prepared, &contents).unwrap();
     }
 }
 

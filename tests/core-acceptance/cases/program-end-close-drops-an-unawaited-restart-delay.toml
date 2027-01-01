@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-close-drops-an-unawaited-restart-delay"
+intent = "After a shutdown request, accepted work finishes, restart delays that nothing waits for end with it, and each crash they leave makes the run exit 1."
+source = "cases/program-end-close-drops-an-unawaited-restart-delay.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "start 1\nstart 2\naccepted work finishes\nsteady stops\n"
+exit = 1
+reports = ""

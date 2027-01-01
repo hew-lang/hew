@@ -1,0 +1,41 @@
+// The task of a generator that an idle actor holds waits for room in a pipe
+// whose reader the same actor has. No turn is at work, and nothing can wake it.
+import std.stream;
+
+fn fill(consume out: stream.Sink<i64>) {
+    for i in 0..5 {
+        let _ = out.send(i);
+    }
+    out.close();
+}
+
+gen fn source(consume out: stream.Sink<i64>) -> i64 {
+    scope {
+        fork fill(out);
+        yield 1;
+        yield 2;
+    }
+}
+
+actor Holder {
+    let items: stream.Stream<i64>;
+    let values: Generator<i64, ()>;
+    init() {
+        let (out, back): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+        values = source(out);
+        items = back;
+    }
+    receive fn first() -> i64 {
+        values.next().expect("a value")
+    }
+    #[on(stop)]
+    fn stopping() {
+        println("holder stops");
+    }
+}
+
+fn main() {
+    let holder = spawn Holder;
+    println(holder.first().expect("first"));
+    println("main returns");
+}

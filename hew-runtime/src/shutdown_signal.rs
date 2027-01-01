@@ -340,6 +340,7 @@ pub(crate) fn unsubscribe(core: &Arc<ChannelCore>) {
 #[no_mangle]
 pub extern "C" fn hew_shutdown_signal_stream() -> *mut crate::stream::HewStreamPair {
     crate::generator::refuse("receive signals");
+    crate::driver::refuse_host("receive signals");
     crate::program_end::note_main_takes_part();
     match subscribe() {
         Ok(core) => crate::stream::shutdown_signal_stream(core),
@@ -796,6 +797,9 @@ mod tests {
             return;
         };
         super::install_runtime_handlers().expect("install the handlers");
+        // The race build leaves these signals to the dispatcher; here this
+        // thread takes them.
+        super::unix::confine_to_dispatcher(false);
         super::program_done();
         super::disarm_runtime_handlers();
         if order == "unread" {

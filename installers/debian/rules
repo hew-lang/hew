@@ -71,6 +71,7 @@ override_dh_auto_install:
 	install -m644 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/LICENSE-MIT \
 	              hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/LICENSE-APACHE \
 	              hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/NOTICE \
+	              hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/THIRD-PARTY-LICENSES \
 	              $(RUNTIME_DIR)/usr/share/doc/libhew$(HEW_VERSION)/
 	cp -r hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/std/. $(DESTDIR)/usr/share/hew/std/ 2>/dev/null || true
 	cp -r hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/include/. $(DESTDIR)/usr/include/
@@ -87,6 +88,8 @@ override_dh_auto_install:
 	              $(DESTDIR)/usr/share/doc/hew/LICENSE-APACHE
 	install -m644 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/NOTICE \
 	              $(DESTDIR)/usr/share/doc/hew/NOTICE
+	install -m644 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/THIRD-PARTY-LICENSES \
+	              $(DESTDIR)/usr/share/doc/hew/THIRD-PARTY-LICENSES
 	# The release binary is already stripped; its DWARF ships in the debug
 	# archive under .build-id/, which gdb finds below /usr/lib/debug.
 	install -d $(DBGSYM_DIR)/usr/lib/debug

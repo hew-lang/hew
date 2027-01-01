@@ -2,7 +2,12 @@
 //! unpacks every test program, so a new file belongs here unless a Make target
 //! or a CI job selects it by name.
 
+use hew_pkg::signing::compute_fingerprint;
+
 mod support;
+
+#[path = "../../hew-pkg/tests/support/ed25519_key.rs"]
+mod ed25519_key;
 
 #[path = "suite/actor_activity_e2e.rs"]
 mod actor_activity_e2e;
@@ -64,6 +69,8 @@ mod compile_wasm_parity;
 mod compiler_inspection_e2e;
 #[path = "suite/conditional_ask_return_ownership.rs"]
 mod conditional_ask_return_ownership;
+#[path = "suite/const_evaluation_e2e.rs"]
+mod const_evaluation_e2e;
 #[path = "suite/consuming_call_owner_transfer_e2e.rs"]
 mod consuming_call_owner_transfer_e2e;
 #[path = "suite/coro_thread_fence_e2e.rs"]

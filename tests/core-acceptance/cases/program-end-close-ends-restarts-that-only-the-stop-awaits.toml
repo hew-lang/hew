@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-close-ends-restarts-that-only-the-stop-awaits"
+intent = "After a shutdown request, an actor that waits for a whole supervisor doesn't keep a failing child's restart delays running: the program reports the wait and stops."
+source = "cases/program-end-close-ends-restarts-that-only-the-stop-awaits.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "steady stops\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Watcher#5 handler watch: suspended\n"

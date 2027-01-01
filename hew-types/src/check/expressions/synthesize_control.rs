@@ -1054,6 +1054,19 @@ impl Checker {
                 expected.clone()
             }
 
+            (
+                Expr::ArrayRepeat { value, count },
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
+                    args,
+                    ..
+                },
+            ) if args.len() == 1 => {
+                self.check_array_repeat(value, count, Some(&args[0]), span);
+                self.record_type(span, expected);
+                expected.clone()
+            }
+
             // A list literal where `bytes` is expected builds a byte buffer:
             // each element is a `u8`, so a literal out of range is refused.
             (Expr::Array(elems), Ty::Bytes) => {
@@ -1181,7 +1194,7 @@ impl Checker {
                     .eval_checked_scalar_const_expr(count, &ResolvedTy::I64)
                     .and_then(|value| match value {
                         crate::compile_time::ConstantValue::Integer(value) => u64::try_from(value)
-                            .map_err(|_| crate::check::const_eval::ConstEvalError::Overflow),
+                            .map_err(|_| crate::check::const_eval::ConstEvalError::OutOfRange),
                         _ => Err(crate::check::const_eval::ConstEvalError::NotConstant),
                     });
                 match count_value {

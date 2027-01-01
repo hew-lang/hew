@@ -1,0 +1,55 @@
+// The restart of `worker` takes the nested supervisor along, and its
+// `#[background]` child stops first. Virtual time does not pass that stop, so
+// the shutdown deadline is still ahead when `worker` is back. A later `stop` of
+// the tree holds the clock for the same hook.
+import std.restart;
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+    receive fn crash() {
+        panic("worker");
+    }
+}
+
+#[background]
+actor Helper {
+    receive fn nop() {}
+
+    #[on(stop)]
+    fn leave() {
+        println("helper stops");
+    }
+}
+
+actor Sleeper {
+    receive fn nap() {
+        sleep(2s);
+        println("the sleep ends");
+    }
+}
+
+supervisor Nested {
+    child helper: Helper;
+}
+
+supervisor App {
+    strategy: one_for_all;
+    child worker: Worker backoff: restart.exponential(initial: 300ms, maximum: 300ms);
+    child nested: Nested;
+}
+
+fn main() {
+    let app = spawn App;
+    let sleeper = spawn Sleeper;
+    let _ = app.worker.crash();
+    shutdown(within: 5s);
+    restarted(app.worker);
+    println("worker is back");
+    let _ = mailbox(sleeper).nap();
+    sleep(1ms);
+    stop(app);
+    stopped(app);
+    println("app has stopped");
+}

@@ -1,0 +1,43 @@
+[[case]]
+id = "spawn-field-initializer-weak"
+intent = "An Rc cell that a field's initializer leaves behind, and that the new actor reaches only through a Weak, moves to the new actor's account; an actor that can't hold it is refused."
+source = "cases/spawn-field-initializer-weak.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = """
+close 700
+close 5000
+close 10
+close 700
+close 8000
+close 20
+5500
+close 700
+close 5000
+close 10
+close 700
+close 8000
+close 20
+5500
+close 700
+close 5000
+close 10
+close 700
+close 8000
+close 20
+5500
+close 700
+close 5000
+close 10
+close 700
+close 8000
+close 20
+5500
+close 700
+refused HeapExceeded
+end
+"""
+exit = 1

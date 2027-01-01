@@ -1,0 +1,43 @@
+// A crash that follows a held stop is answered by a group restart the stop
+// waits for, also when its own hook answers first: `second` fails after the
+// stop, and the restart of `first` brings both back, so the run exits 0
+// (HEW-SPEC-2026 §5.3).
+import std.failure.{CrashAction, CrashInfo};
+
+actor Job {
+    let name: string;
+    let answer: duration;
+    init(called: string, after: duration) {
+        name = called;
+        answer = after;
+        println(f"{called} starts");
+    }
+    receive fn fail() {
+        panic(name);
+    }
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        sleep(answer);
+        println(f"{name} answers");
+        .Restart
+    }
+    #[on(stop)]
+    fn finish() {
+        println(f"{name} stops");
+    }
+}
+
+supervisor App {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child first: Job { called: "first", after: 600ms };
+    child second: Job { called: "second", after: 100ms };
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = app.first.fail();
+    stop(app);
+    let _ = app.second.fail();
+    println(f"{stopped(app):?}");
+}

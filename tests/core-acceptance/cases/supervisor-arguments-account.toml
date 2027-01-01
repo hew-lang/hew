@@ -1,0 +1,20 @@
+[[case]]
+id = "supervisor-arguments-account"
+intent = "A supervisor's arguments and the keys of its members belong to no actor's account: an actor with a limit starts many trees, a tree restarts after that actor has ended, and another actor tears it down."
+source = "cases/supervisor-arguments-account.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi"]
+workers = [4]
+
+[case.expected]
+stdout = """
+was made
+fails
+is cancelled
+[2004, 2005, 2004, 2004, 2005, 2004, 2004, 2005, 2004, 2004] 2
+[2004, 2005, 2004, 2004, 2005, 2004, 2004, 2005, 2004, 2004] 2
+[2004, 2005, 2004, 2004, 2005, 2004, 2004, 2005, 2004, 2004] 2
+[2004, 2005, 2004, 2004, 2005, 2004, 2004, 2005, 2004, 2004] 2
+"""
+exit = 0

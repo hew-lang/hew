@@ -1,0 +1,18 @@
+[[case]]
+id = "file-import-qualified-types"
+intent = "Enum cases and associated functions of an imported file's types work through the file's module name."
+source = "cases/file-import-qualified-types.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = """
+empty
+empty
+full 3
+full 4
+5
+6
+full 7
+"""
+exit = 0

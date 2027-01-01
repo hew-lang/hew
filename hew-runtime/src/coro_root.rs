@@ -108,8 +108,14 @@ impl RootExecution {
         };
         // SAFETY: this execution owns its token and retains the wake descriptor.
         let state = unsafe { hew_coro_state_new(waker, token) };
-        // SAFETY: this execution owns the fresh state.
-        unsafe { (*state).execution_mut().cleanup_level = crate::turn_poll::cleanup_level() };
+        // SAFETY: this execution owns the fresh state, and nothing has read it.
+        unsafe {
+            let execution = (*state).execution_mut();
+            execution.cleanup_level = crate::turn_poll::cleanup_level();
+            if previous.is_null() {
+                execution.value_owner = crate::owned_value_budget::ValueOwner::for_root();
+            }
+        }
         Self {
             context,
             state,

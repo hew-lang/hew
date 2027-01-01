@@ -294,7 +294,7 @@ impl Drop for ConsumedNodeConfig {
             if !field.is_null() {
                 // SAFETY: this owner is created only from the moved managed fields
                 // of one NodeConfig and drops each managed string once.
-                unsafe { crate::string::hew_string_drop(field.cast_mut()) };
+                unsafe { crate::string::hew_string_drop_managed(field.cast_mut()) };
             }
         }
         for field in [self.0.listen, self.0.seeds] {

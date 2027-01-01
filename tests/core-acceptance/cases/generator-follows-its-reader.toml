@@ -4,6 +4,7 @@ intent = "A generator's cancellation is its current reader's: an earlier reader'
 source = "cases/generator-follows-its-reader.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+not_starved = "Its first reads have to finish within a scope of 100 ms."
 engines = ["threads", "driver", "wasi"]
 workers = [1, 2]
 

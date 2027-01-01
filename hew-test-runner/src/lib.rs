@@ -71,7 +71,8 @@ pub fn test_selector(test: &discovery::TestCase) -> String {
     if let Some(doc) = &test.doc {
         return doc.selector.clone();
     }
-    format!("{}::{}", test.file, test.name)
+    let file = hew_compile::display_path(Path::new(&test.file));
+    format!("{file}::{}", test.name)
 }
 
 pub fn parse_seed(value: &str) -> Result<u64, String> {

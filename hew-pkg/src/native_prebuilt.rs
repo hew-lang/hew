@@ -9,6 +9,7 @@ use crate::client::{ApiError, RegistryClient};
 use crate::manifest::HewManifest;
 use crate::native::{build_rust_crate, embedded_rustc_identity, is_library_file};
 use crate::registry::Registry;
+use crate::trust::{NativeSubject, Subject};
 
 const DESCRIPTOR: &str = "native.json";
 
@@ -66,11 +67,16 @@ pub struct NativeDescriptor {
     pub library: String,
 }
 
-/// Publisher and registry proofs for one qualified native archive.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// One qualified native archive and what vouches for it: `proof`, or on a
+/// registry that makes none, the publisher and registry signatures beside it.
+#[derive(Debug, Clone, Deserialize)]
 pub struct NativeRecord {
     pub cksum: String,
+    #[serde(default)]
+    pub proof: Option<crate::trust::Proof>,
+    #[serde(default)]
     pub sig: String,
+    #[serde(default)]
     pub key_fp: String,
     #[serde(default)]
     pub source_checksum: String,
@@ -227,9 +233,14 @@ fn package_artifact(
         let (cache, namespace) = cache_location(&registry, &source_checksum, &identity)?;
         let name = &manifest.package.name;
         let version = &manifest.package.version;
-        if let Some(cached) =
-            cache.verified_online_cache_entry(&namespace, name, version, &locked.checksum)?
-        {
+        let trusted = crate::trust::known_keys(&registry)?;
+        if let Some(cached) = cache.verified_online_cache_entry(
+            &namespace,
+            name,
+            version,
+            &locked.checksum,
+            trusted.as_deref(),
+        )? {
             let path =
                 validate_descriptor(cached.pin.path(), manifest, &source_checksum, &identity)?;
             return Ok(Some(PrebuiltArtifact {
@@ -241,7 +252,7 @@ fn package_artifact(
         if cache
             .pin_package_dir_for_if_present(&namespace, name, version)
             .map_err(|error| format!("native artifact cache integrity check failed: {error}"))?
-            .is_some()
+            .is_some_and(|pin| !crate::registry::is_unproved(pin.path(), trusted.as_deref()))
         {
             return Err(
                 "native artifact cache integrity check failed against hew.lock".to_string(),
@@ -249,20 +260,24 @@ fn package_artifact(
         }
     }
     let config = crate::config::load_config().map_err(|error| error.to_string())?;
-    let mut client = RegistryClient::with_url(&registry);
-    if let Some(remote) = config.registries.as_ref().and_then(|registries| {
+    let remote = config.registries.as_ref().and_then(|registries| {
         registries
             .values()
             .find(|remote| crate::config::registry_identity(&remote.api) == registry)
-    }) {
-        if let Some(mode) = remote.wire_names {
-            client = client.with_wire_names(mode);
-        }
+    });
+    let client = if let Some(remote) = remote {
+        RegistryClient::for_remote(&config, remote)
     } else if registry == crate::config::default_registry_identity() {
-        client = RegistryClient::new_with_config(&config);
-        if client.registry_identity() != registry {
-            return Err("native artifact client changed retained registry identity".to_string());
+        RegistryClient::new_with_config(&config)
+    } else {
+        let client = RegistryClient::with_url(&registry);
+        match config.signing_keys(&registry) {
+            Some(keys) => client.with_signing_keys(keys),
+            None => client,
         }
+    };
+    if client.registry_identity() != registry {
+        return Err("native artifact client changed retained registry identity".to_string());
     }
     let artifact = fetch(&client, manifest, &source_checksum, &identity)?;
     if let Some(locked) = locked {
@@ -329,43 +344,45 @@ pub(crate) fn fetch(
         match client.get_native(&manifest.package.name, &manifest.package.version, identity) {
             Ok(record) => record,
             Err(ApiError::Server { status: 404, .. }) => return Ok(None),
-            Err(error) => return Err(format!("cannot fetch native artifact record: {error}")),
+            Err(error) => return Err(record_failure(manifest, &error)),
         };
-    if record.sig.is_empty() || record.key_fp.is_empty() {
-        return Err("native artifact requires a publisher signature".to_string());
-    }
-    crate::cli::verify_package_signature(client, &record.cksum, &record.sig, &record.key_fp)?;
-    client.verify_native_registry_signature(
-        &manifest.package.name,
-        &manifest.package.version,
-        source_checksum,
+    let native = NativeSubject {
         identity,
-        &record,
-    )?;
+        source_checksum,
+    };
+    let subject = Subject {
+        name: &manifest.package.name,
+        version: &manifest.package.version,
+        checksum: &record.cksum,
+        native: Some(native),
+    };
+    let registry_key = crate::trust::verify_native(client, &subject, &native, &record)?;
     let (cache, namespace) = cache_location(client.registry_identity(), source_checksum, identity)?;
     let name = &manifest.package.name;
     let version = &manifest.package.version;
     let slot = cache.package_slot_for(&namespace, name, version);
-    let cached = cache.verified_online_cache_entry(&namespace, name, version, &record.cksum)?;
+    let trusted = client.signing_keys();
+    let cached =
+        cache.verified_online_cache_entry(&namespace, name, version, &record.cksum, trusted)?;
     let pin = if let Some(cached) = cached {
         cached.pin
     } else {
         if cache
             .pin_package_dir_for_if_present(&namespace, name, version)
             .map_err(|error| format!("native artifact cache integrity check failed: {error}"))?
-            .is_some()
+            .is_some_and(|pin| !crate::registry::is_unproved(pin.path(), trusted))
         {
             return Err("native artifact cache integrity check failed".to_string());
         }
         let bytes = client
-            .download_tarball(&record.dl)
+            .download_native_archive(&record.dl)
             .map_err(|error| format!("cannot download advertised native artifact: {error}"))?;
         if crate::tarball::checksum_bytes(&bytes) != record.cksum {
             return Err("native artifact integrity check failed".to_string());
         }
         let staged = StagedDir::new(&slot)
             .map_err(|error| format!("cannot stage native artifact: {error}"))?;
-        crate::tarball::unpack(&bytes, staged.path()).map_err(|error| error.to_string())?;
+        crate::tarball::unpack_native(&bytes, staged.path()).map_err(|error| error.to_string())?;
         validate_descriptor(staged.path(), manifest, source_checksum, identity)?;
         Registry::write_cache_metadata(
             staged.path(),
@@ -373,6 +390,7 @@ pub(crate) fn fetch(
             name,
             version,
             &record.cksum,
+            registry_key.as_deref(),
             &bytes,
         )?;
         staged
@@ -389,6 +407,21 @@ pub(crate) fn fetch(
         },
         _pin: pin,
     }))
+}
+
+fn record_failure(manifest: &HewManifest, error: &ApiError) -> String {
+    let message = format!(
+        "cannot look up the prebuilt library of {}@{}: {error}",
+        manifest.package.name, manifest.package.version
+    );
+    if matches!(error, ApiError::Http(_)) {
+        format!(
+            "{message}\n  help: a new version of Hew needs a new library. Build once with a \
+             network connection; later builds work without one"
+        )
+    } else {
+        message
+    }
 }
 
 /// Build an archive using the same source snapshot and non-LTO builder as publication.
@@ -468,13 +501,13 @@ pub fn build(root: &Path, target: &str) -> Result<crate::tarball::PackResult, St
             contents: std::fs::read(artifact).map_err(|error| error.to_string())?,
         },
     ];
-    crate::tarball::pack_files(&files).map_err(|error| error.to_string())
+    crate::tarball::pack_native(&files).map_err(|error| error.to_string())
 }
 
 pub(crate) fn inspect(bytes: &[u8], staging_parent: &Path) -> Result<NativeDescriptor, String> {
     let staged = StagedDir::new(&staging_parent.join("native-inspect"))
         .map_err(|error| error.to_string())?;
-    crate::tarball::unpack(bytes, staged.path()).map_err(|error| error.to_string())?;
+    crate::tarball::unpack_native(bytes, staged.path()).map_err(|error| error.to_string())?;
     let descriptor = descriptor(staged.path())?;
     let manifest = crate::manifest::parse_manifest(&staged.path().join("hew.toml"))
         .map_err(|error| error.to_string())?;
@@ -491,6 +524,27 @@ pub(crate) fn inspect(bytes: &[u8], staging_parent: &Path) -> Result<NativeDescr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreachable_registry_says_to_build_once_online() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hew.toml");
+        std::fs::write(
+            &path,
+            "[package]\nname = \"acme.db\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let manifest = crate::manifest::parse_manifest(&path).unwrap();
+
+        let offline = record_failure(&manifest, &ApiError::Http("no route".into()));
+        assert!(offline.contains("acme.db@0.1.0"), "{offline}");
+        assert!(
+            offline.contains("Build once with a network connection"),
+            "{offline}"
+        );
+        let refused = record_failure(&manifest, &ApiError::Parse("bad record".into()));
+        assert!(!refused.contains("help:"), "{refused}");
+    }
 
     #[test]
     fn native_rebuild_preserves_verified_source_archive_identity() {
@@ -539,6 +593,7 @@ mod tests {
             "acme.provenance",
             "0.1.0",
             &published_checksum,
+            None,
             &published,
         )
         .unwrap();

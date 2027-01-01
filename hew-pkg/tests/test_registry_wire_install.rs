@@ -12,14 +12,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use clap::Parser;
+use ed25519_key::Ed25519Key;
 use hew_pkg::client::RegistryClient;
 use hew_pkg::config::{self, WireNames};
 use hew_pkg::registry::Registry;
-use hew_pkg::signing::{self, KeyPair};
+use hew_pkg::signing::compute_fingerprint;
 use hew_pkg::tarball;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
+
+#[path = "support/ed25519_key.rs"]
+mod ed25519_key;
 
 const VERSION: &str = "1.2.3";
 const PUBLISHED_AT: &str = "2026-01-02T03:04:05Z";
@@ -611,15 +615,15 @@ fn encode_path(text: &str) -> String {
 }
 
 struct Signers {
-    publisher: KeyPair,
-    registry: KeyPair,
+    publisher: Ed25519Key,
+    registry: Ed25519Key,
 }
 
 impl Signers {
     fn new() -> Self {
         Self {
-            publisher: KeyPair::generate(),
-            registry: KeyPair::generate(),
+            publisher: Ed25519Key::new(1),
+            registry: Ed25519Key::new(2),
         }
     }
 
@@ -673,12 +677,6 @@ impl SignedPackage {
         .unwrap();
         let packed = tarball::pack(directory.path(), &[], &[]).unwrap();
         let signature = signers.publisher.sign(packed.checksum.as_bytes());
-        signing::verify(
-            packed.checksum.as_bytes(),
-            &signature,
-            &signers.publisher.public_key_bytes(),
-        )
-        .unwrap();
         Self {
             name: name.to_owned(),
             manifest,

@@ -1331,6 +1331,7 @@ impl Checker {
                 Expr::Call { .. } | Expr::MethodCall { .. } | Expr::Index { .. }
             )
         {
+            self.record_encoder_candidates(expr, &key);
             let (callee, name) = match expr {
                 Expr::Call { function, .. } => (
                     self.callee_value_type(function),
@@ -1387,6 +1388,29 @@ impl Checker {
             self.record_invocation_effect(span, receiver, callee, format!("{name}(...)"));
         }
         self.record_intrinsic_suspension(expr, span);
+    }
+
+    /// A framed sink runs the encoder it was built with, so the construction
+    /// stands for its calls.
+    fn record_encoder_candidates(&mut self, expr: &Expr, key: &SpanKey) {
+        let builds_encoder = matches!(
+            self.call_target(key),
+            Some(
+                CallTarget::Runtime(crate::RuntimeCallFamily::SinkFromEncoder)
+                    | CallTarget::DeclaredRuntime {
+                        family: crate::RuntimeCallFamily::SinkFromEncoder,
+                        ..
+                    }
+            )
+        );
+        if let (true, Expr::Call { args, .. }) = (builds_encoder, expr) {
+            let Some((encode, span)) = args.get(1).map(hew_parser::ast::CallArg::expr) else {
+                return;
+            };
+            let candidates = self.callable_candidates_for_expr(encode, span);
+            self.indirect_call_candidates
+                .insert(key.clone(), candidates);
+        }
     }
 
     /// Publish the body ownership and effect edge of a checked invocation.

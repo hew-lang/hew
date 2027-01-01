@@ -54,6 +54,7 @@ impl Wait {
 
     pub(crate) fn text(self) -> String {
         match self {
+            Self::Sleep { .. } if crate::generator::enabled() => "sleeping".to_owned(),
             Self::Sleep { left } => format!(
                 "sleeping, wakes in {}",
                 crate::program_end::elapsed_duration(left)

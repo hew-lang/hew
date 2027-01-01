@@ -1,0 +1,43 @@
+// A crash of `worker` restarts its `#[background]` sibling with it, after a
+// delay. The stop of the sibling is a step of that restart, so virtual time
+// does not pass it: the restart is over at 300 ms, before the sleep ends.
+import std.restart;
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+    receive fn crash() {
+        panic("worker");
+    }
+}
+
+#[background]
+actor Helper {
+    receive fn nop() {}
+
+    #[on(stop)]
+    fn leave() {
+        println("helper stops");
+    }
+}
+
+actor Sleeper {
+    receive fn nap() {
+        sleep(2s);
+        println("the sleep ends");
+    }
+}
+
+supervisor App {
+    strategy: one_for_all;
+    child worker: Worker backoff: restart.exponential(initial: 300ms, maximum: 300ms);
+    child helper: Helper;
+}
+
+fn main() {
+    let app = spawn App;
+    let sleeper = spawn Sleeper;
+    let _ = app.worker.crash();
+    let _ = mailbox(sleeper).nap();
+}

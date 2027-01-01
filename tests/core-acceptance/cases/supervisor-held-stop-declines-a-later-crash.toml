@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-held-stop-declines-a-later-crash"
+intent = "A stop waits for the restarts it met. A child that crashes while the stop waits is not started again, reads as gone at once, and its crash makes the run exit 1."
+source = "cases/supervisor-held-stop-declines-a-later-crash.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [4]
+
+[case.expected]
+stdout = "first starts\nsecond starts\nOk(2)\nErr(Trapped: the handler faulted before replying)\nErr(Dead: the destination actor is gone and will not come back)\nfirst starts\nfirst stops\nStopped\n"
+exit = 1

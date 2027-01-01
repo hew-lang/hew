@@ -1,0 +1,14 @@
+pub enum Shape<T> {
+    Empty;
+    Full(T);
+}
+
+pub type Crate<T> {
+    value: T;
+}
+
+impl<T> Crate<T> {
+    pub fn make(consume value: T) -> Crate<T> {
+        Crate<T> { value: value }
+    }
+}

@@ -2439,6 +2439,9 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_clone(
 /// Move one key and one value into the map without running either `clone`. A
 /// key the map already holds is released, and the value replaces the old one.
 ///
+/// A decoder builds its maps and sets with this and the entry below before any
+/// account holds them, so what they release is in none.
+///
 /// # Safety
 /// Consume a ready insertion probe. Its key and `value` are independent owners
 /// matching the map descriptors, and neither is released by the caller.
@@ -2454,16 +2457,18 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take_entry(
     if unsafe { probe_unarmed(probe) } {
         return false;
     }
-    // SAFETY: the caller transfers both owners with the ready probe.
-    unsafe {
-        insert(
-            ready_mut(probe),
-            slot,
-            value,
-            InsertMode::TakeElement,
-            release_out,
-        )
-    }
+    owned_value_budget::with_value_owner(&None, || {
+        // SAFETY: the caller transfers both owners with the ready probe.
+        unsafe {
+            insert(
+                ready_mut(probe),
+                slot,
+                value,
+                InsertMode::TakeElement,
+                release_out,
+            )
+        }
+    })
 }
 
 /// # Safety
@@ -2492,16 +2497,18 @@ pub unsafe extern "C-unwind" fn hew_hashset_probe_insert_take(
         }
         return false;
     }
-    // SAFETY: the caller transfers the query owner; a set's value is plain ZST.
-    unsafe {
-        insert(
-            ready_mut(probe),
-            slot,
-            ptr::null(),
-            InsertMode::TakeElement,
-            release_out,
-        )
-    }
+    owned_value_budget::with_value_owner(&None, || {
+        // SAFETY: the caller transfers the query owner; a set's value is plain ZST.
+        unsafe {
+            insert(
+                ready_mut(probe),
+                slot,
+                ptr::null(),
+                InsertMode::TakeElement,
+                release_out,
+            )
+        }
+    })
 }
 
 /// # Safety

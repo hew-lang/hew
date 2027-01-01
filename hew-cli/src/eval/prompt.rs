@@ -11,7 +11,6 @@ use rustyline::history::DefaultHistory;
 use super::classify::{self, InputCompleteness, ReplCommand};
 use super::definitions::{defines_main, Definitions, Value};
 use super::outcome::EvalError;
-#[cfg(unix)]
 use super::persistent::{Persistent, StartError};
 use super::script::{Checked, Context, Script};
 
@@ -43,10 +42,11 @@ file for `hew eval <file>`.
 
 /// How the prompt runs a line.
 enum Engine {
-    #[cfg(unix)]
     Persistent(Box<Persistent>),
     /// Every line is a new program holding the remembered definitions.
-    Fresh { timeout: Option<Duration> },
+    Fresh {
+        timeout: Option<Duration>,
+    },
 }
 
 struct Prompt {
@@ -78,7 +78,6 @@ impl Prompt {
         }
         let checked = declared?;
         match (&mut self.engine, checked) {
-            #[cfg(unix)]
             (Engine::Persistent(engine), _) => engine.execute(&script, label),
             (Engine::Fresh { timeout }, Some(checked)) if script.runs() => {
                 checked.compile(&self.context)?.stream(*timeout)
@@ -91,7 +90,6 @@ impl Prompt {
     /// every line checks the whole script to do so.
     fn declare(&mut self, script: &Script, label: &str) -> Result<Option<Checked>, EvalError> {
         let checked = match &mut self.engine {
-            #[cfg(unix)]
             Engine::Persistent(engine) => {
                 engine.import_from(&self.context.import_dirs);
                 engine.declare(script, label)?;
@@ -122,7 +120,6 @@ impl Prompt {
             ));
         }
         match &mut self.engine {
-            #[cfg(unix)]
             Engine::Persistent(engine) => {
                 engine.import_from(&self.context.import_dirs);
                 engine.type_of(expression)
@@ -162,7 +159,6 @@ impl Prompt {
 
     fn values(&self) -> Vec<Value> {
         match &self.engine {
-            #[cfg(unix)]
             Engine::Persistent(engine) => engine.values(),
             Engine::Fresh { .. } => Vec::new(),
         }
@@ -172,16 +168,8 @@ impl Prompt {
         !matches!(self.engine, Engine::Fresh { .. })
     }
 
-    #[cfg_attr(
-        not(unix),
-        expect(
-            clippy::unnecessary_wraps,
-            reason = "only a live engine can fail to clear"
-        )
-    )]
     fn clear(&mut self) -> Result<(), EvalError> {
         let (definitions, values) = (self.definitions.len(), self.values().len());
-        #[cfg(unix)]
         if let Engine::Persistent(engine) = &mut self.engine {
             engine.clear()?;
         }
@@ -414,7 +402,6 @@ pub(super) fn run(
             eprintln!("warning: cannot save {}: {error}", history.display());
         }
     }
-    #[cfg(unix)]
     if let Engine::Persistent(engine) = &mut prompt.engine {
         engine.finish().unwrap_or_else(report);
     }
@@ -424,21 +411,12 @@ pub(super) fn run(
     Ok(prompt.failed && !terminal)
 }
 
-#[cfg_attr(
-    not(unix),
-    expect(
-        unused_variables,
-        clippy::unnecessary_wraps,
-        reason = "only Unix has an engine to start"
-    )
-)]
 fn start_engine(
     context: &Context,
     directory: &Path,
     timeout: Option<Duration>,
     terminal: bool,
 ) -> Result<Engine, Box<dyn std::error::Error>> {
-    #[cfg(unix)]
     match Persistent::start(context, directory, timeout, terminal) {
         Ok(engine) => return Ok(Engine::Persistent(Box::new(engine))),
         Err(StartError::Unavailable(reason)) => {

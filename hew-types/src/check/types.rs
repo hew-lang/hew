@@ -744,6 +744,13 @@ pub struct TypeCheckOutput {
     /// rewrite bridge and never reclassifies the receiver type downstream.
     pub actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     pub actor_delivery_calls: HashMap<SpanKey, crate::actor_delivery::ActorDeliveryCall>,
+    /// Actor handlers and methods that run only when something calls them. An
+    /// actor's other callbacks (hooks, `#[every]` handlers, interceptors) can
+    /// run once it is spawned.
+    pub called_actor_members: HashSet<crate::DefId>,
+    /// The declaration each expression names as a value: `K.f` in
+    /// `xs.map(K.f)`, a function or a compiler callable such as `to_string`.
+    pub function_values: HashMap<SpanKey, crate::DefId>,
     /// Checker-owned machine method dispatch decisions keyed by the method call span.
     ///
     /// Populated for every accepted `.step()` / `.state_name()` call on a
@@ -4225,6 +4232,8 @@ pub struct Checker {
     pub(super) try_width_casts: HashMap<SpanKey, (Ty, Ty)>,
     pub(super) actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     pub(super) actor_delivery_calls: HashMap<SpanKey, crate::actor_delivery::ActorDeliveryCall>,
+    pub(super) called_actor_members: HashSet<crate::DefId>,
+    pub(super) function_values: crate::LayeredMap<SpanKey, crate::DefId>,
     /// Machine method dispatch side-table. Mirrors [`TypeCheckOutput::machine_method_dispatch`].
     pub(super) machine_method_dispatch: HashMap<SpanKey, MachineMethodKind>,
     /// Function-tail Ok-coercion sites. Mirrors
@@ -4439,17 +4448,6 @@ pub struct Checker {
     /// about substitution. Keeping them apart
     /// avoids invalidating every existing reader.
     pub(super) current_type_param_bounds: Vec<ParamBounds>,
-    /// Const-generic parameters declared on each machine, keyed by
-    /// machine name. Populated during [`register_machine_decl`] from
-    /// `MachineDecl::const_params`. Used at instantiation sites
-    /// for arity matching and
-    /// to recover declaration-time default values when a call site
-    /// omits a const-arg.
-    ///
-    /// Each entry stores the parameter declarations in source-declared
-    /// order (the same order they appear in the `<...>` list, with
-    /// type params preceding const params per the parser convention).
-    pub(super) machine_const_params: HashMap<String, Vec<MachineConstParamDecl>>,
     /// Dedup set for declaration-level generic type bounds. Keyed by
     /// `(type_name, resolved_type_args, span_key)`: type annotations,
     /// constructor synthesis, and expected-type coercion may all observe the
@@ -5146,42 +5144,6 @@ pub(super) enum ConstValue {
     Float(f64),
 }
 
-/// Resolved declaration of a machine const-generic parameter.
-///
-/// Mirrors `hew_parser::ast::ConstParam` at the checker layer so the
-/// side table (`machine_const_params` on [`Checker`]) does not pin a
-/// downstream subsystem to the parser AST shape. The default value
-/// is stored as `u64` because only `usize` is admitted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MachineConstParamDecl {
-    pub name: String,
-    /// Only `usize` today; kept as a kind so widening is non-breaking.
-    pub ty: MachineConstParamTy,
-    /// `None` when the parameter has no `= value` clause.
-    pub default: Option<u64>,
-}
-
-/// Resolved const-param element type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MachineConstParamTy {
-    Usize,
-}
-
-/// Constexpr-evaluated machine const-argument value at an
-/// instantiation site, produced by
-/// [`Checker::validate_const_param_arg`].
-///
-/// Parallel to `hew_hir::mono::ConstValue` (defined in
-/// `hew-hir/src/mono/mangle.rs`) so the checker can resolve const-
-/// args without taking a dependency on `hew-hir`. Lowering
-/// converts this into the HIR variant when populating
-/// `MachineMonoKey::const_args`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MachineConstArgValue {
-    /// `usize` const-argument.
-    Usize(u64),
-}
-
 impl Checker {
     #[must_use]
     #[allow(
@@ -5298,6 +5260,8 @@ impl Checker {
             try_width_casts: HashMap::default(),
             actor_method_dispatch: HashMap::default(),
             actor_delivery_calls: HashMap::default(),
+            called_actor_members: HashSet::default(),
+            function_values: crate::LayeredMap::default(),
             machine_method_dispatch: HashMap::default(),
             tail_ok_coercions: HashSet::default(),
             yield_ok_coercions: HashSet::default(),
@@ -5378,7 +5342,6 @@ impl Checker {
             registered_stdlib_hew_sources: HashSet::default(),
             generic_ctx: Vec::new(),
             current_type_param_bounds: Vec::new(),
-            machine_const_params: HashMap::default(),
             reported_type_def_bound_violations: HashSet::default(),
             reported_actor_handle_type_spans: HashSet::default(),
             reported_unknown_dyn_traits: HashSet::default(),

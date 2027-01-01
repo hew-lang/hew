@@ -1,6 +1,7 @@
 //! What moves a locked version: `hew update` does, and an install or a change
 //! to `hew.toml` moves only what it has to.
 
+use crate::ed25519_key::Ed25519Key;
 use crate::support;
 
 use std::io::{Read as _, Write as _};
@@ -8,22 +9,21 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use hew_pkg::signing::KeyPair;
 use hew_pkg::tarball::PackResult;
 use support::hew_command;
 
 const PUBLISHED_AT: &str = "2026-01-02T03:04:05Z";
 
 struct Signers {
-    publisher: KeyPair,
-    registry: KeyPair,
+    publisher: Ed25519Key,
+    registry: Ed25519Key,
 }
 
 impl Signers {
     fn new() -> Self {
         Self {
-            publisher: KeyPair::generate(),
-            registry: KeyPair::generate(),
+            publisher: Ed25519Key::new(1),
+            registry: Ed25519Key::new(2),
         }
     }
 }

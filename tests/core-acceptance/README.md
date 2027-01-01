@@ -54,6 +54,13 @@ fixed time while another actor gets somewhere fails there: wait for the event
 instead. `not_starved = "reason"` leaves out a program that must keep a time
 limit of its own. `CORE_STARVED_SEED` picks the pauses.
 
+`make core-accounts` runs every `run` case with a memory account for each actor
+and for `main`, which only actors with `#[max_heap]` have otherwise. A program
+ends with a fatal error when it releases a value in an account that never held
+it, or when an actor ends with a charge left. Run it after a change to how values
+are counted, copied or released. `not_accounts = "reason"` leaves out a program
+that measures the memory the accounts take.
+
 A case that names `engines` must run on `threads` or `driver`, and the runner
 owns the scheduler: `HEW_WORKERS` and `HEW_DETERMINISTIC` are refused in
 `[case.env]`. Each native row runs at O0 and O2 (`--opt-level 0` or `2`

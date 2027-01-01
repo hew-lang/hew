@@ -257,13 +257,41 @@ impl Forest {
         self.route(id, role, delays, now);
     }
 
+    /// `role` failed while a stop waited, so only a restart of others brings it
+    /// back (spec 5.3).
+    pub(super) fn fail_late(
+        &mut self,
+        node: NodeId,
+        role: RoleIx,
+        fault: Option<(FaultId, Answer)>,
+    ) {
+        if let Some(taker) = self.taker(node, role) {
+            let id = self.open(node, role, Phase::Waiting { granted: true });
+            if let Some((fault, _)) = fault {
+                self.assign(fault, id);
+            }
+            self.merge(id, taker);
+        } else {
+            self.leave_late(node, role, fault);
+        }
+    }
+
+    /// `role` stays down, and `fault` open, until a restart takes the role along
+    /// or `node` ends.
+    pub(super) fn leave_late(
+        &mut self,
+        node: NodeId,
+        role: RoleIx,
+        fault: Option<(FaultId, Answer)>,
+    ) {
+        if let Some(state) = self.nodes.get_mut(&node) {
+            state.late.entry(role).or_default().extend(fault);
+        }
+    }
+
     /// The restart already granted that takes `role` before it builds.
     pub(super) fn taker(&self, node: NodeId, role: RoleIx) -> Option<RecoveryId> {
-        if self.nodes[&node]
-            .failing
-            .get(&role)
-            .is_some_and(|failing| failing.beyond)
-        {
+        if self.is_ruled_out(node, role) {
             return None;
         }
         self.takers(node, role)
@@ -600,6 +628,13 @@ impl Forest {
         for role in self.recoveries[&id].taken.clone().difference(&taken) {
             self.recoveries.let_go(id, *role);
         }
+        for role in &taken {
+            let state = self.nodes.get_mut(&node);
+            let late = state.and_then(|state| state.late.remove(role));
+            for (fault, _) in late.into_iter().flatten() {
+                self.assign(fault, id);
+            }
+        }
         self.recoveries.extend(id, BTreeSet::new(), taken);
         self.recoveries.set_plan(id, Plan::Stops(stops));
     }
@@ -738,6 +773,8 @@ impl Forest {
             Built::Faulted(fault) => fault,
             Built::Up(_) | Built::Nothing => None,
         };
+        let met = |fault: FaultId| !self.faults[&fault].late;
+        let late = self.holds_stop(node) && !self.faults.answered_by(id).any(met);
         if let Some(fault) = fault {
             self.faults.insert(
                 fault,
@@ -745,7 +782,9 @@ impl Forest {
                     node,
                     role,
                     occupant: None,
-                    owner: Some(id),
+                    late,
+                    background: self.is_background(node, role),
+                    owner: self.recoveries.contains(id).then_some(id),
                 },
             );
         }
@@ -763,6 +802,10 @@ impl Forest {
             // Back in place: another failure of it is another restart.
             self.recoveries.bring_back(id, role);
             self.build_next(id, now);
+            return;
+        }
+        if late {
+            self.leave_all_late(id, now);
             return;
         }
         // The replacement crashed in its `init`: a failure of its role, which
@@ -810,6 +853,30 @@ impl Forest {
         self.recoveries.set_phase(id, Phase::Stopping);
         self.rule_out_all_failing(node);
         self.advance(node, now);
+    }
+
+    /// `id` answers no crash that the stop met, and a replacement failed in its
+    /// `init`: what it has not brought back stays down.
+    fn leave_all_late(&mut self, id: RecoveryId, now: u64) {
+        let Recovery { node, taken, .. } = self.recoveries[&id].clone();
+        let faults: Vec<_> = self.faults.answered_by(id).collect();
+        for fault in faults {
+            self.faults.release(fault);
+            let role = self.faults[&fault].role;
+            self.leave_late(node, role, Some((fault, Answer::Restart)));
+        }
+        // Its construction is over, and nothing is left for it to answer but
+        // what still ends below a supervisor it replaced.
+        self.recoveries
+            .set_phase(id, Phase::Waiting { granted: true });
+        self.finish(id, Outcome::Unrecovered);
+        for role in taken {
+            let slot = self.role(node, role);
+            if slot.is_some_and(|slot| slot.state == State::Vacant) {
+                self.leave_late(node, role, None);
+            }
+        }
+        self.resume_waiting(node, now);
     }
 
     /// `node` cannot answer a failure: it ends, and its parent answers for

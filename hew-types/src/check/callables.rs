@@ -252,12 +252,12 @@ impl Checker {
         self.enforce_signature_bounds(&sig, &method_arguments, span);
         arguments.extend(method_arguments);
         self.record_function_value_application(declaration, &declaration_params, &arguments, span);
+        let key = super::SpanKey::in_module(span, self.current_module_idx);
         if let Some(operation) = &lifecycle {
-            self.actor_delivery_calls.insert(
-                super::SpanKey::in_module(span, self.current_module_idx),
-                operation.clone(),
-            );
+            self.actor_delivery_calls
+                .insert(key.clone(), operation.clone());
         }
+        self.function_values.insert(key, declaration);
         self.record_direct_call_target(span, target.clone());
         // A declaration with a checked body keeps its identity so calls through
         // the value inherit the body's effect; every other target has a static

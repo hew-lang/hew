@@ -5,6 +5,17 @@ use crate::compile_time::ConstantValue;
 use crate::ResolvedTy;
 use hew_parser::ast::{BinaryOp, BinaryStep, Expr, Literal, Span, Spanned, UnaryOp};
 
+/// What the checker recorded about an expression or a prefix of a binary chain.
+#[derive(Debug)]
+pub struct ScalarFacts {
+    /// The type that the expression computes its value at.
+    pub ty: Option<ResolvedTy>,
+    /// The wider type that the operator around it converts that value to.
+    pub converted: Option<ResolvedTy>,
+    /// The value, when it is a constant or already folded.
+    pub value: Option<ConstantValue>,
+}
+
 /// Evaluate scalar literal structure without invoking source functions.
 ///
 /// The callback supplies checker operand coercions and declaration-resolved
@@ -18,7 +29,7 @@ pub fn eval_scalar_const_expr(
     expr: &Spanned<Expr>,
     expected: &ResolvedTy,
     pointer_width: u8,
-    facts: &mut impl FnMut(&Span, Option<&Expr>) -> (Option<ResolvedTy>, Option<ConstantValue>),
+    facts: &mut impl FnMut(&Span, Option<&Expr>) -> ScalarFacts,
 ) -> Result<ConstantValue, ConstEvalError> {
     hew_parser::stack::ensure_sufficient_stack(|| {
         eval_scalar_const_expr_inner(expr, expected, pointer_width, facts)
@@ -29,12 +40,13 @@ fn eval_scalar_const_expr_inner(
     expr: &Spanned<Expr>,
     expected: &ResolvedTy,
     pointer_width: u8,
-    facts: &mut impl FnMut(&Span, Option<&Expr>) -> (Option<ResolvedTy>, Option<ConstantValue>),
+    facts: &mut impl FnMut(&Span, Option<&Expr>) -> ScalarFacts,
 ) -> Result<ConstantValue, ConstEvalError> {
-    let (ty, value) = facts(&expr.1, Some(&expr.0));
-    let ty = ty.as_ref().unwrap_or(expected);
-    if let Some(value) = value {
-        return Ok(coerce_scalar(value, ty));
+    let known = facts(&expr.1, Some(&expr.0));
+    let ty = known.ty.as_ref().unwrap_or(expected);
+    let converted = known.converted.as_ref().unwrap_or(ty);
+    if let Some(value) = known.value {
+        return Ok(coerce_scalar(value, converted));
     }
     let value = match &expr.0 {
         Expr::Literal(literal) => match literal {
@@ -49,9 +61,7 @@ fn eval_scalar_const_expr_inner(
             ConstantValue::Bytes(bytes.clone())
         }
         Expr::Unary { op, operand } => scalar_unary(*op, operand, ty, pointer_width, facts)?,
-        Expr::Binary { first, steps } => {
-            return eval_scalar_chain(first, steps, ty, pointer_width, facts);
-        }
+        Expr::Binary { first, steps } => eval_scalar_chain(first, steps, ty, pointer_width, facts)?,
         Expr::Ident(name) => return Err(ConstEvalError::UnknownConst(name.to_string())),
         Expr::FieldAccess { object, field } => {
             match eval_scalar_const_expr(object, ty, pointer_width, facts)? {
@@ -95,7 +105,8 @@ fn eval_scalar_const_expr_inner(
         }
         _ => return Err(ConstEvalError::NotConstant),
     };
-    finish_scalar(value, ty, pointer_width)
+    let value = finish_scalar(value, ty, pointer_width)?;
+    Ok(coerce_scalar(value, converted))
 }
 
 /// Give an operation's value its checked type, refusing an integer outside it.
@@ -115,15 +126,16 @@ fn finish_scalar(
     Ok(value)
 }
 
-/// Evaluate a binary chain left to right. Each intermediate value takes the
-/// checked type of its prefix span, defaulting to the type of the value it
-/// feeds, and a prefix the checker already folded is used as it stands.
+/// Evaluate a binary chain left to right. Each intermediate value is computed
+/// at the checked type of its prefix span, defaulting to the type of the value
+/// it feeds, and then converted for the next operator. A prefix the checker
+/// already folded is used as it stands.
 fn eval_scalar_chain(
     first: &Spanned<Expr>,
     steps: &[BinaryStep],
     ty: &ResolvedTy,
     pointer_width: u8,
-    facts: &mut impl FnMut(&Span, Option<&Expr>) -> (Option<ResolvedTy>, Option<ConstantValue>),
+    facts: &mut impl FnMut(&Span, Option<&Expr>) -> ScalarFacts,
 ) -> Result<ConstantValue, ConstEvalError> {
     let Some(last) = steps.len().checked_sub(1) else {
         return Err(ConstEvalError::NotConstant);
@@ -132,10 +144,13 @@ fn eval_scalar_chain(
     let mut seeded = None;
     let mut step_tys = vec![ty.clone()];
     for index in (0..last).rev() {
-        let (prefix_ty, prefix_value) = facts(&steps[index].span, None);
-        let prefix_ty = prefix_ty.unwrap_or_else(|| step_tys[step_tys.len() - 1].clone());
-        if let Some(value) = prefix_value {
-            seeded = Some(coerce_scalar(value, &prefix_ty));
+        let prefix = facts(&steps[index].span, None);
+        let prefix_ty = prefix
+            .ty
+            .unwrap_or_else(|| step_tys[step_tys.len() - 1].clone());
+        if let Some(value) = prefix.value {
+            let converted = prefix.converted.unwrap_or(prefix_ty);
+            seeded = Some(coerce_scalar(value, &converted));
             start = index + 1;
             break;
         }
@@ -159,8 +174,20 @@ fn eval_scalar_chain(
         let left_span = index
             .checked_sub(1)
             .map_or(&first.1, |previous| &steps[previous].span);
-        let operand_ty = facts(left_span, None).0.unwrap_or_else(|| step_ty.clone());
-        let combined = scalar_binary(step.op, value, right, step_ty, &operand_ty, pointer_width)?;
+        let left = facts(left_span, None);
+        let operand_ty = left
+            .converted
+            .or(left.ty)
+            .unwrap_or_else(|| step_ty.clone());
+        let value_in = coerce_scalar(value, &operand_ty);
+        let combined = scalar_binary(
+            step.op,
+            value_in,
+            right,
+            step_ty,
+            &operand_ty,
+            pointer_width,
+        )?;
         value = finish_scalar(combined, step_ty, pointer_width)?;
     }
     Ok(value)
@@ -171,7 +198,7 @@ fn scalar_unary(
     operand: &Spanned<Expr>,
     ty: &ResolvedTy,
     pointer_width: u8,
-    facts: &mut impl FnMut(&Span, Option<&Expr>) -> (Option<ResolvedTy>, Option<ConstantValue>),
+    facts: &mut impl FnMut(&Span, Option<&Expr>) -> ScalarFacts,
 ) -> Result<ConstantValue, ConstEvalError> {
     // A signed minimum's positive magnitude is outside its type. Its
     // negation is one literal operation, as in the integer evaluator.
@@ -371,6 +398,7 @@ fn float_binary(
             BinaryOp::Subtract => left - right,
             BinaryOp::Multiply => left * right,
             BinaryOp::Divide => left / right,
+            BinaryOp::Modulo => left % right,
             _ => return Err(ConstEvalError::NotConstant),
         }));
     }
@@ -379,6 +407,7 @@ fn float_binary(
         BinaryOp::Subtract => left - right,
         BinaryOp::Multiply => left * right,
         BinaryOp::Divide => left / right,
+        BinaryOp::Modulo => left % right,
         _ => return Err(ConstEvalError::NotConstant),
     })
 }

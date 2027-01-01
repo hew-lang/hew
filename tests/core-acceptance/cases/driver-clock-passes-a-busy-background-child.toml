@@ -1,0 +1,11 @@
+[[case]]
+id = "driver-clock-passes-a-busy-background-child"
+intent = "A background child that is always ready does not keep virtual time from a restart that will stop it later."
+source = "cases/driver-clock-passes-a-busy-background-child.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nslow stops\nworker starts\nworker is back\nslow stops\n"
+exit = 0

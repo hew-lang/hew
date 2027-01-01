@@ -492,7 +492,7 @@ impl Parser<'_> {
         let pattern = self.parse_pattern()?;
 
         let guard = if self.eat(&Token::If) {
-            Some(self.parse_expr()?)
+            Some(self.parse_expr_before_arrow()?)
         } else {
             None
         };
@@ -543,7 +543,7 @@ impl Parser<'_> {
             self.skip_select_arm();
             return Some(ParsedSelectArm::Skipped);
         }
-        let source = self.parse_expr()?;
+        let source = self.parse_expr_before_arrow()?;
         self.expect(&Token::FatArrow)?;
         let body_looks_like_block = self.arm_body_opens_block();
         let body = if body_looks_like_block {
@@ -617,14 +617,12 @@ impl Parser<'_> {
             Some(Token::DotDot) => true,
             // Empty struct literal `Foo {}`; where a body may follow, as in
             // `for x in xs {}`, the braces are the empty body.
-            Some(Token::RightBrace) => self.struct_literal_rule.get() == StructLiteralRule::Allowed,
+            Some(Token::RightBrace) => self.struct_literal_rule.get().allows_every_form(),
             Some(tok) if Self::is_ident_token(tok) => {
                 self.advance();
                 match self.peek() {
                     Some(Token::Colon | Token::Comma) => true,
-                    Some(Token::RightBrace) => {
-                        self.struct_literal_rule.get() == StructLiteralRule::Allowed
-                    }
+                    Some(Token::RightBrace) => self.struct_literal_rule.get().allows_every_form(),
                     _ => false,
                 }
             }

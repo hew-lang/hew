@@ -1716,6 +1716,14 @@ core-starved: hew-native $(XTASK_PREREQ) ## Test: compiled programs given almost
 		--hew-bin "$(DEBUG_HEW)" --repeat $(CORE_STARVED_REPEAT) --seed $(CORE_STARVED_SEED) \
 		$(CORE_ACCEPTANCE_ARGS)
 
+# Every actor and `main` get a memory account, which only actors with
+# `#[max_heap]` have otherwise. A value released in an account that never held
+# it ends the program, and so does a charge that an actor leaves behind.
+.PHONY: core-accounts
+core-accounts: hew-native $(XTASK_PREREQ) ## Test: compiled programs with a memory account for every actor
+	HEW_STD="$(CURDIR)/std" "$(XTASK)" core-acceptance --suite accounts --opt-level 0 \
+		--hew-bin "$(DEBUG_HEW)" $(CORE_ACCEPTANCE_ARGS)
+
 # The race run builds its runtime with the stall dump: a restart that never
 # finishes then shows the supervisors' state after its report.
 .PHONY: test-stall-dump

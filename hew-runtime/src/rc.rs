@@ -15,7 +15,7 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Header preceding the user data in an Rc allocation.
@@ -171,6 +171,34 @@ impl IntrusiveRcList {
 pub(crate) struct RcAllocations {
     inner: crate::runtime_sync::InlineMutex<Allocations>,
     waiters: crate::wake::ReadinessRegistrations,
+    /// Open task scopes whose tasks may use these allocations.
+    open_scopes: AtomicUsize,
+}
+
+/// The allocations that an open task scope's tasks use. They count the scope
+/// until it closes or its generator moves to another actor.
+#[derive(Debug)]
+pub(crate) struct ScopeOwner(Option<Arc<RcAllocations>>);
+
+impl ScopeOwner {
+    pub(crate) fn new(allocations: Option<Arc<RcAllocations>>) -> Self {
+        if let Some(allocations) = &allocations {
+            allocations.open_scopes.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(allocations)
+    }
+
+    pub(crate) fn allocations(&self) -> Option<&Arc<RcAllocations>> {
+        self.0.as_ref()
+    }
+}
+
+impl Drop for ScopeOwner {
+    fn drop(&mut self) {
+        if let Some(allocations) = &self.0 {
+            allocations.open_scopes.fetch_sub(1, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -184,6 +212,11 @@ struct Allocations {
 unsafe impl Send for Allocations {}
 
 impl RcAllocations {
+    /// Whether tasks may still run that use these allocations.
+    pub(crate) fn has_open_scopes(&self) -> bool {
+        self.open_scopes.load(Ordering::Acquire) != 0
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         let allocations = self.inner.lock();
         allocations.blocks.is_empty() && allocations.transfer_pins == 0
@@ -238,6 +271,67 @@ impl RcAllocations {
                 waiting: None,
             })),
         ]))
+    }
+}
+
+/// A strong handle on each cell of a list. An actor's field initializers run
+/// before it has an account, and can leave cells that its state reaches only
+/// through a `Weak` or not at all. Holding them makes them part of what moves
+/// to the actor.
+#[derive(Debug)]
+pub(crate) struct HeldCells(Vec<*mut u8>);
+
+impl RcAllocations {
+    /// # Safety
+    /// No code that owns a cell of this list runs until the handles are gone.
+    pub(crate) unsafe fn hold_all(&self) -> HeldCells {
+        let mut cells = Vec::new();
+        let allocations = self.inner.lock();
+        let mut header = allocations.blocks.head;
+        while !header.is_null() {
+            // SAFETY: the lock pins every member, and each has a strong owner.
+            unsafe {
+                cells.push(hew_rc_clone(header.cast::<u8>().add((*header).data_offset)));
+                header = (*header).next.get();
+            }
+        }
+        drop(allocations);
+        for cell in &cells {
+            // SAFETY: the handle just taken pins the cell.
+            unsafe { retain_managed_edge(*cell) };
+        }
+        HeldCells(cells)
+    }
+}
+
+impl HeldCells {
+    /// # Safety
+    /// As [`visit_managed`], for every held cell.
+    pub(crate) unsafe fn visit(
+        &self,
+        visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
+    ) -> i32 {
+        for cell in &self.0 {
+            // SAFETY: the held handle retains the cell.
+            let status = unsafe { visit_managed(*cell, visitor) };
+            if status != 0 {
+                return status;
+            }
+        }
+        0
+    }
+}
+
+impl Drop for HeldCells {
+    fn drop(&mut self) {
+        for cell in &self.0 {
+            // SAFETY: this consumes the handle that `hold_all` took.
+            let last = unsafe {
+                release_managed_edge(*cell);
+                release_strong(*cell)
+            };
+            assert!(last.is_none(), "an Rc cell lost its owner while it moved");
+        }
     }
 }
 
@@ -422,6 +516,10 @@ impl RcSurvivors {
 }
 
 pub(crate) fn current_allocations() -> Option<Arc<RcAllocations>> {
+    // SAFETY: a published invocation is live while its segment runs.
+    if let Some(invocation) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+        return invocation.execution().rc_owner.clone();
+    }
     let actor = crate::actor::hew_actor_self();
     if !actor.is_null() {
         // SAFETY: the canonical dispatch context pins its actor incarnation.

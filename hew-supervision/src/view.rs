@@ -1,8 +1,11 @@
 //! How a role reads to a caller, worked out from the state (spec 5.10.1).
 
+use std::collections::BTreeSet;
+
 use super::roles::Role;
 use super::{
-    ArmingId, End, FaultId, Forest, NodeId, Occupant, Phase, RecoveryId, Request, RoleIx, State,
+    ArmingId, Command, End, Event, Fault, FaultId, Forest, NodeId, Occupant, Phase, Recovery,
+    RecoveryId, Request, RoleIx, State,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,11 +56,66 @@ impl Forest {
                 }
             }
         }
-        match over {
+        let ruling = match over {
             Some(Ruling::Live) => Ruling::Gone,
             Some(over) => over,
             None => own,
+        };
+        if ruling == Ruling::Gone && self.comes_back_from_above(node, role) {
+            return Ruling::Returning { delayed: false };
         }
+        ruling
+    }
+
+    /// Whether `role`, or a supervisor above it, failed after a stop was
+    /// requested, and a restart further up is still to take it along.
+    fn comes_back_from_above(&self, node: NodeId, role: RoleIx) -> bool {
+        if !self.holds_stop(node) {
+            return false;
+        }
+        let mut late = false;
+        for (at, role) in self.path((node, role)) {
+            let Some(slot) = self.role(at, role) else {
+                return false;
+            };
+            let returns = slot.declared.returns;
+            let stays_down = match slot.state {
+                State::Gone | State::GaveUp => true,
+                State::Requested(request) => !returns.after(request),
+                _ => !returns.crashed,
+            };
+            if slot.declared.set || stays_down || self.is_ruled_out(at, role) {
+                return false;
+            }
+            if late && self.is_to_be_taken(at, role) {
+                return true;
+            }
+            late |= self.is_late(at, role);
+        }
+        false
+    }
+
+    /// Whether `role` failed after a stop was requested.
+    pub(super) fn is_late(&self, node: NodeId, role: RoleIx) -> bool {
+        self.nodes.get(&node).is_some_and(|state| {
+            state.late.contains_key(&role) || state.failing.get(&role).is_some_and(|at| at.late)
+        })
+    }
+
+    /// Whether the restart of a sibling will take `role`: one under way, one
+    /// that waits out a delay, or one that follows a crash or a requested end.
+    fn is_to_be_taken(&self, node: NodeId, role: RoleIx) -> bool {
+        self.taker(node, role).is_some()
+            || self.unruled_takers(node, role).next().is_some()
+            || self.waits_for_delay(node, role)
+            || self.takers(node, role).any(|other| {
+                other != role
+                    && !self.is_late(node, other)
+                    && self.role(node, other).is_some_and(|slot| {
+                        matches!(slot.state, State::Requested(request)
+                            if slot.declared.returns.after(request))
+                    })
+            })
     }
 
     /// Whether the supervisor `node` ends or a restart is to replace it.
@@ -163,6 +221,81 @@ impl Forest {
         self.recoveries.delayed_by(node, arming).is_some()
     }
 
+    #[must_use]
+    pub fn is_background(&self, node: NodeId, role: RoleIx) -> bool {
+        self.role(node, role)
+            .is_some_and(|slot| slot.declared.background)
+    }
+
+    /// The supervisor `node` has started: the role it was made for is
+    /// `#[background]` if every child it declares is. The role stays so while
+    /// nothing is in it.
+    pub(super) fn mark_background(&mut self, node: NodeId, background_sets: bool) {
+        let Some(state) = self.nodes.get(&node) else {
+            return;
+        };
+        let background = background_sets
+            && state
+                .roles
+                .own()
+                .iter()
+                .all(|role| self.is_background(node, *role));
+        if let Some((parent, role)) = state.parent {
+            if let Some(above) = self.nodes.get_mut(&parent) {
+                above.roles.set_background(role, background);
+            }
+        }
+    }
+
+    /// Whether `event`, not applied yet, is about `#[background]` children
+    /// alone.
+    #[must_use]
+    pub fn is_background_event(&self, event: &Event) -> bool {
+        match event {
+            Event::Declared { declared, .. } => declared.background,
+            Event::Installed { node, role, .. }
+            | Event::Crashed { node, role, .. }
+            | Event::Ended { node, role, .. }
+            | Event::Built { node, role, .. }
+            | Event::EndBegun { node, role, .. } => self.is_background(*node, *role),
+            Event::DelayElapsed { node, arming } => {
+                let recovery = self.recoveries.delayed_by(*node, *arming);
+                recovery.is_some_and(|id| {
+                    let mut failed = self.recoveries[&id].failed.iter();
+                    failed.all(|role| self.is_background(*node, *role))
+                })
+            }
+            Event::RequestRole { node, path, .. } => {
+                matches!(path[..], [role] if self.is_background(*node, role))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `command`, which a background event led to, is about such a
+    /// child as well. A group restart can take others with it.
+    #[must_use]
+    pub fn is_background_command(&self, command: &Command) -> bool {
+        match command {
+            Command::EndActor { node, role, .. }
+            | Command::Build { node, role, .. }
+            | Command::CancelBuild { node, role, .. }
+            | Command::Spent { node, role }
+            | Command::Restarting { node, role }
+            | Command::Exhausted { node, role, .. } => self.is_background(*node, *role),
+            Command::Arm { node, arming, .. } => self.is_background_event(&Event::DelayElapsed {
+                node: *node,
+                arming: *arming,
+            }),
+            Command::Settle { background, .. } => *background,
+            // Its `Settle` follows.
+            Command::Declined { .. } | Command::DiscardActor { .. } | Command::Disarm { .. } => {
+                true
+            }
+            Command::EndNode { .. } | Command::Escalated { .. } | Command::FailProgram => false,
+        }
+    }
+
     /// The crashes a restart under way answers, with whether that restart waits
     /// out a delay.
     pub fn restarting_faults(&self) -> impl Iterator<Item = (FaultId, bool)> + '_ {
@@ -172,24 +305,72 @@ impl Forest {
         })
     }
 
-    /// The roles that wait out a delay after an end that was no crash.
-    pub fn delayed_returns(&self) -> impl Iterator<Item = (NodeId, RoleIx)> + '_ {
-        self.recoveries.walk().filter_map(|(id, recovery)| {
-            let Phase::Delayed { role, .. } = recovery.phase else {
-                return None;
-            };
-            let answers = self.faults.answered_by(id).next().is_some();
-            (!answers).then_some((recovery.node, role))
+    /// The roles that a restart has yet to bring back, each once, except
+    /// `#[background]` ones and those an ordinary crash stands for: such a
+    /// crash, which a restart answers, stands for everything that restart
+    /// takes. During its delay a restart owes what failed and what it has
+    /// already stopped, and nothing unless `delays` count.
+    #[must_use]
+    pub fn foreground_returns(&self, delays: bool) -> BTreeSet<(NodeId, RoleIx)> {
+        let is_delayed = |recovery: &Recovery| matches!(recovery.phase, Phase::Delayed { .. });
+        let counts = |recovery: &Recovery| delays || !is_delayed(recovery);
+        let ordinary = |id| {
+            let crashes = self.faults.answered_by(id).map(|id| &self.faults[&id]);
+            crashes.filter(|crash| !crash.background)
+        };
+        self.recoveries
+            .walk()
+            .filter(|(id, recovery)| counts(recovery) && ordinary(*id).next().is_none())
+            .flat_map(|(_, recovery)| {
+                let delayed = is_delayed(recovery);
+                let down = |role: &RoleIx| {
+                    let slot = self.role(recovery.node, *role);
+                    slot.is_some_and(|slot| slot.state == State::Vacant)
+                };
+                let taken = recovery.taken.iter();
+                let taken = taken.filter(move |role| !delayed || down(role));
+                let roles = recovery.failed.iter().chain(taken);
+                roles
+                    .filter(|role| !recovery.back.contains(role))
+                    .map(|role| (recovery.node, *role))
+            })
+            .filter(|(node, role)| {
+                let mut restarts = self.recoveries.of(*node, *role);
+                !self.is_background(*node, *role)
+                    && !restarts.any(|(id, recovery)| {
+                        counts(recovery)
+                            && ordinary(id).any(|crash| (crash.node, crash.role) == (*node, *role))
+                    })
+            })
+            .collect()
+    }
+
+    /// Whether work of the program waits for the end of what is in `role`: the
+    /// stop of a supervisor above it, or a restart of an ordinary child that
+    /// takes it or a supervisor above it.
+    #[must_use]
+    pub fn work_awaits_end(&self, node: NodeId, role: RoleIx) -> bool {
+        self.is_ending(node) || self.path((node, role)).any(|at| self.serves_ordinary(at))
+    }
+
+    /// Whether a restart past its delay takes `role` and owes an ordinary child.
+    fn serves_ordinary(&self, (node, role): (NodeId, RoleIx)) -> bool {
+        let owed = self.foreground_returns(false);
+        let mut restarts = self.recoveries.of(node, role);
+        restarts.any(|(id, recovery)| {
+            let mut crashes = self.faults.answered_by(id);
+            let mut roles = recovery.failed.iter().chain(&recovery.taken);
+            !matches!(recovery.phase, Phase::Delayed { .. })
+                && !recovery.back.contains(&role)
+                && (crashes.any(|id| !self.faults[&id].background)
+                    || roles.any(|role| owed.contains(&(node, *role))))
         })
     }
 
-    /// Whether a restart is under way: any, or one that is not waiting out a
-    /// delay.
-    #[cfg(target_arch = "wasm32")]
-    pub fn is_restarting(&self, delayed: bool) -> bool {
-        self.recoveries
-            .walk()
-            .any(|(_, recovery)| delayed || !matches!(recovery.phase, Phase::Delayed { .. }))
+    /// Each restart under way: whether it waits out a delay.
+    pub fn restarts(&self) -> impl Iterator<Item = bool> + '_ {
+        let all = self.recoveries.walk();
+        all.map(|(_, recovery)| matches!(recovery.phase, Phase::Delayed { .. }))
     }
 
     /// Whether the occupant of `waiter`, or a supervisor above it, is being
@@ -228,7 +409,11 @@ impl Forest {
     pub fn is_settling(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
         self.supervisor_at(role).is_some_and(|within| {
             let below = |node: NodeId| self.is_below(node, within);
-            self.faults.walk().any(|(_, fault)| below(fault.node))
+            // A late crash on its own replaces nothing.
+            let settles = |fault: &Fault| !fault.late || fault.owner.is_some();
+            self.faults
+                .walk()
+                .any(|(_, fault)| settles(fault) && below(fault.node))
                 || self
                     .recoveries
                     .walk()
@@ -262,6 +447,19 @@ impl Forest {
         self.way(role)
             .into_iter()
             .any(|(node, role)| self.waits_for_delay(node, role))
+    }
+
+    /// Whether a restart that waits out a delay can settle `role`: it brings
+    /// back the role or one above it, or works below the supervisor in it.
+    #[must_use]
+    pub fn waits_on_delay(&self, role: &(NodeId, Vec<RoleIx>)) -> bool {
+        let delayed = |recovery: &Recovery| matches!(recovery.phase, Phase::Delayed { .. });
+        self.waits_for_group(role)
+            || self.supervisor_at(role).is_some_and(|within| {
+                let mut restarts = self.recoveries.walk();
+                restarts
+                    .any(|(_, recovery)| delayed(recovery) && self.is_below(recovery.node, within))
+            })
     }
 
     /// Whether a restart of `node` that waits out a delay will take `role`.
@@ -402,7 +600,13 @@ impl Forest {
             State::Taken => returning(returns.crashed && self.is_awaited(node, role)),
             State::GaveUp => returning(self.returns_by_restart(node, role)),
             State::Vacant => {
-                returning(self.nodes[&node].starting || self.returns_by_restart(node, role))
+                let state = &self.nodes[&node];
+                let back = if state.late.contains_key(&role) {
+                    returns.crashed && self.is_to_be_taken(node, role)
+                } else {
+                    state.starting
+                };
+                returning(back || self.returns_by_restart(node, role))
             }
         }
     }
@@ -416,8 +620,12 @@ impl Forest {
         let Some(slot) = state.roles.get(role) else {
             return false;
         };
-        if state.failing.get(&role).is_some_and(|at| at.beyond) {
+        if self.is_ruled_out(node, role) {
             return false;
+        }
+        // Another restart can still take one that failed late.
+        if state.failing.get(&role).is_some_and(|at| at.late) {
+            return self.is_to_be_taken(node, role) || self.returns_by_restart(node, role);
         }
         let affordable = |since: u64| self.spent(node, since) < state.intensity;
         // One that crashed before it was reported is judged once it is. A delay

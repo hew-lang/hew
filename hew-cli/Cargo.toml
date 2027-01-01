@@ -43,6 +43,7 @@ hew-codegen-rs = { path = "../hew-codegen-rs" }
 hew-parser = { path = "../hew-parser" }
 hew-types = { path = "../hew-types" }
 hew-pkg = { path = "../hew-pkg" }
+hew-live = { path = "../hew-live" }
 clap.workspace = true
 clap_complete.workspace = true
 getrandom = "0.4"
@@ -62,7 +63,6 @@ wasmparser = "0.262.0"
 object = "0.40"
 
 [target.'cfg(unix)'.dependencies]
-hew-live = { path = "../hew-live" }
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -77,14 +77,23 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+base64.workspace = true
+ed25519-dalek = "3"
 hew-wasm = { path = "../hew-wasm" }
 hew-observe-protocol = { path = "../hew-observe-protocol" }
 memchr = "2"
 url = "2"
 ipnet = "2"
+proptest.workspace = true
 hew-testutil = { path = "../hew-testutil" }
 finl_unicode = { version = "=1.5.0", default-features = false, features = [
   "categories",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Security",
+  "Win32_System_Pipes",
 ] }
 
 [build-dependencies]

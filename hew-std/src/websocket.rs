@@ -1661,7 +1661,6 @@ struct PendingHandshake {
         >,
     >,
     deadline: Instant,
-    #[expect(dead_code, reason = "Held for its Drop decrement of active_handshakes")]
     guard: OwnedCallGuard,
 }
 
@@ -1681,7 +1680,10 @@ struct HewWsServerInner {
     active_accepts: ActiveAcceptState,
     active_handshakes: Arc<AtomicUsize>,
     max_pending_handshakes: usize,
+    /// Clients still sending their request. They stay here between accepts.
     pending_handshakes: Mutex<VecDeque<PendingHandshake>>,
+    /// Clients whose handshake ended just as their accept gave up.
+    ready: Mutex<VecDeque<Box<HewWs>>>,
 }
 
 #[derive(Debug, Default)]
@@ -1770,10 +1772,14 @@ impl HewWsServer {
             active_handshakes: Arc::new(AtomicUsize::new(0)),
             max_pending_handshakes,
             pending_handshakes: Mutex::new(VecDeque::new()),
+            ready: Mutex::new(VecDeque::new()),
         });
         let stopping = Arc::clone(&inner);
         Ok(Self {
-            _admission: library::CloseObserver::new(move || stopping.listener.stop()),
+            _admission: library::CloseObserver::new(move || {
+                stopping.listener.stop();
+                drop_waiting_clients(&stopping);
+            }),
             inner,
         })
     }
@@ -1782,7 +1788,7 @@ impl HewWsServer {
         self.inner
             .active_accepts
             .cancel_and_wait(&self.inner.cancel);
-        clear_pending_handshakes(&self.inner);
+        drop_waiting_clients(&self.inner);
     }
 }
 
@@ -1794,14 +1800,17 @@ impl Drop for HewWsServer {
     }
 }
 
+fn server_closing(inner: &HewWsServerInner) -> bool {
+    inner.cancel.load(Ordering::Acquire) || library::listeners_closed()
+}
+
+/// Why this accept has to end. Unless the server itself is closing, the clients
+/// it was waiting for stay queued for the next accept.
 fn check_accept_abort(
     inner: &HewWsServerInner,
     request: Option<&SocketCancellation>,
 ) -> Option<HewWsAcceptResult> {
-    if inner.cancel.load(Ordering::Acquire)
-        || library::listeners_closed()
-        || request.is_some_and(SocketCancellation::is_explicitly_cancelled)
-    {
+    if server_closing(inner) || request.is_some_and(SocketCancellation::is_explicitly_cancelled) {
         return Some(HewWsAcceptResult::Cancelled);
     }
     if request.is_some_and(SocketCancellation::is_timed_out) {
@@ -1813,12 +1822,10 @@ fn check_accept_abort(
     None
 }
 
-fn clear_pending_handshakes(inner: &HewWsServerInner) {
-    let drained = {
-        let mut queue = lock_or_recover(&inner.pending_handshakes);
-        std::mem::take(&mut *queue)
-    };
-    drop(drained);
+fn drop_waiting_clients(inner: &HewWsServerInner) {
+    let pending = std::mem::take(&mut *lock_or_recover(&inner.pending_handshakes));
+    let ready = std::mem::take(&mut *lock_or_recover(&inner.ready));
+    drop((pending, ready));
 }
 
 enum AdmitOutcome {
@@ -1827,22 +1834,17 @@ enum AdmitOutcome {
 }
 
 fn admit_pending_sockets(
-    inner: &Arc<HewWsServerInner>,
+    inner: &HewWsServerInner,
     request: Option<&SocketCancellation>,
 ) -> AdmitOutcome {
     use tungstenite::handshake::HandshakeError;
 
     while inner.active_handshakes.load(Ordering::Acquire) < inner.max_pending_handshakes {
         let Some(listener) = inner.listener.socket() else {
-            clear_pending_handshakes(inner);
             return AdmitOutcome::Accepted(HewWsAcceptResult::Cancelled);
         };
         match listener.accept() {
             Ok((stream, _addr)) => {
-                if let Some(abort) = check_accept_abort(inner, request) {
-                    clear_pending_handshakes(inner);
-                    return AdmitOutcome::Accepted(abort);
-                }
                 let mut stream = match DeadlineTcp::new(stream) {
                     Ok(stream) => stream,
                     Err(error) => {
@@ -1870,11 +1872,6 @@ fn admit_pending_sockets(
                 let guard = OwnedCallGuard::new(Arc::clone(&inner.active_handshakes));
                 match tungstenite::accept_with_config(MaybeTlsStream::Plain(stream), Some(config)) {
                     Ok(mut ws) => {
-                        if let Some(abort) = check_accept_abort(inner, request) {
-                            drop(guard);
-                            clear_pending_handshakes(inner);
-                            return AdmitOutcome::Accepted(abort);
-                        }
                         if let Err(err) = set_server_websocket_blocking(&mut ws) {
                             return AdmitOutcome::Accepted(HewWsAcceptResult::Error(
                                 ws_io_errno(&err),
@@ -1901,7 +1898,6 @@ fn admit_pending_sockets(
             }
             Err(err) => {
                 if let Some(abort) = check_accept_abort(inner, request) {
-                    clear_pending_handshakes(inner);
                     return AdmitOutcome::Accepted(abort);
                 }
                 return AdmitOutcome::Accepted(HewWsAcceptResult::Error(
@@ -1915,80 +1911,89 @@ fn admit_pending_sockets(
 }
 
 fn step_pending_handshakes(
-    inner: &Arc<HewWsServerInner>,
+    inner: &HewWsServerInner,
     request: Option<&SocketCancellation>,
 ) -> Option<HewWsAcceptResult> {
     use tungstenite::handshake::HandshakeError;
 
-    let mut batch = {
-        let mut queue = lock_or_recover(&inner.pending_handshakes);
-        std::mem::take(&mut *queue)
-    };
-    let mut ready = None;
-    let mut still_pending = VecDeque::with_capacity(batch.len());
-    while let Some(mut pending) = batch.pop_front() {
-        if let Some(abort) = check_accept_abort(inner, request) {
-            drop(pending);
-            drop(batch);
-            drop(still_pending);
-            clear_pending_handshakes(inner);
-            return Some(abort);
+    let mut untried = std::mem::take(&mut *lock_or_recover(&inner.pending_handshakes));
+    let mut unfinished = VecDeque::new();
+    let mut result = None;
+    while result.is_none() {
+        result = check_accept_abort(inner, request);
+        if result.is_some() {
+            break;
         }
-        if Instant::now() >= pending.deadline {
-            continue;
-        }
-        match pending.mid.handshake() {
+        let Some(PendingHandshake {
+            mid,
+            deadline,
+            guard,
+        }) = untried.pop_front()
+        else {
+            break;
+        };
+        match mid.handshake() {
             Ok(mut ws) => {
-                if let Err(err) = set_server_websocket_blocking(&mut ws) {
-                    ready = Some(HewWsAcceptResult::Error(
+                result = Some(match set_server_websocket_blocking(&mut ws) {
+                    Ok(()) => HewWsAcceptResult::Accepted(Box::new(ws)),
+                    Err(err) => HewWsAcceptResult::Error(
                         ws_io_errno(&err),
                         format!("websocket.accept: failed to restore blocking mode: {err}"),
-                    ));
-                } else {
-                    ready = Some(HewWsAcceptResult::Accepted(Box::new(ws)));
-                }
-                break;
+                    ),
+                });
             }
-            Err(HandshakeError::Interrupted(next)) => {
-                pending.mid = next;
-                still_pending.push_back(pending);
+            // The server may have been busy since the last try, so only a
+            // client that still has not sent its request is out of time.
+            Err(HandshakeError::Interrupted(mid)) if Instant::now() < deadline => {
+                unfinished.push_back(PendingHandshake {
+                    mid,
+                    deadline,
+                    guard,
+                });
             }
-            Err(HandshakeError::Failure(_)) => {
-                // Reject only this malformed or closed peer.
-            }
+            // Reject only this late, malformed or closed peer.
+            Err(HandshakeError::Interrupted(_) | HandshakeError::Failure(_)) => {}
         }
     }
-    if !batch.is_empty() || !still_pending.is_empty() {
-        if check_accept_abort(inner, request).is_some() {
-            drop(batch);
-            drop(still_pending);
-            clear_pending_handshakes(inner);
-        } else {
-            let mut queue = lock_or_recover(&inner.pending_handshakes);
-            queue.extend(still_pending);
-            queue.extend(batch);
-        }
-    }
-    ready
+    let mut queue = lock_or_recover(&inner.pending_handshakes);
+    untried.append(&mut unfinished);
+    untried.append(&mut queue);
+    *queue = untried;
+    result
 }
 
 fn accept_connection(
-    inner: &Arc<HewWsServerInner>,
+    inner: &HewWsServerInner,
     request: Option<&SocketCancellation>,
 ) -> HewWsAcceptResult {
-    loop {
+    let result = loop {
         if let Some(abort) = check_accept_abort(inner, request) {
-            clear_pending_handshakes(inner);
-            return abort;
+            break abort;
+        }
+        if let Some(ws) = lock_or_recover(&inner.ready).pop_front() {
+            break HewWsAcceptResult::Accepted(ws);
+        }
+        // The clients that came first go first.
+        if let Some(result) = step_pending_handshakes(inner, request) {
+            break result;
         }
         if let AdmitOutcome::Accepted(result) = admit_pending_sockets(inner, request) {
-            return result;
-        }
-        if let Some(result) = step_pending_handshakes(inner, request) {
-            return result;
+            break result;
         }
         std::thread::sleep(READER_WAIT_POLL);
+    };
+    let abort = check_accept_abort(inner, request);
+    let result = match (result, abort) {
+        (HewWsAcceptResult::Accepted(ws), Some(abort)) => {
+            lock_or_recover(&inner.ready).push_back(ws);
+            abort
+        }
+        (result, _) => result,
+    };
+    if server_closing(inner) {
+        drop_waiting_clients(inner);
     }
+    result
 }
 
 fn set_server_websocket_blocking(ws: &mut HewWs) -> io::Result<()> {
@@ -3275,9 +3280,9 @@ mod tests {
     }
 
     #[test]
-    fn async_server_accept_cancellation_preserves_listener() {
+    fn async_server_accept_cancellation_preserves_listener_and_clients() {
         run_in_isolated_test_process(
-            "websocket::tests::async_server_accept_cancellation_preserves_listener",
+            "websocket::tests::async_server_accept_cancellation_preserves_listener_and_clients",
             &[],
             || {
                 let _runtime = NetErrorSlotRuntimeGuard::new();
@@ -3287,16 +3292,12 @@ mod tests {
                     assert!(!server.is_null());
                     let inner = Arc::clone(&(*server).inner);
                     let port = u16::try_from(hew_ws_server_port(server)).unwrap();
-                    for stalled_handshake in [false, true] {
+                    for silent in [0, 3] {
                         let request =
                             native_io::hew_async_ws_server_accept(server, std::ptr::null());
                         inner.active_accepts.wait_for_count(1);
-                        let peer = stalled_handshake.then(|| {
-                            TcpStream::connect(("127.0.0.1", port)).expect("connect stalled peer")
-                        });
-                        if stalled_handshake {
-                            wait_until(|| inner.active_handshakes.load(Ordering::Acquire) == 1);
-                        }
+                        let clients = silent_clients(silent, port);
+                        wait_until(|| inner.active_handshakes.load(Ordering::Acquire) == silent);
                         assert_eq!(hew_runtime::async_io::hew_async_io_cancel(request), 1);
                         wait_until(|| {
                             hew_runtime::async_io::hew_async_io_cleanup_status(
@@ -3309,12 +3310,22 @@ mod tests {
                             AsyncIoStatus::Cancelled as i32
                         );
                         assert_eq!(inner.active_accepts.count(), 0);
-                        assert_eq!(inner.active_handshakes.load(Ordering::Acquire), 0);
                         assert!(!inner.cancel.load(Ordering::Acquire));
                         hew_runtime::async_io::hew_async_io_free(request);
-                        drop(peer);
+
+                        // The next accepts serve the clients this one waited for.
+                        assert_eq!(lock_or_recover(&inner.pending_handshakes).len(), silent);
+                        let _clients = send_requests(clients, &inner);
+                        for _ in 0..silent {
+                            assert!(accepted(&accept_connection(&inner, None)));
+                        }
+                    }
+                    let _silent = silent_clients(1, port);
+                    while lock_or_recover(&inner.pending_handshakes).is_empty() {
+                        admit_pending_sockets(&inner, None);
                     }
                     hew_ws_server_close(server);
+                    assert_eq!(inner.active_handshakes.load(Ordering::Acquire), 0);
                 }
             },
         );
@@ -3713,6 +3724,70 @@ mod tests {
         }
         // SAFETY: no accept is using the server.
         unsafe { hew_ws_server_close(server) };
+    }
+
+    /// Clients that have connected to `server` but not sent their request yet.
+    fn silent_clients(count: usize, port: u16) -> Vec<TcpStream> {
+        (0..count)
+            .map(|_| TcpStream::connect(("127.0.0.1", port)).expect("client connects"))
+            .collect()
+    }
+
+    /// Send each client's request, and make sure it has reached the server.
+    fn send_requests(clients: Vec<TcpStream>, inner: &HewWsServerInner) -> Vec<TcpStream> {
+        let clients: Vec<_> = clients
+            .into_iter()
+            .map(|mut client| {
+                write!(
+                    client,
+                    "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\
+                     Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+                     Sec-WebSocket-Key: {}\r\n\r\n",
+                    tungstenite::handshake::client::generate_key()
+                )
+                .expect("request is sent");
+                client
+            })
+            .collect();
+        wait_until(|| {
+            lock_or_recover(&inner.pending_handshakes)
+                .iter_mut()
+                .all(|pending| {
+                    let MaybeTlsStream::Plain(stream) = pending.mid.get_mut().get_mut() else {
+                        unreachable!("the server has no TLS");
+                    };
+                    stream.socket.peek(&mut [0]).is_ok()
+                })
+        });
+        clients
+    }
+
+    fn accepted(result: &HewWsAcceptResult) -> bool {
+        matches!(result, HewWsAcceptResult::Accepted(_))
+    }
+
+    #[test]
+    fn clients_that_wait_for_a_busy_server_are_served_after_their_time_is_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = HewWsServer::new(listener).expect("server");
+        let inner = &server.inner;
+
+        let waiting = silent_clients(3, port);
+        while lock_or_recover(&inner.pending_handshakes).len() < waiting.len() {
+            assert!(matches!(
+                admit_pending_sockets(inner, None),
+                AdmitOutcome::Drained
+            ));
+        }
+        let _clients = send_requests(waiting, inner);
+        // The server did something else for longer than a client may take.
+        for pending in lock_or_recover(&inner.pending_handshakes).iter_mut() {
+            pending.deadline = Instant::now();
+        }
+        for _ in 0..3 {
+            assert!(accepted(&accept_connection(inner, None)));
+        }
     }
 
     #[test]

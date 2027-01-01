@@ -221,7 +221,7 @@ impl Builder<'_, '_> {
         // there only supplies lexical cleanup; it needs no asynchronous drain.
         if duration.is_none() && self.in_deferred_body() {
             return self
-                .lower_scoped_block(body, OwnedBindingUse::Return)
+                .lower_scoped_block(body, OwnedBindingUse::ScopeResult)
                 .map(|result| result.map(|result| result.value));
         }
         if let Some(duration) = duration {
@@ -236,7 +236,7 @@ impl Builder<'_, '_> {
         let exit_site = body.exit.as_ref().map(|(site, _)| *site);
         self.open_scope_at(exit_site);
         self.enter_task_scope_with_deadline(duration, exit_site)?;
-        let mut result = self.lower_block(body, OwnedBindingUse::Return)?;
+        let mut result = self.lower_block(body, OwnedBindingUse::ScopeResult)?;
         if self.is_open() {
             if !value_required
                 && result

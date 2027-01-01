@@ -1,4 +1,4 @@
-//! Verify aligned column formatting for `std.cli` option and subcommand help.
+//! Verify `std.cli` help formatting and named positional arguments.
 
 import std.cli;
 
@@ -19,4 +19,99 @@ fn test_cli_help_aligns_options_and_commands() {
         }
         _ => panic("expected help outcome"),
     }
+}
+
+fn convert() -> cli.Command {
+    var app = cli.command("convert", "Turn a picture into another format");
+    app.argument(cli.required("INPUT", "The picture to read"));
+    app.argument(cli.flag("force", .Some("f"), "Replace an existing file"));
+    app.argument(cli.optional("OUTPUT", "Where to write it"));
+    app
+}
+
+fn given(app: cli.Command, args: Vec<string>) -> cli.CommandMatch {
+    match app.parse(args) {
+        .Ok(.Parsed(matches)) => matches.selected(),
+        .Ok(.Help(_)) => panic("expected arguments, got help"),
+        .Err(problem) => panic(f"{problem}"),
+    }
+}
+
+fn refusal(app: cli.Command, args: Vec<string>) -> string {
+    match app.parse(args) {
+        .Err(problem) => f"{problem}",
+        .Ok(_) => panic("expected a refusal"),
+    }
+}
+
+#[test]
+fn test_cli_named_positional_arguments() {
+    let both = given(convert(), ["in.png", "-f", "out.png"]);
+    assert(both.required("INPUT") == "in.png");
+    assert(both.value("OUTPUT") == .Some("out.png"));
+    assert(both.flag("force"));
+    assert(both.positionals.is_empty());
+    assert(given(convert(), ["in.png"]).value("OUTPUT") == .None);
+    assert(given(convert(), ["--", "-in.png"]).required("INPUT") == "-in.png");
+    assert(given(convert(), [""]).required("INPUT") == "");
+}
+
+#[test]
+fn test_cli_refuses_missing_and_extra_arguments() {
+    assert(refusal(convert(), []) == "missing argument `INPUT`");
+    assert(refusal(convert(), ["a", "b", "c"]) == "unexpected positional argument `c`");
+    assert(refusal(convert(), ["--INPUT=a"]) == "unknown option `--INPUT=a`");
+}
+
+#[test]
+fn test_cli_repeated_argument_takes_the_rest() {
+    var app = cli.command("join", "Join files");
+    app.argument(cli.required("OUTPUT", ""));
+    app.argument(cli.required("FILE", "A file to read").repeated());
+    let files = given(app, ["all", "a", "b"]);
+    assert(files.required("OUTPUT") == "all");
+    assert(files.values("FILE") == ["a", "b"]);
+    assert(refusal(app, ["all"]) == "missing argument `FILE`");
+    assert(app.help().contains("Usage: join [OPTIONS] <OUTPUT> <FILE>...\n"));
+}
+
+#[test]
+fn test_cli_arguments_of_a_child_command() {
+    var copy = cli.command("copy", "Copy a file");
+    copy.argument(cli.required("FROM", ""));
+    copy.positionals("TO");
+    var app = cli.command("files", "Work with files");
+    app.subcommand(copy);
+    let selected = given(app, ["copy", "a", "b", "c"]);
+    assert(selected.required("FROM") == "a");
+    assert(selected.positionals == ["b", "c"]);
+    assert(refusal(app, ["copy"]) == "missing argument `FROM`");
+}
+
+#[test]
+fn test_cli_help_lists_arguments() {
+    let help = convert().help();
+    assert(help.contains("Usage: convert [OPTIONS] <INPUT> [OUTPUT]\n"));
+    assert(help.contains("Arguments:\n  <INPUT>   The picture to read\n  [OUTPUT]  Where to write it\n\nOptions:\n"));
+    assert(!help.contains("--INPUT"));
+}
+
+#[test]
+fn test_cli_refuses_ambiguous_positional_declarations() {
+    var order = cli.command("order", "");
+    order.argument(cli.optional("A", ""));
+    order.argument(cli.required("B", ""));
+    assert(refusal(order, ["x"]).contains("required argument `B` follows an optional one"));
+    var middle = cli.command("middle", "");
+    middle.argument(cli.required("A", "").repeated());
+    middle.argument(cli.required("B", ""));
+    assert(refusal(middle, ["x"]).contains("`A` must be the last positional argument"));
+    var twice = cli.command("twice", "");
+    twice.argument(cli.required("A", ""));
+    twice.argument(cli.optional("A", ""));
+    assert(refusal(twice, ["x"]).contains("invalid or repeated argument `A`"));
+    var group = cli.command("group", "");
+    group.argument(cli.required("A", ""));
+    group.subcommand(cli.command("child", ""));
+    assert(refusal(group, ["x"]).contains("both positional arguments and commands"));
 }

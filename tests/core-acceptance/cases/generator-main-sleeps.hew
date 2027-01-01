@@ -1,0 +1,6 @@
+// A generator's clock stands still, so a sleep in `main` never ends.
+fn main() {
+    println("before");
+    sleep(10ms);
+    println("after");
+}

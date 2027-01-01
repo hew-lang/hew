@@ -828,17 +828,18 @@ impl Verifier {
                 }
             }
             HirExprKind::ArrayLiteral { elements } => {
-                if !matches!(&expr.ty, ResolvedTy::Array(element, len)
-                    if usize::try_from(*len).ok() == Some(elements.len())
-                        && elements.iter().all(|value| value.ty == **element))
+                // Lowering to SIR converts each element to the array's type.
+                if !matches!(&expr.ty, ResolvedTy::Array(_, len)
+                    if usize::try_from(*len).ok() == Some(elements.len()))
                 {
                     self.diagnostics.push(self.diagnostic(
                         HirDiagnosticKind::CheckerBoundaryViolation {
                             name: "fixed array literal".into(),
-                            reason: "literal elements disagree with the checked array type".into(),
+                            reason:
+                                "the literal's length disagrees with the checked array type".into(),
                         },
                         expr.span.clone(),
-                        "fixed array literal must preserve its exact checked type",
+                        "fixed array literal must have its checked length",
                     ));
                 }
                 for element in elements {
@@ -846,14 +847,14 @@ impl Verifier {
                 }
             }
             HirExprKind::ArrayRepeat { value } => {
-                if !matches!(&expr.ty, ResolvedTy::Array(element, _) if value.ty == **element) {
+                if !matches!(&expr.ty, ResolvedTy::Array(_, _)) {
                     self.diagnostics.push(self.diagnostic(
                         HirDiagnosticKind::CheckerBoundaryViolation {
                             name: "fixed array repeat".into(),
-                            reason: "seed disagrees with the checked array element type".into(),
+                            reason: "the repeat has no array type".into(),
                         },
                         expr.span.clone(),
-                        "fixed array repeat must preserve its exact checked type",
+                        "fixed array repeat must have an array type",
                     ));
                 }
                 self.expr(value);
@@ -1218,11 +1219,19 @@ impl Verifier {
                 }
                 if let Some(value) = value {
                     self.expr(value);
-                    // An inferred generator can be yielded through a written
-                    // handle type. SIR verifies the view when moving the item.
-                    let generator_view = value.ty.generator_parts().is_some()
-                        && yield_ty.generator_parts().is_some();
-                    if value.ty != *yield_ty && !generator_view {
+                    // An inferred generator or a function can be yielded
+                    // through a written type. SIR verifies the view when
+                    // moving the item.
+                    let callable = |ty: &ResolvedTy| {
+                        matches!(
+                            ty.callable_body(),
+                            ResolvedTy::Function { .. } | ResolvedTy::Closure { .. }
+                        )
+                    };
+                    let view = (value.ty.generator_parts().is_some()
+                        && yield_ty.generator_parts().is_some())
+                        || (callable(&value.ty) && callable(yield_ty));
+                    if value.ty != *yield_ty && !view {
                         self.diagnostics.push(self.diagnostic(
                             HirDiagnosticKind::CheckerBoundaryViolation {
                                 name: "yield".to_string(),

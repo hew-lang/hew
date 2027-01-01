@@ -12,7 +12,7 @@ use hew_cabi::vec::HewValueLayout;
 use super::{HewSink, HewStream};
 use crate::async_io::IoFailure;
 use crate::channel_common::{
-    decode_elem_envelope, drop_elem_envelope, move_elem_envelope, move_elem_layout_witness,
+    drop_elem_envelope, move_elem_envelope, move_elem_layout_witness, receive_elem_envelope,
 };
 use crate::channel_core::ChannelCore;
 use crate::platform;
@@ -213,12 +213,13 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
         stream.is_null() || layout.is_null() || out.is_null() || fault_out.is_null(),
         2
     );
+    let through = crate::turn_poll::ParkThrough::open();
     // The parked read that follows a pending answer meets the cancellation.
     if crate::program_end::main_ends_here() {
         return 0;
     }
     // SAFETY: forwarded from the caller, with every operand present.
-    let status = unsafe { read_ready(stream, layout, out, fault_out, parent) };
+    let status = unsafe { read_ready(stream, layout, out, fault_out, parent, &through) };
     if status != 0 {
         // The caller checks the cancellation this requests before it uses the
         // result, and releases an element it does not use.
@@ -235,6 +236,7 @@ unsafe fn read_ready(
     out: *mut c_void,
     fault_out: *mut *mut crate::fault::HewFault,
     parent: *mut crate::coro_state::HewCoroState,
+    through: &crate::turn_poll::ParkThrough,
 ) -> i32 {
     // SAFETY: the caller supplies the same exact witness as a parked receive.
     let layout = unsafe { move_elem_layout_witness(layout, "ready native stream read") };
@@ -254,7 +256,6 @@ unsafe fn read_ready(
             if parent.is_null() {
                 return 0;
             }
-            let through = crate::turn_poll::ParkThrough::open();
             let status = through.call(|| generator.poll_native(parent));
             return match status {
                 1 => {
@@ -292,13 +293,11 @@ unsafe fn read_ready(
         let (status, item) = core.try_recv_native();
         if status == 1 {
             source.received();
-            // The item has already been removed from the pipe; a failed decode
-            // (such as invalid UTF-8) is end of stream, never pending or a
-            // published uninitialized slot.
-            return if decode_elem_envelope(item, out, layout, "ready native stream read") == 1 {
-                1
-            } else {
-                2
+            let context = "ready native stream read";
+            return match receive_elem_envelope(item, out, layout, context, &mut *fault_out) {
+                // A malformed item ends the read, as it does for a parked one.
+                0 => 2,
+                taken => taken,
             };
         } else if status == 3 {
             *fault_out = Box::into_raw(Box::new(crate::fault::HewFault::with_message(
@@ -663,18 +662,22 @@ pub(super) unsafe fn start_underlying(
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeStream) -> i32 {
     cabi_guard!(operation.is_null(), 2);
+    let through = crate::turn_poll::ParkThrough::open();
     // A poll takes the item, which then leaves the pipe with this read. Leave
     // it to other receivers if `main` already ends here.
     if crate::program_end::main_ends_here() {
         return 0;
     }
     // SAFETY: forwarded from the caller.
-    crate::program_end::wait_status(unsafe { poll_read(operation) }, 0)
+    crate::program_end::wait_status(unsafe { poll_read(operation, &through) }, 0)
 }
 
 /// # Safety
 /// As [`hew_stream_read_poll_native`], with a non-null operation.
-unsafe fn poll_read(operation: *mut HewNativeStream) -> i32 {
+unsafe fn poll_read(
+    operation: *mut HewNativeStream,
+    through: &crate::turn_poll::ParkThrough,
+) -> i32 {
     // SAFETY: the creator reference remains live throughout this exclusive poll.
     let owner = unsafe { HewNativeStream::borrow(operation) };
     // SAFETY: the caller lends the live exclusive operation.
@@ -699,7 +702,6 @@ unsafe fn poll_read(operation: *mut HewNativeStream) -> i32 {
             std::process::abort()
         }
         Backing::Generator { stream, parent, .. } => {
-            let through = crate::turn_poll::ParkThrough::open();
             // SAFETY: the operation retains the exclusive stream and parent loans.
             let status = through.call(|| unsafe {
                 (**stream)
@@ -851,7 +853,15 @@ pub unsafe extern "C" fn hew_stream_read_take_native(
     }
     let item = operation.envelope.take();
     // SAFETY: out receives the descriptor's sole owned value.
-    unsafe { decode_elem_envelope(item, out, &operation.layout, "native stream read") }
+    unsafe {
+        receive_elem_envelope(
+            item,
+            out,
+            &operation.layout,
+            "native stream read",
+            &mut operation.fault,
+        )
+    }
 }
 
 /// Poll a write: 0 pending, 1 transferred, 2 closed, 3 failure, 4 timed out
@@ -2518,21 +2528,7 @@ mod tests {
             code_owner: std::ptr::null(),
             managed: &raw const metadata,
         };
-        let sink_metadata = hew_cabi::managed::HewManagedValueDescriptor {
-            slot_bytes: 8,
-            visit: Some(super::super::sender::hew_managed_visit_sink),
-        };
-        let sink_layout = HewValueLayout {
-            size: size_of::<*mut super::super::HewSink>(),
-            align: align_of::<*mut super::super::HewSink>(),
-            ownership_kind: HewTypeOwnershipKind::LayoutManaged,
-            release_flags: 0,
-            clone_fn: None,
-            drop_fn: None,
-            release_start: None,
-            code_owner: std::ptr::null(),
-            managed: &raw const sink_metadata,
-        };
+        let sink_layout = sink_layout();
         let mut sink = std::ptr::null_mut();
         // SAFETY: fresh pipe, cloned endpoint, and invocation live through cleanup.
         unsafe {

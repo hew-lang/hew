@@ -1893,6 +1893,34 @@ mod tests {
         ))
     }
 
+    /// Hew 0.15 nodes present ECDSA P-256 certificates, and connect to nodes
+    /// that present ML-DSA-65 ones.
+    #[test]
+    fn mesh_tls_accepts_certificates_of_either_algorithm() {
+        let certified = rcgen::generate_simple_self_signed(vec!["hew-mesh.local".into()]).unwrap();
+        let older = MeshTls {
+            cert_chain: vec![certified.cert.der().clone()],
+            private_key_pkcs8: Arc::new(zeroize::Zeroizing::new(
+                certified.signing_key.serialize_der(),
+            )),
+            allowed_peer_spkis: std::collections::HashSet::new(),
+        };
+        let (current, spki) = MeshTls::self_signed(vec!["hew-mesh.local".into()]).unwrap();
+        // id-ml-dsa-65, 2.16.840.1.101.3.4.3.18
+        let ml_dsa_65 = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12];
+        assert!(spki.windows(ml_dsa_65.len()).any(|oid| oid == ml_dsa_65));
+
+        let hybrid = rustls::NamedGroup::X25519MLKEM768;
+        for (client, server) in [(&older, &current), (&current, &older), (&current, &current)] {
+            let (_, client) = checked_tls_configs(client, true).unwrap();
+            let (server, _) = checked_tls_configs(server, true).unwrap();
+            assert_eq!(
+                tls_handshake_groups(Arc::new(client), Arc::new(server)),
+                Ok((hybrid, hybrid))
+            );
+        }
+    }
+
     #[test]
     fn mesh_tls_requires_hybrid_key_establishment() {
         let (server, server_spki) = MeshTls::self_signed(vec!["localhost".into()]).unwrap();

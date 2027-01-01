@@ -33,7 +33,7 @@ pub(crate) use collections::{
 
 mod account;
 mod budget_limit;
-pub(crate) use account::has_live_owners;
+pub(crate) use account::{account_everything, has_live_owners};
 pub use account::{
     Acquisition, BackingChange, BudgetExceeded, CleanupReserve, ManagedStorage, ResizeError,
     ResizePermit, StorageReservation, ValueOwner,

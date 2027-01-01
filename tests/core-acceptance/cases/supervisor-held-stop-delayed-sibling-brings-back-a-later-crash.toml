@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-held-stop-delayed-sibling-brings-back-a-later-crash"
+intent = "A child that crashes after a stop reads as restarting while the delayed restart of a child beside its supervisor is still to take it along, and restarted() waits for it."
+source = "cases/supervisor-held-stop-delayed-sibling-brings-back-a-later-crash.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+not_starved = "Its calls have to come within a restart delay of 300 ms."
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "holder starts\nslow starts\nworker starts\nslow answers\nworker answers\nErr(Restarting: the supervised destination role is restarting)\nslow starts\nworker starts\nOk(())\nholder answers\nholder starts\nStopped\n"
+exit = 0

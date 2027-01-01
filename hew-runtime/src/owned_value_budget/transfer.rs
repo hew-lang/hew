@@ -83,6 +83,14 @@ impl DestinationBinding {
 /// Capture execution identity independently of optional budget accounting.
 /// Code outside every actor binds what it receives to no actor.
 pub(crate) fn current_binding() -> DestinationBinding {
+    // SAFETY: a published invocation is live while its segment runs.
+    if let Some(invocation) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+        let execution = invocation.execution();
+        return DestinationBinding {
+            actor_turn: execution.actor_turn,
+            rc_owner: execution.rc_owner.clone(),
+        };
+    }
     let context = crate::execution_context::current_context();
     // SAFETY: the installed context retains its lexical scope for this poll.
     if let Some(scope) = unsafe {
@@ -92,7 +100,7 @@ pub(crate) fn current_binding() -> DestinationBinding {
     } {
         return DestinationBinding {
             actor_turn: scope.actor_turn,
-            rc_owner: scope.rc_owner.clone(),
+            rc_owner: scope.rc_owner.allocations().cloned(),
         };
     }
     let actor = crate::actor::hew_actor_self();

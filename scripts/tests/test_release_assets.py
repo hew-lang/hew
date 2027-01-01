@@ -313,6 +313,21 @@ class NativePackage(unittest.TestCase):
             self.assertFalse((library / "libhew.so.0.17.3").is_symlink())
             self.assertFalse((library / "libhew.so.0.16.0").exists())
             self.assertFalse((library / "libhew_native.a").exists())
+            # Windows ships the DLL for the prompt, with its import library.
+            (root / "hew_native.dll").write_bytes(b"windows runtime")
+            windows = [*args, "--optional-wasi"]
+            windows[windows.index("--native-triple") + 1] = "x86_64-pc-windows-msvc"
+            windows[windows.index("--destination") + 1] = str(root / "windows")
+            result = subprocess.run(windows, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("import library", result.stderr)
+            (root / "hew_native.dll.lib").write_bytes(b"imports")
+            result = subprocess.run(windows, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            shipped = sorted(path.name for path in (root / "windows/lib").glob("*.*"))
+            self.assertEqual(
+                shipped, ["hew_native.dll", "hew_native.dll.lib", "libhew.a"]
+            )
             (root / "wasi").mkdir()
             (root / "wasi/libhew_runtime.a").write_bytes(b"partial")
             result = subprocess.run(

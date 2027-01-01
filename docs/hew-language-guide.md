@@ -7346,8 +7346,8 @@ Review `store/hew.toml` before publishing. Set the version, `authors` and
 just as `hew init` does. The generated `include` list limits the archive to
 the manifest, public module, README and contract metadata.
 
-To try the handoff locally, run `hew pkg publish --local` from `store/` with
-a local signing key. In a separate project using the same local registry,
+To try the handoff locally, run `hew pkg publish --local` from
+`store/`. In a separate project using the same local registry,
 add `store = "0.1.0"` under `[dependencies]`, using your chosen version.
 Run `hew pkg install --offline` to create the lock file. You can install the
 locked version again with `hew pkg install --locked --offline` and build without
@@ -7929,6 +7929,13 @@ decimal) its seed; the default seed is a stable hash of the test's identity.
 Mark a test `#[real_time]` when it needs the host clock and host threads - a
 subprocess, a socket peer or a deadline measured in wall time; it then runs
 on the threaded scheduler and ignores `--schedule` and `--seed`.
+
+A test without `#[real_time]` can't use the network, start a process, read
+standard input, watch a descriptor or receive signals. `hew test` refuses such a
+test before running it. The same holds while the test runs: reaching one of
+these ends it with `E_DETERMINISTIC_HOST_OPERATION`. This applies
+to `hew test` and `hew run --deterministic`, not to a compiled program you start
+yourself with `HEW_DETERMINISTIC` set.
 
 ### `#[should_panic]` — tests that must panic
 

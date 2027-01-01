@@ -69,7 +69,9 @@ pub(crate) struct Cleanup {
     stop_release: AtomicPtr<c_void>,
     terminal: AtomicI32,
     /// Task scopes the running turn has open.
-    pub(super) turn_scopes: std::sync::atomic::AtomicUsize,
+    pub(super) turn_scopes: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+    /// A trap unwound a turn. What its frames owned is lost, not released.
+    pub(super) unwound: std::sync::atomic::AtomicBool,
     pub(crate) rc: std::sync::Arc<crate::rc::RcAllocations>,
     pub(crate) code: Option<crate::code_owner::CodeRoot>,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
@@ -84,6 +86,15 @@ pub(crate) struct Cleanup {
 }
 
 impl Cleanup {
+    /// The account of the actor's state: the spawner's until the new actor has
+    /// taken the state over.
+    fn holder(&self) -> Option<crate::owned_value_budget::ValueOwner> {
+        let source = self.state_source_owner.lock();
+        source
+            .as_ref()
+            .map_or_else(|| self.value_owner.clone(), Clone::clone)
+    }
+
     pub(crate) fn set_state_release(&self, callback: Option<HewValueReleaseStart>) {
         self.state_release.store(
             callback.map_or(ptr::null_mut(), |f| f as *mut c_void),
@@ -134,11 +145,21 @@ impl Cleanup {
         self.terminal.load(Ordering::Acquire) != 0 || self.work.lock().is_some()
     }
 
+    /// Whether a trap unwound a turn and tasks may still run that use this
+    /// actor's `Rc` values.
+    fn lost_running_tasks(&self) -> bool {
+        self.unwound.load(Ordering::Acquire) && self.rc.has_open_scopes()
+    }
+
     pub(crate) fn needs_terminal_cleanup(&self) -> bool {
         !self.state_release.load(Ordering::Acquire).is_null()
             || !self.stop_release.load(Ordering::Acquire).is_null()
             || self.inbox.lock().owners != 0
             || !self.rc.is_empty()
+            || self.lost_running_tasks()
+            // Only checked cleanup counts what it releases, and then looks for
+            // a charge that stayed behind.
+            || crate::owned_value_budget::account_everything()
     }
 
     pub(crate) unsafe fn begin_terminal(&self, actor: &HewActor, terminal: i32) {
@@ -149,6 +170,11 @@ impl Cleanup {
         actor
             .actor_state
             .store(HewActorState::Runnable as i32, Ordering::Release);
+        #[cfg(test)]
+        crate::supervisor::order_hooks::hit(
+            crate::supervisor::order_hooks::Point::CleanupQueueing,
+            usize::try_from(actor.id).unwrap_or(0),
+        );
         crate::resume::sched_enqueue(ptr::from_ref(actor).cast_mut());
     }
 }
@@ -388,12 +414,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 if start.is_null() {
                     if let Some(drop) = actor.state_drop_fn {
                         // SAFETY: this cleanup owns the exact initialized state.
-                        let owner = cleanup
-                            .state_source_owner
-                            .lock()
-                            .as_ref()
-                            .cloned()
-                            .unwrap_or_else(|| cleanup.value_owner.clone());
+                        let owner = cleanup.holder();
                         // SAFETY: this cleanup owns the initialized state until drop returns.
                         crate::owned_value_budget::with_value_owner(&owner, || unsafe {
                             drop(actor.state);
@@ -407,12 +428,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                     let cursor = unsafe {
                         HewReleaseCursor::payload(actor.state, actor.state_size, start, false)
                     };
-                    let owner = cleanup
-                        .state_source_owner
-                        .lock()
-                        .as_ref()
-                        .cloned()
-                        .unwrap_or_else(|| cleanup.value_owner.clone());
+                    let owner = cleanup.holder();
                     work.driver = Some(ReleaseDriver::with_value_owner(cursor, owner));
                     continue;
                 }
@@ -427,12 +443,18 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
                 owner.release_backing(actor.state, bytes);
             }
         }
+        // The actor's messages and state are released. A scope that is still
+        // open belongs to a generator that the unwound turn lost, and its tasks
+        // use the values that the sweep frees.
+        if cleanup.lost_running_tasks() {
+            super::stop_beside_running_tasks();
+        }
         // State release may have left cycles or created fresh Rc values while
         // suspending. Every wave is detached and marked before consuming it.
         // SAFETY: terminal ownership follows turn and scoped-task quiescence.
         if let Some(cursor) = unsafe { cleanup.rc.sweep() } {
             work.releasing = Releasing::Rc;
-            work.driver = Some(ReleaseDriver::new(cursor));
+            work.driver = Some(ReleaseDriver::with_value_owner(cursor, cleanup.holder()));
             continue;
         }
         break;

@@ -1187,7 +1187,9 @@ def _inside_generator_host(code: str, position: int) -> bool:
         elif code[index] == "(":
             if depth:
                 depth -= 1
-            elif code[:index].endswith("generator::host"):
+            elif code[:index].endswith(
+                ("generator::host", "generator::host_for_runtime")
+            ):
                 return True
     return False
 
@@ -1226,14 +1228,21 @@ def check_generator_host_access(root: Path) -> list[str]:
     for feature in tomllib.loads(manifest.read_text(encoding="utf-8"))["feature"]:
         if feature["id"] in _OPENED_THROUGH_HOST:
             continue
-        for endpoint in feature.get("generate_endpoints", []):
+        refusals = [
+            (endpoint, "generators", "generator::refuse")
+            for endpoint in feature.get("generate_endpoints", [])
+        ] + [
+            (endpoint, "deterministic runs", "driver::refuse_host")
+            for endpoint in feature.get("deterministic_endpoints", [])
+        ]
+        for endpoint, run, refusal in refusals:
             # An awaited operation is exported under its `hew_async_` name.
             waiting = endpoint.replace("hew_", "hew_async_", 1)
             body = bodies.get(endpoint) or bodies.get(waiting, "")
-            if "generator::refuse(" not in body:
+            if f"{refusal}(" not in body:
                 errors.append(
-                    f"generator-host-access: `{endpoint}` is refused to generators by "
-                    f"{manifest.name} ({feature['id']}) and must call `generator::refuse`"
+                    f"generator-host-access: `{endpoint}` is refused to {run} by "
+                    f"{manifest.name} ({feature['id']}) and must call `{refusal}`"
                 )
     return errors
 

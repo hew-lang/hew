@@ -148,10 +148,11 @@ Expected useful output includes:
 
 `observe.barrier()` is a synchronization helper, not a metric API. It
 waits until actor dispatches that started before the call have reached their
-observe-attribution point and returns `Result<(), ObserveError>`. It returns
+observe-attribution point and returns `Result<(), ObserveError>`. Other tasks
+and actors run meanwhile. It returns
 `ObserveError.ActorTurn` inside an actor dispatch and `ObserveError.TimedOut`
-when the native runtime's bounded 30-second wait expires. In WASI it returns
-`Ok` at once: the single driver publishes attribution as each dispatch ends,
+when the native runtime's bounded 30-second wait expires. In WASI, and under
+the deterministic driver, it returns `Ok` at once: the single driver publishes attribution as each dispatch ends,
 so there is nothing to wait for.
 
 ## Metrics surface

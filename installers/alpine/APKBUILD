@@ -69,4 +69,6 @@ package() {
     "$pkgdir/usr/share/licenses/hew/LICENSE-APACHE"
   install -Dm644 "$builddir/NOTICE" \
     "$pkgdir/usr/share/licenses/hew/NOTICE"
+  install -Dm644 "$builddir/THIRD-PARTY-LICENSES" \
+    "$pkgdir/usr/share/licenses/hew/THIRD-PARTY-LICENSES"
 }

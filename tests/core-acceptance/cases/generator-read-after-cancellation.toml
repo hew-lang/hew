@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-read-after-cancellation"
+intent = "A generator follows the cancellation of whoever reads it, with the scopes and forks in its body: a reader that fails doesn't cancel the next read, which gets the item, and the generator then ends once."
+source = "cases/generator-read-after-cancellation.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi"]
+workers = [1, 2]
+
+[case.expected]
+stdout = "1\nforked: gave up\n5\nforked: closed\n0\n1\nnested: gave up\n2\nnested: closed\n0\nend\n"
+exit = 0

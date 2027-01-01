@@ -183,6 +183,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         release_walker::hew_release_driver_new,
         release_walker::hew_release_leave,
         release_walker::hew_release_value_begin,
+        release_walker::hew_release_unpublished,
         release_walker::hew_release_driver_poll,
         release_walker::hew_release_driver_fault,
         release_walker::hew_release_driver_free,

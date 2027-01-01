@@ -109,9 +109,13 @@ impl NativeInvocation {
                 Self::cancel_registered(&control, registration, crate::fault::HEW_FAULT_CANCELLED);
             }
             let hold = Arc::new(actor::AdoptionHold::new(role, replaces));
-            (*state).execution_mut().await_adoption(Arc::clone(&hold));
+            let execution = (*state).execution_mut();
+            execution.await_adoption(Arc::clone(&hold));
             // The caller waits for the callback, in cleanup or not.
-            (*state).execution_mut().cleanup_level = crate::turn_poll::cleanup_level();
+            execution.cleanup_level = crate::turn_poll::cleanup_level();
+            // The child's arguments come from the config, which belongs to no
+            // account, and move into the child's own.
+            execution.value_owner = None;
             Box::new(Self {
                 hold,
                 registration,
@@ -412,7 +416,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
     // SAFETY: The caller transfers config and lends readable descriptors and a retained waker; this operation owns the private parent.
     unsafe {
         if waker.is_null() || (child_count != 0 && children.is_null()) {
-            super::declaration::release_unadopted_config(config, config_drop);
+            super::declaration::release_config(config, config_drop);
             return ptr::null_mut();
         }
         // A zero-child supervisor may arrive from C as `(NULL, 0)`. Rust raw
@@ -450,7 +454,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
         let valid_intensity = max_restarts >= 0 && window_ns > 0;
         if !valid_intensity || !valid_count || !valid_backoff {
             // SAFETY: the operation still owns the unadopted config.
-            declaration::release_unadopted_config(config, config_drop);
+            declaration::release_config(config, config_drop);
             op.fault = Box::into_raw(Box::new(HewFault::with_message(
                 crate::internal::types::HEW_TRAP_USER_PANIC,
                 if !valid_intensity {
@@ -476,7 +480,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             berth,
         );
         if op.supervisor.is_null() {
-            declaration::release_unadopted_config(config, config_drop);
+            declaration::release_config(config, config_drop);
             op.fault = crate::fault::hew_fault_new(crate::internal::types::HewError::ErrOom as i32);
             op.final_state = true;
             return Box::into_raw(op);

@@ -2203,6 +2203,7 @@ dependencies = [
  "tiny_http",
  "tokio",
  "toml",
+ "tower",
  "tungstenite",
  "url",
  "uuid",

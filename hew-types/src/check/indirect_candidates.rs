@@ -211,6 +211,9 @@ impl Checker {
         if let Some(candidates) = self.vector_origins(expr, span, &key) {
             return candidates;
         }
+        if let Some(declaration) = self.function_values.get(&key) {
+            return IndirectCallCandidates::single(CallableCandidate::Declaration(*declaration));
+        }
         match expr {
             Expr::ForkChild { .. } | Expr::ForkBlock { .. } => {
                 IndirectCallCandidates::single(CallableCandidate::TaskProducer(key))

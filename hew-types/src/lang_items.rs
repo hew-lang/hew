@@ -69,6 +69,75 @@ macro_rules! define_lang_item_enum {
 
 for_each_lang_item!(define_lang_item_enum);
 
+impl LangItem {
+    /// Whether the compiler can call an implementation of this trait where the
+    /// source has no call, so that an authority check has to assume the call
+    /// for every value of an implementing type.
+    ///
+    /// Exhaustive on purpose: a new lang item has to choose.
+    #[must_use]
+    pub const fn is_called_implicitly(self) -> bool {
+        match self {
+            Self::Add
+            | Self::Sub
+            | Self::Neg
+            | Self::Mul
+            | Self::Div
+            | Self::Rem
+            | Self::MulBy
+            | Self::DivBy
+            | Self::Display
+            | Self::Error
+            | Self::From => true,
+            // The checker records each call of the first four with its exact
+            // target. The rest are methods of these traits, types, and markers,
+            // which `Predicate` rows cover.
+            Self::Index
+            | Self::Iterator
+            | Self::IntoIterator
+            | Self::Machine
+            | Self::AddAdd
+            | Self::SubSub
+            | Self::NegNeg
+            | Self::MulMul
+            | Self::DivDiv
+            | Self::RemRem
+            | Self::MulByMulBy
+            | Self::DivByDivBy
+            | Self::IndexGet
+            | Self::IndexAt
+            | Self::DisplayFmt
+            | Self::FromFrom
+            | Self::IteratorNext
+            | Self::Option
+            | Self::OptionIsSome
+            | Self::OptionIsNone
+            | Self::OptionExpect
+            | Self::Result
+            | Self::ResultIsOk
+            | Self::ResultIsErr
+            | Self::ResultExpect
+            | Self::VecIterState
+            | Self::CollectionNew
+            | Self::MarkerSend
+            | Self::MarkerSync
+            | Self::MarkerCopy
+            | Self::MarkerClone
+            | Self::MarkerEq
+            | Self::MarkerPartialOrd
+            | Self::MarkerOrd
+            | Self::MarkerNum
+            | Self::MarkerHash
+            | Self::MarkerDebug
+            | Self::MarkerDrop
+            | Self::MarkerDecode
+            | Self::MarkerEncode
+            | Self::MarkerSerializable
+            | Self::MarkerResource => false,
+        }
+    }
+}
+
 /// Well-known lang-item key for the trait through which f-string
 /// interpolation dispatches.
 pub const LANG_ITEM_DISPLAY: &str = LangItem::Display.key();
@@ -160,6 +229,19 @@ impl LangItemRegistry {
     pub fn display_method_identity(&self) -> Option<(DefId, DefId)> {
         let binding = self.entries.get(LANG_ITEM_DISPLAY_FMT)?;
         Some((binding.trait_id?, binding.method_id?))
+    }
+
+    /// Whether the compiler can call an implementation of `trait_id` where the
+    /// source has no call. Every compiler predicate counts.
+    #[must_use]
+    pub fn is_called_implicitly(&self, trait_id: DefId) -> bool {
+        crate::DefTable::as_predicate(trait_id).is_some()
+            || LangItem::iter().any(|item| {
+                item.is_called_implicitly()
+                    && self.entries.get(item.key()).is_some_and(|binding| {
+                        binding.method_name.is_none() && binding.trait_id == Some(trait_id)
+                    })
+            })
     }
 
     /// Iterate registered (key, binding) pairs in arbitrary order.

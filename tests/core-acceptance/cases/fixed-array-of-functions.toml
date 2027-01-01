@@ -4,7 +4,7 @@ intent = "Closures and functions become the written element type in a fixed arra
 source = "cases/fixed-array-of-functions.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = """

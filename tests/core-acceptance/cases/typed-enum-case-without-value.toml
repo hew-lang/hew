@@ -4,7 +4,7 @@ intent = "An enum case without a value accepts written type arguments."
 source = "cases/typed-enum-case-without-value.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """

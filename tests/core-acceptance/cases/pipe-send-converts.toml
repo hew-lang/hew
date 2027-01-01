@@ -4,7 +4,7 @@ intent = "A pipe with a written element type takes a generator or function that 
 source = "cases/pipe-send-converts.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """

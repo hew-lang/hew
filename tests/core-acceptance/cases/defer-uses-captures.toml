@@ -4,7 +4,7 @@ intent = "A deferred action uses captured values when its task or closure return
 source = "cases/defer-uses-captures.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """

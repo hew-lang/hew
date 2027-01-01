@@ -70,6 +70,9 @@ pub(crate) fn charged_string(text: &str) -> Option<*mut hew_cabi::string::HewStr
 /// scheduled scoped tasks, before falling back to its actor incarnation.
 #[must_use]
 pub fn current_owner() -> Option<ValueOwner> {
+    if !account::has_live_owners() {
+        return None;
+    }
     let context = crate::execution_context::current_context();
     // SAFETY: a non-null context is the live carrier of the running code.
     let installed = unsafe { context.as_ref() };
@@ -594,5 +597,51 @@ mod tests {
         let graph = [storage(1, u64::MAX), storage(2, 1)];
         assert!(unbounded.acquire(&graph).is_err());
         assert_eq!(unbounded.live_bytes(), 0);
+    }
+
+    #[test]
+    fn live_owner_created_on_one_thread_is_observed_on_first_allocation_by_another() {
+        use std::sync::{mpsc, Barrier};
+        let started = std::sync::Arc::new(Barrier::new(2));
+        let (tx, rx) = mpsc::channel::<ValueOwner>();
+        let started_worker = std::sync::Arc::clone(&started);
+        let worker = std::thread::spawn(move || {
+            // Confirm this thread runs before any bounded owner arrives.
+            let _ = current_owner();
+            started_worker.wait();
+            let owner = rx.recv().unwrap();
+            with_value_owner(&Some(owner.clone()), || {
+                assert!(current_owner().is_some());
+                // First vector allocation under the newly created owner charges immediately.
+                let layout = &crate::layout_intrinsics::hew_layout_val_i64;
+                // SAFETY: static i64 layout and writable local slot.
+                unsafe {
+                    let mut v = crate::vec::hew_vec_new_with_elem_layout(layout);
+                    let x = 42_i64;
+                    assert_eq!(
+                        crate::vec::hew_vec_push_managed(
+                            &raw mut v,
+                            std::ptr::from_ref(&x).cast(),
+                            0,
+                            std::ptr::null(),
+                        ),
+                        0
+                    );
+                    let bytes_after_first_push = owner.live_bytes();
+                    crate::vec::hew_vec_free_owned(v);
+                    (bytes_after_first_push, owner.live_bytes())
+                }
+            })
+        });
+        // Worker is already running before this thread creates the account.
+        started.wait();
+        let owner = ValueOwner::new(Some(64));
+        tx.send(owner).unwrap();
+        let (charged, after_free) = worker.join().unwrap();
+        assert_eq!(
+            charged, 32,
+            "first push of i64 must charge 4 * 8 = 32 bytes"
+        );
+        assert_eq!(after_free, 0, "free must refund all 32 bytes");
     }
 }

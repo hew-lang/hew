@@ -124,18 +124,7 @@ pub unsafe extern "C" fn hew_vec_push_managed(
         if let Some(owner) = invocation_owner(invocation) {
             return push_bounded(slot, data, moved, &owner);
         }
-        push(slot, data, moved).err().unwrap_or(0)
-    }
-}
-
-unsafe fn push(slot: *mut *mut HewVec, data: *const c_void, moved: u32) -> Result<(), i32> {
-    // SAFETY: the caller lends the receiver slot and matching source.
-    unsafe {
-        if moved == 0 {
-            try_push_owned(slot, data)
-        } else {
-            try_push_owned_move(slot, data)
-        }
+        super::push_unbounded(slot, data, moved)
     }
 }
 

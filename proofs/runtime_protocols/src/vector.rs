@@ -1077,6 +1077,7 @@ fn vector_truncate_to_any_other_length_changes_nothing() {
         );
         assert_eq!(counts.clones, 0, "vector: no-op truncate cloned an owner");
         assert_eq!(counts.drops, 0, "vector: no-op truncate dropped an owner");
+        release_walker::hew_release_sync(hew_vec_truncate_release(&mut vector, 0));
         hew_vec_free_owned(vector);
         assert_no_leaked_headers();
     }

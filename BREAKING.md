@@ -992,9 +992,9 @@ B<T>: A<T>`. Such traits compiled. Keep supertraits in one direction, moving
 - **`std.text.template` nests blocks at most 64 deep.** A template with more
   nested `{{if}}` and `{{range}}` blocks fails with
   `TemplateError.MaxDepthExceeded`.
-- **An empty input is no longer a valid gzip stream.** Decompressing zero bytes
-  as `Format.Gzip` returns `CompressError.CorruptInput`; it returned empty bytes
-  before. Check for empty input first where it is expected.
+- **A test's clean-up counts as host I/O.** A test that reaches the network or
+  another host resource only through a value's `close()` or `#[on(abandon)]`
+  method is refused, like one that calls it directly. Mark it `#[real_time]`.
 
 #### Command line and packages
 

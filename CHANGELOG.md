@@ -16,7 +16,7 @@
 - `hew pkg install` refuses packages without a publisher and a registry
   signature unless you pass `--allow-unsigned`, and packages take compiler flags
   from a known list. See [BREAKING.md](BREAKING.md#behaviour-changes).
-- Password costs, template nesting and gzip input have limits, the HTTP client
+- Password costs and template nesting have limits, the HTTP client
   no longer follows a redirect from HTTPS to HTTP, and log messages stay apart
   from their fields. See
   [BREAKING.md](BREAKING.md#behaviour-changes).
@@ -281,7 +281,8 @@
 - `hew pkg` checks publisher keys, registry keys and archives more strictly,
   downloads over HTTPS only from an HTTPS registry, bounds what it unpacks, and
   keeps key and token files private to their owner.
-- `hew doc` leaves out raw HTML events and script links from Markdown.
+- `hew doc` shows raw HTML in Markdown as text, without its comments and with
+  `<br>` as a line break, and leaves out script links.
 - The profiler's HTTP server (`HEW_PPROF`) answers only local requests, and
   `hew live` checks who sends it a reload.
 - Standard library and host limits: HTTP responses are refused by their declared

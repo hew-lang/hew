@@ -73,18 +73,10 @@ impl GeneratorStream {
         // SAFETY: the polling invocation is live, and the collection ends with
         // this call.
         let _collecting = tries.then(|| unsafe { Alternatives::begin(parent) });
-        let (status, gave_way) = loop {
-            // SAFETY: the unique Stream loan retains the generator and polling parent.
-            let status = unsafe {
-                generator_checked::hew_checked_generator_poll(self.generator, parent, false)
-            };
-            let gave_way =
-                tries && status == CoroStatus::Pending as i32 && self.readiness.take_ready();
-            // A deferred reader can't give way with the body.
-            if !gave_way || !crate::turn_poll::suppressed() {
-                break (status, gave_way);
-            }
-        };
+        // SAFETY: the unique Stream loan retains the generator and polling parent.
+        let status =
+            unsafe { generator_checked::hew_checked_generator_poll(self.generator, parent, false) };
+        let gave_way = tries && status == CoroStatus::Pending as i32 && self.readiness.take_ready();
         if tries {
             // SAFETY: as above; the poll is over, whether or not the body is.
             unsafe { coro_state::leave_reader(self.polling) };

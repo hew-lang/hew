@@ -1,0 +1,93 @@
+// A generator that computes lets other work run, whoever reads it: a handler,
+// an ordinary function or a deferred action. A sibling's fault ends the read,
+// and a body that looks for another actor's item gets it.
+import std.stream;
+
+gen fn spins() -> i64 {
+    var n = 0;
+    while n >= 0 {
+        n = (n + 1) % 1000;
+    }
+    yield n;
+}
+
+fn ordinary(items: Stream<i64>, wait: bool) -> i64 {
+    if wait { items.recv() ?? -1 } else { items.try_recv() ?? -1 }
+}
+
+actor Reader {
+    receive fn direct(wait: bool) -> i64 {
+        let items = stream.from_generator(spins());
+        scope {
+            let _bad = fork {
+                panic("sibling");
+            };
+            return if wait { items.recv() ?? -1 } else { items.try_recv() ?? -1 };
+        } handle f {
+            println(f"direct {f}");
+            return -5;
+        }
+    }
+
+    receive fn called(wait: bool) -> i64 {
+        let items = stream.from_generator(spins());
+        scope {
+            let _bad = fork {
+                panic("sibling");
+            };
+            return ordinary(items, wait);
+        } handle f {
+            println(f"called {f}");
+            return -5;
+        }
+    }
+}
+
+gen fn relays(consume source: Stream<i64>) -> i64 {
+    loop {
+        if let .Some(value) = source.try_recv() {
+            yield value;
+        }
+    }
+}
+
+fn deferred(items: Stream<i64>) {
+    defer println(f"deferred: {items.try_recv() ?? -1}");
+    println("body");
+}
+
+actor Feeder {
+    receive fn feed(consume tx: Sink<i64>) {
+        let _ = tx.send(9);
+    }
+}
+
+actor Cleaner {
+    receive fn called(consume rx: Stream<i64>) -> i64 {
+        deferred(stream.from_generator(relays(rx)));
+        1
+    }
+
+    receive fn direct(consume rx: Stream<i64>) -> i64 {
+        let items = stream.from_generator(relays(rx));
+        defer println(f"deferred: {items.try_recv() ?? -1}");
+        println("body");
+        2
+    }
+}
+
+fn main() {
+    let r = spawn Reader;
+    for wait in [false, true] {
+        println(r.direct(wait) handle _ { -1 });
+        println(r.called(wait) handle _ { -1 });
+    }
+    let feeder = spawn Feeder;
+    let cleaner = spawn Cleaner;
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _ = mailbox(feeder).feed(tx);
+    println(cleaner.called(rx) handle _ { -2 });
+    let (tx2, rx2): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let _ = mailbox(feeder).feed(tx2);
+    println(cleaner.direct(rx2) handle _ { -2 });
+}

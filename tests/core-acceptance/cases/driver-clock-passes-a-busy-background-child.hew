@@ -1,0 +1,45 @@
+// The restart of `worker` stops `slow` before `busy`. Until its own stop is
+// asked for, the `#[background]` child `busy` is always ready and does not hold
+// virtual time, so the sleep in the hook of `slow` ends.
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+    receive fn crash() {
+        panic("worker");
+    }
+}
+
+#[background]
+actor Busy {
+    init() {
+        let _ = mailbox(self).tick();
+    }
+    receive fn tick() {
+        let _ = mailbox(self).tick();
+    }
+}
+
+actor Slow {
+    receive fn nop() {}
+
+    #[on(stop)]
+    fn leave() {
+        sleep(100ms);
+        println("slow stops");
+    }
+}
+
+supervisor App {
+    strategy: one_for_all;
+    child worker: Worker;
+    child busy: Busy;
+    child slow: Slow;
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = app.worker.crash();
+    restarted(app.worker);
+    println("worker is back");
+}

@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::activation::{activate_queued_actor, SchedulerQueueEntry};
+use crate::lifetime::local_handles::HewLocalPidId;
 use crate::timer_wheel::{hew_timer_wheel_new, HewTimerWheel};
 #[cfg(target_arch = "wasm32")]
 use crate::timer_wheel::{hew_timer_wheel_next_deadline_ms, timer_wheel_cursor_ms};
@@ -267,9 +268,12 @@ enum Participant {
     /// A program-end event that must run on the process thread.
     #[cfg(not(target_arch = "wasm32"))]
     ProgramEnd(ProgramEvent),
-    /// A turn that parked at a poll, by its ticket in [`PARKED`], and whether
-    /// it is a `#[background]` actor's.
-    Parked { ticket: u64, background: bool },
+    /// A turn that parked at a poll, by its ticket in [`PARKED`], and the
+    /// `#[background]` actor it belongs to, if one.
+    Parked {
+        ticket: u64,
+        background: Option<HewLocalPidId>,
+    },
 }
 
 /// Program-end work another thread hands the driver.
@@ -288,11 +292,16 @@ impl Participant {
     /// Whether the entry is the program's own work: anything but a
     /// `#[background]` actor's turn.
     fn is_foreground(&self) -> bool {
+        self.background().is_none()
+    }
+
+    /// The `#[background]` actor whose turn the entry is, if one.
+    fn background(&self) -> Option<HewLocalPidId> {
         match self {
             // SAFETY: the entry's queue reference keeps the actor live.
-            Self::Actor(actor) => !unsafe { &**actor }.is_background(),
-            Self::Parked { background, .. } => !background,
-            _ => true,
+            Self::Actor(actor) => background_token(unsafe { &**actor }),
+            Self::Parked { background, .. } => *background,
+            _ => None,
         }
     }
 }
@@ -406,7 +415,7 @@ pub(crate) fn publish_work(task: Arc<dyn crate::wake::scheduled::ReadyWork>) {
 }
 
 /// Accept a woken parked turn back onto the ready list.
-pub(crate) fn publish_parked(ticket: u64, background: bool) {
+pub(crate) fn publish_parked(ticket: u64, background: Option<HewLocalPidId>) {
     publish(Participant::Parked { ticket, background });
 }
 
@@ -455,14 +464,49 @@ pub(crate) fn steps() -> u64 {
 /// once only they are ready and a turn has run since the clock last moved, it
 /// moves on to the next timer as though nothing were ready. Once the program
 /// stops in order, their ends are the stop's own work and hold it as any turn
-/// does. A host clock moves on its own, and a timer that comes due goes ahead
-/// of the next turn.
+/// does, and so does an end that other work waits for earlier. A host clock
+/// moves on its own, and a timer that comes due goes ahead of the next turn.
 fn background_holds_clock() -> bool {
     active_config().virtual_clock
         && STEPS.load(Ordering::Relaxed) != CLOCK_MOVED_AT.load(Ordering::Relaxed)
         && has_queued_work()
         && !has_queued_foreground_work()
         && !crate::program_end::is_stopping()
+        && !an_awaited_end_is_ready()
+}
+
+/// Whether a `#[background]` actor is ready to go on with its end, and the stop
+/// of its supervisor or the restart of an ordinary child waits for that.
+///
+/// The turn such an actor was in when its stop was asked for is no part of its
+/// end: it may never finish, and then a timer, the `stop:` bound, cuts it. A
+/// turn that was cut ends as soon as it runs.
+fn an_awaited_end_is_ready() -> bool {
+    let ready: Vec<_> = {
+        let ready = READY.lock_or_recover();
+        let turns = ready.entries.iter().filter_map(|entry| {
+            let in_turn = matches!(entry, Participant::Parked { .. });
+            Some((entry.background()?, in_turn))
+        });
+        turns.collect()
+    };
+    ready.into_iter().any(|(token, in_turn)| {
+        let pin = crate::lifetime::live_actors::pin_actor(token);
+        pin.is_some_and(|pin| {
+            let actor = pin.actor();
+            let ends = actor.native_completion().is_some_and(|completion| {
+                completion.cleanup_in_progress()
+                    || completion.cause().is_some_and(|cause| {
+                        cause != crate::actor_native::EndCause::Stop || !in_turn
+                    })
+            });
+            ends && crate::supervisor::work_awaits_end(actor)
+        })
+    })
+}
+
+fn background_token(actor: &crate::actor::HewActor) -> Option<HewLocalPidId> {
+    actor.is_background().then_some(actor.local_pid_id)
 }
 
 /// Whether any participant is waiting to run.
@@ -577,7 +621,7 @@ fn run_participant(participant: Participant) {
     let (turn, background) = match participant {
         Participant::Actor(actor) => {
             // SAFETY: the entry's queue reference keeps the actor live.
-            let background = unsafe { &*actor }.is_background();
+            let background = background_token(unsafe { &*actor });
             (
                 run_on_its_own(|| {
                     crate::fiber::run_turn(move |base| activate_queued_actor(actor, Some(base)))
@@ -587,7 +631,7 @@ fn run_participant(participant: Participant) {
         }
         Participant::Task(task) => (
             run_on_its_own(|| crate::fiber::run_turn(move |base| task.poll_at_base(base))),
-            false,
+            None,
         ),
         Participant::Parked { ticket, background } => {
             let parked = PARKED.with(|parked| parked.borrow_mut().remove(&ticket));

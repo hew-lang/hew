@@ -602,6 +602,17 @@ pub(crate) fn foreground_returns() -> Vec<crate::exit_status::RoleLabel> {
         .collect()
 }
 
+/// Whether work of the program waits for the end of a supervised `actor`.
+pub(crate) fn work_awaits_end(actor: &crate::actor::HewActor) -> bool {
+    let completion = actor.native_completion();
+    let seat = completion.and_then(|completion| completion.seat.get());
+    seat.is_some_and(|seat| {
+        let (node, role) = (seat.node(), seat.role);
+        seat.tree()
+            .read(|forest| forest.work_awaits_end(node, role))
+    })
+}
+
 /// Whether a restart is under way in any tree that is `wanted`, by whether it
 /// waits out a delay.
 pub(crate) fn any_restart(wanted: impl Fn(bool) -> bool) -> bool {

@@ -8692,8 +8692,8 @@ holds the program open. When the program is done it is cancelled with
 `terminate` semantics before the other actors stop (§5.9.4): its `#[resource]` fields are
 closed, its `#[on(stop)]` hooks do not run, nothing is reported and the exit
 status is unaffected. Its restart backoffs are not work either, and its turns
-do not hold a virtual clock (§5.9.5). Use it for helpers that wait by design, such
-as watchers and cache refreshers. An
+do not hold a virtual clock, except for an end that work waits for (§5.9.5). Use
+it for helpers that wait by design, such as watchers and cache refreshers. An
 unmarked actor parked inside a handler holds the program open unless the
 turn only observes Close (§5.9.3). The report in §5.9.5 names each holder.
 
@@ -9014,7 +9014,10 @@ never starves a sleeper. Where time is virtual, as under the deterministic
 driver, it moves on to the next timer only when no
 foreground turn is ready, so ready `#[background]` turns (§5.9.1) do not hold
 it; apart from that, only the tick for a spent scheduling budget (§9.0)
-advances it. A foreground actor that never
+advances it. The end of a `#[background]` actor does hold it while the stop of a
+supervisor above the actor, or the restart of an ordinary child, waits for that
+end. The turn the actor was in when its stop was asked for does not, unless
+that turn was cut. A foreground actor that never
 stops being ready therefore holds a virtual clock: the program ends when the
 step budget is spent, with the held-open report and exit 1. On a real clock the same program runs its timers and
 finishes.

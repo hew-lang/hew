@@ -1,0 +1,11 @@
+[[case]]
+id = "driver-clock-waits-for-a-restart-behind-a-background-child"
+intent = "The virtual clock waits for the stop of a background child that an ordinary child's restart takes along."
+source = "cases/driver-clock-waits-for-a-restart-behind-a-background-child.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nhelper stops\nworker starts\nthe sleep ends\n"
+exit = 0

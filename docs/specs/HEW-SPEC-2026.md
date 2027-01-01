@@ -1912,8 +1912,9 @@ change to the model that every match must see.
 value. Its initializer may contain scalar, record, enum, tuple, fixed array,
 vector and map literals with constant leaves, including constant references,
 record updates, vector spreads, fixed array repeats and compile-time inputs
-(§12.8). Integer arithmetic follows the declared integer type's range and
-overflow rules. Ordinary function calls are not evaluated at compile time.
+(§12.8). Each operation has the type, range and overflow rules that it has in
+a running program, and a constant is refused where the program would trap.
+Ordinary function calls are not evaluated at compile time.
 Constant references are independent of declaration order; cyclic initializers are rejected.
 Each use materializes an independent value; consuming or mutating one use
 does not change the declaration or another use.

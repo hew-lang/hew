@@ -1,0 +1,26 @@
+// `terminate` ends the worker as `main` returns, and its replacement waits in
+// `init`. The worker is an ordinary child, so the program waits for it, though
+// it has a `#[background]` actor as well.
+
+#[background]
+actor Ticker {
+    receive fn tick() {}
+}
+
+actor Worker {
+    init() {
+        println("worker starts");
+        sleep(30ms);
+        println("worker is ready");
+    }
+}
+
+supervisor App {
+    child worker: Worker;
+}
+
+fn main() {
+    let _ = spawn Ticker;
+    let app = spawn App;
+    terminate(app.worker);
+}

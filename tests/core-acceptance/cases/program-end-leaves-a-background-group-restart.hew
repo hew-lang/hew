@@ -1,0 +1,29 @@
+// `terminate` ends a `#[background]` child, and the group restart waits for the
+// stop hook of another one, which takes an hour. Both are `#[background]`, so
+// nothing holds the program, and it ends at once.
+
+#[background]
+actor Slow {
+    #[on(stop)]
+    fn closing() {
+        sleep(1h);
+    }
+}
+
+#[background]
+actor Helper {
+    receive fn tick() {}
+}
+
+supervisor App {
+    strategy: one_for_all;
+    child slow: Slow;
+    child helper: Helper;
+}
+
+fn main() {
+    let app = spawn App;
+    terminate(app.helper);
+    sleep(20ms);
+    println("main is done");
+}

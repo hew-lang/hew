@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-names-a-child-of-two-restarts-once"
+intent = "A child that two restarts take is counted and named once in the report of a stall."
+source = "cases/program-end-names-a-child-of-two-restarts-once.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nworker starts\n"
+exit = 1
+reports = "hew: program cannot finish: 2 actors wait on work that cannot arrive\nhew:   App#5/first: restart pending\nhew:   App#5/last: restart pending\n"

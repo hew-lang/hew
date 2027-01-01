@@ -1,0 +1,12 @@
+[[case]]
+id = "program-end-reports-a-child-behind-a-stuck-init"
+intent = "An ordinary child is still to come back while the init of its background sibling is stuck, so the program reports a stall instead of ending without it."
+source = "cases/program-end-reports-a-child-behind-a-stuck-init.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi"]
+
+[case.expected]
+stdout = "worker starts\nmain is done\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   App#4/worker: restart pending\n"

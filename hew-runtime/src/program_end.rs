@@ -1118,7 +1118,6 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         remove_deadline_timer(replaced);
     }
     close(origin, first);
-    end_arrived();
     if origin == Origin::Signal && !announce_signal_stop() {
         announce_if_the_stop_lingers();
     }
@@ -1137,7 +1136,15 @@ fn close(origin: Origin, first: bool) {
         // would let `main` run on.
         signal_ends_main();
     }
+    // At once: a restart that begins from here on runs as usual, and one that
+    // begins before this is cancelled.
+    end_arrived();
     if first {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        crate::supervisor::order_hooks::hit(
+            crate::supervisor::order_hooks::Point::AdmissionClosing,
+            0,
+        );
         crate::platform::executor::publish_shutdown_phase(Phase::Requested);
         crate::platform::executor::close_admission_for_shutdown();
         close_observers();
@@ -1548,9 +1555,14 @@ fn main_is_still() -> Option<u64> {
     }
 }
 
-/// The program's work ended: actors may stop in order.
+/// The program's work ended: actors may stop in order. Stop follows Close
+/// (spec 5.9.4), also when nothing requested the end: a stop hook may still
+/// wait for the shutdown.
 pub(crate) fn settle() {
     crate::profiler::record();
+    if lock().admission == Admission::Open {
+        request(Origin::Program, None);
+    }
     let timer = {
         let mut state = lock();
         while state.stage == Stage::Cutting {
@@ -2250,12 +2262,15 @@ pub(crate) fn count_foreground_move(actor: &crate::actor::HewActor) {
 
 /// Whether work remains outside `#[background]` actors, in a program that
 /// declares one (HEW-SPEC-2026 §5.9.1): an actor that holds work as the
-/// census counts it, an armed restart of such a child, or a producer between
-/// admission and its handoff.
+/// census counts it or whose end is yet to be published, an armed restart of
+/// such a child, a producer between admission and its handoff, or what a
+/// supervisor tree decided and nothing has carried out yet.
 ///
 /// Actors are read one at a time while turns move between them. Every wake
 /// of a foreground actor counts a move before it can leave its waker idle, so
-/// a scan that found nothing holds only if no move happened while it looked.
+/// a scan that found nothing holds only if no move happened while it looked. A
+/// restart moves between its tree and a turn, which every change of a tree
+/// counts.
 pub(crate) fn foreground_work_remains() -> bool {
     foreground_work(false)
 }
@@ -2268,25 +2283,46 @@ pub(crate) fn periodic_work_remains() -> bool {
     {
         return true;
     }
-    #[cfg(target_arch = "wasm32")]
-    if crate::supervisor::roots::has_pending_guest_transition() {
-        return true;
-    }
     foreground_work(true)
 }
 
 fn foreground_work(exclude_periodic: bool) -> bool {
     use crate::actor_native::wait_graph::DispatchKind;
 
-    let opening = FOREGROUND_MOVES.load(Ordering::Acquire);
+    let moves = || {
+        (
+            FOREGROUND_MOVES.load(Ordering::Acquire),
+            crate::supervisor::orders_issued(true),
+        )
+    };
+    let opening = moves();
     std::sync::atomic::fence(Ordering::SeqCst);
     let held = crate::exit_status::has_foreground_armed_restarts()
+        || crate::supervisor::orders_under_way(true)
+        || {
+            #[cfg(test)]
+            crate::supervisor::order_hooks::hit(
+                crate::supervisor::order_hooks::Point::TurnsSought,
+                0,
+            );
+            false
+        }
         || crate::lifetime::live_actors::snapshot_live_incarnations()
             .into_iter()
             .any(|live| {
                 crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
                     let actor = pin.actor();
-                    let Some(work) = describe(actor, None) else {
+                    let work = describe(actor, None);
+                    #[cfg(test)]
+                    crate::supervisor::order_hooks::hit(
+                        crate::supervisor::order_hooks::Point::TurnSought,
+                        usize::try_from(actor.id).unwrap_or(0),
+                    );
+                    // Read after the turn, which can become the end meanwhile.
+                    if !actor.is_background() && is_winding_up(actor) {
+                        return true;
+                    }
+                    let Some(work) = work else {
                         return false;
                     };
                     if !exclude_periodic
@@ -2315,7 +2351,33 @@ fn foreground_work(exclude_periodic: bool) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let held = held || !crate::shutdown::external_work_is_idle();
     std::sync::atomic::fence(Ordering::SeqCst);
-    held || FOREGROUND_MOVES.load(Ordering::Acquire) != opening
+    held || moves() != opening
+}
+
+/// Whether `actor` is on its way to its end, which is yet to be published: from
+/// the moment its turn fails or a stop is asked of it. Its worker may still
+/// have cleanup and a hook to run, and the observers and the supervisor to
+/// tell, though no turn of its own shows. A turn that waits decides for itself,
+/// as [`describe`] has it.
+fn is_winding_up(actor: &crate::actor::HewActor) -> bool {
+    let Some(completion) = actor.native_completion() else {
+        return false;
+    };
+    // Read the state first: cleanup hands the actor back to the scheduler, and
+    // its state then no longer tells, but the completion already does.
+    let state = actor.actor_state.load(Ordering::SeqCst);
+    let over = [
+        HewActorState::Crashing,
+        HewActorState::Crashed,
+        HewActorState::Stopped,
+    ]
+    .iter()
+    .any(|ending| state == *ending as i32);
+    let waits = state == HewActorState::Suspended as i32 || crate::turn_wait::turn_waiting(actor);
+    let ending = over
+        || ((completion.cause().is_some() || completion.cleanup_in_progress())
+            && (!waits || suspended_turn_holds_work(actor)));
+    ending && !completion.is_settled()
 }
 
 /// Describe one actor if it holds work: a turn queued, running or suspended,
@@ -2429,8 +2491,15 @@ fn queued_messages(actor: &crate::actor::HewActor) -> i64 {
     unsafe { mailbox.as_ref() }.map_or(0, |mailbox| mailbox.count.load(Ordering::Acquire))
 }
 
+/// Whether what `actor`'s waiting turn waits for holds the program. A turn that
+/// only waits for the shutdown does not, unless the actor was told to end at
+/// once: that wakes the turn whatever it waits for, and its end is yet to come.
 pub(crate) fn suspended_turn_holds_work(actor: &crate::actor::HewActor) -> bool {
-    if observer_only_turn(actor) {
+    let cut = actor
+        .native_completion()
+        .and_then(|completion| completion.cause())
+        .is_some_and(|cause| cause.end() == crate::internal::types::ActorEndReason::Terminated);
+    if !cut && observer_only_turn(actor) {
         return false;
     }
     if !actor.checked_invocation.load(Ordering::Acquire).is_null() {

@@ -14,6 +14,8 @@ pub(super) struct Fault {
     pub(super) occupant: Option<Occupant>,
     /// It crashed while a stop waited, which brings no restart of its own.
     pub(super) late: bool,
+    /// The actor that crashed is `#[background]`.
+    pub(super) background: bool,
     /// The restart answering it; none until its supervisor rules.
     pub(super) owner: Option<RecoveryId>,
 }

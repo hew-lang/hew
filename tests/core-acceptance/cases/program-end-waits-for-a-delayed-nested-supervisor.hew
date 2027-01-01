@@ -1,0 +1,33 @@
+// A `#[background]` child crashes, and its supervisor has no restart to spend,
+// so it gives up. The supervisor above restarts it after a delay. It holds an
+// ordinary child as well, so the program waits for it.
+import std.restart;
+
+#[background]
+actor Helper {
+    receive fn crash() {
+        panic("helper");
+    }
+}
+
+actor Worker {
+    init() {
+        println("worker starts");
+    }
+}
+
+supervisor Inner {
+    intensity: 0 within 60s;
+    child helper: Helper;
+    child worker: Worker;
+}
+
+supervisor App {
+    child inner: Inner backoff: restart.exponential(initial: 100ms);
+}
+
+fn main() {
+    let app = spawn App;
+    let _ = app.inner.helper.crash();
+    println("main is done");
+}

@@ -76,6 +76,12 @@ impl Roles {
         self.all.insert(role, vacant);
     }
 
+    pub(super) fn set_background(&mut self, role: RoleIx, background: bool) {
+        if let Some(slot) = self.all.get_mut(&role) {
+            slot.declared.background = background;
+        }
+    }
+
     pub(super) fn remove(&mut self, role: RoleIx) {
         self.set_state(role, State::Gone);
         self.all.remove(&role);

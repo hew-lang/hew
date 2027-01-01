@@ -98,8 +98,9 @@ pub use ownership::{
 pub use parallel::{compiling, map_functions, Compiling, Helpers, COMPILER_STACK_SIZE};
 pub use projection::{place_plan, AggregateProjection, AggregateProjectionStep, PlacePlan};
 pub use resource::{
-    offload_result, semantic_release_dependencies, ExternSignature, ReleaseGraph,
-    ReleaseProperties, ResourceCarrier, ResourceExtern, ResourceRelease, TypeReleaseEffects,
+    offload_result, release_continuation, semantic_release_dependencies, ExternSignature,
+    ReleaseGraph, ReleaseProperties, ResourceCarrier, ResourceExtern, ResourceRelease,
+    TypeReleaseEffects,
 };
 pub use shapes::{ShapeTable, TypedShape};
 pub use supervisor::{

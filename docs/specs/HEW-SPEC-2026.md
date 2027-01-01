@@ -4311,10 +4311,12 @@ order:
 
 The last strong owner of an `Rc` releases its payload in that owner's place in
 this order. Everything a `close` body drops is released before that body
-goes on. Because this order is observable, releasing values nested in one another
-may use stack for each level whose release runs a `close`. Vectors, maps, sets,
-`indirect enum` nodes, `Rc` payloads, `dyn` values and closures that run none
-may nest to any depth.
+goes on. What the body still owns when it ends is released next, in the same
+order. Records, enums, vectors, maps, sets, `Rc` payloads, `dyn` values and
+closures may nest to any depth, whether or not their release runs a `close`:
+releasing them takes no stack for each level. A `close` that drops or closes a
+nested value of its own kind before its body ends recurses like any other
+function, and uses stack for each level.
 
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every

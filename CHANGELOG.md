@@ -373,6 +373,9 @@
   after it, and `82 .e7`, a field named like an exponent. It refused these files.
 - A constant can use `%` on floats, and a `<<` in a constant drops the bits
   that leave the type, as it does elsewhere. Both were refused.
+- A pattern can name the enum of a case inside a named field, as in
+  `Cell { held: Shape.Sized(size), .. }`. The compiler stopped with an internal
+  error unless the case was written `.Sized(size)`.
 
 ### Removed
 

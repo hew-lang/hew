@@ -51,6 +51,7 @@ struct Effects {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Held {
     suspends: bool,
+    chain: bool,
     observable: bool,
 }
 
@@ -60,6 +61,7 @@ impl std::ops::BitOr for Held {
     fn bitor(self, other: Self) -> Self {
         Self {
             suspends: self.suspends || other.suspends,
+            chain: self.chain || other.chain,
             observable: self.observable || other.observable,
         }
     }
@@ -108,6 +110,7 @@ impl ReleaseEffects {
                     semantic: required(&resource.ty)?.whole,
                     held: Held {
                         suspends,
+                        chain: required(&resource.ty)?.chains,
                         observable: true,
                     },
                 })
@@ -165,6 +168,14 @@ impl ReleaseEffects {
         self.table.holds(action).held.suspends
     }
 
+    /// Whether a value released through `action` can hold a chain of values
+    /// without a bound: one of a type that can hold its own kind, or an erased
+    /// value, which can hold any.
+    #[must_use]
+    pub fn may_chain(&self, action: DestroyAction) -> bool {
+        self.table.holds(action).held.chain
+    }
+
     /// Whether releasing a value through `action` runs no user code, raises no
     /// fault and never waits, so it can finish in place.
     #[must_use]
@@ -193,6 +204,7 @@ impl Tables {
             semantic: ReleaseProperties::default(),
             held: Held {
                 suspends: chains(ty),
+                chain: chains(ty),
                 observable: false,
             },
         };
@@ -264,12 +276,12 @@ impl Tables {
             | DestroyAction::StartKeysRelease | DestroyAction::ChildrenRelease
             // A weak handle owns no payload; dropping one only decrements.
             | DestroyAction::WeakRelease => Effects {
-                held: Held { suspends: false, observable: true },
+                held: Held { suspends: false, chain: false, observable: true },
                 ..Effects::default()
             },
             DestroyAction::Callable | DestroyAction::TraitObject | DestroyAction::SharedTraitObject => Effects {
                 semantic: ReleaseProperties::ERASED,
-                held: Held { suspends: true, observable: true },
+                held: Held { suspends: true, chain: true, observable: true },
             },
             DestroyAction::Resource(id) => self.resource[id.0 as usize],
             DestroyAction::Aggregate(id) => self.aggregate[id.0 as usize],

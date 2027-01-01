@@ -590,14 +590,16 @@ pub(super) struct SemanticCallables {
 }
 
 impl PhysicalModule {
-    /// Whether running `operation` in `function` takes a continuation.
+    /// Whether `operation` releases a value that can hold a chain of values
+    /// without a bound.
     #[must_use]
-    pub fn operation_suspends(
+    pub fn releases_chain(
         &self,
         function: &super::PhysicalFunction,
         operation: &super::PhysicalOp,
     ) -> bool {
-        operation_suspends(self, function, operation)
+        super::partial::release_actions(function, operation)
+            .any(|action| self.releases.may_chain(action))
     }
 }
 

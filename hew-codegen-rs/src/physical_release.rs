@@ -462,7 +462,9 @@ fn leave_or_drain<'ctx>(
 /// the body does can tell whether these releases finish before or after it
 /// returns, so they may be left to the traversal that runs the close.
 ///
-/// Empty unless one of them can suspend: any other close releases in place.
+/// Empty unless one of them can release a chain without a bound: any other
+/// close releases in place, as a `close` that makes another value to close for
+/// ever has to run out of stack.
 pub(super) fn last_releases(
     module: &PhysicalModule,
     function: &PhysicalFunction,
@@ -521,14 +523,14 @@ pub(super) fn last_releases(
             break;
         }
     }
-    let suspends = function.blocks.iter().any(|block| {
+    let chains = function.blocks.iter().any(|block| {
         first.get(&block.id).is_some_and(|(from, _)| {
             block.ops[*from..]
                 .iter()
-                .any(|op| module.operation_suspends(function, op))
+                .any(|op| module.releases_chain(function, op))
         })
     });
-    if !suspends {
+    if !chains {
         return BTreeMap::new();
     }
     first

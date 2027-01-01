@@ -1160,6 +1160,30 @@ fn call_graph(
             });
         }
     }
+    // A callable that a builtin runs itself, such as the one passed to
+    // `Vec.map`, has candidates but no selected target.
+    let builtin_callbacks = output
+        .method_call_rewrites
+        .iter()
+        .filter(|(_, rewrite)| {
+            matches!(
+                rewrite,
+                hew_types::MethodCallRewrite::BuiltinVecHigherOrder { .. }
+            )
+        })
+        .map(|(span, _)| span);
+    for span in output
+        .indirect_call_candidates
+        .keys()
+        .chain(builtin_callbacks)
+    {
+        if let Some(owner) = owner_for(span) {
+            edges.entry(owner).or_default().push(CallEdge {
+                span: span.clone(),
+                target: CallTarget::IndirectFunctionValue,
+            });
+        }
+    }
     for (span, call) in &output.dyn_trait_method_calls {
         if let Some(owner) = owner_for(span) {
             edges.entry(owner).or_default().push(CallEdge {
@@ -3685,6 +3709,98 @@ fn main() {
         let source = "import std.os;\nactor Client { receive fn fetch() { let _ = os.env(\"PATH\"); } }\nfn main() { let c = spawn Client; stop(c); }";
         let failure = check_source(source, HostAdmission::Generate).expect_err(source);
         assert!(failure.contains("E_GENERATE_HOST_OPERATION"), "{failure}");
+    }
+
+    #[test]
+    fn vec_pipeline_callbacks_are_followed_in_every_profile() {
+        use std::fmt::Write as _;
+        let listen = "let _ = net.listen(\":0\");";
+        // One body per method, so each refusal has its own source site.
+        let methods = [
+            ("map", "|n: i64|", "n", "xs.map(F)"),
+            ("filter", "|n: i64|", "n > 0", "xs.filter(F)"),
+            ("fold", "|a: i64, n: i64|", "a + n", "xs.fold(0, F)"),
+            ("reduce", "|a: i64, n: i64|", "a + n", "xs.reduce(F, 0)"),
+        ];
+        for form in ["inline", "stored", "ask"] {
+            let program = |attribute: &str| {
+                let mut source = String::from("import std.net;\n");
+                for (method, params, result, call) in methods {
+                    let effect = if form == "ask" {
+                        let _ = writeln!(
+                            source,
+                            "actor A{method} {{ receive fn hit() {{ {listen} }} }}"
+                        );
+                        "let _ = w.hit();"
+                    } else {
+                        listen
+                    };
+                    let spawn = if form == "ask" {
+                        format!("let w = spawn A{method}; ")
+                    } else {
+                        String::new()
+                    };
+                    let closure = format!("{params} {{ {effect} {result} }}");
+                    let (binding, callback) = if form == "stored" {
+                        (format!("let f = {closure}; "), "f")
+                    } else {
+                        (String::new(), closure.as_str())
+                    };
+                    let call = call.replace('F', callback);
+                    let _ = writeln!(source, "{attribute}fn run_{method}() {{ let xs = [1]; {spawn}{binding}let _ = {call}; }}");
+                }
+                source + "fn main() { run_map(); run_filter(); run_fold(); run_reduce(); }"
+            };
+            let plain = program("");
+            for (source, admission, code) in [
+                (&plain, HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+                (
+                    &plain,
+                    HostAdmission::ProcessEntry,
+                    "E_DETERMINISTIC_HOST_OPERATION",
+                ),
+                (
+                    &program("#[confined] "),
+                    HostAdmission::Off,
+                    "E_CONFINED_AUTHORITY",
+                ),
+            ] {
+                let failure = check_source(source, admission).expect_err(source);
+                assert!(
+                    failure.matches(code).count() >= methods.len(),
+                    "{form}: {failure}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_framed_sink_reaches_its_encoder() {
+        let source = |body: &str| {
+            format!("import std.net;\nimport std.stream;\ntype Loud {{}}\nimpl stream.Codec<i64> for Loud {{ fn decode(self, buf: bytes) -> Result<stream.Decoded<i64>, stream.CodecError> {{ .Ok(stream.Decoded.Incomplete(buf)) }} fn encode(self, item: i64) -> bytes {{ {body} bytes.new() }} }}\nfn main() {{ let (tx, rx): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(4).expect(\"pipe\"); let sink = tx.framed(Loud {{}}); let _ = sink.send(1); }}")
+        };
+        for (admission, code) in [
+            (HostAdmission::Generate, "E_GENERATE_HOST_OPERATION"),
+            (
+                HostAdmission::ProcessEntry,
+                "E_DETERMINISTIC_HOST_OPERATION",
+            ),
+        ] {
+            check_source(&source(""), admission.clone()).unwrap();
+            let failure = check_source(&source("let _ = net.listen(\":0\");"), admission)
+                .expect_err("the encoder listens");
+            assert!(failure.contains(code), "{failure}");
+        }
+    }
+
+    #[test]
+    fn pure_vec_pipelines_are_admitted_in_every_profile() {
+        let program = |attribute: &str| {
+            format!("fn twice(f: fn(i64) -> i64) -> Vec<i64> {{ [1].map(f) }}\nfn over<T: Clone>(v: Vec<T>, f: fn(T) -> T) -> Vec<T> {{ v.map(f) }}\n{attribute}fn run() {{ let keep = |n: i64| n > 0; let _ = [1].map(|n| n + 1).filter(keep).fold(0, |a, n| a + n); let _ = twice(|n| n * 2); let _ = over([\"a\"], |s| s); }}\nfn main() {{ run(); }}")
+        };
+        check_source(&program(""), HostAdmission::Generate).unwrap();
+        check_source(&program(""), HostAdmission::ProcessEntry).unwrap();
+        check_source(&program("#[confined] "), HostAdmission::Off).unwrap();
     }
 
     #[test]

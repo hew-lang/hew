@@ -21,6 +21,40 @@ pub struct PkgConfig {
     pub registries: Option<std::collections::BTreeMap<String, RemoteRegistry>>,
 }
 
+impl PkgConfig {
+    /// The fingerprints a registry must sign its proofs with, or `None` when
+    /// they are not known. They belong to the registry, whichever entries of the
+    /// configuration lead to it: a key counts only if every entry that names
+    /// keys for this registry names it.
+    #[must_use]
+    pub fn signing_keys(&self, registry: &str) -> Option<Vec<String>> {
+        let default = self
+            .registry
+            .as_ref()
+            .filter(|_| default_registry_identity() == registry)
+            .and_then(|entry| entry.signing_keys.as_ref());
+        let named = self
+            .registries
+            .iter()
+            .flat_map(std::collections::BTreeMap::values)
+            .filter(|entry| registry_identity(&entry.api) == registry)
+            .filter_map(|entry| entry.signing_keys.as_ref());
+        default
+            .into_iter()
+            .chain(named)
+            .cloned()
+            .reduce(|mut keys, other| {
+                keys.retain(|key| other.contains(key));
+                keys
+            })
+            .or_else(|| {
+                let keys = crate::trust::OFFICIAL_REGISTRY_KEYS;
+                (is_official(registry) && !keys.is_empty())
+                    .then(|| keys.iter().map(ToString::to_string).collect())
+            })
+    }
+}
+
 /// Default values used by `hew init` and `hew wire emit --package`.
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Defaults {
@@ -45,6 +79,10 @@ pub struct RegistryConfig {
     /// Package-name encoding at the explicitly selected fallback API.
     #[serde(default, rename = "fallback-wire-names")]
     pub fallback_wire_names: Option<WireNames>,
+    /// Fingerprints of the keys this registry signs its proofs with. When set,
+    /// a package without a proof from one of them is refused.
+    #[serde(default, rename = "signing-keys")]
+    pub signing_keys: Option<Vec<String>>,
 }
 
 /// A named remote registry.
@@ -63,6 +101,10 @@ pub struct RemoteRegistry {
     /// Package-name encoding at this source's fallback API.
     #[serde(default, rename = "fallback-wire-names")]
     pub fallback_wire_names: Option<WireNames>,
+    /// Fingerprints of the keys this registry signs its proofs with. When set,
+    /// a package without a proof from one of them is refused.
+    #[serde(default, rename = "signing-keys")]
+    pub signing_keys: Option<Vec<String>>,
 }
 
 /// Package-name encoding at a registry protocol boundary.
@@ -78,15 +120,27 @@ pub enum WireNames {
 
 impl WireNames {
     pub(crate) fn for_api(api: &str) -> Self {
-        let identity = registry_identity(api);
-        if identity == registry_identity(DEFAULT_REGISTRY_API)
-            || DEFAULT_FALLBACK_API.is_some_and(|fallback| identity == registry_identity(fallback))
-        {
+        if is_official(api) {
             Self::Slash
         } else {
             Self::Dotted
         }
     }
+}
+
+/// Whether `api` leads to the host of the official registry or its mirror,
+/// however its URL is spelled.
+pub(crate) fn is_official(api: &str) -> bool {
+    host(api).is_some_and(|api| {
+        [DEFAULT_REGISTRY_API, DEFAULT_FALLBACK_API]
+            .into_iter()
+            .any(|official| host(official) == Some(api.clone()))
+    })
+}
+
+fn host(api: &str) -> Option<String> {
+    let url = reqwest::Url::parse(api.trim()).ok()?;
+    Some(url.host_str()?.trim_end_matches('.').to_string())
 }
 
 /// Default registry API URL.
@@ -96,7 +150,7 @@ pub const DEFAULT_REGISTRY_API: &str = "https://registry.hewpkg.com/api/v1";
 pub const DEFAULT_REGISTRY_CDN: &str = "https://cdn.hewpkg.com";
 
 /// Default fallback registry API URL.
-pub const DEFAULT_FALLBACK_API: Option<&str> = Some("https://mirror.hewpkg.com/api/v1");
+pub const DEFAULT_FALLBACK_API: &str = "https://mirror.hewpkg.com/api/v1";
 
 /// The default public registry index URL.
 pub const DEFAULT_REGISTRY_INDEX: &str = "https://github.com/hew-lang/registry-index";
@@ -211,10 +265,7 @@ pub fn discover_registry() -> RegistryEndpoints {
     RegistryEndpoints {
         api,
         cdn: official.then(|| DEFAULT_REGISTRY_CDN.to_string()),
-        fallback_api: official
-            .then_some(DEFAULT_FALLBACK_API)
-            .flatten()
-            .map(std::string::ToString::to_string),
+        fallback_api: official.then(|| DEFAULT_FALLBACK_API.to_string()),
     }
 }
 
@@ -471,6 +522,55 @@ fallback-api = "https://mirror.example.com/api/v1"
             reg.fallback_api.as_deref(),
             Some("https://mirror.example.com/api/v1")
         );
+    }
+
+    #[test]
+    fn the_official_registry_is_known_by_its_host() {
+        for api in [
+            DEFAULT_REGISTRY_API,
+            "https://mirror.hewpkg.com/api/v1",
+            "http://registry.hewpkg.com/api/v1/",
+            "https://REGISTRY.hewpkg.com.:443/api/v1",
+            "https://name@registry.hewpkg.com/api//v1",
+        ] {
+            assert!(is_official(api), "{api}");
+        }
+        for api in [
+            "https://hewpkg.com/api/v1",
+            "https://registry.hewpkg.com.example/api/v1",
+            "https://registry.example/registry.hewpkg.com",
+            "registry.hewpkg.com",
+        ] {
+            assert!(!is_official(api), "{api}");
+        }
+    }
+
+    #[test]
+    fn signing_keys_belong_to_the_registry_and_not_to_its_name() {
+        let config: PkgConfig = toml::from_str(
+            r#"
+            [registries.one]
+            index = ""
+            api = "https://registry.example/api/v1"
+            signing-keys = ["SHA256:a", "SHA256:b"]
+            [registries.two]
+            index = ""
+            api = "https://REGISTRY.example/api/v1/"
+            [registries.three]
+            index = ""
+            api = "https://registry.example/api/v1"
+            signing-keys = ["SHA256:b", "SHA256:c"]
+            [registries.other]
+            index = ""
+            api = "https://other.example/api/v1"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.signing_keys("https://registry.example/api/v1"),
+            Some(vec!["SHA256:b".to_string()])
+        );
+        assert_eq!(config.signing_keys("https://other.example/api/v1"), None);
     }
 
     #[test]

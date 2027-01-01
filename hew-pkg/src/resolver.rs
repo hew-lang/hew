@@ -2115,7 +2115,7 @@ pub struct ResolvedEntry {
     pub version: String,
     pub checksum: String,
     pub dl: Option<String>,
-    /// Ed25519 signature of the checksum.
+    /// Ed25519 signature of the checksum, or empty when a proof holds the signature.
     pub sig: String,
     /// Fingerprint of the signing key.
     pub key_fp: String,

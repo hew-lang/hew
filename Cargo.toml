@@ -151,6 +151,10 @@ opt-level = 3
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Native archives are compressed hard, which takes minutes without optimization.
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
 # Its tests visit every ordering of small supervision trees: millions of states.
 [profile.dev.package.hew-supervision]
 opt-level = 2

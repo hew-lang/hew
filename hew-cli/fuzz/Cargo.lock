@@ -1445,6 +1445,7 @@ dependencies = [
  "glob",
  "hew-compile",
  "hew-parser",
+ "hew-signature",
  "libc",
  "object 0.40.0",
  "rand",

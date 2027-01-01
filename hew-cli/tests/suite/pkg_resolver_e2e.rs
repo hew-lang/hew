@@ -1,3 +1,4 @@
+use crate::ed25519_key::Ed25519Key;
 use crate::support;
 
 use std::collections::BTreeMap;
@@ -52,7 +53,8 @@ fn publish_fixture(home: &Path, package: &Path) {
     std::fs::write(manifest_path, toml::to_string(&manifest).unwrap()).unwrap();
     let keys = home.join(".hew/keys");
     if !keys.exists() {
-        hew_pkg::signing::save_keypair(&keys, &hew_pkg::signing::KeyPair::generate()).unwrap();
+        hew_pkg::signing::save_keypair(&keys, &hew_pkg::signing::KeyPair::generate().unwrap())
+            .unwrap();
     }
     let output = run_pkg_bounded(
         home,
@@ -225,8 +227,8 @@ fn write_json_response(stream: &mut TcpStream, status: &str, body: &str) {
 fn serve_repair_key_request(
     stream: &mut TcpStream,
     path: &str,
-    publisher: &hew_pkg::signing::KeyPair,
-    registry_key: &hew_pkg::signing::KeyPair,
+    publisher: &Ed25519Key,
+    registry_key: &Ed25519Key,
 ) -> bool {
     if path.ends_with("/registry-key") {
         let body = serde_json::json!({
@@ -265,8 +267,8 @@ fn start_repair_registry_packages(mut packages: Vec<RepairPackage>) -> RepairReg
     let thread_package_requests = Arc::clone(&package_requests);
     let thread_download_requests = Arc::clone(&download_requests);
     let thread_stop = Arc::clone(&stop);
-    let publisher = hew_pkg::signing::KeyPair::generate();
-    let registry_key = hew_pkg::signing::KeyPair::generate();
+    let publisher = Ed25519Key::new(1);
+    let registry_key = Ed25519Key::new(2);
 
     let handle = std::thread::spawn(move || {
         let publisher_fp = publisher.fingerprint();

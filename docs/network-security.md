@@ -190,7 +190,12 @@ chose, which today are classical. With SPIFFE admission, membership is
 therefore as strong as the workload certificate, while the node's own proof
 still uses both algorithms.
 
-**Packages.** `hew pkg` signs packages with Ed25519.
+**Packages.** `hew pkg publish` signs with the same combination, and a registry
+signs a proof for each version it accepts, also with both algorithms. Hew
+refuses a package without a valid proof when it knows the registry's keys, no
+matter which server or mirror sent it. [Registry proofs](package-manifest.md#registry-proofs)
+has the details. A proof shows that the registry accepted a version. It does not
+show that a mirror listed every newer one.
 
 **Implementations.** ML-DSA-65 comes from AWS-LC on native targets. On
 `wasm32-wasi`, where only `std.crypto.sign` uses it, it comes from the

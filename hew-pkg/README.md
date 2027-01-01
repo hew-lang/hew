@@ -64,7 +64,7 @@ Published Rust static libraries can also provide signed native prebuilts.
 its verified cache generation through linking. Selection requires the exact
 Hew build version, native target and runtime Rust toolchain stamp. The signed
 archive also binds the package name, version and source archive checksum.
-These archives use the ordinary publisher key and SHA-256 checksum signature.
+These archives use the ordinary publisher key.
 `hew.lock` pins each selected compatibility identity and native archive checksum
 to its source package. After installation, a cached native archive matching that
 pin can build without Cargo, rustc or registry access. `hew pkg install --locked`
@@ -102,7 +102,7 @@ record and archive before reporting success.
 
 - `hew pkg login` — Log in to the registry via GitHub
 - `hew pkg logout` — Log out from the registry
-- `hew pkg key generate` — Generate a new Ed25519 signing keypair
+- `hew pkg key generate` — Generate a signing key that uses ML-DSA-65 and Ed25519 together
 - `hew pkg key register [--registry <NAME>]` — Register the existing local signing key with the registry (requires `hew pkg login`)
   - `--registry`, `-r` — Use a named registry from config
 - `hew pkg key list` — List registered signing keys
@@ -123,7 +123,7 @@ record and archive before reporting success.
 - `hew pkg namespace register <PREFIX>` — Register a custom namespace prefix
 - `hew pkg namespace info <PREFIX>` — Show info about a namespace
 - `hew pkg yank <VERSION> [--reason <TEXT>] [--undo]` — Yank a published version or undo a yank
-- `hew pkg key registry` — Show the registry's public signing key
+- `hew pkg key registry` — Show the registry's public signing keys and whether this `hew` trusts its proofs
 - `hew pkg deprecate [PACKAGE] [--message <TEXT>] [--successor <PACKAGE>] [--undo]` — Deprecate a package or undo deprecation
 - `hew pkg index sync` — Sync the local package index from the registry
 - `hew pkg index resolve <PACKAGE> [--version <VER>]` — Resolve a package version from the local index
@@ -131,8 +131,8 @@ record and archive before reporting success.
 
 ### Local publication
 
-For an unpublished package, create a signing key with `hew pkg key generate`, then
-run `hew pkg publish --local` in the package directory. A consumer with an ordinary
+For an unpublished package, run `hew pkg publish --local` in the package
+directory. A consumer with an ordinary
 version requirement can select that cache entry using `hew pkg install --offline`.
 The resulting `source = "local"` lock can subsequently be used with
 `hew pkg install --locked`. Normal online installation selects registry-confirmed
@@ -201,7 +201,7 @@ path = "~/.hew/packages"
 Authored package names, dependencies, cache entries and lockfiles use dotted
 names such as `hew.math.stats`. The official registry uses slash-separated
 names on the wire; Hew translates at that boundary without changing package
-archives or signatures over their checksums.
+archives or signatures.
 
 Custom APIs keep dotted wire names by default. To use a custom API implementing
 the official slash protocol, configure its named registry:
@@ -222,8 +222,11 @@ Online installs through a custom `HEW_REGISTRY` currently fail because the
 resolver retains the official default source identity; configure and select a
 named registry for custom installs.
 
-The built-in CDN and mirror belong only to the official primary API. A custom
-default API uses an explicitly configured mirror, with an independent encoding:
+When the official registry doesn't answer, Hew reads from its mirror,
+`mirror.hewpkg.com`. Hew checks what comes from the mirror as it checks the
+registry. For search, which the mirror doesn't have, Hew looks in its own cache. A
+prebuilt native library that the mirror lacks is built from source. A custom default API uses a
+mirror only if you configure one, with its own name encoding:
 
 ```toml
 [registry]
@@ -236,11 +239,17 @@ The same `fallback-api` and `fallback-wire-names` settings under
 `[registries.internal]` configure that named source's mirror. Named sources do
 not inherit the default registry's fallback.
 
+`signing-keys` under `[registry]` or `[registries.internal]` lists the
+fingerprints a registry signs its proofs with. Hew then refuses a package
+without a proof from one of them. See
+[Registry proofs](../docs/package-manifest.md#registry-proofs).
+
 The mirror serves metadata below its API base and archives at its origin under
 `/packages/{wire-name}/{version}.tar.zst`. Network errors and server errors may
 use the mirror; HTTP 404 and other client errors remain authoritative. Supplied
 publisher and registry signatures must verify even when archive bytes are
-already cached. Git-index file paths remain unchanged.
+already cached. When neither answers, `--offline` installs from the package cache.
+Git-index file paths remain unchanged.
 
 ## Version Requirements
 

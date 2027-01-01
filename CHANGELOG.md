@@ -91,6 +91,9 @@
 - When a program cannot finish, or its shutdown deadline passes, `main` and the
   waiting handlers are cancelled before the children they wait for read as gone.
   Code after a `restarted` could run although the program was already ending.
+- A SIGTERM that reaches a program just as it finishes no longer kills it
+  before its last output and its exit status. A second signal still ends it at
+  once.
 - `shutdown()` and SIGTERM end a program whose supervisor and a supervisor
   below it both restart children. With one more crash waiting for its restart,
   the runtime failed and the program never exited.
